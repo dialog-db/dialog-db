@@ -37,7 +37,8 @@ use crate::premise::Negation;
 use crate::proposition::Proposition;
 use crate::reduce::{ReduceEntry, ReduceSpec};
 use crate::rule::RuleKind;
-use crate::rule::canonical::Identity;
+use crate::memo::Memo;
+use crate::rule::canonical::{Identity, canonicalize};
 use crate::rule::types::TypeEnv;
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
@@ -211,8 +212,17 @@ pub struct AnalyzedRule {
     pub authored: Option<Arc<Authored>>,
     /// The rule's canonical spelling (see
     /// [`canonical`](crate::rule::canonical)), which its identity
-    /// hashes; `None` for a body the notation cannot express.
+    /// hashes, when it was taken as the rule compiled: a rule its writer
+    /// compiles. `None` for a rule the engine writes for itself, whose
+    /// canonical spelling is [`deferred`](Self::deferred).
     pub canonical: Option<Arc<Identity>>,
+    /// The canonical spelling of a rule the engine writes for itself (a
+    /// concept's own rule, a selecting rule), taken on first ask: such a
+    /// rule is built for every concept a query reads and is rarely
+    /// stored, so its compile does not pay for a spelling it may never
+    /// need. Equal for every two analyses, so whether it was taken does
+    /// not decide equality.
+    pub(crate) deferred: Memo<Option<Arc<Identity>>>,
 }
 
 /// A rule body as its author spelled it.
@@ -225,6 +235,29 @@ pub struct Authored {
 }
 
 impl AnalyzedRule {
+    /// The rule's canonical spelling, which its identity hashes and its
+    /// body stores: taken as it compiled, or now, once, for a rule the
+    /// engine writes for itself. `None` only for a body the notation
+    /// cannot express.
+    pub(crate) fn identity_spelling(&self) -> Option<&Arc<Identity>> {
+        if let Some(identity) = &self.canonical {
+            return Some(identity);
+        }
+        self.deferred
+            .get_or_init(|| {
+                let reduce: Vec<(String, ReduceSpec)> = self
+                    .reduce
+                    .iter()
+                    .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
+                    .collect();
+                canonicalize(&self.conclusion, &self.premises, &reduce)
+                    .ok()
+                    .flatten()
+                    .map(|canonical| Arc::new(canonical.identity))
+            })
+            .as_ref()
+    }
+
     /// Build a partial, *unanalyzed* rule for display only, used to
     /// embed an in-progress rule in a compile error. Carries the
     /// conclusion and premises but an empty type env and graph; such a
@@ -238,6 +271,7 @@ impl AnalyzedRule {
             reduce: Vec::new(),
             authored: None,
             canonical: None,
+            deferred: Memo::default(),
         }
     }
 
@@ -614,6 +648,7 @@ pub fn analyze_with(
         reduce: entries,
         authored: None,
         canonical: None,
+        deferred: Memo::default(),
     })
 }
 

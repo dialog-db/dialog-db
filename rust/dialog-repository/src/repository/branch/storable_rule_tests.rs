@@ -222,9 +222,7 @@ async fn inductive_scenario<S: PeerSpace>(
 /// identity.
 async fn implicit_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let rule = DeductiveRule::from(&named("person/name"));
-    let identity = rule
-        .try_this()
-        .ok_or_else(|| anyhow::anyhow!("a concept's own rule has no identity"))?;
+    let identity = rule.this();
 
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;

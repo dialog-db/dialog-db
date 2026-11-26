@@ -197,7 +197,18 @@ pub(crate) fn compile_rule<T: Compile>(
         let rule = Box::new(T::in_progress(conclusion, premises).into());
         return Err(TypeError::ReduceInOpenRule { rule });
     }
-    compile_rule_as::<T>(conclusion, premises, reduce)
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Now)
+}
+
+/// When a compiled rule takes its canonical spelling.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spelling {
+    /// As it compiles: a rule its writer compiles, whose identity
+    /// everything keyed by it asks for.
+    Now,
+    /// On first ask: a rule the engine writes for itself, built for
+    /// every concept a query reads and rarely stored.
+    Deferred,
 }
 
 /// [`compile_rule`] for a rule the engine writes for itself: a
@@ -210,7 +221,7 @@ pub(crate) fn compile_internal<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, Vec::new())
+    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Now)
 }
 
 /// [`compile_internal`] for a selecting rule some of whose fields read a
@@ -221,13 +232,27 @@ pub(crate) fn compile_selective<T: Compile>(
     premises: Vec<Premise>,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, reduce)
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Now)
+}
+
+/// [`compile_selective`] for a concept's own rule, the rule the engine
+/// builds for every concept a query reads: an empty `reduce` for its
+/// implicit rule, the folds of a selecting one otherwise. It takes its
+/// canonical spelling on first ask, since it is rarely stored, and runs
+/// as it was written.
+pub(crate) fn compile_concept<T: Compile>(
+    conclusion: ConceptDescriptor,
+    premises: Vec<Premise>,
+    reduce: Vec<(String, ReduceSpec)>,
+) -> Result<T, TypeError> {
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred)
 }
 
 fn compile_rule_as<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
     reduce: Vec<(String, ReduceSpec)>,
+    spelling: Spelling,
 ) -> Result<T, TypeError> {
     // A concept with no required (`with`) attributes is
     // unconstructable (see `ConceptDescriptor`'s `TryFrom` /
@@ -375,7 +400,12 @@ fn compile_rule_as<T: Compile>(
     // a query binds the head by them. The narrowed premises are
     // canonicalised and analysed again, which is the same analysis
     // under other names; the authored spelling is kept for display,
-    // and the canonical one is what the body stores.
+    // and the canonical one is what the body stores. A rule the engine
+    // writes for itself takes it on first ask (see
+    // `AnalyzedRule::identity_spelling`), and runs as it was written.
+    if spelling == Spelling::Deferred {
+        return Ok(T::from_analysis(analysis));
+    }
     let analysis = match canonical::canonicalize(
         &conclusion,
         &analysis.premises,

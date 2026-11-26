@@ -29,7 +29,8 @@ use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
 use crate::rule::reference;
 use crate::rule::{
-    Compile, RuleKind, compile_internal, compile_rule, compile_selective, fmt_rule_schema,
+    Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
+    fmt_rule_schema,
 };
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
@@ -315,7 +316,7 @@ impl DeductiveRule {
     /// of writing the body. Its encoding is what the rule's identity
     /// hashes.
     pub fn canonical_descriptor(&self) -> DeductiveRuleDescriptor {
-        match &self.analysis.canonical {
+        match self.analysis.identity_spelling() {
             Some(identity) => {
                 let (when, unless) = split(&identity.premises);
                 DeductiveRuleDescriptor {
@@ -473,9 +474,20 @@ impl DeductiveRule {
     /// are one rule: one entity its facts are stored under, one plan
     /// cache entry, one body memo.
     pub fn try_this(&self) -> Option<Entity> {
+        // A rule the engine writes for itself has an identity too, taken
+        // on first ask through `this()`; what keys a plan, a memo or the
+        // registry by a rule's identity treats it as having none, as it
+        // always has, rather than spell it on every read of a concept.
+        self.analysis.canonical.as_ref()?;
+        self.identity()
+    }
+
+    /// The rule's identity, spelling it canonically first if it was not
+    /// as it compiled.
+    fn identity(&self) -> Option<Entity> {
         self.identity
             .get_or_init(|| {
-                let reference = match &self.analysis.canonical {
+                let reference = match self.analysis.identity_spelling() {
                     Some(identity) => reference::rule(
                         "deduce",
                         &identity.conclusion,
@@ -509,7 +521,7 @@ impl DeductiveRule {
     /// the hash of its bytes, which stays inert until
     /// `Branch::upgrade_rules` re-installs it under its identity.
     pub fn stored_as(&self, entity: &Entity) -> bool {
-        self.try_this().as_ref() == Some(entity)
+        self.identity().as_ref() == Some(entity)
     }
 
     /// The source this head was split from, when it was.
@@ -565,7 +577,7 @@ impl DeductiveRule {
     /// encodable body. Use on the storage path; prefer
     /// [`try_this`](Self::try_this) otherwise.
     pub fn this(&self) -> Entity {
-        self.try_this()
+        self.identity()
             .expect("storable rule must have a content-addressed identity")
     }
 
@@ -812,7 +824,7 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
 
 impl From<&ConceptDescriptor> for DeductiveRule {
     fn from(concept: &ConceptDescriptor) -> Self {
-        compile_internal::<Self>(concept.clone(), concept_premises(concept))
+        compile_concept::<Self>(concept.clone(), concept_premises(concept), Vec::new())
             .expect("Concept should compile")
     }
 }
@@ -862,9 +874,13 @@ impl DeductiveRule {
     ) -> Result<Self, TypeError> {
         let reduce = selective_reduce(concept, derived);
         if reduce.is_empty() {
-            compile_internal::<Self>(concept.clone(), selecting_premises(concept, derived))
+            compile_concept::<Self>(
+                concept.clone(),
+                selecting_premises(concept, derived),
+                Vec::new(),
+            )
         } else {
-            compile_selective::<Self>(
+            compile_concept::<Self>(
                 concept.clone(),
                 selecting_premises(concept, derived),
                 reduce,
