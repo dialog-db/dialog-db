@@ -34,8 +34,10 @@ What this changes for you:
   N facts for F fields over N rows, where it read F x F x N. A segment of
   5 fields over 200 messages reads 1,200 rows where it read 6,000.
 - The rows a query answers do not change.
-- `Subscription::rows_read` is new: the rows the fact scans of a
-  subscription gave to its evaluations so far, to compare across polls.
+- `Subscription::counting` and `Subscription::rows_read` are new: a
+  subscription built with `counting()` counts the rows its fact scans give
+  to its evaluations, to compare across polls. One without it counts
+  nothing and pays nothing, and its `rows_read` is `None`.
 
 Why: a comparison only removes rows and an equality with one side known
 adds none, so a body that holds them still binds one row per entity, and
