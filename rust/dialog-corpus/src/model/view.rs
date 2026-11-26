@@ -91,20 +91,19 @@ impl ValueView<'_> {
     }
 }
 
-/// Checks a stored entity value is one this dialog writes: a URI in its
-/// canonical rendering, holding no whitespace or control character
-/// (which a canonical rendering can still hold in an opaque path, as
-/// `user:a b`, and which an entity's parse refuses). Anything else is a
-/// claim this replica cannot read yet (`CorruptEntry`).
+/// Checks a stored entity value is one this dialog writes
+/// ([`Uri::check_stored`]): anything else is a claim this replica cannot
+/// read yet (`CorruptEntry`).
 pub(crate) fn check_stored_entity(uri: &str) -> Result<(), DialogCorpusError> {
-    Uri::check_written(uri).map_err(|error| corrupt(format!("{error}: {uri:?}")))
+    Uri::check_stored(uri)
+        .map(|_| ())
+        .map_err(|error| corrupt(format!("{error}")))
 }
 
 /// The entity a stored entity value names, checked as
 /// [`check_stored_entity`] checks it.
 pub(crate) fn stored_entity(uri: &str) -> Result<crate::Entity, DialogCorpusError> {
-    check_stored_entity(uri)?;
-    crate::Entity::try_from(Uri::stored_unchecked(uri)).map_err(|error| corrupt(format!("{error}")))
+    crate::Entity::from_stored(uri).map_err(|error| corrupt(format!("{error}")))
 }
 
 fn corrupt(reason: String) -> DialogCorpusError {

@@ -20,7 +20,6 @@ use crate::{
     Binding, Cardinality, DynamicAttributeQuery, Entity, EvaluationError, JoinKey, Match, Term,
     Value, merge_join,
 };
-use dialog_capability::identity::Uri;
 use dialog_corpus::encode_value_owned;
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
@@ -267,44 +266,52 @@ fn abbreviate_text(text: &str) -> String {
     }
 }
 
-/// An entity whose URI is not the canonical rendering of itself, as a
-/// peer that does not normalize could store one: `Uri::stored_unchecked`
-/// adopts the string as it is.
-fn uncanonical(uri: &str) -> Value {
-    Value::Entity(Entity::try_from(Uri::stored_unchecked(uri)).expect("any string has key bytes"))
+/// An entity value `stored` in place of `written`, which is as long: a
+/// string no entity of this dialog holds, as a writer this release does
+/// not control could store it.
+struct Foreign {
+    the: &'static str,
+    written: &'static str,
+    stored: &'static [u8],
 }
 
-/// Stores each `(the, value)` on an entity of its own as raw index
-/// entries, as a writer this release does not control would: a commit
-/// of this release refuses an entity value it would not read back, so
-/// the bytes go in as they are.
+/// Stores each claim of `foreign` on an entity of its own as raw index
+/// entries, its value's bytes replaced in every key: no entity of this
+/// release holds the stored string, so the bytes go in as they are.
 async fn store_foreign(
     branch: &Branch,
     operator: &Operator,
-    facts: Vec<(&str, Value)>,
+    foreign: Vec<Foreign>,
 ) -> anyhow::Result<()> {
     let manifest = dialog_search_tree::Manifest::default();
     let mut entries = Vec::new();
-    for (the, is) in facts {
+    for Foreign {
+        the,
+        written,
+        stored,
+    } in foreign
+    {
+        anyhow::ensure!(written.len() == stored.len(), "same length");
         let fact = dialog_corpus::Fact {
             the: the.parse()?,
             of: Entity::new()?,
-            is,
+            is: Value::Entity(written.parse()?),
             cause: None,
         };
         let datum = dialog_corpus::State::Added(dialog_corpus::Datum::for_fact(&fact));
-        entries.push((
+        for key in [
             dialog_corpus::EntityKey::from_fact(&fact, &manifest).into_key(),
-            datum.clone(),
-        ));
-        entries.push((
             dialog_corpus::AttributeKey::from_fact(&fact, &manifest).into_key(),
-            datum.clone(),
-        ));
-        entries.push((
             dialog_corpus::ValueKey::from_fact(&fact, &manifest).into_key(),
-            datum,
-        ));
+        ] {
+            let mut bytes = key.as_ref().to_vec();
+            let at = bytes
+                .windows(written.len())
+                .position(|window| window == written.as_bytes())
+                .ok_or_else(|| anyhow::anyhow!("the key holds the value's bytes"))?;
+            bytes[at..at + stored.len()].copy_from_slice(stored);
+            entries.push((dialog_corpus::Key::from(bytes), datum.clone()));
+        }
     }
     branch.commit_entries(entries).perform(operator).await?;
     Ok(())
@@ -344,7 +351,11 @@ async fn an_uncanonical_entity_value_is_passed_over_in_place_and_eagerly() -> an
     store_foreign(
         &branch,
         &operator,
-        vec![("link/to", uncanonical("User:bob"))],
+        vec![Foreign {
+            the: "link/to",
+            written: "user:bob",
+            stored: b"User:bob",
+        }],
     )
     .await?;
     let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
@@ -375,7 +386,11 @@ async fn an_entity_value_that_is_no_uri_is_passed_over_in_place_and_eagerly() ->
     store_foreign(
         &branch,
         &operator,
-        vec![("link/to", uncanonical("not a uri"))],
+        vec![Foreign {
+            the: "link/to",
+            written: "not:a-uri",
+            stored: b"not a uri",
+        }],
     )
     .await?;
     let source = TestEnv::new(&branch, &operator, RuleRegistry::new());

@@ -767,25 +767,8 @@ impl FactView {
                         super::spilled_value_view(parts.value_type, bytes)
                     }
                 };
-                // An entity whose stored URI is its canonical rendering
-                // reads as stored: `to_owned`'s parse renders it
-                // unchanged. That parse also refuses whitespace and
-                // controls, which a canonical rendering can still hold
-                // in an opaque path ("user:a b"), so they are checked
-                // apart.
-                let value = match value {
-                    Ok(super::ValueView::Entity(uri))
-                        if uri
-                            .chars()
-                            .any(|c| c.is_ascii_whitespace() || c.is_control())
-                            || Uri::check_stored(&uri).is_err() =>
-                    {
-                        None
-                    }
-                    Ok(view) => Some(view),
-                    Err(_) => None,
-                };
-                let Some(value) = value else {
+                // The decode checks an entity value as `to_owned` would.
+                let Ok(value) = value else {
                     return self.checked_as_owned().map(Checked::Whole);
                 };
                 (
@@ -897,10 +880,10 @@ impl CheckedRow {
         }
     }
 
-    /// The entity, materialized. Skips the URI check `checked` made.
+    /// The entity, materialized: the check the row was built under admits
+    /// it, so it materializes, as the attribute and value do.
     pub fn entity(&self) -> Entity {
-        Entity::try_from(Uri::stored_unchecked(self.of_str()))
-            .expect("a checked row's entity materializes")
+        Entity::from_stored(self.of_str()).expect("a checked row's entity materializes")
     }
 
     /// The attribute, materialized.

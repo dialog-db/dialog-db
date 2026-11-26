@@ -14,29 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
-### A write refuses an entity this dialog would not read back
+### No entity can be built that this dialog would not read back
 
 [#890](https://github.com/dialog-db/dialog-db/pull/890)
 
-Every way of building an `Entity` checks that it is a URI in its
-canonical rendering, save `Uri::stored_unchecked`, which adopts a string
-as it is. An entity built through it as `Ref:qq` (whose canonical
-rendering is `ref:qq`) or holding whitespace was written, as the entity
-of a claim or as its value, and stored a claim no read takes back as
-stored. A commit now refuses it.
+An entity this dialog stores is a URI in its canonical rendering, holding
+no whitespace or control character. A parse renders what it is given and
+refuses whitespace and controls. `Uri::stored_unchecked` adopted a string
+as it was, and the check of a stored string admitted whitespace, which a
+canonical rendering can still hold in an opaque path (`user:a b`): so a
+read could yield an entity a parse refuses, and a write of it stored a
+claim no read takes back as stored. Now one check decides what is
+stored, `Uri::check_stored`, and it refuses whitespace and controls. It
+returns a `Checked` proof, which only it makes, and `Uri::from_checked`
+adopts the string from that proof. `Uri::stored_unchecked` is gone.
 
 What this changes for you:
 
-- An assertion or a retraction whose entity, or whose entity value, is
-  not a URI in its canonical rendering, or holds whitespace or a
-  control character, fails the commit with
-  `CommitError::Fact(DialogCorpusError::InvalidEntity(_))`, and nothing
-  is written.
-- `Uri::stored_unchecked` is hidden from the documentation: it is for a
-  string already checked.
+- A stored claim whose entity, or whose entity value, holds whitespace
+  or a control character is a claim this replica cannot read, as an
+  uncanonical one already was. Every read passes it over: a scan, a
+  cardinality-one read and a lookup by value answer the other claims and
+  do not fail. Before, a read yielded the entity as stored.
+- `Uri::check_stored` returns `Result<Checked<'_>, IdentityError>`
+  instead of `Result<(), IdentityError>`, and refuses whitespace and
+  controls as `IdentityError::CorruptEntry`; so do `Uri::from_stored` and
+  `Entity::from_stored`.
+- `Uri::stored_unchecked` is removed. `Uri::from_checked` takes its place
+  for a string `Uri::check_stored` admitted.
+- No commit refuses an entity it is handed: every `Entity` is one this
+  dialog reads back, so the write checks nothing.
 
-Why: anything this dialog would not read back is refused when it is
-written, not left for every reader to meet.
+Why: what a read yields should be what a write may store, decided by one
+check that cannot be skipped, rather than a second check at every write
+for entities a read should never have built.
 
 ### A body variable used once is a blank in a rule's identity
 
@@ -1821,10 +1832,15 @@ and names the rule.
 
 ### Compatibility and migration
 
-- A write of an entity this dialog would not read back: nothing stored
-  changes and nothing is rewritten. Such an entity could only come from
-  `Uri::stored_unchecked`; a write of one that an older release stored
-  now fails, and what is already stored is read as it was.
+- An entity holding whitespace or a control character: nothing stored is
+  rewritten. A claim another writer stored with one, as its entity or as
+  its entity value, is passed over by every read of this release, where
+  an older release read it as stored. This dialog never wrote one through
+  a parse, so a replica holds one only from such a writer, and keeps it:
+  a cardinality-one write evicts it only when it shares the written
+  claim's cell, which for an entity column it cannot, since no entity
+  names its key bytes. What this release writes, an older release reads.
+  Nothing for an embedder to run.
 - A body variable used once is a blank: what a rule hashes changes, so
   a rule with such a variable has another entity, and nothing stored is
   rewritten until the embedder runs the upgrade. A body in format 4 or

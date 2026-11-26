@@ -124,8 +124,6 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
-mod canonical_tests;
-#[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
 mod head_type_tests;
