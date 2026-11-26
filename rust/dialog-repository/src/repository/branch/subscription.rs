@@ -238,6 +238,21 @@ impl Demand {
         }))
     }
 
+    /// `rows`, a read of a fact scan with the layer of each row, counting each
+    /// row that it gives, as [`counting`](Self::counting) does.
+    pub(crate) fn counting_layered<'a>(
+        &self,
+        rows: dialog_corpus::Layered<'a>,
+    ) -> dialog_corpus::Layered<'a> {
+        let count = Arc::clone(&self.rows);
+        dialog_corpus::Layered {
+            layers: rows.layers,
+            rows: Box::pin(futures_util::StreamExt::inspect(rows.rows, move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+            })),
+        }
+    }
+
     /// The rows that a fact scan gave so far.
     pub(crate) fn rows_read(&self) -> usize {
         self.rows.load(Ordering::Relaxed)

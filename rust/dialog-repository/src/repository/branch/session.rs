@@ -33,7 +33,7 @@ use dialog_query::{Claim, DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
 use futures_util::future::try_join_all;
-use futures_util::{StreamExt, TryStreamExt as _, stream};
+use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::sync::OnceLock;
 use std::sync::{Arc, LazyLock};
@@ -1058,15 +1058,6 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
-    /// `rows`, counted into the demand's rows read when a subscription
-    /// records this read, and as they are otherwise.
-    fn counted(&self, rows: FactStream<'a>) -> FactStream<'a> {
-        match &self.demand {
-            Some(demand) => demand.counting(rows),
-            None => rows,
-        }
-    }
-
     /// Note a rule-discovery read: recorded as rule demand when
     /// recording is on, and kept so a rule set assembled from it can
     /// replay it for a later subscription.
@@ -1228,6 +1219,15 @@ impl<'a> Provider<Select<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<FactStream<'a>, DialogCorpusError>> {
+        // A read a subscription records counts its rows into the
+        // subscription's demand. Every other read answers as it is.
+        if let Some(demand) = &self.demand {
+            let demand = demand.clone();
+            return Resume::later(
+                self.select::<Bare>(input)
+                    .map(move |rows| rows.map(|rows| demand.counting(rows))),
+            );
+        }
         Resume::later(self.select::<Bare>(input))
     }
 }
@@ -1239,6 +1239,13 @@ impl<'a> Provider<SelectIn<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<Layered<'a>, DialogCorpusError>> {
+        if let Some(demand) = &self.demand {
+            let demand = demand.clone();
+            return Resume::later(
+                self.select::<Named>(input)
+                    .map(move |rows| rows.map(|rows| demand.counting_layered(rows))),
+            );
+        }
         Resume::later(self.select::<Named>(input))
     }
 }
@@ -1592,16 +1599,8 @@ impl<'a> QueryEnv<'a> {
                         .collect()
                 };
             if !A::NAMED {
-                let merged = merge_grouped(streams, manifest, format.keys);
-                return Ok(A::rows(self.counted(merged)));
+                return Ok(A::rows(merge_grouped(streams, manifest, format.keys)));
             }
-            let streams = match &self.demand {
-                Some(_) => streams
-                    .into_iter()
-                    .map(|stream| self.counted(stream))
-                    .collect(),
-                None => streams,
-            };
             // The layers in the streams' order: the groups are gathered in
             // another order than they are merged in.
             layers.sort_by_key(|(group, _)| *group);
