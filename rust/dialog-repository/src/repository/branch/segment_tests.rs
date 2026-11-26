@@ -1107,3 +1107,185 @@ async fn it_answers_nothing_when_bounds_cross_over_a_session_store() -> Result<(
     assert_eq!(rows, Vec::<String>::new());
     Ok(())
 }
+
+/// The rule and the query of a head of one text field, `name`, that reads
+/// `the` of each entity under `comparisons`.
+fn text_rule(the: &str, comparisons: &[(&str, Json)]) -> Result<(DeductiveRule, ConceptQuery)> {
+    let head = format!("{}/name", fresh_head());
+    let name = json!({ "?": { "name": "name" } });
+    let mut when = vec![json!({
+        "assert": { "with": { "name": { "the": the, "as": "text:" } } },
+        "where": { "this": { "?": { "name": "this" } }, "name": name.clone() }
+    })];
+    for (operator, literal) in comparisons {
+        when.push(json!({ "assert": operator, "where": { "of": name.clone(), "with": literal } }));
+    }
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "name": { "the": head, "as": "text:" } } },
+        "when": when,
+    }))?;
+    let predicate: ConceptDescriptor =
+        serde_json::from_value(json!({ "with": { "name": { "the": head, "as": "text:" } } }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("name".into(), Term::var("name"));
+    Ok((descriptor.compile()?, ConceptQuery { predicate, terms }))
+}
+
+/// A claim this replica cannot read yet takes no part in its cell's election,
+/// so a range that finds it, newer or older than a readable claim of the
+/// cell, answers what a read of the whole cell answers: the readable claim.
+#[dialog_common::test]
+async fn it_answers_as_a_full_read_where_a_range_meets_a_claim_it_cannot_read() -> Result<()> {
+    use super::undecodable_tests::{ITEM, claim, next_version, undecodable};
+    use dialog_corpus::Instruction;
+    use futures_util::stream;
+
+    for newer in [true, false] {
+        let (branch, operator) = opened(0, 0).await?;
+        // A head, so the bad claim's commit has a version to stand at.
+        branch
+            .commit(stream::iter(vec![Instruction::Assert(
+                claim("item/kind", Value::String("box".into()))?,
+                Cardinality::One,
+            )]))
+            .perform(&operator)
+            .await?;
+        let readable = |cardinality| -> Result<Instruction> {
+            Ok(Instruction::Assert(
+                claim("item/name", Value::String("kim".into()))?,
+                cardinality,
+            ))
+        };
+        if newer {
+            branch
+                .commit(stream::iter(vec![readable(Cardinality::One)?]))
+                .perform(&operator)
+                .await?;
+        }
+        // Text whose bytes are not UTF-8, and sort above every readable name.
+        branch
+            .commit(stream::iter(Vec::<Instruction>::new()))
+            .with_entries(undecodable(
+                &claim("item/name", Value::String("QZ".into()))?,
+                b"QZ",
+                b"\xff\xfe",
+                &next_version(&branch)?,
+            )?)
+            .perform(&operator)
+            .await?;
+        if !newer {
+            branch
+                .commit(stream::iter(vec![readable(Cardinality::Many)?]))
+                .perform(&operator)
+                .await?;
+        }
+        let all = polled_names(&branch, &operator, text_rule("item/name", &[])?).await?;
+        let ranged = polled_names(
+            &branch,
+            &operator,
+            text_rule("item/name", &[(">=", json!("a"))])?,
+        )
+        .await?;
+        assert_eq!(all, vec![format!("{ITEM} kim")], "newer: {newer}");
+        assert_eq!(ranged, all, "newer: {newer}");
+    }
+    Ok(())
+}
+
+/// What a live query of one text field answers first, in a fixed text form.
+async fn polled_names(
+    branch: &Branch,
+    operator: &Operator,
+    (rule, query): (DeductiveRule, ConceptQuery),
+) -> Result<Vec<String>> {
+    let mut subscription = subscribed(branch, operator, vec![rule], query).await?;
+    let delta = first_poll(&mut subscription, operator).await?;
+    let mut rows = delta
+        .asserted
+        .iter()
+        .map(|row| Ok(format!("{} {}", row.entity(), row.get::<String>("name")?)))
+        .collect::<Result<Vec<_>>>()?;
+    rows.sort();
+    Ok(rows)
+}
+
+/// The rows a first read of a number field under `kind` and `comparisons`
+/// takes from the store, and what it answers.
+async fn number_read(
+    branch: &Branch,
+    operator: &Operator,
+    kind: &str,
+    comparisons: &[(&str, Json)],
+) -> Result<(Vec<String>, usize)> {
+    let (rule, query) = number_rule(Some(kind), comparisons)?;
+    let mut subscription = subscribed(branch, operator, vec![rule], query).await?;
+    let delta = first_poll(&mut subscription, operator).await?;
+    let mut rows: Vec<String> = delta
+        .asserted
+        .iter()
+        .map(|row| format!("{} {:?}", row.entity(), row.get::<Numeric>("number")))
+        .collect();
+    rows.sort();
+    Ok((rows, subscription.rows_read()))
+}
+
+/// A kind that can round or narrow a number takes no range, so a read of
+/// `float:32`, `float:` or `natural:16` with a comparison scans the field as
+/// a read with none does, and answers the rows the comparison keeps. A plain
+/// `natural:` takes the range and reads fewer.
+#[dialog_common::test]
+async fn it_reads_a_kind_that_rounds_without_a_range() -> Result<()> {
+    let (branch, operator) = opened(1, 60).await?;
+    for kind in ["float:32", "float:", "natural:16"] {
+        let (all, all_read) = number_read(&branch, &operator, kind, &[]).await?;
+        let (ranged, ranged_read) = number_read(
+            &branch,
+            &operator,
+            kind,
+            &[(">=", json!(10)), ("<", json!(20))],
+        )
+        .await?;
+        assert_eq!(all.len(), 60, "{kind}");
+        assert_eq!(ranged.len(), 10, "{kind}");
+        assert_eq!(ranged_read, all_read, "{kind} reads the whole field");
+    }
+    let (_, all_read) = number_read(&branch, &operator, "natural:", &[]).await?;
+    let (ranged, ranged_read) = number_read(
+        &branch,
+        &operator,
+        "natural:",
+        &[(">=", json!(10)), ("<", json!(20))],
+    )
+    .await?;
+    assert_eq!(ranged.len(), 10);
+    assert!(
+        ranged_read < all_read,
+        "natural: takes the range, {ranged_read} against {all_read}"
+    );
+    Ok(())
+}
+
+/// One number held as two types, 160 and 160.0, is one value, and its cell
+/// elects the narrowest type. A range finds both claims, and answers the one
+/// row a read with no range answers, under every type that reads both.
+#[dialog_common::test]
+async fn it_answers_a_number_held_as_two_types_as_a_full_read_does() -> Result<()> {
+    let (branch, operator) = opened(0, 0).await?;
+    number_claim(&branch, &operator, "message:a", Value::Float(160.0)).await?;
+    number_claim(&branch, &operator, "message:a", Value::UnsignedInt(160)).await?;
+    number_claim(&branch, &operator, "message:b", Value::UnsignedInt(161)).await?;
+    number_claim(&branch, &operator, "message:b", Value::Float(161.0)).await?;
+    for kind in [None, Some("number:"), Some("float:")] {
+        let all = number_rows(&branch, &operator, number_rule(kind, &[])?).await?;
+        let ranged = number_rows(
+            &branch,
+            &operator,
+            number_rule(kind, &[(">=", json!(150)), ("<", json!(170))])?,
+        )
+        .await?;
+        assert_eq!(all.len(), 2, "{kind:?}");
+        assert_eq!(ranged, all, "{kind:?}");
+    }
+    Ok(())
+}
