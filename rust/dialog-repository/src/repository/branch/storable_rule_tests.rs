@@ -24,7 +24,9 @@ use dialog_corpus::{Entity, Fact, Selector, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::query::AttributeQuery;
+use dialog_query::migration::{Rewritten, rewrite_body};
 use dialog_query::query::Output as _;
+use dialog_query::rule::body::{TERMS_FORMAT, format_of};
 use dialog_query::{
     ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters,
     Premise, Term, the,
@@ -286,4 +288,98 @@ async fn it_stores_a_concepts_own_rule_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     implicit_scenario(&session, &peer).await
+}
+
+/// Every rule body an earlier build stored, as the transaction fixtures
+/// captured them, that compiles here is stored by this one: under its
+/// identity, with a body that decodes to the rule stored there. A body
+/// in an earlier format is rewritten first, as `upgrade_rules` reads it.
+/// A body that is no rule here is named apart: a read through a chain
+/// of relations, which `upgrade_rules` reports unmapped, and a head
+/// typed past what its body binds (`head_type_tests`).
+#[dialog_common::test]
+fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
+    let fixtures = [
+        ("v0.4.0", include_str!("transaction/fixtures/v0.4.0.json")),
+        (
+            "main-120fba8",
+            include_str!("transaction/fixtures/main-120fba8.json"),
+        ),
+        (
+            "main-f8f2655",
+            include_str!("transaction/fixtures/main-f8f2655.json"),
+        ),
+    ];
+    let mut stored = Vec::new();
+    let mut refused = Vec::new();
+    for (fixture, text) in fixtures {
+        let json: serde_json::Value = serde_json::from_str(text).expect("the fixture parses");
+        let rules = json["rules"].as_object().expect("the fixture's rules");
+        for (name, rule) in rules {
+            let facts = rule["facts"].as_array().expect("the rule's facts");
+            for fact in facts {
+                if fact["the"] != "dialog.rule/source" {
+                    continue;
+                }
+                let hex = fact["is"]["bytes"].as_str().expect("a body");
+                let body: Vec<u8> = (0..hex.len())
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
+                    .collect();
+                let case = format!("{fixture} {name}");
+                // An earlier format is rewritten first, as `upgrade_rules` reads it.
+                let body = if format_of(&body).is_some_and(|format| format >= TERMS_FORMAT) {
+                    body
+                } else {
+                    match rewrite_body(&body) {
+                        Ok(Rewritten::Rewritten(rewritten)) => rewritten,
+                        _ => body,
+                    }
+                };
+                if let Ok(rule) = DeductiveRule::decode(&body) {
+                    let identity = rule.this();
+                    let decoded = DeductiveRule::decode(&rule.encode())
+                        .unwrap_or_else(|error| panic!("{case}: the body decodes: {error}"));
+                    assert!(
+                        decoded.stored_as(&identity),
+                        "{case}: stored under its identity"
+                    );
+                    stored.push(case);
+                } else if let Ok(rule) = InductiveRule::decode(&body) {
+                    let identity = rule.this();
+                    let decoded = InductiveRule::decode(&rule.encode())
+                        .unwrap_or_else(|error| panic!("{case}: the body decodes: {error}"));
+                    assert!(
+                        decoded.stored_as(&identity),
+                        "{case}: stored under its identity"
+                    );
+                    stored.push(case);
+                } else {
+                    refused.push(case);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        stored,
+        [
+            "v0.4.0 flag_from_ranked_state",
+            "v0.4.0 salary_from_bonus",
+            "v0.4.0 state_from_raw",
+            "v0.4.0 tag_from_label",
+            "v0.4.0 tagger",
+            "v0.4.0 top_from_salary",
+            "main-120fba8 salary_from_bonus",
+            "main-120fba8 tagger",
+        ],
+        "every fixture rule that compiles here is stored"
+    );
+    assert_eq!(
+        refused,
+        [
+            "v0.4.0 reach_from_contact",
+            "main-f8f2655 text-into-integer"
+        ],
+        "a chain of relations has no spelling here, and the typed head is refused"
+    );
 }

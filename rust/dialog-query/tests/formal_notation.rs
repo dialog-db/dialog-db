@@ -1077,6 +1077,7 @@ fn it_round_trips_ingredient_rule() {
     let reserialized = serde_json::to_value(&def).unwrap();
     let _reparsed: DeductiveRuleDescriptor =
         serde_json::from_value(reserialized.clone()).expect("Round-tripped JSON should parse back");
+    assert_stored(&def);
 
     assert_eq!(reserialized["deduce"]["description"], "An ingredient");
     assert_eq!(reserialized["when"].as_array().unwrap().len(), 3);
@@ -1120,6 +1121,7 @@ fn it_round_trips_rule_with_formula() {
     let reserialized = serde_json::to_value(&def).unwrap();
     let _reparsed: DeductiveRuleDescriptor =
         serde_json::from_value(reserialized.clone()).expect("Round-tripped JSON should parse back");
+    assert_stored(&def);
 
     assert_eq!(reserialized["when"][1]["assert"], "math/sum");
 }
@@ -1215,6 +1217,7 @@ fn it_compiles_valid_rule() {
     });
 
     let def: DeductiveRuleDescriptor = serde_json::from_value(json).unwrap();
+    assert_stored(&def);
     let rule = def.compile().expect("Valid rule should compile");
     assert_eq!(rule.conclusion().with().iter().count(), 2);
 }
@@ -1248,5 +1251,18 @@ fn it_rejects_rule_with_unbound_variable() {
     assert!(
         result.is_err(),
         "Should reject rule where 'age' conclusion variable is unbound"
+    );
+}
+
+/// The rule `def` spells compiles and is stored: under its identity,
+/// with a body that decodes to the rule stored there.
+fn assert_stored(def: &DeductiveRuleDescriptor) {
+    let rule = def.clone().compile().expect("the rule compiles");
+    let identity = rule.this();
+    let decoded =
+        dialog_query::DeductiveRule::decode(&rule.encode()).expect("its stored body decodes");
+    assert!(
+        decoded.stored_as(&identity),
+        "the body decodes to the rule stored under its identity"
     );
 }
