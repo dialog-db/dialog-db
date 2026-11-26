@@ -177,12 +177,15 @@ async fn first_read(
         .publish()
         .perform(operator)
         .await?;
-    let mut subscription = branch.subscribe(segment.query()?);
+    let mut subscription = branch.subscribe(segment.query()?).counting();
     let delta = subscription
         .poll(operator)
         .await?
         .ok_or_else(|| anyhow::anyhow!("the first read answers"))?;
-    Ok((delta.asserted, subscription.rows_read()))
+    let read = subscription
+        .rows_read()
+        .ok_or_else(|| anyhow::anyhow!("a counting subscription counts"))?;
+    Ok((delta.asserted, read))
 }
 
 /// The numbers of `rows`, sorted.
