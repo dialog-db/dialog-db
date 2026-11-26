@@ -134,12 +134,6 @@ pub(crate) fn canonicalize(
             field: field.to_string(),
         });
     }
-    // A body reading an attribute through a raw scan, as a concept's
-    // implicit rule does, has no encoding (see `encode_premise`): it keeps
-    // the spelling it was given, and nothing below is worth building.
-    if premises.iter().any(unencodable) {
-        return Ok(None);
-    }
     // A body variable used once matches what a blank matches and binds
     // nothing anything else reads, so it is spelled as one. Most rules
     // have none, and keep their premises and their variables as given.
@@ -640,21 +634,6 @@ fn without_descriptions(premise: &Premise) -> Premise {
 /// premise and of nothing else, and that orders it and tells it apart
 /// here. Its polarity is tagged apart from an encoded premise's, so the
 /// two never read as one another.
-/// Whether `premise` reads an attribute through a raw scan, which the
-/// formal notation cannot express: [`encode_premise`] gives it no
-/// encoding.
-fn unencodable(premise: &Premise) -> bool {
-    let proposition = match premise {
-        Premise::Assert(proposition) => proposition,
-        Premise::Unless(negation) => &negation.0,
-    };
-    !pattern::holds_shape(proposition)
-        && matches!(
-            proposition,
-            Proposition::Attribute(_) | Proposition::OptionalAttribute(_)
-        )
-}
-
 fn encode_premise(premise: &Premise) -> Option<Vec<u8>> {
     let (tag, proposition) = match premise {
         Premise::Assert(proposition) => (0u8, proposition),

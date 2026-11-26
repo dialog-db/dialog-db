@@ -44,6 +44,7 @@ What this changes for you:
 
 Why: a rule that would not compile is refused when it is asserted, and
 writing its facts by hand is asserting it.
+
 ### A body variable used once is a blank in a rule's identity
 
 [#893](https://github.com/dialog-db/dialog-db/pull/893)

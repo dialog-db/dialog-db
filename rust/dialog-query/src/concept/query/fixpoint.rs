@@ -2144,11 +2144,10 @@ mod tests {
     }
 
     /// "Every installed rule is written in the formal notation." A rule
-    /// whose body scans an attribute raw has no content address: it
-    /// could be neither stored nor set aside by the program analysis,
-    /// so the registry refuses it.
+    /// whose body reads an attribute directly is spelled in it too, so it
+    /// has a content address, and the registry installs it.
     #[dialog_common::test]
-    fn it_refuses_a_rule_with_no_content_address() -> anyhow::Result<()> {
+    fn it_installs_a_rule_reading_an_attribute_directly() -> anyhow::Result<()> {
         let label = ConceptDescriptor::try_from(vec![(
             "label",
             AttributeDescriptor::new(
@@ -2172,17 +2171,15 @@ mod tests {
             ],
         )?;
         assert!(
-            rule.try_this().is_none(),
-            "a raw scan has no content address"
+            rule.try_this().is_some(),
+            "a direct attribute read has a content address"
         );
         let mut registry = RuleRegistry::new();
-        assert!(matches!(
-            registry.register(rule),
-            Err(EvaluationError::RuleWithoutIdentity { .. })
-        ));
-        assert!(
-            registry.acquire(&label)?.installed().is_empty(),
-            "nothing was installed"
+        registry.register(rule)?;
+        assert_eq!(
+            registry.acquire(&label)?.installed().len(),
+            1,
+            "the rule is installed"
         );
         Ok(())
     }
