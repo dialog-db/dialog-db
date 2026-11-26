@@ -14,6 +14,36 @@ says how to cut a release.
 
 ## Unreleased
 
+### A comparison with a constant narrows the scan of a concept's field
+
+A rule that reads a concept and compares one of its fields with a
+constant, such as `segment { number }` over `message` with
+`?number >= 150` and `?number < 170`, read every row of every attribute
+of the concept and let the comparison drop nearly all of them. The scan
+of that field now reads the range of the value index the comparison
+keeps, and the rest of the concept is read for the rows it finds. The
+comparison still filters each row, so the rows a query answers do not
+change.
+
+What this changes for you:
+
+- A segment of 100 rows over 1,000 messages reads 400 rows where it read
+  3,000.
+- A live query of such a rule wakes for a write inside the range and not
+  for one outside it.
+- A field takes the range only when the range cannot change its rows: a
+  required field with no pick or `last`. A field under `max`, `min` or
+  `top`, an optional field, a collection, a field a rule derives, and a
+  field of `float:32`, `float:` or `natural:16`, which can round or narrow
+  a stored number, are read as before.
+- A scan under cardinality many whose value is bounded now says it comes
+  in value order, so it no longer enters a merge join that needs entity
+  order. Two such scans could join wrongly before.
+
+Why: a window of a sorted list paid for every row of the list to show the
+rows of one window.
+
+
 ### A rule with a comparison runs its body once for all its fields
 
 [#901](https://github.com/dialog-db/dialog-db/pull/901)
