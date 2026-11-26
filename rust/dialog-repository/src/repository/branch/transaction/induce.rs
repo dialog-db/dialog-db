@@ -97,9 +97,8 @@ use crate::placement::{
 use crate::repository::archive::erased;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
-use crate::rules::{
-    TriggerFootprint, hydrate, hydrate_inductive, on_attr, reads_attr, source_attr, transient_attr,
-};
+use crate::rules::error::Hydrated;
+use crate::rules::{TriggerFootprint, on_attr, reads_attr, source_attr, transient_attr};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
 use std::slice::from_ref;
@@ -790,17 +789,13 @@ impl<'a> Dispatch<'a> {
         let Some(bytes) = bytes else {
             return Ok(None);
         };
-        if let Some(body) = cache.body(entity, &bytes) {
-            return Ok(Some(body));
-        }
-        Ok(hydrate(&bytes)
-            .ok()
-            // Content-address check: forged bytes stored under a
-            // mismatching entity are inert.
-            .filter(|body| body.stored_as(entity))
-            .inspect(|body| {
-                cache.record_body(entity.clone(), &bytes, body.clone());
-            }))
+        // Judged once and remembered either way: forged bytes stored
+        // under a mismatching entity, and bytes that are no rule here,
+        // are inert.
+        Ok(match cache.judged(entity, &bytes) {
+            Ok(Hydrated::Deductive(body)) => Some(body),
+            _ => None,
+        })
     }
 
     /// Hydrate the inductive rule stored at `entity`:
@@ -840,22 +835,16 @@ impl<'a> Dispatch<'a> {
         let Some(bytes) = bytes else {
             return Ok(None);
         };
-        if let Some(rule) = cache.inductive(entity, &bytes) {
-            return Ok(Some(rule));
-        }
         // Undecodable bytes, or bytes whose content address is not the
         // entity they were stored under, are forged or corrupt entries
         // in the carved-out namespace — inert, like any dangling index
         // entry. This check is what makes the `dialog.rule/*`
-        // reserved-namespace carve-out safe.
-        let Ok(rule) = hydrate_inductive(&bytes) else {
-            return Ok(None);
-        };
-        if !rule.stored_as(entity) {
-            return Ok(None);
-        }
-        cache.record_inductive(entity.clone(), &bytes, rule.clone());
-        Ok(Some(rule))
+        // reserved-namespace carve-out safe. Judged once and remembered
+        // either way.
+        Ok(match cache.judged(entity, &bytes) {
+            Ok(Hydrated::Inductive(rule)) => Some(rule),
+            _ => None,
+        })
     }
 
     /// Whether the concept at `entity` carries the
@@ -1036,8 +1025,19 @@ where
         let spilled = fetch_spilled(&raw_store, &archive, &entry.key)
             .await
             .map_err(|error| CommitError::Induction(format!("watermark spilled: {error:?}")))?;
-        let fact = Fact::from_key_datum_with_value(&entry.key, datum, spilled)
-            .map_err(|error| CommitError::Induction(format!("watermark datum: {error:?}")))?;
+        let fact = match Fact::from_key_datum_with_value(&entry.key, datum, spilled) {
+            Ok(fact) => fact,
+            // A claim this replica cannot read yet induces nothing.
+            Err(dialog_corpus::DialogCorpusError::CorruptEntry(reason)) => {
+                dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
+                continue;
+            }
+            Err(error) => {
+                return Err(CommitError::Induction(format!(
+                    "watermark datum: {error:?}"
+                )));
+            }
+        };
         if induction_ignores(&fact.the.to_string()) {
             continue;
         }
@@ -2040,7 +2040,7 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use crate::Composite;
-    use crate::helpers::test_repo;
+    use crate::helpers::{arrive, test_repo};
     use crate::repository::source::Live;
     use crate::rules::Transient;
     use crate::{Branch, CommitError, RemoteSite, Revision};
@@ -3397,33 +3397,74 @@ mod tests {
     }
 
     /// Forged facts in the carved-out `dialog.rule/*` namespace are
-    /// inert: bytes stored under an entity that is not their content
-    /// address fail the hydration check and never fire — the semantic
-    /// integrity that makes the reserved-namespace carve-out safe.
+    /// refused when a commit here writes them: a rule body stored under
+    /// an entity that is not its content address fails the commit with
+    /// `InvalidRule`, and nothing of it is written.
     #[dialog_common::test]
-    async fn it_ignores_forged_rule_facts() -> Result<()> {
+    async fn it_refuses_to_write_forged_rule_facts() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
 
-        // A real rule body stored under a *wrong* entity, with a
-        // trigger-index entry pointing at it — the shape a buggy or
-        // malicious writer could produce now that dialog.rule/* is
-        // writable.
         let forged: Entity = "rule:forged".parse()?;
         let on: Entity = "on:doc/title".parse()?;
-        branch
+        let before = branch.revision();
+        let refused = branch
             .transaction()
             .assert(
                 dialog_query::the!("dialog.rule/source")
                     .of(forged.clone())
                     .is(tagger().encode()),
             )
-            .assert(dialog_query::the!("dialog.rule/on").of(forged).is(on))
+            .assert(
+                dialog_query::the!("dialog.rule/on")
+                    .of(forged.clone())
+                    .is(on),
+            )
             .commit()
             .publish()
             .perform(&operator)
-            .await?;
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(CommitError::InvalidRule { rule, reason: crate::RuleError::Forged })
+                    if *rule == forged
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(branch.revision(), before, "nothing is written");
+        Ok(())
+    }
+
+    /// Forged facts in the carved-out `dialog.rule/*` namespace that
+    /// arrive from elsewhere are inert: bytes stored under an entity
+    /// that is not their content address fail the hydration check and
+    /// never fire: the semantic integrity that makes the
+    /// reserved-namespace carve-out safe.
+    #[dialog_common::test]
+    async fn it_ignores_forged_rule_facts_that_arrive() -> Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+
+        // A real rule body stored under a *wrong* entity, with a
+        // trigger-index entry pointing at it: the shape a buggy or
+        // malicious writer elsewhere could produce, landed as a pull
+        // lands it.
+        let forged: Entity = "rule:forged".parse()?;
+        let on: Entity = "on:doc/title".parse()?;
+        use dialog_corpus::Statement as _;
+        let mut changes = Changes::new();
+        dialog_query::the!("dialog.rule/source")
+            .of(forged.clone())
+            .is(tagger().encode())
+            .assert(&mut changes);
+        dialog_query::the!("dialog.rule/on")
+            .of(forged)
+            .is(on)
+            .assert(&mut changes);
+        arrive(&branch, &operator, changes).await?;
         branch.refresh(&operator).await?;
 
         let doc: Entity = "doc:1".parse()?;

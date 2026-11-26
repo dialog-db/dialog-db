@@ -50,7 +50,12 @@
 //!   which is what makes the "overlay rule masked by a head-keyed cache"
 //!   bug structurally impossible.
 
+pub(crate) mod error;
+
+use crate::report::Entry;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -83,8 +88,8 @@ use dialog_common::Blake3Hash;
 // rule types themselves; this module re-uses them for its selectors,
 // caches, and dispatch probing.
 pub(crate) use dialog_query::rule::statement::{
-    conclusion_attr, derives_attr, head_entities, invalid_attr, on_attr, quarantined_attr,
-    reads_attr, source_attr,
+    conclusion_attr, derives_attr, error_attr, head_entities, invalid_attr, on_attr,
+    quarantined_attr, reads_attr, source_attr,
 };
 
 /// Whether facts of `the` are rule facts: every `dialog.rule/*` attribute
@@ -103,14 +108,6 @@ pub(crate) fn is_rule_attribute(the: &Relation) -> bool {
 /// committed.
 pub(crate) fn transient_attr() -> Relation {
     the!("dialog.concept/transient").into()
-}
-
-/// Hydrate a compiled [`InductiveRule`] from a `dialog.rule/source` claim
-/// value (the canonical dag-cbor
-/// [`InductiveRuleDescriptor`](dialog_query::rule::inductive::descriptor::InductiveRuleDescriptor)).
-pub(crate) fn hydrate_inductive(source: &[u8]) -> Result<InductiveRule, EvaluationError> {
-    InductiveRule::decode(source)
-        .map_err(|reason| EvaluationError::Store(format!("inductive rule hydrate: {reason}")))
 }
 
 /// [`Statement`] wrapper declaring a concept transient: facts of it are
@@ -157,14 +154,6 @@ pub(crate) fn derives_keys(attribute: &ConceptDescriptor) -> Vec<Entity> {
 /// Selector for `dialog.rule/source of = <rule>` — fetches a rule's body.
 pub(crate) fn source_selector(rule: &Entity) -> Selector<Constrained> {
     Selector::new().the(source_attr()).of(rule.clone())
-}
-
-/// Hydrate a compiled [`DeductiveRule`] from a `dialog.rule/source` claim
-/// value (the canonical dag-cbor [`DeductiveRuleDescriptor`]).
-#[tracing::instrument(skip_all, name = "hydrate_rule")]
-pub(crate) fn hydrate(source: &[u8]) -> Result<DeductiveRule, EvaluationError> {
-    DeductiveRule::decode(source)
-        .map_err(|reason| EvaluationError::Store(format!("rule hydrate: {reason}")))
 }
 
 /// Extract the rule entities from a batch of `dialog.rule/conclusion`
@@ -565,9 +554,14 @@ pub(crate) struct RuleContent {
     /// the reader read itself, so the cache decodes and never answers
     /// whether a rule exists, and forged bytes under a known entity miss
     /// it and fail their content-address check as they would cold.
-    bodies: Cache<(Entity, Blake3Hash), DeductiveRule>,
+    bodies: Cache<BodyKey, DeductiveRule>,
     /// Hydrated inductive bodies, keyed like `bodies`.
-    inductive: Cache<(Entity, Blake3Hash), InductiveRule>,
+    inductive: Cache<BodyKey, InductiveRule>,
+    /// Why a stored body is no rule on this release, keyed like
+    /// `bodies`: what [`judge`](error::judge) found, so a body that did
+    /// not compile is judged once, as one that did. Built on the first
+    /// such body: they are rare, and a cache reserves its room up front.
+    failures: OnceLock<Cache<BodyKey, error::RuleError>>,
     /// A selecting concept's rule and covering rule, keyed by the
     /// concept, the attributes it reads as derived and the one source
     /// rule deriving them (if one). Pure functions of their key, so
@@ -576,21 +570,34 @@ pub(crate) struct RuleContent {
     selecting: Cache<SelectingKey, Selecting>,
 }
 
+/// The most bodies that are no rule a rule content remembers: such a
+/// body reaches a branch only from elsewhere and is rare, so its cache is
+/// built on the first one and kept small, rather than reserved up front
+/// at the size of the others.
+const FAILURES: usize = 64;
+
 impl RuleContent {
-    /// Rule content remembering up to `capacity` entries of each kind:
+    /// Rule content remembering up to `capacity` entries of each kind
+    /// (and, once one is met, at most [`FAILURES`] bodies that are no
+    /// rule):
     /// heads, deductive bodies, inductive bodies and selecting rules.
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             heads: Cache::with_capacity(capacity),
             bodies: Cache::with_capacity(capacity),
             inductive: Cache::with_capacity(capacity),
+            failures: OnceLock::new(),
             selecting: Cache::with_capacity(capacity),
         }
     }
 
     /// How many entries it remembers now, of every kind.
     pub(crate) fn len(&self) -> usize {
-        self.heads.len() + self.bodies.len() + self.inductive.len() + self.selecting.len()
+        self.heads.len()
+            + self.bodies.len()
+            + self.inductive.len()
+            + self.failures.get().map_or(0, Cache::len)
+            + self.selecting.len()
     }
 
     /// How many entries of each kind this content may remember.
@@ -613,6 +620,42 @@ struct Bundle {
     /// What the rule-discovery reads assembling it demanded, recorded
     /// as rule demand for a subscription that reuses it.
     demand: RuleDemand,
+    /// The rules assembling it left out, reported again by every query
+    /// that reuses it: `None` when it left out none, so reusing a set
+    /// that left out nothing copies nothing.
+    skipped: Skipped,
+}
+
+/// The rules an assembled rule set left out: `None` when it left out
+/// none.
+pub(crate) type Skipped = Option<Arc<[Entry]>>;
+
+/// Where a rule body sits in a rule cache: the entity it is stored under
+/// and the hash of its bytes. A cache probes once per read of a body, and
+/// a commit once per body it writes, so the key hashes as little as keeps
+/// it apart: the entity's name once (its derived hash also covers the
+/// key bytes the name determines) and a prefix of the body's hash, which
+/// is uniform already. The entity is hashed in full, by the cache's keyed
+/// hasher: a refused body is remembered under every entity a writer
+/// stores it under, and those entries must not share a bucket. Two keys
+/// are equal only when both halves are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BodyKey(Entity, Blake3Hash);
+
+impl BodyKey {
+    fn of(rule: &Entity, bytes: &[u8]) -> Self {
+        Self(rule.clone(), Blake3Hash::hash(bytes))
+    }
+}
+
+impl Hash for BodyKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write(self.0.as_str().as_bytes());
+        let digest = self.1.as_bytes();
+        let mut prefix = [0u8; 8];
+        prefix.copy_from_slice(&digest[..8]);
+        state.write_u64(u64::from_le_bytes(prefix));
+    }
 }
 
 /// One rule-discovery read: the selector and the manifest it was keyed
@@ -776,7 +819,7 @@ impl RuleCache {
         &self,
         descriptor: &ConceptDescriptor,
         key: &RuleKey,
-    ) -> Option<(ConceptRules, RuleDemand)> {
+    ) -> Option<(ConceptRules, RuleDemand, Skipped)> {
         let inner = self.inner.read();
         let bundle = inner
             .bundles
@@ -785,7 +828,11 @@ impl RuleCache {
             .find(|bundle| bundle.descriptor == *descriptor && bundle.key == *key)?;
         #[cfg(test)]
         self.reused.fetch_add(1, Ordering::Relaxed);
-        Some((bundle.rules.clone(), bundle.demand.clone()))
+        Some((
+            bundle.rules.clone(),
+            bundle.demand.clone(),
+            bundle.skipped.clone(),
+        ))
     }
 
     /// How many spellings of `concept` hold an assembled rule set.
@@ -802,15 +849,16 @@ impl RuleCache {
 
     /// Record the rule set assembled for `descriptor` over layers holding
     /// the rule facts `key` names, with the rule-discovery reads
-    /// assembling it made, replacing one recorded for that spelling
-    /// before, and the oldest spelling of its concept past
-    /// [`SPELLINGS`].
+    /// assembling it made and the rules it left out, replacing one
+    /// recorded for that spelling before, and the oldest spelling of its
+    /// concept past [`SPELLINGS`].
     pub(crate) fn record_bundle(
         &self,
         descriptor: ConceptDescriptor,
         key: RuleKey,
         rules: ConceptRules,
         reads: Vec<RuleRead>,
+        skipped: Vec<Entry>,
     ) {
         let mut inner = self.inner.write();
         let spellings = inner.bundles.entry(descriptor.this()).or_default();
@@ -823,6 +871,7 @@ impl RuleCache {
             descriptor,
             rules,
             demand: RuleDemand::new(reads),
+            skipped: (!skipped.is_empty()).then(|| skipped.into()),
         });
     }
 
@@ -853,19 +902,61 @@ impl RuleCache {
         self.content.selecting.insert(key, selecting);
     }
 
-    /// The body `rule` decoded to from `bytes`, if decoded before.
-    pub(crate) fn body(&self, rule: &Entity, bytes: &[u8]) -> Option<DeductiveRule> {
-        self.content
-            .bodies
-            .get_cached(&(rule.clone(), Blake3Hash::hash(bytes)))
+    /// What the body `bytes` stored under `rule` is on this release, the
+    /// rule or why it is none, from what an earlier read found when one
+    /// found it, and otherwise judged and remembered.
+    pub(crate) fn judged(
+        &self,
+        rule: &Entity,
+        bytes: &[u8],
+    ) -> Result<error::Hydrated, error::RuleError> {
+        let key = BodyKey::of(rule, bytes);
+        if let Some(body) = self.content.bodies.get_cached(&key) {
+            return Ok(error::Hydrated::Deductive(body));
+        }
+        if let Some(body) = self.content.inductive.get_cached(&key) {
+            return Ok(error::Hydrated::Inductive(body));
+        }
+        if let Some(failure) = self
+            .content
+            .failures
+            .get()
+            .and_then(|failures| failures.get_cached(&key))
+        {
+            return Err(failure);
+        }
+        let judged = error::judge(rule, bytes);
+        match &judged {
+            Ok(error::Hydrated::Deductive(body)) => {
+                self.content.bodies.insert(key, body.clone());
+            }
+            Ok(error::Hydrated::Inductive(body)) => {
+                self.content.inductive.insert(key, body.clone());
+            }
+            Err(failure) => {
+                self.content
+                    .failures
+                    .get_or_init(|| Cache::with_capacity(FAILURES))
+                    .insert(key, failure.clone());
+            }
+        }
+        judged
     }
 
-    /// Cache the body `rule` decoded to from `bytes`, once it was checked
-    /// to be stored under its content address.
-    pub(crate) fn record_body(&self, rule: Entity, bytes: &[u8], body: DeductiveRule) {
+    /// Whether `rule` stored as `bytes` was judged no rule before, and
+    /// remembered.
+    #[cfg(test)]
+    pub(crate) fn failure(&self, rule: &Entity, bytes: &[u8]) -> Option<error::RuleError> {
         self.content
-            .bodies
-            .insert((rule, Blake3Hash::hash(bytes)), body);
+            .failures
+            .get()?
+            .get_cached(&BodyKey::of(rule, bytes))
+    }
+
+    /// The body `rule` decoded to from `bytes`, if decoded before.
+    #[cfg(test)]
+    pub(crate) fn body(&self, rule: &Entity, bytes: &[u8]) -> Option<DeductiveRule> {
+        self.content.bodies.get_cached(&BodyKey::of(rule, bytes))
     }
 
     /// The committed trigger footprint if scanned at `head`; `None` if
@@ -910,22 +1001,6 @@ impl RuleCache {
     /// `head`.
     pub(crate) fn record_reads(&self, on: Entity, head: Revision, entities: Vec<Entity>) {
         self.inner.write().reads.insert(on, (head, entities));
-    }
-
-    /// The inductive body `rule` decoded to from `bytes`, if decoded
-    /// before.
-    pub(crate) fn inductive(&self, rule: &Entity, bytes: &[u8]) -> Option<InductiveRule> {
-        self.content
-            .inductive
-            .get_cached(&(rule.clone(), Blake3Hash::hash(bytes)))
-    }
-
-    /// Cache the inductive body `rule` decoded to from `bytes`, once it
-    /// was checked to be stored under its content address.
-    pub(crate) fn record_inductive(&self, rule: Entity, bytes: &[u8], body: InductiveRule) {
-        self.content
-            .inductive
-            .insert((rule, Blake3Hash::hash(bytes)), body);
     }
 
     /// The cached committed transience verdict for `concept` if
@@ -1011,5 +1086,29 @@ mod tests {
             analysis.is_recursive(&node),
             "the step rule's self-reference makes the concept recursive"
         );
+    }
+
+    /// A body a writer stores under many entities is refused under each,
+    /// and each refusal is remembered under its own key. Those keys hash
+    /// apart, so the entries do not share a bucket, however many there
+    /// are: the hash covers the entity, not the body alone.
+    #[test]
+    fn it_keeps_one_body_under_many_entities_in_buckets_of_their_own() {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+        let cache = RuleCache::default();
+        let bytes = [0xff, 0x00];
+        let hasher = BuildHasherDefault::<DefaultHasher>::default();
+        let mut hashes = BTreeSet::new();
+        for index in 0..256 {
+            let entity: Entity = format!("rule:forged-{index}").parse().expect("an entity");
+            assert!(cache.judged(&entity, &bytes).is_err());
+            assert!(
+                cache.failure(&entity, &bytes).is_some(),
+                "a refused verdict is remembered under its entity"
+            );
+            hashes.insert(hasher.hash_one(BodyKey::of(&entity, &bytes)));
+        }
+        assert_eq!(hashes.len(), 256, "every entity's key hashes apart");
     }
 }

@@ -51,6 +51,8 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::error::Error;
+use std::fmt::{Display, Formatter, Result as FmtResult};
 
 /// The latest rule body format this release reads and writes: the one
 /// a rule that holds a pattern is written in.
@@ -67,24 +69,65 @@ struct Envelope<'a, T> {
 }
 
 #[derive(Deserialize)]
-struct Stamped<T> {
+struct Enveloped<T> {
     rule: T,
 }
 
 /// Only the stamp of a body: every other key is skipped.
 #[derive(Deserialize)]
-struct Stamp {
+struct StampField {
     #[serde(default)]
     format: Option<u64>,
+}
+
+/// A stored body with its stamp, read once: whether the bytes are a
+/// dag-cbor map, and the format it names if it names one. Reading the
+/// stamp skips the whole rule, which dag-cbor orders before the `format`
+/// key, so a reader that needs it more than once reads it here and
+/// passes this on. The stamp is held with the bytes it was read from, so
+/// no reader can check one body by another's format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp<'a> {
+    bytes: &'a [u8],
+    format: Option<Option<u64>>,
+}
+
+impl<'a> Stamp<'a> {
+    /// `bytes` with the stamp they carry.
+    pub fn of(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            format: serde_ipld_dagcbor::from_slice::<StampField>(bytes)
+                .ok()
+                .map(|stamp| stamp.format),
+        }
+    }
+
+    /// The bytes the stamp was read from.
+    pub fn bytes(self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// The format the body names, `0` for the bare descriptor the
+    /// release before formats wrote, or `None` when the bytes are no
+    /// dag-cbor map.
+    pub fn format(self) -> Option<u64> {
+        self.format.map(|format| format.unwrap_or(0))
+    }
+
+    /// The format the body's envelope names: `None` for a bare
+    /// descriptor and for bytes that are no dag-cbor map, which decode
+    /// as a bare descriptor or not at all.
+    fn enveloped(self) -> Option<u64> {
+        self.format.flatten()
+    }
 }
 
 /// The format a stored body names, `0` for the bare descriptor the
 /// release before formats wrote, or `None` when the bytes are no
 /// dag-cbor map.
 pub fn format_of(bytes: &[u8]) -> Option<u64> {
-    serde_ipld_dagcbor::from_slice::<Stamp>(bytes)
-        .ok()
-        .map(|stamp| stamp.format.unwrap_or(0))
+    Stamp::of(bytes).format()
 }
 
 /// The format a body is written in: [`FORMAT`] when the rule holds a
@@ -110,29 +153,63 @@ pub(crate) fn encode_as<T: Serialize>(format: u64, rule: &T) -> Option<Vec<u8>> 
 }
 
 /// Refuses a body that holds a pattern in a format that has none: only
-/// format 5 writes one.
-pub(crate) fn check_pattern(bytes: &[u8], held: Option<String>) -> Result<(), String> {
-    match (held, format_of(bytes)) {
-        (Some(pattern), Some(format)) if format < FORMAT => Err(format!(
-            "the rule body is in format {format}, which writes no pattern, and holds the pattern {pattern}"
-        )),
+/// format 5 writes one. `held` names the pattern the rule holds, and is
+/// asked only of a body in an earlier format.
+pub(crate) fn check_pattern(
+    stamp: Stamp<'_>,
+    held: impl FnOnce() -> Option<String>,
+) -> Result<(), String> {
+    match stamp.format() {
+        Some(format) if format < FORMAT => match held() {
+            Some(pattern) => Err(format!(
+                "the rule body is in format {format}, which writes no pattern, and holds the pattern {pattern}"
+            )),
+            None => Ok(()),
+        },
         _ => Ok(()),
     }
 }
 
+/// Why a stored body gives no rule: its bytes are no body this release
+/// reads, or they are one whose descriptor does not compile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BodyError {
+    /// The bytes decode to no descriptor: not dag-cbor, a format this
+    /// release does not read, a spelling it refuses, or a pattern the
+    /// body's format does not write.
+    Undecodable(String),
+    /// The descriptor decodes and does not compile: the analysis refuses
+    /// it, for a type error or a binding it cannot make.
+    IllTyped(String),
+}
+
+impl Display for BodyError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self {
+            BodyError::Undecodable(reason) | BodyError::IllTyped(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl Error for BodyError {}
+
 /// The descriptor a stored body holds, in [`FORMAT`] or any earlier.
+#[cfg(test)]
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
-    let format = serde_ipld_dagcbor::from_slice::<Stamp>(bytes)
-        .ok()
-        .and_then(|stamp| stamp.format);
-    match format {
+    decode_stamped(Stamp::of(bytes))
+}
+
+/// [`decode`] of a body whose stamp is read.
+pub(crate) fn decode_stamped<T: DeserializeOwned>(stamp: Stamp<'_>) -> Result<T, String> {
+    let bytes = stamp.bytes();
+    match stamp.enveloped() {
         None => serde_ipld_dagcbor::from_slice::<T>(bytes),
         Some(format) if format > FORMAT => {
             return Err(format!(
                 "the rule body is in format {format}, and this release reads up to {FORMAT}"
             ));
         }
-        Some(_) => serde_ipld_dagcbor::from_slice::<Stamped<T>>(bytes).map(|body| body.rule),
+        Some(_) => serde_ipld_dagcbor::from_slice::<Enveloped<T>>(bytes).map(|body| body.rule),
     }
     .map_err(|error| format!("dag-cbor decode failed: {error}"))
 }

@@ -14,6 +14,370 @@ says how to cut a release.
 
 ## Unreleased
 
+### A commit refuses a rule body that does not compile here
+
+[#903](https://github.com/dialog-db/dialog-db/pull/903)
+
+A rule installed through the API compiles before it is written, but a
+transaction could also write `dialog.rule/source` as a plain fact, and a
+body that is no rule here landed: inert where it was read, and answered
+under `dialog.rule/error`. A commit now judges every rule body it writes,
+bound for the primary or into a layer, and refuses the first that is no
+rule under the entity it is written under. Nothing of the commit is
+written. A body that arrives from elsewhere (a pull, a merge, another
+implementation) is not judged when it arrives: it stays inert where it
+is read, as before.
+
+What this changes for you:
+
+- New: `CommitError::InvalidRule { rule, reason: RuleError }`. A
+  `match` over `CommitError` with no wildcard arm needs one more arm.
+- A commit that writes a `dialog.rule/source` body that is undecodable,
+  ill-typed, in a format this release does not read as it stands, or
+  stored under an entity it does not hash to now fails with it, where
+  it landed before. That includes a body copied from an earlier
+  release's store into a transaction: land such data the way a pull
+  does, or reinstall the rule through the API.
+- A rule that closes a cycle with the rules a branch holds is not
+  refused: that is a property of the rule set, not of the rule, and it
+  is still set aside where it is read.
+
+Why: a rule that would not compile is refused when it is asserted, and
+writing its facts by hand is asserting it.
+
+### A claim this replica cannot read yet is treated as if it did not exist
+
+[#884](https://github.com/dialog-db/dialog-db/pull/884)
+
+A replica takes claims from writers it does not control, such as another
+implementation it syncs with, and a pull checks no claim's value. Such a
+writer can store a claim this replica cannot read yet: text that is not
+UTF-8, an entity value that is not a URI, or one that is a URI but not
+in its canonical rendering. Reading a cell that held one failed, a
+cardinality-one write to the cell was refused, and an entity stored as
+`Ref:qq` read as `ref:qq`, a value no claim stored. Every read and write
+now treats such a claim as if it were absent, the way a row whose entity
+or attribute column does not read already was.
+
+What this changes for you:
+
+- A cell holding an unread claim answers its readable claims: a
+  cardinality-one read elects among them, so an older readable claim
+  answers where an unread newer one stands, and a cell holding only
+  unread claims answers nothing. A read of every claim, a rule's
+  read, a subscription, an export and induction pass it over. None of
+  them fails on it.
+- An entity value stored in a rendering other than its canonical one is
+  unread: it no longer reads as the entity it would parse to.
+- A cardinality-one write to a cell holding an unread claim of the
+  written value's stratum, read off the claim's key without decoding
+  it, lands and evicts it: its keys are erased and the written claim's
+  record supersedes its version, so every replica that pulls the write
+  evicts it too. An unread claim of another stratum is left in place, as
+  a readable one is. A cardinality-many write or a retraction beside it
+  lands and leaves it in place. A write that changes nothing evicts
+  nothing.
+- A claim whose value type this release does not know has a key that
+  does not parse, so neither its stratum nor its other orderings can be
+  read off it: a cardinality-one write to its cell lands and leaves it
+  in place, and a read of the cell still fails on it.
+- Every claim passed over goes through `dialog_corpus::pass_over`, which
+  logs it (`tracing::warn`) and returns an `Unread` naming its key
+  and why. No query or commit result reports them yet.
+- `FactView::checked_or_passed_over` validates a row as `checked` does,
+  passing over an unread one.
+- A history read (a revision's claims, a claim's lineage) still fails
+  on a record whose value does not read.
+
+Why: a replica cannot refuse what a writer it does not control has
+stored, and must not fail, or answer a value no claim holds, because of
+it.
+
+### A whole number and a float compute as floats
+
+[#892](https://github.com/dialog-db/dialog-db/pull/892)
+
+A formula over a whole number and a float (`math/sum`, `math/difference`,
+`math/product`, `math/quotient`, `math/modulo`) gave no row, with no
+error, and a fold's `sum` over whole numbers and floats in one group
+failed. A read of the number band yields each number as its narrowest
+type, so a rule that compiled met this on the data alone: `3 + 2.5` over
+an untyped or a `number:` read derived nothing. Such a pair now computes
+as floats, each whole number read as the float nearest it, and a `sum`
+over a group mixing them sums as floats. Two whole numbers compute as
+before, a natural and an integer as the integer they make.
+
+What this changes for you:
+
+- `3 + 2.5` is `5.5`, `-5 + 2.5` is `-2.5`, `3 * 2.5` is `7.5`, where
+  each was no row. A field that reads the result through a narrower type
+  reads it as a stored float is read: `natural:` floors `5.5` to `5`.
+- A whole number past `2^53` mixed with a float loses what a float
+  cannot hold: `2^53 + 1` plus `0.5` is `2^53` as a float.
+- `sum` over a group holding whole numbers and floats is the float sum.
+  It failed with "mixed integer and float inputs". The whole numbers sum
+  exactly first and their total meets the floats once: `2^53 + 1`,
+  `-(2^53)` and `0.5` sum to `1.5`. Whole numbers whose total overflows
+  fail the group, as they do without a float.
+- A rule whose two operands are declared of two number types
+  (`natural:` and `float:`) is still refused when it compiles.
+
+Why: a rule that passes analysis must not drop a row because of the type
+a number happened to be read as; computing at the wider precision and
+letting a narrower reader truncate the result is what a stored float
+already gets.
+
+### A query reports the rules it left out, as it runs
+
+[#889](https://github.com/dialog-db/dialog-db/pull/889)
+
+A rule a branch holds that did not compile here works as if it were not
+there (see the entry below on `dialog.rule/error`), and a query whose
+derivation reaches one answered without it and said nothing. A query
+now comes with a report of what it left out. The report is filled as
+the query runs and readable at any point: the rules of a concept are
+assembled before the first row that concept gives, so a report read
+when a row arrives already lists the rules left out of what produced
+it. A report read before the rows are first polled is empty, since
+the query has not run yet. Nothing has to be drained to read it, and
+dropping the query early loses nothing reported. Only rules the
+query's derivation reaches are reported.
+
+What this changes for you:
+
+- `SelectQuery::perform` (a branch's `query().select(..)`) and
+  `TransactionSelectQuery::perform` (a transaction's `query()`) return
+  `dialog_repository::Answered<S>`, a stream of the same rows as
+  before, so code that reads rows is unchanged. Code that named the
+  returned type as `impl Output<..>` still compiles; code that relied
+  on it being exactly the inner stream type does not.
+- New: `Answered::report()`, a `Report` handle; `Report::entries()`,
+  what was reported so far; `Report::stream()`, each entry as it is
+  reported, ending when the query's stream ends or is dropped; and
+  `Answered::try_report()`, which drains the rows and returns them with
+  the report.
+- New: `dialog_repository::Entry`, `#[non_exhaustive]`, with
+  `RuleSkipped { rule, concludes, reason: RuleError }`. `concludes` is
+  the `on:` entity of the relation the rule would have concluded.
+- A rule left out for closing a cycle is reported too, as
+  `RuleError::Cycle`.
+
+Why: a query that answers without a rule it would have used should say
+so, and say it while it runs, not only after every row is read.
+### One number held as two types groups, counts and joins as one
+
+[#888](https://github.com/dialog-db/dialog-db/pull/888)
+
+A fold grouped its rows by the encoding of their key values, counted
+distinct values by their encoding, and a rule's memo of rows looked a
+bound entity up by its encoding, and each encoding tells the types of a
+number apart: `3` and `3.0` made two groups, counted as two distinct
+values, and missed each other in the memo. A variable joined across two
+premises held whichever representation bound it first, so a join
+answered `3` or `3.0` depending on the order the plan ran its premises
+in. Keys, distinct counts and the memo now go by a value's identity, as
+the band keys numbers, and the narrowest type stands for the number, as
+a read of the band yields it: a group of `3` and `3.0` is one group
+keyed `3`, `count-distinct` of them is 1, and a variable bound to both
+holds `3`, whichever came first.
+
+What this changes for you:
+
+- A fold over rows whose group field holds one number as two types gives
+  one row for that number, its key the narrowest type. It gave one row
+  per type.
+- `count-distinct` counts one number held as two types once, folded or
+  run as a subscription steps it.
+- A variable a join binds to one number in two types holds the narrowest
+  of them. It held the first.
+- A fold's rows come out in the order of the new keys, which differs
+  from the order before for groups keyed by more than one value.
+- `Value::narrower` is new: whether a value is a narrower representation
+  of a number than another.
+
+Why: an answer must not depend on the type a number happened to be read
+as, or on the order a plan ran its premises in.
+
+### A rule a branch does not evaluate is answered under `dialog.rule/error`, with its kind
+
+[#883](https://github.com/dialog-db/dialog-db/pull/883)
+
+A rule that does not compile reaches a branch only from elsewhere (a
+replica on another release, another implementation, a writer of raw
+`dialog.rule/*` facts), and works there as if it were not there. Why
+was answered by two relations: `dialog.rule/invalid` for a body this
+release does not read, and `dialog.rule/quarantined` for a rule the
+program analysis sets aside for closing a cycle. Both now come from one
+judgment, `RuleError`, and one more relation answers every such rule:
+`dialog.rule/error`, valued with a diagnostic that begins with its kind.
+A body that decodes and does not type-check is now told apart from
+bytes that are no body.
+
+What this changes for you:
+
+- New: `dialog.rule/error`, answered for every rule a branch holds and
+  does not evaluate, never stored. Its value is `<kind>: <message>`,
+  the kind one of `older`, `newer`, `forged`, `undecodable`,
+  `ill-typed` or `cycle`.
+- New: `dialog_repository::RuleError`, with `code()` and
+  `depends_on_other_rules()` (true for a cycle only, which lifts once a
+  rule of it is retracted).
+- New: `DeductiveRule::read` and `InductiveRule::read`, which return
+  `dialog_query::rule::body::BodyError` (`Undecodable` or `IllTyped`).
+  `decode` is unchanged and returns the same strings.
+- `dialog.rule/invalid` and `dialog.rule/quarantined` answer as before,
+  with one difference: an inductive body stored under an entity it does
+  not hash to is now listed under `dialog.rule/invalid` as forged.
+  Induction already left it out; the relation did not say so.
+- A body that is no rule is judged once per process and remembered, as
+  a body that is one always was. Before, every query that met it
+  decoded it again.
+
+Why: a rule that did not compile is one kind of thing whatever the
+reason, and an embedder should find it, and why, in one place.
+
+### A cardinality-one write succeeds only the claims of its own type
+
+[#882](https://github.com/dialog-db/dialog-db/pull/882)
+
+A value of another type under an attribute is a claim of another
+relation, and a typed read already elects only among the claims its
+type reads (#875). The write side did not follow: asserting a value
+under cardinality one retracted the cell's newest claim of any type, so
+writing `"hello"` where a cell held `3` removed the `3`, and a `natural:`
+reader of the cell lost its value to a write it could not see. A
+cardinality-one write now succeeds only the newest claim of its own
+stratum, and leaves the claims of every other stratum standing. Numbers
+of every type are one stratum, as the band keys them: a float succeeds a
+natural. Every other type is a stratum of its own, and a type's finer
+forms share it: a listed text (`as: [low, high]`), a prefixed text and a
+text are all text, so a write of one succeeds the others.
+
+What this changes for you:
+
+- A cardinality-one assert of a text over a cell holding a number (or a
+  number over a text, an entity over a text, and so on) leaves the other
+  claim standing. It retracted it.
+- A cell under cardinality one can hold one live claim per stratum. A
+  typed read answers the newest claim of its own type; a read through a
+  field of no type elects the newest claim of all, as before.
+- An embedder that changes a cardinality-one value's type (writes an
+  entity where a text was) and expects the old value gone must retract
+  it.
+- Two inductive rules asserting one attribute under cardinality one
+  with values of different types no longer succeed each other: both
+  claims stand.
+
+Why: an attribute's type is part of which relation a claim belongs to,
+so a write must not remove a claim of a relation it does not write.
+
+### Two numbers of one value are equal whatever types they were read as
+
+[#881](https://github.com/dialog-db/dialog-db/pull/881)
+
+A rule's `==` compared two values by type first, so two numbers of one
+value read through different number types were not equal and the row
+was dropped, with no error: `3` read as `natural:` was not `3` read as
+`integer:` or as `float:`, since a typed read gives each number the
+representation of its type. `==` now holds between two numbers of one
+value whatever types they were read as, as the band keys them (`3`,
+`+3` and `3.0` are one number). The same holds where a computed value is
+checked against a constant: a formula's output, and a row of the tree's
+inspection relations.
+
+What this changes for you:
+
+- `==` between numbers of one value read through different number types
+  holds. It was a non-match.
+- Two values of one type, and a number against a value of another type,
+  compare as before.
+- A variable joined across two reads of different number types is still
+  refused when the rule compiles.
+
+### A range predicate orders two numbers of different types by value
+
+[#880](https://github.com/dialog-db/dialog-db/pull/880)
+
+A rule's `<`, `<=`, `>` and `>=` compared two numbers of data only when
+both were of one type, and a pair of different types was a non-match:
+the row was dropped, with no error. A read of the number band yields
+each number as its narrowest type (`3` a natural, `-5` an integer, `2.5`
+a float), whatever type wrote it, so the types two compared numbers
+arrive in depend on the data, and a rule that compiled answered wrongly
+on the data it met: `3 > -5` and `3 > 2.5` did not hold over an untyped
+or a `number:` read, nor `3 > -5` over a `natural:` and an `integer:`
+read. Two numbers of data now order by value, as the band's keys sort
+them, so a bound pushed into the scan and the same bound compared row
+by row keep the same numbers.
+
+What this changes for you:
+
+- A range predicate between two numbers of data holds or not by their
+  value, whatever types they were read as. Rows that were silently
+  dropped now match.
+- A numeric constant no type of the data takes orders against it by
+  value: `?x > 1.5` holds for the natural `3`, and `?x >= -1` for the
+  natural `0`. Both were non-matches, by a pushed range and by the
+  filter alike.
+- A number against a value of another type, and a NaN, are still a
+  non-match.
+
+Why: a rule that passes analysis must not answer wrongly because of the
+type a number happened to be read as.
+
+### One number held as two types elects its narrowest type
+
+[#879](https://github.com/dialog-db/dialog-db/pull/879)
+
+A cardinality-one election between claims that stand equal is broken by
+the hash of the value, which hashes the number and not its type, so it
+could not tell one number held as two types (`5` and `5.0`, `3` and the
+integer `3`, or the two zeros) apart and kept whichever it met first.
+Such a tie now goes to the narrowest type: the natural over the integer
+over the float, and `0.0` over `-0.0`. That is the type a read of the
+number band yields, so a deduced election answers what a stored read of
+the same claims would. It is reachable only for one number in two
+representations: any two values that are not the same number hash
+apart.
+
+What this changes for you:
+
+- A deduced cardinality-one read, and a `last`, `max` or `min` pick,
+  over candidates holding one number as two types at equal standing
+  answers the narrowest type, whatever order the candidates arrive in.
+  It answered whichever came first, or, for a pick, the float for `max`.
+- `Cardinality::newer` and `Cardinality::elect` take the narrowest of
+  such a pair; neither was newer than the other.
+- No stored answer changes. A tree a release before 0.3.0 keyed in
+  per-type bands can hold such a pair in one cell, and every stored read
+  of it met the natural first in key order and kept it; it still
+  answers the natural, as it does once migrated into the band.
+
+Why: an election must not depend on the order it meets its candidates
+in, and the narrowest type is what the band itself reads the number as.
+
+### Two opens of one credential racing both open it
+
+[#878](https://github.com/dialog-db/dialog-db/pull/878)
+
+`OpenCredential::open` loads the credential named, and creates one when
+none is there. When another opener created it between this one's load
+and its create, the create was refused as already there and the open
+failed with `IdentityError::Storage("Space already exists: …")`. It now
+loads the credential the other opener created, once, so two opens of one
+name racing end with one key.
+
+What this changes for you:
+
+- Opening one credential from two tasks or processes at once no longer
+  fails for whichever lost: both get the same key.
+- The tests that open peers in parallel through the test helpers no
+  longer fail now and then with "Space already exists: Temp/custodian-…"
+  (dialog-perf's unit tests among them).
+
+Why: open is the "load it or make it" call. Losing a race to make it is
+not a failure to open it, since what it was asked to open is there.
+
 ### A typed read elects and picks among the values its type reads
 
 [#875](https://github.com/dialog-db/dialog-db/pull/875)
@@ -110,9 +474,11 @@ What this changes for you:
 - `Value::cmp_number` is new: the order of two numbers by value, total
   and deterministic, NaN least, `-0.0` equal to 0, a float past `2^53`
   read as the decimal it prints as, as the band keys it.
-- Two numbers of one value held as two types, such as 3 and 3.0, pick
-  the same one whatever order they arrive in: `max` the float, `min`
-  the natural.
+- Two numbers of one value held as two types, such as 3 and 3.0, are
+  one value to a pick: the newer claim wins, and between claims that
+  stand equal the narrowest type, whatever order they arrive in, for
+  `max` and `min` alike (see "One number held as two types elects its
+  narrowest type").
 - A text, an entity or a listed type picks as before, and a pick over a
   field of no type holding values of several types that are not numbers
   still orders them by type first.
@@ -1431,6 +1797,61 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A commit refusing a rule body that does not compile: nothing stored
+  changes and nothing is rewritten. What a replica already holds stays
+  as it is, inert where it is not a rule here. An older release does
+  not refuse such a write, and what it writes arrives here as before.
+  An embedder runs nothing.
+- A claim this replica cannot read yet: nothing stored is rewritten on
+  upgrade, and no identity moves. A replica that holds one reads its cell
+  as if it were absent; the first cardinality-one write to the cell
+  evicts it, and the write's record, which an older release reads as it
+  reads any record, evicts it on every replica that pulls it. An older
+  release still fails to read the cell until it has the write.
+- A whole number and a float compute as floats: nothing stored or
+  synced changes, no identity moves and nothing is rewritten. A stored
+  rule keeps its identity and now derives the rows its formula dropped;
+  an older release still drops them, so a mixed fleet differs in what
+  such a rule derives until every replica upgrades.
+
+- A query's report: nothing stored or synced changes. An embedder runs
+  nothing.
+- One number held as two types groups, counts and joins as one: nothing
+  stored or synced changes, no identity moves and nothing is rewritten.
+  A fold's groups, a distinct count and a join's binding are computed
+  as a query runs; an older release still splits them, so a mixed fleet
+  differs in what such a query answers until every replica upgrades.
+
+- `dialog.rule/error`: nothing is stored under it and nothing stored
+  changes; it is answered from the rule bodies a branch holds, as
+  `dialog.rule/invalid` and `dialog.rule/quarantined` are. An older
+  release answers nothing under it. An embedder runs nothing.
+
+- A cardinality-one write succeeds only its own type's claims: nothing
+  stored changes shape, no identity moves and nothing is rewritten on
+  upgrade. Every replica already holds at most one live claim per cell,
+  which is one per stratum. What a write retracts differs: an older
+  release retracts the newest claim of any type, this one only of its
+  own. An older release reads what this one writes; its cardinality-one
+  read elects the newest claim of any type and answers nothing when that
+  claim is of another type than its field. A mixed fleet differs in
+  what a cell holds until every writer upgrades: an older writer's
+  write still retracts the claim of another type, and that retraction
+  reaches every replica on sync. Concurrent writes converge on pull
+  whichever replica merges, before and after this change and in a mixed
+  fleet. Upgrade every writer; an embedder runs nothing.
+- Two numbers of one value equal whatever types read them: nothing
+  stored or synced changes, no identity moves and nothing is rewritten.
+  A stored rule keeps its identity and now keeps the rows its `==`
+  dropped between numbers of different types; an older release still
+  drops them, so a mixed fleet differs in what such a rule derives until
+  every replica upgrades.
+- A range predicate between numbers of different types: nothing stored
+  or synced changes, no identity moves and nothing is rewritten. A rule
+  stored before keeps its identity and now keeps the rows its range
+  predicate dropped between numbers of different types; an older
+  release still drops them, so a mixed fleet differs in what such a
+  rule derives until every replica upgrades.
 - A rule's write under cardinality one after the same commit's write
   of the cell: nothing stored changes shape, no identity moves and
   nothing is rewritten on upgrade. What a commit writes differs: one
