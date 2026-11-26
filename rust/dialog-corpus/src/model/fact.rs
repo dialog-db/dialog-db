@@ -880,10 +880,15 @@ impl CheckedRow {
         }
     }
 
-    /// The entity, materialized: the check the row was built under admits
-    /// it, so it materializes, as the attribute and value do.
+    /// The entity, materialized. It checks the stored string again with
+    /// [`Uri::check_stored`], the deterministic check this row passed when
+    /// it was built, so the check cannot fail here: a row exists only for
+    /// an entity column that check admitted.
     pub fn entity(&self) -> Entity {
-        Entity::from_stored(self.of_str()).expect("a checked row's entity materializes")
+        Entity::from_stored(self.of_str()).expect(
+            "Uri::check_stored admitted this entity column when the row was built, \
+             and it is deterministic",
+        )
     }
 
     /// The attribute, materialized.

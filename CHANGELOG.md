@@ -42,8 +42,15 @@ What this changes for you:
   `Entity::from_stored`.
 - `Uri::stored_unchecked` is removed. `Uri::from_checked` takes its place
   for a string `Uri::check_stored` admitted.
-- No commit refuses an entity it is handed: every `Entity` is one this
-  dialog reads back, so the write checks nothing.
+- A parse whose rendering a read would not adopt as stored is refused
+  with `IdentityError::InvalidUri`, by `Uri` and `Entity`'s `from_str`,
+  `TryFrom` and deserialization. `url` renders some inputs to a string
+  its own parse renders otherwise: `file://a/\H:#` renders
+  `file://a/H:#`. Before, such a parse succeeded and its entity was
+  written, and no read took it back.
+- No commit refuses an entity it is handed: the parse check above makes
+  every `Entity` one this dialog reads back, so the write checks
+  nothing.
 
 Why: what a read yields should be what a write may store, decided by one
 check that cannot be skipped, rather than a second check at every write
@@ -1840,7 +1847,9 @@ and names the rule.
   a cardinality-one write evicts it only when it shares the written
   claim's cell, which for an entity column it cannot, since no entity
   names its key bytes. What this release writes, an older release reads.
-  Nothing for an embedder to run.
+  An entity an older release wrote through a parse whose rendering does
+  not read back was already refused by its reads and stays so: this
+  release refuses the parse instead. Nothing for an embedder to run.
 - A body variable used once is a blank: what a rule hashes changes, so
   a rule with such a variable has another entity, and nothing stored is
   rewritten until the embedder runs the upgrade. A body in format 4 or

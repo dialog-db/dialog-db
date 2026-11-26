@@ -347,10 +347,23 @@ impl FromStr for Uri {
         // What is stored is the parser's normalized rendering, not the
         // input string — that is what makes `from_stored`'s canonicality
         // check exact: our own writes always pass it.
+        //
+        // The rendering is kept only if a read would adopt it as stored:
+        // `url` does not render every input to a string its own parse
+        // renders unchanged (`file://a/\H:#` renders `file://a/H:#`,
+        // whose own parse renders otherwise). This is what makes every `Uri`,
+        // and so every `Entity`, one a read takes back as stored, so a
+        // write needs no check of its own.
         let url: Url = s
             .parse()
             .map_err(|error| IdentityError::InvalidUri(format!("{error}")))?;
-        Ok(Uri(String::from(url).into()))
+        let rendering = String::from(url);
+        if let Err(error) = Self::check_stored(&rendering) {
+            return Err(IdentityError::InvalidUri(format!(
+                "{s:?} renders as {rendering:?}, which does not read back: {error}"
+            )));
+        }
+        Ok(Uri(rendering.into()))
     }
 }
 
