@@ -131,3 +131,82 @@ fn a_stored_uri_or_entity_is_refused_unless_canonical() {
     }
     assert!(Entity::from_stored("ref:qq").is_ok());
 }
+
+/// URI shapes, of the fast path's and the parser's alike, including those
+/// whose parse rewrites them.
+const SHAPES: &[&str] = &[
+    "user:alice",
+    "did:key:z6Mkabc",
+    "https://example.com/",
+    "https://example.com",
+    "https://Example.com/",
+    "HTTPS://example.com/",
+    "User:alice",
+    "user:a%20b",
+    "user:",
+    "user:/a/../b",
+    "mailto:a@b",
+    "urn:isbn:0451450523",
+    "file:///tmp/x",
+    "a:\u{e9}",
+    "a:%C3%A9",
+    "x-y.z+w:opaque",
+    "user:a#frag",
+    "user:a?q=1",
+    "web+demo:/.//not-a-host/",
+    "web+demo:/..//not-a-host/",
+    "a:/.//b",
+    "a:/..//b",
+    "a://h/..//b",
+    "a:/a/..//b",
+    "a:/a/%2e%2e//b",
+    "a:/%2e//b",
+    "file://h/..//b",
+    "a:/./b",
+    "a:/.%2E/b",
+    "a:/a/./..//./b",
+    "https://h/a/..//b",
+    "a://[::1]/x",
+    "a://H/x",
+    "a://h:0080/x",
+    "http://h:80/x",
+    "a:\\b",
+    "http:\\\\h\\x",
+    "a:?q#f",
+    "a:#",
+    "a:?",
+    "a:/?",
+    "a://h?",
+    // A Windows drive letter after a host: the parse renders a string
+    // its own parse renders again otherwise.
+    "file://a/\\H:#",
+    "file:/\\aH\\\\E:",
+    "file://--\\/E:",
+];
+
+/// Every URI a parse yields is one a read adopts as stored: the parse's
+/// rendering passes [`Uri::check_stored`], or the parse is refused. A
+/// write needs no check of its own on that account.
+#[dialog_common::test]
+fn every_parsed_uri_reads_back_as_stored() {
+    let mut mismatches = Vec::new();
+    for shape in SHAPES {
+        if let Ok(uri) = Uri::from_str(shape) {
+            if let Err(error) = Uri::check_stored(uri.as_str()) {
+                mismatches.push(format!("{shape:?} parses to {:?}: {error}", uri.as_str()));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+/// A parse whose rendering a read would not adopt is refused as an invalid
+/// URI, by every parsing constructor.
+#[dialog_common::test]
+fn a_parse_whose_rendering_does_not_read_back_is_refused() {
+    let unstable = "file://a/\\H:#";
+    assert!(refused(Uri::from_str(unstable)));
+    assert!(refused(Uri::try_from(unstable.to_string())));
+    assert!(refused(Entity::from_str(unstable)));
+    assert!(refused(Entity::try_from(unstable.as_bytes().to_vec())));
+}
