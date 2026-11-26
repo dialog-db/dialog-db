@@ -118,10 +118,10 @@ struct Rule<'a> {
 }
 
 /// The canonical spelling of a rule concluding `conclusion` from
-/// `premises` and `reduce`. `None` for a body the formal notation
-/// cannot express (one reading an attribute through a raw scan, as a
-/// concept's implicit rule does): such a rule has no encoding, hence
-/// no identity, and keeps the spelling it was given.
+/// `premises` and `reduce`. `None` only if a premise has no wire form,
+/// which no premise a rule compiles with lacks: every one, a direct
+/// attribute read included, has a spelling in the formal notation
+/// (`rule::invariants` pins it).
 pub(crate) fn canonicalize(
     conclusion: &ConceptDescriptor,
     premises: &[Premise],

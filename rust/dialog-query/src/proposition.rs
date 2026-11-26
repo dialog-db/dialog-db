@@ -1,4 +1,4 @@
-mod attribute;
+pub(crate) mod attribute;
 
 use std::fmt;
 

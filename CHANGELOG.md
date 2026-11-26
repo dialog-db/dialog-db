@@ -14,6 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
+### Every rule that compiles is stored, and `this()` and `encode()` are total
+
+A premise that reads an attribute directly (`AttributeQuery`, an
+optional attribute read, ranked or not, with its relation, entity,
+value, cause and layer each a constant, a variable or a blank) had no
+spelling in a stored body. A rule holding one had no identity, could
+not be registered and could not be asserted. It now has a spelling in
+format 5: an `assert` of `the`, `cardinality`, `pick` and `optional`,
+read `where` `of`, `is`, `cause` and `in`. Such a rule has an identity,
+is registered and is stored under it like any other. A concept's own
+rule and its selecting rules spell themselves only when their identity
+or body is asked for, so reading a concept does not pay for a spelling
+it never uses.
+
+What this changes for you:
+
+- `DeductiveRule::try_this`, `DeductiveRule::try_encode`,
+  `InductiveRule::try_this` and `InductiveRule::try_encode` are gone.
+  `this()` and `encode()` return `Entity` and `Vec<u8>` for every rule.
+  `DeductiveRule::compiled_identity()` is the identity of a rule that
+  compiled with its spelling, and `None` for a rule a concept writes
+  for itself whose spelling has not been taken yet: what keys a plan,
+  a memo or the registry's order by identity uses it.
+- `migration::rule_identity_v2` returns `Entity`, not `Option<Entity>`.
+- `EvaluationError::RuleWithoutIdentity` is gone, and
+  `RuleRegistry::register` no longer refuses a rule for having no
+  identity. A `match` over `EvaluationError` naming it loses an arm.
+- A rule whose body reads an attribute directly can be asserted in a
+  transaction and is stored, read back and derives from a branch loaded
+  afresh.
+
+Why: a rule that runs should be a rule that can be written down. A
+rule the API could build and run, but not store or name, was one the
+analysis could not set aside and a replica could not share.
+
 ### A commit refuses a rule body that does not compile here
 
 [#903](https://github.com/dialog-db/dialog-db/pull/903)
@@ -1828,6 +1863,17 @@ and names the rule.
 
 ### Compatibility and migration
 
+- Every rule that compiles is stored: nothing stored is rewritten and no
+  entity moves. No stored body held an attribute read before, a
+  concept's own rule is never stored, and every other rule spells and
+  hashes as it did. New: a rule reading an attribute directly is stored
+  in format 5 under its identity. A build of `main` from before this
+  change reads such a body as undecodable: inert, answered under
+  `dialog.rule/error`, and refused at commit by a build with #903.
+  0.5.0 reads up to format 3, so it judges the body newer. An embedder
+  runs nothing; code calling `try_this`, `try_encode` or
+  `rule_identity_v2`, or matching `RuleWithoutIdentity`, changes as
+  above.
 - A commit refusing a rule body that does not compile: nothing stored
   changes and nothing is rewritten. What a replica already holds stays
   as it is, inert where it is not a rule here. An older release does

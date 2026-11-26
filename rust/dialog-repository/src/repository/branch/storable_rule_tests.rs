@@ -152,13 +152,7 @@ async fn deductive_scenario<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let rule = display_rule()?;
-    let identity = rule
-        .try_this()
-        .ok_or_else(|| anyhow::anyhow!("the rule reading an attribute directly has no identity"))?;
-    assert!(
-        rule.try_encode().is_some(),
-        "the rule reading an attribute directly has a body"
-    );
+    let identity = rule.this();
 
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
@@ -193,9 +187,7 @@ async fn inductive_scenario<S: PeerSpace>(
     peer: &Peer<S>,
 ) -> Result<()> {
     let rule = copy_rule()?;
-    let identity = rule
-        .try_this()
-        .ok_or_else(|| anyhow::anyhow!("the rule reading an attribute directly has no identity"))?;
+    let identity = rule.this();
 
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;

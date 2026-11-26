@@ -142,24 +142,9 @@ impl InductiveRule {
         self.conclusion().apply(parameters)
     }
 
-    /// This rule's stored body, its canonical spelling in the current
-    /// body format, if the body is expressible in formal notation. Mirrors
-    /// [`DeductiveRule::try_encode`](crate::rule::DeductiveRule::try_encode):
-    /// rules built directly from raw [`AttributeQuery`](crate::AttributeQuery)
-    /// premises encode to nothing, because `Proposition`'s
-    /// formal-notation `Serialize` rejects attribute propositions.
-    pub fn try_encode(&self) -> Option<Vec<u8>> {
-        let holds_pattern = pattern::held(self.analysis.premises()).is_some();
-        body::encode(holds_pattern, &self.canonical_descriptor())
-    }
-
-    /// This rule's content-addressed identity, if it has an encodable
-    /// body: `rule:` and the base58 of the merkle reference of its
-    /// canonical spelling (see [`reference`](crate::rule::reference)),
-    /// the same for every spelling of the body. The head is keyed
-    /// `assert!` or `retract!`, so an inductive rule never collides with
-    /// the deductive rule of the same body.
-    pub fn try_this(&self) -> Option<Entity> {
+    /// The rule's identity, from its canonical spelling, or from the
+    /// rule as given should it have none.
+    fn identity(&self) -> Option<Entity> {
         let head = match self.polarity {
             Polarity::Assert => "assert!",
             Polarity::Retract => "retract!",
@@ -186,24 +171,27 @@ impl InductiveRule {
     /// the hash of its bytes, which stays inert until
     /// `Branch::upgrade_rules` re-installs it under its identity.
     pub fn stored_as(&self, entity: &Entity) -> bool {
-        self.try_this().as_ref() == Some(entity)
+        self.this() == *entity
     }
 
-    /// This rule's stored body, panicking if the rule has no
-    /// encodable body. Use on the storage path where the rule is known
-    /// to be storable (concept/formula bodies); prefer
-    /// [`try_encode`](Self::try_encode) otherwise.
+    /// This rule's stored body: its canonical spelling in the current
+    /// body format. Every rule that compiles has one: each premise it
+    /// can hold, a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
-        self.try_encode()
-            .expect("rule body must encode in formal notation")
+        let holds_pattern = pattern::held(self.analysis.premises()).is_some();
+        body::encode(holds_pattern, &self.canonical_descriptor())
+            .expect("every premise a compiled rule holds has a spelling")
     }
 
-    /// Content-addressed identity, panicking if the rule has no
-    /// encodable body. Use on the storage path; prefer
-    /// [`try_this`](Self::try_this) otherwise.
+    /// This rule's content-addressed identity: `rule:` and the base58 of
+    /// the merkle reference of its canonical spelling (see
+    /// [`reference`](crate::rule::reference)), the same for every
+    /// spelling of the body. The head is keyed `assert!` or `retract!`,
+    /// so an inductive rule never collides with the deductive rule of
+    /// the same body. Every rule that compiles has one.
     pub fn this(&self) -> Entity {
-        self.try_this()
-            .expect("storable rule must have a content-addressed identity")
+        self.identity()
+            .expect("every premise a compiled rule holds has a spelling")
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an

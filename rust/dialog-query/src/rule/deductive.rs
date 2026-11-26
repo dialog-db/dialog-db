@@ -27,6 +27,7 @@ pub use crate::premise::Premise;
 use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
+use crate::rule::canonical::{Identity, canonicalize};
 use crate::rule::reference;
 use crate::rule::{
     Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
@@ -61,6 +62,13 @@ pub struct DeductiveRule {
     /// The rule's content-addressed identity, computed on first use:
     /// plan-cache lookups ask for it on every query.
     identity: Memo<Option<Entity>>,
+    /// The canonical spelling of a rule the engine writes for itself (a
+    /// concept's own rule, a selecting rule), taken on first ask: such a
+    /// rule is built for every concept a query reads and is rarely
+    /// stored, so its compile does not pay for a spelling it may never
+    /// need. A rule its writer compiles has its spelling in its
+    /// analysis, and leaves this untaken.
+    deferred: Memo<Option<Arc<Identity>>>,
     /// For a rule re-headed onto one attribute of a source rule's head:
     /// the source rule and which of its operands this head projects, so
     /// every head of the source shares one evaluation of its body.
@@ -86,6 +94,7 @@ impl Compile for DeductiveRule {
         DeductiveRule {
             analysis: Arc::new(analysis),
             identity: Memo::default(),
+            deferred: Memo::default(),
             origin: None,
         }
     }
@@ -94,6 +103,7 @@ impl Compile for DeductiveRule {
         DeductiveRule {
             analysis: Arc::new(AnalyzedRule::in_progress(conclusion, premises)),
             identity: Memo::default(),
+            deferred: Memo::default(),
             origin: None,
         }
     }
@@ -316,7 +326,7 @@ impl DeductiveRule {
     /// of writing the body. Its encoding is what the rule's identity
     /// hashes.
     pub fn canonical_descriptor(&self) -> DeductiveRuleDescriptor {
-        match self.analysis.identity_spelling() {
+        match self.canonical_spelling() {
             Some(identity) => {
                 let (when, unless) = split(&identity.premises);
                 DeductiveRuleDescriptor {
@@ -446,40 +456,46 @@ impl DeductiveRule {
         }
     }
 
-    /// This rule's stored body, if it has one: its canonical spelling
-    /// in the current [body format](crate::rule::body), the same bytes
-    /// for every spelling of the rule, so a rule's body is found by
-    /// encoding the rule.
-    ///
-    /// Returns `None` when the rule body can't be expressed in formal
-    /// notation: the implicit per-descriptor rule and any rule built
-    /// directly from raw [`AttributeQuery`] premises encode to nothing,
-    /// because `Proposition`'s formal-notation `Serialize` rejects
-    /// attribute propositions. Only rules with concept/formula bodies
-    /// (what `rule!:` notation and stored `dialog.rule/*` rules produce)
-    /// have a body.
-    pub fn try_encode(&self) -> Option<Vec<u8>> {
-        let holds_pattern = pattern::held(self.analysis.premises()).is_some();
-        body::encode(holds_pattern, &self.canonical_descriptor())
-    }
-
-    /// This rule's content-addressed identity, if it has an encodable
-    /// body: `rule:` and the base58 of the merkle reference of its
-    /// canonical spelling (see [`reference`](crate::rule::reference)).
-    ///
-    /// `None` for rules with no encodable body (implicit / attribute-query
-    /// rules — see [`try_encode`](Self::try_encode)). A pure function of
-    /// the rule's canonical spelling, so two bodies that differ only in
-    /// what their locals are called or in the order of their premises
-    /// are one rule: one entity its facts are stored under, one plan
-    /// cache entry, one body memo.
-    pub fn try_this(&self) -> Option<Entity> {
-        // A rule the engine writes for itself has an identity too, taken
-        // on first ask through `this()`; what keys a plan, a memo or the
-        // registry by a rule's identity treats it as having none, as it
-        // always has, rather than spell it on every read of a concept.
+    /// This rule's identity, when it took its canonical spelling as it
+    /// compiled: every rule its writer compiles. `None` for a concept's
+    /// own rule, which the engine builds for every concept a query reads
+    /// and which takes its spelling only when [`this`](Self::this) asks.
+    /// What keys a plan, a memo or the order rules are installed in by a
+    /// rule's identity on every read asks this, and leaves such a rule
+    /// unkeyed, as a rule the engine writes for itself always was.
+    pub fn compiled_identity(&self) -> Option<Entity> {
         self.analysis.canonical.as_ref()?;
         self.identity()
+    }
+
+    /// The rule's canonical spelling, which its identity hashes and its
+    /// body stores: taken as it compiled, or now, once, for a rule the
+    /// engine writes for itself. `None` only if canonicalizing fails,
+    /// which it does for no rule that compiled.
+    fn canonical_spelling(&self) -> Option<&Arc<Identity>> {
+        if let Some(identity) = &self.analysis.canonical {
+            return Some(identity);
+        }
+        self.deferred
+            .get_or_init(|| {
+                let analysis = &self.analysis;
+                let reduce: Vec<(String, ReduceSpec)> = analysis
+                    .reduce
+                    .iter()
+                    .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
+                    .collect();
+                canonicalize(&analysis.conclusion, &analysis.premises, &reduce)
+                    .ok()
+                    .flatten()
+                    .map(|canonical| Arc::new(canonical.identity))
+            })
+            .as_ref()
+    }
+
+    /// Whether the rule's deferred spelling was taken.
+    #[cfg(test)]
+    pub(crate) fn spelled(&self) -> bool {
+        self.deferred.is_set()
     }
 
     /// The rule's identity, spelling it canonically first if it was not
@@ -487,7 +503,7 @@ impl DeductiveRule {
     fn identity(&self) -> Option<Entity> {
         self.identity
             .get_or_init(|| {
-                let reference = match self.analysis.identity_spelling() {
+                let reference = match self.canonical_spelling() {
                     Some(identity) => reference::rule(
                         "deduce",
                         &identity.conclusion,
@@ -521,7 +537,7 @@ impl DeductiveRule {
     /// the hash of its bytes, which stays inert until
     /// `Branch::upgrade_rules` re-installs it under its identity.
     pub fn stored_as(&self, entity: &Entity) -> bool {
-        self.identity().as_ref() == Some(entity)
+        self.this() == *entity
     }
 
     /// The source this head was split from, when it was.
@@ -541,7 +557,7 @@ impl DeductiveRule {
     /// two rules, and a built-in rule without an encodable body still
     /// has a key.
     pub fn memo_key(&self) -> Vec<u8> {
-        match self.try_this() {
+        match self.compiled_identity() {
             Some(entity) => [entity.to_string().into_bytes(), self.spelling()].concat(),
             None => (Arc::as_ptr(&self.analysis) as usize)
                 .to_le_bytes()
@@ -558,27 +574,33 @@ impl DeductiveRule {
         if Arc::ptr_eq(&self.analysis, &other.analysis) {
             return true;
         }
-        match (self.try_this(), other.try_this()) {
+        match (self.compiled_identity(), other.compiled_identity()) {
             (Some(a), Some(b)) => a == b,
             _ => self == other,
         }
     }
 
-    /// This rule's stored body, panicking if the rule has no encodable
-    /// body. Use on the storage path where the rule is known to be
-    /// storable (concept/formula bodies). Prefer
-    /// [`try_encode`](Self::try_encode) otherwise.
+    /// This rule's stored body: its canonical spelling in the current
+    /// [body format](crate::rule::body), the same bytes for every
+    /// spelling of the rule, so a rule's body is found by encoding the
+    /// rule. Every rule that compiles has one: each premise it can hold,
+    /// a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
-        self.try_encode()
-            .expect("rule body must encode in formal notation")
+        let holds_pattern = pattern::held(self.analysis.premises()).is_some();
+        body::encode(holds_pattern, &self.canonical_descriptor())
+            .expect("every premise a compiled rule holds has a spelling")
     }
 
-    /// Content-addressed identity, panicking if the rule has no
-    /// encodable body. Use on the storage path; prefer
-    /// [`try_this`](Self::try_this) otherwise.
+    /// This rule's content-addressed identity: `rule:` and the base58 of
+    /// the merkle reference of its canonical spelling (see
+    /// [`reference`](crate::rule::reference)). A pure function of that
+    /// spelling, so two bodies that differ only in what their locals are
+    /// called or in the order of their premises are one rule: one entity
+    /// its facts are stored under, one plan cache entry, one body memo.
+    /// Every rule that compiles has one.
     pub fn this(&self) -> Entity {
         self.identity()
-            .expect("storable rule must have a content-addressed identity")
+            .expect("every premise a compiled rule holds has a spelling")
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an

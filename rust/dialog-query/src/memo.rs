@@ -24,6 +24,12 @@ impl<T> Memo<T> {
     pub(crate) fn get_or_init(&self, init: impl FnOnce() -> T) -> &T {
         self.0.get_or_init(init)
     }
+
+    /// Whether the value was computed, without computing it.
+    #[cfg(test)]
+    pub(crate) fn is_set(&self) -> bool {
+        self.0.get().is_some()
+    }
 }
 
 impl<T> Default for Memo<T> {

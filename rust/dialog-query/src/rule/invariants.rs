@@ -6,10 +6,19 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::Environment;
+use crate::attribute::query::AttributeQuery;
+use crate::attribute::{AttributeDescriptor, Cardinality, Type};
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::PlanCache;
 use crate::concept::query::adornment::Adornment;
+use crate::premise::Premise;
+use crate::proposition::Proposition;
+use crate::proposition::attribute::tests::every_read;
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
+use crate::rule::inductive::InductiveRule;
+use crate::term::Term;
+use crate::{Entity, the};
 use serde_json::{Value, json};
 
 fn compile(json: Value) -> DeductiveRule {
@@ -147,4 +156,117 @@ fn a_plan_is_cached_by_the_working_spelling_it_was_planned_for() {
         other.plan(&scope),
         "the other spelling gets its own plan, not the first's"
     );
+}
+
+/// Each rule is stored: `this()` names it, `encode()` spells it, and
+/// what decodes from the spelling is the rule stored under that name.
+fn assert_stored_deductive(name: &str, rule: &DeductiveRule) {
+    let identity = rule.this();
+    let decoded = DeductiveRule::decode(&rule.encode())
+        .unwrap_or_else(|error| panic!("{name}: the body decodes: {error}"));
+    assert!(
+        decoded.stored_as(&identity),
+        "{name}: the body decodes to the rule stored under its identity"
+    );
+}
+
+fn assert_stored_inductive(name: &str, rule: &InductiveRule) {
+    let identity = rule.this();
+    let decoded = InductiveRule::decode(&rule.encode())
+        .unwrap_or_else(|error| panic!("{name}: the body decodes: {error}"));
+    assert!(
+        decoded.stored_as(&identity),
+        "{name}: the body decodes to the rule stored under its identity"
+    );
+}
+
+/// A concept of one field, `out`, the head every grid rule concludes.
+fn probe() -> ConceptDescriptor {
+    ConceptDescriptor::try_from(vec![(
+        "out",
+        AttributeDescriptor::new(the!("probe/out"), "", Cardinality::Many, None),
+    )])
+    .expect("the probe concept")
+}
+
+/// A grid rule's body: `out` and the relation `the` bound from source
+/// attributes of `this`, beside the read under test. An optional read
+/// of a relation nothing binds does not compile, so the body binds it;
+/// where the read names its relation, `the` is used once and blank.
+fn grid_body(read: Proposition) -> Vec<Premise> {
+    vec![
+        AttributeQuery::new(
+            Term::from(the!("probe.source/relation")),
+            Term::<Entity>::var("this"),
+            Term::var("the"),
+            Term::blank(),
+            Some(Cardinality::Many),
+        )
+        .into(),
+        AttributeQuery::new(
+            Term::from(the!("probe.source/out")),
+            Term::<Entity>::var("this"),
+            Term::var("out"),
+            Term::blank(),
+            Some(Cardinality::Many),
+        )
+        .into(),
+        Premise::Assert(read),
+    ]
+}
+
+/// Every rule reading an attribute directly, in every position and kind
+/// the grid of attribute reads covers, is stored: as a deductive rule,
+/// and as an inductive rule asserting and retracting its head.
+#[dialog_common::test]
+fn every_rule_reading_an_attribute_is_stored_under_its_identity() {
+    for (name, read) in every_read() {
+        let deductive = DeductiveRule::new(probe(), grid_body(read.clone()))
+            .unwrap_or_else(|error| panic!("{name}: compiles as a deductive rule: {error}"));
+        assert_stored_deductive(&format!("deduce {name}"), &deductive);
+        let asserting = InductiveRule::new(probe(), grid_body(read.clone()))
+            .unwrap_or_else(|error| panic!("{name}: compiles as an inductive rule: {error}"));
+        assert_stored_inductive(&format!("assert! {name}"), &asserting);
+        let retracting = InductiveRule::retracting(probe(), grid_body(read))
+            .unwrap_or_else(|error| panic!("{name}: compiles as a retracting rule: {error}"));
+        assert_stored_inductive(&format!("retract! {name}"), &retracting);
+    }
+}
+
+/// Every concept's own rule, and every rule by which it selects its
+/// rows, is stored too, though nothing stores one: a field of either
+/// cardinality, typed or not, alone or beside another field, read from
+/// stored facts or through a rule that derives it.
+#[dialog_common::test]
+fn every_rule_a_concept_writes_for_itself_is_stored_under_its_identity() {
+    let cardinalities = [("one", Cardinality::One), ("many", Cardinality::Many)];
+    let types = [
+        ("text", Some(Type::String)),
+        ("entity", Some(Type::Entity)),
+        ("any", None),
+    ];
+    let mut concepts = Vec::new();
+    for (cardinality_name, cardinality) in cardinalities {
+        for (type_name, content) in types {
+            let name = AttributeDescriptor::new(the!("probe/name"), "", cardinality, content);
+            let tag = AttributeDescriptor::new(the!("probe/tag"), "", Cardinality::Many, None);
+            concepts.push((
+                format!("name {cardinality_name} {type_name}"),
+                ConceptDescriptor::try_from(vec![("name", name.clone())]).expect("a concept"),
+            ));
+            concepts.push((
+                format!("name {cardinality_name} {type_name}, tag"),
+                ConceptDescriptor::try_from(vec![("name", name), ("tag", tag)]).expect("a concept"),
+            ));
+        }
+    }
+    for (name, concept) in concepts {
+        assert_stored_deductive(&format!("own rule of {name}"), &concept.implicit_rule());
+        for (through, derived) in [("stored", false), ("derived", true)] {
+            let selecting =
+                DeductiveRule::selecting(&concept, &|_: &ConceptFieldDescriptor| derived)
+                    .unwrap_or_else(|error| panic!("{name}: selects {through}: {error}"));
+            assert_stored_deductive(&format!("selecting rule of {name}, {through}"), &selecting);
+        }
+    }
 }

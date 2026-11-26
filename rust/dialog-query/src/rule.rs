@@ -402,7 +402,7 @@ fn compile_rule_as<T: Compile>(
     // under other names; the authored spelling is kept for display,
     // and the canonical one is what the body stores. A rule the engine
     // writes for itself takes it on first ask (see
-    // `AnalyzedRule::identity_spelling`), and runs as it was written.
+    // `DeductiveRule::canonical_spelling`), and runs as it was written.
     if spelling == Spelling::Deferred {
         return Ok(T::from_analysis(analysis));
     }

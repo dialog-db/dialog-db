@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::attribute::Relation;
 use crate::optional::OptionalAttributeQuery;
 use crate::selective::Ranking;
-use crate::types::Any;
+use crate::types::{Any, Typed};
 use crate::{AttributeQuery, Cardinality, Entity, Term};
 use dialog_corpus::Cause;
 
@@ -71,7 +71,7 @@ struct Terms {
 
 /// Whether `term` is the blank a read without that term carries, which
 /// the spelling leaves out. A blank carrying a type is spelled.
-fn plain_blank<T: crate::types::Typed>(term: &Term<T>) -> bool
+fn plain_blank<T: Typed>(term: &Term<T>) -> bool
 where
     Term<T>: PartialEq,
 {
@@ -147,7 +147,7 @@ pub(super) enum Read {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -164,7 +164,7 @@ mod tests {
     /// variable, blank or constant, the cause blank or a variable, the
     /// layer blank, a variable or constant, one or many claims, a pick
     /// for a read of one, and optional or not.
-    fn every_read() -> Vec<(String, Proposition)> {
+    pub(crate) fn every_read() -> Vec<(String, Proposition)> {
         let alice: Entity = "id:alice".parse().expect("an entity");
         let layer: Entity = "id:layer".parse().expect("an entity");
         let relations = [

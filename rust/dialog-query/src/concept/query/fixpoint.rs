@@ -2171,7 +2171,7 @@ mod tests {
             ],
         )?;
         assert!(
-            rule.try_this().is_some(),
+            rule.compiled_identity().is_some(),
             "a direct attribute read has a content address"
         );
         let mut registry = RuleRegistry::new();
@@ -2181,6 +2181,49 @@ mod tests {
             1,
             "the rule is installed"
         );
+        Ok(())
+    }
+
+    /// A concept's own rule is spelled canonically only when something
+    /// asks for its identity or its body. A read of the concept asks for
+    /// neither, so it leaves the spelling untaken.
+    #[dialog_common::test]
+    async fn it_reads_a_concept_without_spelling_its_own_rule() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let node = Entity::new()?;
+        branch
+            .transaction()
+            .assert(the!("tree/label").of(node.clone()).is("root".to_string()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let label = ConceptDescriptor::try_from(vec![(
+            "label",
+            AttributeDescriptor::new(
+                the!("tree/label"),
+                "",
+                Cardinality::Many,
+                Some(Type::String),
+            ),
+        )])?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        assert_eq!(
+            pairs_of(&source, &label, "label").await?,
+            vec![(Value::Entity(node), Value::String("root".into()))],
+            "the read answers from the concept's own rule"
+        );
+        let implicit = label.implicit_rule();
+        assert!(
+            implicit.analysis().canonical.is_none(),
+            "the concept's own rule compiled without its spelling"
+        );
+        assert!(!implicit.spelled(), "and the read did not take it");
+        implicit.this();
+        assert!(implicit.spelled(), "asking for its identity does");
         Ok(())
     }
 
