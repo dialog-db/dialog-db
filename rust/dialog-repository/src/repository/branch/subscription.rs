@@ -158,8 +158,10 @@ pub struct Demand {
     /// maintenance for the subscription.
     metadata: Arc<Mutex<BTreeSet<Entity>>>,
     /// The rows that the fact scans of this cover's subscription gave to its
-    /// evaluations so far, whichever cover recorded them.
-    rows: Arc<AtomicUsize>,
+    /// evaluations so far, whichever cover recorded them, when the
+    /// subscription counts them ([`Subscription::counting`]). A
+    /// subscription that does not count wraps no scan.
+    rows: Option<Arc<AtomicUsize>>,
 }
 
 /// The overlay-injected attributes whose values change whenever the
@@ -231,42 +233,21 @@ impl Demand {
         Self::default()
     }
 
-    /// `rows`, a stream of a fact scan that this cover recorded, counting each
-    /// row that it gives.
-    pub(crate) fn counting<'a>(
-        &self,
-        rows: dialog_corpus::FactStream<'a>,
-    ) -> dialog_corpus::FactStream<'a> {
-        let count = Arc::clone(&self.rows);
-        Box::pin(futures_util::StreamExt::inspect(rows, move |_| {
-            count.fetch_add(1, Ordering::Relaxed);
-        }))
+    /// The count of rows this cover's reads add to, when its subscription
+    /// counts them.
+    pub(crate) fn counter(&self) -> Option<&Arc<AtomicUsize>> {
+        self.rows.as_ref()
     }
 
-    /// `rows`, a read of a fact scan with the layer of each row, counting each
-    /// row that it gives, as [`counting`](Self::counting) does.
-    pub(crate) fn counting_layered<'a>(
-        &self,
-        rows: dialog_corpus::Layered<'a>,
-    ) -> dialog_corpus::Layered<'a> {
-        let count = Arc::clone(&self.rows);
-        dialog_corpus::Layered {
-            layers: rows.layers,
-            rows: Box::pin(futures_util::StreamExt::inspect(rows.rows, move |_| {
-                count.fetch_add(1, Ordering::Relaxed);
-            })),
-        }
-    }
-
-    /// The rows that a fact scan gave so far.
-    pub(crate) fn rows_read(&self) -> usize {
-        self.rows.load(Ordering::Relaxed)
+    /// The rows that a fact scan gave so far, when this cover counts them.
+    pub(crate) fn rows_read(&self) -> Option<usize> {
+        self.rows.as_ref().map(|rows| rows.load(Ordering::Relaxed))
     }
 
     /// Takes the count of rows from `earlier`, the cover that this one
     /// replaces, so that the count goes on across evaluations.
     fn counting_on(mut self, earlier: &Demand) -> Self {
-        self.rows = Arc::clone(&earlier.rows);
+        self.rows = earlier.rows.clone();
         self
     }
 
@@ -772,10 +753,19 @@ where
         &self.demand
     }
 
+    /// This subscription, counting the rows that its evaluations read from
+    /// each fact scan, for [`rows_read`](Self::rows_read). A subscription
+    /// that does not count pays nothing for it.
+    pub fn counting(mut self) -> Self {
+        self.demand.rows = Some(Arc::new(AtomicUsize::new(0)));
+        self
+    }
+
     /// The rows that the evaluations of this subscription read so far, from
-    /// each fact scan. A host can compare it across two polls, to measure what
-    /// one evaluation costs.
-    pub fn rows_read(&self) -> usize {
+    /// each fact scan, when it counts them ([`counting`](Self::counting)).
+    /// A host can compare it across two polls, to measure what one
+    /// evaluation costs. `None` for a subscription that does not count.
+    pub fn rows_read(&self) -> Option<usize> {
         self.demand.rows_read()
     }
 

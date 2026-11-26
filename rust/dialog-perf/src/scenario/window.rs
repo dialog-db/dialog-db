@@ -151,6 +151,14 @@ fn outcome(env: &Env, asserted: usize, retracted: usize, read: usize) -> Outcome
     ])
 }
 
+/// The rows `subscription`'s evaluations read so far. Each subscription here
+/// counts them.
+fn read(subscription: &Subscription<ConceptQuery>) -> Result<usize> {
+    subscription
+        .rows_read()
+        .ok_or_else(|| anyhow::anyhow!("a counting subscription counts"))
+}
+
 struct Constant {
     env: Env,
     query: Option<ConceptQuery>,
@@ -167,10 +175,10 @@ impl Prepared for Constant {
                 .query
                 .take()
                 .ok_or_else(|| anyhow::anyhow!("the measured phase runs once"))?;
-            let mut subscription = self.env.branch.subscribe(query);
+            let mut subscription = self.env.branch.subscribe(query).counting();
             let delta = subscription.poll(&self.env.operator).await?;
             let asserted = delta.map(|delta| delta.asserted.len()).unwrap_or(0);
-            Ok(outcome(&self.env, asserted, 0, subscription.rows_read()))
+            Ok(outcome(&self.env, asserted, 0, read(&subscription)?))
         })
     }
 }
@@ -210,7 +218,7 @@ impl Prepared for Joined {
 
     fn measure<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Result<Outcome>> + 'a>> {
         Box::pin(async move {
-            let before = self.subscription.rows_read();
+            let before = read(&self.subscription)?;
             self.env
                 .commit(assert_all(
                     bounds(start(self.size) + WIDTH),
@@ -222,7 +230,7 @@ impl Prepared for Joined {
                 .as_ref()
                 .map(|delta| (delta.asserted.len(), delta.retracted.len()))
                 .unwrap_or((0, 0));
-            let read = self.subscription.rows_read().saturating_sub(before);
+            let read = read(&self.subscription)?.saturating_sub(before);
             Ok(outcome(&self.env, asserted, retracted, read))
         })
     }
@@ -238,7 +246,7 @@ pub async fn joined(size: usize) -> Result<Box<dyn Prepared>> {
     env.install(&[paged]).await?;
     env.commit(assert_all(bounds(start(size)), Cardinality::One))
         .await?;
-    let mut subscription = env.branch.subscribe(query);
+    let mut subscription = env.branch.subscribe(query).counting();
     let initial = subscription.poll(&env.operator).await?;
     anyhow::ensure!(
         initial.is_some_and(|delta| delta.asserted.len() == WIDTH),

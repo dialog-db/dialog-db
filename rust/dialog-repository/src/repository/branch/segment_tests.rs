@@ -190,7 +190,7 @@ async fn first_read(
     let mut subscription =
         subscribed(branch, operator, vec![segment.rule()?], segment.query()?).await?;
     let delta = first_poll(&mut subscription, operator).await?;
-    Ok((delta.asserted, subscription.rows_read()))
+    Ok((delta.asserted, rows_read(&subscription)?))
 }
 
 /// A namespace of its own for the head of a rule that a test builds.
@@ -199,7 +199,8 @@ fn fresh_head() -> String {
     format!("test.segment.h{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// A subscription to `query` on `branch`, once `rules` are installed there.
+/// A subscription to `query` on `branch`, once `rules` are installed there,
+/// counting the rows it reads.
 async fn subscribed(
     branch: &Branch,
     operator: &Operator,
@@ -211,7 +212,7 @@ async fn subscribed(
         transaction = transaction.assert(rule);
     }
     transaction.commit().publish().perform(operator).await?;
-    Ok(branch.subscribe(query))
+    Ok(branch.subscribe(query).counting())
 }
 
 /// The first poll of `subscription`, which always answers.
@@ -223,6 +224,14 @@ async fn first_poll(
         .poll(operator)
         .await?
         .ok_or_else(|| anyhow::anyhow!("the first read answers"))
+}
+
+/// The rows `subscription`'s evaluations read so far. Each subscription of
+/// these tests counts them.
+fn rows_read(subscription: &Subscription<ConceptQuery>) -> Result<usize> {
+    subscription
+        .rows_read()
+        .ok_or_else(|| anyhow::anyhow!("a counting subscription counts"))
 }
 
 /// The numbers of `rows`, sorted.
@@ -544,10 +553,10 @@ async fn it_keeps_a_live_query_correct_over_a_range() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("a new row"))?;
     assert_eq!(numbers(&delta.asserted)?, vec![7]);
 
-    let read = subscription.rows_read();
+    let read = rows_read(&subscription)?;
     added(100)?.commit().publish().perform(&operator).await?;
     assert!(subscription.poll(&operator).await?.is_none());
-    assert_eq!(subscription.rows_read(), read, "the new row reads nothing");
+    assert_eq!(rows_read(&subscription)?, read, "the new row reads nothing");
     Ok(())
 }
 
@@ -1227,7 +1236,7 @@ async fn number_read(
         .map(|row| format!("{} {:?}", row.entity(), row.get::<Numeric>("number")))
         .collect();
     rows.sort();
-    Ok((rows, subscription.rows_read()))
+    Ok((rows, rows_read(&subscription)?))
 }
 
 /// A kind that can round or narrow a number takes no range, so a read of
