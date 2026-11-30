@@ -39,6 +39,10 @@ What this changes for you:
 - A scan under cardinality many whose value is bounded now says it comes
   in value order, so it no longer enters a merge join that needs entity
   order. Two such scans could join wrongly before.
+- `dialog_corpus::ValueBound` has a new field, `narrowing`, and
+  `dialog_query::Header` a new field, `proved`. Code that builds either
+  with a struct literal sets them: `narrowing: false` and `proved: None`
+  keep what it did before.
 
 Why: a window of a sorted list paid for every row of the list to show the
 rows of one window.
