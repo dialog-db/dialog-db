@@ -377,21 +377,10 @@ impl Demand {
     }
 }
 
-/// The change to a subscription's result set between two polls.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Delta<T> {
-    /// Rows in the new result that were not in the previous one.
-    pub asserted: Vec<T>,
-    /// Rows of the previous result that are gone from the new one.
-    pub retracted: Vec<T>,
-}
-
-impl<T> Delta<T> {
-    /// Whether the result set did not change.
-    pub fn is_empty(&self) -> bool {
-        self.asserted.is_empty() && self.retracted.is_empty()
-    }
-}
+/// The change to a subscription's result set between two polls, kept
+/// in dialog-query so that what reads a subscription need not name this
+/// crate. Re-exported here, at the path it had.
+pub use dialog_query::query::Delta;
 
 /// A standing query over a branch. Created by
 /// [`Branch::subscribe`]; driven by [`poll`](Subscription::poll).
