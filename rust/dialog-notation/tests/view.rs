@@ -1661,7 +1661,7 @@ async fn it_repeats_the_li_per_author_when_its_attribute_names_one() -> Result<(
     let view = authored_view(&notebook, "(select (todo/each ?t is: ?line))").await?;
     assert_eq!(
         view.tree.hiccup(),
-        r#"[:li {:data-for "Ann"} "Buy milk" [:span "Ann"]][:li {:data-for "Bo"} "Buy milk" [:span "Bo"]]"#
+        r#"[:li {:data-for "Ann"} "Buy milk" [:span "Ann"]] [:li {:data-for "Bo"} "Buy milk" [:span "Bo"]]"#
     );
     Ok(())
 }

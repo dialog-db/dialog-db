@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A field of cardinality many repeats the markup that holds it
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773).
+[Design note](design/views.md). A view repeats what holds a field read
+under cardinality many: the outermost places of the template that hold
+the variable, in text, an attribute or an event. Before, an instance
+showed one of its rows, the least, and the others were not shown.
+
+What this changes for you:
+
+- `[:li ?title [:span ?name]]` for a to-do with two authors renders one
+  `li` with a `span` for each author, in the order of their names. It
+  rendered one `span`.
+- `[:li {:data-for ?name} ?title [:span ?name]]` renders an `li` for
+  each author, since the `li` holds the author too.
+- `[:li [:b ?name] [:i ?name]]` repeats the `b` and the `i` each, and the
+  `li` once.
+- A field whose cardinality is not written repeats, as the engine reads
+  it as many. A field under `:one`, or under a pick of one value
+  (`:last`, `:max`, `:min`), does not.
+
+Why: a field of several values was shown as one of them, picked by
+order, and the rest were lost. This is the rule tonk's templates use.
+
 ### A subscription can deliver edits to a result tree whose nodes are named by their paths
 
 [#909](https://github.com/dialog-db/dialog-db/pull/909).

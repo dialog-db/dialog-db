@@ -16,6 +16,13 @@
 //! declared concept, stands as its source: the concept applied to the
 //! entity with its fields.
 //!
+//! A field read under cardinality many repeats what holds it, as tonk
+//! decides it: the outermost places of its layer that hold the variable,
+//! in their text, an attribute or an event, each one instance per value.
+//! `[:li ?title [:span ?name]]` with two authors is one `li` with two
+//! `span`s; `[:li {:data-for ?name} …]` is two `li`s. A field whose
+//! cardinality is not written is read as many, as the engine reads it.
+//!
 //! A layer whose conditions do not bind a key of an element above it
 //! takes the conditions of that element's layer too, so that each of its
 //! rows is under one instance: the whole of a read collected with `_` for
@@ -835,6 +842,73 @@ fn places(node: &Node, path: Vec<usize>, parent: Option<usize>, into: &mut Vec<P
     }
 }
 
+/// The variables a premise reads under cardinality many: the fields
+/// whose values can be several for one entity. A field read under
+/// cardinality one, or under a pick that chooses one value, is not one;
+/// a field whose cardinality is not written is, as the engine reads it.
+fn many(premise: &Syntax) -> Vec<String> {
+    let Some(operand) = premise.operand() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for term in operand.terms.values() {
+        let Ok(wrapped) = crate::primitive::wrapped(term) else {
+            continue;
+        };
+        let several = wrapped.cardinality.as_deref() != Some("one")
+            && matches!(wrapped.pick.as_deref(), None | Some("all"));
+        if several && let Syntax::Variable(name) = wrapped.inner {
+            add(name, &mut found);
+        }
+    }
+    found
+}
+
+/// Which places repeat for a field of cardinality many, as tonk decides
+/// it: a variable a layer's own conditions read under cardinality many
+/// repeats the outermost places of that layer that hold it, each one
+/// instance per value under its parent's. A place holding it inside
+/// another that does is in that one's instance; two that hold it apart
+/// each repeat, and the place above both stands once. A variable a place
+/// above already tells its instances apart by repeats nothing more.
+fn repeat(elements: &mut [Place], layers: &[Layer]) {
+    for (index, layer) in layers.iter().enumerate() {
+        if elements
+            .get(layer.element)
+            .is_some_and(|place| matches!(place.placed, Placed::Count(_)))
+        {
+            continue;
+        }
+        let mut several = Vec::new();
+        for condition in &layer.conditions {
+            for name in many(&condition.premise) {
+                add(&name, &mut several);
+            }
+        }
+        for name in several {
+            let hosts: Vec<usize> = (0..elements.len())
+                .filter(|at| elements[*at].layer == index && elements[*at].holds.contains(&name))
+                .collect();
+            let outermost: Vec<usize> = hosts
+                .iter()
+                .copied()
+                .filter(|host| {
+                    !hosts
+                        .iter()
+                        .any(|other| other != host && above(elements, *other, *host))
+                })
+                .collect();
+            for host in outermost {
+                let told = std::iter::successors(Some(host), |at| elements[*at].parent)
+                    .any(|at| elements[at].key.contains(&name));
+                if !told {
+                    elements[host].key.push(name.clone());
+                }
+            }
+        }
+    }
+}
+
 impl Plan {
     /// The plan of an analyzed `(dialog.n.select CALL QUERY…)` whose query
     /// answers with markup.
@@ -900,6 +974,7 @@ impl Plan {
                 }
             }
         }
+        repeat(&mut elements, &layers);
         let mut counts = Vec::new();
         for (index, counted) in builder.counted.into_iter().enumerate() {
             let Some(host) = elements.iter().position(|place| place.path == counted.host) else {
