@@ -837,6 +837,9 @@ impl Stack {
 }
 
 #[cfg(test)]
+mod session_rules_tests;
+
+#[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -2622,6 +2625,72 @@ mod tests {
                 format!("Boolean(true) in {state}")
             ],
             "`in` unbound reads every layer and binds each row's"
+        );
+        Ok(())
+    }
+
+    /// The rows a counting subscription's first poll read.
+    async fn first_read(
+        mut subscription: crate::Subscription<AttributeQuery>,
+        env: &Operator,
+    ) -> Result<usize> {
+        subscription.poll(env).await?;
+        subscription
+            .rows_read()
+            .ok_or_else(|| anyhow::anyhow!("a counting subscription counts"))
+    }
+
+    /// A counting subscription counts the rows its reads give to its
+    /// evaluations, after the layers merge: a claim held by two layers
+    /// of a read that binds each row's layer is one row, and counts once.
+    /// Two claims that differ count twice.
+    #[dialog_common::test]
+    async fn it_counts_a_claim_two_layers_hold_once() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let same: Entity = "doc:1".parse()?;
+        let apart: Entity = "doc:2".parse()?;
+        stack
+            .transaction()
+            .assert(flag(&same, true, &state))
+            .assert(primary_flag(&same, true))
+            .assert(flag(&apart, true, &state))
+            .assert(primary_flag(&apart, false))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let query = selected_query().with_layer(Term::var("where"));
+        assert_eq!(
+            first_read(stack.subscription(query).counting(), &operator).await?,
+            3,
+            "doc:1's claim in both layers counts once, doc:2's two claims twice"
+        );
+        Ok(())
+    }
+
+    /// A counting subscription over a read that names no layer counts
+    /// each row it reads once.
+    #[dialog_common::test]
+    async fn it_counts_each_row_of_a_read_naming_no_layer() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        const ROWS: usize = 7;
+        let mut transaction = branch.transaction();
+        for index in 0..ROWS {
+            let doc: Entity = format!("doc:{index}").parse()?;
+            transaction = transaction.assert(primary_flag(&doc, index % 2 == 0));
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        assert_eq!(
+            first_read(branch.subscribe(selected_query()).counting(), &operator).await?,
+            ROWS
         );
         Ok(())
     }
