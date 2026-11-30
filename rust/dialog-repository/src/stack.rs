@@ -3678,6 +3678,122 @@ mod tests {
         Ok(())
     }
 
+    /// A rule mapping an event on `view:` to a command on `control:`:
+    /// a click on a target is an `open` of it.
+    fn view_binding() -> Result<InductiveRule> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "target": { "the": "cmd.open/target", "as": "Entity", "in": "control:" }
+                }
+            },
+            "when": [
+                {
+                    "assert": {
+                        "with": {
+                            "target": { "the": "view.click/target", "as": "Entity", "in": "view:" }
+                        }
+                    },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "target": { "?": { "name": "target" } }
+                    }
+                }
+            ]
+        }))?)
+    }
+
+    /// An event a renderer sends into `view:`, the one channel it writes,
+    /// is a row of `view:` at the next dispatch's first tick. A rule
+    /// premised on it whose head is a command on `control:` dispatches
+    /// that command, and the command lands on `control:`'s outside end,
+    /// where a provider reads it. With no rule, the event dispatches
+    /// nothing, and it is gone after its tick. Nothing durable is
+    /// written either way.
+    async fn view_event_scenario<S: dialog_peer::PeerSpace>(
+        session: &Peer<S, dialog_peer::Session>,
+        peer: &Peer<S>,
+        bound: bool,
+    ) -> Result<()> {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        // A branch with a revision either way: a dispatch on an unborn
+        // branch publishes its first one, which is not the event's doing.
+        let mut seed = branch
+            .transaction()
+            .assert(title(&"doc:1".parse()?, "seed"));
+        if bound {
+            seed = seed.assert(view_binding()?);
+        }
+        seed.commit().publish().perform(session).await?;
+        branch.refresh(session).await?;
+        let stack = branch.stack().perform(session).await?;
+        let view: Entity = "view:".parse()?;
+        let events = stack.channel(&view)?;
+        let mut commands = stack
+            .arrivals_rows(&control_layer())
+            .ok_or_else(|| anyhow::anyhow!("every stack has control:"))?;
+        let before = branch.revision();
+        let target: Entity = "card:1".parse()?;
+        events.send(
+            dialog_query::the!("view.click/target")
+                .of("event:1".parse::<Entity>()?)
+                .is(target.clone()),
+        );
+        stack.assert(Changes::new()).perform(session).await?;
+        let landed: Vec<String> = commands
+            .rows()
+            .into_iter()
+            .map(|fact| format!("{} {} {:?}", fact.of, fact.the, fact.is))
+            .collect();
+        if bound {
+            assert_eq!(
+                landed,
+                ["event:1 cmd.open/target Entity(card:1)"],
+                "the rule dispatched the event as a command"
+            );
+        } else {
+            assert!(landed.is_empty(), "no rule, no command: {landed:?}");
+        }
+        stack.assert(Changes::new()).perform(session).await?;
+        assert!(commands.rows().is_empty(), "the event is read by one tick");
+        assert_eq!(branch.revision(), before, "nothing durable was written");
+        Ok(())
+    }
+
+    /// On the volatile provider, with the binding rule.
+    #[dialog_common::test]
+    async fn it_dispatches_a_command_from_an_event_on_the_view_channel() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        view_event_scenario(&operator, &peer, true).await
+    }
+
+    /// On the volatile provider, with no rule.
+    #[dialog_common::test]
+    async fn it_dispatches_nothing_from_an_event_no_rule_binds() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        view_event_scenario(&operator, &peer, false).await
+    }
+
+    /// On the filesystem provider, with the rule and with none.
+    ///
+    /// Native only: the filesystem provider is the native one. In the
+    /// browser the web runs of
+    /// `it_dispatches_a_command_from_an_event_on_the_view_channel` and
+    /// `it_dispatches_nothing_from_an_event_no_rule_binds` pin the same
+    /// scenario.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_dispatches_a_view_event_as_a_command_on_a_filesystem_branch() -> Result<()> {
+        use crate::helpers::filesystem_session_with_peer;
+        for bound in [true, false] {
+            let root = tempfile::tempdir()?;
+            let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+            view_event_scenario(&session, &peer, bound).await?;
+        }
+        Ok(())
+    }
+
     /// What the outside end of `mail:box` sends is read by the next
     /// dispatch's first tick as rows of `mail:box`, so a rule premised on
     /// it fires once, and by no later tick; it is not landed back on the

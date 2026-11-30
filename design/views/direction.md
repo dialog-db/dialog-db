@@ -156,7 +156,7 @@ choice is **open until the spike reports**. Until then, step 4 of the
 **Does not survive as written, if facts win:** steps 1, 2, 4 and 5,
 whose engine and mount-layer shapes assume per-level changes and edits.
 
-### Who writes events: two options (open)
+### Who writes events: decided, option (a)
 
 The maintainer, 2026-11-30, relayed: "External process can't
 technically write to other channels which is why I suggested what I
@@ -171,7 +171,22 @@ reads from `view:` channel and writes to `control:` channel."
   it was given, and rules decide what those events do. The coordinating
   session leans this way.
 - **(b) The renderer writes `control:` directly.** The rule is relaxed,
-  so a renderer reads `view:` and writes commands into `control:`.
+  so a renderer reads `view:` and writes commands into `control:`. **Not
+  taken.**
+
+**Decided (2026-11-30), option (a).** The maintainer, relayed: "event
+arriving on `view:` channel and then mapped to command on `control:`
+channel via rule seems like an idiomatic approach." This holds however
+the view-as-facts spike goes for the output side. Events come in as
+transient facts on `view:`, and a rule lowered from the template's
+binding dispatches the command.
+
+**The Bloom reading that led there** (the coordinating session's
+analysis, not the maintainer's words):
+- nodes share no state;
+- a channel's arrivals stand for one tick, and the receiver's own rules
+  interpret them;
+- a binding is a join of the event with the view's bindings.
 
 **What exists today**, read in `rust/dialog-repository`:
 - **Who may write a channel:** nothing in `Channel` or `Stack`
@@ -196,5 +211,7 @@ reads from `view:` channel and writes to `control:` channel."
   `control:`, follows from the same two parts, but no test pins it.
   That test is the first thing (a) needs.
 
-The choice is **open**.
+The direction (a) needs is pinned by
+`it_dispatches_a_command_from_an_event_on_the_view_channel`, in
+`rust/dialog-repository/src/stack.rs`.
 
