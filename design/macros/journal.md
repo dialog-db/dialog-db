@@ -2153,3 +2153,13 @@ The sketches of tonk's notebook and table, and the two to-do documents, stay as 
 
 **Decided.** Each block's GAP tail moved above its real doc lines, with a blank line between; a block that was only a GAP note leaves its form with no description.
 
+**Reconciled, 2026-11-30.** The tonk session's 57 is `grep -c '^; GAP'` over the five fixtures (7 + 26 + 2 + 21 + 1): the first line of each GAP note, continuation lines left out, attached or not. The agent's 87 is the lines attached to a form, from a block's first `; GAP:` line to its end, continuation lines included. Neither is wrong; they count different things.
+
+**Learned,** from the tonk session's re-tally at `529f69fad` against `95191371` (not pinned by tonk; the coordinating session names what tonk pins):
+- Rules unchanged, 14 of 17 identical.
+- Claims: identical 290 to 291, differently 51 to 52, not at all 49 to 47, the notation's only 83 to 82. Every claim that moved is a description.
+- Expected: the descriptions move from "differently" to "identical". Found: only `notebook/retitle` did. `notebook/index-route` and `notebook/route` now read as the YAML's and moved from "not at all" to "differently": the YAML pins those concepts to an entity (gaps row 6), and the notation's sit on the entities their attributes give.
+- Five descriptions still differ in text. One, `notebook/retitled`, keeps the comment's line break ("… kept\nin `session:`."), where the YAML's is one line. The other four were not checked one by one.
+- A rule's description (`syntax.meta/description`) lost its GAP text, and stays the notation's only, since the YAML stores none.
+- Whether a description written over several comment lines should keep its breaks is a rule of the notation, which this fix was not to change. Open, for the coordinating session.
+
