@@ -14,6 +14,36 @@ says how to cut a release.
 
 ## Unreleased
 
+### A subscription takes a rule laid over it, as a query does
+
+A rule laid over one query (`branch.query().with(rule)`) is resolved by
+that query and stored nowhere, but a subscription had no such form: a
+standing query whose rule was not committed had to lay it on the
+branch's session overlay, where every other read of the branch saw it
+and whoever laid it had to count its holders to take it off. A
+subscription now takes the rule itself: `branch.subscribe(query)
+.with(rule)`, `branch.subscribe_fold(fold).with(rule)` and the stack's
+`subscription` and `fold_subscription` alike. Each poll resolves the rule
+as a query resolves one laid over it, and a change to a fact the rule
+reads arrives as a delta.
+
+What this changes for you:
+
+- New: `Subscription::with(statement)` and `FoldSubscription::with(statement)`,
+  chainable, laid before the first poll. What is laid is read beside the
+  branch on every evaluation, as a query layer's changes are; it is not
+  committed, not written to the session overlay, and a subscription or a
+  query that does not lay it does not see it.
+- `Delta` is defined in `dialog_query::query` and re-exported from
+  `dialog_repository` at the path it had, so code naming
+  `dialog_repository::Delta` is unchanged.
+- The shared stack subscription, `Stack::subscribe`, which hands one
+  evaluation to every reader of the same query, takes no rule: readers
+  share it by the query's identity alone.
+
+Why: what a standing query needs of a rule is the query's, as it is for a
+one-shot query; laying it on the shared overlay made it everyone's.
+
 ### A rule with a comparison runs its body once for all its fields
 
 [#901](https://github.com/dialog-db/dialog-db/pull/901)
