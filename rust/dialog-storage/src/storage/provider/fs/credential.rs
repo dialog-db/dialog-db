@@ -100,6 +100,9 @@ impl Provider<Retract<Secret>> for FileSystem {
 }
 
 #[cfg(test)]
+mod concurrent_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::helpers::{test_credential, unique_did, unique_name};
