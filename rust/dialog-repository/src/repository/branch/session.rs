@@ -33,9 +33,10 @@ use dialog_query::{Claim, DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
 use futures_util::future::try_join_all;
-use futures_util::{StreamExt, TryStreamExt as _, stream};
+use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::sync::OnceLock;
+use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, LazyLock};
 use tokio::sync::OnceCell;
 
@@ -1223,6 +1224,16 @@ impl<'a> Provider<Select<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<FactStream<'a>, DialogCorpusError>> {
+        if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
+            let count = Arc::clone(count);
+            return Resume::later(self.select::<Bare>(input).map(move |rows| {
+                rows.map(|rows| -> FactStream<'a> {
+                    Box::pin(rows.inspect(move |_| {
+                        count.fetch_add(1, AtomicOrdering::Relaxed);
+                    }))
+                })
+            }));
+        }
         Resume::later(self.select::<Bare>(input))
     }
 }
@@ -1234,6 +1245,17 @@ impl<'a> Provider<SelectIn<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<Layered<'a>, DialogCorpusError>> {
+        if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
+            let count = Arc::clone(count);
+            return Resume::later(self.select::<Named>(input).map(move |read| {
+                read.map(|read| Layered {
+                    layers: read.layers,
+                    rows: Box::pin(read.rows.inspect(move |_| {
+                        count.fetch_add(1, AtomicOrdering::Relaxed);
+                    })),
+                })
+            }));
+        }
         Resume::later(self.select::<Named>(input))
     }
 }
