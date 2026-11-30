@@ -304,6 +304,8 @@ pub(crate) mod tests {
     /// stored body holding one is undecodable.
     #[dialog_common::test]
     fn it_refuses_an_attribute_read_with_a_key_it_does_not_know() {
+        use crate::DeductiveRule;
+        use crate::rule::body;
         let read = || {
             serde_json::json!({
                 "assert": { "the": "person/name", "cardinality": "many" },
@@ -329,12 +331,11 @@ pub(crate) mod tests {
                 "deduce": { "with": { "name": { "the": "person.display/name", "as": "text:" } } },
                 "when": [spelled]
             });
-            let body = crate::rule::body::encode_as(crate::rule::body::TERMS_FORMAT, &rule)
-                .expect("a body");
+            let body = body::encode_as(body::TERMS_FORMAT, &rule).expect("a body");
             assert!(
                 matches!(
-                    crate::DeductiveRule::read(&body),
-                    Err(crate::rule::body::BodyError::Undecodable(reason))
+                    DeductiveRule::read(&body),
+                    Err(body::BodyError::Undecodable(reason))
                         if reason.contains("unknown field `extra`")
                 ),
                 "{place}: a stored body holding it is undecodable"

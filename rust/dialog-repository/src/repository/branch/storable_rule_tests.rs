@@ -35,6 +35,7 @@ use dialog_query::{
 };
 use futures_util::TryStreamExt as _;
 use ipld_core::ipld::Ipld;
+use std::collections::BTreeSet;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -430,7 +431,7 @@ fn asserted_objects(node: &Ipld, found: &mut Vec<Vec<String>>) {
 #[dialog_common::test]
 fn it_reads_no_stored_concept_application_as_an_attribute_read() {
     let mut objects = 0;
-    let mut formats = std::collections::BTreeSet::new();
+    let mut formats = BTreeSet::new();
     for (case, stored) in fixture_bodies() {
         formats.insert(format_of(&stored));
         for (form, body) in [
