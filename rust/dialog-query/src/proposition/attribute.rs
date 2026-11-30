@@ -292,4 +292,122 @@ pub(crate) mod tests {
             );
         }
     }
+
+    /// A spelling of an attribute read holding a key this release does
+    /// not know is refused, not read with the key dropped: a later
+    /// release that gives a read a new key gives it a new meaning, and a
+    /// read that ignored it would answer as another read under the same
+    /// body. Refused in the head, in the terms and beside them, and a
+    /// stored body holding one is undecodable.
+    #[dialog_common::test]
+    fn it_refuses_an_attribute_read_with_a_key_it_does_not_know() {
+        let read = || {
+            serde_json::json!({
+                "assert": { "the": "person/name", "cardinality": "many" },
+                "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "name" } } }
+            })
+        };
+        assert!(serde_json::from_value::<Proposition>(read()).is_ok());
+        let mut head = read();
+        head["assert"]["extra"] = serde_json::json!(true);
+        let mut terms = read();
+        terms["where"]["extra"] = serde_json::json!({ "?": { "name": "x" } });
+        let mut beside = read();
+        beside["extra"] = serde_json::json!(true);
+        for (place, spelled) in [("head", head), ("terms", terms), ("beside", beside)] {
+            let refused = serde_json::from_value::<Proposition>(spelled.clone())
+                .err()
+                .unwrap_or_else(|| panic!("{place}: an unknown key is refused"));
+            assert!(
+                refused.to_string().contains("unknown field `extra`"),
+                "{place}: refused for the key: {refused}"
+            );
+            let rule = serde_json::json!({
+                "deduce": { "with": { "name": { "the": "person.display/name", "as": "text:" } } },
+                "when": [spelled]
+            });
+            let body = crate::rule::body::encode_as(crate::rule::body::TERMS_FORMAT, &rule)
+                .expect("a body");
+            assert!(
+                matches!(
+                    crate::DeductiveRule::read(&body),
+                    Err(crate::rule::body::BodyError::Undecodable(reason))
+                        if reason.contains("unknown field `extra`")
+                ),
+                "{place}: a stored body holding it is undecodable"
+            );
+        }
+    }
+
+    /// A blank carrying a type is spelled with it and read back with it,
+    /// not as the plain blank, in each position whose term can carry
+    /// one: the value, the entity and the layer. A cause's term has a
+    /// fixed type, so a blank of it is the plain blank.
+    #[dialog_common::test]
+    fn it_keeps_a_typed_blank_through_its_spelling() {
+        use crate::corpus::Type as ValueType;
+        use crate::type_system::Type;
+        let value = Term::<Any>::blank().with_kind(Type::from(ValueType::String));
+        let entity = Term::<Entity>::blank().with_kind(Type::from(ValueType::Entity).optional());
+        let layer = Term::<Entity>::blank().with_kind(Type::from(ValueType::Entity).optional());
+        assert_ne!(
+            value,
+            Term::<Any>::blank(),
+            "a typed value blank is not the plain one"
+        );
+        assert_ne!(
+            entity,
+            Term::<Entity>::blank(),
+            "nor is a typed entity blank"
+        );
+        let query = AttributeQuery::new(
+            Term::from(the!("person/name")),
+            entity.clone(),
+            value.clone(),
+            Term::blank(),
+            Some(Cardinality::Many),
+        )
+        .with_layer(layer.clone());
+        let proposition = Proposition::Attribute(Box::new(query));
+        for (encoding, read) in [
+            (
+                "dag-cbor",
+                serde_ipld_dagcbor::from_slice::<Proposition>(
+                    &serde_ipld_dagcbor::to_vec(&proposition).expect("spells"),
+                )
+                .expect("reads back"),
+            ),
+            (
+                "json",
+                serde_json::from_value::<Proposition>(
+                    serde_json::to_value(&proposition).expect("spells"),
+                )
+                .expect("reads back"),
+            ),
+        ] {
+            let Proposition::Attribute(read) = read else {
+                panic!("{encoding}: an attribute read");
+            };
+            assert_eq!(
+                read.is(),
+                &value,
+                "{encoding}: the value's blank keeps its type"
+            );
+            assert_eq!(
+                read.of(),
+                &entity,
+                "{encoding}: the entity's blank keeps its type"
+            );
+            assert_eq!(
+                read.layer(),
+                &layer,
+                "{encoding}: the layer's blank keeps its type"
+            );
+        }
+        assert_eq!(
+            Term::<Cause>::blank().with_kind(Type::from(ValueType::Entity)),
+            Term::<Cause>::blank(),
+            "a cause's blank carries no type of its own"
+        );
+    }
 }
