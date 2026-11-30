@@ -14,16 +14,17 @@ says how to cut a release.
 
 ## Unreleased
 
-### A description joins its comment lines with a space, and keeps each empty comment line between them as a break
+### A description keeps its comment lines as written, the marker and one space taken off
 
-What the comment lines right above a form say became its description joined by line breaks, so the same words wrapped at another column were another description, and so another claim. Now lines in a row join with one space, and an empty comment line, `;` alone, between two of them is a line break: N breaks in a row in the source give N - 1. The maintainer's decision of 2026-11-30.
+What the comment lines right above a form say is its description, kept as rustdoc keeps a `///` comment. Each line's `;` marker and at most one space after it are taken off, and the rest is kept exactly, further indentation included, so a bulleted list or an indented code block survives. The lines are joined by line breaks, an empty comment line is an empty line, and empty lines at the ends of the block are dropped. The text is Markdown where it is shown. The maintainer's decision of 2026-11-30.
 
 What this changes for you:
 
-- A rule's, a concept's and a line's description wrapped over several comment lines reads as one paragraph: `"Adding a to-do\nopens it."` is now `"Adding a to-do opens it."`. Separate paragraphs with an empty comment line.
-- The `syntax.meta/description` and `db.meta/description` facts a document writes for such a comment change text: a document applied again writes the new text. Whether the old text stays beside it depends on those attributes' cardinality, which this change does not touch.
+- A line written with two or more spaces after its `;` keeps all but one of them, where every leading space was taken off before. A description holding indentation, or a code block, now holds it.
+- An empty comment line between two lines is an empty line in the description, where it was dropped before.
+- A rule's, a concept's and a line's descriptions are made alike.
 
-Why: a description is prose, and where a writer wraps it is not part of what it says.
+Why: a doc comment is prose with structure, which joining or trimming at storage destroys; a description is a claim of its own and no part of what identifies a rule or a concept.
 
 ### A document's read says what it left out, and a write is applied with what its read gave
 

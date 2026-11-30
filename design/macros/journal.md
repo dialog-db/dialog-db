@@ -2173,3 +2173,13 @@ The sketches of tonk's notebook and table, and the two to-do documents, stay as 
 
 **Open.** Not for the notation: a YAML `|` block keeps its newlines and adds a trailing one, so a description the YAML wrapped differs from the notation's whatever the rule.
 
+## 2026-11-30, Reversed: a description keeps its comment lines as written
+
+**Asked.** The coordinating session relayed the maintainer, after he looked at what other languages do, of the joining rule decided earlier the same day (entry above): "Yes follow rust", to keep the text as written, Markdown, and undo the joining.
+
+**Learned,** as relayed, the reason: Rust, Go, Clojure and Python each store a doc comment as written and interpret its line breaks when showing it. Joining at storage destroys structure, a list or a code block written across comment lines. And a description is a claim of its own, not part of a rule's or a concept's identity, so rewrapping a comment costs one description fact, not a new rule. The earlier entry's reason, that a rewrap should be the same claim, does not hold against that.
+
+**Decided.** By the maintainer: as rustdoc does for `///`. Each comment line gives one line: its marker and at most one space after it taken off, the rest kept exactly, further indentation included; the lines joined by line breaks; an empty comment line an empty line; empty lines at the ends of the block dropped. Markdown where shown. Kept from before, as the agent's reading: the comment that ends a form's line is one more line after the block. Also the agent's: the marker is every `;` that begins the line.
+
+**Built,** as new commits, `fd85437a4` not rewritten. Tests first, `tests/descriptions.rs` restated to the new rule, with a bulleted list and an indented code block kept byte for byte, a line written with two spaces after the marker keeping one, and a rewrapped comment giving another description and the same concept identity. One of the nine passed before the change, empty lines at the ends dropped, as both rules do. Then the change in `written::description`, and `check.rs`'s `it_gives_a_rule_the_comment_above_it_as_its_description` given back its text joined by line breaks.
+
