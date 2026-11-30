@@ -314,6 +314,8 @@ Since #889 a query's `perform` returns `Answered`, its rows and a `Report` of th
 2. **A one-shot answer** (`answer`, `Live::select`, a view's layers). One form runs several `perform`s, its query, one per fold, one per layer of a view, so the entries are gathered per form and deduplicated by rule. They are said in the author's terms: `concludes` is the `on:` entity a rule is indexed under, mapped back to the concept or attribute name the form read, a mapping the compiler has when it lowers the form and keeps nowhere today; `rule` is an entity, shown by its `dialog.rule/source`. Where they go is a change to `Answer` (or `Applied`); cheaper once diagnostics are rows, where a rule left out is a warning at the form's span.
 3. **Live.** `Branch::subscribe` returns a `Subscription` with no report. `Live` could report only what a separate first `perform` left out, and a rule that compiles later (after `upgrade_rules`, under a newer release) would stay reported, as a `Report` only grows. A subscription's report per evaluation, one that can say a rule is no longer left out, is a change to the engine, and `Live` does not stand one in.
 
+**Designed, 2026-11-30, not built:** [design-partial-writes](design-partial-writes.md), what the engine's report gives today, where the notation drops it, what an evaluation should return, and the tests.
+
 What reaches a left-out rule from a document: not the rules the notation lays itself (`layer.with`), but a rule the branch holds that this replica does not compile, a newer release's formula or another embedder's. No notation test produces one yet; the first would be a branch holding a rule of a formula this release does not know, read by a document.
 
 ### Not in this step
