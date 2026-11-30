@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### `dialog-peer-iroh` builds on iroh 1.5.0
 
-[#TBD](https://github.com/dialog-db/dialog-db/pull/TBD). The workspace
+[#907](https://github.com/dialog-db/dialog-db/pull/907). The workspace
 moves `iroh` and `iroh-base` from 1.2.0 to 1.5.0, still pinned to the
 exact version. `dialog-peer-iroh` takes and returns iroh's own types
 (`Channel::new` takes an `iroh::Endpoint`, `IrohAddress` holds an
