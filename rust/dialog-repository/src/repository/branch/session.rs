@@ -36,7 +36,7 @@ use futures_util::future::try_join_all;
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, LazyLock};
 use tokio::sync::OnceCell;
 
@@ -1050,43 +1050,6 @@ impl<'a> QueryEnv<'a> {
         self
     }
 
-    /// A read of a subscription that counts its rows: [`select`](Self::select),
-    /// each row it gives added to `count`. Kept out of the providers' own
-    /// bodies, so a read that counts nothing runs them as they are.
-    #[cold]
-    #[inline(never)]
-    fn counted(
-        &self,
-        input: Selector<Constrained>,
-        count: Arc<AtomicUsize>,
-    ) -> Resume<'_, Result<FactStream<'a>, DialogCorpusError>> {
-        Resume::later(self.select::<Bare>(input).map(move |rows| {
-            rows.map(|rows| -> FactStream<'a> {
-                Box::pin(rows.inspect(move |_| {
-                    count.fetch_add(1, AtomicOrdering::Relaxed);
-                }))
-            })
-        }))
-    }
-
-    /// [`counted`](Self::counted), for a read that names each row's layer.
-    #[cold]
-    #[inline(never)]
-    fn counted_in(
-        &self,
-        input: Selector<Constrained>,
-        count: Arc<AtomicUsize>,
-    ) -> Resume<'_, Result<Layered<'a>, DialogCorpusError>> {
-        Resume::later(self.select::<Named>(input).map(move |read| {
-            read.map(|read| Layered {
-                layers: read.layers,
-                rows: Box::pin(read.rows.inspect(move |_| {
-                    count.fetch_add(1, AtomicOrdering::Relaxed);
-                })),
-            })
-        }))
-    }
-
     /// Record a selector's demanded range under `manifest`, when
     /// recording is on.
     #[inline(always)]
@@ -1258,7 +1221,14 @@ impl<'a> Provider<Select<'a>> for QueryEnv<'a> {
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<FactStream<'a>, DialogCorpusError>> {
         if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
-            return self.counted(input, Arc::clone(count));
+            let count = Arc::clone(count);
+            return Resume::later(self.select::<Bare>(input).map(move |rows| {
+                rows.map(|rows| -> FactStream<'a> {
+                    Box::pin(rows.inspect(move |_| {
+                        count.fetch_add(1, AtomicOrdering::Relaxed);
+                    }))
+                })
+            }));
         }
         Resume::later(self.select::<Bare>(input))
     }
@@ -1272,7 +1242,15 @@ impl<'a> Provider<SelectIn<'a>> for QueryEnv<'a> {
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<Layered<'a>, DialogCorpusError>> {
         if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
-            return self.counted_in(input, Arc::clone(count));
+            let count = Arc::clone(count);
+            return Resume::later(self.select::<Named>(input).map(move |read| {
+                read.map(|read| Layered {
+                    layers: read.layers,
+                    rows: Box::pin(read.rows.inspect(move |_| {
+                        count.fetch_add(1, AtomicOrdering::Relaxed);
+                    })),
+                })
+            }));
         }
         Resume::later(self.select::<Named>(input))
     }
