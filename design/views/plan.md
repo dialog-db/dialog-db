@@ -25,13 +25,16 @@ per target. No step is built yet.
      author added, a shared author renamed, a move and a removal.
 2. **[engine] Generations** (decided, see
    [design-generation](design-generation.md)). A subscription is
-   identified by the hash of its query and counts its broadcasts from 0.
-   Every batch names `from` and `to`. A new or reopened consumer, or a
-   failed batch, gets the held full snapshot with the current
-   generation. Tests:
+   identified by the hash of its query and counts its broadcasts.
+   Every batch names `from` and `to`, and the lineage value. A snapshot
+   may be sent at any point: to a new consumer, after a failed batch,
+   or to compact. It may reset the count to 0. A subscription with no
+   consumers left is cancelled. Tests:
    - `it_advances_the_generation_by_one_per_batch`;
    - `it_names_a_subscription_by_the_hash_of_its_query`;
-   - `it_gives_a_reopened_consumer_the_current_generation`;
+   - `it_gives_a_new_consumer_a_snapshot_with_its_generation`;
+   - `it_carries_the_lineage_across_a_reset_to_zero`;
+   - `it_cancels_a_subscription_with_no_consumer_left`;
    - `it_reseeds_after_a_failed_batch`, restated from `c2a744b`, which
      asserts a full state where that commit asserted `Reset`.
 3. **[mount] Repeats by cardinality**, done on this branch. The rule
@@ -46,7 +49,9 @@ per target. No step is built yet.
    - `it_renders_the_same_for_both_orders_of_the_author_rows`;
    - `it_repeats_a_span_per_author_entity_with_its_own_name`;
    - `it_repeats_a_field_whose_cardinality_is_not_written`;
-   - `it_shows_one_title_where_two_are_stored_and_one_is_read`.
+   - `it_shows_one_title_where_two_are_stored_and_one_is_read`;
+   - missing still: `it_shows_one_value_of_a_field_read_by_max`, which
+     pins that a pick of one value does not repeat.
 4. **[mount] Key-path edits from per-level changes** (the shape in
    step 1). The mount layer keeps the ordered keys per repetition and
    orders by key or by identity key. It turns `Changed` into sets of
@@ -64,12 +69,35 @@ per target. No step is built yet.
    - `it_sets_a_retitle_under_each_parent`;
    - `it_orders_unkeyed_rows_by_identity_key_at_mount_and_on_patch`.
 5. **[mount] The receiver checks generations.** A batch whose `from` is
-   not the held generation is refused with a specific error, and the
-   receiver resubscribes for the held full state. Test:
+   not the held generation is refused with a specific error. A snapshot
+   replaces the state and the generation whenever it arrives. The
+   lineage value lets the receiver see a gap across resets. Tests:
+   `it_takes_a_snapshot_at_any_point_and_its_generation`, and
    `it_refuses_a_batch_from_another_generation`, which asserts the
    variant with `matches!`.
 6. **[applier] Text-log applier**, for the tests in steps 4 and 5.
-7. **[applier] DOM applier that keeps nodes on a move.** It uses
+6a. **[crate] `dialog-html`**, a new workspace crate that embedders
+   adopt for HTML rendering, and where browser tests run end to end
+   (the maintainer's decision).
+   - **Moves into it from `dialog-notation`:** `HtmlNode`, `HtmlHost`,
+     `HtmlMount` and `BrowserHost`, with the `js-sys`, `wasm-bindgen`
+     and `web-sys` dependencies.
+   - **It depends on:** `dialog-notation` for the edit vocabulary and
+     the receiver (`edits`), and for `Posted`/`Given` (an element's
+     events); `dialog-corpus` for values.
+   - **What depends on it:** embedders, and its own tests. Nothing in
+     the workspace does.
+   - **Testing:** it is cross-target per
+     `.claude/rules/cross-target-integration-tests.md`. Its browser
+     tests run there, and its native tests use a host that records
+     placements.
+   - **`edits.rs` and `edits/wire.rs` stay in `dialog-notation`**,
+     beside the renderer-neutral mount layer. A text-log applier or a
+     TUI applier uses them without HTML.
+
+   Test, moved from `tests/edits.rs`:
+   `it_mounts_a_move_as_a_placement_of_the_same_node`.
+7. **[applier] DOM applier that keeps nodes on a move**, in `dialog-html`. It uses
    `moveBefore` when present. Otherwise it uses `insertBefore` and
    restores focus and the selection range afterwards. The test decides
    whether that restore is needed. Browser test:
@@ -81,14 +109,18 @@ per target. No step is built yet.
 
 ## Not scheduled: laziness
 
-The forms and open questions are in [direction](direction.md#laziness-how-the-design-admits-it-not-scheduled):
-- a reference hole with a child subscription;
-- a state-driven repeat over a `session:` fact, which needs a driver
-  over a stack (`it_shows_a_section_only_while_its_session_fact_holds`);
-- windowing;
-- a channel from applier to mount layer, shared with event bindings.
+This is the state-driven form in
+[direction](direction.md#laziness-state-driven-written-by-the-author-not-scheduled):
+- the author writes a `session:` fact as the condition of the lazy
+  part;
+- visibility is an event that dispatches a command, which writes that
+  fact;
+- the last consumer leaving cancels the subscription.
 
-Nothing is scheduled until the maintainer answers the open questions.
+It depends on the live driver subscribing through a `Stack` (boundary
+step S3), and on event bindings having a place in the edits. Its test is
+`it_shows_a_section_only_while_its_session_fact_holds`. The
+reference-hole form is not planned.
 
 ## From `c2a744b`, as done on `feat/tree-edits-by-path`
 

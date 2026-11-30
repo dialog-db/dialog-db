@@ -70,3 +70,20 @@ may leave it out, and is read as many. No place leaves it unknown, so
 the default stays, pinned by a test, and nothing is refused. Step 3's
 tests are written as authors write: lines with `cardinality:`, and no
 wrapper.
+
+## 2026-11-30, Designing: snapshots at any time, dialog-html, laziness by state
+
+**Decided.** The maintainer's words, relayed:
+- A snapshot may come at any point, may reset the generation, and
+  carries a lineage value. "Resubscribe" is struck as the recovery.
+- An unwritten cardinality is many, and a pick of one value is the
+  signal that a field is one. Step 3 already does not repeat a pick;
+  no test pins `max` yet.
+- HTML rendering moves to a new crate, `dialog-html`. The edits stay in
+  the notation, for appliers other than HTML.
+- Laziness is a condition the author writes, over a `session:` fact
+  that a visibility event's command writes. There is one upstream
+  channel. The reference hole is dropped from the first design.
+
+**Agenda.** The lineage value, from the engine worker. Boundary step S3
+(the driver subscribes through a `Stack`). Where event bindings live.
