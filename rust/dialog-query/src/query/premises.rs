@@ -13,6 +13,8 @@ use crate::error::{EvaluationError, TypeError};
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::selection::{self, Match};
+use crate::term::Term;
+use crate::types::Any;
 
 use super::Application;
 
@@ -177,5 +179,31 @@ impl Application for PremiseQuery {
             names.push(this);
         }
         Some(names)
+    }
+
+    /// Each selected variable bound to its value, absent where the row
+    /// has none, and the `this` variable to the row's entity: what
+    /// [`realize`](Application::realize) read, so a standing fold can
+    /// fold over this query's rows.
+    fn bindings(&self, row: &PremiseRow) -> Option<Match> {
+        let mut bindings = Match::new();
+        for variable in &self.select {
+            let term = Term::<Any>::var(variable.as_str());
+            match row.values.get(variable) {
+                Some(value) => bindings.bind(&term, value.clone()).ok()?,
+                None => bindings.bind_absent(&term).ok()?,
+            }
+        }
+        if let (Some(variable), Some(entity)) = (&self.this, &row.this)
+            && !self.select.contains(variable)
+        {
+            bindings
+                .bind(
+                    &Term::<Any>::var(variable.as_str()),
+                    Value::Entity(entity.clone()),
+                )
+                .ok()?;
+        }
+        Some(bindings)
     }
 }
