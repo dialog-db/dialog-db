@@ -37,20 +37,34 @@ fn described(comment: &str) -> (Option<String>, Option<String>) {
     };
     (
         concept.description.clone(),
-        concept.lines.first().and_then(|line| line.description.clone()),
+        concept
+            .lines
+            .first()
+            .and_then(|line| line.description.clone()),
     )
 }
 
 /// Both descriptions are `expected`.
 fn says(comment: &str, expected: &str) {
     let (concept, line) = described(comment);
-    assert_eq!(concept.as_deref(), Some(expected), "the concept's, of {comment:?}");
-    assert_eq!(line.as_deref(), Some(expected), "the line's, of {comment:?}");
+    assert_eq!(
+        concept.as_deref(),
+        Some(expected),
+        "the concept's, of {comment:?}"
+    );
+    assert_eq!(
+        line.as_deref(),
+        Some(expected),
+        "the line's, of {comment:?}"
+    );
 }
 
 #[dialog_common::test]
 fn it_joins_two_comment_lines_with_one_space() {
-    says("; Something to do,\n; on a list.\n", "Something to do, on a list.");
+    says(
+        "; Something to do,\n; on a list.\n",
+        "Something to do, on a list.",
+    );
 }
 
 #[dialog_common::test]

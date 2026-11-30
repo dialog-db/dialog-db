@@ -13,7 +13,7 @@ use crate::analyze::Analyzer;
 use crate::compile::{Step, compile};
 use crate::form::Kind;
 use crate::syntax::{Parameters, Syntax};
-use crate::written::{Comment, Segment, Written};
+use crate::written::{Segment, Written};
 
 /// One thing a document declares.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,13 +101,7 @@ pub struct Key {
 
 /// What the comments right above the node at `path` say.
 pub(crate) fn said(written: &Written, path: &[Segment]) -> Option<String> {
-    let said: Vec<&str> = written
-        .comments(path)
-        .into_iter()
-        .map(Comment::said)
-        .filter(|said| !said.is_empty())
-        .collect();
-    (!said.is_empty()).then(|| said.join("\n"))
+    crate::written::description(written.comments(path))
 }
 
 fn keyword(node: Option<&Syntax>) -> Option<String> {

@@ -65,6 +65,36 @@ impl Comment {
     }
 }
 
+/// What `comments`, the lines of comment about a node, say as its
+/// description, by the maintainer's rule of 2026-11-30: lines in a row
+/// join with one space, and an empty comment line, `;` alone, between two
+/// of them is a line break, so N breaks in a row in the source give N - 1.
+/// Empty comment lines before the first line said and after the last are
+/// dropped. A comment rewrapped at another column says the same. None
+/// when nothing is said.
+pub fn description<'c>(comments: impl IntoIterator<Item = &'c Comment>) -> Option<String> {
+    let mut said = String::new();
+    let mut breaks = 0usize;
+    for comment in comments {
+        let line = comment.said();
+        if line.is_empty() {
+            if !said.is_empty() {
+                breaks += 1;
+            }
+            continue;
+        }
+        if !said.is_empty() {
+            match breaks {
+                0 => said.push(' '),
+                breaks => said.extend(std::iter::repeat_n('\n', breaks)),
+            }
+        }
+        breaks = 0;
+        said.push_str(line);
+    }
+    (!said.is_empty()).then_some(said)
+}
+
 /// One segment of the way from a node to a node inside it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Segment {

@@ -13,7 +13,7 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
-use crate::written::{Comment, Segment, Written};
+use crate::written::{Segment, Written};
 use dialog_corpus::Value;
 
 /// What the three phases made of a text.
@@ -391,18 +391,13 @@ fn clashes<'s>(
 /// `analyzed` with what the comments about the tree it came of say as
 /// its `description:`, when it has none.
 fn described(analyzed: &Syntax, written: &Written, origin: usize) -> Syntax {
-    let said: Vec<&str> = written
-        .comments(&[Segment::Item(origin)])
-        .into_iter()
-        .map(Comment::said)
-        .filter(|said| !said.is_empty())
-        .collect();
+    let said = crate::written::description(written.comments(&[Segment::Item(origin)]));
     let mut analyzed = analyzed.clone();
-    if let (false, Syntax::Application(_, operand)) = (said.is_empty(), &mut analyzed) {
+    if let (Some(said), Syntax::Application(_, operand)) = (said, &mut analyzed) {
         operand
             .terms
             .entry("description".into())
-            .or_insert_with(|| Syntax::Constant(Value::String(said.join("\n"))));
+            .or_insert_with(|| Syntax::Constant(Value::String(said)));
     }
     analyzed
 }
@@ -411,7 +406,7 @@ fn described(analyzed: &Syntax, written: &Written, origin: usize) -> Syntax {
 mod tests {
     use super::*;
     use crate::Error;
-    use crate::written::Point;
+    use crate::written::{Comment, Point};
 
     /// A form nested past [`crate::form::DEPTH`] is refused where it
     /// goes too deep, and the forms beside it are read; one nested to the
@@ -992,6 +987,8 @@ mod tests {
     /// description: the analyzed tree holds it, and the compiler is
     /// given it. A comment with a blank line under it is not about the
     /// rule.
+    /// Its lines join with a space (the maintainer, 2026-11-30;
+    /// `tests/descriptions.rs` pins the rule).
     #[dialog_common::test]
     fn it_gives_a_rule_the_comment_above_it_as_its_description() -> Result<(), Error> {
         let mut analyzer = Analyzer::new()?;
@@ -1035,7 +1032,7 @@ mod tests {
         assert_eq!(
             descriptions,
             vec![
-                Some("Adding a to-do\nopens it.\nand that is all".to_string()),
+                Some("Adding a to-do opens it. and that is all".to_string()),
                 Some("What is left to do.".to_string()),
                 None,
             ]
