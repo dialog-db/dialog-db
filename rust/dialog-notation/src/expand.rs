@@ -1925,6 +1925,7 @@ impl Expander {
                 path: vec![Segment::Item(at)],
                 span: None,
                 refusal: None,
+                left_out: None,
             };
             if !said.contains(&diagnostic) {
                 said.push(diagnostic);
@@ -2921,6 +2922,7 @@ impl Expander {
                         path,
                         span: None,
                         refusal: None,
+                        left_out: None,
                     };
                     if !diagnostics.contains(&diagnostic) {
                         diagnostics.push(diagnostic);

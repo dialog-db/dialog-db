@@ -3,10 +3,10 @@
 use dialog_common::ConditionalSend;
 use dialog_query::DeductiveRule;
 use dialog_query::error::EvaluationError;
-use dialog_query::query::{Application, Output as _};
-use dialog_repository::{Branch, Stack, StackTransaction, Transaction};
+use dialog_query::query::Application;
+use dialog_repository::{Branch, Entry, Report, Stack, StackTransaction, Transaction};
 
-use super::Read;
+use super::{LeftOut, Read, Rows};
 use crate::live::Reader;
 
 /// A branch as it stands, its session overlay included.
@@ -16,7 +16,7 @@ impl<E: Reader> Read<E> for Branch {
         query: Q,
         rules: &'a [DeductiveRule],
         env: &'a E,
-    ) -> Result<Vec<Q::Conclusion>, EvaluationError>
+    ) -> Result<Rows<Q::Conclusion>, EvaluationError>
     where
         Q: Application + ConditionalSend + 'a,
         Q::Conclusion: ConditionalSend,
@@ -25,7 +25,8 @@ impl<E: Reader> Read<E> for Branch {
         for rule in rules {
             layer = layer.with(rule.clone());
         }
-        layer.select(query).perform(env).try_vec().await
+        let (rows, report) = layer.select(query).perform(env).try_report().await?;
+        Ok(rows_of(rows, &report))
     }
 }
 
@@ -36,7 +37,7 @@ impl<E: Reader> Read<E> for Stack {
         query: Q,
         rules: &'a [DeductiveRule],
         env: &'a E,
-    ) -> Result<Vec<Q::Conclusion>, EvaluationError>
+    ) -> Result<Rows<Q::Conclusion>, EvaluationError>
     where
         Q: Application + ConditionalSend + 'a,
         Q::Conclusion: ConditionalSend,
@@ -45,7 +46,8 @@ impl<E: Reader> Read<E> for Stack {
         for rule in rules {
             layer = layer.with(rule.clone());
         }
-        layer.select(query).perform(env).try_vec().await
+        let (rows, report) = layer.select(query).perform(env).try_report().await?;
+        Ok(rows_of(rows, &report))
     }
 }
 
@@ -56,7 +58,7 @@ impl<E: Reader> Read<E> for Transaction<&Branch> {
         query: Q,
         rules: &'a [DeductiveRule],
         env: &'a E,
-    ) -> Result<Vec<Q::Conclusion>, EvaluationError>
+    ) -> Result<Rows<Q::Conclusion>, EvaluationError>
     where
         Q: Application + ConditionalSend + 'a,
         Q::Conclusion: ConditionalSend,
@@ -65,7 +67,8 @@ impl<E: Reader> Read<E> for Transaction<&Branch> {
         for rule in rules {
             layer = layer.with_rule(rule.clone());
         }
-        layer.select(query).perform(env).try_vec().await
+        let (rows, report) = layer.select(query).perform(env).try_report().await?;
+        Ok(rows_of(rows, &report))
     }
 }
 
@@ -76,7 +79,7 @@ impl<E: Reader> Read<E> for StackTransaction<&Branch> {
         query: Q,
         rules: &'a [DeductiveRule],
         env: &'a E,
-    ) -> Result<Vec<Q::Conclusion>, EvaluationError>
+    ) -> Result<Rows<Q::Conclusion>, EvaluationError>
     where
         Q: Application + ConditionalSend + 'a,
         Q::Conclusion: ConditionalSend,
@@ -85,6 +88,28 @@ impl<E: Reader> Read<E> for StackTransaction<&Branch> {
         for rule in rules {
             layer = layer.with_rule(rule.clone());
         }
-        layer.select(query).perform(env).try_vec().await
+        let (rows, report) = layer.select(query).perform(env).try_report().await?;
+        Ok(rows_of(rows, &report))
     }
+}
+
+/// `rows`, with what `report` says the read left out.
+fn rows_of<T>(rows: Vec<T>, report: &Report) -> Rows<T> {
+    let left_out = report
+        .entries()
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::RuleSkipped {
+                rule,
+                concludes,
+                reason,
+            } => LeftOut::Rule {
+                rule,
+                concludes,
+                reason: reason.to_string(),
+            },
+            other => LeftOut::Other(format!("{other:?}")),
+        })
+        .collect();
+    Rows { rows, left_out }
 }

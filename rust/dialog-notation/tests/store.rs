@@ -88,13 +88,14 @@ async fn reads_with_a_laid_rule<S: Read<Operator>>(
     source: &Entity,
 ) -> Result<()> {
     let rule = copying()?;
-    let stored = store.read(of("twin/source")?, &[], session).await?;
+    let stored = store.read(of("twin/source")?, &[], session).await?.rows;
     assert_eq!(entities(&stored), vec![source.clone()]);
     let derived = store
         .read(of("twin/deduced")?, std::slice::from_ref(&rule), session)
-        .await?;
+        .await?
+        .rows;
     assert_eq!(entities(&derived), vec![source.clone()]);
-    let plain = store.read(of("twin/deduced")?, &[], session).await?;
+    let plain = store.read(of("twin/deduced")?, &[], session).await?.rows;
     assert!(
         plain.is_empty(),
         "a read without the rule derives nothing: {:?}",
@@ -131,13 +132,17 @@ async fn it_reads_a_transaction_with_what_it_stages() -> Result<()> {
     );
     let mut both = vec![source.clone(), staged.clone()];
     both.sort();
-    let read = transaction.read(of("twin/source")?, &[], &session).await?;
+    let read = transaction
+        .read(of("twin/source")?, &[], &session)
+        .await?
+        .rows;
     assert_eq!(entities(&read), both);
     let derived = transaction
         .read(of("twin/deduced")?, &[copying()?], &session)
-        .await?;
+        .await?
+        .rows;
     assert_eq!(entities(&derived), both);
-    let committed = branch.read(of("twin/source")?, &[], &session).await?;
+    let committed = branch.read(of("twin/source")?, &[], &session).await?.rows;
     assert_eq!(entities(&committed), vec![source]);
     Ok(())
 }
@@ -156,11 +161,15 @@ async fn it_reads_a_stack_transaction_with_what_it_stages() -> Result<()> {
     );
     let mut both = vec![source, staged];
     both.sort();
-    let read = transaction.read(of("twin/source")?, &[], &session).await?;
+    let read = transaction
+        .read(of("twin/source")?, &[], &session)
+        .await?
+        .rows;
     assert_eq!(entities(&read), both);
     let derived = transaction
         .read(of("twin/deduced")?, &[copying()?], &session)
-        .await?;
+        .await?
+        .rows;
     assert_eq!(entities(&derived), both);
     Ok(())
 }

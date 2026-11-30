@@ -55,7 +55,7 @@ use dialog_repository::{Branch, Delta, Ephemeral, FoldSubscription, RemoteSite, 
 use dialog_search_tree::nodes;
 
 use crate::select::Selection;
-use crate::store::Read as _;
+use crate::store::{LeftOut, Read as _, Rows};
 use crate::syntax::Syntax;
 use crate::view::plan::{FoldedCount, Plan};
 use crate::view::tree::{Change, Counts, Maintainer, Patch, Rendered, Row};
@@ -391,50 +391,76 @@ impl Live {
         selection: &Selection,
         env: &E,
     ) -> Result<Vec<Syntax>, LiveError> {
+        Ok(self.selected(selection, env).await?.rows)
+    }
+
+    /// [`select`](Self::select)'s answers, with what their reads left
+    /// out, each rule once.
+    pub(crate) async fn selected<E: Reader>(
+        &self,
+        selection: &Selection,
+        env: &E,
+    ) -> Result<Rows<Syntax>, LiveError> {
+        let mut left_out = Vec::new();
         let mut results = Vec::new();
         for (query, read) in selection.queries.iter().zip(selection.read()) {
             if !read {
                 results.push(Vec::new());
                 continue;
             }
-            results.push(self.asked(query, env).await?);
+            let asked = self.asked(query, env).await?;
+            gather(&mut left_out, asked.left_out);
+            results.push(asked.rows);
         }
         let mut folded = Vec::new();
         for fold in &selection.folds {
-            let rows = self
+            let read = self
                 .branch
                 .read(fold.fold.clone(), &fold.rules, env)
                 .await?;
-            folded.push(rows.iter().map(|row| fold.values(row)).collect());
+            gather(&mut left_out, read.left_out);
+            folded.push(read.rows.iter().map(|row| fold.values(row)).collect());
         }
-        Ok(selection.answer(&results, &folded)?)
+        Ok(Rows {
+            rows: selection.answer(&results, &folded)?,
+            left_out,
+        })
     }
 
-    /// The rows of `query` as the branch stands, asked once.
+    /// The rows of `query` as the branch stands, asked once, with what
+    /// the read left out.
     async fn asked<E: Reader>(
         &self,
         query: &Query,
         env: &E,
-    ) -> Result<Vec<BTreeMap<String, Value>>, LiveError> {
+    ) -> Result<Rows<BTreeMap<String, Value>>, LiveError> {
         if let Some(asked) = &query.asked {
-            let rows: Vec<PremiseRow> = self.branch.read(asked.query.clone(), &[], env).await?;
-            return Ok(rows
-                .iter()
-                .map(|row| query.asked_values(row))
-                .collect::<Result<Vec<_>, _>>()?);
+            let read: Rows<PremiseRow> = self.branch.read(asked.query.clone(), &[], env).await?;
+            return Ok(Rows {
+                rows: read
+                    .rows
+                    .iter()
+                    .map(|row| query.asked_values(row))
+                    .collect::<Result<Vec<_>, _>>()?,
+                left_out: read.left_out,
+            });
         }
-        let rows = self.conclusions(query, env).await?;
-        Ok(rows
-            .iter()
-            .map(|row| query.values(row))
-            .collect::<Result<Vec<_>, _>>()?)
+        let read = self.conclusions(query, env).await?;
+        Ok(Rows {
+            rows: read
+                .rows
+                .iter()
+                .map(|row| query.values(row))
+                .collect::<Result<Vec<_>, _>>()?,
+            left_out: read.left_out,
+        })
     }
 
     async fn conclusions<E: Reader>(
         &self,
         query: &Query,
         env: &E,
-    ) -> Result<Vec<ConceptConclusion>, LiveError> {
+    ) -> Result<Rows<ConceptConclusion>, LiveError> {
         Ok(self
             .branch
             .read(query.select.clone(), query.rule.as_slice(), env)
@@ -451,17 +477,19 @@ impl Live {
         entity: Option<&Value>,
         env: &E,
     ) -> Result<Rendered, LiveError> {
-        self.rendered(plan, entity, env).await
+        Ok(self.rendered(plan, entity, env).await?.0)
     }
 
     /// The view `plan` rendered once for `entity`, every layer asked as
-    /// the branch stands.
+    /// the branch stands, with what the layers' reads left out, each rule
+    /// once.
     pub(crate) async fn rendered<E: Reader>(
         &self,
         plan: &Plan,
         entity: Option<&Value>,
         env: &E,
-    ) -> Result<Rendered, LiveError> {
+    ) -> Result<(Rendered, Vec<LeftOut>), LiveError> {
+        let mut left_out = Vec::new();
         let mut rows = Vec::new();
         for layer in 0..plan.layers.len() {
             if plan.layers[layer].conditions.is_empty() {
@@ -470,14 +498,16 @@ impl Live {
             }
             let query = plan.query(layer, entity)?;
             let found = self.conclusions(&query, env).await?;
+            gather(&mut left_out, found.left_out);
             rows.push(
                 found
+                    .rows
                     .iter()
                     .map(|row| plan.row(layer, &query, row, entity))
                     .collect::<Result<Vec<_>, _>>()?,
             );
         }
-        Ok(crate::view::tree::render(plan, entity, &rows))
+        Ok((crate::view::tree::render(plan, entity, &rows), left_out))
     }
 
     /// `selection` kept current: its rules laid, a subscription of each
@@ -981,4 +1011,13 @@ fn tallied(folded: &FoldedCount, row: &FoldConclusion) -> Result<(Row, u64), Liv
         None => 0,
     };
     Ok((host, number))
+}
+
+/// `more` added to `into`, each once.
+pub(crate) fn gather(into: &mut Vec<LeftOut>, more: Vec<LeftOut>) {
+    for left_out in more {
+        if !into.contains(&left_out) {
+            into.push(left_out);
+        }
+    }
 }
