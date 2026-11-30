@@ -74,7 +74,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::ops::RangeInclusive;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::repository::fetch::Driven;
@@ -157,6 +157,11 @@ pub struct Demand {
     /// `head` permanently and silently disable incremental
     /// maintenance for the subscription.
     metadata: Arc<Mutex<BTreeSet<Entity>>>,
+    /// The rows that the fact scans of this cover's subscription gave to its
+    /// evaluations so far, whichever cover recorded them, when the
+    /// subscription counts them ([`Subscription::counting`]). A
+    /// subscription that does not count wraps no scan.
+    rows: Option<Arc<AtomicUsize>>,
 }
 
 /// The overlay-injected attributes whose values change whenever the
@@ -221,6 +226,24 @@ impl Demand {
     /// An empty cover.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The count of rows this cover's reads add to, when its subscription
+    /// counts them.
+    pub(crate) fn counter(&self) -> Option<&Arc<AtomicUsize>> {
+        self.rows.as_ref()
+    }
+
+    /// The rows that a fact scan gave so far, when this cover counts them.
+    pub(crate) fn rows_read(&self) -> Option<usize> {
+        self.rows.as_ref().map(|rows| rows.load(Ordering::Relaxed))
+    }
+
+    /// Takes the count of rows from `earlier`, the cover that this one
+    /// replaces, so that the count goes on across evaluations.
+    fn counting_on(mut self, earlier: &Demand) -> Self {
+        self.rows = earlier.rows.clone();
+        self
     }
 
     /// Record a fact scan's demanded range. The range covers
@@ -716,6 +739,22 @@ where
         &self.demand
     }
 
+    /// This subscription, counting the rows that its evaluations read from
+    /// each fact scan, for [`rows_read`](Self::rows_read). A subscription
+    /// that does not count pays nothing for it.
+    pub fn counting(mut self) -> Self {
+        self.demand.rows = Some(Arc::new(AtomicUsize::new(0)));
+        self
+    }
+
+    /// The rows that the evaluations of this subscription read so far, from
+    /// each fact scan, when it counts them ([`counting`](Self::counting)).
+    /// A host can compare it across two polls, to measure what one
+    /// evaluation costs. `None` for a subscription that does not count.
+    pub fn rows_read(&self) -> Option<usize> {
+        self.demand.rows_read()
+    }
+
     /// Full evaluations performed so far (the first poll plus every
     /// fallback from incremental maintenance).
     pub fn recomputes(&self) -> usize {
@@ -850,7 +889,7 @@ where
             }
         }
 
-        let demand = Demand::new();
+        let demand = Demand::new().counting_on(&self.demand);
         let results = self.evaluate(env, &demand, &self.query).await?;
         self.recomputes += 1;
 

@@ -678,20 +678,31 @@ impl ConceptQuery {
             ));
             if sort {
                 let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
-                while let Some(mut row) = unsorted.next().await {
-                    if let Some(query) = &app {
-                        row = match pattern::take_apart(&query.terms, row) {
-                            Some(row) => row,
-                            None => continue,
-                        };
-                    }
-                    let row = row?;
-                    let key = this
-                        .as_ref()
+                let key = |row: &Match| {
+                    this.as_ref()
                         .and_then(|term| row.value_of(term.name()?))
                         .map(dialog_corpus::encode_value_owned)
-                        .unwrap_or_default();
-                    rows.push((key, row));
+                        .unwrap_or_default()
+                };
+                // A read of terms alone takes each row as it arrives, as
+                // it did before a parameter could hold a pattern; a read
+                // with patterns takes each apart first.
+                if app.is_none() {
+                    while let Some(row) = unsorted.next().await {
+                        let row = row?;
+                        rows.push((key(&row), row));
+                    }
+                } else {
+                    while let Some(row) = unsorted.next().await {
+                        let taken = app
+                            .as_ref()
+                            .and_then(|query| pattern::take_apart(&query.terms, row));
+                        let Some(row) = taken else {
+                            continue;
+                        };
+                        let row = row?;
+                        rows.push((key(&row), row));
+                    }
                 }
                 rows.sort_by(|a, b| a.0.cmp(&b.0));
                 for (_, row) in rows {
@@ -699,19 +710,29 @@ impl ConceptQuery {
                 }
                 return;
             }
-            while let Some(mut row) = unsorted.next().await {
-                // A row is taken apart in the place it arrived in. A
-                // second value held across the yield, or a second place
-                // this loop could fail from, is kept in the stream of
-                // every read, and a read of terms alone is to be moved
-                // as what it was.
-                if let Some(query) = &app {
-                    row = match pattern::take_apart(&query.terms, row) {
-                        Some(row) => row,
-                        None => continue,
-                    };
+            // A read of terms alone yields each row as it arrives, as it
+            // did before a parameter could hold a pattern: one loop with a
+            // take-apart in it moved every row through the place it could
+            // be replaced in. A read with patterns has its own loop, which
+            // takes each row apart in the place it arrived in, borrowing
+            // the application afresh for each row. Neither holds a second
+            // value across its yield, nor a borrow of the application, so
+            // the stream holds no more than it did; the second loop is a
+            // second place to resume at, not more to keep.
+            if app.is_none() {
+                while let Some(row) = unsorted.next().await {
+                    yield row?;
                 }
-                yield row?;
+            } else {
+                while let Some(row) = unsorted.next().await {
+                    let taken = app
+                        .as_ref()
+                        .and_then(|query| pattern::take_apart(&query.terms, row));
+                    let Some(row) = taken else {
+                        continue;
+                    };
+                    yield row?;
+                }
             }
         }
     }
