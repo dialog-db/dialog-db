@@ -60,19 +60,32 @@ pub struct DeductiveRule {
     /// sets), so a clone should not copy the analysis.
     analysis: Arc<AnalyzedRule>,
     /// The rule's content-addressed identity, computed on first use:
-    /// plan-cache lookups ask for it on every query.
-    identity: Memo<Option<Entity>>,
-    /// The canonical spelling of a rule the engine writes for itself (a
-    /// concept's own rule, a selecting rule), taken on first ask: such a
-    /// rule is built for every concept a query reads and is rarely
-    /// stored, so its compile does not pay for a spelling it may never
-    /// need. `None` for a rule its writer compiles, whose spelling is
-    /// in its analysis: it allocates no cell it would never fill.
-    deferred: Option<Memo<Option<Arc<Identity>>>>,
+    /// plan-cache lookups ask for it on every query. For a rule the
+    /// engine writes for itself it holds the canonical spelling too,
+    /// taken in the same first ask (see [`Named`]).
+    identity: Memo<Named>,
     /// For a rule re-headed onto one attribute of a source rule's head:
     /// the source rule and which of its operands this head projects, so
     /// every head of the source shares one evaluation of its body.
     origin: Option<Arc<Origin>>,
+}
+
+/// What names a rule, taken on first ask: its canonical spelling, when
+/// it compiled without one, and the identity that spelling hashes to.
+///
+/// A rule the engine writes for itself (a concept's own rule, a
+/// selecting rule) is built for every concept a query reads and is
+/// rarely stored, so its compile does not pay for a spelling it may
+/// never need. The spelling is kept in the cell the identity is: every
+/// rule has that cell already, so deferring the spelling makes a rule
+/// neither larger nor costlier to build.
+struct Named {
+    /// The canonical spelling of a rule compiled without it; `None` for a
+    /// rule whose analysis holds it, and if canonicalizing fails, which
+    /// it does for no rule that compiled.
+    deferred: Option<Arc<Identity>>,
+    /// The rule's identity.
+    entity: Option<Entity>,
 }
 
 /// Where a re-headed rule's rows come from: the source rule whose body
@@ -91,13 +104,9 @@ impl Compile for DeductiveRule {
     const KIND: RuleKind = RuleKind::Deductive;
 
     fn from_analysis(analysis: AnalyzedRule) -> Self {
-        // Only a rule compiled without its spelling takes one later, so
-        // only such a rule pays for the cell that keeps it.
-        let deferred = analysis.canonical.is_none().then(Memo::default);
         DeductiveRule {
             analysis: Arc::new(analysis),
             identity: Memo::default(),
-            deferred,
             origin: None,
         }
     }
@@ -106,7 +115,6 @@ impl Compile for DeductiveRule {
         DeductiveRule {
             analysis: Arc::new(AnalyzedRule::in_progress(conclusion, premises)),
             identity: Memo::default(),
-            deferred: None,
             origin: None,
         }
     }
@@ -472,67 +480,77 @@ impl DeductiveRule {
     }
 
     /// The rule's canonical spelling, which its identity hashes and its
-    /// body stores: taken as it compiled, or now, once, for a rule the
-    /// engine writes for itself. `None` only if canonicalizing fails,
-    /// which it does for no rule that compiled.
+    /// body stores: taken as it compiled, or on first ask, with its
+    /// identity, for a rule the engine writes for itself. `None` only if
+    /// canonicalizing fails, which it does for no rule that compiled.
     fn canonical_spelling(&self) -> Option<&Arc<Identity>> {
-        if let Some(identity) = &self.analysis.canonical {
-            return Some(identity);
+        match &self.analysis.canonical {
+            Some(identity) => Some(identity),
+            None => self.named().deferred.as_ref(),
         }
-        self.deferred
-            .as_ref()?
-            .get_or_init(|| {
-                let analysis = &self.analysis;
-                let reduce: Vec<(String, ReduceSpec)> = analysis
-                    .reduce
-                    .iter()
-                    .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
-                    .collect();
-                canonicalize(&analysis.conclusion, &analysis.premises, &reduce)
-                    .ok()
-                    .flatten()
-                    .map(|canonical| Arc::new(canonical.identity))
-            })
-            .as_ref()
     }
 
     /// Whether the rule's deferred spelling was taken.
     #[cfg(test)]
     pub(crate) fn spelled(&self) -> bool {
-        self.deferred.as_ref().is_some_and(Memo::is_set)
+        self.analysis.canonical.is_none() && self.identity.is_set()
     }
 
     /// The rule's identity, spelling it canonically first if it was not
     /// as it compiled.
     fn identity(&self) -> Option<Entity> {
-        self.identity
-            .get_or_init(|| {
-                let reference = match self.canonical_spelling() {
-                    Some(identity) => reference::rule(
+        self.named().entity.clone()
+    }
+
+    /// What names the rule, taken once: the spelling a rule compiled
+    /// without, and the identity its spelling hashes to.
+    fn named(&self) -> &Named {
+        self.identity.get_or_init(|| {
+            let analysis = &self.analysis;
+            let deferred = match &analysis.canonical {
+                Some(_) => None,
+                None => {
+                    let reduce: Vec<(String, ReduceSpec)> = analysis
+                        .reduce
+                        .iter()
+                        .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
+                        .collect();
+                    canonicalize(&analysis.conclusion, &analysis.premises, &reduce)
+                        .ok()
+                        .flatten()
+                        .map(|canonical| Arc::new(canonical.identity))
+                }
+            };
+            let reference = match analysis.canonical.as_ref().or(deferred.as_ref()) {
+                Some(identity) => reference::rule(
+                    "deduce",
+                    &identity.conclusion,
+                    &identity.premises,
+                    &identity.reduce,
+                ),
+                // No canonical spelling: the rule as given, which has an
+                // identity only if every part has a wire form. Spelled
+                // from the analysis, not through `canonical_descriptor`,
+                // which would ask this cell while it is being filled.
+                None => {
+                    let descriptor = self.describe(&analysis.premises, &analysis.reduce);
+                    reference::described(
                         "deduce",
-                        &identity.conclusion,
-                        &identity.premises,
-                        &identity.reduce,
-                    )?,
-                    // No canonical spelling: the rule as given, which has an
-                    // identity only if every part has a wire form.
-                    None => {
-                        let descriptor = self.canonical_descriptor();
-                        reference::described(
-                            "deduce",
-                            &descriptor.deduce,
-                            &descriptor.when,
-                            &descriptor.unless,
-                            descriptor
-                                .reduce
-                                .iter()
-                                .map(|(name, spec)| (name.as_str(), spec)),
-                        )?
-                    }
-                };
-                Some(identity::entity("rule:", reference))
-            })
-            .clone()
+                        &descriptor.deduce,
+                        &descriptor.when,
+                        &descriptor.unless,
+                        descriptor
+                            .reduce
+                            .iter()
+                            .map(|(name, spec)| (name.as_str(), spec)),
+                    )
+                }
+            };
+            Named {
+                deferred,
+                entity: reference.map(|reference| identity::entity("rule:", reference)),
+            }
+        })
     }
 
     /// Whether this rule's body is what was stored under `entity`:
