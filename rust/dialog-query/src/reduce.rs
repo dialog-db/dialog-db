@@ -184,6 +184,24 @@ impl Aggregator {
         matches!(self, Aggregator::Last | Aggregator::Top)
     }
 
+    /// Whether this fold gives a value over a group with no present
+    /// input: `count` and `count-distinct` give 0, `sum` 0 and
+    /// `distinct` the empty list. `min`, `max`, `avg`, `last` and `top`
+    /// have nothing to give, and are absent there.
+    pub fn has_identity(self) -> bool {
+        match self {
+            Aggregator::Count
+            | Aggregator::CountDistinct
+            | Aggregator::Sum
+            | Aggregator::Distinct => true,
+            Aggregator::Min
+            | Aggregator::Max
+            | Aggregator::Avg
+            | Aggregator::Last
+            | Aggregator::Top => false,
+        }
+    }
+
     /// The type this fold's inputs must inhabit when present.
     ///
     /// `sum`/`avg` consume the numeric band; `min`/`max` the
@@ -1429,6 +1447,41 @@ mod tests {
             );
             assert_eq!(present(eng, "count"), Value::UnsignedInt(3));
         }
+    }
+
+    /// A fold over a group whose inputs are all absent is present exactly
+    /// when its aggregator has an identity.
+    #[dialog_common::test]
+    async fn it_gives_a_value_over_no_inputs_exactly_where_it_has_an_identity() {
+        for aggregator in [
+            Aggregator::Count,
+            Aggregator::CountDistinct,
+            Aggregator::Sum,
+            Aggregator::Distinct,
+            Aggregator::Min,
+            Aggregator::Max,
+            Aggregator::Avg,
+        ] {
+            let reduce = Reduce::new(
+                vec!["dept".to_string()],
+                vec![ReduceEntry::new("out", aggregator, Term::var("x"))],
+            );
+            let rows = reduce
+                .fold(selection(vec![row(&[
+                    ("dept", Some(dept("ops"))),
+                    ("x", None),
+                ])]))
+                .await
+                .unwrap();
+            let folded = rows[0].lookup(&Term::<Any>::var("out")).unwrap();
+            assert_eq!(
+                matches!(folded, Binding::Present(_)),
+                aggregator.has_identity(),
+                "{aggregator}: {folded:?}"
+            );
+        }
+        assert!(!Aggregator::Last.has_identity());
+        assert!(!Aggregator::Top.has_identity());
     }
 
     /// `distinct` takes any present value and gives a list that is never

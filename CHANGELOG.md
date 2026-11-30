@@ -25,10 +25,14 @@ What this changes for you:
 - `Fold::with_projection` builds a record from a fold's row, and that
   fold can be the input of an outer `Fold`. It refuses, when the fold is
   built, a field the fold already binds
-  (`TypeError::ProjectionField`) and a pattern naming a variable the
-  fold's rows do not bind, or a blank (`TypeError::ProjectionVariable`).
-  A group where a field the pattern names is absent has the projection
-  absent, and the rest of the fold is unaffected.
+  (`TypeError::ProjectionField`), a pattern naming a variable the fold's
+  rows do not bind, or a blank (`TypeError::ProjectionVariable`), and a
+  pattern naming an aggregate with no identity, `min`, `max`, `avg`,
+  `last` or `top` (`TypeError::ProjectionWithoutIdentity`): a group with
+  no inputs has no value for it, and would drop out of the fold that
+  collects the projection. A group whose grouping field the pattern
+  names is absent has the projection absent, and the other groups fold
+  as before.
 - `Branch::subscribe_nested_fold` and `Stack::nested_fold_subscription`
   maintain both levels. The Stack form reads the stack's layers, as
   `Stack::fold_subscription` does; the Branch form reads the branch.
@@ -36,8 +40,13 @@ What this changes for you:
   values, each once by identity as `count-distinct` counts them: the
   natural 3 and the float 3.0 are listed once, as the natural. No rule's
   `reduce` spells it. It has no running value, so a standing fold builds
-  it again from the group's rows when a row of the group moves.
-- `TypeError` has two new variants.
+  it again from the group's rows when a row of the group moves. The copy
+  on the notation branch compares values by their dag-cbor bytes and
+  lists 3 and 3.0 apart; it is replaced by this one when that branch
+  merges main.
+- `Aggregator::has_identity` says whether a fold gives a value over a
+  group with no inputs.
+- `TypeError` has three new variants.
 
 Why: a notebook can collect to-do records, each with its own collection
 of tags, with the same engine operations for a select and a subscription.

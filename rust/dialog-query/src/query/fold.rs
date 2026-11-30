@@ -104,13 +104,20 @@ impl<G, Q> Fold<G, Q> {
     /// group's fields as one record another fold can collect.
     ///
     /// Refused with [`TypeError::ProjectionField`] when the fold already
-    /// binds `field`, and with [`TypeError::ProjectionVariable`] when the
+    /// binds `field`; with [`TypeError::ProjectionVariable`] when the
     /// pattern names a variable that is neither a grouping field nor an
-    /// aggregate's, or holds a blank. A group where a field the pattern
-    /// names is absent (the `min` of no inputs, say) has the projection
-    /// absent, as a pattern is built nowhere it names an absent field.
-    /// Use an aggregate with an identity (such as `distinct`, which gives
-    /// an empty list) for a collection that may be empty.
+    /// aggregate's, or holds a blank; and with
+    /// [`TypeError::ProjectionWithoutIdentity`] when it names an
+    /// aggregate with no identity ([`Aggregator::has_identity`]), which a
+    /// group with no inputs has no value for, so that group would drop
+    /// out of whatever collects the projection. Use `count`, `sum` or
+    /// `distinct` (which gives an empty list) there.
+    ///
+    /// A group whose grouping field the pattern names is absent has the
+    /// projection absent, as a pattern is built nowhere it names an
+    /// absent field, and the other groups fold as before.
+    ///
+    /// [`Aggregator::has_identity`]: crate::reduce::Aggregator::has_identity
     pub fn with_projection(
         mut self,
         field: impl Into<String>,
@@ -143,6 +150,20 @@ impl<G, Q> Fold<G, Q> {
                 variable: variable.to_string(),
                 field,
             });
+        }
+        for variable in pattern.variables() {
+            if let Some(entry) = self
+                .reduce
+                .entries
+                .iter()
+                .find(|entry| entry.field == variable && !entry.aggregator.has_identity())
+            {
+                return Err(TypeError::ProjectionWithoutIdentity {
+                    field,
+                    aggregate: entry.field.clone(),
+                    aggregator: entry.aggregator,
+                });
+            }
         }
         self.projection = Some(Arc::new((Term::var(field), pattern)));
         Ok(self)
@@ -344,7 +365,6 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::MapPattern;
     use crate::attribute::Relation;
     use crate::attribute::query::AttributeQuery;
     use crate::corpus::Composite;
@@ -354,6 +374,7 @@ mod tests {
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
     use crate::the;
+    use crate::{ConceptQuery, MapPattern, Parameters};
     use anyhow::Result;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
     use dialog_storage::provider::storage::VolatileSpace;
@@ -516,38 +537,133 @@ mod tests {
         Ok(())
     }
 
-    /// A group whose aggregate is absent (the least tag of a to-do with
-    /// no tag) has its projection absent, as a pattern over an absent
-    /// field is built nowhere else, and the other groups fold as before:
-    /// the fold does not fail for it.
+    /// A projection naming an aggregate that a group with no inputs has
+    /// no value for is refused when the fold is built: a to-do with no
+    /// tag would otherwise have no card and drop out of the notebook that
+    /// collects cards. An aggregate with an identity is taken.
     #[dialog_common::test]
-    async fn it_leaves_a_projection_absent_where_a_field_it_names_is() -> Result<()> {
+    fn it_refuses_a_projection_over_an_aggregate_with_no_identity() -> Result<()> {
+        let card = || {
+            MapPattern::new([
+                (Value::String("id".into()), Term::<Any>::var("t").into()),
+                (
+                    Value::String("tags".into()),
+                    Term::<Any>::var("tags").into(),
+                ),
+            ])
+        };
+        for aggregator in [
+            Aggregator::Min,
+            Aggregator::Max,
+            Aggregator::Avg,
+            Aggregator::Last,
+            Aggregator::Top,
+        ] {
+            let refused = folded(aggregator).with_projection("card", card()?);
+            assert!(
+                matches!(
+                    &refused,
+                    Err(TypeError::ProjectionWithoutIdentity { field, aggregate, aggregator: named })
+                        if field == "card" && aggregate == "tags" && *named == aggregator
+                ),
+                "{aggregator}: {refused:?}"
+            );
+        }
+        for aggregator in [
+            Aggregator::Count,
+            Aggregator::CountDistinct,
+            Aggregator::Sum,
+            Aggregator::Distinct,
+        ] {
+            assert!(
+                folded(aggregator).with_projection("card", card()?).is_ok(),
+                "{aggregator}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The to-dos with a title, each with its note where it has one.
+    fn noted(tag: Option<&str>) -> Result<ConceptQuery> {
+        let mut with = serde_json::json!({
+            "title": { "the": "todo/title", "as": "text:" },
+            "note": { "the": "todo/note", "as": "text:", "optional": true }
+        });
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("t"));
+        terms.insert("note".into(), Term::var("note"));
+        if let Some(tag) = tag {
+            with["tag"] =
+                serde_json::json!({ "the": "todo/tag", "as": "text:", "cardinality": "many" });
+            terms.insert("tag".into(), Term::var(tag));
+        }
+        Ok(ConceptQuery {
+            predicate: serde_json::from_value(serde_json::json!({ "with": with }))?,
+            terms,
+        })
+    }
+
+    /// A group whose grouping field the pattern names is absent (a to-do
+    /// with no note) has its projection absent, and is not dropped: the
+    /// group is folded and concluded with its other fields, and the group
+    /// whose note is present has its card built.
+    #[dialog_common::test]
+    async fn it_leaves_a_projection_absent_where_a_grouping_field_it_names_is() -> Result<()> {
         let (operator, branch, one, two) = todos().await?;
+        branch
+            .transaction()
+            .assert(the!("todo/note").of(one.clone()).is("Oat".to_string()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
         let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
         let card = MapPattern::new([
-            (Value::String("id".into()), Term::<Any>::var("t").into()),
-            (Value::String("tag".into()), Term::<Any>::var("tags").into()),
+            (
+                Value::String("note".into()),
+                Term::<Any>::var("note").into(),
+            ),
+            (
+                Value::String("tags".into()),
+                Term::<Any>::var("tags").into(),
+            ),
         ])?;
-        let rows = folded(Aggregator::Min)
-            .with_projection("card", card)?
-            .perform(&source)
-            .try_vec()
-            .await?;
-        let cards: BTreeMap<_, _> = rows
+        let rows = Fold::new(
+            noted(None)?,
+            noted(Some("g"))?,
+            Reduce::new(
+                vec!["t".into(), "note".into()],
+                vec![ReduceEntry::new("tags", Aggregator::Count, Term::var("g"))],
+            ),
+        )
+        .with_projection("card", card)?
+        .perform(&source)
+        .try_vec()
+        .await?;
+        let folded: BTreeMap<_, _> = rows
             .iter()
-            .map(|row| (row.this().clone(), row.values().get("card").cloned()))
+            .map(|row| {
+                (
+                    row.this().clone(),
+                    (row.get("tags").cloned(), row.values().get("card").cloned()),
+                )
+            })
             .collect();
         assert_eq!(
-            cards,
+            folded,
             BTreeMap::from([
                 (
-                    one.clone(),
-                    Some(Some(Value::Composite(Composite::map([
-                        (Value::String("id".into()), Value::Entity(one)),
-                        (Value::String("tag".into()), Value::String("errand".into())),
-                    ])?)))
+                    one,
+                    (
+                        Some(Value::UnsignedInt(2)),
+                        Some(Some(Value::Composite(Composite::map([
+                            (Value::String("note".into()), Value::String("Oat".into())),
+                            (Value::String("tags".into()), Value::UnsignedInt(2)),
+                        ])?)))
+                    )
                 ),
-                (two, Some(None)),
+                (two, (Some(Value::UnsignedInt(0)), Some(None))),
             ])
         );
         Ok(())

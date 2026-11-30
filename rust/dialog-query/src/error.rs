@@ -481,6 +481,24 @@ pub enum TypeError {
         variable: String,
     },
 
+    /// A fold's projection names the field of an aggregate that is
+    /// absent over a group with no inputs (`min`, `max`, `avg`, `last`,
+    /// `top`), so a group with none would have no projection and drop out
+    /// of whatever collects it.
+    #[error(
+        "A fold's projection \"{field}\" names \"{aggregate}\", a {aggregator} that a group \
+         with no inputs has no value for; use an aggregate with an identity, such as \
+         count or distinct"
+    )]
+    ProjectionWithoutIdentity {
+        /// The field the projection would bind.
+        field: String,
+        /// The aggregate field the pattern names.
+        aggregate: String,
+        /// Its fold.
+        aggregator: Aggregator,
+    },
+
     /// A body premise binds a variable with the same name as a
     /// *reduced* head field: the fold defines that field, so the
     /// body binding is a second definition for it. Always authored
