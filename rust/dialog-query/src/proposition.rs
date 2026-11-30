@@ -1,3 +1,5 @@
+pub(crate) mod attribute;
+
 use std::fmt;
 
 use crate::attribute::query::AttributeQuery;
@@ -12,7 +14,6 @@ pub use crate::resolver::ResolverQuery;
 use crate::term::buffer;
 pub use crate::{Environment, Parameters, Schema};
 use serde::de;
-use serde::ser;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use std::fmt::Display;
 
@@ -153,12 +154,12 @@ impl Serialize for Proposition {
             Proposition::Formula(fq) => fq.serialize(serializer),
             Proposition::Constraint(c) => c.serialize(serializer),
             Proposition::Resolver(pq) => pq.serialize(serializer),
-            Proposition::Attribute(_) => Err(ser::Error::custom(
-                "Attribute propositions cannot be serialized in formal notation",
-            )),
-            Proposition::OptionalAttribute(_) => Err(ser::Error::custom(
-                "Optional attribute propositions cannot be serialized in formal notation",
-            )),
+            Proposition::Attribute(query) => {
+                attribute::Spelling::of(query, false).serialize(serializer)
+            }
+            Proposition::OptionalAttribute(query) => {
+                attribute::Spelling::of(query.query(), true).serialize(serializer)
+            }
         }
     }
 }
@@ -175,6 +176,17 @@ impl<'de> Deserialize<'de> for Proposition {
             .ok_or_else(|| de::Error::missing_field("assert"))?;
 
         match assert_val {
+            // An object naming a relation → an attribute read.
+            serde_json::Value::Object(head) if head.contains_key("the") => {
+                let spelling: attribute::Spelling =
+                    serde_json::from_value(raw).map_err(de::Error::custom)?;
+                Ok(match spelling.read() {
+                    attribute::Read::Scan(query) => Proposition::Attribute(Box::new(query)),
+                    attribute::Read::Optional(query) => {
+                        Proposition::OptionalAttribute(Box::new(query))
+                    }
+                })
+            }
             // Object → concept query
             serde_json::Value::Object(_) => {
                 let cq: ConceptQuery = serde_json::from_value(raw).map_err(de::Error::custom)?;

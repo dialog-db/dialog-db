@@ -869,19 +869,6 @@ pub enum EvaluationError {
         aggregated: String,
     },
 
-    /// A rule with no content address: its body uses a premise the
-    /// formal notation cannot express, such as a raw attribute scan, so
-    /// it can be neither stored nor set aside by the program analysis.
-    /// Every installed rule is written in the formal notation.
-    #[error(
-        "A rule concluding {concept} has no content address: write its body in the formal \
-         notation to install it"
-    )]
-    RuleWithoutIdentity {
-        /// The concept the rule concludes.
-        concept: String,
-    },
-
     /// A dependency cycle reads itself through an absence test (a
     /// negation, an optional read or an election) and has no rule the
     /// analysis could set aside. Unreachable for installed rules, which

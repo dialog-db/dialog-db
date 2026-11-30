@@ -423,8 +423,7 @@ impl<'a> From<&'a InductiveRule> for AnyRule<'a> {
 }
 
 /// Generation 2 of `rule`'s identity: what the release after 0.5.0
-/// names it, and this release. `None` for a rule with no stored form,
-/// which has no identity.
+/// names it, and this release. Every rule has one.
 ///
 /// `rule:` followed by the base58 of the merkle reference under
 /// [`RULE`](crate::identity::RULE) of its canonical spelling: its head
@@ -438,10 +437,10 @@ impl<'a> From<&'a InductiveRule> for AnyRule<'a> {
 /// It calls the identity this release computes. When
 /// [`IDENTITY_GENERATION`] moves past 2, this becomes a copy of what it
 /// computes today.
-pub fn rule_identity_v2<'a>(rule: impl Into<AnyRule<'a>>) -> Option<Entity> {
+pub fn rule_identity_v2<'a>(rule: impl Into<AnyRule<'a>>) -> Entity {
     match rule.into() {
-        AnyRule::Deductive(rule) => rule.try_this(),
-        AnyRule::Inductive(rule) => rule.try_this(),
+        AnyRule::Deductive(rule) => rule.this(),
+        AnyRule::Inductive(rule) => rule.this(),
     }
 }
 
@@ -755,9 +754,7 @@ mod tests {
     /// pinned rule is stored in the format that writes one.
     #[dialog_common::test]
     fn the_pinned_pattern_rule_holds_a_pattern() -> anyhow::Result<()> {
-        let stored = patterned()?
-            .try_encode()
-            .ok_or_else(|| anyhow::anyhow!("the rule has a stored body"))?;
+        let stored = patterned()?.encode();
         assert_eq!(format_of(&stored), Some(5));
         Ok(())
     }
@@ -777,15 +774,15 @@ mod tests {
     /// `it_reproduces_generation_2` stay as they are.
     #[dialog_common::test]
     fn the_identities_this_release_computes_are_its_generation() -> anyhow::Result<()> {
-        let rule = |entity: Option<Entity>| entity.map(|entity| entity.to_string());
+        let rule = |entity: Entity| Some(entity.to_string());
         let computed = (
             IDENTITY_GENERATION,
             [typed()?.to_uri(), listed()?.to_uri(), many()?.to_uri()],
             ranked()?.this().to_string(),
             [
-                rule(deductive()?.try_this()),
-                rule(patterned()?.try_this()),
-                rule(inductive()?.try_this()),
+                rule(deductive()?.this()),
+                rule(patterned()?.this()),
+                rule(inductive()?.this()),
             ],
         );
         assert_eq!(
@@ -814,7 +811,7 @@ mod tests {
     /// this test is what shows the copies are faithful.
     #[dialog_common::test]
     fn it_reproduces_generation_2() -> anyhow::Result<()> {
-        let rule = |entity: Option<Entity>| entity.map(|entity| entity.to_string());
+        let rule = |entity: Entity| Some(entity.to_string());
         assert_eq!(
             [
                 attribute_uri_v2(&typed()?),
