@@ -2608,6 +2608,14 @@ impl<'a> QueryEnv<'a> {
                 return Ok(true);
             }
         }
+        // The memory layers of the stack read through, `session:` among
+        // them, which `resolve_rules` finds rules in as well.
+        for (_, memory) in self.memories() {
+            self.read_rules(&selector, manifest);
+            if !memory.scan(&selector).is_empty() {
+                return Ok(true);
+            }
+        }
         self.read_rules(&selector, manifest);
         if !self.overlay.scan(&selector).is_empty() {
             return Ok(true);
