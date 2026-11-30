@@ -21,7 +21,7 @@ What the comment lines right above a form say became its description joined by l
 What this changes for you:
 
 - A rule's, a concept's and a line's description wrapped over several comment lines reads as one paragraph: `"Adding a to-do\nopens it."` is now `"Adding a to-do opens it."`. Separate paragraphs with an empty comment line.
-- The `syntax.meta/description` and `db.meta/description` facts a document writes for such a comment change text, so a document applied again writes the new text beside the old where the attribute takes many values.
+- The `syntax.meta/description` and `db.meta/description` facts a document writes for such a comment change text: a document applied again writes the new text. Whether the old text stays beside it depends on those attributes' cardinality, which this change does not touch.
 
 Why: a description is prose, and where a writer wraps it is not part of what it says.
 
