@@ -308,7 +308,7 @@ impl ConceptRules {
     /// adornment, so a repeated identical call on the *same*
     /// `ConceptRules` skips even the (cheap) re-assembly.
     pub fn plan(&self, terms: &Parameters, matched: &Match) -> Arc<Disjunction> {
-        self.plan_ranged(terms, matched, &Environment::new())
+        self.plan_within(terms, matched, None)
     }
 
     /// [`plan`](Self::plan), for a call that narrows the fields in `ranged`
@@ -321,14 +321,32 @@ impl ConceptRules {
         matched: &Match,
         ranged: &Environment,
     ) -> Arc<Disjunction> {
-        let operands = self.implicit.conclusion().sorted_operands();
-        let adornment = Adornment::derive(&operands, terms, matched).ranged(&operands, ranged);
+        self.plan_within(terms, matched, Some(ranged))
+    }
 
+    /// [`plan`](Self::plan) with the fields in `ranged` narrowed, or none
+    /// when it is `None`: a call with no range builds no set of them.
+    fn plan_within(
+        &self,
+        terms: &Parameters,
+        matched: &Match,
+        ranged: Option<&Environment>,
+    ) -> Arc<Disjunction> {
+        let operands = self.implicit.conclusion().sorted_operands();
+        let derived = Adornment::derive(&operands, terms, matched);
+        let adornment = match ranged {
+            Some(ranged) => derived.ranged(&operands, ranged),
+            None => derived,
+        };
         if let Some(plan) = self.plans.read().unwrap().get(&adornment) {
             return plan.clone();
         }
 
         let scope = adornment.into_environment(&operands);
+        let plan_implicit = || match ranged {
+            Some(ranged) => self.implicit.plan_ranged(&scope, ranged),
+            None => self.implicit.plan(&scope),
+        };
         // The implicit rule has no content-addressed identity to key the
         // shared cache by, so its plans are kept on its concept's
         // descriptor, which every query shares. Installed rules -- with
@@ -338,11 +356,11 @@ impl ConceptRules {
         // rules never join the disjunction: their folded rows are
         // computed separately (see [`Self::reducing`]).
         let implicit = if self.selecting {
-            self.implicit.plan_ranged(&scope, ranged)
+            plan_implicit()
         } else {
             self.implicit
                 .conclusion()
-                .implicit_plan(adornment, || self.implicit.plan_ranged(&scope, ranged))
+                .implicit_plan(adornment, plan_implicit)
         };
         // A selecting rule that folds an aggregating field is computed with
         // the reducing rules, so it does not join the disjunction either.

@@ -287,7 +287,7 @@ impl DeductiveRule {
     /// `ranged` by a range. See [`Planner::with_ranged`].
     pub fn plan_ranged(&self, scope: &Environment, ranged: &Environment) -> Conjunction {
         Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
-            .with_ranged(ranged.clone())
+            .with_ranged(Some(ranged.clone()))
             .plan(scope)
             .expect("an analyzed rule is plannable by construction")
     }

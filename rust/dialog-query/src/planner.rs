@@ -36,11 +36,13 @@ pub struct Planner {
     types: Option<Arc<TypeEnv>>,
     /// Variables a caller narrows by a range the plan does not hold: a
     /// scan of one of them is costed as a scan of that range, and
-    /// evaluation states the bounds on it.
-    ranged: Environment,
+    /// evaluation states the bounds on it. `None` when there are none, so
+    /// a plan with no range builds no set.
+    ranged: Option<Environment>,
     /// Variables that a comparison with a constant, among these premises,
-    /// filters. Set when the premises are narrowed.
-    proved: Environment,
+    /// filters. Set when the premises are narrowed, and `None` for a rule
+    /// that compares nothing with a constant.
+    proved: Option<Environment>,
 }
 
 impl Planner {
@@ -53,15 +55,15 @@ impl Planner {
         Planner {
             premises,
             types: Some(types),
-            ranged: Environment::new(),
-            proved: Environment::new(),
+            ranged: None,
+            proved: None,
         }
     }
 
     /// This planner, with `ranged` as the variables a caller narrows by a
     /// range. See [`ranged`](Self::ranged).
-    pub fn with_ranged(mut self, ranged: Environment) -> Self {
-        self.ranged = ranged;
+    pub fn with_ranged(mut self, ranged: Option<Environment>) -> Self {
+        self.ranged = ranged.filter(|ranged| !ranged.is_empty());
         self
     }
 
@@ -87,7 +89,7 @@ impl Planner {
         let mut remaining: Vec<Premise> = mem::take(&mut self.premises);
         // Shared by every step, and absent for a rule that compares nothing
         // with a constant.
-        let shared = (!self.proved.is_empty()).then(|| Arc::new(self.proved.clone()));
+        let shared = self.proved.take().map(Arc::new);
         let mut steps = vec![];
         let mut cost = 0;
 
@@ -166,11 +168,11 @@ impl Planner {
     /// Whether a scan's value is narrowed by a range: one that a caller states
     /// at evaluation, or one that a comparison among these premises proved.
     fn reads_range(&self, query: &AttributeQuery) -> bool {
-        query
-            .is()
-            .name()
-            .is_some_and(|name| self.ranged.contains(name))
-            || query.is_ranged()
+        query.is().name().is_some_and(|name| {
+            self.ranged
+                .as_ref()
+                .is_some_and(|ranged| ranged.contains(name))
+        }) || query.is_ranged()
     }
 
     /// Rewrite the planner's premises so each variable term carries
@@ -194,29 +196,30 @@ impl Planner {
                 }
             })?),
         };
-        let stated = stated_intervals(&self.premises);
+        // Types leave a comparison as it is, so the variables it proves are
+        // read off the premises before they are typed, and the intervals a
+        // scan states are read before types add to them.
+        let proved = proved_ranges(&self.premises).and_then(|mut proved| {
+            for name in stated_intervals(&self.premises).iter() {
+                proved.remove(name);
+            }
+            (!proved.is_empty()).then_some(proved)
+        });
         self.premises = self
             .premises
             .drain(..)
-            .map(|premise| plan::apply_types(premise, &types))
-            .collect();
-        self.proved = proved_ranges(&self.premises);
-        for name in stated.iter() {
-            self.proved.remove(name);
-        }
-        let proved = self.proved.clone();
-        self.premises = self
-            .premises
-            .drain(..)
-            .map(|premise| match premise {
+            .map(|premise| match plan::apply_types(premise, &types) {
                 Premise::Assert(Proposition::Attribute(query))
-                    if takes_proved_range(&query, &proved) =>
+                    if proved
+                        .as_ref()
+                        .is_some_and(|proved| takes_proved_range(&query, proved)) =>
                 {
                     Premise::Assert(Proposition::Attribute(Box::new(query.ranged())))
                 }
                 premise => premise,
             })
             .collect();
+        self.proved = proved;
         Ok(())
     }
 
@@ -239,10 +242,11 @@ impl Planner {
     }
 }
 
-/// The variables that a comparison with a constant filters, among `premises`.
-/// A comparison under `unless` filters nothing of the sort, so it does not count.
-fn proved_ranges(premises: &[Premise]) -> Environment {
-    let mut proved = Environment::new();
+/// The variables that a comparison with a constant filters, among `premises`,
+/// or `None` when no comparison does. A comparison under `unless` filters
+/// nothing of the sort, so it does not count.
+fn proved_ranges(premises: &[Premise]) -> Option<Environment> {
+    let mut proved: Option<Environment> = None;
     for premise in premises {
         let Premise::Assert(Proposition::Constraint(constraint)) = premise else {
             continue;
@@ -260,7 +264,7 @@ fn proved_ranges(premises: &[Premise]) -> Environment {
             _ => None,
         };
         if let Some(name) = variable {
-            proved.add(name);
+            proved.get_or_insert_with(Environment::new).add(name);
         }
     }
     proved
@@ -303,8 +307,8 @@ impl From<Vec<Premise>> for Planner {
         Planner {
             premises,
             types: None,
-            ranged: Environment::new(),
-            proved: Environment::new(),
+            ranged: None,
+            proved: None,
         }
     }
 }
