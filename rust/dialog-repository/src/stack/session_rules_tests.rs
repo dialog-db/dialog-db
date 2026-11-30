@@ -11,9 +11,11 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Entity, Fact, Selector, Statement as _, Value};
+use dialog_corpus::{Entity, Fact, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::attribute::statement::AttributeStatement;
+use dialog_query::attribute::{Cardinality, Relation as QueryRelation};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters};
@@ -423,14 +425,12 @@ async fn overwrite<S: PeerSpace>(
     }
     stack
         .transaction()
-        .assert(dialog_query::attribute::statement::AttributeStatement {
-            the: dialog_query::attribute::Relation::from(
-                "doc/label".parse::<dialog_corpus::Relation>()?,
-            ),
+        .assert(AttributeStatement {
+            the: QueryRelation::from("doc/label".parse::<CorpusRelation>()?),
             of: notes.clone(),
             is: Value::String("Mine".into()),
             cause: None,
-            cardinality: Some(dialog_query::attribute::Cardinality::One),
+            cardinality: Some(Cardinality::One),
         })
         .commit()
         .publish()
