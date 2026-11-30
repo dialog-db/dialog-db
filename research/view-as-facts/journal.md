@@ -69,3 +69,23 @@ things slower and worse".
 
 **Decision.** The bars are moved before measuring. No result was in when
 they changed.
+
+## 2026-11-30 — The benchmark operations, and an ordered stream, before any measurement
+
+**Question.** What else must the measurement cover?
+
+**Method.** The maintainer, relayed before any number was taken:
+"bloom does not guarantee an order, we on the other hand could imply
+that messages arrive in order if that helps us optimize", and "we need
+this to be competing on performance with solidjs and svelte and stuff,
+so it should be blazing fast not just acceptable".
+
+**Results.** The topic's file now has:
+
+- the js-framework-benchmark's operations on a flat list of 1,000 rows,
+  for both models, in microseconds split into commit, poll and edits;
+- both models compared as ordered streams;
+- "at least as fast as before" as the floor, with the gap to a
+  fine-grained framework's single-row update named, with its causes.
+
+**Decision.** The bars are moved before measuring.

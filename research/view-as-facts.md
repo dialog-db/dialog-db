@@ -66,12 +66,41 @@ sitting.
 2. One tag added to one of 512 cards in one notebook.
 3. The first render of that 512-card notebook.
 
+4. The operations of the js-framework-benchmark, on a flat list of rows,
+   each row an entity with an id and a label held as facts:
+   - create 1,000 rows;
+   - replace all 1,000;
+   - update the label of every 10th row;
+   - select one row (that row's state changes, and the previously
+     selected one's too);
+   - swap two rows;
+   - remove one row;
+   - append 1,000 rows to 1,000;
+   - clear.
+
+Both models are compared as ordered streams: the maintainer, "bloom
+does not guarantee an order, we on the other hand could imply that
+messages arrive in order if that helps us optimize". Neither needs
+per-node versions or a merge that ignores order, and the facts model is
+not credited for tolerating reordering. A generation counter is only
+loss detection.
+
 ## Reported per scenario
 
 Instructions and allocations (callgrind, as the perf harness counts
 them, outside the allocator), wall time (median of at least five runs),
 rows the engine read, rows in the delta, and memory held while standing
 (for the facts model, the number of node facts it keeps).
+
+For the benchmark operations, the engine's cost from a commit to the
+edit list in microseconds (the median of many runs), with instructions
+and allocations, split three ways: the commit itself, the
+subscription's poll, and turning the delta into edits. For each part:
+whether it is O(change), O(view) or O(data). A single label update that
+costs time in proportion to the 1,000 rows is what to find, with the
+callgrind top functions for that update and what in the engine causes
+it (the query evaluated again, rules assembled per poll, an allocation
+per row, the demand cover).
 
 ## Success
 
@@ -102,6 +131,14 @@ So any of these ends the spike with that answer:
   missing; the measurements run with it borrowed for the spike only).
 
 There is no middle.
+
+"At least as fast as before" is the floor, not the goal: the maintainer,
+"we need this to be competing on performance with solidjs and svelte
+and stuff, so it should be blazing fast not just acceptable".
+Fine-grained frameworks do a single-row update in a handful of
+microseconds of their own work. The report names the gap to that
+honestly, and its causes. The spike tunes nothing; its output is the
+measured gap and where it comes from.
 
 ## What the spike also reports
 
