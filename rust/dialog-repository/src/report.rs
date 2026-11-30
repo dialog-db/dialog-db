@@ -180,8 +180,20 @@ impl Stream for ReportStream {
 }
 
 /// Marks a report done when the query it rides with ends or is dropped.
+/// The query's own stream holds one ([`Report::finishing`]), dropped as
+/// its body ends, so the rows' stream is read through with nothing
+/// checked per row; [`Answered`] holds another for a query dropped
+/// before it is first polled.
 #[derive(Debug)]
-struct Finish(Report);
+pub(crate) struct Finish(Report);
+
+impl Report {
+    /// A guard that marks this report done when it is dropped: held by a
+    /// query's stream for as long as its body runs.
+    pub(crate) fn finishing(&self) -> Finish {
+        Finish(self.clone())
+    }
+}
 
 impl Drop for Finish {
     fn drop(&mut self) {
@@ -240,14 +252,11 @@ where
 impl<S: Stream> Stream for Answered<S> {
     type Item = S::Item;
 
+    /// The rows' own poll: the query's stream marks the report done as
+    /// its body ends ([`Report::finishing`]).
     #[inline(always)]
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<S::Item>> {
-        let this = self.project();
-        let polled = this.rows.poll_next(context);
-        if let Poll::Ready(None) = polled {
-            this.finish.0.finish();
-        }
-        polled
+        self.project().rows.poll_next(context)
     }
 }
 
