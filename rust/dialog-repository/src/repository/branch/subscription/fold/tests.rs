@@ -625,12 +625,14 @@ async fn it_moves_each_outer_group_a_shared_card_is_in() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The fold of [`shelves`]: shelves of notebooks of cards.
+type Shelves = Fold<AttributeQuery, Fold<AttributeQuery, Fold<AttributeQuery, ConceptQuery>>>;
+
 /// Each shelf, with the notebooks on it, each notebook with the cards in
 /// it, each card with the distinct tags of its to-do: a fold of three
 /// levels. A notebook's shelf is `min` of the shelf its groups query
 /// binds, carried as its row's scalar.
-fn shelves()
--> anyhow::Result<Fold<AttributeQuery, Fold<AttributeQuery, Fold<AttributeQuery, ConceptQuery>>>> {
+fn shelves() -> anyhow::Result<Shelves> {
     let text = |s: &str| Value::String(s.into());
     let attribute = |the: Term<Relation>, of: &str, is: &str, cause: &str| {
         AttributeQuery::new(

@@ -75,11 +75,13 @@ use std::future::Future;
 use std::mem;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
+use dialog_query::attribute::query::all::AttributeQueryAll;
+use dialog_query::attribute::query::only::AttributeQueryOnly;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
 use dialog_query::reduce::{Reduce, ReduceEntry, Running};
 use dialog_query::selection::Match;
-use dialog_query::{Conclusion, Fold, FoldConclusion};
+use dialog_query::{ConceptQuery, Conclusion, DynamicAttributeQuery, Fold, FoldConclusion};
 
 use super::{Delta, Subscription};
 use crate::{Branch, OpenStackEnv, Stack};
@@ -195,10 +197,10 @@ macro_rules! standing_query {
 }
 
 standing_query!(
-    dialog_query::DynamicAttributeQuery,
-    dialog_query::attribute::query::all::AttributeQueryAll,
-    dialog_query::attribute::query::only::AttributeQueryOnly,
-    dialog_query::ConceptQuery,
+    DynamicAttributeQuery,
+    AttributeQueryAll,
+    AttributeQueryOnly,
+    ConceptQuery,
 );
 
 impl<G, Q> Standing for Fold<G, Q>
