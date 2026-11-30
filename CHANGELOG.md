@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A credential, site secret or certificate read while another opener saves it is absent or whole
+
+On the filesystem, a key credential, a site secret and a delegation's
+certificate were saved with a plain write: the file was created, or
+truncated, then written. A second opener of the same directory reading
+it in between found the file empty. A credential then failed to load
+with `unrecognized credential format: length=0`, a site secret loaded as
+zero bytes, and a certificate already held vanished from a listing while
+the same delegation was saved again. Each is now staged beside its file
+and renamed into place, as archive blocks and memory cells already were.
+
+What this changes for you:
+
+- Loading a credential or a site secret while another process saves it
+  finds it absent, the old value or the new one. It no longer fails as
+  corrupted or reads as empty.
+- Listing or exporting certificates while a delegation is saved, or
+  saved again, lists each certificate once. A save's staging file, named
+  `*.tmp`, is not read as a certificate.
+
+Why: two processes open one profile directory (tonk's tests did, in
+parallel), and a save that a reader can see half done fails that reader
+for no reason it can act on.
+
 ### A write under cardinality one through a stack succeeds what a rule in its own layer derives
 
 A write under cardinality one succeeds what a read of its cell returns,
@@ -1957,6 +1981,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A credential, site secret or certificate save on the filesystem:
+  nothing stored is rewritten and the layout is unchanged. Each file
+  holds the same bytes as before; only how it gets there changes. A save
+  that dies before its rename can leave a `*.tmp` file beside the
+  credential or certificate, which every read ignores. An older release
+  reads what this one writes, and the other way round. Nothing for an
+  embedder to run.
 - A write through a stack succeeding what a rule in its own layer
   derives: nothing stored is rewritten and no identity moves. A claim a
   build before this one retracted this way stays retracted, and such a

@@ -15,6 +15,14 @@ use super::{FileSystem, FileSystemError, FileSystemHandle};
 
 const CERTIFICATE: &str = "certificate";
 
+/// Whether a directory entry is a save's staging file, not a certificate:
+/// [`FileSystemHandle::write_atomic`] stages beside its target, under a
+/// name ending in `.tmp`, before renaming it into place. Read as a
+/// certificate, a staged copy would list the certificate twice.
+fn staging(entry: &str) -> bool {
+    entry.ends_with(".tmp")
+}
+
 impl FileSystem {
     /// Returns the handle for this space's certificate directory.
     pub fn certificate(&self) -> Result<FileSystemHandle, FileSystemError> {
@@ -58,8 +66,8 @@ where
         };
 
         let mut certificates = Vec::new();
-        for entry in entries {
-            let handle = dir.resolve(&entry)?;
+        for entry in entries.iter().filter(|entry| !staging(entry)) {
+            let handle = dir.resolve(entry)?;
             if let Ok(bytes) = handle.read().await
                 && let Ok(cert) = <P::Certificate as Certificate>::decode(&bytes)
             {
@@ -95,8 +103,8 @@ where
                     Ok(entries) => entries,
                     Err(_) => continue,
                 };
-                for entry in entries {
-                    let handle = subject_dir.resolve(&entry)?;
+                for entry in entries.iter().filter(|entry| !staging(entry)) {
+                    let handle = subject_dir.resolve(entry)?;
                     if let Ok(bytes) = handle.read().await
                         && let Ok(cert) = <P::Certificate as Certificate>::decode(&bytes)
                     {
@@ -149,14 +157,16 @@ where
             let issuer = cert.issuer();
 
             // Write to certificate/{audience}/{subject}/{issuer}.{hash}
-            // write() creates parent directories automatically
+            // write_atomic() creates parent directories, and a reader of
+            // the same store never sees the file empty, even when the same
+            // delegation is saved again over it.
             let filename = format!("{issuer}.{id}");
             let file_handle = self
                 .certificate()?
                 .resolve(audience.as_ref())?
                 .resolve(&subject_segment)?
                 .resolve(&filename)?;
-            file_handle.write(&bytes).await?;
+            file_handle.write_atomic(&bytes).await?;
         }
 
         Ok(())

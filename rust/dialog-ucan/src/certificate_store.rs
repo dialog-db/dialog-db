@@ -540,9 +540,9 @@ mod tests {
     }
 
     /// A certificate read while another opener of the same store saves it
-    /// again is still read: re-saving a delegation already held does not
-    /// take its certificate away from a concurrent reader, even for a
-    /// moment. Two stores open one directory, on two threads, as two
+    /// again is listed exactly once: re-saving a delegation already held
+    /// neither takes its certificate away from a concurrent reader, even
+    /// for a moment, nor lists the copy being saved beside it. Two stores open one directory, on two threads, as two
     /// processes of one profile would; the window a non-atomic save leaves
     /// is a race, so the writer saves many times and the reader lists
     /// until it is done. Native only: on wasm the store is IndexedDB,
@@ -604,7 +604,7 @@ mod tests {
         let (missing, reads) = reading.join().unwrap();
         assert_eq!(
             missing, 0,
-            "{missing} of {reads} lists during a re-save did not find the certificate"
+            "{missing} of {reads} lists during a re-save did not list the certificate once"
         );
     }
 }
