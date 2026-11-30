@@ -14,6 +14,23 @@ says how to cut a release.
 
 ## Unreleased
 
+### A document's read says what it left out, and a write is applied with what its read gave
+
+A rule a branch holds that a read reaches and does not take part, one that does not compile here or one program analysis sets aside, used to be dropped from what the notation said: a write read fewer rows than the document says and wrote fewer statements with no word. Now the read says so (`design/macros/design-partial-writes.md`; the maintainer's decision of 2026-11-26, "Write partial and report").
+
+What this changes for you:
+
+- `store::Read::read` returns `store::Rows { rows, left_out }` in place of the rows alone.
+- New: `LeftOut` (also `store::LeftOut`), `Rule { rule, concludes, reason }` or `Other(text)`, the notation's own record of what was left out, converted from the repository's report.
+- New: `Did::LeftOut(Vec<LeftOut>)`, after a write's `Did::Read`. The write is applied with the rows its read gave; it is not refused. `DocumentReport::diagnostics` holds a warning for it.
+- New: `FormAnswer::left_out`, each rule once per form, and `Answers::diagnostics`.
+- New: `Diagnostic::left_out`, and `Diagnostic::left_out(..)` to make one: a warning at the form, saying the relation the rule concludes as the author wrote it, never its `on:` index. `Applied::diagnostics` gathers the checked document's diagnostics with these.
+- A document with a refusal still applies nothing, whatever its reads would have left out.
+- `Did`, `Diagnostic` and `FormAnswer` are not `non_exhaustive`: a `match` over `Did` with no wildcard arm needs the new arm, and a struct literal of either struct needs the new field.
+- Not yet: a standing select or view (`Live::standing`, `Live::watch`) says nothing of what its subscriptions left out; the engine's subscriptions report nothing yet.
+
+Why: a write that writes less than its document says, silently, is a wrong answer nobody can see.
+
 ### The notation reads through `Read`, which a branch, a stack and both transactions implement
 
 A step toward the notation naming no branch (`design/macros/design-boundary.md`): what a document reads, its queries' rows, a write's premises read through what is staged, and a select's or a view's one-shot answer, now goes through one trait, `dialog_notation::store::Read`. It is implemented for `Branch`, `Stack`, `Transaction<&Branch>` and `StackTransaction<&Branch>`, and `Stage` no longer reads.

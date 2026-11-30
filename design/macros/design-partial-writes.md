@@ -1,6 +1,6 @@
 # What an evaluation left out, said to its caller
 
-**For:** the coordinating session, 2026-11-30. A design note, not built: no code until it is read.
+**For:** the coordinating session, 2026-11-30. Read by it the same day, which chose (a) and asked for items 1 to 4 and tests T1 to T5. **Built, 2026-11-30**, on `feat/notation-poc`: tests `6982a29e2` (and `2d7a27b64`, a fix of the select test's own document), the change `152a26729`. The fixture is the quarantined pair, from the notation's own tests through public API. E1 and E2 are the engine's, with the rules worker. Not built: the `left-out:` select row.
 
 **Given,** decided by the maintainer on 2026-11-26 (journal, "four answers of the maintainer's, relayed"; `design-pipeline.md`, What a query left out, item 1): "Write partial and report." A write whose read left a rule out is applied with the statements its read gave, and what the read left out is reported beside it. It is not refused. Today nothing reports it (`gaps.md` row 59), so a write can write fewer statements than its document says, and say nothing.
 
