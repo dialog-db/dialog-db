@@ -15,9 +15,10 @@ per target. No step is built yet.
    - `it_reports_a_retitle_of_a_shared_card_under_each_parent`;
    - `it_reports_a_repeat_nested_under_a_repeat` (authors per card per
      notebook, the open hypothesis in claims).
-2. **[engine] Generations** (see [design-generation](design-generation.md)).
-   Every batch names `from` and `to`; a failed batch reseeds with a full
-   state at a new generation. Tests:
+2. **[engine] Generations** (decided, see
+   [design-generation](design-generation.md)). A counter from 0 per
+   subscription and an epoch. Every batch names `from` and `to`. A
+   resubscribe, or a failed batch, sends the held full state. Tests:
    - `it_advances_the_generation_by_one_per_batch`;
    - `it_names_a_new_epoch_for_a_new_subscription`;
    - `it_reseeds_after_a_failed_batch`, restated from `c2a744b`, which

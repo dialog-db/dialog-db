@@ -2,8 +2,8 @@
 
 |  | Understanding | Activity |
 |---|---|---|
-| **Status** | The direction is decided: per-level changes from a nested fold, key-path edits, order by key, moves that keep nodes, generations. Tonk's rule is read by another session. | Designing: the generation decision proposed, and the [plan](plan.md) written; nothing built. |
-| **Agenda** | Whether one nested fold expresses repeats nested under repeats and reports per-level changes; whether `insertBefore` drops focus; where event bindings live. | Plan step 1 in the engine, step 3 in the notation. The maintainer confirms design-generation. |
+| **Status** | The direction is decided: per-level changes from a nested fold, key-path edits, order by key, moves that keep nodes, generations. Tonk's rule is read by another session. | Designing: generations decided; the [plan](plan.md) written; nothing built. |
+| **Agenda** | Whether one nested fold expresses repeats nested under repeats and reports per-level changes; whether `insertBefore` drops focus; where event bindings live. | Plan step 1 in the engine, step 3 in the notation. Step 1 goes to the engine worker; step 3 waits on the base branch. |
 
 ## 2026-11-30, Directing: record the maintainer's direction and set it against three alternatives
 
@@ -44,3 +44,13 @@ pending his confirmation.
 
 **Backtracked.** None. The phase moved forward, from Directing to
 Designing.
+
+## 2026-11-30, Designing: generations decided
+
+**Decided.** The generation is a counter from 0 per subscription,
+incremented per broadcast, and recovery is resubscribing to the state
+the subscription holds, in the maintainer's words. The coordinating
+session added an epoch beside the counter, recorded as its addition and
+not his. The applier owns focus and selection across a move ("Specifically
+selection and is something I'd like to retain"). Plan step 7's test
+stands.

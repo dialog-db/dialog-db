@@ -18,14 +18,22 @@ process.
 | size on the wire | 🟡 a revision, plus a sequence and head per layer | two integers | the sum |
 | covers a stack's memory layers | yes, they are in the stamp | yes, indirectly: every published batch advances the counter | yes |
 
-**Proposed:** epoch and counter for the first version. Each batch
-carries `from: (epoch, n)` and `to: (epoch, n+1)`. A first poll, or a
-reseed after a failed batch, is a full state with `from: none`. A
-receiver whose held generation differs from `from` discards its tree
-and asks for the full state. This replaces `Reset` from `c2a744b`.
+**Decided (2026-11-30).** The maintainer's words: "when subscription
+is created we start with generation 0 and with every broadcast we
+increment it. If consumer misses a broadcast they know they're out of
+date and can request a state or basically resubscribe ... we already
+hold state for subscription so we can send it to new subscribers".
 
-"Delta from the generation I hold" is not cheaply answerable: the
-subscription retains one answer. It is a later step if wanted. One way
-would be to keep the stamp beside each generation and re-evaluate at
-the old stamp, which works only while the ring reaches back. Full state
-is the first version's only recovery.
+- The generation is a counter from 0 per subscription, incremented by
+  each broadcast. Each batch carries `from: n` and `to: n+1`.
+- A receiver whose held generation is not `from` resubscribes. The
+  subscription sends the full state it already holds, at its current
+  generation. A failed batch reseeds the same way. This replaces
+  `Reset` from `c2a744b`.
+- The coordinating session added, provisionally and not on the
+  maintainer's word, a random epoch that names the subscription beside
+  the counter. Without it, a receiver that outlives a restarted
+  producer could match a new subscription's counter by accident. It
+  stands unless he objects.
+- A delta from an older generation is not offered. The subscription
+  retains one answer, and resubscribing is the recovery.
