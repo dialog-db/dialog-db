@@ -49,13 +49,13 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
 use dialog_query::error::EvaluationError;
-use dialog_query::query::Output as _;
 use dialog_query::query::{PremiseQuery, PremiseRow};
 use dialog_query::{ConceptConclusion, ConceptQuery, FoldConclusion};
 use dialog_repository::{Branch, Delta, Ephemeral, FoldSubscription, RemoteSite, Subscription};
 use dialog_search_tree::nodes;
 
 use crate::select::Selection;
+use crate::store::Read as _;
 use crate::syntax::Syntax;
 use crate::view::plan::{FoldedCount, Plan};
 use crate::view::tree::{Change, Counts, Maintainer, Patch, Rendered, Row};
@@ -401,14 +401,9 @@ impl Live {
         }
         let mut folded = Vec::new();
         for fold in &selection.folds {
-            let mut layer = self.branch.query();
-            for rule in &fold.rules {
-                layer = layer.with(rule.clone());
-            }
-            let rows = layer
-                .select(fold.fold.clone())
-                .perform(env)
-                .try_vec()
+            let rows = self
+                .branch
+                .read(fold.fold.clone(), &fold.rules, env)
                 .await?;
             folded.push(rows.iter().map(|row| fold.values(row)).collect());
         }
@@ -422,13 +417,7 @@ impl Live {
         env: &E,
     ) -> Result<Vec<BTreeMap<String, Value>>, LiveError> {
         if let Some(asked) = &query.asked {
-            let rows: Vec<PremiseRow> = self
-                .branch
-                .query()
-                .select(asked.query.clone())
-                .perform(env)
-                .try_vec()
-                .await?;
+            let rows: Vec<PremiseRow> = self.branch.read(asked.query.clone(), &[], env).await?;
             return Ok(rows
                 .iter()
                 .map(|row| query.asked_values(row))
@@ -446,14 +435,9 @@ impl Live {
         query: &Query,
         env: &E,
     ) -> Result<Vec<ConceptConclusion>, LiveError> {
-        let mut layer = self.branch.query();
-        if let Some(rule) = &query.rule {
-            layer = layer.with(rule.clone());
-        }
-        Ok(layer
-            .select(query.select.clone())
-            .perform(env)
-            .try_vec()
+        Ok(self
+            .branch
+            .read(query.select.clone(), query.rule.as_slice(), env)
             .await?)
     }
 

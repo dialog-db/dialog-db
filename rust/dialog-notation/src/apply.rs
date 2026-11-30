@@ -49,12 +49,10 @@ use dialog_corpus::{Entity, Statement};
 use dialog_query::ConceptConclusion;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::error::EvaluationError;
-use dialog_query::query::Output as _;
-use dialog_repository::{
-    Branch, CommitError, Revision, StackTransaction, Transaction, TransactionQuery, Transient,
-};
+use dialog_repository::{Branch, CommitError, Revision, StackTransaction, Transaction, Transient};
 
 use crate::live::{Live, LiveError, Reader};
+use crate::store::Read;
 use crate::view::tree::Rendered;
 use crate::written::Segment;
 use crate::{Checked, Diagnostic, Error, Step, Syntax};
@@ -126,10 +124,10 @@ mod sealed {
 }
 
 /// What a document is staged into: a transaction the caller builds, on a
-/// branch or through a stack, that reads back what is staged in it.
-/// Implemented for [`Transaction`] and [`StackTransaction`] on a branch,
-/// and for nothing else: a stage that cannot read what is staged in it
-/// could not read a write's premises.
+/// branch or through a stack. Implemented for [`Transaction`] and
+/// [`StackTransaction`] on a branch, and for nothing else. What is staged
+/// is read back through [`Read`], which both implement: a stage that
+/// cannot read what is staged in it could not read a write's premises.
 pub trait Stage: sealed::Sealed + Sized {
     /// `statement` asserted.
     fn assert<S: Statement>(self, statement: S) -> Self;
@@ -137,8 +135,6 @@ pub trait Stage: sealed::Sealed + Sized {
     fn retract<S: Statement>(self, statement: S) -> Self;
     /// `statement`, a command, issued: it holds for the commit.
     fn dispatch<S: Statement>(self, statement: S) -> Self;
-    /// A read of the branch with what is staged in it.
-    fn query(&self) -> TransactionQuery<'_>;
 }
 
 impl Stage for Transaction<&Branch> {
@@ -151,9 +147,6 @@ impl Stage for Transaction<&Branch> {
     fn dispatch<S: Statement>(self, statement: S) -> Self {
         Transaction::dispatch(self, statement)
     }
-    fn query(&self) -> TransactionQuery<'_> {
-        Transaction::<&Branch>::query(self)
-    }
 }
 
 impl Stage for StackTransaction<&Branch> {
@@ -165,9 +158,6 @@ impl Stage for StackTransaction<&Branch> {
     }
     fn dispatch<S: Statement>(self, statement: S) -> Self {
         StackTransaction::dispatch(self, statement)
-    }
-    fn query(&self) -> TransactionQuery<'_> {
-        StackTransaction::<&Branch>::query(self)
     }
 }
 
@@ -242,7 +232,7 @@ pub enum Installation {
 /// is returned, with nothing more staged.
 ///
 /// [`check`]: crate::check
-pub async fn stage<T: Stage, E: Reader>(
+pub async fn stage<T: Stage + Read<E>, E: Reader>(
     mut transaction: T,
     checked: &Checked,
     env: &E,
@@ -280,14 +270,8 @@ pub async fn stage<T: Stage, E: Reader>(
         let mut did = Vec::new();
         transaction = match step {
             Step::Write(write) => {
-                let mut query = transaction.query();
-                if let Some(rule) = &write.query.rule {
-                    query = query.with_rule(rule.clone());
-                }
-                let rows: Vec<ConceptConclusion> = query
-                    .select(write.query.select.clone())
-                    .perform(env)
-                    .try_vec()
+                let rows: Vec<ConceptConclusion> = transaction
+                    .read(write.query.select.clone(), write.query.rule.as_slice(), env)
                     .await?;
                 did.push(Did::Read);
                 for row in &rows {
@@ -444,33 +428,23 @@ pub async fn answer<E: Reader>(branch: &Branch, checked: &Checked, env: &E) -> A
     answers
 }
 
-/// The rows `query` answers on `branch`, its own rule, when it has
+/// The rows `query` answers on `store`, its own rule, when it has
 /// several premises, laid over the branch for it alone.
-async fn rows<E: Reader>(
-    branch: &Branch,
+async fn rows<S: Read<E>, E: Reader>(
+    store: &S,
     query: &crate::Query,
     env: &E,
 ) -> Result<Vec<Syntax>, LiveError> {
     if let Some(asked) = &query.asked {
-        let found: Vec<dialog_query::query::PremiseRow> = branch
-            .query()
-            .select(asked.query.clone())
-            .perform(env)
-            .try_vec()
-            .await?;
+        let found: Vec<dialog_query::query::PremiseRow> =
+            store.read(asked.query.clone(), &[], env).await?;
         return Ok(found
             .iter()
             .map(|row| query.asked_row(row))
             .collect::<Result<_, Error>>()?);
     }
-    let mut layer = branch.query();
-    if let Some(rule) = &query.rule {
-        layer = layer.with(rule.clone());
-    }
-    let found: Vec<ConceptConclusion> = layer
-        .select(query.select.clone())
-        .perform(env)
-        .try_vec()
+    let found: Vec<ConceptConclusion> = store
+        .read(query.select.clone(), query.rule.as_slice(), env)
         .await?;
     Ok(found
         .iter()
