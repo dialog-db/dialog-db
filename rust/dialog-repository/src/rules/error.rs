@@ -14,8 +14,9 @@
 
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::sync::LazyLock;
 
-use dialog_corpus::{Change, Entity, Selector, Value};
+use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
 use dialog_query::{DeductiveRule, InductiveRule};
@@ -187,29 +188,71 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
 /// inert where it is read. Judged through the line's rule `cache`, so the
 /// body a commit judged is the one its first read finds.
 pub(crate) fn refuse_invalid_rules(written: &Staged, cache: &RuleCache) -> Result<(), CommitError> {
-    let source = source_attr();
-    let primary = written
-        .scan(&Selector::new().the(source.clone()))
-        .into_iter()
-        .map(|fact| (fact.of, fact.is));
+    // A commit that writes no rule body pays for a look and nothing
+    // more: no selector, no scan, no list.
+    let source = source();
+    let primary = if written.holds_attribute(source) {
+        written.scan(&Selector::new().the(source.clone()))
+    } else {
+        Vec::new()
+    }
+    .into_iter()
+    .map(|fact| (fact.of, fact.is));
     let shares = written.shares().iter().flat_map(|(_, share)| {
         share.iter().filter_map(|(of, the, change)| match change {
-            Change::Assert(is, _) if *the == source => Some((of.clone(), is.clone())),
+            Change::Assert(is, _) if the == source => Some((of.clone(), is.clone())),
             _ => None,
         })
     });
     for (rule, body) in primary.chain(shares.collect::<Vec<_>>()) {
-        let judged = match &body {
-            Value::Bytes(bytes) => cache.judged(&rule, bytes).err(),
-            other => Some(RuleError::Undecodable {
-                reason: format!("the body is {other:?}, not bytes"),
-            }),
-        };
-        if let Some(reason) = judged {
-            return Err(CommitError::InvalidRule { rule, reason });
+        refuse_body(rule, &body, cache)?;
+    }
+    Ok(())
+}
+
+/// [`refuse_invalid_rules`] over writes a commit derived rather than
+/// staged: what the rules it fires write, round by round. An inductive
+/// rule whose head writes `dialog.rule/source` would otherwise plant a
+/// body that is no rule through a transaction that stages only innocent
+/// facts. A round that writes no rule body is walked once and builds
+/// nothing.
+pub(crate) fn refuse_derived_invalid_rules(
+    derived: &Changes,
+    cache: &RuleCache,
+) -> Result<(), CommitError> {
+    let source = source();
+    let primary = derived.iter();
+    let layered = derived
+        .iter_in()
+        .map(|(_, of, the, change)| (of, the, change));
+    for (of, the, change) in primary.chain(layered) {
+        if let Change::Assert(is, _) = change
+            && the == source
+        {
+            refuse_body(of.clone(), is, cache)?;
         }
     }
     Ok(())
+}
+
+/// The relation a rule body is stored under, built once.
+fn source() -> &'static Relation {
+    static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
+    &SOURCE
+}
+
+/// Refuse `body` written under `rule` unless it is a rule there.
+fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
+    let judged = match body {
+        Value::Bytes(bytes) => cache.judged(&rule, bytes).err(),
+        other => Some(RuleError::Undecodable {
+            reason: format!("the body is {other:?}, not bytes"),
+        }),
+    };
+    match judged {
+        Some(reason) => Err(CommitError::InvalidRule { rule, reason }),
+        None => Ok(()),
+    }
 }
 
 /// The deductive rule `bytes` hold, in the `hydrate_rule` span: one per
