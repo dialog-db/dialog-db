@@ -869,8 +869,11 @@ fn many(premise: &Syntax) -> Vec<String> {
 /// repeats the outermost places of that layer that hold it, each one
 /// instance per value under its parent's. A place holding it inside
 /// another that does is in that one's instance; two that hold it apart
-/// each repeat, and the place above both stands once. A variable a place
-/// above already tells its instances apart by repeats nothing more.
+/// each repeat, and the place above both stands once. Where the variable
+/// is an entity, a place holding what is read of it holds it too: the
+/// author's name repeats with the author, keyed by the author. A
+/// variable a place above already tells its instances apart by repeats
+/// nothing more.
 fn repeat(elements: &mut [Place], layers: &[Layer]) {
     for (index, layer) in layers.iter().enumerate() {
         if elements
@@ -886,8 +889,32 @@ fn repeat(elements: &mut [Place], layers: &[Layer]) {
             }
         }
         for name in several {
+            // What is read of the entity it is, when it is one: an
+            // author's name repeats with the author.
+            let mut shown = vec![name.clone()];
+            let mut grew = true;
+            while grew {
+                grew = false;
+                for condition in &layer.conditions {
+                    let Some(Syntax::Variable(entity)) = items(&condition.premise).first() else {
+                        continue;
+                    };
+                    if !shown.contains(entity) {
+                        continue;
+                    }
+                    for read in info(&condition.premise).binds {
+                        if !shown.contains(&read) {
+                            shown.push(read);
+                            grew = true;
+                        }
+                    }
+                }
+            }
             let hosts: Vec<usize> = (0..elements.len())
-                .filter(|at| elements[*at].layer == index && elements[*at].holds.contains(&name))
+                .filter(|at| {
+                    elements[*at].layer == index
+                        && elements[*at].holds.iter().any(|held| shown.contains(held))
+                })
                 .collect();
             let outermost: Vec<usize> = hosts
                 .iter()
