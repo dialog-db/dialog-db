@@ -17,16 +17,27 @@ says how to cut a release.
 ### A standing fold can keep records collected by another fold
 
 A fold can project its group and aggregate fields into one composite
-value. Another fold can collect those values into a nested answer.
+value, and another fold can collect those values into a nested answer.
+A fold can collect a group's distinct values as a list.
 
 What this changes for you:
 
-- Use `Fold::with_projection` to build a record from an inner fold's
-  row, then use that fold as the input of an outer `Fold`.
-- Use `Branch::subscribe_nested_fold` or `Stack::nested_fold_subscription`
-  to maintain both levels. For ordinary distinct collections, a changed
-  child refolds its group and sends the resulting delta to the affected
-  parent group.
+- `Fold::with_projection` builds a record from a fold's row, and that
+  fold can be the input of an outer `Fold`. It refuses, when the fold is
+  built, a field the fold already binds
+  (`TypeError::ProjectionField`) and a pattern naming a variable the
+  fold's rows do not bind, or a blank (`TypeError::ProjectionVariable`).
+  A group where a field the pattern names is absent has the projection
+  absent, and the rest of the fold is unaffected.
+- `Branch::subscribe_nested_fold` and `Stack::nested_fold_subscription`
+  maintain both levels. The Stack form reads the stack's layers, as
+  `Stack::fold_subscription` does; the Branch form reads the branch.
+- `Aggregator::Distinct` folds a group to the list of its present
+  values, each once by identity as `count-distinct` counts them: the
+  natural 3 and the float 3.0 are listed once, as the natural. No rule's
+  `reduce` spells it. It has no running value, so a standing fold builds
+  it again from the group's rows when a row of the group moves.
+- `TypeError` has two new variants.
 
 Why: a notebook can collect to-do records, each with its own collection
 of tags, with the same engine operations for a select and a subscription.

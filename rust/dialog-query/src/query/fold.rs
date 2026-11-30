@@ -35,7 +35,7 @@ use dialog_corpus::Entity;
 
 use crate::concept::Conclusion;
 use crate::corpus::Value;
-use crate::error::EvaluationError;
+use crate::error::{EvaluationError, TypeError};
 use crate::reduce::{Reduce, group_key};
 use crate::selection::{Binding, Match, Selection};
 use crate::try_stream;
@@ -103,17 +103,49 @@ impl<G, Q> Fold<G, Q> {
     /// and aggregate outputs. A map pattern, for example, packages a
     /// group's fields as one record another fold can collect.
     ///
-    /// The field must be new, and the pattern must build a value for
-    /// each group. A missing or absent field in the pattern is an
-    /// evaluation error. Use an aggregate with an identity (such as
-    /// `distinct`, which gives an empty list) for an empty collection.
+    /// Refused with [`TypeError::ProjectionField`] when the fold already
+    /// binds `field`, and with [`TypeError::ProjectionVariable`] when the
+    /// pattern names a variable that is neither a grouping field nor an
+    /// aggregate's, or holds a blank. A group where a field the pattern
+    /// names is absent (the `min` of no inputs, say) has the projection
+    /// absent, as a pattern is built nowhere it names an absent field.
+    /// Use an aggregate with an identity (such as `distinct`, which gives
+    /// an empty list) for a collection that may be empty.
     pub fn with_projection(
         mut self,
         field: impl Into<String>,
         pattern: impl Into<Pattern>,
-    ) -> Self {
-        self.projection = Some(Arc::new((Term::var(field.into()), pattern.into())));
-        self
+    ) -> Result<Self, TypeError> {
+        let field = field.into();
+        let pattern = pattern.into();
+        let bound: Vec<&str> = self
+            .reduce
+            .groups
+            .iter()
+            .map(String::as_str)
+            .chain(self.reduce.entries.iter().map(|entry| entry.field.as_str()))
+            .collect();
+        if bound.contains(&field.as_str()) {
+            return Err(TypeError::ProjectionField { field });
+        }
+        if pattern.has_blank() {
+            return Err(TypeError::ProjectionVariable {
+                field,
+                variable: "_".into(),
+            });
+        }
+        if let Some(variable) = pattern
+            .variables()
+            .into_iter()
+            .find(|variable| !bound.contains(variable))
+        {
+            return Err(TypeError::ProjectionVariable {
+                variable: variable.to_string(),
+                field,
+            });
+        }
+        self.projection = Some(Arc::new((Term::var(field), pattern)));
+        Ok(self)
     }
 
     /// What it folds with.
@@ -180,19 +212,14 @@ impl<G, Q> Fold<G, Q> {
         self.reduce.clone().fold_rows(&rows)
     }
 
+    /// Bind the projection in a folded row, or bind it absent where the
+    /// pattern names an absent field and so builds nothing.
     fn project(&self, row: &mut Match) -> Result<(), EvaluationError> {
         if let Some((field, pattern)) = self.projection.as_deref() {
-            if row.contains(field) {
-                return Err(EvaluationError::Planning {
-                    message: format!("fold projection field {field} is already bound"),
-                });
+            match pattern.build(row) {
+                Some(value) => row.bind(field, value)?,
+                None => row.bind_absent(field)?,
             }
-            let value = pattern
-                .build(row)
-                .ok_or_else(|| EvaluationError::Planning {
-                    message: format!("fold projection {field} cannot build {pattern}"),
-                })?;
-            row.bind(field, value)?;
         }
         Ok(())
     }
@@ -270,7 +297,11 @@ where
         if let Some((field, _)) = self.projection.as_deref()
             && let Some(name) = field.name()
         {
-            values.insert(name.to_string(), Some(input.lookup(field)?.content()?));
+            let value = match input.lookup(field)? {
+                Binding::Present(value) => Some(value),
+                Binding::Absent => None,
+            };
+            values.insert(name.to_string(), value);
         }
         let this = match this {
             Some(this) => this,
@@ -313,8 +344,11 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+    use crate::MapPattern;
     use crate::attribute::Relation;
     use crate::attribute::query::AttributeQuery;
+    use crate::corpus::Composite;
+    use crate::error::TypeError;
     use crate::query::Output as _;
     use crate::reduce::{Aggregator, ReduceEntry};
     use crate::session::RuleRegistry;
@@ -428,6 +462,93 @@ mod tests {
         assert_eq!(
             rows[0].lookup(&Term::<Any>::var("tags"))?,
             Binding::Present(Value::UnsignedInt(0))
+        );
+        Ok(())
+    }
+
+    /// A projection onto a field the fold already binds, a grouping
+    /// field or an aggregate's, is refused when the fold is built.
+    #[dialog_common::test]
+    fn it_refuses_a_projection_onto_a_field_the_fold_binds() {
+        for field in ["t", "tags"] {
+            let refused = folded(Aggregator::Count).with_projection(field, Term::<Any>::var("t"));
+            assert!(
+                matches!(
+                    &refused,
+                    Err(TypeError::ProjectionField { field: named }) if named == field
+                ),
+                "{field}: {refused:?}"
+            );
+        }
+    }
+
+    /// A projection whose pattern names a variable the fold's rows do not
+    /// bind is refused when the fold is built: `title` is bound by the
+    /// group query, but a folded row holds only the grouping fields and
+    /// the aggregates. A blank, which binds nothing, is refused too.
+    #[dialog_common::test]
+    fn it_refuses_a_projection_naming_what_the_fold_never_binds() -> Result<()> {
+        let unbound = MapPattern::new([
+            (Value::String("id".into()), Term::<Any>::var("t").into()),
+            (
+                Value::String("title".into()),
+                Term::<Any>::var("title").into(),
+            ),
+        ])?;
+        let refused = folded(Aggregator::Count).with_projection("card", unbound);
+        assert!(
+            matches!(
+                &refused,
+                Err(TypeError::ProjectionVariable { field, variable })
+                    if field == "card" && variable == "title"
+            ),
+            "{refused:?}"
+        );
+        let blank = folded(Aggregator::Count).with_projection("card", Term::<Any>::blank());
+        assert!(
+            matches!(
+                &blank,
+                Err(TypeError::ProjectionVariable { field, variable })
+                    if field == "card" && variable == "_"
+            ),
+            "{blank:?}"
+        );
+        Ok(())
+    }
+
+    /// A group whose aggregate is absent (the least tag of a to-do with
+    /// no tag) has its projection absent, as a pattern over an absent
+    /// field is built nowhere else, and the other groups fold as before:
+    /// the fold does not fail for it.
+    #[dialog_common::test]
+    async fn it_leaves_a_projection_absent_where_a_field_it_names_is() -> Result<()> {
+        let (operator, branch, one, two) = todos().await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let card = MapPattern::new([
+            (Value::String("id".into()), Term::<Any>::var("t").into()),
+            (Value::String("tag".into()), Term::<Any>::var("tags").into()),
+        ])?;
+        let rows = folded(Aggregator::Min)
+            .with_projection("card", card)?
+            .perform(&source)
+            .try_vec()
+            .await?;
+        let cards: BTreeMap<_, _> = rows
+            .iter()
+            .map(|row| (row.this().clone(), row.values().get("card").cloned()))
+            .collect();
+        assert_eq!(
+            cards,
+            BTreeMap::from([
+                (
+                    one.clone(),
+                    Some(Some(Value::Composite(Composite::map([
+                        (Value::String("id".into()), Value::Entity(one)),
+                        (Value::String("tag".into()), Value::String("errand".into())),
+                    ])?)))
+                ),
+                (two, Some(None)),
+            ])
         );
         Ok(())
     }

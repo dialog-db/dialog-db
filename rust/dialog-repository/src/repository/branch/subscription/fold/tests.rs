@@ -6,9 +6,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::Branch;
 use crate::helpers::test_repo;
-use dialog_corpus::{Entity, Value};
+use crate::{Branch, LayerDeclaration, LayerType};
+use dialog_corpus::{Changes, Composite, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::attribute::Relation;
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
@@ -131,7 +131,7 @@ async fn it_keeps_cards_with_their_own_tags_in_each_notebook() -> anyhow::Result
             (text("title"), Term::var("title").into()),
             (text("tags"), Term::var("tags").into()),
         ])?,
-    );
+    )?;
     let pages = Fold::new(
         AttributeQuery::new(
             Term::from(the!("notebook/title")),
@@ -243,6 +243,383 @@ async fn it_keeps_cards_with_their_own_tags_in_each_notebook() -> anyhow::Result
             .map(|row| (row.this(), row))
             .collect::<BTreeMap<_, _>>(),
     );
+    assert!(subscription.poll(&operator).await?.is_none());
+    Ok(())
+}
+
+/// Each notebook with a title, and the distinct cards of the to-dos in
+/// it, folded by `entry` over `?card`: a card is a to-do in one notebook,
+/// with the distinct tags of the to-do. A to-do is grouped with each
+/// notebook it is in, so it is a card in each.
+fn notebooks(entry: impl FnOnce(Term<Any>) -> ReduceEntry) -> anyhow::Result<Pages> {
+    let text = |s: &str| Value::String(s.into());
+    let cards = Fold::new(
+        AttributeQuery::new(
+            Term::from(the!("todo/notebook")),
+            Term::<Entity>::var("t"),
+            Term::<Any>::var("notebook"),
+            Term::var("c0"),
+            None,
+        ),
+        tagged_in_notebook()?,
+        Reduce::new(
+            vec!["t".into(), "notebook".into()],
+            vec![ReduceEntry::new(
+                "tags",
+                Aggregator::Distinct,
+                Term::var("tag"),
+            )],
+        ),
+    )
+    .with_projection(
+        "card",
+        MapPattern::new([
+            (text("id"), Term::var("t").into()),
+            (text("tags"), Term::var("tags").into()),
+        ])?,
+    )?;
+    Ok(Fold::new(
+        AttributeQuery::new(
+            Term::from(the!("notebook/title")),
+            Term::<Entity>::var("notebook"),
+            Term::<Any>::blank(),
+            Term::blank(),
+            None,
+        ),
+        cards,
+        Reduce::new(vec!["notebook".into()], vec![entry(Term::var("card"))]),
+    ))
+}
+
+type Pages = Fold<AttributeQuery, Fold<AttributeQuery, ConceptQuery>>;
+
+/// Each to-do's tags, with each notebook it is in: what a card of a
+/// to-do in a notebook folds, joined to it on both.
+fn tagged_in_notebook() -> anyhow::Result<ConceptQuery> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("t"));
+    terms.insert("notebook".into(), Term::var("notebook"));
+    terms.insert("tag".into(), Term::var("tag"));
+    Ok(ConceptQuery {
+        predicate: serde_json::from_value(serde_json::json!({
+            "with": {
+                "notebook": { "the": "todo/notebook", "as": "entity:", "cardinality": "many" },
+                "tag": { "the": "todo/tag", "as": "text:", "cardinality": "many" }
+            }
+        }))?,
+        terms,
+    })
+}
+
+/// Each row of `rows` by the group it is of.
+fn by_group<'a>(
+    rows: impl IntoIterator<Item = &'a FoldConclusion>,
+) -> BTreeMap<Entity, &'a FoldConclusion> {
+    rows.into_iter()
+        .map(|row| (row.this().clone(), row))
+        .collect()
+}
+
+/// The cards a notebook holds, in the order its `distinct` lists them.
+fn cards(row: &FoldConclusion) -> anyhow::Result<Vec<Value>> {
+    match row.get("cards") {
+        Some(Value::Composite(cards)) => Ok(cards.items().collect()),
+        other => anyhow::bail!("no cards collection: {other:?}"),
+    }
+}
+
+/// The card of `todo` with `tags`, as a notebook's projection builds it.
+fn card(todo: &Entity, tags: Vec<Value>) -> anyhow::Result<Value> {
+    Ok(Value::Composite(Composite::map([
+        (Value::String("id".into()), Value::Entity(todo.clone())),
+        (
+            Value::String("tags".into()),
+            Value::Composite(Composite::list(tags)?),
+        ),
+    ])?))
+}
+
+/// A notebook, and a to-do in it tagged `tag`.
+fn notebook_with(notebook: &Entity, todo: &Entity, tag: &str) -> Changes {
+    let mut changes = Changes::new();
+    the!("notebook/title")
+        .of(notebook.clone())
+        .is("Notebook".to_string())
+        .assert(&mut changes);
+    the!("todo/notebook")
+        .of(todo.clone())
+        .is(notebook.clone())
+        .assert(&mut changes);
+    the!("todo/tag")
+        .of(todo.clone())
+        .is(tag.to_string())
+        .assert(&mut changes);
+    changes
+}
+
+/// A standing fold over a stack reads every layer of the stack: a tag
+/// written into the implied `session:` layer and one written into a
+/// memory layer the schema declares are counted with the primary's. The
+/// same fold standing over the branch reads the primary alone, and a
+/// write into the stack's layers moves nothing it reads. So do both
+/// forms of a nested fold, whose inner fold reads as its outer one does.
+#[dialog_common::test]
+async fn it_folds_through_the_layers_of_a_stack_and_not_of_a_branch() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let declared: Entity = "session:state".parse()?;
+    let session: Entity = crate::SESSION.parse()?;
+    let todo: Entity = "id:todo".parse()?;
+    let primary: Entity = "id:primary".parse()?;
+    let layered: Entity = "id:layered".parse()?;
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(declared.clone(), LayerType::Session))
+        .assert(the!("todo/title").of(todo.clone()).is("Todo".to_string()))
+        .assert(the!("todo/tag").of(todo.clone()).is("primary".to_string()))
+        .assert(notebook_with(&primary, &todo, "primary"))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    stack
+        .assert(
+            the!("todo/tag")
+                .of(todo.clone())
+                .is("session".to_string())
+                .at(session.clone()),
+        )
+        .perform(&operator)
+        .await?;
+    stack
+        .assert(
+            the!("todo/tag")
+                .of(todo.clone())
+                .is("declared".to_string())
+                .at(declared.clone()),
+        )
+        .perform(&operator)
+        .await?;
+    stack
+        .assert(notebook_with(&layered, &todo, "declared").at(declared.clone()))
+        .perform(&operator)
+        .await?;
+
+    let mut over_stack = stack.fold_subscription(counted());
+    let mut over_branch = branch.subscribe_fold(counted());
+    let pages = notebooks(|card| ReduceEntry::new("cards", Aggregator::Distinct, card))?;
+    let mut nested_over_stack = stack.nested_fold_subscription(pages.clone());
+    let mut nested_over_branch = branch.subscribe_nested_fold(pages.clone());
+    over_stack.poll(&operator).await?;
+    over_branch.poll(&operator).await?;
+    nested_over_stack.poll(&operator).await?;
+    nested_over_branch.poll(&operator).await?;
+    assert_eq!(
+        counts(over_stack.results()),
+        BTreeMap::from([(todo.clone(), Value::UnsignedInt(3))])
+    );
+    assert_eq!(
+        counts(over_branch.results()),
+        BTreeMap::from([(todo.clone(), Value::UnsignedInt(1))])
+    );
+    assert_eq!(
+        by_group(nested_over_stack.results())
+            .into_keys()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([primary.clone(), layered.clone()])
+    );
+    assert_eq!(
+        by_group(nested_over_branch.results())
+            .into_keys()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([primary.clone()])
+    );
+    let selected = stack
+        .query()
+        .select(pages.clone())
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    assert_eq!(by_group(nested_over_stack.results()), by_group(&selected));
+    let selected = branch
+        .query()
+        .select(pages)
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    assert_eq!(by_group(nested_over_branch.results()), by_group(&selected));
+
+    stack
+        .assert(
+            the!("todo/tag")
+                .of(todo.clone())
+                .is("later".to_string())
+                .at(declared.clone()),
+        )
+        .perform(&operator)
+        .await?;
+    assert!(over_stack.poll(&operator).await?.is_some());
+    assert_eq!(
+        counts(over_stack.results()),
+        BTreeMap::from([(todo.clone(), Value::UnsignedInt(4))])
+    );
+    assert!(nested_over_stack.poll(&operator).await?.is_some());
+    assert!(over_branch.poll(&operator).await?.is_none());
+    assert!(nested_over_branch.poll(&operator).await?.is_none());
+    assert_eq!(
+        counts(over_branch.results()),
+        BTreeMap::from([(todo, Value::UnsignedInt(1))])
+    );
+    Ok(())
+}
+
+/// An outer fold that orders by standing (`last`) has no running value:
+/// a poll that moves a row evaluates the whole nested fold afresh, and
+/// after each the standing fold gives what a select gives.
+#[dialog_common::test]
+async fn it_evaluates_an_outer_fold_ordered_by_standing_afresh() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let notebook: Entity = "id:notebook".parse()?;
+    let milk: Entity = "id:milk".parse()?;
+    let call: Entity = "id:call".parse()?;
+    branch
+        .transaction()
+        .assert(notebook_with(&notebook, &milk, "errand"))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let pages = notebooks(|card| ReduceEntry::new("cards", Aggregator::Last, card))?;
+    let mut subscription = branch.subscribe_nested_fold(pages.clone());
+    let selects = |pages: Pages| {
+        let branch = branch.clone();
+        let operator = operator.clone();
+        async move {
+            branch
+                .query()
+                .select(pages)
+                .perform(&operator)
+                .try_vec()
+                .await
+        }
+    };
+    subscription.poll(&operator).await?.expect("initial");
+    assert_eq!(
+        by_group(subscription.results()),
+        by_group(&selects(pages.clone()).await?)
+    );
+
+    let mut recomputes = subscription.recomputes();
+    let mut joined = Changes::new();
+    the!("todo/notebook")
+        .of(call.clone())
+        .is(notebook.clone())
+        .assert(&mut joined);
+    the!("todo/tag")
+        .of(call.clone())
+        .is("phone".to_string())
+        .assert(&mut joined);
+    let mut untagged = Changes::new();
+    the!("todo/tag")
+        .of(call.clone())
+        .is("phone".to_string())
+        .retract(&mut untagged);
+    let mut left = Changes::new();
+    the!("todo/notebook")
+        .of(milk.clone())
+        .is(notebook.clone())
+        .retract(&mut left);
+    for changes in [joined, untagged, left] {
+        branch
+            .transaction()
+            .assert(changes)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        subscription.poll(&operator).await?.expect("a moved card");
+        assert_eq!(
+            by_group(subscription.results()),
+            by_group(&selects(pages.clone()).await?)
+        );
+        assert!(
+            subscription.recomputes() > recomputes,
+            "evaluated afresh, not stepped"
+        );
+        recomputes = subscription.recomputes();
+    }
+    Ok(())
+}
+
+/// A to-do in two notebooks is a card in each: a tag taken away from it
+/// moves both notebooks, each retracted and asserted again with the
+/// card it now holds, and the standing fold gives what a select gives.
+#[dialog_common::test]
+async fn it_moves_each_outer_group_a_shared_card_is_in() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let work: Entity = "id:work".parse()?;
+    let home: Entity = "id:home".parse()?;
+    let shared: Entity = "id:shared".parse()?;
+    let other: Entity = "id:other".parse()?;
+    branch
+        .transaction()
+        .assert(notebook_with(&work, &shared, "urgent"))
+        .assert(notebook_with(&home, &shared, "urgent"))
+        .assert(the!("todo/notebook").of(other.clone()).is(home.clone()))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let pages = notebooks(|card| ReduceEntry::new("cards", Aggregator::Distinct, card))?;
+    let mut subscription = branch.subscribe_nested_fold(pages.clone());
+    let initial = subscription.poll(&operator).await?.expect("initial");
+    let before = by_group(&initial.asserted);
+    assert_eq!(
+        before.keys().cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from([work.clone(), home.clone()])
+    );
+    let urgent = || vec![Value::String("urgent".into())];
+    assert_eq!(cards(before[&work])?, vec![card(&shared, urgent())?]);
+    assert_eq!(
+        cards(before[&home])?,
+        vec![card(&other, vec![])?, card(&shared, urgent())?]
+    );
+
+    branch
+        .transaction()
+        .retract(the!("todo/tag").of(shared.clone()).is("urgent".to_string()))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let changed = subscription.poll(&operator).await?.expect("tag removed");
+    assert_eq!(
+        changed
+            .retracted
+            .iter()
+            .map(|row| row.this().clone())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([work.clone(), home.clone()])
+    );
+    assert_eq!(
+        by_group(&changed.retracted),
+        BTreeMap::from([(work.clone(), before[&work]), (home.clone(), before[&home])])
+    );
+    let after = by_group(&changed.asserted);
+    assert_eq!(cards(after[&work])?, vec![card(&shared, vec![])?]);
+    assert_eq!(
+        cards(after[&home])?,
+        vec![card(&other, vec![])?, card(&shared, vec![])?]
+    );
+    assert_eq!(after.len(), 2);
+    let selected = branch
+        .query()
+        .select(pages)
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    assert_eq!(by_group(subscription.results()), by_group(&selected));
     assert!(subscription.poll(&operator).await?.is_none());
     Ok(())
 }

@@ -462,6 +462,25 @@ pub enum TypeError {
         field: String,
     },
 
+    /// A fold's projection binds a field the fold already binds, a
+    /// grouping field or an aggregate's.
+    #[error("A fold's projection binds \"{field}\", which the fold already binds")]
+    ProjectionField {
+        /// The field the projection would bind.
+        field: String,
+    },
+
+    /// A fold's projection names a variable a folded row does not bind:
+    /// one that is neither a grouping field nor an aggregate's, or a
+    /// blank, so the projection could never be built.
+    #[error("A fold's projection \"{field}\" names {variable}, which the fold never binds")]
+    ProjectionVariable {
+        /// The field the projection would bind.
+        field: String,
+        /// The variable, or `_` for a blank.
+        variable: String,
+    },
+
     /// A body premise binds a variable with the same name as a
     /// *reduced* head field: the fold defines that field, so the
     /// body binding is a second definition for it. Always authored
