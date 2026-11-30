@@ -150,7 +150,10 @@ async fn derives_through_a_laid_rule<S: PeerSpace>(
         "laying a rule over a subscription writes nothing to the session overlay"
     );
     let mut plain = branch.subscribe(deduced()?);
-    let delta = plain.poll(session).await?.expect("the first poll evaluates");
+    let delta = plain
+        .poll(session)
+        .await?
+        .expect("the first poll evaluates");
     assert!(
         delta.asserted.is_empty(),
         "a subscription without the rule derives nothing: {:?}",
@@ -185,8 +188,7 @@ async fn it_derives_through_a_rule_laid_over_a_subscription_on_a_volatile_branch
 /// pins the same there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_derives_through_a_rule_laid_over_a_subscription_on_a_filesystem_branch() -> Result<()>
-{
+async fn it_derives_through_a_rule_laid_over_a_subscription_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     use crate::helpers::filesystem_session_with_peer;
 
@@ -225,7 +227,10 @@ async fn folds_through_a_laid_rule<S: PeerSpace>(
     );
 
     let mut plain = branch.subscribe_fold(counted()?);
-    let delta = plain.poll(session).await?.expect("the first poll evaluates");
+    let delta = plain
+        .poll(session)
+        .await?
+        .expect("the first poll evaluates");
     assert_eq!(
         counts(&delta.asserted),
         BTreeMap::from([
@@ -250,8 +255,8 @@ async fn it_folds_through_a_rule_laid_over_a_fold_subscription_on_a_volatile_bra
 /// is; the web run of the volatile test pins the same there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_folds_through_a_rule_laid_over_a_fold_subscription_on_a_filesystem_branch()
--> Result<()> {
+async fn it_folds_through_a_rule_laid_over_a_fold_subscription_on_a_filesystem_branch() -> Result<()>
+{
     let root = tempfile::tempdir()?;
     use crate::helpers::filesystem_session_with_peer;
 
@@ -271,7 +276,10 @@ async fn it_derives_through_a_rule_laid_over_a_stack_subscription() -> Result<()
     let stack = branch.stack().perform(&session).await?;
 
     let mut laid = stack.subscription(deduced()?).with(copying()?);
-    let delta = laid.poll(&session).await?.expect("the first poll evaluates");
+    let delta = laid
+        .poll(&session)
+        .await?
+        .expect("the first poll evaluates");
     assert_eq!(entities(&delta.asserted), vec![first.clone()]);
 
     let second = Entity::new()?;
@@ -283,7 +291,10 @@ async fn it_derives_through_a_rule_laid_over_a_stack_subscription() -> Result<()
     assert_eq!(entities(&delta.asserted), vec![second]);
 
     let mut plain = stack.subscription(deduced()?);
-    let delta = plain.poll(&session).await?.expect("the first poll evaluates");
+    let delta = plain
+        .poll(&session)
+        .await?
+        .expect("the first poll evaluates");
     assert!(
         delta.asserted.is_empty(),
         "a stack subscription without the rule derives nothing"
