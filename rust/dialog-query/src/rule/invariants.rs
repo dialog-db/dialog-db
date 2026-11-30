@@ -11,6 +11,7 @@ use crate::attribute::{AttributeDescriptor, Cardinality, Type};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::PlanCache;
 use crate::concept::query::adornment::Adornment;
+use crate::error::TypeError;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::attribute::tests::every_read;
@@ -274,5 +275,25 @@ fn every_rule_a_concept_writes_for_itself_is_stored_under_its_identity() {
                     .unwrap_or_else(|error| panic!("{name}: selects {through}: {error}"));
             assert_stored_deductive(&format!("selecting rule of {name}, {through}"), &selecting);
         }
+    }
+}
+
+/// A concept's field named `this` would be the entity, so no rule may
+/// conclude one. A concept's own rule and its selecting rules take their
+/// spelling only when asked, and are refused for it as they compile,
+/// before any spelling, as every other rule is.
+#[dialog_common::test]
+fn a_rule_a_concept_writes_for_itself_is_refused_a_field_named_this() {
+    let concept = ConceptDescriptor::try_from(vec![(
+        "this",
+        AttributeDescriptor::new(the!("probe/this"), "", Cardinality::One, None),
+    )])
+    .expect("a concept may name a field `this`; its rules may not");
+    for (through, derived) in [("stored", false), ("derived", true)] {
+        let refused = DeductiveRule::selecting(&concept, &|_: &ConceptFieldDescriptor| derived);
+        assert!(
+            matches!(&refused, Err(TypeError::ReservedField { field }) if field == "this"),
+            "selecting {through}: refused for the field: {refused:?}"
+        );
     }
 }
