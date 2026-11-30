@@ -40,10 +40,12 @@
 mod repository;
 pub use repository::*;
 
-/// DOM-independent keyed tree edits and their retained projection.
+/// Edits to a result tree whose nodes are named by their paths, and the
+/// projection that produces them.
 pub mod tree_edits;
 pub use tree_edits::{
-    EditedTree, ProjectedNode, TreeEdit, TreeEditError, TreeId, TreePosition, TreeProjection,
+    ProjectedNode, Segment, TreeEdit, TreeEditError, TreeEditReason, TreeId, TreePosition,
+    TreeProjection,
 };
 
 /// Attribute placement: which layer an attribute's facts live in.

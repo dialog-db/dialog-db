@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dialog_corpus::{Entity, Value};
+use dialog_notation::edits::{EditError, EditedTree};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::Fold;
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
@@ -14,8 +15,8 @@ use dialog_query::{
 };
 
 use dialog_repository::{
-    Delta, EditedTree, ProjectedNode, TreeEdit, TreeEditError, TreeId, TreePosition,
-    TreeProjection, TreeSource,
+    Delta, ProjectedNode, Segment, TreeEdit, TreeEditReason, TreeId, TreePosition, TreeProjection,
+    TreeSource,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,20 +26,34 @@ enum Content {
     Tag(String),
 }
 
-fn id(text: impl AsRef<str>) -> TreeId {
-    text.as_ref().into()
+fn segment(label: &str, key: Option<&str>) -> Segment {
+    Segment {
+        label: label.into(),
+        key: key.map(|key| key.as_bytes().to_vec()),
+    }
 }
 
+/// The path the labelled segments make, each keyless.
+fn path(labels: &[&str]) -> TreeId {
+    let mut path: Option<TreeId> = None;
+    for label in labels {
+        path = Some(segment(label, None).under(path.as_deref()));
+    }
+    path.unwrap_or_else(|| "".into())
+}
+
+/// The node `name` under the node keyed `parent`, keyed by its name.
 fn node(name: &str, parent: Option<&str>, order: &str, value: Content) -> ProjectedNode<Content> {
     ProjectedNode {
-        id: id(name),
-        parent: parent.map(id),
+        parent: parent.map(TreeId::from),
+        segment: segment(name, None),
+        key: Some(name.into()),
         order: order.as_bytes().to_vec(),
         value,
     }
 }
 
-fn apply<V>(tree: &mut EditedTree<V>, edits: Vec<TreeEdit<V>>) -> Result<(), TreeEditError> {
+fn apply<V>(tree: &mut EditedTree<V>, edits: Vec<TreeEdit<V>>) -> Result<(), EditError> {
     for edit in edits {
         tree.apply(edit)?;
     }
@@ -59,7 +74,10 @@ fn it_moves_before_an_existing_sibling_using_only_node_ids() -> anyhow::Result<(
             retracted: vec![],
         })?,
     )?;
-    assert_eq!(receiver.children(None).collect::<Vec<_>>(), ["b", "a"]);
+    assert_eq!(
+        receiver.children(None).collect::<Vec<_>>(),
+        [&*path(&["b"]), &*path(&["a"])]
+    );
     let edits = projection.apply(Delta {
         asserted: vec![ProjectedNode {
             order: vec![],
@@ -70,16 +88,22 @@ fn it_moves_before_an_existing_sibling_using_only_node_ids() -> anyhow::Result<(
     assert_eq!(
         edits,
         [TreeEdit::Move {
-            id: id("a"),
+            id: path(&["a"]),
             to: TreePosition {
                 parent: None,
-                before: Some(id("b"))
+                before: Some(path(&["b"]))
             },
         }]
     );
     apply(&mut receiver, edits)?;
-    assert_eq!(receiver.children(None).collect::<Vec<_>>(), ["a", "b"]);
-    assert_eq!(receiver.children(Some("a")).collect::<Vec<_>>(), ["tag"]);
+    assert_eq!(
+        receiver.children(None).collect::<Vec<_>>(),
+        [&*path(&["a"]), &*path(&["b"])]
+    );
+    assert_eq!(
+        receiver.children(Some(&path(&["a"]))).collect::<Vec<_>>(),
+        [&*path(&["a", "tag"])]
+    );
     Ok(())
 }
 
@@ -99,12 +123,13 @@ fn it_reparents_an_existing_subtree_and_keeps_its_children() -> anyhow::Result<(
             retracted: vec![],
         })?,
     )?;
-    // The new direct parent c is unchanged. Its ancestor b must move
-    // out of a's subtree before a can become a child of c.
+    // b leaves a's subtree for the root, and a moves under c, which b
+    // still holds: a was at one path and is at one other, so it keeps
+    // its node and x with it.
     let edits = projection.apply(Delta {
         asserted: vec![
             ProjectedNode {
-                parent: Some(id("c")),
+                parent: Some("c".into()),
                 ..a.clone()
             },
             ProjectedNode {
@@ -114,27 +139,47 @@ fn it_reparents_an_existing_subtree_and_keeps_its_children() -> anyhow::Result<(
         ],
         retracted: vec![a, b],
     })?;
-    assert!(matches!(edits.as_slice(), [
-        TreeEdit::Move { id: first, .. }, TreeEdit::Move { id: second, .. }
-    ] if &**first == "b" && &**second == "a"));
-    apply(&mut receiver, edits)?;
-    assert_eq!(receiver.children(None).collect::<Vec<_>>(), ["b"]);
-    assert_eq!(
-        receiver.children(Some("c")).collect::<Vec<_>>(),
-        ["a", "tag"]
+    assert!(
+        edits.iter().any(|edit| matches!(edit,
+            TreeEdit::Insert { id, from: Some(from), .. }
+                if *id == path(&["b", "c", "a"]) && *from == path(&["a"]))),
+        "{edits:?}"
     );
-    assert_eq!(receiver.children(Some("a")).collect::<Vec<_>>(), ["x"]);
-    assert_eq!(receiver.value("tag"), Some(&tag.value));
+    apply(&mut receiver, edits)?;
+    assert_eq!(
+        receiver.children(None).collect::<Vec<_>>(),
+        [&*path(&["b"])]
+    );
+    assert_eq!(
+        receiver
+            .children(Some(&path(&["b", "c"])))
+            .collect::<Vec<_>>(),
+        [&*path(&["b", "c", "a"]), &*path(&["b", "c", "tag"])]
+    );
+    assert_eq!(
+        receiver
+            .children(Some(&path(&["b", "c", "a"])))
+            .collect::<Vec<_>>(),
+        [&*path(&["b", "c", "a", "x"])]
+    );
+    assert!(
+        receiver
+            .children(Some(&path(&["b", "c", "a", "x"])))
+            .next()
+            .is_none()
+    );
+    assert_eq!(receiver.value(&path(&["b", "c", "tag"])), Some(&tag.value));
+    // c is also under x, which stands under c: a node under itself.
     let invalid = projection
         .apply(Delta {
-            retracted: vec![c.clone()],
+            retracted: vec![],
             asserted: vec![ProjectedNode {
-                parent: Some(id("x")),
+                parent: Some("x".into()),
                 ..c
             }],
         })
         .expect_err("cycle");
-    assert_eq!(invalid.reason, "parent cycle");
+    assert!(matches!(invalid.reason, TreeEditReason::Cycle), "{invalid}");
     Ok(())
 }
 
@@ -160,23 +205,52 @@ fn it_consolidates_contributions_and_removes_a_subtree_once() -> anyhow::Result<
             })?
             .is_empty()
     );
-    assert!(
-        projection
-            .apply(Delta {
-                asserted: vec![],
-                retracted: vec![root.clone()],
-            })
-            .is_err(),
-        "a surviving child cannot lose its parent"
+    // A child whose parent leaves stays, unpublished, until it returns.
+    let edits = projection.apply(Delta {
+        asserted: vec![],
+        retracted: vec![root.clone()],
+    })?;
+    assert_eq!(
+        edits,
+        [TreeEdit::Remove {
+            id: path(&["root"])
+        }]
+    );
+    apply(&mut receiver, edits)?;
+    apply(
+        &mut receiver,
+        projection.apply(Delta {
+            asserted: vec![root.clone()],
+            retracted: vec![],
+        })?,
+    )?;
+    assert_eq!(
+        receiver.value(&path(&["root", "card", "tag"])),
+        Some(&tag.value)
     );
     let edits = projection.apply(Delta {
         asserted: vec![],
-        retracted: vec![tag, card, root],
+        retracted: vec![tag.clone(), card, root],
     })?;
-    assert_eq!(edits, [TreeEdit::Remove { id: id("root") }]);
+    assert_eq!(
+        edits,
+        [TreeEdit::Remove {
+            id: path(&["root"])
+        }]
+    );
     apply(&mut receiver, edits)?;
     assert!(receiver.children(None).next().is_none());
-    assert!(receiver.value("tag").is_none());
+    assert!(receiver.value(&path(&["root", "card", "tag"])).is_none());
+    let missing = projection
+        .apply(Delta {
+            asserted: vec![],
+            retracted: vec![tag],
+        })
+        .expect_err("a retraction of what was never asserted");
+    assert!(
+        matches!(missing.reason, TreeEditReason::MissingContribution),
+        "{missing}"
+    );
     Ok(())
 }
 
@@ -232,20 +306,12 @@ fn sources(
     Ok([
         TreeSource::new(notebooks, move |row: &ConceptConclusion, out| {
             count_notebook();
-            out.push(node(row.entity().as_str(), None, "", Content::Notebook));
+            out.push(notebook(row.entity()));
             Ok(())
         }),
         TreeSource::new(cards, move |row: &ConceptConclusion, out| {
             count_card();
-            let parent: Entity = row.get("notebook")?;
-            let title: String = row.get("title")?;
-            let order = title.as_bytes().to_vec();
-            out.push(ProjectedNode {
-                id: id(row.entity().as_str()),
-                parent: Some(id(parent.as_str())),
-                order,
-                value: Content::Card(title),
-            });
+            out.push(card(row, None)?);
             Ok(())
         }),
         TreeSource::new(tags, move |row: &ConceptConclusion, out| {
@@ -253,14 +319,55 @@ fn sources(
             let todo = row.entity().as_str();
             let tag: String = row.get("tag")?;
             out.push(ProjectedNode {
-                id: id(format!("{todo}/tag/{tag}")),
-                parent: Some(id(todo)),
+                parent: Some(todo.into()),
+                segment: segment("tag", Some(&tag)),
+                key: None,
                 order: tag.as_bytes().to_vec(),
                 value: Content::Tag(tag),
             });
             Ok(())
         }),
     ])
+}
+
+fn notebook(entity: &Entity) -> ProjectedNode<Content> {
+    ProjectedNode {
+        parent: None,
+        segment: segment("", Some(entity.as_str())),
+        key: Some(entity.as_str().into()),
+        order: vec![],
+        value: Content::Notebook,
+    }
+}
+
+/// A card under its notebook, ordered by its title and, given one, a
+/// prefix before it.
+fn card(
+    row: &ConceptConclusion,
+    prefix: Option<u8>,
+) -> Result<ProjectedNode<Content>, dialog_query::EvaluationError> {
+    let parent: Entity = row.get("notebook")?;
+    let title: String = row.get("title")?;
+    let mut order = title.as_bytes().to_vec();
+    if let Some(prefix) = prefix {
+        order.insert(0, prefix);
+    }
+    Ok(ProjectedNode {
+        parent: Some(parent.as_str().into()),
+        segment: segment("", Some(row.entity().as_str())),
+        key: Some(row.entity().as_str().into()),
+        order,
+        value: Content::Card(title),
+    })
+}
+
+/// The path of `entity` under each of `above`, all keyed by entity.
+fn entity_path(above: &[&Entity]) -> TreeId {
+    let mut path: Option<TreeId> = None;
+    for entity in above {
+        path = Some(segment("", Some(entity.as_str())).under(path.as_deref()));
+    }
+    path.unwrap_or_else(|| "".into())
 }
 
 fn nested_fold() -> anyhow::Result<Fold<AttributeQuery, Fold<ConceptQuery, AttributeQuery>>> {
@@ -355,7 +462,9 @@ async fn it_delivers_one_tag_edit_in_a_large_notebook() -> anyhow::Result<()> {
     assert_send(stream.poll(&operator));
     apply(&mut receiver, stream.poll(&operator).await?)?;
     folded.poll(&operator).await?;
-    assert_eq!(receiver.children(Some(home.as_str())).count(), CARDS);
+    let home_path = entity_path(&[&home]);
+    let first_path = entity_path(&[&home, &first]);
+    assert_eq!(receiver.children(Some(&home_path)).count(), CARDS);
 
     let before = visits.each_ref().map(|count| count.load(Ordering::Relaxed));
     let recomputes = stream.recomputes();
@@ -370,12 +479,13 @@ async fn it_delivers_one_tag_edit_in_a_large_notebook() -> anyhow::Result<()> {
     assert_eq!(
         edits,
         [TreeEdit::Insert {
-            id: id("id:todo-0000/tag/urgent"),
+            id: segment("tag", Some("urgent")).under(Some(&first_path)),
             at: TreePosition {
-                parent: Some(id(first.as_str())),
+                parent: Some(first_path.clone()),
                 before: None
             },
             value: Content::Tag("urgent".into()),
+            from: None,
         }]
     );
     let after = visits.each_ref().map(|count| count.load(Ordering::Relaxed));
@@ -386,9 +496,10 @@ async fn it_delivers_one_tag_edit_in_a_large_notebook() -> anyhow::Result<()> {
     let replaced = folded
         .poll(&operator)
         .await?
-        .expect("whole notebook replaced");
+        .ok_or_else(|| anyhow::anyhow!("the whole notebook is replaced"))?;
     assert_eq!(replaced.retracted.len(), 1);
-    let Value::Composite(cards) = replaced.asserted[0].get("cards").expect("folded cards") else {
+    let Some(Value::Composite(cards)) = replaced.asserted.first().and_then(|row| row.get("cards"))
+    else {
         anyhow::bail!("expected collected cards");
     };
     assert_eq!(cards.len(), CARDS);
@@ -408,34 +519,42 @@ async fn it_delivers_one_tag_edit_in_a_large_notebook() -> anyhow::Result<()> {
                 anyhow::bail!("expected tags")
             };
             Ok((
-                todo.to_string(),
+                segment("", Some(todo.as_str()))
+                    .under(Some(&home_path))
+                    .to_string(),
                 (
                     Content::Card(title),
                     tags.items()
                         .map(|tag| match tag {
-                            Value::String(tag) => Content::Tag(tag),
-                            _ => panic!("expected a tag"),
+                            Value::String(tag) => Ok(Content::Tag(tag)),
+                            _ => Err(anyhow::anyhow!("expected a tag")),
                         })
-                        .collect::<Vec<_>>(),
+                        .collect::<anyhow::Result<Vec<_>>>()?,
                 ),
             ))
         })
         .collect::<anyhow::Result<_>>()?;
+    let value = |id: &str| {
+        receiver
+            .value(id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("a listed node without a value"))
+    };
     let from_edits: BTreeMap<_, _> = receiver
-        .children(Some(home.as_str()))
+        .children(Some(&home_path))
         .map(|todo| {
-            (
+            Ok((
                 todo.to_string(),
                 (
-                    receiver.value(todo).unwrap().clone(),
+                    value(todo)?,
                     receiver
                         .children(Some(todo))
-                        .map(|tag| receiver.value(tag).unwrap().clone())
-                        .collect::<Vec<_>>(),
+                        .map(value)
+                        .collect::<anyhow::Result<Vec<_>>>()?,
                 ),
-            )
+            ))
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     assert_eq!(from_edits, from_fold);
 
     let fresh = branch
@@ -444,7 +563,7 @@ async fn it_delivers_one_tag_edit_in_a_large_notebook() -> anyhow::Result<()> {
         .perform(&operator)
         .try_vec()
         .await?;
-    assert!(fresh.contains(&replaced.asserted[0]));
+    assert!(replaced.asserted.iter().all(|row| fresh.contains(row)));
 
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -484,7 +603,7 @@ async fn it_delivers_one_tag_edit_in_a_large_notebook() -> anyhow::Result<()> {
                 (edits, baseline)
             };
             assert_eq!(edits.len(), 1);
-            let baseline = baseline.expect("changed folded answer");
+            let baseline = baseline.ok_or_else(|| anyhow::anyhow!("the folded answer changed"))?;
             assert_eq!((baseline.asserted.len(), baseline.retracted.len()), (1, 1));
             apply(&mut receiver, edits)?;
         }
@@ -505,22 +624,30 @@ async fn it_delivers_one_tag_edit_in_a_large_notebook() -> anyhow::Result<()> {
         .perform(&operator)
         .await?;
     let edits = stream.poll(&operator).await?;
+    // The card was at one path and is at one other: the insert names
+    // the old path, and the receiver keeps the card and both its tags.
+    let moved = entity_path(&[&work, &first]);
     assert_eq!(
         edits,
-        [TreeEdit::Move {
-            id: id(first.as_str()),
-            to: TreePosition {
-                parent: Some(id(work.as_str())),
+        [TreeEdit::Insert {
+            id: moved.clone(),
+            at: TreePosition {
+                parent: Some(entity_path(&[&work])),
                 before: None
             },
+            value: Content::Card("Card 0000".into()),
+            from: Some(first_path.clone()),
         }]
     );
     apply(&mut receiver, edits)?;
     assert_eq!(
-        receiver.children(Some(work.as_str())).collect::<Vec<_>>(),
-        [first.as_str()]
+        receiver
+            .children(Some(&entity_path(&[&work])))
+            .collect::<Vec<_>>(),
+        [&*moved]
     );
-    assert_eq!(receiver.children(Some(first.as_str())).count(), 2);
+    assert_eq!(receiver.children(Some(&moved)).count(), 2);
+    assert!(receiver.value(&first_path).is_none());
     Ok(())
 }
 
@@ -531,22 +658,11 @@ fn skewed_cards(skew: Arc<AtomicBool>) -> anyhow::Result<[TreeSource<ConceptQuer
     let notebooks = query(&[("name", "notebook/title", "text:", "one")], "notebook")?;
     Ok([
         TreeSource::new(notebooks, |row: &ConceptConclusion, out| {
-            out.push(node(row.entity().as_str(), None, "", Content::Notebook));
+            out.push(notebook(row.entity()));
             Ok(())
         }),
         TreeSource::new(card_query()?, move |row: &ConceptConclusion, out| {
-            let parent: Entity = row.get("notebook")?;
-            let title: String = row.get("title")?;
-            let mut order = title.as_bytes().to_vec();
-            if skew.load(Ordering::Relaxed) {
-                order.insert(0, b'~');
-            }
-            out.push(ProjectedNode {
-                id: id(row.entity().as_str()),
-                parent: Some(id(parent.as_str())),
-                order,
-                value: Content::Card(title),
-            });
+            out.push(card(row, skew.load(Ordering::Relaxed).then_some(b'~'))?);
             Ok(())
         }),
     ])
@@ -594,7 +710,7 @@ async fn it_reseeds_after_a_failed_batch() -> anyhow::Result<()> {
     let mut receiver = EditedTree::default();
     apply(&mut receiver, stream.poll(&operator).await?)?;
     assert_eq!(
-        titles(&receiver, home.as_str())?,
+        titles(&receiver, &entity_path(&[&home]))?,
         [Content::Card("A".into()), Content::Card("B".into())]
     );
 
@@ -608,9 +724,11 @@ async fn it_reseeds_after_a_failed_batch() -> anyhow::Result<()> {
         })
         .perform(&operator)
         .await?;
-    apply(&mut receiver, stream.poll(&operator).await?)?;
+    let edits = stream.poll(&operator).await?;
+    assert!(matches!(edits.first(), Some(TreeEdit::Reset)), "{edits:?}");
+    apply(&mut receiver, edits)?;
     assert_eq!(
-        titles(&receiver, home.as_str())?,
+        titles(&receiver, &entity_path(&[&home]))?,
         [Content::Card("B".into()), Content::Card("C".into())]
     );
 
@@ -623,9 +741,11 @@ async fn it_reseeds_after_a_failed_batch() -> anyhow::Result<()> {
         })
         .perform(&operator)
         .await?;
-    apply(&mut receiver, stream.poll(&operator).await?)?;
+    let edits = stream.poll(&operator).await?;
+    assert!(!edits.contains(&TreeEdit::Reset), "{edits:?}");
+    apply(&mut receiver, edits)?;
     assert_eq!(
-        titles(&receiver, home.as_str())?,
+        titles(&receiver, &entity_path(&[&home]))?,
         [Content::Card("C".into()), Content::Card("D".into())]
     );
     Ok(())

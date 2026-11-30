@@ -52,11 +52,11 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::Output as _;
 use dialog_query::query::{PremiseQuery, PremiseRow};
 use dialog_query::{ConceptConclusion, ConceptQuery, FoldConclusion};
-use dialog_repository::tree_edits::wire::EditEncoder;
 use dialog_repository::{Branch, Delta, Ephemeral, FoldSubscription, RemoteSite, Subscription};
 use dialog_repository::{TreeEdit, TreeSubscription, TreeSubscriptionError};
 use dialog_search_tree::nodes;
 
+use crate::edits::wire::EditEncoder;
 use crate::select::Selection;
 use crate::syntax::Syntax;
 use crate::view::html::HtmlEdits;
@@ -551,7 +551,7 @@ impl Live {
             feeds.push(feed);
         }
         Ok(StandingTree {
-            feed: self.branch.subscribe_reachable_tree(feeds),
+            feed: self.branch.subscribe_tree(feeds),
             _lease: lease,
         })
     }
@@ -603,10 +603,12 @@ impl Live {
     /// Watch HTML as the same generic edits a receiver applies to a
     /// retained tree. The watch renders only the instances its rows move.
     pub fn watch_html(&self, plan: Plan, entity: Option<Value>) -> Result<WatchedHtml, LiveError> {
-        let edits = HtmlEdits::with_plan(&plan);
         Ok(WatchedHtml {
-            watched: self.watch(plan, entity)?,
-            edits,
+            watched: self.watch(plan.clone(), entity.clone())?,
+            edits: HtmlEdits::with_plan(&plan),
+            live: self.clone(),
+            plan,
+            entity,
         })
     }
 }
@@ -615,13 +617,27 @@ impl Live {
 pub struct WatchedHtml {
     watched: Watched,
     edits: HtmlEdits,
+    live: Live,
+    plan: Plan,
+    entity: Option<Value>,
 }
 
 impl WatchedHtml {
     /// Poll the existing view subscriptions and translate their patches.
+    /// A batch that cannot be translated is not retried: the view is
+    /// watched afresh, and the poll answers [`TreeEdit::Reset`] followed
+    /// by the fresh tree.
     pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Vec<TreeEdit<Value>>, LiveError> {
         let patches = self.watched.poll(env).await?;
-        Ok(self.edits.edits(&patches)?)
+        if let Ok(edits) = self.edits.edits(&patches) {
+            return Ok(edits);
+        }
+        self.watched = self.live.watch(self.plan.clone(), self.entity.clone())?;
+        self.edits = HtmlEdits::with_plan(&self.plan);
+        let patches = self.watched.poll(env).await?;
+        let mut edits = vec![TreeEdit::Reset];
+        edits.extend(self.edits.edits(&patches)?);
+        Ok(edits)
     }
 
     /// Encode this poll using the receiver's session encoder.

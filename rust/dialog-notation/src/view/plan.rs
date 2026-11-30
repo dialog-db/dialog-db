@@ -180,10 +180,11 @@ pub struct Plan {
     /// The entity the question names, where it names one by its value:
     /// `(select (todo/row todo:1 is: ?row))`.
     pub given: Option<Value>,
-    // Nested template paths whose local key includes the view's own
-    // entity. A query whose entity is bound by its parent has no such
-    // identity (for example, a tag label scoped to one card).
-    pub(crate) move_paths: BTreeSet<Vec<usize>>,
+    // Nested template paths whose instances are keyed by the view's own
+    // entity: an instance there is that entity, wherever it stands. A
+    // query whose entity is bound by its parent keys a value instead
+    // (for example, a tag label scoped to one card).
+    pub(crate) entity_paths: BTreeSet<Vec<usize>>,
     /// The conditions of the query asked and the reads it counts in its
     /// own markup, as a selection is compiled from them: what
     /// [`Plan::folds`] lowers to the folds Dialog-DB keeps the counts by.
@@ -874,7 +875,7 @@ impl Plan {
         places(&template, Vec::new(), None, &mut elements);
         // Each place a layer of its own takes, the others their parent's.
         let mut layers: Vec<Layer> = Vec::new();
-        let mut move_paths = BTreeSet::new();
+        let mut entity_paths = BTreeSet::new();
         for at in 0..elements.len() {
             // A query collected that needs no condition of its own, one of
             // no entity, stands once under its parent: no layer of its own.
@@ -884,7 +885,7 @@ impl Plan {
                 Some(spec) => {
                     elements[at].key = builder.specs[spec].key.clone();
                     if builder.specs[spec].movable {
-                        move_paths.insert(elements[at].path.clone());
+                        entity_paths.insert(elements[at].path.clone());
                     }
                     elements[at].layer = layers.len();
                     layers.push(Layer {
@@ -951,7 +952,7 @@ impl Plan {
         let mut plan = Plan {
             folding,
             given,
-            move_paths,
+            entity_paths,
             name,
             entity,
             template,

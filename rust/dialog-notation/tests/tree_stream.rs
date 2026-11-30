@@ -1,10 +1,11 @@
 use anyhow::Result;
 use dialog_corpus::Value;
+use dialog_notation::edits::EditedTree;
+use dialog_notation::edits::wire::{EditDecoder, EditEncoder, FrameError};
 use dialog_notation::live::{Live, WatchedHtml};
 use dialog_notation::view::html::{HtmlHost, HtmlMount, HtmlNode};
 use dialog_notation::{Analyzer, RecordContent, RecordNode, Step, Syntax, compile, parse};
-use dialog_repository::tree_edits::wire::{EditDecoder, EditEncoder, FrameError};
-use dialog_repository::{EditedTree, TreeEdit};
+use dialog_repository::TreeEdit;
 
 #[path = "support/session.rs"]
 mod session;
@@ -91,13 +92,19 @@ fn apply(tree: &mut EditedTree<Value>, edits: Vec<TreeEdit<Value>>) -> Result<()
 }
 
 fn materialize(tree: &EditedTree<Value>, id: &str) -> Result<Syntax> {
-    let node = RecordNode::decode(tree.value(id).expect("present node"))?;
+    let value = tree
+        .value(id)
+        .ok_or_else(|| anyhow::anyhow!("a listed node without a value: {id}"))?;
+    let node = RecordNode::decode(value)?;
     match node.content {
         RecordContent::Scalar(value) => Ok(Syntax::Constant(value)),
         RecordContent::Record | RecordContent::Set => {
             let mut entries = Vec::new();
             for child in tree.children(Some(id)) {
-                let node = RecordNode::decode(tree.value(child).expect("present child"))?;
+                let value = tree
+                    .value(child)
+                    .ok_or_else(|| anyhow::anyhow!("a listed child without a value: {child}"))?;
+                let node = RecordNode::decode(value)?;
                 entries.push((
                     Syntax::Reference(node.field.unwrap_or_default()),
                     materialize(tree, child)?,
@@ -239,9 +246,24 @@ async fn it_lowers_a_notation_record_to_one_tag_insert() -> Result<()> {
     )
     .await?;
     let edits = both.poll(&notebook.operator).await?;
-    assert!(matches!(edits.as_slice(), [TreeEdit::Move { .. }]));
+    let [
+        TreeEdit::Insert {
+            id,
+            from: Some(from),
+            ..
+        },
+    ] = edits.as_slice()
+    else {
+        anyhow::bail!("expected the card inserted from its old path: {edits:?}")
+    };
+    let moved_tags = format!(
+        "{id}{}",
+        tags.strip_prefix(&**from)
+            .ok_or_else(|| anyhow::anyhow!("the tags stand under the card"))?
+    );
     apply(&mut both_tree, edits)?;
-    assert_eq!(both_tree.children(Some(&tags)).count(), 2);
+    assert_eq!(both_tree.children(Some(&moved_tags)).count(), 2);
+    assert!(both_tree.value(&tags).is_none());
     Ok(())
 }
 
@@ -260,7 +282,7 @@ impl HtmlHost for NativeHost {
         Ok(id)
     }
     fn set(&mut self, node: &usize, value: HtmlNode) -> Result<(), String> {
-        self.values[*node] = value;
+        *self.values.get_mut(*node).ok_or("no such node")? = value;
         Ok(())
     }
     fn place(
@@ -366,7 +388,11 @@ async fn it_mounts_one_chip_and_moves_its_card_with_local_edits() -> Result<()> 
         )
         .await?;
     let [
-        TreeEdit::Move { id, .. },
+        TreeEdit::Insert {
+            id,
+            from: Some(from),
+            ..
+        },
         TreeEdit::Set { value, .. },
         TreeEdit::Remove { .. },
         TreeEdit::Insert { at, .. },
@@ -375,8 +401,9 @@ async fn it_mounts_one_chip_and_moves_its_card_with_local_edits() -> Result<()> 
     else {
         anyhow::bail!("expected a card move with local edits: {delta:?}")
     };
-    assert_eq!(id, card);
-    assert_eq!(at.parent.as_ref(), Some(card));
+    assert_eq!(from, card);
+    assert_ne!(id, card);
+    assert_eq!(at.parent.as_ref(), Some(id));
     assert_eq!(
         HtmlNode::decode(value.clone())?,
         HtmlNode::Text("Buy oat milk".into())
@@ -427,12 +454,16 @@ async fn it_leaves_duplicate_card_instances_independent() -> Result<()> {
                (assert (task/link task:1 list: list:third))"#,
         )
         .await?;
-    assert_eq!(edits.len(), 5);
-    assert!(matches!(edits.first(), Some(TreeEdit::Remove { .. })));
+    // task:1 stood at two paths: the insert names none, and the card
+    // under the third shelf is built afresh.
+    let [TreeEdit::Remove { .. }, inserts @ ..] = edits.as_slice() else {
+        anyhow::bail!("expected the old card removed first: {edits:?}")
+    };
+    assert_eq!(inserts.len(), 4);
     assert!(
-        edits[1..]
+        inserts
             .iter()
-            .all(|edit| matches!(edit, TreeEdit::Insert { .. }))
+            .all(|edit| matches!(edit, TreeEdit::Insert { from: None, .. }))
     );
 
     session
@@ -445,12 +476,16 @@ async fn it_leaves_duplicate_card_instances_independent() -> Result<()> {
                (assert (task/link task:1 list: list:work))"#,
         )
         .await?;
-    assert_eq!(edits.len(), 9);
-    assert!(matches!(edits.first(), Some(TreeEdit::Remove { .. })));
+    // One path before, two after: which one keeps the node is not
+    // settled by the data, so neither does.
+    let [TreeEdit::Remove { .. }, inserts @ ..] = edits.as_slice() else {
+        anyhow::bail!("expected the old card removed first: {edits:?}")
+    };
+    assert_eq!(inserts.len(), 8);
     assert!(
-        edits[1..]
+        inserts
             .iter()
-            .all(|edit| matches!(edit, TreeEdit::Insert { .. }))
+            .all(|edit| matches!(edit, TreeEdit::Insert { from: None, .. }))
     );
     Ok(())
 }
@@ -485,7 +520,7 @@ async fn it_moves_the_card_and_its_chip_in_the_actual_dom() -> Result<()> {
         .update(r#"(assert (task task:1 list: list:work title: "Buy milk"))"#)
         .await?;
     assert!(
-        matches!(delta.as_slice(), [TreeEdit::Move { .. }]),
+        matches!(delta.as_slice(), [TreeEdit::Insert { from: Some(_), .. }]),
         "{delta:?}"
     );
     let moved = select("section:last-child li")?;
@@ -504,7 +539,10 @@ async fn it_moves_the_card_and_its_chip_in_the_actual_dom() -> Result<()> {
     assert!(
         matches!(
             delta.as_slice(),
-            [TreeEdit::Move { .. }, TreeEdit::Move { .. }]
+            [
+                TreeEdit::Insert { from: Some(_), .. },
+                TreeEdit::Insert { from: Some(_), .. }
+            ]
         ),
         "{delta:?}"
     );
@@ -715,5 +753,77 @@ async fn it_names_html_nodes_by_the_data_alone() -> Result<()> {
     let mut three = EditedTree::default();
     apply(&mut three, late.poll(&notebook.operator).await?)?;
     assert_eq!(shape(&one), shape(&three));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_names_the_old_path_of_a_card_that_moved() -> Result<()> {
+    let mut notebook = linked_notebook().await?;
+    write(
+        &mut notebook,
+        r#"(assert (shelf list:third name: "Third"))"#,
+    )
+    .await?;
+    let Step::Select(selection) = compiled(&format!("{LINKS}{LINKED_RECORD}"))? else {
+        anyhow::bail!("expected record selection")
+    };
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.standing_tree(*selection.clone())?;
+    let mut tree = EditedTree::default();
+    apply(&mut tree, watched.poll(&notebook.operator).await?)?;
+    let home = root_holding(&tree, "task:1")?;
+    let [home] = home.as_slice() else {
+        anyhow::bail!("task:1 starts under one shelf")
+    };
+    let card = card_under(&tree, home, "task:1")?
+        .ok_or_else(|| anyhow::anyhow!("task:1 is under home"))?;
+    let held = tree.children(Some(&card)).count();
+
+    // Moved in one commit, at one path before and one after.
+    write(
+        &mut notebook,
+        r#"(retract (task/link task:1 list: list:home))
+           (assert (task/link task:1 list: list:work))"#,
+    )
+    .await?;
+    let edits = watched.poll(&notebook.operator).await?;
+    let [TreeEdit::Insert { id, from, .. }] = edits.as_slice() else {
+        anyhow::bail!("expected one insert of the moved card: {edits:?}")
+    };
+    assert_eq!(from.as_deref(), Some(&*card));
+    let moved = id.clone();
+    apply(&mut tree, edits)?;
+    assert_eq!(tree.children(Some(&moved)).count(), held);
+    assert!(tree.value(&card).is_none());
+    agrees_with_select(&live, &selection, &notebook, &tree).await?;
+
+    // At two paths before: the insert under the third shelf names none.
+    write(
+        &mut notebook,
+        r#"(assert (task/link task:1 list: list:home))"#,
+    )
+    .await?;
+    apply(&mut tree, watched.poll(&notebook.operator).await?)?;
+    write(
+        &mut notebook,
+        r#"(retract (task/link task:1 list: list:work))
+           (assert (task/link task:1 list: list:third))"#,
+    )
+    .await?;
+    let edits = watched.poll(&notebook.operator).await?;
+    assert!(
+        edits
+            .iter()
+            .all(|edit| !matches!(edit, TreeEdit::Insert { from: Some(_), .. })),
+        "{edits:?}"
+    );
+    assert!(
+        edits
+            .iter()
+            .any(|edit| matches!(edit, TreeEdit::Remove { id } if *id == moved)),
+        "{edits:?}"
+    );
+    apply(&mut tree, edits)?;
+    agrees_with_select(&live, &selection, &notebook, &tree).await?;
     Ok(())
 }

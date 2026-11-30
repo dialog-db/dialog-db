@@ -2,7 +2,7 @@
 
 use dialog_corpus::Value;
 use dialog_query::{ConceptConclusion, ConceptQuery, EvaluationError};
-use dialog_repository::{ProjectedNode, TreeId, TreeSource};
+use dialog_repository::{ProjectedNode, Segment, TreeId, TreeSource};
 
 use super::{Collect, Defined, Rows, Selection, Source};
 use crate::{Error, Query, Syntax, data};
@@ -77,6 +77,8 @@ fn local(kind: &str, field: Option<&str>, value: Option<Value>) -> Result<Value,
     .map_err(fault)
 }
 
+// The key a node with children is found by: the entity, at the site of
+// the query that answers it. Its paths are what the data reaches it by.
 fn keyed(site: usize, value: &Value) -> TreeId {
     use base58::ToBase58 as _;
     format!("{site}/{}", value.identity_key().to_base58()).into()
@@ -84,6 +86,13 @@ fn keyed(site: usize, value: &Value) -> TreeId {
 
 fn field_id(parent: &TreeId, field: &str) -> TreeId {
     format!("{parent}/{}:{field}", field.len()).into()
+}
+
+fn segment(label: &str, value: Option<&Value>) -> Segment {
+    Segment {
+        label: label.to_string(),
+        key: value.map(Value::identity_key),
+    }
 }
 
 #[derive(Clone)]
@@ -119,8 +128,8 @@ impl Read {
     fn feed(
         &self,
         project: impl Fn(&Fields, &mut Vec<ProjectedNode<Value>>) -> Result<(), EvaluationError>
-        + Send
-        + Sync
+        + dialog_common::ConditionalSend
+        + dialog_common::ConditionalSync
         + 'static,
     ) -> Feed {
         let read = self.clone();
@@ -150,14 +159,16 @@ fn binding<'a>(fields: &'a Fields, name: &str) -> Result<&'a Value, EvaluationEr
 
 fn put(
     out: &mut Vec<ProjectedNode<Value>>,
-    id: TreeId,
     parent: Option<TreeId>,
+    segment: Segment,
+    key: Option<TreeId>,
     order: Vec<u8>,
     value: Value,
 ) {
     out.push(ProjectedNode {
-        id,
         parent,
+        segment,
+        key,
         order,
         value,
     });
@@ -274,7 +285,12 @@ impl Lower<'_> {
             .one(rows)
             .filter(|_| rows.runs.len() == 1)
             .ok_or_else(|| unsupported("a feed must lower to one concept query"))?;
-        let query = self.selection.queries[run].clone();
+        let query = self
+            .selection
+            .queries
+            .get(run)
+            .cloned()
+            .ok_or_else(|| unsupported("a feed's query is missing"))?;
         if query.asked.is_some() {
             return Err(unsupported("a feed cannot ask a supplied formula"));
         }
@@ -369,6 +385,16 @@ impl Lower<'_> {
         if parent.is_some() && kind != "record" {
             return Err(unsupported("a collected query must answer a keyed record"));
         }
+        // A record reached through two parents is one node under each,
+        // its fields shared: they cannot read the parent it is joined by.
+        if let Some(join) = parent.as_ref().and_then(|edge| edge.key.column())
+            && subject.column() != Some(join)
+            && fields.iter().any(|(_, leaf)| leaf.column() == Some(join))
+        {
+            return Err(unsupported(
+                "a collected record's fields cannot read the parent it is joined by",
+            ));
+        }
         let containers: Vec<_> = collections
             .iter()
             .filter_map(|(field, _)| field.clone())
@@ -387,25 +413,29 @@ impl Lower<'_> {
             let value = scalar.as_ref().map(|leaf| leaf.value(row)).transpose()?;
             put(
                 out,
-                id.clone(),
                 parent,
+                segment("", Some(&key)),
+                Some(id.clone()),
                 key.identity_key(),
                 local(kind, None, value)?,
             );
             for (field, leaf) in &fields {
+                let value = leaf.value(row)?;
                 put(
                     out,
-                    field_id(&id, field),
                     Some(id.clone()),
+                    segment(field, Some(&value)),
+                    None,
                     field.as_bytes().to_vec(),
-                    local("scalar", Some(field), Some(leaf.value(row)?))?,
+                    local("scalar", Some(field), Some(value))?,
                 );
             }
             for field in &containers {
                 put(
                     out,
-                    field_id(&id, field),
                     Some(id.clone()),
+                    segment(field, None),
+                    Some(field_id(&id, field)),
                     field.as_bytes().to_vec(),
                     local("set", Some(field), None)?,
                 );
@@ -451,15 +481,13 @@ impl Lower<'_> {
                         "a collected row must join by the parent entity and select one value",
                     ));
                 }
-                let site = self.site();
                 self.feeds.push(read.feed(move |row, out| {
                     let value = binding(row, &member)?;
-                    let owner = parent.parent(row)?;
-                    let id = field_id(&owner, &keyed(site, value));
                     put(
                         out,
-                        id,
-                        Some(owner),
+                        Some(parent.parent(row)?),
+                        segment("", Some(value)),
+                        None,
                         value.identity_key(),
                         local("scalar", None, Some(value.clone()))?,
                     );

@@ -1,11 +1,11 @@
 //! A producer and mount adapter for HTML over generic tree edits.
 
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
 
 use dialog_corpus::Value;
-use dialog_repository::{EditedTree, TreeEdit, TreeId, TreePosition};
+use dialog_repository::{Segment, TreeEdit, TreeId, TreePosition};
+
+use crate::edits::EditedTree;
 
 use super::plan::Plan;
 use super::{Address, Content, Given, Patch, Posted, Shown, Slot};
@@ -147,7 +147,40 @@ impl HtmlNode {
 }
 
 type Children = BTreeMap<usize, Vec<TreeId>>;
-type MoveKey = (Vec<usize>, Vec<Value>);
+/// An instance that is an entity: its template path and its key.
+type Entity = (Vec<usize>, Vec<Value>);
+
+/// The segment an instance's slot and key make of its path.
+fn instance(slot: usize, key: &[Value]) -> Segment {
+    let mut bytes = Vec::new();
+    for value in key {
+        let value = value.identity_key();
+        bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&value);
+    }
+    Segment {
+        label: slot.to_string(),
+        key: Some(bytes),
+    }
+}
+
+/// The path of the instance at `address`: the view's own address of it.
+fn path(address: &Address) -> Option<TreeId> {
+    let mut path: Option<TreeId> = None;
+    for (slot, key) in address {
+        path = Some(instance(*slot, key).under(path.as_deref()));
+    }
+    path
+}
+
+/// The path of the text in `slot` of the element at `parent`.
+fn text_path(parent: &TreeId, slot: usize) -> TreeId {
+    Segment {
+        label: slot.to_string(),
+        key: None,
+    }
+    .under(Some(parent))
+}
 
 fn child_address(parent: &Address, slot: usize, shown: &Shown) -> Address {
     let mut address = parent.clone();
@@ -156,46 +189,47 @@ fn child_address(parent: &Address, slot: usize, shown: &Shown) -> Address {
 }
 
 struct Held {
-    at: Option<Address>,
     parent: Option<TreeId>,
     slot: usize,
+    /// The instance's key; a text has none.
+    key: Option<Vec<Value>>,
+    entity: Option<Entity>,
     value: HtmlNode,
     children: Children,
 }
 
 /// Converts incremental view patches into DOM-independent edit frames.
-/// IDs remain stable for the lifetime of each mounted instance.
+/// Each node is named by its path in the view, so two watches of one
+/// view over the same facts name every node alike.
 #[derive(Default)]
 pub struct HtmlEdits {
-    next: u64,
-    addresses: HashMap<Address, TreeId>,
     nodes: HashMap<TreeId, Held>,
     roots: Children,
-    move_paths: BTreeSet<Vec<usize>>,
-    occurrences: HashMap<MoveKey, usize>,
+    entity_paths: BTreeSet<Vec<usize>>,
+    entities: HashMap<Entity, BTreeSet<TreeId>>,
 }
 
 impl HtmlEdits {
     pub(crate) fn with_plan(plan: &Plan) -> Self {
         Self {
-            move_paths: plan.move_paths.clone(),
+            entity_paths: plan.entity_paths.clone(),
             ..Self::default()
         }
     }
 
     /// Translate a batch emitted by a notation view initialized against
-    /// an empty tree. A failed conversion requires a new watch and mount.
+    /// an empty tree. After an error, start over with a new watch.
     pub fn edits(&mut self, patches: &[Patch]) -> Result<Vec<TreeEdit<Value>>, Error> {
-        let moves = self.moves(patches)?;
-        let moving: HashSet<&TreeId> = moves.values().collect();
+        let hints = self.hints(patches)?;
+        let carried: HashSet<&TreeId> = hints.values().collect();
         let mut edits = Vec::new();
         // The plan gives insertions their final sibling ranks. Detach
         // departures first so none of them can be an insertion anchor.
         for patch in patches {
             if let Patch::Remove { at } = patch {
-                let id = self.address(at)?;
+                let id = path(at).ok_or_else(invalid)?;
                 self.detach(&id)?;
-                if !moving.contains(&id) {
+                if !carried.contains(&id) {
                     self.remove(id, &mut edits);
                 }
             }
@@ -208,35 +242,18 @@ impl HtmlEdits {
                     index,
                     instance,
                 } => {
-                    let id = if parent.is_empty() {
-                        None
-                    } else {
-                        Some(self.address(parent)?)
-                    };
-                    let address = child_address(parent, *slot, instance);
-                    if let Some(existing) = moves.get(&address) {
-                        let to = self.place(existing, id, *slot, *index)?;
-                        let held = self.nodes.get_mut(existing).ok_or_else(invalid)?;
-                        held.parent = to.parent.clone();
-                        held.slot = *slot;
-                        edits.push(TreeEdit::Move {
-                            id: existing.clone(),
-                            to,
-                        });
-                        self.reconcile(existing, address, instance, &mut edits)?;
-                    } else {
-                        self.shown(id, address, *index, instance, &mut edits)?;
+                    let id = path(parent);
+                    if let Some(id) = &id
+                        && !self.nodes.contains_key(id)
+                    {
+                        return Err(invalid());
                     }
+                    let address = child_address(parent, *slot, instance);
+                    self.shown(id, address, *index, instance, &hints, &mut edits)?;
                 }
                 Patch::Remove { .. } => {}
                 Patch::SetText { at, slot, text } => {
-                    let parent = self.address(at)?;
-                    let id = self.nodes[&parent]
-                        .children
-                        .get(slot)
-                        .and_then(|slot| slot.first())
-                        .cloned()
-                        .ok_or_else(invalid)?;
+                    let id = text_path(&path(at).ok_or_else(invalid)?, *slot);
                     self.nodes.get_mut(&id).ok_or_else(invalid)?.value =
                         HtmlNode::Text(text.clone());
                     edits.push(TreeEdit::Set {
@@ -268,32 +285,38 @@ impl HtmlEdits {
         Ok(edits)
     }
 
-    fn move_key(&self, address: &Address) -> Option<MoveKey> {
-        if self.move_paths.is_empty() {
-            return None;
-        }
+    fn entity(&self, address: &Address) -> Option<Entity> {
         let (_, key) = address.last()?;
-        let path = address.iter().skip(1).map(|(slot, _)| *slot).collect();
-        self.move_paths.contains(&path).then(|| (path, key.clone()))
+        let template: Vec<usize> = address.iter().skip(1).map(|(slot, _)| *slot).collect();
+        self.entity_paths
+            .contains(&template)
+            .then(|| (template, key.clone()))
     }
 
-    fn moves(&self, patches: &[Patch]) -> Result<HashMap<Address, TreeId>, Error> {
-        let mut departures = HashMap::new();
+    /// The path each arriving instance takes its node from: the entity
+    /// stood at exactly that one path before this batch and stands at
+    /// exactly this one after it, and its old parent stays.
+    fn hints(&self, patches: &[Patch]) -> Result<HashMap<TreeId, TreeId>, Error> {
+        let mut removed = HashSet::new();
+        let mut left = HashMap::<Entity, Vec<TreeId>>::new();
         for patch in patches {
-            if let Patch::Remove { at } = patch
-                && let Some(key) = self.move_key(at)
-                && self.occurrences.get(&key) == Some(&1)
-            {
-                departures.insert(key, self.address(at)?);
+            if let Patch::Remove { at } = patch {
+                let id = path(at).ok_or_else(invalid)?;
+                let mut pending = vec![id.clone()];
+                while let Some(id) = pending.pop() {
+                    let held = self.nodes.get(&id).ok_or_else(invalid)?;
+                    if let Some(entity) = &held.entity {
+                        left.entry(entity.clone()).or_default().push(id.clone());
+                    }
+                    pending.extend(held.children.values().flatten().cloned());
+                }
+                removed.insert(id);
             }
         }
-        if departures.is_empty() {
+        if left.is_empty() {
             return Ok(HashMap::new());
         }
-
-        // Descendants of an inserted ancestor also count toward
-        // uniqueness, even though only direct arrivals can move.
-        let mut arrivals = HashMap::new();
+        let mut arrived = HashMap::<Entity, Vec<TreeId>>::new();
         for patch in patches {
             if let Patch::Insert {
                 parent,
@@ -302,61 +325,47 @@ impl HtmlEdits {
                 ..
             } = patch
             {
-                let mut path: Vec<usize> = parent.iter().skip(1).map(|(slot, _)| *slot).collect();
-                if !parent.is_empty() {
-                    path.push(*slot);
-                }
-                self.count_arrivals(&mut path, instance, &departures, &mut arrivals);
+                self.arrivals(
+                    child_address(parent, *slot, instance),
+                    instance,
+                    &mut arrived,
+                );
             }
         }
-        let mut moves = HashMap::new();
-        for patch in patches {
-            if let Patch::Insert {
-                parent,
-                slot,
-                instance,
-                ..
-            } = patch
-            {
-                let address = child_address(parent, *slot, instance);
-                if let Some(key) = self.move_key(&address)
-                    && arrivals.get(&key) == Some(&1)
-                    && let Some(id) = departures.remove(&key)
-                {
-                    moves.insert(address, id);
-                }
+        let mut hints = HashMap::new();
+        for (entity, from) in left {
+            let (Some([to]), [from]) = (arrived.get(&entity).map(Vec::as_slice), from.as_slice())
+            else {
+                continue;
+            };
+            let before = self.entities.get(&entity).map_or(0, BTreeSet::len);
+            let parent_stays = removed.contains(from)
+                && std::iter::successors(
+                    self.nodes.get(from).and_then(|held| held.parent.as_ref()),
+                    |id| self.nodes.get(*id).and_then(|held| held.parent.as_ref()),
+                )
+                .all(|above| !removed.contains(above));
+            if before == 1 && to != from && parent_stays {
+                hints.insert(to.clone(), from.clone());
             }
         }
-        Ok(moves)
+        Ok(hints)
     }
 
-    fn count_arrivals(
-        &self,
-        path: &mut Vec<usize>,
-        shown: &Shown,
-        departures: &HashMap<MoveKey, TreeId>,
-        arrivals: &mut HashMap<MoveKey, usize>,
-    ) {
-        if self.move_paths.contains(path) {
-            let key = (path.clone(), shown.key.clone());
-            if departures.contains_key(&key) {
-                *arrivals.entry(key).or_default() += 1;
-            }
+    fn arrivals(&self, address: Address, shown: &Shown, into: &mut HashMap<Entity, Vec<TreeId>>) {
+        if let Some(entity) = self.entity(&address)
+            && let Some(id) = path(&address)
+        {
+            into.entry(entity).or_default().push(id);
         }
         let Content::Element { slots, .. } = &shown.content;
         for (slot, child) in slots.iter().enumerate() {
             if let Slot::Instances(children) = child {
-                path.push(slot);
                 for child in children {
-                    self.count_arrivals(path, child, departures, arrivals);
+                    self.arrivals(child_address(&address, slot, child), child, into);
                 }
-                path.pop();
             }
         }
-    }
-
-    fn address(&self, address: &Address) -> Result<TreeId, Error> {
-        self.addresses.get(address).cloned().ok_or_else(invalid)
     }
 
     fn children(&mut self, parent: Option<&TreeId>) -> Result<&mut Children, Error> {
@@ -406,62 +415,84 @@ impl HtmlEdits {
         Ok(())
     }
 
+    fn forget(&mut self, entity: Option<&Entity>, id: &TreeId) {
+        if let Some(entity) = entity
+            && let Some(paths) = self.entities.get_mut(entity)
+        {
+            paths.remove(id);
+            if paths.is_empty() {
+                self.entities.remove(entity);
+            }
+        }
+    }
+
     fn remove(&mut self, id: TreeId, edits: &mut Vec<TreeEdit<Value>>) {
         let mut gone = vec![id.clone()];
         while let Some(id) = gone.pop() {
             if let Some(child) = self.nodes.remove(&id) {
-                if let Some(address) = child.at {
-                    self.addresses.remove(&address);
-                    if let Some(key) = self.move_key(&address)
-                        && let Entry::Occupied(mut entry) = self.occurrences.entry(key)
-                    {
-                        *entry.get_mut() -= 1;
-                        if *entry.get() == 0 {
-                            entry.remove();
-                        }
-                    }
-                }
+                self.forget(child.entity.as_ref(), &id);
                 gone.extend(child.children.into_values().flatten());
             }
         }
         edits.push(TreeEdit::Remove { id });
     }
 
+    /// Rename the detached subtree at `from` to stand at `to`.
+    fn carry(&mut self, from: &TreeId, to: &TreeId) -> Result<(), Error> {
+        let rename = |id: &TreeId| -> Result<TreeId, Error> {
+            let rest = id.strip_prefix(&**from).ok_or_else(invalid)?;
+            Ok(format!("{to}{rest}").into())
+        };
+        let mut pending = vec![from.clone()];
+        while let Some(id) = pending.pop() {
+            let mut held = self.nodes.remove(&id).ok_or_else(invalid)?;
+            self.forget(held.entity.as_ref(), &id);
+            let new = rename(&id)?;
+            if id != *from {
+                held.parent = held.parent.as_ref().map(rename).transpose()?;
+            }
+            for children in held.children.values_mut() {
+                pending.extend(children.iter().cloned());
+                *children = children.iter().map(rename).collect::<Result<_, _>>()?;
+            }
+            if let Some(entity) = &held.entity {
+                self.entities
+                    .entry(entity.clone())
+                    .or_default()
+                    .insert(new.clone());
+            }
+            self.nodes.insert(new, held);
+        }
+        Ok(())
+    }
+
+    /// Hold `held` at `id`, `index` among its slot's instances.
     fn insert(
         &mut self,
-        parent: Option<TreeId>,
-        slot: usize,
+        id: TreeId,
         index: usize,
-        address: Option<Address>,
-        value: HtmlNode,
+        held: Held,
         edits: &mut Vec<TreeEdit<Value>>,
-    ) -> Result<TreeId, Error> {
-        let payload = value.encode()?;
-        let id: TreeId = Arc::from(self.next.to_string());
-        self.next += 1;
-        let at = self.place(&id, parent.clone(), slot, index)?;
-        if let Some(address) = &address {
-            self.addresses.insert(address.clone(), id.clone());
-            if let Some(key) = self.move_key(address) {
-                *self.occurrences.entry(key).or_default() += 1;
-            }
+    ) -> Result<(), Error> {
+        if self.nodes.contains_key(&id) {
+            return Err(invalid());
         }
-        self.nodes.insert(
-            id.clone(),
-            Held {
-                at: address,
-                parent: parent.clone(),
-                slot,
-                value,
-                children: Children::new(),
-            },
-        );
+        let payload = held.value.encode()?;
+        let at = self.place(&id, held.parent.clone(), held.slot, index)?;
+        if let Some(entity) = &held.entity {
+            self.entities
+                .entry(entity.clone())
+                .or_default()
+                .insert(id.clone());
+        }
+        self.nodes.insert(id.clone(), held);
         edits.push(TreeEdit::Insert {
-            id: id.clone(),
+            id,
             at,
             value: payload,
+            from: None,
         });
-        Ok(id)
+        Ok(())
     }
 
     fn shown(
@@ -470,6 +501,7 @@ impl HtmlEdits {
         address: Address,
         index: usize,
         shown: &Shown,
+        hints: &HashMap<TreeId, TreeId>,
         edits: &mut Vec<TreeEdit<Value>>,
     ) -> Result<(), Error> {
         let Content::Element {
@@ -479,28 +511,53 @@ impl HtmlEdits {
             slots,
         } = &shown.content;
         let slot = address.last().ok_or_else(invalid)?.0;
+        let id = path(&address).ok_or_else(invalid)?;
         let value = HtmlNode::Element {
             tag: tag.clone(),
             attributes: attributes.clone(),
             events: events.clone(),
         };
-        let id = self.insert(parent, slot, index, Some(address.clone()), value, edits)?;
+        if let Some(from) = hints.get(&id) {
+            let at = self.place(&id, parent.clone(), slot, index)?;
+            self.carry(from, &id)?;
+            let held = self.nodes.get_mut(&id).ok_or_else(invalid)?;
+            held.parent = parent;
+            held.slot = slot;
+            held.value = value.clone();
+            edits.push(TreeEdit::Insert {
+                id: id.clone(),
+                at,
+                value: value.encode()?,
+                from: Some(from.clone()),
+            });
+            return self.reconcile(&id, address, shown, hints, edits);
+        }
+        let held = Held {
+            parent,
+            slot,
+            key: Some(shown.key.clone()),
+            entity: self.entity(&address),
+            value,
+            children: Children::new(),
+        };
+        self.insert(id.clone(), index, held, edits)?;
         for (slot, child) in slots.iter().enumerate() {
             match child {
                 Slot::Text(text) => {
-                    self.insert(
-                        Some(id.clone()),
+                    let held = Held {
+                        parent: Some(id.clone()),
                         slot,
-                        0,
-                        None,
-                        HtmlNode::Text(text.clone()),
-                        edits,
-                    )?;
+                        key: None,
+                        entity: None,
+                        value: HtmlNode::Text(text.clone()),
+                        children: Children::new(),
+                    };
+                    self.insert(text_path(&id, slot), 0, held, edits)?;
                 }
                 Slot::Instances(children) => {
                     for (index, child) in children.iter().enumerate() {
                         let at = child_address(&address, slot, child);
-                        self.shown(Some(id.clone()), at, index, child, edits)?;
+                        self.shown(Some(id.clone()), at, index, child, hints, edits)?;
                     }
                 }
             }
@@ -508,11 +565,13 @@ impl HtmlEdits {
         Ok(())
     }
 
+    /// Bring the subtree a hint carried to `id` in line with `shown`.
     fn reconcile(
         &mut self,
         id: &TreeId,
         address: Address,
         shown: &Shown,
+        hints: &HashMap<TreeId, TreeId>,
         edits: &mut Vec<TreeEdit<Value>>,
     ) -> Result<(), Error> {
         let Content::Element {
@@ -521,10 +580,6 @@ impl HtmlEdits {
             events,
             slots,
         } = &shown.content;
-        let held = self.nodes.get_mut(id).ok_or_else(invalid)?;
-        let old = held.at.replace(address.clone()).ok_or_else(invalid)?;
-        self.addresses.remove(&old);
-        self.addresses.insert(address.clone(), id.clone());
         self.set(
             id,
             HtmlNode::Element {
@@ -535,9 +590,10 @@ impl HtmlEdits {
             edits,
         )?;
         for (slot, child) in slots.iter().enumerate() {
-            let old = self.nodes[id]
-                .children
-                .get(&slot)
+            let old = self
+                .nodes
+                .get(id)
+                .and_then(|held| held.children.get(&slot))
                 .cloned()
                 .unwrap_or_default();
             match child {
@@ -548,17 +604,17 @@ impl HtmlEdits {
                 Slot::Instances(children) => {
                     let remaining: HashSet<_> = children.iter().map(|child| &child.key).collect();
                     let mut kept = HashMap::new();
-                    for id in old {
-                        let (_, key) = self.nodes[&id]
-                            .at
-                            .as_ref()
-                            .and_then(|address| address.last())
+                    for child in old {
+                        let key = self
+                            .nodes
+                            .get(&child)
+                            .and_then(|held| held.key.clone())
                             .ok_or_else(invalid)?;
-                        if remaining.contains(key) {
-                            kept.insert(key.clone(), id);
+                        if remaining.contains(&key) {
+                            kept.insert(key, child);
                         } else {
-                            self.detach(&id)?;
-                            self.remove(id, edits);
+                            self.detach(&child)?;
+                            self.remove(child, edits);
                         }
                     }
                     // Instances in a slot are in key order, so surviving
@@ -566,9 +622,9 @@ impl HtmlEdits {
                     for (index, child) in children.iter().enumerate() {
                         let at = child_address(&address, slot, child);
                         if let Some(existing) = kept.get(&child.key) {
-                            self.reconcile(existing, at, child, edits)?;
+                            self.reconcile(existing, at, child, hints, edits)?;
                         } else {
-                            self.shown(Some(id.clone()), at, index, child, edits)?;
+                            self.shown(Some(id.clone()), at, index, child, hints, edits)?;
                         }
                     }
                 }
@@ -600,7 +656,7 @@ impl HtmlEdits {
         edits: &mut Vec<TreeEdit<Value>>,
         update: impl FnOnce(&mut Vec<(String, String)>, &mut Vec<Posted>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let id = self.address(at)?;
+        let id = path(at).ok_or_else(invalid)?;
         let held = &mut self.nodes.get_mut(&id).ok_or_else(invalid)?.value;
         let HtmlNode::Element {
             attributes, events, ..
@@ -665,11 +721,18 @@ impl<H: HtmlHost> HtmlMount<H> {
             .ok_or_else(|| format!("missing HTML node {id}"))
     }
 
-    /// Apply one ordered batch from a trusted notation producer.
+    /// Apply one ordered batch from a trusted notation producer. An
+    /// insert that names the path its node came from keeps that node,
+    /// with what it holds.
     pub fn apply(&mut self, edits: Vec<TreeEdit<Value>>) -> Result<(), String> {
         for edit in edits {
             let (node, at) = match edit {
-                TreeEdit::Insert { id, at, value } => {
+                TreeEdit::Insert {
+                    id,
+                    at,
+                    value,
+                    from: None,
+                } => {
                     let node = self
                         .host
                         .create(HtmlNode::decode(value).map_err(|error| error.to_string())?)?;
@@ -678,8 +741,28 @@ impl<H: HtmlHost> HtmlMount<H> {
                             id,
                             at: at.clone(),
                             value: node.clone(),
+                            from: None,
                         })
                         .map_err(|error| error.to_string())?;
+                    (node, at)
+                }
+                TreeEdit::Insert {
+                    id,
+                    at,
+                    value,
+                    from: Some(from),
+                } => {
+                    let node = self.node(&from)?;
+                    let value = HtmlNode::decode(value).map_err(|error| error.to_string())?;
+                    self.mounted
+                        .apply(TreeEdit::Insert {
+                            id,
+                            at: at.clone(),
+                            value: node.clone(),
+                            from: Some(from),
+                        })
+                        .map_err(|error| error.to_string())?;
+                    self.host.set(&node, value)?;
                     (node, at)
                 }
                 TreeEdit::Move { id, to } => {
@@ -703,6 +786,18 @@ impl<H: HtmlHost> HtmlMount<H> {
                         &node,
                         HtmlNode::decode(value).map_err(|error| error.to_string())?,
                     )?;
+                    continue;
+                }
+                TreeEdit::Reset => {
+                    let roots: Vec<H::Node> = self
+                        .mounted
+                        .children(None)
+                        .map(|id| self.node(id))
+                        .collect::<Result<_, _>>()?;
+                    for root in &roots {
+                        self.host.remove(root)?;
+                    }
+                    self.mounted = EditedTree::default();
                     continue;
                 }
             };

@@ -454,6 +454,15 @@ impl Stack {
 }
 
 impl<Q: Application> Subscription<Q> {
+    /// The same standing query, not yet evaluated: its first poll reads
+    /// the whole answer again.
+    pub(crate) fn fresh(&self) -> Self
+    where
+        Q: Clone,
+    {
+        Subscription::over(self.branch.clone(), self.stack.clone(), self.query.clone())
+    }
+
     /// A standing query over `branch`, read through `stack` when there
     /// is one.
     fn over(branch: Branch, stack: Option<Stack>, query: Q) -> Self {
@@ -6020,4 +6029,4 @@ mod fold;
 pub use fold::{FoldInput, FoldSubscription, NestedFoldSubscription};
 
 mod tree;
-pub use tree::{TreeSource, TreeSubscription, TreeSubscriptionError};
+pub use tree::{Projector, TreeSource, TreeSubscription, TreeSubscriptionError};

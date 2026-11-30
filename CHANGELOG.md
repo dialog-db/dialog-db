@@ -14,27 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
-### A subscription can deliver edits to a keyed result tree
+### A subscription can deliver edits to a result tree whose nodes are named by their paths
 
 [#909](https://github.com/dialog-db/dialog-db/pull/909).
 [Design note](design/macros/design-tree-subscriptions.md).
-Sources contribute local nodes as their query rows change. A receiver
-assembles the nodes once and applies subsequent edits by ID.
+Sources contribute edges as their query rows change. A node is named
+by its path from the root, each segment the field or slot and the
+entity or value under it. A receiver assembles the nodes once and
+applies subsequent edits by path.
 
 What this changes for you:
 
 - Use `Branch::subscribe_tree` or `Stack::tree_subscription` to get
-  inserts, value changes, moves and removals from standing queries.
-- `EditedTree` applies those operations to any payload type. Moving
-  a node carries its existing children with it.
+  inserts, value changes, reorders, removals and resets from standing
+  queries. A `ProjectedNode` names its parent's key and its `Segment`;
+  the same entity under two parents is two nodes.
+- An insert of an entity that moved names its old path (`from`) when
+  it stood at one path before and stands at one after; the receiver
+  keeps the node and its subtree.
+- A batch the projection refuses answers `TreeEdit::Reset` and the
+  freshly evaluated tree instead of failing every later poll.
+- `dialog_notation::edits::EditedTree` applies those operations to any
+  payload type; `dialog_notation::edits::wire::{EditEncoder,
+  EditDecoder}` carry them in binary frames with a bounded session
+  dictionary.
 - `Live::standing_tree` lowers supported keyed notation selections.
-  `Live::watch_html` emits view edits that `HtmlMount` applies to an
-  HTML host, including `BrowserHost` in Wasm.
-- `EditEncoder` and `EditDecoder` carry ordered edits in binary frames
-  with a bounded session dictionary.
+  `Live::watch_html` emits view edits named by view address, which
+  `HtmlMount` applies to an HTML host, including `BrowserHost` in Wasm.
 
 Why: a one-tag edit can change one child of a card without assembling
-or sending the notebook and its other cards again.
+or sending the notebook and its other cards again, and naming a node
+by its path makes its identity a function of the data, so an entity
+shown twice is two nodes and two subscriptions agree.
 
 ### A standing fold can keep records collected by another fold
 
