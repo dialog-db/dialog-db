@@ -156,3 +156,45 @@ choice is **open until the spike reports**. Until then, step 4 of the
 **Does not survive as written, if facts win:** steps 1, 2, 4 and 5,
 whose engine and mount-layer shapes assume per-level changes and edits.
 
+### Who writes events: two options (open)
+
+The maintainer, 2026-11-30, relayed: "External process can't
+technically write to other channels which is why I suggested what I
+did, but we have some room to reimagine this e.g. perhaps renderer
+reads from `view:` channel and writes to `control:` channel."
+
+- **(a) The renderer writes only `view:`.** It writes each event as a
+  fact into `view:`, the one channel it may write. A rule turns an
+  event fact into a command in `control:`. The template's event binding
+  lowers to that rule. This answers where event bindings live: in rules,
+  not in the edits. A renderer can then only report events about nodes
+  it was given, and rules decide what those events do. The coordinating
+  session leans this way.
+- **(b) The renderer writes `control:` directly.** The rule is relaxed,
+  so a renderer reads `view:` and writes commands into `control:`.
+
+**What exists today**, read in `rust/dialog-repository`:
+- **Who may write a channel:** nothing in `Channel` or `Stack`
+  restricts it. Any holder of a `Stack` gets a channel by name
+  (`Stack::channel`, `stack.rs`) and sends rows into it
+  (`Channel::send`, `channel.rs`). No check of who sends is there. The
+  restriction the maintainer names was not found in this crate; where
+  it is enforced (a host, a peer boundary) is ? to settle.
+- **How a command lands in `control:`:** `Stack::invoke` sends the
+  command into the loopback `control:` and runs a dispatch
+  (`stack/invoke.rs`). What a dispatch writes into `control:` lands on
+  its outside end, where the stack's providers read their commands
+  (`channel.rs`, module docs).
+- **Whether a rule can dispatch a command from a fact in another
+  channel:** a rule's head can name a channel, and what it writes lands
+  on that channel's outside end. A channel's inbound rows are read
+  inside a dispatch (`channel.rs`).
+  `it_lands_what_a_dispatch_wrote_into_a_channel_on_its_outside_end`
+  (`stack.rs`) pins one direction: a rule reads a command in `control:`
+  and concludes a row into another channel. The direction (a) needs, a
+  rule reading an inbound row of `view:` and concluding a command into
+  `control:`, follows from the same two parts, but no test pins it.
+  That test is the first thing (a) needs.
+
+The choice is **open**.
+
