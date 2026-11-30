@@ -1,16 +1,19 @@
 # Worked examples: views
 
-Each example uses the proposed approach (see [direction](direction.md)):
-- The engine reports each subject's folded record when it changes.
-- The mount layer holds the ordered keys per repetition and emits edits
-  addressed by key path.
+Each example follows the decided approach:
+- **Engine.** The engine reports a change per level: the parent key
+  path, the row key, the changed holes, and whether the row was
+  asserted or retracted.
+- **Mount layer.** The mount layer emits edits addressed by key path:
+  `set(path, hole, value)`, `insert(path, after, holes)`,
+  `remove(path)`, and `move(path → path, after)`.
+- **Paths.** A key path is written `/t1/name:Ann`. `after` names the
+  sibling a row follows, or `^` for first.
+- **Order.** Rows are ordered by key. An unkeyed repeat orders by its
+  value's identity key.
 
-The edits are `set(path, hole, value)`, `insert(path, after, record)`,
-`remove(path)` and `move(path → path, after)`. A key path is written
-`/notebook:home/card:c1`. In a key path, `after` names the sibling the
-row follows, or `^` for first. Rows are ordered by key unless the
-template orders them otherwise. Which ordering applies is open
-question 2.
+Each example is checked against tonk's rule as the tonk session read it
+(see [claims](claims.md)).
 
 ## (a) A to-do with two authors
 
@@ -19,18 +22,26 @@ template:  [:li ?title [:span ?name]]      ; ?name: many (todo/author)
 facts:     t1 title "Buy milk"; t1 author "Ann"; t1 author "Bo"
 ```
 
-`?name` is many, and its only hole's host is `span`, so `span` repeats
-per name. `li` repeats per subject.
+`?name` has cardinality many. Its only hole is hosted by `span`, so the
+lowest common ancestor is `span`, and `span` repeats per name. `li`
+repeats per subject; in tonk it would carry `{this}`.
 
 ```
 first:   insert(/t1, ^, {title "Buy milk"})
-         insert(/t1/name:Ann, ^, {})
-         insert(/t1/name:Bo, name:Ann, {})
+         insert(/t1/name:Ann, ^, {name "Ann"})
+         insert(/t1/name:Bo, name:Ann, {name "Bo"})
 renders: <li>Buy milk<span>Ann</span><span>Bo</span></li>
-change:  retract t1 author "Bo"   →  remove(/t1/name:Bo)
+change:  retract t1 author "Bo"  →  engine: retracted /t1, row name:Bo
+                                 →  remove(/t1/name:Bo)
 ```
 
-Today's output, one `span` showing one author chosen by row order, goes.
+`Ann` sorts before `Bo` by its identity key. With one author, the field
+still renders through the one `span`. Tonk's rule that a many field with
+one value folds to a scalar changes nothing visible here.
+
+A variant: in `[:li [:b ?name] [:i ?name]]` the two holes sit in
+disjoint subtrees. Each of `b` and `i` repeats on its own, and `li` is
+not cloned, which is the rule the tonk session read.
 
 ## (b) `data-for={name}` on the parent
 
@@ -40,7 +51,9 @@ template:  [:li {:data-for ?name} ?title [:span ?name]]
 
 The holes of `?name` are hosted by `li` (the attribute) and by `span`.
 Their lowest common ancestor is `li`, so `li` repeats per (subject,
-name): two `li`s, each with one `span`.
+name), and each `li` holds one `span`. This matches tonk's notebook
+example, where the attribute `data-block={block}` on the span makes the
+span repeat.
 
 ```
 first:   insert(/t1/name:Ann, ^, {title "Buy milk", name "Ann"})
@@ -53,51 +66,47 @@ change:  retitle t1 "Buy oat milk"
 ## (c) One entity shown under two parents
 
 ```
-template:  [:section ?name [:ul [:li ?title]]]   ; per notebook, cards: many
+template:  [:section ?name [:ul [:li ?title]]]   ; per notebook; cards: many
 facts:     c1 in notebook home; c1 in notebook work
 ```
 
 ```
-first:   insert(/home, ^, {name "Home"})  insert(/home/card:c1, ^, {title …})
-         insert(/work, home, {name "Work"})  insert(/work/card:c1, ^, {title …})
+first:   insert(/home, ^, {name "Home"})    insert(/home/card:c1, ^, {title …})
+         insert(/work, home, {name "Work"}) insert(/work/card:c1, ^, {title …})
 ```
 
-Two rows have the same key `card:c1` under different paths. They are
-two nodes, and nothing conflicts, because a row is addressed by its
-path, not by its entity.
+These are two rows with the same key under different paths: two nodes,
+with no conflict.
 
 ## (d) A block moved between notebooks
 
-```
-facts before:  c1 in home (with tags a, b)
-```
-
 **In one commit** (retract c1 in home, assert c1 in work):
 ```
-move(/home/card:c1 → /work/card:c1, ^)
+engine:  retracted /home row card:c1; asserted /work row card:c1
+mount:   move(/home/card:c1 → /work/card:c1, ^)
 ```
-The applier keeps the `li` and its tag children. Nothing under the row
-is resent, because the record under key `c1` is unchanged.
+The DOM applier keeps the `li` and everything under it, an `input`'s
+value and selection included. Nothing under the row is resent.
 
 **In two commits** (retract, poll, assert, poll):
 ```
 poll 1:  remove(/home/card:c1)
-poll 2:  insert(/work/card:c1, ^, {title …, tags [a b]})
+poll 2:  insert(/work/card:c1, ^, {title …}) and its children
 ```
-The node is rebuilt. The mount layer forgets a row once it is removed.
-Whether an applier may keep a removed node until the next poll, as
-dominion's stash does, is open question 3.
+The node is rebuilt, as decided.
 
-When `c1` was under both notebooks and leaves `home` for `third`, the
-one key `card:c1` leaves one path and arrives at another. Whether that
-is a move, given that `/work/card:c1` stays, is open question 4.
+**A key that leaves one place while staying at another:** c1 under home
+and work leaves home for third in one commit.
+```
+remove(/home/card:c1)   insert(/third/card:c1, ^, …)
+```
+This is a plain remove and insert, as decided. `/work/card:c1` stays
+where it is.
 
 ## (e) A retitle of a shared entity
 
 Data as in (c). Retitle c1:
 ```
-set(/home/card:c1, title, "New")
-set(/work/card:c1, title, "New")
+engine:  changed /home row card:c1 {title}; changed /work row card:c1 {title}
+mount:   set(/home/card:c1, title, "New")   set(/work/card:c1, title, "New")
 ```
-The engine reports the two notebook records changed. The mount layer
-diffs each record and finds the one hole that changed in each.

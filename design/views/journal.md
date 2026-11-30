@@ -2,8 +2,8 @@
 
 |  | Understanding | Activity |
 |---|---|---|
-| **Status** | The maintainer's goals for views are recorded as decided (claims). Today's repeat behaviour is wrong (fact). #909's path-ID projection is a second engine. The nested fold re-asserts whole subject records. | Directing: a matrix with four approaches and a proposed one, not decided. |
-| **Agenda** | Tonk's repeat rule read at its source; whether a nested fold expresses nested repeats; the mount layer's cost per change; the six open questions in direction. | The maintainer reads the matrix and decides or adds a column; open question 5 becomes a research topic if it stays open. |
+| **Status** | The direction is decided: per-level changes from a nested fold, key-path edits, order by key, moves that keep nodes, generations. Tonk's rule is read by another session. | Designing: the generation decision proposed, and the [plan](plan.md) written; nothing built. |
+| **Agenda** | Whether one nested fold expresses repeats nested under repeats and reports per-level changes; whether `insertBefore` drops focus; where event bindings live. | Plan step 1 in the engine, step 3 in the notation. The maintainer confirms design-generation. |
 
 ## 2026-11-30, Directing: record the maintainer's direction and set it against three alternatives
 
@@ -22,3 +22,25 @@ costs acceptably per change. Tonk's repeat rule was relayed, not read.
 
 **Backtracked.** From Designing (path IDs, `c2a744b`) to Directing:
 what the engine emits is being reconsidered.
+
+## 2026-11-30, Designing: the maintainer's answers, the generation design and the plan
+
+**Asked.** The relayed answers to the open questions: moves, per-level
+changes, order, two-commit moves, generations.
+
+**Learned.** Tonk's rule, as the tonk session read it, agrees with
+examples (a) and (b). It adds two cases: holes in disjoint subtrees
+repeat apart, and a many field with one value renders once. A
+subscription observes its `Stamp`, whose overlay and memory sequences
+restart with the process. A subscription keeps one answer, so the delta
+from an old generation is not cheaply answerable. The hypothesis that
+the mount layer's record diff costs too much is moot: per-level changes
+are decided.
+
+**Decided.** Everything in the top story's approach, on the
+maintainer's opinions as relayed. The generation design proposes epoch
+and counter, with full state as the first version's only recovery,
+pending his confirmation.
+
+**Backtracked.** None. The phase moved forward, from Directing to
+Designing.

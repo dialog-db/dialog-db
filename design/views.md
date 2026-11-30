@@ -1,6 +1,7 @@
 # A subscribed view answers its first tree and then its changes, from the engine's own maintenance
 
-**Phase: Directing.** The direction below is proposed, not decided.
+**Phase: Designing.** The direction is decided (2026-11-30); the
+[plan](views/plan.md) is the implementation, still unbuilt.
 
 ## Description
 
@@ -41,11 +42,21 @@ that has all four of these properties:
 
 ## Approach
 
-Proposed in [direction](views/direction.md), with the worked examples in
-[examples](views/examples.md):
-- The engine keeps a nested fold per subject.
-- A renderer-neutral mount layer turns record changes into edits
-  addressed by key path.
-- One applier per target applies them.
+Decided by the maintainer on 2026-11-30, with
+[direction](views/direction.md) for the alternatives and
+[examples](views/examples.md) for the worked cases:
 
-Not decided.
+- **Engine.** A view is a template plus a nested fold. The fold
+  reports each change at the level it happened: the parent key path,
+  the row key, the holes that changed, and whether the row was asserted
+  or retracted.
+- **Mount layer.** A renderer-neutral mount layer in the notation holds
+  the plan and the ordered keys per repetition. It turns those changes
+  into edits addressed by key path.
+- **Order.** Repeats are ordered by key; unkeyed repeats by the value's
+  identity key.
+- **Moves.** A row with the same key leaving one place and arriving at
+  another in one batch is a move, and the DOM applier keeps the node.
+  A move split over two commits is rebuilt.
+- **Generations.** Every batch names the generation it applies to and
+  the one it produces ([design-generation](views/design-generation.md)).
