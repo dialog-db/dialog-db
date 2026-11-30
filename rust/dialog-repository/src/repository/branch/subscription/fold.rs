@@ -78,7 +78,7 @@ use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::attribute::query::only::AttributeQueryOnly;
 use dialog_query::error::EvaluationError;
-use dialog_query::query::Application;
+use dialog_query::query::{Application, PremiseQuery};
 use dialog_query::reduce::{Reduce, ReduceEntry, Running};
 use dialog_query::selection::Match;
 use dialog_query::{ConceptQuery, Conclusion, DynamicAttributeQuery, Fold, FoldConclusion};
@@ -201,6 +201,7 @@ standing_query!(
     AttributeQueryAll,
     AttributeQueryOnly,
     ConceptQuery,
+    PremiseQuery,
 );
 
 impl<G, Q> Standing for Fold<G, Q>

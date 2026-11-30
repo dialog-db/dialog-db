@@ -1013,7 +1013,8 @@ fn cards_of_row(row: &FoldConclusion) -> anyhow::Result<Vec<Value>> {
 /// are records of another entity, joined to the card by a rule. A
 /// standing fold of it gives what a select gives after each of an
 /// author added, a shared author renamed, a card moved between notebooks
-/// in one commit, and an author taken away.
+/// in one commit, and an author taken away, and no commit evaluates any
+/// of the three levels again whole.
 #[dialog_common::test]
 async fn it_reports_a_repeat_nested_under_a_repeat() -> anyhow::Result<()> {
     let (operator, branch) = opened().await?;
@@ -1069,6 +1070,17 @@ async fn it_reports_a_repeat_nested_under_a_repeat() -> anyhow::Result<()> {
     let notebooks = authored_notebooks()?;
     let mut subscription = branch.subscribe_nested_fold(notebooks.clone());
     subscription.poll(&operator).await?.expect("initial");
+    let levels = |subscription: &NestedFoldSubscription<
+        AttributeQuery,
+        Fold<ConceptQuery, Fold<PremiseQuery, PremiseQuery>>,
+    >| {
+        (
+            subscription.recomputes(),
+            subscription.inputs().recomputes(),
+            subscription.inputs().inputs().recomputes(),
+        )
+    };
+    let first = levels(&subscription);
     let card = |title: &str, names: &[&str]| {
         (
             text(title),
@@ -1143,21 +1155,11 @@ async fn it_reports_a_repeat_nested_under_a_repeat() -> anyhow::Result<()> {
             .perform(&operator)
             .try_vec()
             .await?;
-        eprintln!(
-            "{step}: retracted {:?} asserted {:?}, recomputes {}, refolds {} / {}",
-            delta.as_ref().map(|delta| delta
-                .retracted
-                .iter()
-                .map(|row| row.this().to_string())
-                .collect::<Vec<_>>()),
-            delta.as_ref().map(|delta| delta
-                .asserted
-                .iter()
-                .map(|row| row.this().to_string())
-                .collect::<Vec<_>>()),
-            subscription.recomputes(),
-            subscription.refolds(),
-            subscription.inputs().refolds(),
+        assert!(delta.is_some(), "{step}: a change");
+        assert_eq!(
+            levels(&subscription),
+            first,
+            "{step}: no level evaluated again"
         );
         assert_eq!(
             rendered(subscription.results())?,
