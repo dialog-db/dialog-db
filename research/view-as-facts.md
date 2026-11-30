@@ -37,16 +37,24 @@ than the nested fold on the same data.
 
 ## Measured against
 
-The same scenarios, on the same data, as:
+End to end, from a commit to the list of tree edits a renderer applies
+(insert a node, set a hole, move a node, remove a node), so each model
+is charged for everything between the two. The facts model pays for
+turning asserted and retracted node facts into edits: grouping a node's
+facts, finding its parent and its place, pairing a retract and an
+assert into a move. The nested fold pays for whatever it needs to reach
+the same list.
 
-- **main's nested fold**: `Branch::subscribe_nested_fold` over the
-  three-level fold of `it_reports_a_repeat_nested_under_a_repeat`
-  (authors per card per notebook), and the two-level one of the
-  512-card case, on #916's head;
-- where it can be reproduced, #909's tree projection (0.83 ms median for
-  the 512-card case on its branch).
+"Before" is the best existing implementation on each scenario:
 
-The baseline is #916's head, since the nested fold is not on main.
+- #909's tree projection (`origin/feat/tree-edit-subscriptions`), where
+  it applies, reproduced rather than quoted (0.83 ms median poll was
+  reported for the 512-card one-tag case);
+- the nested fold as it is on #916 (`feat/nested-fold`), with its record
+  delta turned into the same edits.
+
+Each runs in its own target directory, in one container, in one
+sitting.
 
 ## Scenarios
 
@@ -55,44 +63,45 @@ The baseline is #916's head, since the nested fold is not on main.
    author); then, one commit each, Bob added to three, Ann renamed
    Anne, one moved from home to work, Bob taken from one, shared taken
    out of home.
-2. The 512-card one: one notebook, 512 cards with a tag each, then one
-   tag added to one card.
+2. One tag added to one of 512 cards in one notebook.
+3. The first render of that 512-card notebook.
+
+## Reported per scenario
+
+Instructions and allocations (callgrind, as the perf harness counts
+them, outside the allocator), wall time (median of at least five runs),
+rows the engine read, rows in the delta, and memory held while standing
+(for the facts model, the number of node facts it keeps).
 
 ## Success
 
 All of:
 
-- **Correct**: after every commit of both scenarios, the facts the
-  subscription holds equal a fresh evaluation of the same rules.
-- **A delta in the size of the change**, counted in rows the
-  subscription reports:
-  - one tag on one of 512 cards: at most 2 rows;
-  - Ann renamed: at most 2 rows for each of her 3 rendered bylines;
-  - one moved between notebooks: the moved node's rows and its
-    children's only, none of any other card's.
-- **Incremental**: no commit evaluates the view's query again whole (the
-  subscription's recomputes do not grow per commit).
-- **Cost**: the 512-card poll costs at most the nested fold's, in
-  instructions outside the allocator and in allocations, measured in
-  the same sitting, three runs each.
+- **Correct**: after every commit of every scenario, the edits the
+  model produces, applied to what the renderer held, give the tree a
+  fresh render gives.
+- **At least as fast and as lean as before on every scenario**, end to
+  end: instructions, allocations, wall time and memory held each at or
+  below the best existing implementation's, within the spread between
+  runs.
 
 ## Failure
 
-Any of:
+The maintainer's words: "view as a channel MUST be at least as fast and
+efficient as what we were doing before, if it requires more work like
+taking facts and then translating them into tree or what not would make
+things slower and worse".
 
-- a wrong answer after any commit;
-- a delta that grows with the size of the subject: 512 rows or more for
-  one tag;
-- a whole evaluation per commit;
-- the view cannot be written on main at all. Then the report names what
-  is missing, and the measurements run with the missing piece borrowed
-  for the spike only.
+So any of these ends the spike with that answer:
 
-## The middle
+- slower, or holding more, than the best existing implementation on any
+  scenario, beyond the spread between runs; the report says by how much
+  and what causes it, and neither side is tuned alone to change it;
+- a wrong tree after any commit;
+- the view cannot be written on main at all (the report names what is
+  missing; the measurements run with it borrowed for the spike only).
 
-Correct, with small deltas, but a poll that costs more than the nested
-fold's: the maintainer weighs the cost against a renderer with no
-per-level machinery.
+There is no middle.
 
 ## What the spike also reports
 

@@ -2,9 +2,11 @@
 
 ## Where things stand
 
-**Exploring.** Nothing is built or measured yet. The topic's file sets
-the bars. Next: write the two scenarios as rules deriving node facts,
-on a branch from main, and find what main lacks for it.
+**Exploring.** Nothing is measured yet. The topic's file sets the bars,
+moved to end to end before any measurement (see the last entry). Built:
+the node rules for both scenarios, as spike tests, with `entity/derive`
+borrowed from `feat/notation-poc`. Next: correctness and the deltas,
+then the end-to-end harness for all three models.
 
 ## Datasets
 
@@ -45,3 +47,25 @@ entity names: no file. The 512-card one names its cards
 `feat/notation-poc` for the measurements, since the model cannot be
 written on main without it, and says so in the report. Not decided
 otherwise.
+
+## 2026-11-30 — The bars move to end to end, before any measurement
+
+**Question.** What does "no worse" mean here?
+
+**Method.** The maintainer, relayed by the coordinating session before
+any number was taken: "view as a channel MUST be at least as fast and
+efficient as what we were doing before, if it requires more work like
+taking facts and then translating them into tree or what not would make
+things slower and worse".
+
+**Results.** The bars in the topic's file changed:
+
+- The measurement is end to end, from a commit to the renderer's list of
+  edits. The engine's poll alone no longer counts.
+- "Before" is the best existing implementation per scenario: #909's
+  projection where it applies, and the nested fold of #916.
+- The first render of the 512-card notebook is a third scenario.
+- Slower or larger on any scenario is failure, and there is no middle.
+
+**Decision.** The bars are moved before measuring. No result was in when
+they changed.
