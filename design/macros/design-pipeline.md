@@ -265,6 +265,43 @@ Proposed, to be checked against what tonk's plugin consumes (forwarded by the co
 - **completion:** `label`, `kind` (`:concept`, `:field`, `:form`, `:type`, `:attribute`), `detail` (a concept's head, a form's shape), and the span it replaces.
 - **form:** `at` (its place among the forms), `tree` (the tree, `Syntax::encode`, a composite value), and its span.
 
+### From #911, not built here
+
+Ported 2026-11-30 from `origin/feat/notation-query-pipeline` at `dbfe4d922` (#911), documents only: of #911's code the poc took the quote change alone (`65fcb2c93`). What follows is #911's text as it stands there, describing #911's code, which the poc does not have.
+
+**Calling the phases from a query** (#911, `design-pipeline.md`):
+
+```clojure
+(select (syntax/parse "(select (xyz.note/text of: note:1 is: ?x))" is: ?forms))
+(select (syntax/analyze '(select (xyz.note/text of: note:1 is: ?x)) is: ?analyzed))
+
+(assert (xyz.syntax/source of: syntax:example
+  is: "(select (xyz.note/text of: note:1 is: ?x))" cardinality: :one))
+
+(query (pipeline/inspect ?example is: ?result)
+  (xyz.syntax/source of: ?example is: ?source)
+  (syntax/parse ?source is: ?forms)
+  (syntax/analyze ?forms is: ?analyzed)
+  (syntax/compile ?analyzed is: ?steps)
+  (is ?result {:forms ?forms :analyzed ?analyzed :steps ?steps}))
+
+(select (pipeline/inspect syntax:example is: ?result))
+```
+
+> The reader returns an ordered list of syntax values. The analyzer accepts one form or a list and returns a record with lowered `forms` and source `declarations`. The compiler takes that record, an analyzed form, or a list of analyzed forms and reports each step's kind, form index and preview. Each phase can project `diagnostics:` beside `is:`. Analysis can take an explicit `context:` list of preceding source texts. Parsed and analyzed forms are ordinary composite values. A top-level assertion can take them straight from its premises, and a later query can read them back. To apply a saved analyzed value, a host calls `check_analyzed` and uses the normal staging and evaluation driver. These supplied phases can run together in a select or a named query. A stored rule still requires a versioned implementation that replicas can validate.
+
+Superseded in part: by "Proposed, 2026-11-30: three typed names in place of `notation/pipeline`" above, where every input and output is a declared cell of a declared type and no cell holds a phase name or Debug text (a step's "preview" and an untyped `is:` are what it replaces); and, for the last sentence, by the maintainer's "Every rule should be storable and syncable", 2026-11-30 (above).
+
+**The read cache** (#911, replacing the "What the caching would take" bullet):
+
+> `NotationReadQuery::expand` now remembers the reader's validated output rows in the environment's `FormulaCache`. The cache keys each set of rows by the formula, the installed reader, and the exact source text. It uses the existing entry limit and SIEVE eviction. In a standing select over 50 distinct cell texts, changing one cell calls the reader once after the initial poll. The standing select still evaluates its premises and binds the cached rows to each matching input. Analysis will depend on the definitions it reads through `Facts` once those definitions are stored, so its results need revision-aware invalidation.
+
+Superseded in part: by `perf/notation-read-cached`, 2026-11-30 (above), where the read's rows have a bound of their own, 128 entries, and do not share the `#[formula(cached)]` entries' limit.
+
+**A keystroke** (#911, replacing the paragraph below):
+
+> A cell's text is a fact (`xyz.cell/source`) or a constant in the query. A standing reader query reevaluates its premises after a change. Cached source texts reuse their reader rows, while a miss parses the whole cell. Analysis also requires the definitions in scope.
+
 ### A keystroke
 
 A cell's text is a fact (`xyz.cell/source`) or a constant in the query. A keystroke changes it, so the query is asked again: under a subscription only the row of that cell's text changes, and the formula runs again on that text alone, parse and analysis whole, as `check` does today; there is no incremental parser. Every other cell's text is unchanged, so its formula is a cache hit when the formula is marked cached. What a keystroke costs is one `check` of one cell; how long that is for a cell of tonk's size is not measured (hypothesis: under a frame for a cell of 50 lines, release build, the prelude analyzed once and kept, not per call; `Analyzer::new` analyzes the prelude every time today).
