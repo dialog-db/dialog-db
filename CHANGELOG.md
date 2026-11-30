@@ -44,6 +44,28 @@ What this changes for you:
 
 Why: a rule that would not compile is refused when it is asserted, and
 writing its facts by hand is asserting it.
+### `notation/read` reads a text once, and keeps its rows by the text
+
+`notation/read` asks the reader the environment holds once per reader and
+text, and keeps the rows by them, in a cache of its own the environment
+holds, bounded at `READ_CACHE_CAPACITY` (128) texts and letting go of the
+least useful first (SIEVE).
+
+What this changes for you:
+
+- A standing select over many texts, evaluated again in full when one
+  changes, reads only the text that changed: the others are kept.
+- A reader supplied with `supply_read` after another is never answered
+  with what the one before read: rows are kept by which supplying gave
+  them.
+- A read that fails, or rows that break the declaration, are not kept:
+  asked again, the text is read again.
+- The rows are kept apart from the formula cache that keeps the outputs
+  of formulas marked `#[formula(cached)]` (verified records among them),
+  so an editor making a text per keystroke lets go of none of those.
+
+Why: an editor evaluating every cell per keystroke read every cell; it
+now reads the cell edited.
 
 ### The engine declares `notation/read` and `notation/analyze`, and a dialog crate supplies their code
 

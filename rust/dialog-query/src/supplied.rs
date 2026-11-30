@@ -50,6 +50,7 @@
 //! goes to), not as an [`EvaluationError`](crate::error::EvaluationError) when a query asks it.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use dialog_capability::Provider;
@@ -66,6 +67,7 @@ use serde::{Deserialize, Serialize};
 use crate::corpus::Type as ValueType;
 use crate::error::{EvaluationError, TypeError};
 use crate::formula::bindings::Bindings;
+use crate::formula::cache::FormulaCache;
 use crate::formula::cell::Cells;
 use crate::formula::query::{FormulaQuery, PARAM_COST};
 use crate::resolver::rows;
@@ -139,7 +141,39 @@ const READER: &str = "dialog-query/supplied/notation/read";
 /// The key the environment holds an analyzer under.
 const ANALYZER: &str = "dialog-query/supplied/notation/analyze";
 
-struct Reader(Arc<dyn NotationRead>);
+/// The reader an environment holds, and which supplying it was: the
+/// rows it read are kept under this, so a reader supplied in its place is
+/// never answered with what the one before it read, even where two
+/// environments share a cache or a query still holds the old reader.
+#[derive(Clone)]
+pub(crate) struct Reader {
+    generation: u64,
+    implementation: Arc<dyn NotationRead>,
+}
+
+/// Each supplying of a reader, counted from zero in this process.
+static READER_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// How many texts the rows `notation/read` gave are kept for, by the
+/// reader and the text, so that a text read once is not read again: an
+/// editor that evaluates every cell per keystroke reads the cell edited
+/// and finds the others kept. The least useful are let go first (SIEVE).
+///
+/// They are kept apart from the formula cache an environment holds for
+/// formulas marked `#[formula(cached)]`, which keeps verified records
+/// among others: one editor makes a new text per keystroke, which would
+/// let those go.
+pub const READ_CACHE_CAPACITY: usize = 128;
+
+/// The key the environment holds the texts' rows under.
+const READ_CACHE: &str = "dialog-query/supplied/notation/read/rows";
+
+/// The rows of texts read, as the environment holds them.
+struct ReadCache(FormulaCache);
+
+/// A row `notation/read` gave, kept under a type of its own so no other
+/// formula's applications share its entries.
+struct ReadRow(Output);
 
 struct Analyzer(Arc<dyn NotationAnalyze>);
 
@@ -153,7 +187,11 @@ struct Analyzer(Arc<dyn NotationAnalyze>);
 /// see. It is hidden from the docs for that reason; see the module's.
 #[doc(hidden)]
 pub fn supply_read(env: &(impl Holds + ?Sized), implementation: Arc<dyn NotationRead>) {
-    env.hold(READER.into(), Arc::new(Reader(implementation)));
+    let reader = Reader {
+        generation: READER_GENERATION.fetch_add(1, Ordering::Relaxed),
+        implementation,
+    };
+    env.hold(READER.into(), Arc::new(reader));
 }
 
 /// Hold `implementation` in `env` as what `notation/analyze` asks, in
@@ -170,9 +208,22 @@ pub fn supply_analyze(env: &(impl Holds + ?Sized), implementation: Arc<dyn Notat
 }
 
 /// The reader `env` holds, if one.
-pub(crate) fn reader(env: &(impl Holds + ?Sized)) -> Option<Arc<dyn NotationRead>> {
+pub(crate) fn reader(env: &(impl Holds + ?Sized)) -> Option<Reader> {
     let held = env.held(READER)?;
-    held.downcast_ref::<Reader>().map(|reader| reader.0.clone())
+    held.downcast_ref::<Reader>().cloned()
+}
+
+/// The rows of texts read that `env` holds, made bounded at
+/// [`READ_CACHE_CAPACITY`] if it holds none yet.
+pub(crate) fn read_cache(env: &(impl Holds + ?Sized)) -> FormulaCache {
+    env.held_or(READ_CACHE, &|| {
+        Arc::new(ReadCache(FormulaCache::with_capacity(READ_CACHE_CAPACITY)))
+    })
+    .downcast_ref::<ReadCache>()
+    .map(|held| held.0.clone())
+    // Only if something else is held under the key: a cache of this
+    // evaluation alone.
+    .unwrap_or_else(|| FormulaCache::with_capacity(READ_CACHE_CAPACITY))
 }
 
 /// The analyzer `env` holds, if one.
@@ -335,7 +386,8 @@ impl NotationReadQuery {
     pub(crate) fn expand(
         &self,
         matched: Match,
-        reader: &dyn NotationRead,
+        reader: &Reader,
+        cache: &FormulaCache,
     ) -> Result<Vec<Match>, EvaluationError> {
         let mut bindings = Bindings::new(
             Arc::new(FormulaQuery::NotationRead(self.clone())),
@@ -351,9 +403,25 @@ impl NotationReadQuery {
             ) => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
-        let rows = checked(READ, &READ_OUTPUTS, &READ_CELLS, reader.read(&text)?)?;
+        // Kept by the reader's supplying and the text: a pure function of
+        // them. A read that fails, or rows that break the declaration,
+        // are not kept.
+        let inputs = [
+            Value::UnsignedInt(reader.generation.into()),
+            Value::String(text),
+        ];
+        let Value::String(text) = &inputs[1] else {
+            return Ok(Vec::new());
+        };
+        let rows = cache.outputs(&inputs, || {
+            let read = reader.implementation.read(text)?;
+            Ok(checked(READ, &READ_OUTPUTS, &READ_CELLS, read)?
+                .into_iter()
+                .map(ReadRow)
+                .collect())
+        })?;
         let mut matches = Vec::new();
-        for output in rows {
+        for ReadRow(output) in rows.iter() {
             let mut row = bindings.clone();
             // An output the premise gives no term is one its asker did not
             // ask for.

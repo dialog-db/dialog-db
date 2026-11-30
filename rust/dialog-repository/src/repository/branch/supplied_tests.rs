@@ -415,9 +415,10 @@ async fn it_keeps_no_failure_of_the_reader() -> Result<()> {
     Ok(())
 }
 
-/// The texts kept are bounded, [`READ_CACHE_CAPACITY`] of them: one more
-/// lets go of the oldest no evaluation has asked for since, which is read
-/// again when asked, while the newest is still kept. They are kept apart
+/// The texts kept are bounded, [`READ_CACHE_CAPACITY`] of them: after
+/// twice as many distinct texts are read, reading them all again reads
+/// at least that many anew, since no more were kept. Which ones go is the
+/// cache's choice (SIEVE), not the order they came in. They are kept apart
 /// from the formula cache, which holds none of them.
 #[dialog_common::test]
 async fn it_keeps_no_more_texts_than_its_bound() -> Result<()> {
@@ -426,22 +427,16 @@ async fn it_keeps_no_more_texts_than_its_bound() -> Result<()> {
     supply_read(&session, reader.clone());
     let repo = test_repo(&session, &peer).await;
     let branch = repo.branch("main").open().perform(&session).await?;
-    for n in 0..=READ_CACHE_CAPACITY {
-        read_constant(&branch, &session, &format!("text {n}")).await?;
+    let texts = 2 * READ_CACHE_CAPACITY;
+    for _ in 0..2 {
+        for n in 0..texts {
+            read_constant(&branch, &session, &format!("text {n}")).await?;
+        }
     }
-    let read = READ_CACHE_CAPACITY + 1;
-    assert_eq!(reader.read.load(Ordering::SeqCst), read);
-    read_constant(&branch, &session, &format!("text {READ_CACHE_CAPACITY}")).await?;
-    assert_eq!(
-        reader.read.load(Ordering::SeqCst),
-        read,
-        "the newest is kept"
-    );
-    read_constant(&branch, &session, "text 0").await?;
-    assert_eq!(
-        reader.read.load(Ordering::SeqCst),
-        read + 1,
-        "the oldest was let go"
+    let read = reader.read.load(Ordering::SeqCst);
+    assert!(
+        read >= texts + READ_CACHE_CAPACITY,
+        "{read} reads of {texts} texts, twice: no more than {READ_CACHE_CAPACITY} kept"
     );
     // Apart from the formula cache the environment holds for formulas
     // marked cached, so a text per keystroke lets go of none of theirs.

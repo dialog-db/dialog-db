@@ -305,6 +305,7 @@ impl FormulaQuery {
         let formula = self;
         let cache = FormulaCache::of(env);
         let reader = supplied::reader(env);
+        let read = supplied::read_cache(env);
         try_stream! {
             // A declared formula whose implementation another crate
             // supplies is asked of what the environment holds, and a
@@ -315,7 +316,7 @@ impl FormulaQuery {
                     formula: READ.into(),
                 })?;
                 for await candidate in selection {
-                    for row in query.expand(candidate?, reader.as_ref())? {
+                    for row in query.expand(candidate?, &reader, &read)? {
                         yield row;
                     }
                 }
