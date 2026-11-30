@@ -23,6 +23,7 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::error::{EvaluationError, TypeError};
+use dialog_query::formula::FormulaCache;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::supplied::{
     Facts, NotationAnalyze, NotationAnalyzeQuery, NotationRead, NotationReadQuery, Output,
@@ -441,7 +442,7 @@ async fn it_keeps_no_more_texts_than_its_bound() -> Result<()> {
     // Apart from the formula cache the environment holds for formulas
     // marked cached, so a text per keystroke lets go of none of theirs.
     assert!(
-        dialog_query::formula::FormulaCache::of(&session).is_empty(),
+        FormulaCache::of(&session).is_empty(),
         "no text is kept in the formula cache"
     );
     Ok(())
