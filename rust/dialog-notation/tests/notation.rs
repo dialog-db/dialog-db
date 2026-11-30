@@ -3253,20 +3253,19 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     .await?;
     assert_eq!(named.len(), 3, "{named:?}");
 
-    // The parts of a node are a list, which `'( )` and `[ ]` both take
-    // apart: the kept tuple of two parts.
-    for pair in [
-        "(select (syntax.form ?f is: {:type :tuple :items '(_ _)}))",
+    // The parts of a node are a list, which `[ ]` takes apart: the kept
+    // tuple of two parts.
+    let pairs = report(
+        &mut notebook,
         "(select (syntax.form ?f is: {:type :tuple :items [_ _]}))",
-    ] {
-        let pairs = report(&mut notebook, pair).await?;
-        assert_eq!(pairs.len(), 1, "{pair}: {pairs:?}");
-        assert!(pairs[0].contains(&entities[3]));
-    }
+    )
+    .await?;
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    assert!(pairs[0].contains(&entities[3]));
     // And by a run: every application whose first part is a variable.
     let first = report(
         &mut notebook,
-        "(select (syntax.form ?f is: {:operand {:items '({:type :variable :name ?variable} ... ?more)
+        "(select (syntax.form ?f is: {:operand {:items [{:type :variable :name ?variable} ... ?more]
                                                ... ?parameters}
                                      ... ?node}))",
     )
@@ -3275,20 +3274,19 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     Ok(())
 }
 
-/// A list is `[1 2 3]` where a value stands, or `'(1 2 3)`, quoted as in
-/// lisp so that it is not read as applying `1`. Both say the one list the
-/// data model has, and either takes a kept one apart. `... ?run` after
-/// its items is the ones after them, and `...` alone takes them and binds
-/// nothing. A list comes back written `[ ]`, however it went in.
+/// A list is `[1 2 3]` where a value stands, the only spelling of one,
+/// the one list the data model has, and a pattern of it takes a kept one
+/// apart. `... ?run` after its items is the ones after them, and `...`
+/// alone takes them and binds nothing. A list comes back written `[ ]`.
 #[dialog_common::test]
 async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(assert (xyz.note note:1 tags: '("math" "engines" "looms")))
-               (assert (xyz.note note:2 tags: '("math")))
+            r#"(assert (xyz.note note:1 tags: ["math" "engines" "looms"]))
+               (assert (xyz.note note:2 tags: ["math"]))
                (assert (xyz.note note:3 tags: ["math" "engines"]))
-               (assert (xyz.note note:4 about: {:tags '("math" {:by "Ada"})}))"#,
+               (assert (xyz.note note:4 about: {:tags ["math" {:by "Ada"}]}))"#,
         )
         .await?;
     let one = r#"(xyz.note note:1 tags: ["math" "engines" "looms"])"#;
@@ -3299,24 +3297,18 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
         rows
     };
 
-    // Whole, under a variable: a list is printed `[ ]`, quoted or not
-    // where it was written.
+    // Whole, under a variable.
     assert_eq!(
         sorted(report(&mut notebook, "(select (xyz.note ?n tags: ?tags))").await?),
         vec![one, two, three]
     );
-    // A list pattern with no run is the list of exactly its items, in
-    // either spelling, whichever spelling wrote the list.
-    assert_eq!(
-        report(&mut notebook, "(select (xyz.note ?n tags: '(?only)))").await?,
-        vec![two]
-    );
+    // A list pattern with no run is the list of exactly its items.
     assert_eq!(
         report(&mut notebook, "(select (xyz.note ?n tags: [?only]))").await?,
         vec![two]
     );
     assert_eq!(
-        report(&mut notebook, "(select (xyz.note ?n tags: '(?a ?b)))").await?,
+        report(&mut notebook, "(select (xyz.note ?n tags: [?a ?b]))").await?,
         vec![three]
     );
     assert_eq!(
@@ -3325,68 +3317,138 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
     );
     // With a run it is a list that starts with them. A run may take
     // nothing.
-    for starts in [
-        "(select (xyz.note ?n tags: '(?first ?second ... ?more)))",
-        "(select (xyz.note ?n tags: [?first ?second ... ?more]))",
-    ] {
-        assert_eq!(
-            sorted(report(&mut notebook, starts).await?),
-            vec![one, three],
-            "{starts}"
-        );
-    }
-    for starts in [
-        r#"(select (xyz.note ?n tags: '("math" ... ?more)))"#,
-        r#"(select (xyz.note ?n tags: ["math" ...]))"#,
-    ] {
-        assert_eq!(
-            sorted(report(&mut notebook, starts).await?),
-            vec![one, two, three],
-            "{starts}"
-        );
-    }
+    assert_eq!(
+        sorted(
+            report(
+                &mut notebook,
+                "(select (xyz.note ?n tags: [?first ?second ... ?more]))"
+            )
+            .await?
+        ),
+        vec![one, three]
+    );
+    assert_eq!(
+        sorted(
+            report(
+                &mut notebook,
+                r#"(select (xyz.note ?n tags: ["math" ...]))"#
+            )
+            .await?
+        ),
+        vec![one, two, three]
+    );
     // A list with no variable in it is the value, and what a row prints
     // reads back as it.
-    for whole in [
-        r#"(select (xyz.note ?n tags: '("math" "engines" "looms")))"#,
-        r#"(select (xyz.note ?n tags: ["math" "engines" "looms"]))"#,
-    ] {
-        assert_eq!(report(&mut notebook, whole).await?, vec![one], "{whole}");
-    }
+    assert_eq!(
+        report(
+            &mut notebook,
+            r#"(select (xyz.note ?n tags: ["math" "engines" "looms"]))"#
+        )
+        .await?,
+        vec![one]
+    );
     // Inside a struct, and a struct inside it.
     assert_eq!(
         report(
             &mut notebook,
-            "(select (xyz.note ?n about: {:tags '(_ {:by ?who})}))"
+            "(select (xyz.note ?n about: {:tags [_ {:by ?who}]}))"
         )
         .await?,
         vec![r#"(xyz.note note:4 about: {:tags ["math" {:by "Ada"}]})"#]
     );
-
-    // A list has no labelled part.
-    let labelled = notebook
-        .submit("(select (xyz.note ?n tags: '(?first then: ?second)))")
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(labelled, Err(Ok(Error::Refused(_)))),
-        "{labelled:?}"
-    );
-    // Quoted, a list may start with anything, a keyword too. Not
-    // quoted, a `( )` where a value stands is refused, with what to
-    // write.
+    // A list may start with anything, a keyword too.
     notebook
-        .submit("(assert (xyz.note note:5 tags: '(:open :done)))")
+        .submit("(assert (xyz.note note:5 tags: [:open :done]))")
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (xyz.note ?n tags: '(:open ...)))").await?,
+        report(&mut notebook, "(select (xyz.note ?n tags: [:open ...]))").await?,
         vec!["(xyz.note note:5 tags: [:open :done])"]
     );
+    // A `( )` where a value stands, not quoted, is refused, with what to
+    // write.
     let bare = notebook
         .submit(r#"(select (xyz.note ?n tags: ("math" "engines")))"#)
         .await
         .map_err(|error| error.downcast::<Error>());
-    assert!(matches!(bare, Err(Ok(Error::Refused(_)))), "{bare:?}");
+    assert!(
+        matches!(&bare, Err(Ok(Error::Refused(why))) if why.contains("[1 2 3]")),
+        "{bare:?}"
+    );
+    Ok(())
+}
+
+/// A quoted form where a value stands is the form as data (maintainer,
+/// 2026-11-26; `design/macros/design-quote.md`): the value `notation/read`
+/// gives as the tree of the same text, so the two are equal by content,
+/// and a select joining a quoted form kept with the reader's tree of its
+/// text answers it. A variable in it is a literal: `'(todo ?t)` is not
+/// `'(todo ?u)`, and a pattern does not bind it. It is no list: `'(1 2 3)`
+/// is the form applying `1` to `2 3`, not the list `[1 2 3]`, and neither
+/// matches the other. A quote holds one form.
+#[dialog_common::test]
+async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    dialog_notation::supplied::supply(&notebook.operator, &dialog_notation::Analyzer::new()?);
+    notebook
+        .submit(
+            r#"(assert (xyz.note note:1 form: '(todo ?t title: "x")))
+               (assert (xyz.note note:2 form: '(1 2 3)))
+               (assert (xyz.note note:3 form: [1 2 3]))"#,
+        )
+        .await?;
+    // The reader's tree of the same text is the form kept.
+    assert_eq!(
+        report(
+            &mut notebook,
+            r#"(select (xyz.same ?n at: ?a)
+                 (xyz.note ?n form: ?f)
+                 (notation/read text: "(todo ?t title: \"x\")" tree: ?f at: ?a))"#
+        )
+        .await?,
+        vec!["(xyz.same note:1 at: 0)"]
+    );
+    // Equal by content where a value stands, and the variable in it is
+    // literal: another name is another form.
+    assert_eq!(
+        report(
+            &mut notebook,
+            r#"(select (xyz.note ?n form: '(todo ?t title: "x")))"#
+        )
+        .await?
+        .len(),
+        1
+    );
+    assert_eq!(
+        report(
+            &mut notebook,
+            r#"(select (xyz.note ?n form: '(todo ?u title: "x")))"#
+        )
+        .await?,
+        Vec::<String>::new()
+    );
+    // A form is no list, and a list is no form.
+    let numbers = |rows: Vec<String>| -> Vec<bool> {
+        rows.iter()
+            .map(|row| row.starts_with("(xyz.note note:2"))
+            .collect()
+    };
+    assert_eq!(
+        numbers(report(&mut notebook, "(select (xyz.note ?n form: '(1 2 3)))").await?),
+        vec![true]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (xyz.note ?n form: [1 2 3]))").await?,
+        vec!["(xyz.note note:3 form: [1 2 3])"]
+    );
+    // A quote of two forms is refused.
+    let two = notebook
+        .submit("(select (xyz.note ?n form: (quote (a) (b))))")
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&two, Err(Ok(Error::Refused(why))) if why.contains("one form")),
+        "{two:?}"
+    );
     Ok(())
 }
 
