@@ -156,6 +156,7 @@ Built 2026-11-13, and changed in two ways. What a form is for is said in a comme
 
 - A comment right above a `rule`, and one that ends its line, are the rule's description. It lands as that fact on the rule's entity. The primitive rule still carries it as `description:`, which is how it reaches the compiler.
 - A concept's comment is kept with its form. It is not a fact yet: a definition has no entity until syntax is kept on a branch.
+- **How the lines of a comment are joined** (decided by the maintainer, 2026-11-30: "I would join single line break but retain second and all subsequent line breaks"). The comment lines right above a form, and the one that ends its line, give its description: lines in a row join with one space, and an empty comment line, `;` alone, between two of them is a line break, so N breaks in a row in the source give N - 1. Empty comment lines before the first line said and after the last are dropped. The comment that ends the form's line joins after the block as one more line, with a space. So a comment rewrapped at another column is the same description, and the same claim. The same holds of a concept's description and a line's. Built `fd85437a4`, pinned by `tests/descriptions.rs`. A YAML `|` block keeps its newlines and adds one, so no joining rule makes a ported description identical to its YAML text where the YAML wrapped it.
 
   ```clj
   ; Something to do, on a list.

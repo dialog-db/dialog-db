@@ -2163,3 +2163,13 @@ The sketches of tonk's notebook and table, and the two to-do documents, stay as 
 - A rule's description (`syntax.meta/description`) lost its GAP text, and stays the notation's only, since the YAML stores none.
 - Whether a description written over several comment lines should keep its breaks is a rule of the notation, which this fix was not to change. Open, for the coordinating session.
 
+## 2026-11-30, Decided: how a description's comment lines are joined
+
+**Asked.** The coordinating session relayed the maintainer, after the tonk re-tally found a description keeping its comment's line break where the YAML's is one line (`notebook/retitled`, entry above): "I would join single line break but retain second and all subsequent line breaks."
+
+**Decided.** By the maintainer: lines in a row join with one space; an empty comment line between two of them is kept as a line break, N breaks in a row in the source giving N - 1 in the description. The agent's reading where the words leave it open, kept in `primitive.md`: empty comment lines before the first line said and after the last are dropped, and the comment that ends a form's line joins after the block with a space.
+
+**Built.** Tests first (`tests/descriptions.rs`): two lines joined by a space; one empty line one break; two, two; leading and trailing empty lines dropped; the end-of-line comment joined after; a comment rewrapped at another column the same description, concept, line and analyzed rule alike. Two of the six passed before the change, since one empty line already gave one break and empty lines at the ends were already dropped; they stay as pins. Then `fd85437a4`: one function, `written::description`, used where a rule's description and a concept's and a line's are made, which each joined with `\n` before. One older test pinned the old joining, `it_gives_a_rule_the_comment_above_it_as_its_description`: its expected text is now the lines joined by spaces, and the test stays.
+
+**Open.** Not for the notation: a YAML `|` block keeps its newlines and adds a trailing one, so a description the YAML wrapped differs from the notation's whatever the rule.
+

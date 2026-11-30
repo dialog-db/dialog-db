@@ -14,6 +14,17 @@ says how to cut a release.
 
 ## Unreleased
 
+### A description joins its comment lines with a space, and keeps each empty comment line between them as a break
+
+What the comment lines right above a form say became its description joined by line breaks, so the same words wrapped at another column were another description, and so another claim. Now lines in a row join with one space, and an empty comment line, `;` alone, between two of them is a line break: N breaks in a row in the source give N - 1. The maintainer's decision of 2026-11-30.
+
+What this changes for you:
+
+- A rule's, a concept's and a line's description wrapped over several comment lines reads as one paragraph: `"Adding a to-do\nopens it."` is now `"Adding a to-do opens it."`. Separate paragraphs with an empty comment line.
+- The `syntax.meta/description` and `db.meta/description` facts a document writes for such a comment change text, so a document applied again writes the new text beside the old where the attribute takes many values.
+
+Why: a description is prose, and where a writer wraps it is not part of what it says.
+
 ### A document's read says what it left out, and a write is applied with what its read gave
 
 A rule a branch holds that a read reaches and does not take part, one that does not compile here or one program analysis sets aside, used to be dropped from what the notation said: a write read fewer rows than the document says and wrote fewer statements with no word. Now the read says so (`design/macros/design-partial-writes.md`; the maintainer's decision of 2026-11-26, "Write partial and report").
