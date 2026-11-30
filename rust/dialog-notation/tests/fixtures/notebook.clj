@@ -73,10 +73,11 @@
   ; The later position.
   (xyz.tonk.notebook.block/stray-at of: ?b is: ?at as: :text cardinality: :many))
 
-; A block's entry is stray when another of its entries sorts first.
 ; GAP: a comparison. The design lists "less than, greater than" among
 ; constraints and gives no spelling; this is the build's, `(< ?p : 10)`.
 ; YAML 129-132.
+
+; A block's entry is stray when another of its entries sorts first.
 (rule (block/stray-entry ?b at: ?at)
   (notebook/blocks ?n block: {?first ?b})
   (notebook/blocks ?n block: {?at ?b})
@@ -118,7 +119,6 @@
 ; `<a download>` over a Blob URL otherwise; a cancelled picker downloads
 ; nothing.
 
-; Saves the notebook it wraps as a Markdown file on Cmd+S / Ctrl+S.
 ; GAP: naming an entity. The YAML anchors the element as `&notebook-save`
 ; (line 211): its entity is derived from its body and `id:notebook-save`
 ; names it, which is how the tag <notebook-save> finds it. The design
@@ -130,6 +130,8 @@
 ; GAP: text spanning lines and holding `"` and `\`. Every method is a
 ; JavaScript text over several lines; the escapes are Clojure's, which the
 ; design does not adopt. YAML 214-301.
+
+; Saves the notebook it wraps as a Markdown file on Cmd+S / Ctrl+S.
 (assert (db.name/referent of: id:notebook-save is: tonk:element/notebook-save as: :entity cardinality: :one))
 (assert (xyz.tonk.element/description of: tonk:element/notebook-save
           is: "Saves the notebook it wraps as a Markdown file on Cmd+S / Ctrl+S."
@@ -251,14 +253,15 @@
 ; GAP: a view with no entity, as above. YAML 359-369.
 ; Its view, `(view notebook/block :directory …)` as it was, is a query in notebook-views.clj.
 
+; GAP: a concept named by an entity. The route names its concept by the
+; entity the YAML pins it to, `tonk:notebook/index-route`; the design gives
+; a concept the identity of its attributes and no way to pin one. YAML 392.
+
 ; The index, `/space/{repo}/notebook`, with no entity: its own route and its
 ; own concept, not the entity route with an optional field. A literal path
 ; wins over `/{*model}` under the router's specificity rules.
 ; The entity is derived from the route's fields, as the YAML derives a
 ; claim's entity from its body, though not by the same hash.
-; GAP: a concept named by an entity. The route names its concept by the
-; entity the YAML pins it to, `tonk:notebook/index-route`; the design gives
-; a concept the identity of its attributes and no way to pin one. YAML 392.
 (assert (route ?r path: "/notebook" concept: tonk:notebook/index-route)
   (id ?r path: "/notebook" concept: tonk:notebook/index-route))
 
@@ -268,10 +271,11 @@
 ; very concept a space's own `{repo, branch}` page declares, share its `ui`
 ; view, and one page would replace the other.
 
-; The notebook index (`/space/{repo}/notebook`).
 ; GAP: a concept pinned to an entity, `this: tonk:notebook/index-route`.
 ; Without it this concept is the same set of attributes as every other route
 ; concept over `repo` and `branch`, and its views collide with theirs. YAML 395.
+
+; The notebook index (`/space/{repo}/notebook`).
 (concept (notebook/index-route ?site repo: ?repo branch: ?branch)
   ; The space repository, picked off the site entity.
   (xyz.tonk.site/repo of: ?site is: ?repo as: :text cardinality: :one)
@@ -285,13 +289,15 @@
 ; matches against.
 ; Its view, `(view notebook/index-route :ui …)` as it was, is a query in notebook-views.clj.
 
-; One notebook, `/space/{repo}/notebook/{entity}`.
 ; GAP: a concept named by an entity, `tonk:notebook/route`, as above. YAML 439.
+
+; One notebook, `/space/{repo}/notebook/{entity}`.
 (assert (route ?r path: "/notebook/{*entity}" concept: tonk:notebook/route)
   (id ?r path: "/notebook/{*entity}" concept: tonk:notebook/route))
 
-; A single notebook page (`/space/{repo}/notebook/{entity}`).
 ; GAP: a concept pinned to an entity, `this: tonk:notebook/route`. YAML 442.
+
+; A single notebook page (`/space/{repo}/notebook/{entity}`).
 (concept (notebook/route ?site entity: ?entity repo: ?repo branch: ?branch)
   ; The notebook entity from the path, picked off the site.
   (xyz.tonk.site/entity of: ?site is: ?entity as: :entity cardinality: :one)
@@ -355,9 +361,10 @@
 ; GAP: metadata on an attribute, `role: :object`, which the palette reads to
 ; fill the command. YAML 571.
 
-; Set a notebook's title from its leading heading.
 ; GAP: metadata on a command, `action: ["rename", "retitle"]`, the names the
 ; palette answers to, and `role: :goal` on its title. YAML 575, 582.
+
+; Set a notebook's title from its leading heading.
 (concept (notebook/retitle subject: ?n title: ?title)
   ; The notebook entity.
   (xyz.tonk.notebook.retitle/subject of: ?c is: ?n as: :entity in: :control cardinality: :one)
@@ -368,11 +375,12 @@
 ; renames that notebook: the notebook the page shows is derived onto the
 ; retitle's intent as its subject.
 
-; The notebook a page shows is the one a retitle from its palette renames.
 ; GAP: a concept as a value, `command: notebook/retitle`: the intent names the
 ; command it would run by the command concept's entity, and the design names
 ; no entity for a concept. YAML 595.
 ; GAP: a concept named by an entity, `concept: tonk:notebook/route`. YAML 604.
+
+; The notebook a page shows is the one a retitle from its palette renames.
 (rule (xyz.tonk.notebook.retitle/subject ?i ?n)
   (intent ?i command: notebook/retitle expression: ?e)
   (intent/expression ?e site: ?site ...)
@@ -384,17 +392,19 @@
 ; here, its line in `session:`, where it stays for the session, never
 ; committed and never synced. YAML 851.
 
-; The notebook a followed retitle renamed, as its invocation's output, kept
-; in `session:`.
 ; GAP: a concept pinned to an entity, `this: tonk:notebook/retitled`, as
 ; `command/invoked` in core. YAML 862.
+
+; The notebook a followed retitle renamed, as its invocation's output, kept
+; in `session:`.
 (concept (notebook/retitled ?r output: ?output)
   ; The notebook it renamed.
   (xyz.tonk.invocation/output of: ?r is: ?output as: :entity in: :session cardinality: :one))
 
-; A followed retitle produces the notebook it renamed.
 ; GAP: a command's own entity, read with `of:` as above, the managing
 ; agent's opinion and not the design's. YAML 870.
+
+; A followed retitle produces the notebook it renamed.
 (rule (assert (notebook/retitled ?r output: ?output))
   (notebook/retitle of: ?r subject: ?output ...)
   (command/invoked ?r at: ?at concept: ?concept))
@@ -451,12 +461,13 @@
 
 ; An inserted block exists.
 
-; Persist an inserted block.
 ; GAP: a command's own entity. The YAML reads the insert's entity, `this:
 ; ?this`, and makes it the block's; the design derives a command's entity
 ; when it is asserted and gives a rule no way to read it. `of: ?b` on the
 ; command premise reads it here. That spelling is the managing agent's
 ; opinion, not the design's. YAML 704.
+
+; Persist an inserted block.
 (rule (assert (notebook/block ?b notebook: ?n source: ?s))
   (block/insert of: ?b notebook: ?n source: ?s next: ?x prev: ?p))
 
@@ -473,9 +484,10 @@
 ; An inserted block's successor, so the position rules can recurse over it.
 ; `case:none` at the tail matches no block, which ends the recursion.
 
-; Record an inserted block's successor.
 ; GAP: a command's own entity, read with `of:` as above, the managing
 ; agent's opinion and not the design's. YAML 738.
+
+; Record an inserted block's successor.
 (rule (block/chain ?b next: ?x)
   (block/insert of: ?b notebook: ?n source: ?s next: ?x prev: ?p))
 
@@ -488,9 +500,10 @@
 ; in the recursion's cycle. An absent `prev` gives the start of the range,
 ; correct only when there is nothing to come after.
 
-; Position the last new block after the block it follows.
 ; GAP: a command's own entity, read with `of:` as above, the managing
 ; agent's opinion and not the design's. YAML 773.
+
+; Position the last new block after the block it follows.
 (rule (block/position ?b at: ?at)
   (block/chain ?b next: case:none)
   (block/insert of: ?b notebook: ?n source: ?s next: _ prev: ?p)
@@ -502,9 +515,10 @@
 ; positions. `before:` the successor, since a block precedes it, and both
 ; bounds, so a run appended after a block lands after it.
 
-; Position a block before its successor.
 ; GAP: a command's own entity, read with `of:` as above, the managing
 ; agent's opinion and not the design's. YAML 811.
+
+; Position a block before its successor.
 (rule (block/position ?b at: ?at)
   (block/chain ?b next: ?x)
   (block/insert of: ?b notebook: ?n source: ?s next: _ prev: ?p)
@@ -514,9 +528,10 @@
 
 ; The derived position becomes the block's entry in the sequence.
 
-; Place an inserted block.
 ; GAP: a command's own entity, read with `of:` as above, the managing
 ; agent's opinion and not the design's. YAML 835.
+
+; Place an inserted block.
 (rule (assert (notebook/blocks ?n block: {?k ?b}))
   (block/insert of: ?b notebook: ?n source: ?s next: ?x prev: ?p)
   (block/position ?b at: ?k))
@@ -540,10 +555,11 @@
 ; other entry the block has, read from the sequence. The entry under the
 ; placed key is left alone.
 
-; A placed block leaves every other entry it held.
 ; GAP: a retract of one entry of a collection: the design's retract through
 ; a concept takes every field on the entity, and what it takes for a
 ; collection is open. YAML 885.
+
+; A placed block leaves every other entry it held.
 (rule (retract (notebook/blocks ?n block: {?old ?b}))
   (block/place subject: ?b notebook: ?n key: ?k)
   (notebook/blocks ?n block: {?old ?b})
@@ -556,8 +572,9 @@
 ; Every entry the block held goes, not just `from`: a block entered twice is
 ; repaired by its next move.
 
-; A moved block leaves every other entry it held.
 ; GAP: a retract of one entry of a collection, as above. YAML 916.
+
+; A moved block leaves every other entry it held.
 (rule (retract (notebook/blocks ?n block: {?old ?b}))
   (block/move subject: ?b notebook: ?n key: ?k ...)
   (notebook/blocks ?n block: {?old ?b})
@@ -566,8 +583,9 @@
 ; Every entry the block holds, read from the sequence rather than the key the
 ; element names: a stray entry would bring the block back.
 
-; Retract a removed block's every entry from the notebook's sequence.
 ; GAP: a retract of one entry of a collection, as above. YAML 937.
+
+; Retract a removed block's every entry from the notebook's sequence.
 (rule (retract (notebook/blocks ?n block: {?k ?b}))
   (block/remove subject: ?b notebook: ?n ...)
   (notebook/blocks ?n block: {?k ?b}))
@@ -591,10 +609,11 @@
 
 (assert (notebook/blocks id:notebook/scratch block: {"N9" id:notebook/scratch/3}))
 
+; GAP: text spanning lines. YAML 990-993.
+
 ; The seeded blocks are exactly what `split` produces from the projected
 ; document, or the first edit re-partitions the whole notebook: a heading is
 ; grouped with the paragraph it introduces.
-; GAP: text spanning lines. YAML 990-993.
 (assert (notebook/block id:notebook/scratch/1
           notebook: id:notebook/scratch
           source: "# Scratch
@@ -602,6 +621,7 @@
 A `dialog-yaml` fence is a live cell: it evaluates against this branch and renders its results underneath."))
 
 ; GAP: text spanning lines. YAML 998-1001.
+
 (assert (notebook/block id:notebook/scratch/2
           notebook: id:notebook/scratch
           source: "```dialog-yaml

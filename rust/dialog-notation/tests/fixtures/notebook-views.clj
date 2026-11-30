@@ -58,9 +58,10 @@
   (notebook/index-item _ is: (distinct ?items))
   (view ?directory [:div {:class "notebook-index"} ?items]))
 
-; The index route: the draft notebook and the directory.
 ; GAP: read from another branch and space, `with="{branch}@{repo}"` on the
 ; nested display. A query collected reads this branch. YAML 434.
+
+; The index route: the draft notebook and the directory.
 (query (notebook/index-page ?site is: ?page)
   (notebook/index-route ?site repo: ?repo branch: ?branch)
   (notebook/directory is: (distinct ?directory))
@@ -83,9 +84,10 @@
                          :style "display: block;"}]]
       ?directory]))
 
+; GAP: read from another branch and space, as above. YAML 463.
+
 ; One notebook's page: the notebook's own markup, for the entity the
 ; route names.
-; GAP: read from another branch and space, as above. YAML 463.
 (query (notebook/page ?site is: ?page)
   (notebook/route ?site entity: ?entity repo: ?repo branch: ?branch)
   (notebook/ui ?entity is: (distinct ?ui))

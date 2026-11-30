@@ -12,8 +12,9 @@
                     :data-name ?name
                     :data-order ?order}]))
 
-; One cell's row.
 ; GAP: an optional field, `data-style={style}`, as in table.clj. YAML 493.
+
+; One cell's row.
 (query (table/cell-row ?c is: ?row)
   (table/cell ?c sheet: ?sheet at: ?at content: ?content)
   (view ?row [:div {:class "table-cell-row"
