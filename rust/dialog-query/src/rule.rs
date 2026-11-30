@@ -404,10 +404,13 @@ fn compile_rule_as<T: Compile>(
     // and the canonical one is what the body stores. A rule the engine
     // writes for itself takes it on first ask (see
     // `DeductiveRule::canonical_spelling`), and runs as it was written.
+    // The checks the spelling makes of the rule as such, before it is
+    // deferred: a rule whose spelling waits is refused as any other.
+    canonical::reserved(&conclusion)?;
     if spelling == Spelling::Deferred {
         return Ok(T::from_analysis(analysis));
     }
-    let analysis = match canonical::canonicalize(
+    let canonical = canonical::canonicalize(
         &conclusion,
         &analysis.premises,
         &authored_reduce
@@ -421,30 +424,25 @@ fn compile_rule_as<T: Compile>(
                 (field.clone(), ReduceSpec::from(entry))
             })
             .collect::<Vec<_>>(),
-    )? {
-        Some(canonical) => {
-            let respelled = canonical.premises != analysis.premises;
-            let authored = Authored {
-                premises: analysis.premises,
-                reduce: analysis.reduce,
-            };
-            let mut analysis = analyzer::analyze_with(
-                conclusion.clone(),
-                canonical.premises,
-                T::KIND,
-                canonical.reduce,
-            )
-            .map_err(|error| TypeError::TypeInference {
-                reason: format!("canonical spelling fails analysis: {error:?}"),
-            })?;
-            if respelled {
-                analysis.authored = Some(Arc::new(authored));
-            }
-            analysis.canonical = Some(Arc::new(canonical.identity));
-            analysis
-        }
-        None => analysis,
+    )?;
+    let respelled = canonical.premises != analysis.premises;
+    let authored = Authored {
+        premises: analysis.premises,
+        reduce: analysis.reduce,
     };
+    let mut analysis = analyzer::analyze_with(
+        conclusion.clone(),
+        canonical.premises,
+        T::KIND,
+        canonical.reduce,
+    )
+    .map_err(|error| TypeError::TypeInference {
+        reason: format!("canonical spelling fails analysis: {error:?}"),
+    })?;
+    if respelled {
+        analysis.authored = Some(Arc::new(authored));
+    }
+    analysis.canonical = Some(Arc::new(canonical.identity));
 
     Ok(T::from_analysis(analysis))
 }

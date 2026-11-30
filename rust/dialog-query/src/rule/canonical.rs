@@ -117,23 +117,30 @@ struct Rule<'a> {
     atoms: Vec<Atom>,
 }
 
+/// Refuses a head field named `this`: the entity is `this` in every rule
+/// and is never renamed, so a field of that name would be the entity.
+/// Asked by [`canonicalize`], and as a rule compiles whose spelling is
+/// deferred, so such a rule is refused as every other is.
+pub(crate) fn reserved(conclusion: &ConceptDescriptor) -> Result<(), TypeError> {
+    match conclusion.with().keys().find(|name| *name == "this") {
+        Some(field) => Err(TypeError::ReservedField {
+            field: field.to_string(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// The canonical spelling of a rule concluding `conclusion` from
-/// `premises` and `reduce`. `None` only if a premise has no wire form,
-/// which no premise a rule compiles with lacks: every one, a direct
-/// attribute read included, has a spelling in the formal notation
-/// (`rule::invariants` pins it).
+/// `premises` and `reduce`. Every premise a rule compiles with has a
+/// wire form, a direct attribute read included (`rule::invariants` pins
+/// it over every position and kind), so a premise without one is refused
+/// rather than leaving the rule without a spelling.
 pub(crate) fn canonicalize(
     conclusion: &ConceptDescriptor,
     premises: &[Premise],
     reduce: &[(String, ReduceSpec)],
-) -> Result<Option<Canonical>, TypeError> {
-    // The entity is `this` in every rule and is never renamed, so a
-    // field of that name would be the entity.
-    if let Some(field) = conclusion.with().keys().find(|name| *name == "this") {
-        return Err(TypeError::ReservedField {
-            field: field.to_string(),
-        });
-    }
+) -> Result<Canonical, TypeError> {
+    reserved(conclusion)?;
     // A body variable used once matches what a blank matches and binds
     // nothing anything else reads, so it is spelled as one. Most rules
     // have none, and keep their premises and their variables as given.
@@ -194,9 +201,9 @@ pub(crate) fn canonicalize(
     let mut atoms = Vec::with_capacity(premises.len() + reduce.len() + fields.len());
     let holed = rename_premises(premises, &holes)?;
     for (premise, shape) in premises.iter().zip(&holed) {
-        let Some(shape) = encode_premise(shape) else {
-            return Ok(None);
-        };
+        let shape = encode_premise(shape).ok_or_else(|| TypeError::TypeInference {
+            reason: format!("a premise with no wire form: {premise}"),
+        })?;
         // A variable inside a map or a list of terms occurs
         // in the premise as any other does, at its place in the
         // pattern.
@@ -283,11 +290,11 @@ pub(crate) fn canonicalize(
             )
         })
         .collect();
-    Ok(Some(Canonical {
+    Ok(Canonical {
         premises,
         reduce,
         identity,
-    }))
+    })
 }
 
 /// The variables other than `this` that a rule concluding

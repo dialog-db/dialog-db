@@ -27,6 +27,8 @@ use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
+use crate::rule::canonical::Identity;
+use crate::rule::deductive::SPELLED;
 use crate::rule::reference;
 use crate::rule::{Compile, RuleKind, fmt_rule_schema};
 use crate::{Environment, Parameters, Proposition};
@@ -34,6 +36,7 @@ use descriptor::InductiveRuleDescriptor;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::sync::Arc;
 
 /// What a firing does with the head's bound facts: assert them into
 /// the next state, or retract them from it. `Retract` is the
@@ -142,27 +145,30 @@ impl InductiveRule {
         self.conclusion().apply(parameters)
     }
 
-    /// The rule's identity, from its canonical spelling, or from the
-    /// rule as given should it have none.
-    fn identity(&self) -> Option<Entity> {
+    /// The rule's canonical spelling, taken as it compiled: an inductive
+    /// rule is always one its writer compiles.
+    fn spelling(&self) -> &Arc<Identity> {
+        self.analysis
+            .canonical
+            .as_ref()
+            .expect("an inductive rule takes its spelling as it compiles")
+    }
+
+    /// The rule's identity, from its canonical spelling.
+    fn identity(&self) -> Entity {
         let head = match self.polarity {
             Polarity::Assert => "assert!",
             Polarity::Retract => "retract!",
         };
-        let reference = match &self.analysis.canonical {
-            Some(identity) => reference::rule(
-                head,
-                &identity.conclusion,
-                &identity.premises,
-                &identity.reduce,
-            )?,
-            None => {
-                let descriptor = self.canonical_descriptor();
-                let conclusion = descriptor.assert.as_ref().or(descriptor.retract.as_ref())?;
-                reference::described(head, conclusion, &descriptor.when, &descriptor.unless, [])?
-            }
-        };
-        Some(identity::entity("rule:", reference))
+        let identity = self.spelling();
+        let reference = reference::rule(
+            head,
+            &identity.conclusion,
+            &identity.premises,
+            &identity.reduce,
+        )
+        .expect(SPELLED);
+        identity::entity("rule:", reference)
     }
 
     /// Whether this rule's body is what was stored under `entity`:
@@ -179,8 +185,7 @@ impl InductiveRule {
     /// can hold, a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
         let holds_pattern = pattern::held(self.analysis.premises()).is_some();
-        body::encode(holds_pattern, &self.canonical_descriptor())
-            .expect("every premise a compiled rule holds has a spelling")
+        body::encode(holds_pattern, &self.canonical_descriptor()).expect(SPELLED)
     }
 
     /// This rule's content-addressed identity: `rule:` and the base58 of
@@ -191,7 +196,6 @@ impl InductiveRule {
     /// the same body. Every rule that compiles has one.
     pub fn this(&self) -> Entity {
         self.identity()
-            .expect("every premise a compiled rule holds has a spelling")
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an
@@ -234,19 +238,15 @@ impl InductiveRule {
     /// This rule in its canonical spelling, whose encoding its
     /// identity hashes.
     pub fn canonical_descriptor(&self) -> InductiveRuleDescriptor {
-        match &self.analysis.canonical {
-            Some(identity) => {
-                let mut descriptor = self.describe(&identity.premises);
-                let (assert, retract) = match self.polarity {
-                    Polarity::Assert => (Some(identity.conclusion.clone()), None),
-                    Polarity::Retract => (None, Some(identity.conclusion.clone())),
-                };
-                descriptor.assert = assert;
-                descriptor.retract = retract;
-                descriptor
-            }
-            None => self.describe(&self.analysis.premises),
-        }
+        let identity = self.spelling();
+        let mut descriptor = self.describe(&identity.premises);
+        let (assert, retract) = match self.polarity {
+            Polarity::Assert => (Some(identity.conclusion.clone()), None),
+            Polarity::Retract => (None, Some(identity.conclusion.clone())),
+        };
+        descriptor.assert = assert;
+        descriptor.retract = retract;
+        descriptor
     }
 
     fn describe(&self, premises: &[Premise]) -> InductiveRuleDescriptor {
