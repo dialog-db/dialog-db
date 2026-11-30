@@ -1567,3 +1567,174 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     assert_eq!(measure(&[core, table, table_views])?, (55, 0, 25));
     Ok(())
 }
+
+/// To-dos with a title and authors of many values, each view holding the
+/// author in its own markup: no query collected repeats it.
+const AUTHORED: &str = r#"
+    (concept (todo ?t title: ?title)
+      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+    (concept (todo/author ?t name: ?name)
+      (xyz.todo/author of: ?t is: ?name as: :text cardinality: :many))
+
+    ; Only the span holds the author: the span repeats.
+    (query (todo/byline ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/author ?t name: ?name)
+      (view ?line [:li ?title [:span ?name]]))
+
+    ; The li holds it too, in an attribute: the li repeats.
+    (query (todo/each ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/author ?t name: ?name)
+      (view ?line [:li {:data-for ?name} ?title [:span ?name]]))
+
+    ; Two places apart hold it: each repeats, the li once.
+    (query (todo/apart ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/author ?t name: ?name)
+      (view ?line [:li [:b ?name] [:i ?name]]))"#;
+
+/// A branch with the authored concepts, and "Buy milk" by `authors`,
+/// written in that order, one commit each.
+async fn authored(authors: &[&str]) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(
+        &mut notebook,
+        &dialog_notation::read(AUTHORED)?
+            .iter()
+            .filter(|form| form.head() == Some("concept"))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .await?;
+    write(&mut notebook, r#"(assert (todo todo:1 title: "Buy milk"))"#).await?;
+    for author in authors {
+        write(
+            &mut notebook,
+            &format!(r#"(assert (todo/author todo:1 name: "{author}"))"#),
+        )
+        .await?;
+    }
+    Ok(notebook)
+}
+
+/// The view `asked` of the authored to-do, maintained from subscriptions.
+async fn authored_view(notebook: &Notebook, asked: &str) -> Result<Driven> {
+    let plan = plan_of(&[AUTHORED], asked)?;
+    let mut view = Driven::new(notebook, plan, None, How::Subscribed).await?;
+    view.step(notebook).await?;
+    Ok(view)
+}
+
+/// An author is a field of cardinality many and only the `span` holds
+/// it: the `span` repeats, one per author in the order of their names,
+/// under one `li`. An author retracted is one remove of its `span`.
+#[dialog_common::test]
+async fn it_repeats_a_span_per_author() -> Result<()> {
+    let mut notebook = authored(&["Bo", "Ann"]).await?;
+    let mut view = authored_view(&notebook, "(select (todo/byline ?t is: ?line))").await?;
+    assert_eq!(
+        view.tree.hiccup(),
+        r#"[:li "Buy milk" [:span "Ann"] [:span "Bo"]]"#
+    );
+    write(
+        &mut notebook,
+        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+    )
+    .await?;
+    let patches = view.step(&notebook).await?;
+    assert!(
+        matches!(patches.as_slice(), [Patch::Remove { .. }]),
+        "{patches:?}"
+    );
+    assert_eq!(view.tree.hiccup(), r#"[:li "Buy milk" [:span "Ann"]]"#);
+    Ok(())
+}
+
+/// The `li` holds the author in an attribute and the `span` in its text:
+/// the lowest place holding both is the `li`, so the `li` repeats, one
+/// for each author, each with its one `span`.
+#[dialog_common::test]
+async fn it_repeats_the_li_per_author_when_its_attribute_names_one() -> Result<()> {
+    let notebook = authored(&["Ann", "Bo"]).await?;
+    let view = authored_view(&notebook, "(select (todo/each ?t is: ?line))").await?;
+    assert_eq!(
+        view.tree.hiccup(),
+        r#"[:li {:data-for "Ann"} "Buy milk" [:span "Ann"]][:li {:data-for "Bo"} "Buy milk" [:span "Bo"]]"#
+    );
+    Ok(())
+}
+
+/// The `b` and the `i` each hold the author and neither stands in the
+/// other: each repeats on its own, and the `li` above both stands once.
+#[dialog_common::test]
+async fn it_repeats_disjoint_holes_apart() -> Result<()> {
+    let notebook = authored(&["Ann", "Bo"]).await?;
+    let view = authored_view(&notebook, "(select (todo/apart ?t is: ?line))").await?;
+    assert_eq!(
+        view.tree.hiccup(),
+        r#"[:li [:b "Ann"] [:b "Bo"] [:i "Ann"] [:i "Bo"]]"#
+    );
+    Ok(())
+}
+
+/// Two authors never render as one: through each author added and
+/// retracted, every author is shown once and no other is.
+#[dialog_common::test]
+async fn it_never_shows_one_author_for_several() -> Result<()> {
+    let mut notebook = authored(&["Mia"]).await?;
+    let mut view = authored_view(&notebook, "(select (todo/byline ?t is: ?line))").await?;
+    let mut authors = vec!["Mia"];
+    for (change, name, added) in [
+        ("assert", "Zed", true),
+        ("assert", "Ann", true),
+        ("retract", "Mia", false),
+        ("assert", "Kim", true),
+    ] {
+        write(
+            &mut notebook,
+            &format!(r#"({change} (todo/author todo:1 name: "{name}"))"#),
+        )
+        .await?;
+        view.step(&notebook).await?;
+        if added {
+            authors.push(name);
+        } else {
+            authors.retain(|author| *author != name);
+        }
+        authors.sort();
+        let spans: String = authors
+            .iter()
+            .map(|author| format!(r#" [:span "{author}"]"#))
+            .collect();
+        assert_eq!(view.tree.hiccup(), format!(r#"[:li "Buy milk"{spans}]"#));
+    }
+    Ok(())
+}
+
+/// The authors written in either order render one tree: the order of
+/// the `span`s is the order of the names, not of the commits.
+#[dialog_common::test]
+async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> {
+    let forward = authored(&["Ann", "Bo"]).await?;
+    let backward = authored(&["Bo", "Ann"]).await?;
+    let one = authored_view(&forward, "(select (todo/byline ?t is: ?line))").await?;
+    let other = authored_view(&backward, "(select (todo/byline ?t is: ?line))").await?;
+    assert_eq!(one.tree, other.tree);
+    assert_eq!(
+        one.tree.hiccup(),
+        r#"[:li "Buy milk" [:span "Ann"] [:span "Bo"]]"#
+    );
+    // The rows of the one layer, in either order, render alike.
+    let plan = plan_of(&[AUTHORED], "(select (todo/byline ?t is: ?line))")?;
+    let query = plan.query(0, None)?;
+    let rows = ask(&forward, &plan, 0, &query, None).await?;
+    let mut reversed = rows.clone();
+    reversed.reverse();
+    assert_eq!(
+        render(&plan, None, &[rows]),
+        render(&plan, None, &[reversed])
+    );
+    Ok(())
+}
