@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A quoted form is the form as data, and `[ ]` is the only list
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). Where a value
+stands, `'(todo ?t title: "x")` is the form as data: the value
+`notation/read` gives as the tree of that text, equal to it by content.
+It was the list of what the parentheses held.
+
+What this changes for you:
+
+- `'(1 2 3)` is the form applying `1` to `2 3`, no longer the list
+  `[1 2 3]`, and the two do not match each other. Write every list
+  `[ ]`.
+- A variable in a quoted form is a literal, matched as the form holds it:
+  `'(todo ?t)` is not `'(todo ?u)`, and a pattern does not bind it.
+- `'(a ?x)` with a label, `'(a then: ?x)`, which was refused as a list
+  with a label, is a form.
+- A quote of more than one form is refused with `Error::Refused`.
+
+Why: the maintainer, 2026-11-26: both quotes as a Lisp user expects them,
+and `[ ]` the only spelling of a list (`design/macros/design-quote.md`).
+
 ### The notation supplies its reader to `notation/read`, and a document asks it in a `select`
 
 [#773](https://github.com/dialog-db/dialog-db/pull/773). The engine declares

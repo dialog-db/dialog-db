@@ -1063,8 +1063,9 @@ fn id(formula: &Formula) -> Result<Option<Entity>, Error> {
     Ok(Some(entity))
 }
 
-/// The pattern a struct or a list is, a list written `[a b]` or
-/// `'(a b)`. A key is text: a label as it is written, or text itself.
+/// The pattern a struct or a list is, a list written `[a b]`, and a
+/// quoted form, `'(todo ?t)`, the form as data. A key is text: a label
+/// as it is written, or text itself.
 /// `name` says what a variable goes by where the pattern stands, and
 /// what a blank, given no name, is there.
 ///
@@ -1105,7 +1106,6 @@ fn shape(
         node: &Syntax,
         mut items: Vec<&Syntax>,
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
-        quoted: bool,
         open: bool,
     ) -> Result<Pattern, Error> {
         let dots = |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == REST);
@@ -1130,7 +1130,7 @@ fn shape(
         let list = ListPattern::new(
             items
                 .into_iter()
-                .map(|item| walk(item, name, quoted, open))
+                .map(|item| walk(item, name, open))
                 .collect::<Result<Vec<_>, Error>>()?,
         );
         Ok(match run {
@@ -1142,7 +1142,6 @@ fn shape(
     fn walk(
         node: &Syntax,
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
-        quoted: bool,
         open: bool,
     ) -> Result<Pattern, Error> {
         let dots = |part: &Syntax| matches!(part, Syntax::Reference(symbol) if symbol == REST);
@@ -1178,7 +1177,7 @@ fn shape(
                 ListPattern::new(
                     members
                         .into_iter()
-                        .map(|member| walk(member, name, quoted, open))
+                        .map(|member| walk(member, name, open))
                         .collect::<Result<Vec<_>, Error>>()?,
                 )
                 .into()
@@ -1190,9 +1189,7 @@ fn shape(
                     entries
                         .iter()
                         .filter(|(at, _)| !dots(at))
-                        .map(|(at, value)| {
-                            Ok((Value::String(key(at)?), walk(value, name, quoted, open)?))
-                        })
+                        .map(|(at, value)| Ok((Value::String(key(at)?), walk(value, name, open)?)))
                         .collect::<Result<Vec<_>, Error>>()?,
                 )
                 .map_err(|error| refused("the struct", error))?;
@@ -1205,34 +1202,25 @@ fn shape(
             }
             // `[a b]` is the list of what it holds: the data model has no
             // tuple, so a tuple where a value stands is a list.
-            Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, quoted, open)?,
-            // `'(1 2 3)`: what is quoted is not applied, and a `( )` in
-            // it is the list of what it holds.
-            Syntax::Application(_, operand) if !quoted && node.applies() == Some(QUOTE) => {
+            Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
+            // `'(todo ?t)`: the form as data (`design-quote.md`), the
+            // value `notation/read` gives as its tree, so a `?t` in it is a
+            // literal, matched as the form holds it, never bound.
+            Syntax::Application(_, operand) if node.applies() == Some(QUOTE) => {
                 match (operand.items.as_slice(), operand.terms.is_empty()) {
-                    ([list @ Syntax::Application(..)], true) => walk(list, name, true, open)?,
+                    ([form], true) => form.value()?.into(),
                     _ => {
                         return Err(Error::Refused(format!(
-                            "{node} where a value stands: what is quoted there is a list, \
-                             `'(1 2 3)`"
+                            "{node} quotes more than one form: a quote holds one form, and a \
+                             list is `[1 2 3]`"
                         )));
                     }
                 }
             }
-            // A list, and `... ?run` after its items for the ones after
-            // them, as a list.
-            Syntax::Application(first, operand) if quoted => {
-                if let Some(label) = operand.terms.keys().next() {
-                    return Err(Error::Refused(format!(
-                        "{node} is a list, and a list has no part labelled `{label}:`"
-                    )));
-                }
-                let items = std::iter::once(&**first).chain(&operand.items).collect();
-                sequence(node, items, name, quoted, open)?
-            }
             Syntax::Application(..) => {
                 return Err(Error::Refused(format!(
-                    "{node} where a value stands: a list is `[1 2 3]`, or quoted, `'(1 2 3)`"
+                    "{node} where a value stands: a list is `[1 2 3]`, and a form as data \
+                     is quoted, `'(todo ?t)`"
                 )));
             }
             // A name with a `/` in it is the symbol it says, as it is
@@ -1250,7 +1238,7 @@ fn shape(
             }
         })
     }
-    walk(form, name, false, open)
+    walk(form, name, open)
 }
 
 /// A constant as Dialog-DB reads it. `None` for what is not a constant.
@@ -1906,8 +1894,9 @@ impl Scope {
         if name == crate::supplied::ANALYZE {
             return Err(Error::Unsupported(format!(
                 "({name} …) is not asked by a document yet: its `forms:` is a list of a \
-                 document's trees, and no query a document writes builds one, since nothing \
-                 gathers rows into an ordered list and a quoted form is not built"
+                 document's trees, and how a document gives one is for the maintainer to \
+                 decide: nothing gathers rows into an ordered list, and quoting gives the \
+                 forms a document writes, not those of a text it reads"
             )));
         }
         if !self.asks {
