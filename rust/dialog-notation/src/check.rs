@@ -987,7 +987,7 @@ mod tests {
     /// description: the analyzed tree holds it, and the compiler is
     /// given it. A comment with a blank line under it is not about the
     /// rule.
-    /// Its lines join with a space (the maintainer, 2026-11-30;
+    /// Its lines are kept as written (the maintainer, 2026-11-30;
     /// `tests/descriptions.rs` pins the rule).
     #[dialog_common::test]
     fn it_gives_a_rule_the_comment_above_it_as_its_description() -> Result<(), Error> {
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(
             descriptions,
             vec![
-                Some("Adding a to-do opens it. and that is all".to_string()),
+                Some("Adding a to-do\nopens it.\nand that is all".to_string()),
                 Some("What is left to do.".to_string()),
                 None,
             ]
