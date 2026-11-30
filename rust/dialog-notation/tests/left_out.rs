@@ -70,7 +70,11 @@ async fn seeded() -> Result<(Operator, Branch, Entity)> {
     }
     branch
         .transaction()
-        .assert(the!("xyz.test/base").of("id:alice".parse::<Entity>()?).is(true))
+        .assert(
+            the!("xyz.test/base")
+                .of("id:alice".parse::<Entity>()?)
+                .is(true),
+        )
         .commit()
         .publish()
         .perform(&session)
@@ -110,7 +114,11 @@ const WRITE: &str =
 async fn it_writes_what_its_read_gave_and_reports_the_rule_left_out() -> Result<()> {
     let (session, branch, rule) = seeded().await?;
     let checked = check(&mut Analyzer::new()?, WRITE);
-    assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
     let applied = apply(&branch, &checked, &session).await?;
     let did = &applied.report.forms[0].did;
     assert!(
@@ -126,7 +134,10 @@ async fn it_writes_what_its_read_gave_and_reports_the_rule_left_out() -> Result<
         .count();
     assert_eq!(asserted, 1, "the one row the read gave: {did:?}");
     assert!(applied.revision.is_some());
-    assert_eq!(seen(&branch, &session).await?, vec!["id:alice".parse::<Entity>()?]);
+    assert_eq!(
+        seen(&branch, &session).await?,
+        vec!["id:alice".parse::<Entity>()?]
+    );
     Ok(())
 }
 
@@ -137,14 +148,19 @@ async fn it_reports_a_rule_left_out_once_for_the_form_that_asked() -> Result<()>
     let (session, branch, rule) = seeded().await?;
     let text = r#"
         (select (xyz.test/p of: ?x is: ?p as: :boolean))
-        (query (xyz.out/both ?x is: ?r)
+        (query (out/both ?x is: ?r)
+          (xyz.test/base of: ?x is: ?b as: :boolean)
           (xyz.test/p of: ?x is: (distinct ?ps) as: :boolean)
           (xyz.test/p of: ?x is: (distinct ?qs) as: :boolean)
           (is ?r {:ps ?ps :qs ?qs}))
-        (select (xyz.out/both ?x is: ?r))
+        (select (out/both ?x is: ?r))
     "#;
     let checked = check(&mut Analyzer::new()?, text);
-    assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
     let applied = apply(&branch, &checked, &session).await?;
     for form in [0, 2] {
         let answer = applied
@@ -190,7 +206,11 @@ async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
     let warning = warnings[0];
     assert_eq!(warning.severity(), Severity::Warning);
     assert!(warning.refusal.is_none());
-    assert!(matches!(warning.path.first(), Some(Segment::Item(0))), "{:?}", warning.path);
+    assert!(
+        matches!(warning.path.first(), Some(Segment::Item(0))),
+        "{:?}",
+        warning.path
+    );
     assert!(
         warning.message.contains("`xyz.test/q`") && !warning.message.contains("on:"),
         "{}",
@@ -209,9 +229,15 @@ async fn it_applies_nothing_of_a_refused_document_whatever_was_left_out() -> Res
         "{WRITE}\n(assert (xyz.out/seen of: id:bob is: true as: :boolean))\n(select (nowhere ?x))"
     );
     let checked = check(&mut Analyzer::new()?, &text);
-    assert!(checked.refusals().next().is_some(), "the last form is refused");
+    assert!(
+        checked.refusals().next().is_some(),
+        "the last form is refused"
+    );
     let applied = apply(&branch, &checked, &session).await;
-    assert!(matches!(applied, Err(ApplyError::Refused(_))), "{applied:?}");
+    assert!(
+        matches!(applied, Err(ApplyError::Refused(_))),
+        "{applied:?}"
+    );
     assert!(seen(&branch, &session).await?.is_empty());
     Ok(())
 }
