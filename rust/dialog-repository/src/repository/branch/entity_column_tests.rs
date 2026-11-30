@@ -40,7 +40,6 @@ use dialog_query::{AttributeQuery, Claim, Entity, Term, Value};
 use dialog_search_tree::PersistentNode;
 use dialog_search_tree::nodes::{Preload, Read};
 use dialog_storage::provider::storage::Storage;
-use futures_util::future::BoxFuture;
 use futures_util::{StreamExt as _, stream};
 
 use super::undecodable_tests::{ITEM, next_version, undecodable};
@@ -226,9 +225,13 @@ where
 /// it stands, answers the readable claim of [`ITEM`] alone (none when the
 /// foreign row stands alone), and does not fail: a scan of every claim, a
 /// cardinality-one read across entities, and a lookup by value.
-async fn a_read_passes_over_a_foreign_entity_on<S: PeerSpace>(
-    storage: impl Fn() -> BoxFuture<'static, Storage<S>>,
-) -> Result<()> {
+async fn a_read_passes_over_a_foreign_entity_on<S, Opened>(
+    storage: impl Fn() -> Opened,
+) -> Result<()>
+where
+    S: PeerSpace,
+    Opened: Future<Output = Storage<S>>,
+{
     for foreign in FOREIGN {
         for stands in STANDS {
             let (branch, operator) = attribute(storage().await, foreign, stands).await?;
@@ -267,7 +270,7 @@ async fn a_read_passes_over_a_foreign_entity_on<S: PeerSpace>(
 /// every target.
 #[dialog_common::test]
 async fn a_read_passes_over_a_foreign_entity() -> Result<()> {
-    a_read_passes_over_a_foreign_entity_on(|| Box::pin(test_storage())).await
+    a_read_passes_over_a_foreign_entity_on(test_storage).await
 }
 
 /// [`a_read_passes_over_a_foreign_entity_on`] the filesystem provider.
@@ -278,7 +281,7 @@ async fn a_read_passes_over_a_foreign_entity() -> Result<()> {
 async fn a_read_passes_over_a_foreign_entity_on_the_filesystem() -> Result<()> {
     use dialog_peer::helpers::test_owned;
 
-    a_read_passes_over_a_foreign_entity_on(|| Box::pin(test_owned(Storage::temp()))).await
+    a_read_passes_over_a_foreign_entity_on(|| test_owned(Storage::temp())).await
 }
 
 /// A write of an entity read off a foreign row cannot happen: no read
