@@ -173,17 +173,17 @@ impl Decoded {
         }
     }
 
-    fn identity(&self) -> Option<Entity> {
+    fn identity(&self) -> Entity {
         match self {
-            Decoded::Deductive(rule) => rule.try_this(),
-            Decoded::Inductive(rule) => rule.try_this(),
+            Decoded::Deductive(rule) => rule.this(),
+            Decoded::Inductive(rule) => rule.this(),
         }
     }
 
-    fn encode(&self) -> Option<Vec<u8>> {
+    fn encode(&self) -> Vec<u8> {
         match self {
-            Decoded::Deductive(rule) => rule.try_encode(),
-            Decoded::Inductive(rule) => rule.try_encode(),
+            Decoded::Deductive(rule) => rule.encode(),
+            Decoded::Inductive(rule) => rule.encode(),
         }
     }
 
@@ -257,9 +257,7 @@ impl UpgradeRules<'_> {
                     continue;
                 }
             };
-            let Some(identity) = rule.identity() else {
-                continue;
-            };
+            let identity = rule.identity();
             if !conclusions
                 .iter()
                 .any(|known| known.this() == rule.conclusion().this())
@@ -270,7 +268,7 @@ impl UpgradeRules<'_> {
                 // Under its identity: rewritten if its body is in an
                 // earlier format, which is any body other than the one
                 // this release writes.
-                if rule.encode().as_deref() == Some(bytes.as_slice()) {
+                if rule.encode() == *bytes {
                     continue;
                 }
                 transaction = transaction.retract(statement(
