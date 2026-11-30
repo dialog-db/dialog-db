@@ -13,6 +13,7 @@
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::fmt::Debug;
 use std::str::FromStr;
 
 use super::{Entity, IdentityError, Uri};
@@ -25,11 +26,11 @@ const BLANK: &str = "user:a b";
 /// A URI holding a control character.
 const CONTROL: &str = "user:a\u{1}b";
 
-fn refused(result: Result<impl std::fmt::Debug, IdentityError>) -> bool {
+fn refused(result: Result<impl Debug, IdentityError>) -> bool {
     matches!(result, Err(IdentityError::InvalidUri(_)))
 }
 
-fn corrupt(result: Result<impl std::fmt::Debug, IdentityError>) -> bool {
+fn corrupt(result: Result<impl Debug, IdentityError>) -> bool {
     matches!(result, Err(IdentityError::CorruptEntry(_)))
 }
 
@@ -191,10 +192,10 @@ const SHAPES: &[&str] = &[
 fn every_parsed_uri_reads_back_as_stored() {
     let mut mismatches = Vec::new();
     for shape in SHAPES {
-        if let Ok(uri) = Uri::from_str(shape) {
-            if let Err(error) = Uri::check_stored(uri.as_str()) {
-                mismatches.push(format!("{shape:?} parses to {:?}: {error}", uri.as_str()));
-            }
+        if let Ok(uri) = Uri::from_str(shape)
+            && let Err(error) = Uri::check_stored(uri.as_str())
+        {
+            mismatches.push(format!("{shape:?} parses to {:?}: {error}", uri.as_str()));
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));

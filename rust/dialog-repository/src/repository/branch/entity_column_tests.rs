@@ -22,6 +22,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
+use dialog_capability::identity::IdentityError;
 use dialog_capability::{Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
@@ -39,6 +40,7 @@ use dialog_query::{AttributeQuery, Claim, Entity, Term, Value};
 use dialog_search_tree::PersistentNode;
 use dialog_search_tree::nodes::{Preload, Read};
 use dialog_storage::provider::storage::Storage;
+use futures_util::future::BoxFuture;
 use futures_util::{StreamExt as _, stream};
 
 use super::undecodable_tests::{ITEM, next_version, undecodable};
@@ -225,7 +227,7 @@ where
 /// foreign row stands alone), and does not fail: a scan of every claim, a
 /// cardinality-one read across entities, and a lookup by value.
 async fn a_read_passes_over_a_foreign_entity_on<S: PeerSpace>(
-    storage: impl Fn() -> futures_util::future::BoxFuture<'static, Storage<S>>,
+    storage: impl Fn() -> BoxFuture<'static, Storage<S>>,
 ) -> Result<()> {
     for foreign in FOREIGN {
         for stands in STANDS {
@@ -294,7 +296,7 @@ async fn no_write_can_name_a_foreign_entity() -> Result<()> {
         assert!(
             matches!(
                 dialog_corpus::Entity::from_stored(&stored),
-                Err(dialog_capability::identity::IdentityError::CorruptEntry(_))
+                Err(IdentityError::CorruptEntry(_))
             ),
             "{foreign:?}: an entity is built from the stored string"
         );
