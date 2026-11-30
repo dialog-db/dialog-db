@@ -990,10 +990,9 @@ What this changes for you:
 
 - New: `migration::IDENTITY_GENERATION` (2), `attribute_uri_v2`,
   `concept_identity_v2`, `rule_identity_v2` (taking a `DeductiveRule` or
-  an `InductiveRule` through `migration::AnyRule`, and returning `None`
-  for a rule with no stored form). They return what `to_uri`, `this` and
-  `try_this` return today, and keep returning it when a later release
-  moves identities.
+  an `InductiveRule` through `migration::AnyRule`). They return what
+  `to_uri` and `this` return today, and keep returning it when a later
+  release moves identities.
 - New: `migration::picked_attribute_uri_v1` and
   `picked_attribute_reference_v1`, the identity 0.3.0 to 0.5.0 gave an
   attribute read under `max`, `min` or `top` (a listed `as` with no pick
@@ -1040,7 +1039,7 @@ What this changes for you:
   A branch fires such a rule instead of listing it in
   `dialog.rule/invalid`.
 - A rule holding a constant map or list inside a pattern is stored in
-  format 5: `try_encode` returns its body, and asserting it into a
+  format 5: `encode` returns its body, and asserting it into a
   transaction, a batch, the session overlay or a query layer stages that
   body.
 - Gone, as nothing produces them (none was released):

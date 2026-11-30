@@ -524,8 +524,12 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
         let SelectQuery { layer, query } = self;
         let report = Report::default();
         let reporting = report.clone();
+        let finishing = report.finishing();
         Answered::new(
             async_stream::try_stream! {
+                // Held until the body ends, by its last row or an error:
+                // then the report is done.
+                let _finishing = finishing;
                 let operator = Identify
                     .perform(env)
                     .await
