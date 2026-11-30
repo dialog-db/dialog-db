@@ -2144,3 +2144,12 @@ The sketches of tonk's notebook and table, and the two to-do documents, stay as 
 **Learned.** Why only `:control`: no decision limits layers. On 2026-11-16 ("a concept as lines") the agent refused `in:` outright, before the engine's layers landed: the day before, the maintainer had called it "a whole another thread of work that is close to landing". On 2026-11-18 ("a command is a declared concept on a control layer") `in: :control` was admitted alone, for a command's one-tick lifetime. The comment on `LAYERS` still gives the reason, "Dialog-DB has no other layer yet", which no longer holds: the stack has `memory:` (the primary), `session:`, and the layers a schema declares.
 
 **Decided.** By the maintainer: both, queued after the engine pull request that replaces #894 and before definitions on the branch, which depend on them. A line names any layer the stack declares, on a read and on a write. A variable `in: ?layer` binds the layer on a read, and must be bound on a write: an unbound one is refused at compile time, not at run time. `Live` subscribes through the stack and settles. Not built.
+
+## 2026-11-30, Fixtures: GAP notes detached from the forms below them
+
+**Asked.** The coordinator: the `; GAP:` note lines in `tests/fixtures/{core,notebook,notebook-views,table,table-views}.clj` sat directly above forms, so by the decided rule (a comment right above a node is its description; a blank line detaches it) they were stored in the forms' descriptions. Move each above a blank line; change no rule.
+
+**Learned.** Counted two ways, so that nobody reconciles them twice. The agent's count, before `d08954bdf`: 36 forms had a GAP note attached, and 87 comment lines were attached as GAP notes, each counted from a block's first `; GAP:` line to the block's end, continuation lines included; after it, 0 and 0. The tonk session counted 57 lines; its rule of counting was not stated to the agent, and the two were not reconciled line by line.
+
+**Decided.** Each block's GAP tail moved above its real doc lines, with a blank line between; a block that was only a GAP note leaves its form with no description.
+

@@ -226,6 +226,8 @@ mod pattern;
 mod primitive;
 mod print;
 mod select;
+#[cfg(feature = "repository")]
+pub mod store;
 pub mod supplied;
 mod syntax;
 pub mod view;

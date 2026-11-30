@@ -230,6 +230,12 @@ What each needs, and what is open:
 - Hypothesis, once `SuppliedInRule` is lifted (today no such rule compiles, so this cannot arise): a replica whose environment is unsupplied cannot commit once such a premise fact reaches it. Its catch-up evaluates the rule, the ask is `EvaluationError::Unsupplied`, and the commit's induction step returns its error (`induce::induce(…)?`, `transaction.rs:460`). To confirm: an inductive rule holding `notation/read`, its premise fact pulled into a branch opened on an unsupplied environment, then any commit; confirmed if it fails with the evaluation error, refuted if the rule is set aside and the commit lands.
 - So an inductive rule over a supplied premise is safe while every replica that commits to the branch gives the same output for the same input, and only then. Releases that change the output split what the fleet stores, and a replica without the code stops committing. Nothing in the engine today prevents either; what would is not proposed here.
 
+**Required of the change that lifts `SuppliedInRule`** (coordinator, 2026-11-30), so none is lost meanwhile:
+
+- An unsupplied replica's commit with a rule over `notation/read` present: an inductive rule holding it, its premise fact reaching a branch opened on an env that supplies nothing, then a commit. It must be refused by name (the evaluation's `Unsupplied`, carried by `CommitError`), not panic and not skip the rule silently. This is the hypothesis above; the test confirms or refutes it.
+- A deductive rule holding `notation/read`, stored, read back and answered on a supplied replica, and answered `Unsupplied` on an unsupplied one, never with no rows.
+- A rule holding it written by a transaction on a replica that cannot compile it (#903) is refused with `CommitError::InvalidRule`, as today.
+
 
 **Measured, 2026-11-26**, on #900 (`db9739e68` merged into `feat/notation-poc`), release build, one run on this session's machine (4 cores, Xeon 2.1GHz), harness outside the tree; a fact of this machine, not a gate:
 

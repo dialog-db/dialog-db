@@ -6,7 +6,7 @@
 
 ## Decided, 2026-11-30: three traits, in the notation
 
-The goal, the maintainer's: `dialog-notation` has no dependency on `dialog-repository`, and reaches storage only through traits `dialog-repository` implements, so nothing in the notation assumes a branch. The table below is the earlier proposal; what is decided differs from it in four ways.
+The goal, the maintainer's: `dialog-notation` has no dependency on `dialog-repository`, and reaches storage only through traits `dialog-repository` implements, so nothing in the notation assumes a branch. The end state: `dialog-repository` depends on the notation for the trait implementations alone (the maintainer: "trait should live in notation crate and repo will provide an implementation of it"), re-exports nothing of the reader, the analyzer or the compiler, and supplies nothing; `dialog-peer` supplies them to the replicas it builds, through its builder's holdings. An embedder that brings its own env and supplies nothing gets `EvaluationError::Unsupplied`, never an empty answer: the maintainer would rather that than a fallback that costs every query. The table below is the earlier proposal; what is decided differs from it in four ways.
 
 - **Three traits, defined in `dialog-notation`**, implemented by `dialog-repository` once it may depend on the notation. Not in dialog-query, where they would be engine API with one caller, and not in a crate of their own.
   - `Read<E>`, the rows of a query with what is laid over it, implemented for `Branch`, `Stack`, `Transaction<&Branch>` and `StackTransaction<&Branch>`. One `Read` serves a one-shot answer and the read-through of what a transaction stages, as tonk's `Source` and `Pending` do (`tonk-schema/src/query_source.rs:104-123`).
