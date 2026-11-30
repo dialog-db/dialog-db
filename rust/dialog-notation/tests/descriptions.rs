@@ -1,15 +1,18 @@
-//! What the comments right above a form say, as its description: the
-//! maintainer's rule of 2026-11-30, "I would join single line break but
-//! retain second and all subsequent line breaks". Consecutive comment
-//! lines join with one space; an empty comment line, `;` alone, between
-//! two of them is a line break, so N breaks in a row in the source give
-//! N - 1 in the description. A concept's description, a line's, and a
+//! What the comments right above a form say, as its description: kept
+//! as written, as rustdoc keeps a `///` comment (the maintainer,
+//! 2026-11-30, reversing the joining rule of the same day: "Yes follow
+//! rust"). Each comment line gives one line of the description: its `;`
+//! marker and at most one space after it are taken off, and the rest is
+//! kept exactly, further indentation included. The lines are joined by
+//! line breaks; an empty comment line is an empty line; empty lines
+//! before the first line and after the last are dropped. The text is
+//! Markdown where it is shown. A concept's description, a line's, and a
 //! rule's are each made so.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use dialog_notation::{Analyzer, Checked, Declaration, Syntax, check};
+use dialog_notation::{Analyzer, Checked, Declaration, check};
 
 /// `comment`, the lines above a concept and above its one line, checked.
 fn checked(comment: &str) -> Checked {
@@ -60,26 +63,26 @@ fn says(comment: &str, expected: &str) {
 }
 
 #[dialog_common::test]
-fn it_joins_two_comment_lines_with_one_space() {
+fn it_keeps_each_comment_line_as_a_line() {
     says(
         "; Something to do,\n; on a list.\n",
-        "Something to do, on a list.",
+        "Something to do,\non a list.",
     );
 }
 
 #[dialog_common::test]
-fn it_keeps_one_line_break_for_one_empty_comment_line() {
+fn it_keeps_an_empty_comment_line_as_an_empty_line() {
     says(
         "; Something to do.\n;\n; On a list.\n",
-        "Something to do.\nOn a list.",
+        "Something to do.\n\nOn a list.",
     );
 }
 
 #[dialog_common::test]
-fn it_keeps_two_line_breaks_for_two_empty_comment_lines() {
+fn it_keeps_two_empty_comment_lines_as_two_empty_lines() {
     says(
         "; Something to do.\n;\n;\n; On a list.\n",
-        "Something to do.\n\nOn a list.",
+        "Something to do.\n\n\nOn a list.",
     );
 }
 
@@ -88,10 +91,37 @@ fn it_drops_empty_comment_lines_before_and_after_what_is_said() {
     says(";\n; Something to do.\n;\n", "Something to do.");
 }
 
-/// A comment that ends the form's line is said after the block above
-/// it, joined as a line of it is: one space between.
+/// A bulleted list, an item continued on an indented line, survives byte
+/// for byte.
 #[dialog_common::test]
-fn it_joins_the_comment_that_ends_the_line_after_the_block() {
+fn it_keeps_a_bulleted_list_as_written() {
+    says(
+        "; Steps:\n;\n; - one\n; - two,\n;   continued\n",
+        "Steps:\n\n- one\n- two,\n  continued",
+    );
+}
+
+/// An indented code block, four spaces past the marker's one, survives
+/// byte for byte.
+#[dialog_common::test]
+fn it_keeps_an_indented_code_block_as_written() {
+    says(
+        "; For example:\n;\n;     (todo ?t title: ?title)\n;       ; a comment in it\n",
+        "For example:\n\n    (todo ?t title: ?title)\n      ; a comment in it",
+    );
+}
+
+/// Only one space after the marker is taken off: a line written with two
+/// keeps one.
+#[dialog_common::test]
+fn it_takes_off_one_space_after_the_marker_and_no_more() {
+    says(";  Indented once.\n", " Indented once.");
+}
+
+/// A comment that ends the form's line is said after the block above
+/// it, as one more line.
+#[dialog_common::test]
+fn it_keeps_the_comment_that_ends_the_line_as_a_line_after_the_block() {
     let text = "; Something to do,\n; on a list.\n(concept (todo ?t title: ?title)\n  (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one)) ; kept\n";
     let checked = check(&mut Analyzer::new().expect("the prelude"), text);
     let Some(Declaration::Concept(concept)) = checked.declarations().first() else {
@@ -99,21 +129,28 @@ fn it_joins_the_comment_that_ends_the_line_after_the_block() {
     };
     assert_eq!(
         concept.description.as_deref(),
-        Some("Something to do, on a list. kept")
+        Some("Something to do,\non a list.\nkept")
     );
 }
 
-/// A comment wrapped at another column is the same description, and so
-/// the same concept and the same rule, stored as the same claim.
+/// A comment wrapped at another column is another description, and
+/// the same concept: a description is a claim of its own, outside what
+/// identifies the concept.
 #[dialog_common::test]
-fn it_says_a_comment_rewrapped_at_another_column_alike() {
-    let narrow = "; Something to do,\n; on a list,\n; for today.\n;\n; Kept.\n";
-    let wide = "; Something to do, on a list, for today.\n;\n; Kept.\n";
-    assert_eq!(described(narrow), described(wide));
-    assert_eq!(
-        described(wide).0.as_deref(),
-        Some("Something to do, on a list, for today.\nKept.")
-    );
-    let analyzed = |comment: &str| -> Vec<Syntax> { checked(comment).analyzed().to_vec() };
-    assert_eq!(analyzed(narrow), analyzed(wide));
+fn it_keeps_a_concepts_identity_whatever_its_description_says() {
+    let narrow = "; Something to do,\n; on a list.\n";
+    let wide = "; Something to do, on a list.\n";
+    assert_ne!(described(narrow), described(wide));
+    let identities = |comment: &str| {
+        let checked = checked(comment);
+        let Some(Declaration::Concept(concept)) = checked.declarations().first() else {
+            panic!("a concept: {:?}", checked.declarations());
+        };
+        concept
+            .descriptors
+            .iter()
+            .map(|descriptor| descriptor.this())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(identities(narrow), identities(wide));
 }
