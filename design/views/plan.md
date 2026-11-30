@@ -50,10 +50,13 @@ per target. No step is built yet.
    - `it_repeats_a_span_per_author_entity_with_its_own_name`;
    - `it_repeats_a_field_whose_cardinality_is_not_written`;
    - `it_shows_one_title_where_two_are_stored_and_one_is_read`;
-   - `it_shows_one_value_of_a_field_read_by_max` and `…_by_min`, which
-     pin that a field read through `(max ?t)` or `(min ?t)` does not
-     repeat, while the same field read plainly does.
-4. **[mount] Key-path edits from per-level changes** (the shape in
+   - `it_shows_one_value_of_a_field_read_by_max` and `…_by_min`. A
+     field read through `(max ?t)` or `(min ?t)` does not repeat, while
+     the same field read plainly does. The selector does not redeclare
+     the attribute; the view only knows the read yields one row.
+4. **HELD, pending the spike `research/view-as-facts`** (see
+   [direction](direction.md#open-a-view-as-facts-in-a-view-channel)).
+   **[mount] Key-path edits from per-level changes** (the shape in
    step 1). The mount layer keeps the ordered keys per repetition and
    orders by key or by identity key. It turns `Changed` into sets of
    holes, `Asserted` into inserts, and `Retracted` into removes, except
@@ -98,6 +101,9 @@ per target. No step is built yet.
 
    Test, moved from `tests/edits.rs`:
    `it_mounts_a_move_as_a_placement_of_the_same_node`.
+   A `dialog-tui` crate is expected beside `dialog-html`, the maintainer
+   said, over the same renderer-neutral core. It is noted here, not
+   scheduled.
 7. **[applier] DOM applier that keeps nodes on a move**, in `dialog-html`. It uses
    `moveBefore` when present. Otherwise it uses `insertBefore` and
    restores focus and the selection range afterwards. The test decides

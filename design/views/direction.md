@@ -122,3 +122,37 @@ stop updating it".
    another view, with a child subscription the mount layer opens or
    suspends. It is added only if a case arises that a condition cannot
    express.
+
+## Open: a view as facts in a `view:` channel
+
+The maintainer, 2026-11-30, relayed: "Makes me wonder if UI should be
+separate channel like `view:` instead of `control:` that way renderer
+is just separate effect handler that reads from `view:` channel and
+renders it on the screen and all UI events are then sent to the same
+channel perhaps? ... reminds me of bloom".
+
+The engine worker is running a spike, `research/view-as-facts`. The
+choice is **open until the spike reports**. Until then, step 4 of the
+[plan](plan.md) is held.
+
+| criterion \ approach | Current: a nested fold's per-level changes, turned into key-path edits by a mount layer | View as facts: rules derive flat node facts into a `view:` layer, and the renderer subscribes to that layer |
+|---|---|---|
+| what the lowering makes | one nested fold per view, one level per nested repeat; the mount layer holds the plan and the ordered keys | one deductive rule per template element and per repetition, each concluding node facts |
+| node identity | the key path, kept by the mount layer | a node entity derived deterministically from the data (the view, the element, the row's keys), as a fact |
+| sibling order | the mount layer orders keys | order is a fact of the node, derived from the key or an order attribute |
+| holes | hole values in `Asserted`/`Changed` changes | facts of the node: its text, each attribute |
+| events | an upstream channel, events to commands (still open where bindings live) | facts the applier writes into the channel, which rules turn into commands |
+| what the renderer reads | edits from the mount layer | an ordinary subscription's row deltas over the `view:` layer |
+| what the engine needs | per-level changes from a nested fold (step 1) and generations (step 2) | a channel layer and an ordinary subscription over it; whether generations are still needed is ? for the spike |
+| cost of a small change | one per-level change, one edit | ? for the spike: the node facts a commit re-derives |
+
+**Survives either way:**
+- step 3's repeat rule, which decides which element repeats and keys
+  it, and so which rule or fold level there is;
+- step 6a, `dialog-html` (and a `dialog-tui` later) as appliers;
+- step 7's browser test of an `input` keeping its value and selection
+  across a move.
+
+**Does not survive as written, if facts win:** steps 1, 2, 4 and 5,
+whose engine and mount-layer shapes assume per-level changes and edits.
+

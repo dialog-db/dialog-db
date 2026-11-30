@@ -87,3 +87,16 @@ wrapper.
 
 **Agenda.** The lineage value, from the engine worker. Boundary step S3
 (the driver subscribes through a `Stack`). Where event bindings live.
+
+## 2026-11-30, Designing: step 4 held for a view-as-facts spike
+
+**Decided.** These are the maintainer's words, relayed:
+- `(max ?t)` does not change cardinality; the view only knows the read
+  yields one row.
+- A `dialog-tui` crate is expected beside `dialog-html`, noted and not
+  scheduled.
+
+**Not decided.** A view as facts in a `view:` channel, set beside the
+current approach in direction. Step 4 is held until the engine
+worker's spike, `research/view-as-facts`, reports. Steps 3, 6a and 7
+survive either way.

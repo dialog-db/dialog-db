@@ -1868,10 +1868,11 @@ async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()>
     Ok(())
 }
 
-/// Three labels, read three ways: plainly, one `em` for each; through
-/// `(max ?label)` or `(min ?label)` on the value, one `em` with the
-/// greatest or the least. An elector is the sign the field is one, so
-/// it does not repeat.
+/// Three labels, read three ways. Read plainly, they give one `em` each.
+/// Read through `(max ?label)` or `(min ?label)` on the value, they give
+/// one `em`, with the greatest or the least. The selector does not
+/// redeclare the attribute, which stays many; the view only knows that
+/// the read yields one row, so nothing repeats.
 async fn labels_read(asked: &str) -> Result<String> {
     let notebook = people(
         r#"(assert (todo todo:1 title: "Buy milk"))

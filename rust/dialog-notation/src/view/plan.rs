@@ -831,10 +831,12 @@ fn places(node: &Node, path: Vec<usize>, parent: Option<usize>, into: &mut Vec<P
     }
 }
 
-/// The variables a premise reads under cardinality many: the fields
-/// whose values can be several for one entity. A field read under
-/// cardinality one, or under a pick that chooses one value, is not one;
-/// a field whose cardinality is not written is, as the engine reads it.
+/// The variables a premise reads as a set of rows: the fields whose
+/// values can be several for one entity. A field read under cardinality
+/// one is not one. Nor is a field read through a selector on its value,
+/// `(max ?t)`: the selector does not redeclare the attribute, but the
+/// read yields one row. A field whose cardinality is not written is
+/// read as many, as the engine reads it.
 fn many(premise: &Syntax) -> Vec<String> {
     let Some(operand) = premise.operand() else {
         return Vec::new();
