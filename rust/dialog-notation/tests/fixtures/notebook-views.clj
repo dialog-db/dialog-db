@@ -9,7 +9,9 @@
   (notebook/blocks ?n block: {?k ?b})
   (view ?item [:span {:class "notebook-order__item" :data-block ?b :data-key ?k}]))
 
-; One block's row, its source on it. YAML 359-369.
+; YAML 359-369.
+
+; One block's row, its source on it.
 (query (notebook/block-row ?b notebook: ?n is: ?row)
   (notebook/block ?b notebook: ?n source: ?s)
   (view ?row [:div {:class "notebook-block-row"
@@ -18,9 +20,10 @@
                     :data-notebook ?n
                     :data-source ?s}]))
 
+; YAML 308-331.
+
 ; One notebook: the element reads two hidden row sets, the order and the
-; block rows. Wrapped in <notebook-save> so Cmd/Ctrl+S saves it. YAML
-; 308-331.
+; block rows. Wrapped in <notebook-save> so Cmd/Ctrl+S saves it.
 (query (notebook/ui ?n is: ?ui)
   (notebook/named ?n title: ?title)
   (notebook/order-item ?n is: (distinct ?order))
@@ -46,7 +49,9 @@
           [:div {:class "notebook-order"} ?order]
           [:div {:class "notebook-block-rows"} ?rows]]]]))
 
-; One notebook's link in the index. YAML 343-356.
+; YAML 343-356.
+
+; One notebook's link in the index.
 (query (notebook/index-item ?n is: ?item)
   (notebook/named ?n title: ?title)
   (view ?item

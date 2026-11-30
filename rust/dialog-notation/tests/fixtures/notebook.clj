@@ -30,8 +30,10 @@
 (concept (notebook ?n title: ?title block: {?k ?b})
   ; The notebook's title.
   (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one)
-  ; The notebook's blocks, in document order. `pick: :all` per entry in the
-  ; YAML (line 55), written so the renderer iterates the entries.
+  ; `pick: :all` per entry in the YAML (line 55), written so the renderer
+  ; iterates the entries.
+
+  ; The notebook's blocks, in document order.
   (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
 
 ; The title alone, so a create or a rename writes one field rather than the
@@ -257,11 +259,12 @@
 ; entity the YAML pins it to, `tonk:notebook/index-route`; the design gives
 ; a concept the identity of its attributes and no way to pin one. YAML 392.
 
+; The entity is derived from the route's fields, as the YAML derives a
+; claim's entity from its body, though not by the same hash.
+
 ; The index, `/space/{repo}/notebook`, with no entity: its own route and its
 ; own concept, not the entity route with an optional field. A literal path
 ; wins over `/{*model}` under the router's specificity rules.
-; The entity is derived from the route's fields, as the YAML derives a
-; claim's entity from its body, though not by the same hash.
 (assert (route ?r path: "/notebook" concept: tonk:notebook/index-route)
   (id ?r path: "/notebook" concept: tonk:notebook/index-route))
 
@@ -605,6 +608,7 @@
 
 ; The YAML asserts `notebook` without its title; a write of some fields goes
 ; through a concept that holds only them.
+
 (assert (notebook/blocks id:notebook/scratch block: {"N5" id:notebook/scratch/2}))
 
 (assert (notebook/blocks id:notebook/scratch block: {"N9" id:notebook/scratch/3}))
