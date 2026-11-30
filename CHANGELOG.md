@@ -65,6 +65,27 @@ What this changes for you:
 Why: a notebook can collect to-do records, each with its own collection
 of tags, with the same engine operations for a select and a subscription.
 
+### A quoted form is the form as data, and `[ ]` is the only list
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). Where a value
+stands, `'(todo ?t title: "x")` is the form as data: the value
+`notation/read` gives as the tree of that text, equal to it by content.
+It was the list of what the parentheses held.
+
+What this changes for you:
+
+- `'(1 2 3)` is the form applying `1` to `2 3`, no longer the list
+  `[1 2 3]`, and the two do not match each other. Write every list
+  `[ ]`.
+- A variable in a quoted form is a literal, matched as the form holds it:
+  `'(todo ?t)` is not `'(todo ?u)`, and a pattern does not bind it.
+- `'(a ?x)` with a label, `'(a then: ?x)`, which was refused as a list
+  with a label, is a form.
+- A quote of more than one form is refused with `Error::Refused`.
+
+Why: the maintainer, 2026-11-26: both quotes as a Lisp user expects them,
+and `[ ]` the only spelling of a list (`design/macros/design-quote.md`).
+
 ### The notation supplies its reader to `notation/read`, and a document asks it in a `select`
 
 [#773](https://github.com/dialog-db/dialog-db/pull/773). The engine declares
@@ -584,6 +605,67 @@ What this changes for you:
 Why: #858 ranks `max` and `min` over a listed type by the listing and
 deprecates `top`; the notation does not keep a spelling the engine is
 taking away.
+
+### A rule with a comparison runs its body once for all its fields
+
+[#901](https://github.com/dialog-db/dialog-db/pull/901)
+
+A concept read through one rule takes each field from one run of the
+rule's body only when the body binds at most one row per entity. A
+comparison (`<`, `<=`, `>`, `>=`) or an equality in the body made the
+engine assume it might bind more, so the body ran once per field of the
+head and the fields joined on the entity. A rule that reads a window of
+a sorted list, such as `segment { number, text }` over `message` with
+`?number >= 150` and `?number < 170`, paid for each field of its head
+once more for every other field. Such a body now runs once.
+
+What this changes for you:
+
+- A body that holds comparisons, and equalities with one side a
+  constant or a variable an earlier premise determined, reads about F x
+  N facts for F fields over N rows, where it read F x F x N. A segment of
+  5 fields over 200 messages reads 1,200 rows where it read 6,000.
+- The rows a query answers do not change.
+- `Subscription::counting` and `Subscription::rows_read` are new: a
+  subscription built with `counting()` counts the rows its fact scans give
+  to its evaluations, to compare across polls, a row held by several
+  layers once. One without it counts nothing and pays nothing, and its
+  `rows_read` is `None`.
+
+Why: a comparison only removes rows and an equality with one side known
+adds none, so a body that holds them still binds one row per entity, and
+running it once per field cost the square of what the read needs.
+
+### A commit refuses a rule body that does not compile here
+
+[#903](https://github.com/dialog-db/dialog-db/pull/903)
+
+A rule installed through the API compiles before it is written, but a
+transaction could also write `dialog.rule/source` as a plain fact, and a
+body that is no rule here landed: inert where it was read, and answered
+under `dialog.rule/error`. A commit now judges every rule body it writes,
+bound for the primary or into a layer, and refuses the first that is no
+rule under the entity it is written under. Nothing of the commit is
+written. A body that arrives from elsewhere (a pull, a merge, another
+implementation) is not judged when it arrives: it stays inert where it
+is read, as before.
+
+What this changes for you:
+
+- New: `CommitError::InvalidRule { rule, reason: RuleError }`. A
+  `match` over `CommitError` with no wildcard arm needs one more arm.
+- A commit that writes a `dialog.rule/source` body that is undecodable,
+  ill-typed, in a format this release does not read as it stands, or
+  stored under an entity it does not hash to now fails with it, where
+  it landed before. That includes a body copied from an earlier
+  release's store into a transaction: land such data the way a pull
+  does, or reinstall the rule through the API.
+- A rule that closes a cycle with the rules a branch holds is not
+  refused: that is a property of the rule set, not of the rule, and it
+  is still set aside where it is read.
+
+Why: a rule that would not compile is refused when it is asserted, and
+writing its facts by hand is asserting it.
 
 ### The engine declares `notation/read` and `notation/analyze`, and a dialog crate supplies their code
 
@@ -2616,6 +2698,11 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A commit refusing a rule body that does not compile: nothing stored
+  changes and nothing is rewritten. What a replica already holds stays
+  as it is, inert where it is not a rule here. An older release does
+  not refuse such a write, and what it writes arrives here as before.
+  An embedder runs nothing.
 - A body variable used once is a blank: what a rule hashes changes, so
   a rule with such a variable has another entity, and nothing stored is
   rewritten until the embedder runs the upgrade. A body in format 4 or

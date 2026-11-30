@@ -1,0 +1,34 @@
+From 3fb3c7b413e9c26000ac7e62beb6d0fa82c72d02 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Mon, 30 Nov 2026 17:09:27 +0000
+Subject: [PATCH 3/4] test(query): import FormulaCache in the supplied tests,
+ as clippy asks
+
+---
+ rust/dialog-repository/src/repository/branch/supplied_tests.rs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/rust/dialog-repository/src/repository/branch/supplied_tests.rs b/rust/dialog-repository/src/repository/branch/supplied_tests.rs
+index 3d6207a71..c02f4c7e8 100644
+--- a/rust/dialog-repository/src/repository/branch/supplied_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/supplied_tests.rs
+@@ -23,6 +23,7 @@ use dialog_peer::{Peer, PeerSpace, Session};
+ use dialog_query::attribute::Relation;
+ use dialog_query::concept::query::ConceptQuery;
+ use dialog_query::error::{EvaluationError, TypeError};
++use dialog_query::formula::FormulaCache;
+ use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
+ use dialog_query::supplied::{
+     Facts, NotationAnalyze, NotationAnalyzeQuery, NotationRead, NotationReadQuery, Output,
+@@ -441,7 +442,7 @@ async fn it_keeps_no_more_texts_than_its_bound() -> Result<()> {
+     // Apart from the formula cache the environment holds for formulas
+     // marked cached, so a text per keystroke lets go of none of theirs.
+     assert!(
+-        dialog_query::formula::FormulaCache::of(&session).is_empty(),
++        FormulaCache::of(&session).is_empty(),
+         "no text is kept in the formula cache"
+     );
+     Ok(())
+-- 
+2.43.0
+

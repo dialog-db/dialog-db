@@ -6,7 +6,9 @@
 - A backtick is the form as data, with `~?x` replaced by the value `?x` is bound to, and `~@` splicing if it comes for free.
 - `[ ]` is the only spelling of a list.
 
-The type, the coordinating session's call, which he delegated: a quoted form is the value `notation/read` gives for that text. Not built; this note is what building it has to settle.
+The type, the coordinating session's call, which he delegated: a quoted form is the value `notation/read` gives for that text.
+
+**Built, 2026-11-30**, the quote alone (`'`), from #911's change to the walker and nothing else of #911: `compile.rs` (`shape`) takes a quoted form where a value stands to the form's own value, `Syntax::value`. Pinned by `it_reads_a_quoted_form_as_the_form_as_data` (`tests/notation.rs`): a quoted form kept joins `notation/read`'s tree of the same text; its `?t` is literal; `'(1 2 3)` and `[1 2 3]` do not match each other; a quote holds one form. The syntax-quote, a backtick with `~`, is not built.
 
 ## What changes from today
 
@@ -15,7 +17,7 @@ The type, the coordinating session's call, which he delegated: a quoted form is 
 - **`'(1 2 3)` is a form,** the application of `1` to `2 3`, as data. It is not the list `[1 2 3]`, and the two are not equal: the form is a map node, `{:type :application :operator … :operand …}` (`Syntax::value`), and the list is a list. A Lisp has them equal because its code is lists. Here code is a tree of maps, so they cannot be.
 - **`'(1 ?x)` matches nothing it matched.** `?x` in it is a variable node, a literal, so it equals only a form that holds that variable by that name.
 
-To migrate, every list written `'( )` becomes `[ ]`. There are 16 in `tests/notation.rs` and none in the fixtures or the prelude. A quoted form where a list is expected is refused, naming `[ ]`.
+To migrate, every list written `'( )` becomes `[ ]`. Done for the tests that took `'( )` apart as a list (`it_keeps_a_list_and_takes_it_apart_by_its_first_items`, and the kept tuple of `syntax.form`): they say `[ ]` alone now, inverted, not deleted. The fixtures and the prelude had none. A quoted form where a list is matched is no error: it is a form, and matches no list.
 
 ## The value a quoted form is
 

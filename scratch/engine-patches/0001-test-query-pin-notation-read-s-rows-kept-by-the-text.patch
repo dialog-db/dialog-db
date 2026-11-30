@@ -1,0 +1,221 @@
+From 94f9b9a85f79adf50f625b75c913afb95d88a229 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Mon, 30 Nov 2026 16:19:23 +0000
+Subject: [PATCH 1/4] test(query): pin notation/read's rows kept by the text,
+ bounded, apart from the formula cache
+
+A second evaluation of one text, and a second note holding it, read it
+once; two texts share no rows; a reader supplied after another reads
+again; a failure is not kept; one text past the bound lets the oldest
+go, and the formula cache holds none of them. Written against the bound
+the next commit declares, so this commit does not build alone.
+---
+ .../src/repository/branch/supplied_tests.rs   | 185 +++++++++++++++++-
+ 1 file changed, 184 insertions(+), 1 deletion(-)
+
+diff --git a/rust/dialog-repository/src/repository/branch/supplied_tests.rs b/rust/dialog-repository/src/repository/branch/supplied_tests.rs
+index 624c9f8aa..17511fd11 100644
+--- a/rust/dialog-repository/src/repository/branch/supplied_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/supplied_tests.rs
+@@ -26,7 +26,7 @@ use dialog_query::error::{EvaluationError, TypeError};
+ use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
+ use dialog_query::supplied::{
+     Facts, NotationAnalyze, NotationAnalyzeQuery, NotationRead, NotationReadQuery, Output,
+-    Selected, supply_analyze, supply_read,
++    READ_CACHE_CAPACITY, Selected, supply_analyze, supply_read,
+ };
+ use dialog_query::{
+     ConceptDescriptor, DeductiveRule, DeductiveRuleDescriptor, FormulaQuery, InductiveRule,
+@@ -269,6 +269,189 @@ async fn it_asks_the_reader_the_environment_holds() -> Result<()> {
+     Ok(())
+ }
+ 
++/// A reader that takes each word of a text for a form, as [`Words`]
++/// does, and counts the texts it is asked to read.
++#[derive(Debug, Default)]
++struct Counted {
++    read: AtomicUsize,
++}
++
++impl NotationRead for Counted {
++    fn read(&self, text: &str) -> Result<Vec<Output>, EvaluationError> {
++        self.read.fetch_add(1, Ordering::SeqCst);
++        if text.contains("unreadable") {
++            return Err(EvaluationError::Store(format!("cannot read {text}")));
++        }
++        Words.read(text)
++    }
++}
++
++/// The trees `notation/read` of the constant `text` answers on
++/// `branch`, asked alone.
++async fn read_constant<S: PeerSpace>(
++    branch: &Branch,
++    session: &Peer<S, Session>,
++    text: &str,
++) -> Result<Vec<PremiseRow>, EvaluationError> {
++    let mut terms = Parameters::new();
++    terms.insert("text".into(), Term::Constant(self::text(text)));
++    terms.insert("tree".into(), Term::var("tree"));
++    let premise = Premise::Assert(Proposition::Formula(FormulaQuery::NotationRead(
++        NotationReadQuery::new(terms).map_err(|error| EvaluationError::Store(error.to_string()))?,
++    )));
++    let query = PremiseQuery::new(vec![premise], ["tree"])
++        .map_err(|error| EvaluationError::Store(error.to_string()))?;
++    branch
++        .query()
++        .select(query)
++        .perform(session)
++        .try_vec()
++        .await
++}
++
++/// The trees a premise query asking `notation/read` of every note's
++/// text answers on `branch`, each beside its note.
++async fn trees<S: PeerSpace>(
++    branch: &Branch,
++    session: &Peer<S, Session>,
++) -> Result<Vec<(Entity, Value)>> {
++    let query = PremiseQuery::new(vec![texts(), read_premise("tree")?], ["out"])?.this("this")?;
++    let rows = branch
++        .query()
++        .select(query)
++        .perform(session)
++        .try_vec()
++        .await?;
++    Ok(outs(&rows))
++}
++
++/// What the reader gives for a text is kept by the text, in the formula
++/// cache the environment holds: a second evaluation over the same texts,
++/// and a second note holding a text already read, call the reader for no
++/// text again; two different texts share no rows, each read once.
++#[dialog_common::test]
++async fn it_reads_each_text_once_and_keeps_its_rows_by_the_text() -> Result<()> {
++    let (session, peer) = test_session_with_peer().await;
++    let reader = Arc::new(Counted::default());
++    supply_read(&session, reader.clone());
++    let repo = test_repo(&session, &peer).await;
++    let branch = repo.branch("main").open().perform(&session).await?;
++    let (a, b, c): (Entity, Entity, Entity) = ("id:a".parse()?, "id:b".parse()?, "id:c".parse()?);
++    write(&branch, &session, the!("note/text"), &a, "hello there").await?;
++    write(&branch, &session, the!("note/text"), &b, "other words").await?;
++    let first = trees(&branch, &session).await?;
++    assert_eq!(
++        first,
++        vec![
++            (a.clone(), text("hello")),
++            (a.clone(), text("there")),
++            (b.clone(), text("other")),
++            (b.clone(), text("words")),
++        ],
++        "two texts, each its own rows"
++    );
++    assert_eq!(reader.read.load(Ordering::SeqCst), 2, "each text read once");
++
++    assert_eq!(trees(&branch, &session).await?, first);
++    assert_eq!(
++        reader.read.load(Ordering::SeqCst),
++        2,
++        "evaluated again, nothing read again"
++    );
++
++    write(&branch, &session, the!("note/text"), &c, "hello there").await?;
++    let third = trees(&branch, &session).await?;
++    assert!(third.contains(&(c.clone(), text("hello"))), "{third:?}");
++    assert_eq!(
++        reader.read.load(Ordering::SeqCst),
++        2,
++        "a text read before is not read again for another note"
++    );
++    Ok(())
++}
++
++/// Supplying another reader lets go of what the one before read: the
++/// next evaluation reads every text through the new one.
++#[dialog_common::test]
++async fn it_reads_through_a_reader_supplied_after_another() -> Result<()> {
++    let (session, peer) = test_session_with_peer().await;
++    let before = Arc::new(Counted::default());
++    supply_read(&session, before.clone());
++    let repo = test_repo(&session, &peer).await;
++    let branch = repo.branch("main").open().perform(&session).await?;
++    let a: Entity = "id:a".parse()?;
++    write(&branch, &session, the!("note/text"), &a, "hello").await?;
++    trees(&branch, &session).await?;
++    let after = Arc::new(Counted::default());
++    supply_read(&session, after.clone());
++    trees(&branch, &session).await?;
++    assert_eq!(
++        (
++            before.read.load(Ordering::SeqCst),
++            after.read.load(Ordering::SeqCst)
++        ),
++        (1, 1)
++    );
++    Ok(())
++}
++
++/// A text the reader fails on is not kept: asked again, it is read
++/// again, and fails again, naming what failed.
++#[dialog_common::test]
++async fn it_keeps_no_failure_of_the_reader() -> Result<()> {
++    let (session, peer) = test_session_with_peer().await;
++    let reader = Arc::new(Counted::default());
++    supply_read(&session, reader.clone());
++    let repo = test_repo(&session, &peer).await;
++    let branch = repo.branch("main").open().perform(&session).await?;
++    for _ in 0..2 {
++        let failed = read_constant(&branch, &session, "an unreadable text").await;
++        assert!(
++            matches!(&failed, Err(EvaluationError::Store(why)) if why.contains("unreadable")),
++            "{failed:?}"
++        );
++    }
++    assert_eq!(reader.read.load(Ordering::SeqCst), 2, "read each time");
++    Ok(())
++}
++
++/// The texts kept are bounded, [`READ_CACHE_CAPACITY`] of them: one more
++/// lets go of the oldest no evaluation has asked for since, which is read
++/// again when asked, while the newest is still kept. They are kept apart
++/// from the formula cache, which holds none of them.
++#[dialog_common::test]
++async fn it_keeps_no_more_texts_than_its_bound() -> Result<()> {
++    let (session, peer) = test_session_with_peer().await;
++    let reader = Arc::new(Counted::default());
++    supply_read(&session, reader.clone());
++    let repo = test_repo(&session, &peer).await;
++    let branch = repo.branch("main").open().perform(&session).await?;
++    for n in 0..=READ_CACHE_CAPACITY {
++        read_constant(&branch, &session, &format!("text {n}")).await?;
++    }
++    let read = READ_CACHE_CAPACITY + 1;
++    assert_eq!(reader.read.load(Ordering::SeqCst), read);
++    read_constant(&branch, &session, &format!("text {READ_CACHE_CAPACITY}")).await?;
++    assert_eq!(
++        reader.read.load(Ordering::SeqCst),
++        read,
++        "the newest is kept"
++    );
++    read_constant(&branch, &session, "text 0").await?;
++    assert_eq!(
++        reader.read.load(Ordering::SeqCst),
++        read + 1,
++        "the oldest was let go"
++    );
++    // Apart from the formula cache the environment holds for formulas
++    // marked cached, so a text per keystroke lets go of none of theirs.
++    assert!(
++        dialog_query::formula::FormulaCache::of(&session).is_empty(),
++        "no text is kept in the formula cache"
++    );
++    Ok(())
++}
++
+ /// A premise asking a declared formula in an environment that holds no
+ /// implementation of it fails the query, naming the formula: never a
+ /// query that answers nothing, with a text to read or with none. So does
+-- 
+2.43.0
+
