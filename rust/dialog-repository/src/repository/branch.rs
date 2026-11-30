@@ -141,6 +141,8 @@ mod storable_rule_tests;
 #[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
+mod supplied_tests;
+#[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
 mod undecodable_tests;
