@@ -36,7 +36,7 @@ use dialog_corpus::Entity;
 use crate::concept::Conclusion;
 use crate::corpus::Value;
 use crate::error::{EvaluationError, TypeError};
-use crate::reduce::{Reduce, group_key};
+use crate::reduce::{Reduce, ReduceEntry, group_key};
 use crate::selection::{Binding, Match, Selection};
 use crate::try_stream;
 use crate::types::Any;
@@ -108,10 +108,16 @@ impl<G, Q> Fold<G, Q> {
     /// pattern names a variable that is neither a grouping field nor an
     /// aggregate's, or holds a blank; and with
     /// [`TypeError::ProjectionWithoutIdentity`] when it names an
-    /// aggregate with no identity ([`Aggregator::has_identity`]), which a
-    /// group with no inputs has no value for, so that group would drop
-    /// out of whatever collects the projection. Use `count`, `sum` or
-    /// `distinct` (which gives an empty list) there.
+    /// aggregate with no identity ([`Aggregator::has_identity`]) over a
+    /// variable the groups query does not bind ([`Application::binds`]):
+    /// a group with no input rows has no value for it, and would drop out
+    /// of whatever collects the projection. Use `count`, `sum` or
+    /// `distinct` (which gives an empty list) there. Over a variable the
+    /// groups query binds, such an aggregate carries a scalar of the
+    /// group (`min(?title)`, the title the group row binds), since a
+    /// group with no input rows keeps its group row's bindings. Where
+    /// the groups query cannot say what it binds, every aggregate with no
+    /// identity is refused.
     ///
     /// A group whose grouping field the pattern names is absent has the
     /// projection absent, as a pattern is built nowhere it names an
@@ -122,7 +128,10 @@ impl<G, Q> Fold<G, Q> {
         mut self,
         field: impl Into<String>,
         pattern: impl Into<Pattern>,
-    ) -> Result<Self, TypeError> {
+    ) -> Result<Self, TypeError>
+    where
+        G: Application,
+    {
         let field = field.into();
         let pattern = pattern.into();
         let bound: Vec<&str> = self
@@ -151,13 +160,18 @@ impl<G, Q> Fold<G, Q> {
                 field,
             });
         }
+        // An aggregate with no identity is absent for a group with no
+        // input rows, unless its input is bound by the group row itself,
+        // which such a group keeps (see `fold_groups`).
+        let grouped = self.groups.binds();
+        let kept = |entry: &ReduceEntry| match (&grouped, entry.input.name()) {
+            (Some(grouped), Some(input)) => grouped.contains(&input),
+            _ => false,
+        };
         for variable in pattern.variables() {
-            if let Some(entry) = self
-                .reduce
-                .entries
-                .iter()
-                .find(|entry| entry.field == variable && !entry.aggregator.has_identity())
-            {
+            if let Some(entry) = self.reduce.entries.iter().find(|entry| {
+                entry.field == variable && !entry.aggregator.has_identity() && !kept(entry)
+            }) {
                 return Err(TypeError::ProjectionWithoutIdentity {
                     field,
                     aggregate: entry.field.clone(),
@@ -331,6 +345,24 @@ where
                 .map_err(|_| EvaluationError::Store("the ungrouped entity".into()))?,
         };
         Ok(FoldConclusion { this, values })
+    }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        let mut names: Vec<&str> = self
+            .reduce
+            .groups
+            .iter()
+            .map(String::as_str)
+            .chain(self.reduce.entries.iter().map(|entry| entry.field.as_str()))
+            .collect();
+        if let Some(name) = self
+            .projection
+            .as_deref()
+            .and_then(|(field, _)| field.name())
+        {
+            names.push(name);
+        }
+        Some(names)
     }
 
     /// Each grouping field and fold bound to its value, absent where
@@ -534,6 +566,145 @@ mod tests {
             ),
             "{blank:?}"
         );
+        Ok(())
+    }
+
+    /// Each to-do's title, and how many tags it has: the title is
+    /// `min(?title)`, bound by the groups query.
+    fn titled() -> Fold<AttributeQuery, AttributeQuery> {
+        Fold::new(
+            read(Term::from(the!("todo/title")), "t", "title", "c1"),
+            read(Term::from(the!("todo/tag")), "t", "g", "c2"),
+            Reduce::new(
+                vec!["t".into()],
+                vec![
+                    ReduceEntry::new("name", Aggregator::Min, Term::var("title")),
+                    ReduceEntry::new("tags", Aggregator::Count, Term::var("g")),
+                ],
+            ),
+        )
+    }
+
+    /// A projection may name an aggregate with no identity whose input
+    /// the groups query binds: a group with no input rows keeps its group
+    /// row's bindings, so `min(?title)` is present for it. The to-do with
+    /// no tag has its card, with its title.
+    #[dialog_common::test]
+    async fn it_projects_the_min_of_a_variable_the_groups_query_binds() -> Result<()> {
+        let (operator, branch, one, two) = todos().await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let card = MapPattern::new([
+            (Value::String("id".into()), Term::<Any>::var("t").into()),
+            (
+                Value::String("title".into()),
+                Term::<Any>::var("name").into(),
+            ),
+        ])?;
+        let rows = titled()
+            .with_projection("card", card)?
+            .perform(&source)
+            .try_vec()
+            .await?;
+        let cards: BTreeMap<_, _> = rows
+            .iter()
+            .map(|row| (row.this().clone(), row.get("card").cloned()))
+            .collect();
+        let card = |id: &Entity, title: &str| -> Result<Option<Value>> {
+            Ok(Some(Value::Composite(Composite::map([
+                (Value::String("id".into()), Value::Entity(id.clone())),
+                (Value::String("title".into()), Value::String(title.into())),
+            ])?)))
+        };
+        assert_eq!(
+            cards,
+            BTreeMap::from([
+                (one.clone(), card(&one, "Buy milk")?),
+                (two.clone(), card(&two, "Call mum")?),
+            ])
+        );
+        Ok(())
+    }
+
+    /// A groups query that cannot say what it binds: an attribute query
+    /// that hides its terms.
+    #[derive(Clone, Debug)]
+    struct Opaque(AttributeQuery);
+
+    impl Application for Opaque {
+        type Conclusion = crate::Claim;
+
+        fn evaluate<'a, Env, M: Selection + 'a>(
+            self,
+            selection: M,
+            env: &'a Env,
+        ) -> impl Selection + 'a
+        where
+            Env: crate::Scope<'a>,
+        {
+            Application::evaluate(self.0, selection, env)
+        }
+
+        fn realize(&self, input: Match) -> Result<crate::Claim, EvaluationError> {
+            self.0.realize(input)
+        }
+    }
+
+    /// Where the groups query cannot say what it binds, a projection over
+    /// any aggregate with no identity is refused, whichever query binds
+    /// its input; one with an identity is taken.
+    #[dialog_common::test]
+    fn it_refuses_every_aggregate_with_no_identity_when_the_groups_query_cannot_say() -> Result<()>
+    {
+        for input in ["title", "g"] {
+            let fold = Fold::new(
+                Opaque(read(Term::from(the!("todo/title")), "t", "title", "c1")),
+                read(Term::from(the!("todo/tag")), "t", "g", "c2"),
+                Reduce::new(
+                    vec!["t".into()],
+                    vec![
+                        ReduceEntry::new("name", Aggregator::Min, Term::var(input)),
+                        ReduceEntry::new("tags", Aggregator::Count, Term::var("g")),
+                    ],
+                ),
+            );
+            let refused = fold
+                .clone()
+                .with_projection("card", Term::<Any>::var("name"));
+            assert!(
+                matches!(
+                    &refused,
+                    Err(TypeError::ProjectionWithoutIdentity { field, aggregate, aggregator: Aggregator::Min })
+                        if field == "card" && aggregate == "name"
+                ),
+                "{input}: {refused:?}"
+            );
+            assert!(
+                fold.with_projection("card", Term::<Any>::var("tags"))
+                    .is_ok()
+            );
+        }
+        Ok(())
+    }
+
+    /// What each query says it binds: an attribute query its variables,
+    /// a fold its grouping fields, its aggregates and its projection.
+    #[dialog_common::test]
+    fn it_says_what_each_query_binds() -> Result<()> {
+        let query = read(Term::from(the!("todo/title")), "t", "title", "c1");
+        let mut bound = query
+            .binds()
+            .map(|names| names.into_iter().collect::<Vec<_>>());
+        if let Some(names) = bound.as_mut() {
+            names.sort();
+        }
+        assert_eq!(bound, Some(vec!["c1", "t", "title"]));
+        let fold = titled().with_projection("card", Term::<Any>::var("name"))?;
+        let mut bound = fold.binds();
+        if let Some(names) = bound.as_mut() {
+            names.sort();
+        }
+        assert_eq!(bound, Some(vec!["card", "name", "t", "tags"]));
+        assert_eq!(Opaque(query).binds(), None);
         Ok(())
     }
 

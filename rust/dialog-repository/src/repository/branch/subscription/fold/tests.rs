@@ -99,38 +99,29 @@ async fn it_keeps_cards_with_their_own_tags_in_each_notebook() -> anyhow::Result
         .perform(&operator)
         .await?;
 
-    // A to-do's notebook and title are grouping fields, which both
-    // queries bind: a projection may name a grouping field, but not an
-    // aggregate with no identity such as `min`.
-    let todos = |tagged: bool| -> anyhow::Result<ConceptQuery> {
-        let mut with = serde_json::json!({
-            "notebook": { "the": "todo/notebook", "as": "entity:" },
-            "title": { "the": "todo/title", "as": "text:" }
-        });
-        let mut terms = Parameters::new();
-        terms.insert("this".into(), Term::var("t"));
-        terms.insert("notebook".into(), Term::var("notebook"));
-        terms.insert("title".into(), Term::var("title"));
-        if tagged {
-            with["tag"] =
-                serde_json::json!({ "the": "todo/tag", "as": "text:", "cardinality": "many" });
-            terms.insert("tag".into(), Term::var("tag"));
-        }
-        Ok(ConceptQuery {
-            predicate: serde_json::from_value(serde_json::json!({ "with": with }))?,
-            terms,
-        })
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("t"));
+    terms.insert("notebook".into(), Term::var("member-of"));
+    terms.insert("title".into(), Term::var("todo-title"));
+    let todos = ConceptQuery {
+        predicate: serde_json::from_value(serde_json::json!({
+            "with": {
+                "notebook": { "the": "todo/notebook", "as": "entity:" },
+                "title": { "the": "todo/title", "as": "text:" }
+            }
+        }))?,
+        terms,
     };
     let cards = Fold::new(
-        todos(false)?,
-        todos(true)?,
+        todos,
+        read(Term::from(the!("todo/tag")), "tag", "cause"),
         Reduce::new(
-            vec!["t".into(), "notebook".into(), "title".into()],
-            vec![ReduceEntry::new(
-                "tags",
-                Aggregator::Distinct,
-                Term::var("tag"),
-            )],
+            vec!["t".into()],
+            vec![
+                ReduceEntry::new("notebook", Aggregator::Min, Term::var("member-of")),
+                ReduceEntry::new("title", Aggregator::Min, Term::var("todo-title")),
+                ReduceEntry::new("tags", Aggregator::Distinct, Term::var("tag")),
+            ],
         ),
     )
     .with_projection(

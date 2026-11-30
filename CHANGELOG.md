@@ -28,11 +28,18 @@ What this changes for you:
   (`TypeError::ProjectionField`), a pattern naming a variable the fold's
   rows do not bind, or a blank (`TypeError::ProjectionVariable`), and a
   pattern naming an aggregate with no identity, `min`, `max`, `avg`,
-  `last` or `top` (`TypeError::ProjectionWithoutIdentity`): a group with
-  no inputs has no value for it, and would drop out of the fold that
-  collects the projection. A group whose grouping field the pattern
-  names is absent has the projection absent, and the other groups fold
-  as before.
+  `last` or `top`, over a variable the groups query does not bind
+  (`TypeError::ProjectionWithoutIdentity`): a group with no inputs has
+  no value for it, and would drop out of the fold that collects the
+  projection. Over a variable the groups query binds, such an aggregate
+  carries a scalar of the group, as `min(?title)` carries a to-do's
+  title, present also for a to-do with no inputs. A group whose grouping
+  field the pattern names is absent has the projection absent, and the
+  other groups fold as before.
+- `Application::binds` says which variables a query's rows bind, where
+  the query can say: attribute, concept and premise queries and folds
+  do. A fold over a groups query that cannot say refuses every
+  aggregate with no identity in a projection.
 - `Branch::subscribe_nested_fold` and `Stack::nested_fold_subscription`
   maintain both levels. The Stack form reads the stack's layers, as
   `Stack::fold_subscription` does; the Branch form reads the branch.
