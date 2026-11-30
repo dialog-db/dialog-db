@@ -51,6 +51,32 @@ What this changes for you:
 Why: a notebook can collect to-do records, each with its own collection
 of tags, with the same engine operations for a select and a subscription.
 
+### A write under cardinality one through a stack succeeds what a rule in its own layer derives
+
+A write under cardinality one succeeds what a read of its cell returns,
+and a read returns the newest of the cell's stored claims and the values
+rules derive into it. A commit asks once per relation whether any rule
+derives it, and only reads the derived values when one does. That
+question read the primary's tree, its overlays and the staged layers,
+not the stack's memory layers, so a rule held only in a stack's own
+layer, `session:`, was taken for no rule. A write over a value it
+derived, newer than a stored claim, elected the stored claim and
+retracted it, though no read returned that claim. The commit now asks
+the stack's memory layers too, as a read of the relation does.
+
+What this changes for you:
+
+- A cardinality-one write through a stack, into a cell a rule in one of
+  the stack's memory layers derives, retracts no stored claim older than
+  the derived value. It used to retract the newest stored claim.
+- A rule written `.at(session_layer())` is pinned as the stack's alone:
+  its body is not in the tree, it derives for that stack's queries and
+  subscriptions, and a second stack or a second replica after a sync
+  sees none of it. That was so before; the tests are new.
+
+Why: a write's meaning should not depend on where the rule deriving the
+cell is held.
+
 ### A rule with a comparison runs its body once for all its fields
 
 [#901](https://github.com/dialog-db/dialog-db/pull/901)
@@ -1968,6 +1994,11 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A write through a stack succeeding what a rule in its own layer
+  derives: nothing stored is rewritten and no identity moves. A claim a
+  build before this one retracted this way stays retracted, and such a
+  build still retracts it, so replicas running both can differ in what
+  such a write keeps. An embedder runs nothing.
 - A commit refusing a rule body that does not compile: nothing stored
   changes and nothing is rewritten. What a replica already holds stays
   as it is, inert where it is not a rule here. An older release does
