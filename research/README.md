@@ -46,6 +46,10 @@ runs, in the journal's "Where things stand"; they change together.
 
 ## Topics
 
+- [A view as facts](view-as-facts.md): **Exploring.** A rendered view as
+  flat facts that rules derive, one set per node, read by an ordinary
+  subscription whose rows are the edits, instead of a nested fold that
+  reports changes level by level.
 - [Graph queries](graph-queries.md): **Proposed.** A concept's entity field
   names the concept it points to, so a concept describes a graph, a query
   returns it and a subscription follows changes anywhere in it.
