@@ -1738,3 +1738,120 @@ async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> 
     );
     Ok(())
 }
+
+/// To-dos by authors who are entities with a name each, a field written
+/// with no cardinality, and a title read as one where two are stored.
+const PEOPLE: &str = r#"
+    (concept (todo ?t title: ?title)
+      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+    (concept (todo/by ?t author: ?a)
+      (xyz.todo/by of: ?t is: ?a as: :entity cardinality: :many))
+    (concept (person ?p name: ?name)
+      (xyz.person/name of: ?p is: ?name as: :text cardinality: :one))
+    (concept (todo/label ?t label: ?label)
+      (xyz.todo/label of: ?t is: ?label as: :text cardinality: :many))
+    (concept (todo/titles ?t title: ?title)
+      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :many))
+
+    ; The author is another entity, and the span shows its name.
+    (query (todo/credits ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/by ?t author: ?a)
+      (person ?a name: ?name)
+      (view ?line [:li ?title [:span ?name]]))
+
+    ; A label read by its line, its cardinality not written.
+    (query (todo/labels ?t is: ?line)
+      (todo ?t title: ?title)
+      (xyz.todo/label of: ?t is: ?label as: :text)
+      (view ?line [:li ?title [:em ?label]]))"#;
+
+async fn people(text: &str) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(
+        &mut notebook,
+        &dialog_notation::read(PEOPLE)?
+            .iter()
+            .filter(|form| form.head() == Some("concept"))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .await?;
+    write(&mut notebook, text).await?;
+    Ok(notebook)
+}
+
+/// Two authors, each an entity with its own name: two `span`s, each
+/// with its author's name, never every name under every author. The
+/// repeat is of the author, so two authors of one name are two `span`s.
+#[dialog_common::test]
+async fn it_repeats_a_span_per_author_entity_with_its_own_name() -> Result<()> {
+    let notebook = people(
+        r#"(assert (todo todo:1 title: "Buy milk"))
+           (assert (todo/by todo:1 author: person:1))
+           (assert (todo/by todo:1 author: person:2))
+           (assert (todo/by todo:1 author: person:3))
+           (assert (person person:1 name: "Ann"))
+           (assert (person person:2 name: "Bob"))
+           (assert (person person:3 name: "Ann"))"#,
+    )
+    .await?;
+    let plan = plan_of(&[PEOPLE], "(select (todo/credits ?t is: ?line))")?;
+    let mut view = Driven::new(&notebook, plan, None, How::Subscribed).await?;
+    view.step(&notebook).await?;
+    assert_eq!(
+        view.tree.hiccup(),
+        r#"[:li "Buy milk" [:span "Ann"] [:span "Bob"] [:span "Ann"]]"#
+    );
+    Ok(())
+}
+
+/// A field whose cardinality is not written, which only a line read in
+/// a query can be (a concept writes one), is read as many, as the
+/// engine reads it: two labels are two `em`s.
+#[dialog_common::test]
+async fn it_repeats_a_field_whose_cardinality_is_not_written() -> Result<()> {
+    let notebook = people(
+        r#"(assert (todo todo:1 title: "Buy milk"))
+           (assert (todo/label todo:1 label: "home"))
+           (assert (todo/label todo:1 label: "soon"))"#,
+    )
+    .await?;
+    let plan = plan_of(&[PEOPLE], "(select (todo/labels ?t is: ?line))")?;
+    let mut view = Driven::new(&notebook, plan, None, How::Subscribed).await?;
+    view.step(&notebook).await?;
+    assert_eq!(
+        view.tree.hiccup(),
+        r#"[:li "Buy milk" [:em "home"] [:em "soon"]]"#
+    );
+    Ok(())
+}
+
+/// A field read under cardinality one where the store holds two values
+/// (written through a concept that reads it as many): the read gives
+/// one, the cell's newest claim, so the view shows one `li` with one
+/// title. Which of two claims of one commit is the newer is the engine's
+/// to say, not the view's.
+#[dialog_common::test]
+async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
+    let notebook = people(
+        r#"(assert (todo/titles todo:1 title: "Buy milk"))
+           (assert (todo/titles todo:1 title: "Buy bread"))
+           (assert (todo/label todo:1 label: "home"))"#,
+    )
+    .await?;
+    let plan = plan_of(&[PEOPLE], "(select (todo/labels ?t is: ?line))")?;
+    let mut view = Driven::new(&notebook, plan, None, How::Subscribed).await?;
+    view.step(&notebook).await?;
+    let shown = view.tree.hiccup();
+    assert!(
+        [
+            r#"[:li "Buy milk" [:em "home"]]"#,
+            r#"[:li "Buy bread" [:em "home"]]"#
+        ]
+        .contains(&shown.as_str()),
+        "{shown}"
+    );
+    Ok(())
+}
