@@ -66,9 +66,9 @@ pub struct DeductiveRule {
     /// concept's own rule, a selecting rule), taken on first ask: such a
     /// rule is built for every concept a query reads and is rarely
     /// stored, so its compile does not pay for a spelling it may never
-    /// need. A rule its writer compiles has its spelling in its
-    /// analysis, and leaves this untaken.
-    deferred: Memo<Option<Arc<Identity>>>,
+    /// need. `None` for a rule its writer compiles, whose spelling is
+    /// in its analysis: it allocates no cell it would never fill.
+    deferred: Option<Memo<Option<Arc<Identity>>>>,
     /// For a rule re-headed onto one attribute of a source rule's head:
     /// the source rule and which of its operands this head projects, so
     /// every head of the source shares one evaluation of its body.
@@ -91,10 +91,13 @@ impl Compile for DeductiveRule {
     const KIND: RuleKind = RuleKind::Deductive;
 
     fn from_analysis(analysis: AnalyzedRule) -> Self {
+        // Only a rule compiled without its spelling takes one later, so
+        // only such a rule pays for the cell that keeps it.
+        let deferred = analysis.canonical.is_none().then(Memo::default);
         DeductiveRule {
             analysis: Arc::new(analysis),
             identity: Memo::default(),
-            deferred: Memo::default(),
+            deferred,
             origin: None,
         }
     }
@@ -103,7 +106,7 @@ impl Compile for DeductiveRule {
         DeductiveRule {
             analysis: Arc::new(AnalyzedRule::in_progress(conclusion, premises)),
             identity: Memo::default(),
-            deferred: Memo::default(),
+            deferred: None,
             origin: None,
         }
     }
@@ -477,6 +480,7 @@ impl DeductiveRule {
             return Some(identity);
         }
         self.deferred
+            .as_ref()?
             .get_or_init(|| {
                 let analysis = &self.analysis;
                 let reduce: Vec<(String, ReduceSpec)> = analysis
@@ -495,7 +499,7 @@ impl DeductiveRule {
     /// Whether the rule's deferred spelling was taken.
     #[cfg(test)]
     pub(crate) fn spelled(&self) -> bool {
-        self.deferred.is_set()
+        self.deferred.as_ref().is_some_and(Memo::is_set)
     }
 
     /// The rule's identity, spelling it canonically first if it was not
