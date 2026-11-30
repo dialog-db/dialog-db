@@ -54,3 +54,19 @@ session added an epoch beside the counter, recorded as its addition and
 not his. The applier owns focus and selection across a move ("Specifically
 selection and is something I'd like to retain"). Plan step 7's test
 stands.
+
+## 2026-11-30, Designing: corrections on generations, cardinality and depth
+
+**Decided.** These are the maintainer's corrections, relayed:
+- A subscription is identified by the hash of its query. The epoch is
+  struck.
+- A reopened consumer gets the snapshot with the current generation.
+- "We should always know cardinality."
+- One fold takes any depth, and the lowering makes the levels.
+
+**Learned.** A view reads cardinality from the lowered premise. A
+concept or command line must write it. A line read directly in a query
+may leave it out, and is read as many. No place leaves it unknown, so
+the default stays, pinned by a test, and nothing is refused. Step 3's
+tests are written as authors write: lines with `cardinality:`, and no
+wrapper.

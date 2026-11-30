@@ -30,10 +30,15 @@ hold state for subscription so we can send it to new subscribers".
   subscription sends the full state it already holds, at its current
   generation. A failed batch reseeds the same way. This replaces
   `Reset` from `c2a744b`.
-- The coordinating session added, provisionally and not on the
-  maintainer's word, a random epoch that names the subscription beside
-  the counter. Without it, a receiver that outlives a restarted
-  producer could match a new subscription's counter by accident. It
-  stands unless he objects.
+- **Corrected by the maintainer, 2026-11-30:** "I imagined new
+  consumer when subscribing gets full snapshot ... and along with it a
+  generation number ... re-opening subscription would get generation 7
+  and not 0 hence next broadcast of 8 would land just fine.
+  Subscription should be identified by hash of the query you subscribe
+  to not a some random ID."
+  - The epoch is struck.
+  - A subscription is identified by the hash of its query.
+  - The snapshot a new or reopened consumer receives carries the
+    current generation, so the next broadcast follows on from it.
 - A delta from an older generation is not offered. The subscription
   retains one answer, and resubscribing is the recovery.

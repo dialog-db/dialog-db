@@ -5,7 +5,9 @@ main; **[mount]** goes in the notation's view module; **[applier]** is
 per target. No step is built yet.
 
 1. **[engine] Per-level changes from a standing nested fold**, on top
-   of `feat/nested-fold`. Each level declares its key, the row's
+   of `feat/nested-fold`. One fold takes any depth. The lowering makes
+   as many levels as the template has nested repeats, and an author
+   never spells levels. Each level declares its key, the row's
    entity, and its other grouping fields are the row's holes. A change
    is one of:
    - `Asserted`: the parent key path, the key, and the record;
@@ -22,11 +24,14 @@ per target. No step is built yet.
      found this one holds: three levels equal a fresh select through an
      author added, a shared author renamed, a move and a removal.
 2. **[engine] Generations** (decided, see
-   [design-generation](design-generation.md)). A counter from 0 per
-   subscription and an epoch. Every batch names `from` and `to`. A
-   resubscribe, or a failed batch, sends the held full state. Tests:
+   [design-generation](design-generation.md)). A subscription is
+   identified by the hash of its query and counts its broadcasts from 0.
+   Every batch names `from` and `to`. A new or reopened consumer, or a
+   failed batch, gets the held full snapshot with the current
+   generation. Tests:
    - `it_advances_the_generation_by_one_per_batch`;
-   - `it_names_a_new_epoch_for_a_new_subscription`;
+   - `it_names_a_subscription_by_the_hash_of_its_query`;
+   - `it_gives_a_reopened_consumer_the_current_generation`;
    - `it_reseeds_after_a_failed_batch`, restated from `c2a744b`, which
      asserts a full state where that commit asserted `Reset`.
 3. **[mount] Repeats by cardinality**, done on this branch. The rule
