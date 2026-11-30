@@ -73,6 +73,11 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   **Building.** The tree talks in nodes through capabilities it performs on
   the environment; caching, decoding and storage form belong to providers.
   The [plan](tree-node-reads/plan.md) is for whoever builds it.
+- [A subscribed view answers its first tree and then its changes, from the engine's own maintenance](views.md):
+  **Directing.** A template plus a nested fold in the engine, a
+  renderer-neutral mount layer of key-path edits, and appliers per
+  target, proposed beside #909's path IDs, producer-side bytecode and
+  raw row deltas; not decided.
 - [Macros as rules](macros.md): **Designing.** A slim set of primitive forms (`rule`, two
   kinds of application, the write relations) and every other form a macro
   that is a rule. The [core forms](macros/primitive.md) are defined and

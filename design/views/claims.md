@@ -1,0 +1,15 @@
+# Claims: views
+
+| claim | kind | backing | status |
+|---|---|---|---|
+| A view subscription should answer a rendered tree first and then updates, using the engine's incremental view maintenance, not a separate engine | opinion | the maintainer, 2026-11-30, as relayed by the coordinating session | decided |
+| Renderers include more than the DOM, eventually a TUI; the engine's output is data | opinion | the maintainer, 2026-11-30, relayed | decided |
+| Repetition follows tonk's rule: a field repeats when its cardinality is many; the repeating element is the lowest common ancestor of the hosts of that field's holes; an attribute hole counts (`data-for={name}` on an outer element makes the outer element repeat); the whole entry repeats per subject | hypothesis about tonk's code | relayed as `rust/tonk-template/src/lib.rs` on tonk main. Not read here: that repository is not in this session. Confirmed by reading that file | open |
+| The order of repeated parts is a function of the data alone; tonk's order by first appearance at mount is not carried | opinion | the maintainer, 2026-11-30, relayed | decided |
+| A keyed child that changes place keeps its node, also across parents, as dominion attempted | opinion | the maintainer, 2026-11-30, relayed; dominion (github.com/Gozala/dominion) not read here | decided |
+| The notation today renders `[:li ?title [:span ?name]]` with two authors as one `li` and one `span` showing one author, picked by row order | fact | `rust/dialog-notation/src/view/plan.rs`: `places` gives an inline element `key: Vec::new()`, and an element without a spec takes its parent's layer. `view/tree.rs`: `shown` takes "the first of those behind it", `rows.keys().next()` | holds |
+| A standing nested fold reports one tag change on a 512-card notebook as the whole notebook record retracted and re-asserted | fact | `it_delivers_one_tag_edit_in_a_large_notebook`, `rust/dialog-notation/tests/tree_edits.rs` on `feat/tree-edits-by-path`, asserts `replaced.retracted.len() == 1` and `cards.len() == 512` | holds |
+| For that case, the median poll of the nested fold was 3.40 ms against 0.83 ms for #909's edit projection, excluding commits and rendering | fact | #909's pull request body, three local runs | holds, one machine |
+| Diffing the old and new folded record in the mount layer costs time in the size of the changed subject's record, not the size of the change | hypothesis | follows from the previous two rows. Confirmed or refuted by timing the mount layer's diff on the 512-card notebook | open |
+| A nested fold keyed per subject can express a many-cardinality field nested under another many-cardinality field (authors per card per notebook) | hypothesis | `feat/nested-fold` composes standing folds (#908). Confirmed by a test of a three-level fold whose middle level repeats | open |
+| Path IDs for the pinned select held 3011 edges to publish 11 nodes (2 home cards against 500 work cards) | fact | scratch measurement on `c2a744b`, not committed; reported to the coordinating session | holds |
