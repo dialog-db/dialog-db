@@ -538,4 +538,73 @@ mod tests {
             );
         }
     }
+
+    /// A certificate read while another opener of the same store saves it
+    /// again is still read: re-saving a delegation already held does not
+    /// take its certificate away from a concurrent reader, even for a
+    /// moment. Two stores open one directory, on two threads, as two
+    /// processes of one profile would; the window a non-atomic save leaves
+    /// is a race, so the writer saves many times and the reader lists
+    /// until it is done. Native only: on wasm the store is IndexedDB,
+    /// whose transactions a reader never sees half-applied.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn a_certificate_saved_again_is_listed_throughout() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let name = unique_name("cert-resave");
+        let space = generate_signer().await;
+        let operator = generate_signer().await;
+        let delegation = delegate(&space, &operator, Subject::Specific(space.did())).await;
+        CertificateStore::<Ucan>::save(&open_store(&name).await, &delegation)
+            .await
+            .unwrap();
+
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        let done = Arc::new(AtomicBool::new(false));
+        let writing = {
+            let (done, name) = (Arc::clone(&done), name.clone());
+            std::thread::spawn(move || {
+                runtime().block_on(async move {
+                    let store = open_store(&name).await;
+                    for _ in 0..2000 {
+                        CertificateStore::<Ucan>::save(&store, &delegation)
+                            .await
+                            .unwrap();
+                    }
+                });
+                done.store(true, Ordering::Release);
+            })
+        };
+        let (audience, subject) = (operator.did(), space.did());
+        let reading = std::thread::spawn(move || {
+            runtime().block_on(async move {
+                let store = open_store(&name).await;
+                let mut missing = 0usize;
+                let mut reads = 0usize;
+                while !done.load(Ordering::Acquire) {
+                    let certs = CertificateStore::<Ucan>::list(&store, &audience, Some(&subject))
+                        .await
+                        .unwrap();
+                    reads += 1;
+                    if certs.len() != 1 {
+                        missing += 1;
+                    }
+                }
+                (missing, reads)
+            })
+        });
+        writing.join().unwrap();
+        let (missing, reads) = reading.join().unwrap();
+        assert_eq!(
+            missing, 0,
+            "{missing} of {reads} lists during a re-save did not find the certificate"
+        );
+    }
 }
