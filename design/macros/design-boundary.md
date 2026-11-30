@@ -4,6 +4,27 @@
 
 **Given,** decided: definitions are facts. A definition is written into the primary by default, and into `session:` when the document names it. A bare name resolves over both, and the session's shadows the primary's.
 
+## Decided, 2026-11-30: three traits, in the notation
+
+The goal, the maintainer's: `dialog-notation` has no dependency on `dialog-repository`, and reaches storage only through traits `dialog-repository` implements, so nothing in the notation assumes a branch. The table below is the earlier proposal; what is decided differs from it in four ways.
+
+- **Three traits, defined in `dialog-notation`**, implemented by `dialog-repository` once it may depend on the notation. Not in dialog-query, where they would be engine API with one caller, and not in a crate of their own.
+  - `Read<E>`, the rows of a query with what is laid over it, implemented for `Branch`, `Stack`, `Transaction<&Branch>` and `StackTransaction<&Branch>`. One `Read` serves a one-shot answer and the read-through of what a transaction stages, as tonk's `Source` and `Pending` do (`tonk-schema/src/query_source.rs:104-123`).
+  - `Watch<E>`, a standing query or fold with what is laid over it, its feed polled with the env by a method of `Watch`.
+  - `Stage`, assert, retract and dispatch only, since its read is `Read`'s.
+  - The env's provider bounds (`live::Reader`, 13, and `apply::Writer`, 18) leave the notation and sit on the implementations.
+- **No `Resolve` trait.** Resolution is a `Read`: once definitions are facts, `notation/analyze` reads them through `dialog_query::supplied::Facts` at the query's revision. Tonk's YAML analyzer resolves through a trait with a method per kind of name (`tonk-analyzer/src/analyzer/graph.rs:142-173`); the notation's definitions are facts read by a query, so it has no use for one.
+- **The overlay lease goes, by an engine change first.** A subscription takes a rule laid over every evaluation (`Subscription::with`, `FoldSubscription::with`, on `feat/subscribe-with-rule`), so `Watch` passes the rule and nothing is laid on the session overlay. `live.rs`'s `HOLDERS`, `LAYING` and the `dialog.n.live/*` facts go with it.
+- **`apply::apply`**, the commit and its retry, moves to `dialog-repository`. No trait for it.
+
+**Why not capabilities.** The maintainer would have liked these as `Provider<C>`, the way dialog expresses effects, if they fit. They do not, for three reasons read from the code:
+
+1. `Provider::execute(&self, input)` takes no env (`dialog-capability/src/provider.rs:168-171`). In dialog the env is the provider, and a branch is a value performed against it. A command that reads a branch's facts through the env's storage needs a provider that pairs the two, a new type in `dialog-repository`, since the orphan rule forbids implementing a foreign `Provider` for a tuple.
+2. `Watch` returns a handle polled again and again, each poll needing the env. As a command's output the handle must be a type the notation can name, so a trait object, which cannot carry a generic `poll<E>`. Either it holds the env borrowed for its whole life, or a second command polls it through a downcast.
+3. `Stage` is a builder held by value across several calls, each generic over the statement, and the caller commits. As commands each call would take the transaction and a `dyn Statement` and hand the transaction back.
+
+A one-shot `Read` would fit, at the cost of the pairing type; one boundary with two mechanisms was judged worse than three traits.
+
 ## Four traits, three of them the engine's
 
 | trait | what it does | `Branch` today | `Stack` today |
