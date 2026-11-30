@@ -6,6 +6,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::NestedFoldSubscription;
 use crate::helpers::test_repo;
 use crate::{Branch, LayerDeclaration, LayerType};
 use dialog_corpus::{Changes, Composite, Entity, Statement as _, Value};
@@ -621,6 +622,212 @@ async fn it_moves_each_outer_group_a_shared_card_is_in() -> anyhow::Result<()> {
         .await?;
     assert_eq!(by_group(subscription.results()), by_group(&selected));
     assert!(subscription.poll(&operator).await?.is_none());
+    Ok(())
+}
+
+/// Each shelf, with the notebooks on it, each notebook with the cards in
+/// it, each card with the distinct tags of its to-do: a fold of three
+/// levels. A notebook's shelf is `min` of the shelf its groups query
+/// binds, carried as its row's scalar.
+fn shelves()
+-> anyhow::Result<Fold<AttributeQuery, Fold<AttributeQuery, Fold<AttributeQuery, ConceptQuery>>>> {
+    let text = |s: &str| Value::String(s.into());
+    let attribute = |the: Term<Relation>, of: &str, is: &str, cause: &str| {
+        AttributeQuery::new(
+            the,
+            Term::<Entity>::var(of),
+            Term::<Any>::var(is),
+            Term::var(cause),
+            None,
+        )
+    };
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("t"));
+    terms.insert("notebook".into(), Term::var("notebook"));
+    terms.insert("tag".into(), Term::var("tag"));
+    let tagged = ConceptQuery {
+        predicate: serde_json::from_value(serde_json::json!({
+            "with": {
+                "notebook": { "the": "todo/notebook", "as": "entity:", "cardinality": "many" },
+                "tag": { "the": "todo/tag", "as": "text:", "cardinality": "many" }
+            }
+        }))?,
+        terms,
+    };
+    let cards = Fold::new(
+        attribute(Term::from(the!("todo/notebook")), "t", "notebook", "c0"),
+        tagged,
+        Reduce::new(
+            vec!["t".into(), "notebook".into()],
+            vec![ReduceEntry::new(
+                "tags",
+                Aggregator::Distinct,
+                Term::var("tag"),
+            )],
+        ),
+    )
+    .with_projection(
+        "card",
+        MapPattern::new([
+            (text("id"), Term::var("t").into()),
+            (text("tags"), Term::var("tags").into()),
+        ])?,
+    )?;
+    let notebooks = Fold::new(
+        attribute(Term::from(the!("notebook/shelf")), "notebook", "on", "c1"),
+        cards,
+        Reduce::new(
+            vec!["notebook".into()],
+            vec![
+                ReduceEntry::new("shelf", Aggregator::Min, Term::var("on")),
+                ReduceEntry::new("cards", Aggregator::Distinct, Term::var("card")),
+            ],
+        ),
+    )
+    .with_projection(
+        "page",
+        MapPattern::new([
+            (text("id"), Term::var("notebook").into()),
+            (text("cards"), Term::var("cards").into()),
+        ])?,
+    )?;
+    Ok(Fold::new(
+        AttributeQuery::new(
+            Term::from(the!("shelf/title")),
+            Term::<Entity>::var("shelf"),
+            Term::<Any>::blank(),
+            Term::blank(),
+            None,
+        ),
+        notebooks,
+        Reduce::new(
+            vec!["shelf".into()],
+            vec![ReduceEntry::new(
+                "pages",
+                Aggregator::Distinct,
+                Term::var("page"),
+            )],
+        ),
+    ))
+}
+
+/// A fold of three levels stands from one nested fold: each level is
+/// kept by a standing fold over the level below, so no commit evaluates
+/// any level again whole (recomputes stay at their first poll's at
+/// every level), and after each of a tag added, a tag taken away and a
+/// notebook moved to another shelf the standing fold gives what a select
+/// gives.
+#[dialog_common::test]
+async fn it_keeps_a_fold_of_three_levels_without_evaluating_a_level_again() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let [top, bottom, home, work, milk, call] = ["top", "bottom", "home", "work", "milk", "call"]
+        .map(|name| format!("id:{name}").parse::<Entity>());
+    let (top, bottom, home, work, milk, call) = (top?, bottom?, home?, work?, milk?, call?);
+    let mut seed = Changes::new();
+    for shelf in [&top, &bottom] {
+        the!("shelf/title")
+            .of(shelf.clone())
+            .is("Shelf".to_string())
+            .assert(&mut seed);
+    }
+    for (notebook, shelf) in [(&home, &top), (&work, &top)] {
+        the!("notebook/shelf")
+            .of(notebook.clone())
+            .is(shelf.clone())
+            .assert(&mut seed);
+    }
+    for (todo, notebook, tag) in [(&milk, &home, "errand"), (&call, &work, "phone")] {
+        the!("todo/notebook")
+            .of(todo.clone())
+            .is(notebook.clone())
+            .assert(&mut seed);
+        the!("todo/tag")
+            .of(todo.clone())
+            .is(tag.to_string())
+            .assert(&mut seed);
+    }
+    branch
+        .transaction()
+        .assert(seed)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+
+    let fold = shelves()?;
+    let mut subscription = branch.subscribe_nested_fold(fold.clone());
+    subscription.poll(&operator).await?.expect("initial");
+    let levels = |subscription: &NestedFoldSubscription<
+        AttributeQuery,
+        Fold<AttributeQuery, Fold<AttributeQuery, ConceptQuery>>,
+    >| {
+        (
+            subscription.recomputes(),
+            subscription.inputs().recomputes(),
+            subscription.inputs().inputs().recomputes(),
+        )
+    };
+    let first = levels(&subscription);
+
+    let mut added = Changes::new();
+    the!("todo/tag")
+        .of(milk.clone())
+        .is("dairy".to_string())
+        .assert(&mut added);
+    let mut removed = Changes::new();
+    the!("todo/tag")
+        .of(call.clone())
+        .is("phone".to_string())
+        .retract(&mut removed);
+    let mut moved = Changes::new();
+    the!("notebook/shelf")
+        .of(work.clone())
+        .is(top.clone())
+        .retract(&mut moved);
+    the!("notebook/shelf")
+        .of(work.clone())
+        .is(bottom.clone())
+        .assert(&mut moved);
+    for (step, changes) in [
+        ("a tag added", added),
+        ("a tag taken away", removed),
+        ("a notebook moved to another shelf", moved),
+    ] {
+        branch
+            .transaction()
+            .assert(changes)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        subscription.poll(&operator).await?.expect(step);
+        let selected = branch
+            .query()
+            .select(fold.clone())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(
+            by_group(subscription.results()),
+            by_group(&selected),
+            "{step}"
+        );
+        assert_eq!(
+            levels(&subscription),
+            first,
+            "{step}: no level evaluated again"
+        );
+    }
+    let pages = |shelf: &Entity| -> anyhow::Result<usize> {
+        match by_group(subscription.results())
+            .get(shelf)
+            .and_then(|row| row.get("pages"))
+        {
+            Some(Value::Composite(pages)) => Ok(pages.items().count()),
+            other => anyhow::bail!("no pages for {shelf}: {other:?}"),
+        }
+    };
+    assert_eq!((pages(&top)?, pages(&bottom)?), (1, 1));
     Ok(())
 }
 

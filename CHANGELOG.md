@@ -41,8 +41,16 @@ What this changes for you:
   do. A fold over a groups query that cannot say refuses every
   aggregate with no identity in a projection.
 - `Branch::subscribe_nested_fold` and `Stack::nested_fold_subscription`
-  maintain both levels. The Stack form reads the stack's layers, as
-  `Stack::fold_subscription` does; the Branch form reads the branch.
+  take one nested fold of any depth and keep every level standing: each
+  level is a standing fold over the level below, so a commit is folded
+  again in memory at each level it reaches and no level is evaluated
+  again whole. The levels come from the fold's type through the
+  `Standing` trait, which attribute and concept queries and folds
+  implement; a query type of another crate stands as a plain query by
+  implementing it with `type Standing = Subscription<Self>`. The Stack
+  form reads the stack's layers, as `Stack::fold_subscription` does; the
+  Branch form reads the branch. `NestedFoldSubscription<G, Q>` names the
+  subscription of a fold whose groups are `G` and whose inputs are `Q`.
 - `Aggregator::Distinct` folds a group to the list of its present
   values, each once by identity as `count-distinct` counts them: the
   natural 3 and the float 3.0 are listed once, as the natural. No rule's
