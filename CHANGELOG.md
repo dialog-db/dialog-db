@@ -20,13 +20,14 @@ A premise that reads an attribute directly (`AttributeQuery`, an
 optional attribute read, ranked or not, with its relation, entity,
 value, cause and layer each a constant, a variable or a blank) had no
 spelling in a stored body. A rule holding one had no identity, could
-not be registered and could not be asserted. It now has a spelling in
-format 5: an `assert` of `the`, `cardinality`, `pick` and `optional`,
-read `where` `of`, `is`, `cause` and `in`. Such a rule has an identity,
-is registered and is stored under it like any other. A concept's own
-rule and its selecting rules spell themselves only when their identity
-or body is asked for, so reading a concept does not pay for a spelling
-it never uses.
+not be registered and could not be asserted. It now has a spelling: an
+`assert` of `the`, `cardinality`, `pick` and `optional`, read `where`
+`of`, `is`, `cause` and `in`, in the lowest format that says the rest
+of the body (format 4, or 5 beside a pattern). Such a rule has an
+identity, is registered and is stored under it like any other. A
+concept's own rule and its selecting rules spell themselves only when
+their identity or body is asked for, so reading a concept does not pay
+for a spelling it never uses.
 
 What this changes for you:
 
@@ -1940,13 +1941,13 @@ and names the rule.
   entity moves. No stored body held an attribute read before, a
   concept's own rule is never stored, and every other rule spells and
   hashes as it did. New: a rule reading an attribute directly is stored
-  in format 5 under its identity. A build of `main` from before this
-  change reads such a body as undecodable: inert, answered under
-  `dialog.rule/error`, and refused at commit by a build with #903.
-  0.5.0 reads up to format 3, so it judges the body newer. An embedder
-  runs nothing; code calling `try_this`, `try_encode` or
-  `rule_identity_v2`, or matching `RuleWithoutIdentity`, changes as
-  above.
+  under its identity, in format 4 (5 when it also holds a pattern). A
+  build of `main` from before this change reads such a body as
+  undecodable: inert, answered under `dialog.rule/error`, and refused
+  at commit by a build with #903. 0.5.0 reads up to format 3, so it
+  judges the body newer. An embedder runs nothing; code calling
+  `try_this`, `try_encode` or `rule_identity_v2`, or matching
+  `RuleWithoutIdentity`, changes as above.
 - A commit refusing a rule body that does not compile: nothing stored
   changes and nothing is rewritten. What a replica already holds stays
   as it is, inert where it is not a rule here. An older release does
