@@ -45,7 +45,7 @@ per target. No step is built yet.
    - `it_orders_unkeyed_rows_by_identity_key_at_mount_and_on_patch`.
 5. **[mount] The receiver checks generations.** A batch whose `from` is
    not the held generation is refused with a specific error, and the
-   receiver asks for the full state. Test:
+   receiver resubscribes for the held full state. Test:
    `it_refuses_a_batch_from_another_generation`, which asserts the
    variant with `matches!`.
 6. **[applier] Text-log applier**, for the tests in steps 4 and 5.
