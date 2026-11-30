@@ -1764,6 +1764,18 @@ const PEOPLE: &str = r#"
     (query (todo/labels ?t is: ?line)
       (todo ?t title: ?title)
       (xyz.todo/label of: ?t is: ?label as: :text)
+      (view ?line [:li ?title [:em ?label]]))
+
+    ; The same line, its value elected: one label, the greatest.
+    (query (todo/top ?t is: ?line)
+      (todo ?t title: ?title)
+      (xyz.todo/label of: ?t is: (max ?label) as: :text)
+      (view ?line [:li ?title [:em ?label]]))
+
+    ; And the least.
+    (query (todo/least ?t is: ?line)
+      (todo ?t title: ?title)
+      (xyz.todo/label of: ?t is: (min ?label) as: :text)
       (view ?line [:li ?title [:em ?label]]))"#;
 
 async fn people(text: &str) -> Result<Notebook> {
@@ -1852,6 +1864,46 @@ async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()>
         ]
         .contains(&shown.as_str()),
         "{shown}"
+    );
+    Ok(())
+}
+
+/// Three labels, read three ways: plainly, one `em` for each; through
+/// `(max ?label)` or `(min ?label)` on the value, one `em` with the
+/// greatest or the least. An elector is the sign the field is one, so
+/// it does not repeat.
+async fn labels_read(asked: &str) -> Result<String> {
+    let notebook = people(
+        r#"(assert (todo todo:1 title: "Buy milk"))
+           (assert (todo/label todo:1 label: "soon"))
+           (assert (todo/label todo:1 label: "home"))
+           (assert (todo/label todo:1 label: "work"))"#,
+    )
+    .await?;
+    let plan = plan_of(&[PEOPLE], asked)?;
+    let mut view = Driven::new(&notebook, plan, None, How::Subscribed).await?;
+    view.step(&notebook).await?;
+    Ok(view.tree.hiccup())
+}
+
+#[dialog_common::test]
+async fn it_shows_one_value_of_a_field_read_by_max() -> Result<()> {
+    assert_eq!(
+        labels_read("(select (todo/labels ?t is: ?line))").await?,
+        r#"[:li "Buy milk" [:em "home"] [:em "soon"] [:em "work"]]"#
+    );
+    assert_eq!(
+        labels_read("(select (todo/top ?t is: ?line))").await?,
+        r#"[:li "Buy milk" [:em "work"]]"#
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
+    assert_eq!(
+        labels_read("(select (todo/least ?t is: ?line))").await?,
+        r#"[:li "Buy milk" [:em "home"]]"#
     );
     Ok(())
 }

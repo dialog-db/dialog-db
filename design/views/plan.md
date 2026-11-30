@@ -50,8 +50,9 @@ per target. No step is built yet.
    - `it_repeats_a_span_per_author_entity_with_its_own_name`;
    - `it_repeats_a_field_whose_cardinality_is_not_written`;
    - `it_shows_one_title_where_two_are_stored_and_one_is_read`;
-   - missing still: `it_shows_one_value_of_a_field_read_by_max`, which
-     pins that a pick of one value does not repeat.
+   - `it_shows_one_value_of_a_field_read_by_max` and `…_by_min`, which
+     pin that a field read through `(max ?t)` or `(min ?t)` does not
+     repeat, while the same field read plainly does.
 4. **[mount] Key-path edits from per-level changes** (the shape in
    step 1). The mount layer keeps the ordered keys per repetition and
    orders by key or by identity key. It turns `Changed` into sets of
