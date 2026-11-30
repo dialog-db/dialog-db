@@ -84,7 +84,8 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{fetch_spilled, selector_range};
 use dialog_corpus::{
-    AttributeKey, Entity, EntityKey, Fact, Key, Selector, Speculation, State, ValueKey,
+    AttributeKey, Changes, Entity, EntityKey, Fact, Key, Selector, Speculation, State, Statement,
+    ValueKey,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Put};
@@ -426,6 +427,9 @@ pub struct Subscription<Q: Application> {
     maintenances: usize,
     /// How many touched entities a maintained poll re-derives at once.
     window: usize,
+    /// What [`with`](Self::with) laid over every evaluation: read beside
+    /// the branch as a query layer's changes are, and written nowhere.
+    laid: Changes,
 }
 
 impl Branch {
@@ -485,7 +489,20 @@ impl<Q: Application> Subscription<Q> {
             recomputes: 0,
             maintenances: 0,
             window: MAINTAIN_WINDOW,
+            laid: Changes::new(),
         }
+    }
+
+    /// This subscription with `statement` laid over every evaluation of
+    /// it, as [`QueryLayer::with`] lays one over a query. A deductive
+    /// rule laid so is resolved by each poll and derives through what it
+    /// reads: a change to a fact it reads arrives as a delta, as a change
+    /// to a fact the query reads does. It is not committed and not
+    /// written to the session overlay, so no other subscription or query
+    /// sees it. Chainable; lay it before the first poll.
+    pub fn with<S: Statement>(mut self, statement: S) -> Self {
+        statement.assert(&mut self.laid);
+        self
     }
 }
 
@@ -1226,7 +1243,7 @@ where
                     .perform(env)
                     .await
                     .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-                let layer = QueryLayer::from(&self.branch);
+                let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
                 let overlay = layer.overlay(&operator);
                 self.demand
                     .anchor_metadata(self.branch.metadata(&operator).branch.this);
@@ -1409,7 +1426,7 @@ where
                 .perform(env)
                 .await
                 .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-            let layer = QueryLayer::from(&self.branch);
+            let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
             let overlay = layer.overlay(&operator);
             demand.anchor_metadata(self.branch.metadata(&operator).branch.this);
             // Named env lifetime: keeps the poll future Send-general
@@ -1474,7 +1491,7 @@ where
                 .perform(env)
                 .await
                 .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-            let layer = QueryLayer::from(&self.branch);
+            let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
             let overlay = layer.overlay(&operator);
             self.demand
                 .anchor_metadata(self.branch.metadata(&operator).branch.this);

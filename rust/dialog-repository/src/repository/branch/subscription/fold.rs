@@ -76,6 +76,7 @@ use std::mem;
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::{Changes, Statement};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
@@ -189,6 +190,19 @@ impl Stack {
 }
 
 impl<G: Application, Q: Application> FoldSubscription<G, Q> {
+    /// This fold with `statement` laid over every evaluation of both
+    /// its queries, as [`Subscription::with`] lays one over a
+    /// subscription: a deductive rule laid so derives what the fold
+    /// reads, and is written nowhere. Chainable; lay it before the
+    /// first poll.
+    pub fn with<S: Statement>(mut self, statement: S) -> Self {
+        let mut laid = Changes::new();
+        statement.assert(&mut laid);
+        self.groups = self.groups.with(laid.clone());
+        self.inputs = self.inputs.with(laid);
+        self
+    }
+
     fn new(groups: Subscription<G>, inputs: Subscription<Q>, fold: Fold<G, Q>) -> Self {
         let afresh = fold
             .reduce()
