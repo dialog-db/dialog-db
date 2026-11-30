@@ -14,6 +14,18 @@ says how to cut a release.
 
 ## Unreleased
 
+### The notation reads through `Read`, which a branch, a stack and both transactions implement
+
+A step toward the notation naming no branch (`design/macros/design-boundary.md`): what a document reads, its queries' rows, a write's premises read through what is staged, and a select's or a view's one-shot answer, now goes through one trait, `dialog_notation::store::Read`. It is implemented for `Branch`, `Stack`, `Transaction<&Branch>` and `StackTransaction<&Branch>`, and `Stage` no longer reads.
+
+What this changes for you:
+
+- New: `dialog_notation::store::Read<E>`, `read(query, rules, env)`, the rows of `query` with each of `rules` laid over that read alone.
+- Removed: `Stage::query`. A transaction's read of what it stages is `Read::read` on the transaction. `stage` now asks `T: Stage + Read<E>`, which both transactions are.
+- What a document answers and writes does not change.
+
+Why: the notation is to reach storage only through traits the repository implements, so that the repository may depend on the notation and the notation need not depend on the repository.
+
 ### A quoted form is the form as data, and `[ ]` is the only list
 
 [#773](https://github.com/dialog-db/dialog-db/pull/773). Where a value
