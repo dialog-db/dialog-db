@@ -29,6 +29,7 @@ use dialog_corpus::Cause;
 
 /// An attribute premise as it is spelled.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Spelling {
     assert: Head,
     #[serde(rename = "where")]
@@ -37,6 +38,7 @@ pub(super) struct Spelling {
 
 /// The relation read and how its claims are read.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Head {
     the: Term<Relation>,
     cardinality: Arity,
@@ -56,6 +58,7 @@ enum Arity {
 
 /// The terms a read binds.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Terms {
     of: Term<Entity>,
     is: Term<Any>,
