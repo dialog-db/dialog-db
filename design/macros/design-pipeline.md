@@ -167,6 +167,31 @@ For one `select`, three ways, each three lines:
 - **Quote** (`design-quote.md`), **built 2026-11-30**. `'(…)` is the form as data, equal to `notation/read`'s tree, so a document can give forms it writes as a constant list, `forms: ['(concept …) '(rule …)]`; the refusal of `notation/analyze` in a document is what still stops that. It serves a document analyzing forms it writes, not a cell's text: the text is data, and a quote is written source, so it does not by itself close the notebook's case.
 - **`notation/analyze` also takes `text`.** A second input cell, `text`, read by the analyzer's own reader, so `(notation/analyze text: ?s code: ?k at: ?n)` stands in a select beside the cell's read. It is the smallest: the engine's cells and one branch in the implementation. It is two ways to say one input, and an analysis keyed by text re-reads it, so the reader's cache should be its too. Its `at` and `path` are then of the forms of that text, which places a diagnostic as `notation/read`'s rows do.
 
+**Proposed, 2026-11-30: three typed names in place of `notation/pipeline`.** The coordinator asked for it after the review of #911. A design note, not built; the agent's. The maintainer's requirement is parse, analyze and compile pipelined in a rule, nothing in between stored or separated by ticks. Whether that rule is stored and synced is his open question, and this does not assume an answer. Every input and output below is a declared cell with a declared type, and no cell holds a phase name or Debug text.
+
+The shape: each name gives **one row** for its input, holding lists, so the next premise takes the whole of what the last gave and nothing has to gather rows:
+
+```clj
+(notation/document text: ?text forms: ?forms ranges: ?ranges read-said: ?r)
+(notation/analyze forms: ?forms analyzed: ?analyzed origin: ?origin said: ?s)
+(notation/compile analyzed: ?analyzed origin: ?origin steps: ?steps said: ?c)
+```
+
+| name | in (required) | out, each one value | what the next one needs of it |
+|---|---|---|---|
+| `notation/document`, a formula | `text`: text | `forms`: a list of trees, in the order written, each what `notation/read` gives as `tree`; `ranges`: a list, one range record `{:start-line :start-character :end-line :end-character}` per form, the same order; `read-said`: a list of what the reader refuses, each a record `{:at :severity :code :message}` | `forms` is `notation/analyze`'s input as it stands; `ranges` is how anyone places what is said, by `at` |
+| `notation/analyze`, a resolver | `forms`: a list of trees | `analyzed`: a list of the primitive trees the forms come to, each `Syntax::value`; `origin`: a list of naturals, the form each analyzed tree came of; `said`: a list of records `{:at :severity :code :message :path}`, `at` a form's place and `path` the way into it (as today) | `analyzed` and `origin` are `notation/compile`'s input; `said` and the read's `ranges` place a diagnostic |
+| `notation/compile`, a formula | `analyzed`, `origin`: as analyze gives them | `steps`: a list of step records, each `{:at :kind :step}`, `kind` one of `:deduce`, `:induce`, `:assert`, `:retract`, `:select`, `:query`, `:view`, and `step` the step as the engine reads it from data: a rule's descriptor as a `dialog.rule/source` holds it, a statement as `ConceptStatement` serializes, a query as `ConceptQuery`/`PremiseQuery` do; `said`: what compile refuses, as analyze's | a step record is data the engine already reads back (a rule from its body, a statement from its fields), so whoever runs the steps deserializes them; no Debug text, no `syntax:result` entity |
+
+What each needs, and what is open:
+
+- **`notation/document` beside `notation/read`.** Today's read gives a row a form, which a document cannot gather into a list (no ordered-collect fold). A second name that gives the whole document as one row is the smallest change that composes. `notation/read` stays for a select that wants a row a form. Fact.
+- **`notation/analyze` reads definitions through `Facts`**, at the query's revision, so what it says follows the branch and is the query's demand (`#900`'s `Facts`). That is what replaces today's temporary analyzer, and it needs definitions as facts first (`definitions-plan.md` a to d). A concept the document defines is in its own `forms`, so analysis takes the document's definitions from the forms and the rest from `Facts`. Its `forms` cell is today's; its outputs change from a row a diagnostic to one row of lists, which breaks #900's declaration: a minor version, and the `at` per row moves into each `said` record.
+- **`notation/compile` is pure**: a function of the analyzed trees alone, as `compile` is today, so a formula, not a resolver, and cacheable by its inputs as the reader is.
+- **A step record's `step` is the engine's own data form.** Hypothesis: every step the compiler makes has one today (a rule's descriptor, `ConceptStatement`, `ConceptQuery`, `PremiseQuery`), and a composite carries it; to confirm, round-trip each `Step` variant through a composite and back. A view's `Plan` has no data form today; it is left out until it has one, or the view step stays the notation's.
+- **In a rule.** All three in one rule body is what the maintainer asked for. Today the engine refuses a rule holding a supplied formula (`TypeError::SuppliedInRule`), for the two reasons #900 gives: what the code does is not versioned in what a replica stores, and a replica without the code must judge the rule when its rule set is assembled. Opening rules to these three is that refusal removed once both hold; how it is versioned is the maintainer's open question above. Nothing in the cells depends on the answer.
+- **Intermediates not stored**: the lists are values bound within one evaluation of the body, not facts, so nothing is written between the three; a rule's head decides what, if anything, is written of `steps` or `said`.
+
 **Measured, 2026-11-26**, on #900 (`db9739e68` merged into `feat/notation-poc`), release build, one run on this session's machine (4 cores, Xeon 2.1GHz), harness outside the tree; a fact of this machine, not a gate:
 
 | what | time |
