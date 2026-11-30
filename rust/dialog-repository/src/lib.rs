@@ -40,14 +40,6 @@
 mod repository;
 pub use repository::*;
 
-/// Edits to a result tree whose nodes are named by their paths, and the
-/// projection that produces them.
-pub mod tree_edits;
-pub use tree_edits::{
-    ProjectedNode, Segment, TreeEdit, TreeEditError, TreeEditReason, TreeId, TreePosition,
-    TreeProjection,
-};
-
 /// Attribute placement: which layer an attribute's facts live in.
 pub mod placement;
 pub use placement::{

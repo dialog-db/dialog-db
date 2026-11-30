@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use dialog_corpus::{Composite, Value, ValueDataType, decode_value, encode_value};
 
-use dialog_repository::{TreeEdit, TreeId, TreePosition};
+use super::{TreeEdit, TreeId, TreePosition};
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 1;
 const TOKENS: usize = 16_384;
 const TOKEN_BYTES: usize = 256;
 const VALUE_DEPTH: usize = 128;
@@ -60,17 +60,11 @@ impl EditEncoder {
         integer(&mut out, edits.len() as u64);
         for edit in edits {
             match edit {
-                TreeEdit::Insert {
-                    id,
-                    at,
-                    value,
-                    from,
-                } => {
+                TreeEdit::Insert { id, at, value } => {
                     out.push(0);
                     self.token(&mut out, Some(id));
                     self.position(&mut out, at);
                     self.value(&mut out, value);
-                    self.token(&mut out, from.as_deref());
                 }
                 TreeEdit::Set { id, value } => {
                     out.push(1);
@@ -86,9 +80,6 @@ impl EditEncoder {
                     out.push(3);
                     self.token(&mut out, Some(id));
                 }
-                // The edits after it reseed the receiver, so the session
-                // dictionary carries on.
-                TreeEdit::Reset => out.push(4),
             }
         }
         self.next += 1;
@@ -176,17 +167,12 @@ impl EditDecoder {
         let mut edits = Vec::new();
         for _ in 0..count {
             let opcode = frame.byte()?;
-            if opcode == 4 {
-                edits.push(TreeEdit::Reset);
-                continue;
-            }
             let id = frame.id()?;
             edits.push(match opcode {
                 0 => TreeEdit::Insert {
                     id,
                     at: frame.position()?,
                     value: frame.value()?,
-                    from: frame.token()?,
                 },
                 1 => TreeEdit::Set {
                     id,

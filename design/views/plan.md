@@ -5,16 +5,22 @@ main; **[mount]** goes in the notation's view module; **[applier]** is
 per target. No step is built yet.
 
 1. **[engine] Per-level changes from a standing nested fold**, on top
-   of `feat/nested-fold`. Each change is the parent key path, the row
-   key, the holes that changed, and whether the row was asserted,
-   retracted or changed. A change is no longer a re-asserted outer
-   record. Tests:
-   - `it_reports_one_tag_as_one_change_in_a_large_notebook` (512 cards,
-     one change at the tag level);
+   of `feat/nested-fold`. Each level declares its key, the row's
+   entity, and its other grouping fields are the row's holes. A change
+   is one of:
+   - `Asserted`: the parent key path, the key, and the record;
+   - `Retracted`: the parent key path and the key, nothing more;
+   - `Changed`: the parent key path, the key, and the holes that
+     changed, with their new values.
+
+   A retitle is one `Changed`. A move is a `Retracted` and an
+   `Asserted` of one key under different parents, in one batch. Tests:
+   - `it_reports_one_tag_as_one_change_in_a_large_notebook`;
    - `it_reports_a_move_between_notebooks_as_a_retract_and_an_assert_in_one_batch`;
    - `it_reports_a_retitle_of_a_shared_card_under_each_parent`;
-   - `it_reports_a_repeat_nested_under_a_repeat` (authors per card per
-     notebook, the open hypothesis in claims).
+   - `it_reports_a_repeat_nested_under_a_repeat`. The engine worker
+     found this one holds: three levels equal a fresh select through an
+     author added, a shared author renamed, a move and a removal.
 2. **[engine] Generations** (decided, see
    [design-generation](design-generation.md)). A counter from 0 per
    subscription and an epoch. Every batch names `from` and `to`. A
@@ -23,19 +29,28 @@ per target. No step is built yet.
    - `it_names_a_new_epoch_for_a_new_subscription`;
    - `it_reseeds_after_a_failed_batch`, restated from `c2a744b`, which
      asserts a full state where that commit asserted `Reset`.
-3. **[mount] Repeats by cardinality**, by tonk's rule: the lowest common
-   ancestor of a many field's hole hosts, with attribute holes counted,
-   disjoint clusters separate, and the subject at the root. This
-   replaces the plan's one-row choice (`shown`, `rows.keys().next()`).
-   Tests:
-   - `it_repeats_a_span_per_author`, example (a);
-   - `it_repeats_the_li_per_author_when_its_attribute_names_one`,
-     example (b);
-   - `it_repeats_disjoint_holes_apart`.
-4. **[mount] Key-path edits from per-level changes.** The mount layer
-   keeps the ordered keys per repetition, orders by key or by identity
-   key, and turns a retract and an assert of one key in one batch into a
-   move. Tests, run through the text-log applier, for examples (a)–(e):
+3. **[mount] Repeats by cardinality**, done on this branch. The rule
+   is in `view/plan.rs` (`repeat`, `many`): a variable a layer's own
+   conditions read under cardinality many repeats the outermost places
+   of that layer that hold it, or that hold what is read of it when it
+   is an entity. Tests:
+   - `it_repeats_a_span_per_author`;
+   - `it_repeats_the_li_per_author_when_its_attribute_names_one`;
+   - `it_repeats_disjoint_holes_apart`;
+   - `it_never_shows_one_author_for_several`;
+   - `it_renders_the_same_for_both_orders_of_the_author_rows`;
+   - `it_repeats_a_span_per_author_entity_with_its_own_name`;
+   - `it_repeats_a_field_whose_cardinality_is_not_written`;
+   - `it_shows_one_title_where_two_are_stored_and_one_is_read`.
+4. **[mount] Key-path edits from per-level changes** (the shape in
+   step 1). The mount layer keeps the ordered keys per repetition and
+   orders by key or by identity key. It turns `Changed` into sets of
+   holes, `Asserted` into inserts, and `Retracted` into removes, except
+   that a `Retracted` and an `Asserted` of one key in one batch become a
+   move. A repeat whose rows are another entity's records is read as a
+   premise query joining the two entities, never as a concept of the
+   parent: a concept is a bag of attributes on one entity, and reading
+   it so crosses every author with every name. Tests, run through the text-log applier, for examples (a)–(e):
    - `it_keeps_one_entity_under_two_parents_as_two_rows` (from
      `c2a744b`'s scenario);
    - `it_moves_a_card_between_notebooks_in_one_commit`;
@@ -59,24 +74,30 @@ per target. No step is built yet.
 8. **[applier] Wire codec** carrying key-path edits and generations.
    Test: `it_reuses_frame_tokens_and_rejects_skips`, restated.
 
-## From `c2a744b`
+## From `c2a744b`, as done on `feat/tree-edits-by-path`
 
 - **Kept:**
-  - `Result` in place of `expect` and indexing;
-  - `ConditionalSend`/`ConditionalSync`;
-  - `matches!` in error tests;
-  - `edits.rs` and `edits/wire.rs` in dialog-notation, adapted in
-    steps 5 and 8;
-  - `Subscription::fresh` for the reseed in step 2;
-  - the scenarios of `it_keeps_one_entity_under_two_parents_as_two_nodes`,
-    `it_reseeds_after_a_failed_batch` and
-    `it_names_the_old_path_of_a_card_that_moved`, restated.
+  - `Result` in place of `expect` and indexing.
+  - `matches!` in error tests.
+  - `edits.rs` and `edits/wire.rs` in dialog-notation, for steps 5 and
+    8. They now own their edit types (`TreeEdit`, `TreeId`,
+    `TreePosition`), which left dialog-repository with the projection.
+    `Move` relocates a node and its subtree under any parent, as #909's
+    receiver did.
+  - `HtmlMount`, `HtmlHost` and `BrowserHost`, for step 7.
 - **Reverted:**
-  - `TreeProjection`, `TreeSubscription` and `Projector` in
-    dialog-repository;
+  - `TreeProjection`, `TreeSubscription`, `TreeSource` and `Projector`
+    in dialog-repository;
   - `select/tree.rs`'s lowering and `Live::standing_tree`;
-  - `HtmlEdits` and `Live::watch_html`;
+  - `HtmlEdits`, `Live::watch_html` and the plan's `entity_paths`;
   - path IDs, the `from` hint and `TreeEdit::Reset`.
-
-Whether the reverts land as one revert before step 1, or with each step
-that replaces them, is the reviewer's choice.
+- **Removed, with a note to bring back:**
+  - `ConditionalSend`/`ConditionalSync` went with `Projector`, the only
+    bound they were on. The engine's per-level subscription (step 1)
+    uses them where it needs a `Send` bound.
+  - `Subscription::fresh` went with `TreeSubscription`, its only user.
+    Step 2's reseed brings it back.
+  - The scenarios of `it_keeps_one_entity_under_two_parents_as_two_nodes`,
+    `it_reseeds_after_a_failed_batch` and
+    `it_names_the_old_path_of_a_card_that_moved` went with the code
+    they drove. They are restated in steps 2 and 4.

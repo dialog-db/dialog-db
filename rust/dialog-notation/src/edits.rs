@@ -1,15 +1,60 @@
-//! The receiving end of tree edits: a retained tree a stream of
-//! [`TreeEdit`]s is applied to, and the codec that carries them.
+//! The receiving end of tree edits: the edits a renderer applies, a
+//! retained tree they are applied to, and the codec that carries them.
 //!
-//! These live beside the notation's renderers, their only users: the
-//! repository produces edits and neither holds nor transports the tree
-//! a receiver keeps.
+//! These live beside the notation's renderers, their only users. The
+//! mount layer that produces them from a view's changes is the plan's
+//! next step (`design/views/plan.md`); a node's ID is opaque here.
 
 use std::collections::HashMap;
-
-use dialog_repository::{TreeEdit, TreeId, TreePosition};
+use std::sync::Arc;
 
 pub mod wire;
+
+/// A node's identity in the tree a receiver holds.
+pub type TreeId = Arc<str>;
+
+/// A child position. `None` for the parent denotes the forest's roots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreePosition {
+    /// The parent of the child.
+    pub parent: Option<TreeId>,
+    /// The existing sibling to insert before; `None` appends.
+    pub before: Option<TreeId>,
+}
+
+/// An operation on the tree the receiver already holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeEdit<V> {
+    /// Insert one node with no children.
+    Insert {
+        /// The new node's ID.
+        id: TreeId,
+        /// Where to insert it.
+        at: TreePosition,
+        /// The node's own value.
+        value: V,
+    },
+    /// Change one node's value, keeping its children.
+    Set {
+        /// The node to edit.
+        id: TreeId,
+        /// Its new value.
+        value: V,
+    },
+    /// Relocate an existing node and its subtree, under its parent or
+    /// another.
+    Move {
+        /// The node to relocate.
+        id: TreeId,
+        /// Its destination, relative to an existing sibling.
+        to: TreePosition,
+    },
+    /// Remove a node and its subtree.
+    Remove {
+        /// The root of the subtree to remove.
+        id: TreeId,
+    },
+}
 
 /// What made an edit inapplicable to the tree a receiver holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,8 +69,6 @@ pub enum Refusal {
     Anchor,
     /// The node would stand under itself.
     Cycle,
-    /// A carried descendant's path does not start with its root's.
-    Prefix,
 }
 
 /// An edit the receiver's tree cannot apply.
@@ -105,12 +148,7 @@ impl<V> EditedTree<V> {
     /// A producer's batch is applied in its given order.
     pub fn apply(&mut self, edit: TreeEdit<V>) -> Result<(), EditError> {
         match edit {
-            TreeEdit::Insert {
-                id,
-                at,
-                value,
-                from: None,
-            } => {
+            TreeEdit::Insert { id, at, value } => {
                 if self.nodes.contains_key(&id) {
                     return Err(refused(&id, Refusal::Duplicate));
                 }
@@ -125,24 +163,6 @@ impl<V> EditedTree<V> {
                         children: Ends::default(),
                     },
                 );
-                self.attach(&id, at)?;
-            }
-            TreeEdit::Insert {
-                id,
-                at,
-                value,
-                from: Some(from),
-            } => {
-                if !self.nodes.contains_key(&from) {
-                    return Err(refused(&from, Refusal::Missing));
-                }
-                self.check_position(&id, Some(&from), &at)?;
-                let renamed = self.renames(&from, &id)?;
-                self.detach(&from)?;
-                self.rename(&renamed);
-                if let Some(node) = self.nodes.get_mut(&id) {
-                    node.value = value;
-                }
                 self.attach(&id, at)?;
             }
             TreeEdit::Set { id, value } => {
@@ -168,7 +188,6 @@ impl<V> EditedTree<V> {
                     self.nodes.remove(&id);
                 }
             }
-            TreeEdit::Reset => *self = Self::default(),
         }
         Ok(())
     }
@@ -182,44 +201,6 @@ impl<V> EditedTree<V> {
             found.push(id);
         }
         found
-    }
-
-    /// Each node under `from` with the path it takes under `to`. None of
-    /// the new paths may be held by another node.
-    fn renames(&self, from: &TreeId, to: &TreeId) -> Result<HashMap<TreeId, TreeId>, EditError> {
-        let mut renamed = HashMap::new();
-        for id in self.subtree(from) {
-            let rest = id
-                .strip_prefix(&**from)
-                .ok_or_else(|| refused(&id, Refusal::Prefix))?;
-            let new: TreeId = format!("{to}{rest}").into();
-            if new != id && self.nodes.contains_key(&new) {
-                return Err(refused(&new, Refusal::Duplicate));
-            }
-            renamed.insert(id, new);
-        }
-        Ok(renamed)
-    }
-
-    /// Rekey a detached subtree. Its links all point inside it.
-    fn rename(&mut self, renamed: &HashMap<TreeId, TreeId>) {
-        let name = |id: &mut Option<TreeId>| {
-            if let Some(new) = id.as_ref().and_then(|id| renamed.get(id)) {
-                *id = Some(new.clone());
-            }
-        };
-        let mut moved = Vec::new();
-        for (old, new) in renamed {
-            if let Some(mut node) = self.nodes.remove(old) {
-                name(&mut node.parent);
-                name(&mut node.prev);
-                name(&mut node.next);
-                name(&mut node.children.first);
-                name(&mut node.children.last);
-                moved.push((new.clone(), node));
-            }
-        }
-        self.nodes.extend(moved);
     }
 
     /// Whether `at` is a place for `id`; `held` is the node's path now,

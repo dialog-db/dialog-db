@@ -38,38 +38,31 @@ What this changes for you:
 Why: a field of several values was shown as one of them, picked by
 order, and the rest were lost. This is the rule tonk's templates use.
 
-### A subscription can deliver edits to a result tree whose nodes are named by their paths
+### A renderer can retain a tree that ordered edits change, and receive them in frames
 
 [#909](https://github.com/dialog-db/dialog-db/pull/909).
-[Design note](design/macros/design-tree-subscriptions.md).
-Sources contribute edges as their query rows change. A node is named
-by its path from the root, each segment the field or slot and the
-entity or value under it. A receiver assembles the nodes once and
-applies subsequent edits by path.
+[Design note](design/views.md). The receiving end of view updates: a
+retained tree that edits apply to, a codec for those edits in binary
+frames, and an HTML mount that applies them to a host. What produces
+the edits from a view's changes is the next step of the
+[plan](design/views/plan.md).
 
 What this changes for you:
 
-- Use `Branch::subscribe_tree` or `Stack::tree_subscription` to get
-  inserts, value changes, reorders, removals and resets from standing
-  queries. A `ProjectedNode` names its parent's key and its `Segment`;
-  the same entity under two parents is two nodes.
-- An insert of an entity that moved names its old path (`from`) when
-  it stood at one path before and stands at one after; the receiver
-  keeps the node and its subtree.
-- A batch the projection refuses answers `TreeEdit::Reset` and the
-  freshly evaluated tree instead of failing every later poll.
-- `dialog_notation::edits::EditedTree` applies those operations to any
-  payload type; `dialog_notation::edits::wire::{EditEncoder,
-  EditDecoder}` carry them in binary frames with a bounded session
-  dictionary.
-- `Live::standing_tree` lowers supported keyed notation selections.
-  `Live::watch_html` emits view edits named by view address, which
-  `HtmlMount` applies to an HTML host, including `BrowserHost` in Wasm.
+- `dialog_notation::edits::EditedTree` applies `TreeEdit`s (`Insert`,
+  `Set`, `Move`, `Remove`) to any payload type. A move, under the same
+  parent or another, carries the node's subtree. An edit it cannot
+  apply is refused with an `EditError` naming its `Refusal`.
+- `dialog_notation::edits::wire::{EditEncoder, EditDecoder}` carry
+  ordered edits in binary frames with a bounded session dictionary. A
+  frame out of sequence, or cut short, is refused, and the decoder is
+  left unchanged.
+- `dialog_notation::view::html::HtmlMount` applies edits to an
+  `HtmlHost`, `BrowserHost` in Wasm. A move places the node the host
+  already holds.
 
-Why: a one-tag edit can change one child of a card without assembling
-or sending the notebook and its other cards again, and naming a node
-by its path makes its identity a function of the data, so an entity
-shown twice is two nodes and two subscriptions agree.
+Why: a renderer keeps its nodes, and the state they hold, when a view
+changes. The producer of these edits is decided in `design/views.md`.
 
 ### A standing fold can keep records collected by another fold
 
