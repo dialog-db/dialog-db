@@ -3,7 +3,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dialog_corpus::{Entity, Value};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
@@ -521,5 +521,112 @@ async fn it_delivers_one_tag_edit_in_a_large_notebook() -> anyhow::Result<()> {
         [first.as_str()]
     );
     assert_eq!(receiver.children(Some(first.as_str())).count(), 2);
+    Ok(())
+}
+
+/// Cards under their notebook, ordered by title. While `skew` is set
+/// the projector describes a card differently than it did when the
+/// card arrived, as a projector that is not a function of its row does.
+fn skewed_cards(skew: Arc<AtomicBool>) -> anyhow::Result<[TreeSource<ConceptQuery, Content>; 2]> {
+    let notebooks = query(&[("name", "notebook/title", "text:", "one")], "notebook")?;
+    Ok([
+        TreeSource::new(notebooks, |row: &ConceptConclusion, out| {
+            out.push(node(row.entity().as_str(), None, "", Content::Notebook));
+            Ok(())
+        }),
+        TreeSource::new(card_query()?, move |row: &ConceptConclusion, out| {
+            let parent: Entity = row.get("notebook")?;
+            let title: String = row.get("title")?;
+            let mut order = title.as_bytes().to_vec();
+            if skew.load(Ordering::Relaxed) {
+                order.insert(0, b'~');
+            }
+            out.push(ProjectedNode {
+                id: id(row.entity().as_str()),
+                parent: Some(id(parent.as_str())),
+                order,
+                value: Content::Card(title),
+            });
+            Ok(())
+        }),
+    ])
+}
+
+fn titles<V: Clone>(tree: &EditedTree<V>, parent: &str) -> anyhow::Result<Vec<V>> {
+    tree.children(Some(parent))
+        .map(|card| {
+            tree.value(card)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("a listed card without a value"))
+        })
+        .collect()
+}
+
+#[dialog_common::test]
+async fn it_reseeds_after_a_failed_batch() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let home: Entity = "id:home".parse()?;
+    let first: Entity = "id:todo-a".parse()?;
+    let second: Entity = "id:todo-b".parse()?;
+    branch
+        .transact(|tx| {
+            let (home, first, second) = (&home, &first, &second);
+            async move {
+                anyhow::Ok(
+                    tx.assert(
+                        the!("notebook/title")
+                            .of(home.clone())
+                            .is("Home".to_string()),
+                    )
+                    .assert(the!("todo/notebook").of(first.clone()).is(home.clone()))
+                    .assert(the!("todo/title").of(first.clone()).is("A".to_string()))
+                    .assert(the!("todo/notebook").of(second.clone()).is(home.clone()))
+                    .assert(the!("todo/title").of(second.clone()).is("B".to_string())),
+                )
+            }
+        })
+        .perform(&operator)
+        .await?;
+    let skew = Arc::new(AtomicBool::new(false));
+    let mut stream = branch.subscribe_tree(skewed_cards(skew.clone())?);
+    let mut receiver = EditedTree::default();
+    apply(&mut receiver, stream.poll(&operator).await?)?;
+    assert_eq!(
+        titles(&receiver, home.as_str())?,
+        [Content::Card("A".into()), Content::Card("B".into())]
+    );
+
+    // The retraction of the old title no longer matches what arrived.
+    skew.store(true, Ordering::Relaxed);
+    branch
+        .transact(|tx| {
+            let old = the!("todo/title").of(first.clone()).is("A".to_string());
+            let new = the!("todo/title").of(first.clone()).is("C".to_string());
+            async move { anyhow::Ok(tx.retract(old).assert(new)) }
+        })
+        .perform(&operator)
+        .await?;
+    apply(&mut receiver, stream.poll(&operator).await?)?;
+    assert_eq!(
+        titles(&receiver, home.as_str())?,
+        [Content::Card("B".into()), Content::Card("C".into())]
+    );
+
+    // A later poll is not held back by the failed batch.
+    branch
+        .transact(|tx| {
+            let old = the!("todo/title").of(second.clone()).is("B".to_string());
+            let new = the!("todo/title").of(second.clone()).is("D".to_string());
+            async move { anyhow::Ok(tx.retract(old).assert(new)) }
+        })
+        .perform(&operator)
+        .await?;
+    apply(&mut receiver, stream.poll(&operator).await?)?;
+    assert_eq!(
+        titles(&receiver, home.as_str())?,
+        [Content::Card("C".into()), Content::Card("D".into())]
+    );
     Ok(())
 }

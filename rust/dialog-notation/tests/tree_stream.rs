@@ -512,3 +512,208 @@ async fn it_moves_the_card_and_its_chip_in_the_actual_dom() -> Result<()> {
     assert!(other.is_same_node(Some(select("section:last-child li")?.as_ref())));
     Ok(())
 }
+
+const LINKS: &str = r#"
+    (concept (task/link ?t list: ?l)
+      (xyz.task/link of: ?t is: ?l as: :entity cardinality: :many))"#;
+
+const LINKED_RECORD: &str = r#"
+    (query (task/data ?t list: ?l is: ?card)
+      (task ?t title: ?title ...)
+      (task/link ?t list: ?l)
+      (task/tag ?t tag: (distinct ?tags))
+      (is ?card {:id ?t :title ?title :tags ?tags}))
+    (query (shelf/data ?l is: ?cards)
+      (shelf ?l name: ?name)
+      (task/data _ list: ?l is: (distinct ?cards)))
+    (select (shelf/data ?l is: ?cards))"#;
+
+async fn linked_notebook() -> Result<Notebook> {
+    let mut notebook = notebook().await?;
+    write(&mut notebook, LINKS).await?;
+    write(
+        &mut notebook,
+        r#"(assert (task/link task:1 list: list:home))
+           (assert (task/link task:2 list: list:home))"#,
+    )
+    .await?;
+    Ok(notebook)
+}
+
+/// Each root of the retained tree, materialized, against each answer of
+/// a fresh select, both in a canonical order.
+async fn agrees_with_select(
+    live: &Live,
+    selection: &dialog_notation::Selection,
+    notebook: &Notebook,
+    tree: &EditedTree<Value>,
+) -> Result<()> {
+    let mut retained = tree
+        .children(None)
+        .map(|root| Ok(canonical(materialize(tree, root)?).to_string()))
+        .collect::<Result<Vec<_>>>()?;
+    let mut fresh = Vec::new();
+    for answer in live.select(selection, &notebook.operator).await? {
+        let operand = answer
+            .operand()
+            .ok_or_else(|| anyhow::anyhow!("an answer without operands"))?;
+        let is = operand
+            .terms
+            .get("is")
+            .ok_or_else(|| anyhow::anyhow!("an answer without is:"))?;
+        fresh.push(canonical(is.clone()).to_string());
+    }
+    retained.sort();
+    fresh.sort();
+    assert_eq!(retained, fresh);
+    Ok(())
+}
+
+/// The node under `root` whose record names `task`, by the ID the
+/// retained tree holds it at.
+fn card_under(tree: &EditedTree<Value>, root: &str, task: &str) -> Result<Option<String>> {
+    for card in tree.children(Some(root)) {
+        let Some(value) = tree.value(card) else {
+            anyhow::bail!("a listed child without a value")
+        };
+        let node = RecordNode::decode(value)?;
+        if node.content != RecordContent::Record {
+            continue;
+        }
+        for field in tree.children(Some(card)) {
+            let Some(value) = tree.value(field) else {
+                anyhow::bail!("a listed field without a value")
+            };
+            let field = RecordNode::decode(value)?;
+            if field.field.as_deref() == Some("id")
+                && field.content == RecordContent::Scalar(Value::Entity(task.parse()?))
+            {
+                return Ok(Some(card.to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The root whose cards include the record of `task` titled `title`,
+/// searched among the roots the retained tree holds.
+fn root_holding(tree: &EditedTree<Value>, task: &str) -> Result<Vec<String>> {
+    let mut roots = Vec::new();
+    for root in tree.children(None) {
+        if card_under(tree, root, task)?.is_some() {
+            roots.push(root.to_string());
+        }
+    }
+    Ok(roots)
+}
+
+#[dialog_common::test]
+async fn it_keeps_one_entity_under_two_parents_as_two_nodes() -> Result<()> {
+    let mut notebook = linked_notebook().await?;
+    let Step::Select(selection) = compiled(&format!("{LINKS}{LINKED_RECORD}"))? else {
+        anyhow::bail!("expected record selection")
+    };
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.standing_tree(*selection.clone())?;
+    let mut tree = EditedTree::default();
+    apply(&mut tree, watched.poll(&notebook.operator).await?)?;
+    agrees_with_select(&live, &selection, &notebook, &tree).await?;
+
+    // The same card under a second shelf is a second node.
+    write(
+        &mut notebook,
+        r#"(assert (task/link task:1 list: list:work))"#,
+    )
+    .await?;
+    apply(&mut tree, watched.poll(&notebook.operator).await?)?;
+    agrees_with_select(&live, &selection, &notebook, &tree).await?;
+    let roots = root_holding(&tree, "task:1")?;
+    assert_eq!(roots.len(), 2, "task:1 is under both shelves");
+    let cards = roots
+        .iter()
+        .map(|root| card_under(&tree, root, "task:1"))
+        .collect::<Result<Option<Vec<_>>>>()?
+        .ok_or_else(|| anyhow::anyhow!("a card missing from its shelf"))?;
+    assert_ne!(cards[0], cards[1], "two occurrences have distinct IDs");
+
+    // Retitling the shared card changes both nodes.
+    write(
+        &mut notebook,
+        r#"(assert (task task:1 list: list:home title: "Buy oat milk"))"#,
+    )
+    .await?;
+    apply(&mut tree, watched.poll(&notebook.operator).await?)?;
+    agrees_with_select(&live, &selection, &notebook, &tree).await?;
+    for root in &roots {
+        let card = card_under(&tree, root, "task:1")?
+            .ok_or_else(|| anyhow::anyhow!("the card left a shelf"))?;
+        let titled = canonical(materialize(&tree, &card)?).to_string();
+        assert!(titled.contains("Buy oat milk"), "{titled}");
+    }
+
+    // Leaving one shelf leaves the other occurrence in place.
+    write(
+        &mut notebook,
+        r#"(retract (task/link task:1 list: list:home))"#,
+    )
+    .await?;
+    apply(&mut tree, watched.poll(&notebook.operator).await?)?;
+    agrees_with_select(&live, &selection, &notebook, &tree).await?;
+    assert_eq!(root_holding(&tree, "task:1")?.len(), 1);
+    Ok(())
+}
+
+/// Every node of a retained tree, in tree order, with its parent and
+/// value: what identity as a function of the data compares.
+fn shape(tree: &EditedTree<Value>) -> Vec<(String, Option<String>, Value)> {
+    let mut out = Vec::new();
+    let mut pending: Vec<(Option<String>, String)> = tree
+        .children(None)
+        .map(|id| (None, id.to_string()))
+        .collect();
+    pending.reverse();
+    while let Some((parent, id)) = pending.pop() {
+        let value = tree.value(&id).cloned().unwrap_or(Value::Boolean(false));
+        let mut children: Vec<_> = tree
+            .children(Some(&id))
+            .map(|child| (Some(id.clone()), child.to_string()))
+            .collect();
+        children.reverse();
+        pending.extend(children);
+        out.push((id, parent, value));
+    }
+    out
+}
+
+#[dialog_common::test]
+async fn it_names_html_nodes_by_the_data_alone() -> Result<()> {
+    let mut notebook = notebook().await?;
+    let Step::View(plan) = compiled(HTML)? else {
+        anyhow::bail!("expected HTML selection")
+    };
+    let live = Live::new(notebook.branch.clone());
+    let mut first = live.watch_html((*plan).clone(), None)?;
+    let mut second = live.watch_html((*plan).clone(), None)?;
+    let (mut one, mut two) = (EditedTree::default(), EditedTree::default());
+    apply(&mut one, first.poll(&notebook.operator).await?)?;
+    apply(&mut two, second.poll(&notebook.operator).await?)?;
+    assert_eq!(shape(&one), shape(&two));
+    for change in [
+        r#"(assert (task/tag task:1 tag: "urgent"))"#,
+        r#"(assert (task task:1 list: list:work title: "Buy milk"))"#,
+        r#"(retract (task/tag task:1 tag: "home"))"#,
+        r#"(assert (task task:2 list: list:work title: "Call dad"))"#,
+    ] {
+        write(&mut notebook, change).await?;
+        apply(&mut one, first.poll(&notebook.operator).await?)?;
+        apply(&mut two, second.poll(&notebook.operator).await?)?;
+        assert_eq!(shape(&one), shape(&two));
+    }
+    // One built after the commits names every node as the ones that
+    // followed them do.
+    let mut late = live.watch_html(*plan, None)?;
+    let mut three = EditedTree::default();
+    apply(&mut three, late.poll(&notebook.operator).await?)?;
+    assert_eq!(shape(&one), shape(&three));
+    Ok(())
+}
