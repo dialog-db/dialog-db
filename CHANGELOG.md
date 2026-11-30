@@ -36,8 +36,9 @@ What this changes for you:
 - The rows a query answers do not change.
 - `Subscription::counting` and `Subscription::rows_read` are new: a
   subscription built with `counting()` counts the rows its fact scans give
-  to its evaluations, to compare across polls. One without it counts
-  nothing and pays nothing, and its `rows_read` is `None`.
+  to its evaluations, to compare across polls, a row held by several
+  layers once. One without it counts nothing and pays nothing, and its
+  `rows_read` is `None`.
 
 Why: a comparison only removes rows and an equality with one side known
 adds none, so a body that holds them still binds one row per entity, and
