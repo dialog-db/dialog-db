@@ -72,3 +72,69 @@ entity sits at two paths.
   the applier holds.
 - Whether `insertBefore` drops focus in the browsers we target.
   Plan step 7 settles it.
+
+## Laziness: how the design admits it (not scheduled)
+
+The maintainer, 2026-11-30, relayed: "Tonk used tonk-display to build
+out complex UIs and it loaded things layer by layer. Here we're moving
+to design where instead we can render the whole tree all at once, which
+I think may be a better default but we lose laziness which is worth
+allowing in some scenarios. Maybe laziness is enabled differently e.g.
+using different nested view depending on state ... we had a branch
+where tonk-displays that were not visible would get their subscriptions
+suspended until they became visible".
+
+1. **Inline is the default.** One subscription and one nested fold give
+   the whole tree. Nothing below concerns this case.
+2. **A view embedded by reference.** A hole's value is a reference, the
+   (view, subject) pair, instead of content. The mount layer opens a
+   child subscription for it, or leaves it unopened, or suspends it.
+   - **Edit vocabulary:** an edit already carries an opaque value per
+     node (`TreeEdit::Insert`/`Set` in `rust/dialog-notation/src/edits.rs`;
+     `HtmlNode` is the HTML payload). A reference needs one more value
+     kind, such as `HtmlNode::View { query, subject }`, and an applier
+     that recognises it. Nothing else changes in the edits.
+   - **Engine, under the decided generation model:** a consumer that
+     joins gets the snapshot with its generation, and a subscription's
+     identity is the hash of its query. A resumed child therefore
+     rejoins the same subscription and catches up from the snapshot.
+     Suspending is the consumer stopping to listen. This rests on step
+     2, which is not built: no subscription today is named by its query
+     or hands out a generation.
+3. **State-driven.** A repeat reads a fact in the stack's `session:`
+   layer, such as `expanded` or the selected tab, and yields rows only
+   while that fact holds.
+   - **The plan:** step 3's rule admits it. A condition of a layer only
+     filters its rows, and a field read under cardinality one does not
+     repeat.
+   - **The driver:** this does not work through `Live` today. `Live`
+     holds a `Branch` and `Live::watch` subscribes over it
+     (`rust/dialog-notation/src/live.rs`). A read of the primary does
+     not see the stack's `session:` layer, which `tests/layers.rs`
+     shows. A driver over `Stack::subscription` is needed.
+   - **The test that would pin it:**
+     `it_shows_a_section_only_while_its_session_fact_holds`, driven
+     over a stack.
+4. **Windowing.** A long list's rows are limited to a window of
+   positions. The engine measures two forms of this in
+   `rust/dialog-perf/src/scenario/window.rs`: bounds written as
+   constants of each segment's rule, and bounds read from a window
+   entity's facts that a command moves. The second is the state-driven
+   form of (3) applied to positions.
+5. **What the design lacks.** The applier needs a channel up to the
+   mount layer to say a boundary became visible or hidden. Event
+   bindings need the same upstream channel, and where they live is
+   already an open question (below).
+
+### Open questions on laziness
+
+1. Is a lazy boundary something the author writes in the template, or
+   something the mount layer decides?
+2. If the author writes it, is it a reference hole (2), a session fact
+   (3), or both, and is (2) more than (3) with the subscription split
+   at the boundary?
+3. What is suspended: the child subscription, or only its delivery, and
+   who decides when a suspended subscription is dropped?
+4. Does the applier-to-mount channel carry visibility and events
+   together, and through the same frames as the edits?
+

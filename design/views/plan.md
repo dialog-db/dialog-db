@@ -79,6 +79,17 @@ per target. No step is built yet.
 8. **[applier] Wire codec** carrying key-path edits and generations.
    Test: `it_reuses_frame_tokens_and_rejects_skips`, restated.
 
+## Not scheduled: laziness
+
+The forms and open questions are in [direction](direction.md#laziness-how-the-design-admits-it-not-scheduled):
+- a reference hole with a child subscription;
+- a state-driven repeat over a `session:` fact, which needs a driver
+  over a stack (`it_shows_a_section_only_while_its_session_fact_holds`);
+- windowing;
+- a channel from applier to mount layer, shared with event bindings.
+
+Nothing is scheduled until the maintainer answers the open questions.
+
 ## From `c2a744b`, as done on `feat/tree-edits-by-path`
 
 - **Kept:**
