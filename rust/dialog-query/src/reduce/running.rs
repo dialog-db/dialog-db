@@ -6,10 +6,9 @@
 //! instead, so that a row added or taken away is a step:
 //!
 //! - `count`: the number of present inputs, one more or one less.
-//! - `count-distinct`: each present value's dag-cbor bytes and how many
-//!   rows hold it. The count moves only when a value's multiplicity
-//!   crosses zero. A set of a group's values (`distinct`) is this same
-//!   multiset.
+//! - `count-distinct`: each present value's identity
+//!   ([`Value::identity_key`]) and how many rows hold it. The count moves
+//!   only when a value's multiplicity crosses zero.
 //! - `sum` over the integer band: the sum of the non-negative inputs and
 //!   the sum of the negative ones, each checked. A float, a value that is
 //!   not a number, an unsigned value past `i128::MAX` or a sum that
@@ -22,8 +21,8 @@
 //!   last row holding the chosen one declines. A value that does not
 //!   order against the chosen one (another variant, a NaN) declines too.
 //!
-//! Any other fold (`avg`, and `last` and `top`, which order by standing)
-//! has no running value: [`Running::new`] gives none.
+//! Any other fold (`avg`, `distinct`, and `last` and `top`, which order
+//! by standing) has no running value: [`Running::new`] gives none.
 //!
 //! A step that declines leaves the value unusable: the caller drops it
 //! and folds the group again from its rows with [`Reduce::fold_rows`],
@@ -120,7 +119,8 @@ impl Running {
                     chosen: None,
                     held: 0,
                 }),
-                Aggregator::Avg | Aggregator::Last | Aggregator::Top => None,
+                // A set of values is built whole again, as `avg` is.
+                Aggregator::Avg | Aggregator::Last | Aggregator::Top | Aggregator::Distinct => None,
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
@@ -570,10 +570,15 @@ mod tests {
         Ok(())
     }
 
-    /// `avg`, `last` and `top` have no running value.
+    /// `avg`, `last`, `top` and `distinct` have no running value.
     #[dialog_common::test]
     fn it_runs_no_average_and_nothing_ordered_by_standing() {
-        for aggregator in [Aggregator::Avg, Aggregator::Last, Aggregator::Top] {
+        for aggregator in [
+            Aggregator::Avg,
+            Aggregator::Last,
+            Aggregator::Top,
+            Aggregator::Distinct,
+        ] {
             assert!(!reduce(aggregator).runs());
             assert!(Running::new(&reduce(aggregator)).is_none());
         }
