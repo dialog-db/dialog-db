@@ -60,17 +60,23 @@ Each line is decided in [views](views.md) or its
 
 ## Terminal decisions
 
-- **One view, and each renderer reads it.** The maintainer, 2026-12-01: "I
-  imagined than no static set of elements and attributes would be predefined
-  but rather rendererr will decide how to interpret them". So a view is
-  written once, and its tags and attributes are data: the notation and the
-  mount layer carry them and check them against no list. The notation exposes
-  the checked tree through its repository-free `markup` feature.
-  `dialog-tui::semantic` gives the elements it knows a terminal reading (block
-  flow, inline flow, lists, paragraphs, headings, tables, inputs, emphasis).
-  An element it gives no reading to is laid out as a column of its children,
-  so nothing a view says is dropped; whether that is the rule for every
-  renderer is open, below.
+- **A facet per renderer, and no fixed vocabulary.** The maintainer,
+  2026-12-01, in two messages. First: "I imagined than no static set of
+  elements and attributes would be predefined but rather rendererr will
+  decide how to interpret them". Then: "I expected that html views and tui
+  views would use different facets kind of how in tonk we have `ui` for html
+  and I imagined `tui` for console based views. That is to say two would
+  probably have different set of components and events". So a concept's view
+  is written per facet: `ui` for HTML, `tui` for a terminal. A terminal view
+  is its own text with its own components and its own events, not the HTML
+  view read differently. Within a facet the tags and attributes are open
+  data: the notation and the mount layer carry them and check them against
+  no list, and that facet's renderer gives them their meaning. An earlier
+  draft of this line said one view is written once and read by every
+  renderer; that was a misreading of the first message and is withdrawn.
+  `dialog-tui::semantic` today gives HTML-named elements (`ol`, `li`, `p`,
+  headings, tables, inputs) a terminal reading; under this decision those
+  are the `tui` facet's own components, free to keep those names or not.
 - **Layout.** An elm-ui-shaped algebra (`row`, `column`, `el`, text and
   paragraph; `shrink`, `fill` and fixed lengths; padding and spacing but no
   margin) lowers to Taffy at one CSS pixel per terminal cell. Text is measured
@@ -89,9 +95,13 @@ Dialog notation supplies the template and mount edits.
 
 ## What is open
 
-- **A tag or attribute a renderer gives no reading to.** `dialog-tui` shows
-  its children; the alternatives are to show nothing or to refuse the view.
-  Not put to the maintainer yet.
+- **How a facet is written and chosen.** How the notation names the facet a
+  view belongs to, and how a renderer asks for its facet's view of a row
+  that names its view (`list/item`'s `view: "todo/row"`). Not designed.
+- **The `tui` facet's components and events.** Which components exist, what
+  each takes, and which events a terminal sends on `view:`. Not designed.
+- **A component the renderer does not know.** `dialog-tui` shows its
+  children today. Not put to the maintainer.
 - **Input.** How keys and the mouse become `view:` events, and what holds
   focus and the text cursor. The DOM applier's acceptance is "move an
   input without losing its value or selection"; a terminal's equivalent

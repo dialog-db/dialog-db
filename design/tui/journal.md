@@ -27,3 +27,8 @@
   mount layer needs.
 - Next: the maintainer's answer on what markup means in a terminal. The
   other open questions depend on it.
+- 2026-12-01, later: the maintainer said HTML and terminal views are
+  different facets (`ui`, `tui`) with different components and events. The
+  line that said one view is read by every renderer was a misreading by the
+  coordinator and is withdrawn. Open now: how a facet is written and chosen,
+  and what the `tui` facet's components and events are.
