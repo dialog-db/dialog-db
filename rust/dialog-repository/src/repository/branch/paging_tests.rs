@@ -13,6 +13,9 @@
 //!   reads the items of its list.
 //! - A keyed collection: the list holds an entry for each message, keyed by
 //!   its position, and the window compares the key.
+//! - An induced collection: the keyed collection, with each entry written by
+//!   an inductive rule from a message that names its list and its key, as a
+//!   `list/item` whose key is a labelled head field.
 //!
 //! The bounds of a window are constants of its rule, or facts of a window
 //! entity that its rule joins. Only bounds held as facts move without a new
@@ -28,8 +31,8 @@ use dialog_peer::{Peer, Session};
 use dialog_query::attribute::AttributeStatement;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{
-    Cardinality, ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters,
-    Term,
+    Cardinality, ConceptConclusion, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule,
+    Parameters, Term,
 };
 use dialog_storage::provider::storage::VolatileSpace;
 use serde_json::{Value as Json, json};
@@ -54,6 +57,9 @@ enum Shape {
     Derived,
     /// The list holds an entry for each message, keyed by its position.
     Keyed,
+    /// An inductive rule writes the entry of each message into its list,
+    /// keyed by the key the message holds.
+    Induced,
 }
 
 /// Where the bounds of a window come from.
@@ -118,7 +124,7 @@ impl List {
     fn kind(&self) -> &'static str {
         match self.shape {
             Shape::Field | Shape::Derived => "natural:",
-            Shape::Keyed => "text:",
+            Shape::Keyed | Shape::Induced => "text:",
         }
     }
 
@@ -126,7 +132,7 @@ impl List {
     fn key(&self, position: u64) -> Value {
         match self.shape {
             Shape::Field | Shape::Derived => Value::UnsignedInt(u128::from(position)),
-            Shape::Keyed => Value::String(entry_key(position)),
+            Shape::Keyed | Shape::Induced => Value::String(entry_key(position)),
         }
     }
 
@@ -134,7 +140,7 @@ impl List {
     fn constant(&self, position: u64) -> Json {
         match self.shape {
             Shape::Field | Shape::Derived => json!(position),
-            Shape::Keyed => json!(entry_key(position)),
+            Shape::Keyed | Shape::Induced => json!(entry_key(position)),
         }
     }
 
@@ -148,11 +154,55 @@ impl List {
         Ok("window:0".parse()?)
     }
 
+    /// The domain of the entries of a keyed or an induced collection.
+    fn entries(&self) -> String {
+        match self.shape {
+            Shape::Induced => format!("{}.item", self.model),
+            _ => format!("{}.log", self.model),
+        }
+    }
+
+    /// The inductive rule that writes the entry of each message of an
+    /// induced collection: the list is the head's entity and the message's
+    /// key is the entry's key.
+    fn induction(&self) -> Result<InductiveRule> {
+        let model = &self.model;
+        Ok(serde_json::from_value(json!({
+            "description": "A message joins its list under its key",
+            "assert!": { "with": { "item": {
+                "the": { "domain": self.entries(), "keyed": "dictionary" },
+                "cardinality": "many",
+                "as": "entity:"
+            }}},
+            "when": [{
+                "assert": { "with": {
+                    "list": { "the": format!("{model}/list"), "as": "entity:" },
+                    "key": { "the": format!("{model}/key"), "as": "text:" }
+                }},
+                "where": {
+                    "this": variable("item"),
+                    "list": variable("this"),
+                    "key": variable("item/key")
+                }
+            }]
+        }))?)
+    }
+
     /// Writes each message of the list, and its entry when the list is a
-    /// keyed collection.
+    /// keyed collection. For an induced collection it first installs the
+    /// rule that writes the entries, so each commit of messages writes them.
     async fn write(&self, branch: &Branch, operator: &Operator) -> Result<()> {
         let model = &self.model;
         let list = Self::entity()?;
+        if let Shape::Induced = self.shape {
+            branch
+                .transaction()
+                .assert(self.induction()?)
+                .commit()
+                .publish()
+                .perform(operator)
+                .await?;
+        }
         for start in (0..self.size).step_by(BATCH as usize) {
             let mut transaction = branch.transaction();
             for position in start..self.size.min(start + BATCH) {
@@ -173,8 +223,15 @@ impl List {
                             &this,
                             Value::Entity(list.clone()),
                         )?),
+                    Shape::Induced => transaction
+                        .assert(fact(
+                            format!("{model}/list"),
+                            &this,
+                            Value::Entity(list.clone()),
+                        )?)
+                        .assert(fact(format!("{model}/key"), &this, self.key(position))?),
                     Shape::Keyed => transaction.assert(AttributeStatement {
-                        the: format!("{model}.log/{}", entry_key(position)).parse()?,
+                        the: format!("{}/{}", self.entries(), entry_key(position)).parse()?,
                         of: list.clone(),
                         is: Value::Entity(this),
                         cause: None,
@@ -285,9 +342,9 @@ impl List {
                     "where": { "this": variable("this"), "list": list, "key": variable("key") }
                 }));
             }
-            Shape::Keyed => when.push(json!({
+            Shape::Keyed | Shape::Induced => when.push(json!({
                 "assert": { "with": { "log": {
-                    "the": { "domain": format!("{model}.log"), "keyed": "dictionary" },
+                    "the": { "domain": self.entries(), "keyed": "dictionary" },
                     "as": "entity:",
                     "pick": "all"
                 }}},
@@ -416,8 +473,8 @@ async fn window(model: &str, shape: Shape, held: Held, size: u64) -> Result<Read
 /// bounds, and that it reads what `reads` pins: for each namespace and size,
 /// the rows of a first read under constant bounds, under bounds held as
 /// facts, and of a move of the bounds held as facts by one row.
-async fn pin(shape: Shape, reads: [(&str, u64, usize, usize, usize); 2]) -> Result<()> {
-    for (model, size, constant, held, move_read) in reads {
+async fn pin(shape: Shape, reads: &[(&str, u64, usize, usize, usize)]) -> Result<()> {
+    for &(model, size, constant, held, move_read) in reads {
         let lower = size / 2;
         let expected: Vec<u64> = (lower..lower + WIDTH).collect();
         let read = window(model, shape, Held::Constant, size).await?;
@@ -452,7 +509,7 @@ async fn pin(shape: Shape, reads: [(&str, u64, usize, usize, usize); 2]) -> Resu
 async fn it_pins_the_rows_a_window_reads_over_a_field() -> Result<()> {
     pin(
         Shape::Field,
-        [
+        &[
             ("test.paging.l1", 512, 150, 565, 2_517),
             ("test.paging.l1", 10_000, 150, 10_053, 40_469),
         ],
@@ -470,7 +527,7 @@ async fn it_pins_the_rows_a_window_reads_over_a_field() -> Result<()> {
 async fn it_pins_the_rows_a_window_reads_over_a_field_listed_body_first() -> Result<()> {
     pin(
         Shape::Field,
-        [
+        &[
             ("test.paging.l7", 512, 150, 565, 2_517),
             (MODEL, 10_000, 150, 10_053, 40_469),
         ],
@@ -480,14 +537,17 @@ async fn it_pins_the_rows_a_window_reads_over_a_field_listed_body_first() -> Res
 
 /// A window over the items that a rule derives from each message. A derived
 /// field has no scan to take a range, so the rule's body reads every message
-/// each time.
+/// each time. It reads the same under two namespaces, so a change to how the
+/// planner orders its premises that costs rows shows here.
 #[dialog_common::test]
 async fn it_pins_the_rows_a_window_reads_over_a_derived_list() -> Result<()> {
     pin(
         Shape::Derived,
-        [
+        &[
             (MODEL, 512, 1_586, 1_589, 6_664),
             (MODEL, 10_000, 30_050, 30_053, 120_520),
+            ("test.paging.l7", 512, 1_586, 1_589, 6_664),
+            ("test.paging.l7", 10_000, 30_050, 30_053, 120_520),
         ],
     )
     .await
@@ -499,7 +559,23 @@ async fn it_pins_the_rows_a_window_reads_over_a_derived_list() -> Result<()> {
 async fn it_pins_the_rows_a_window_reads_over_a_keyed_collection() -> Result<()> {
     pin(
         Shape::Keyed,
-        [
+        &[
+            (MODEL, 512, 1_124, 1_130, 2_767),
+            (MODEL, 10_000, 20_100, 20_106, 40_719),
+        ],
+    )
+    .await
+}
+
+/// A window over the entries of a collection that an inductive rule writes,
+/// one for each message, keyed by the key the message holds. The entries are
+/// stored, so the window reads them as it reads a collection the app writes:
+/// every entry of the list, with no range of its key yet.
+#[dialog_common::test]
+async fn it_pins_the_rows_a_window_reads_over_an_induced_collection() -> Result<()> {
+    pin(
+        Shape::Induced,
+        &[
             (MODEL, 512, 1_124, 1_130, 2_767),
             (MODEL, 10_000, 20_100, 20_106, 40_719),
         ],
