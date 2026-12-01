@@ -27,7 +27,7 @@
 
 ; A notebook: prose with live dialog query cells. Its content is the block
 ; sequence, every block keyed by a fractional position, in document order.
-(concept (notebook ?n title: ?title block: {?k ?b})
+(concept (notebook ?n title: ?title key: ?k block: ?b)
   ; The notebook's title.
   (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one)
   ; `pick: :all` per entry in the YAML (line 55), written so the renderer
@@ -48,7 +48,7 @@
 ; The sequence alone, so a placement writes one entry.
 
 ; A notebook's block sequence, as standalone entries.
-(concept (notebook/blocks ?n block: {?k ?b})
+(concept (notebook/blocks ?n key: ?k block: ?b)
   ; The notebook's blocks, in document order.
   (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
 
@@ -81,8 +81,8 @@
 
 ; A block's entry is stray when another of its entries sorts first.
 (rule (block/stray-entry ?b at: ?at)
-  (notebook/blocks ?n block: {?first ?b})
-  (notebook/blocks ?n block: {?at ?b})
+  (notebook/blocks ?n key: ?first block: ?b)
+  (notebook/blocks ?n key: ?at block: ?b)
   (< ?first : ?at))
 
 ; One block of a notebook. It points back at its notebook so the block rows
@@ -126,9 +126,12 @@
 ; names it, which is how the tag <notebook-save> finds it. The design
 ; leaves how an entity is named open, so the entity here is a constant and
 ; the name is written as the attribute tonk reads, `db.name/referent`.
-; GAP: an element is four collections keyed `by: :name` over one entity,
-; and a concept holds one collection, so core's `element` cannot be asserted
-; through; each entry is written by its attribute. YAML 211-301.
+; An element's methods, keyed by name: one concept per collection. Core's
+; `element` holds four collections under four keys (methods, properties,
+; attributes, events), and a concept's keyed lines share one key, so it is
+; four concepts, of which this library writes the methods. YAML 211-301.
+(concept (element/method ?e name: ?k method: ?m)
+  (xyz.tonk.element.method/?k of: ?e is: ?m as: :text cardinality: :one by: :name))
 ; GAP: text spanning lines and holding `"` and `\`. Every method is a
 ; JavaScript text over several lines; the escapes are Clojure's, which the
 ; design does not adopt. YAML 214-301.
@@ -138,58 +141,51 @@
 (assert (xyz.tonk.element/description of: tonk:element/notebook-save
           is: "Saves the notebook it wraps as a Markdown file on Cmd+S / Ctrl+S."
           as: :text cardinality: :one))
-(assert (xyz.tonk.element.method/connected of: tonk:element/notebook-save
-          is: "(self) => {
+(assert (element/method tonk:element/notebook-save name: "connected"
+          method: "(self) => {
   self.__keydown ??= (event) => self.keydown(event);
   self.addEventListener('keydown', self.__keydown);
-}"
-          as: :text cardinality: :one by: :name))
-(assert (xyz.tonk.element.method/disconnected of: tonk:element/notebook-save
-          is: "(self) => {
+}"))
+(assert (element/method tonk:element/notebook-save name: "disconnected"
+          method: "(self) => {
   if (self.__keydown) self.removeEventListener('keydown', self.__keydown);
-}"
-          as: :text cardinality: :one by: :name))
-(assert (xyz.tonk.element.method/released of: tonk:element/notebook-save
-          is: "(self) => {
+}"))
+(assert (element/method tonk:element/notebook-save name: "released"
+          method: "(self) => {
   if (self.__keydown) self.removeEventListener('keydown', self.__keydown);
   self.__keydown = null;
-}"
-          as: :text cardinality: :one by: :name))
-(assert (xyz.tonk.element.method/keydown of: tonk:element/notebook-save
-          is: "(self, event) => {
+}"))
+(assert (element/method tonk:element/notebook-save name: "keydown"
+          method: "(self, event) => {
   if (event.defaultPrevented || event.isComposing) return;
   if (!self.isSaveChord(event)) return;
   event.preventDefault();
   self.save();
-}"
-          as: :text cardinality: :one by: :name))
-(assert (xyz.tonk.element.method/is-save-chord of: tonk:element/notebook-save
-          is: "(self, event) => {
+}"))
+(assert (element/method tonk:element/notebook-save name: "is-save-chord"
+          method: "(self, event) => {
   if ((event.key || '').toLowerCase() !== 's') return false;
   if (event.altKey || event.shiftKey) return false;
   const platform = navigator.userAgentData?.platform || navigator.platform || '';
   const mac = /mac|iphone|ipad|ipod/i.test(platform);
   return mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-}"
-          as: :text cardinality: :one by: :name))
-(assert (xyz.tonk.element.method/markdown of: tonk:element/notebook-save
-          is: "(self) => {
+}"))
+(assert (element/method tonk:element/notebook-save name: "markdown"
+          method: "(self) => {
   const prose = self.querySelector('tonk-notebook tonk-prose');
   const value = prose?.value;
   return typeof value === 'string' ? value : '';
-}"
-          as: :text cardinality: :one by: :name))
-(assert (xyz.tonk.element.method/heading of: tonk:element/notebook-save
-          is: "(self, markdown) => {
+}"))
+(assert (element/method tonk:element/notebook-save name: "heading"
+          method: "(self, markdown) => {
   const first = String(markdown ?? '').trimStart().split('\\n')[0] ?? '';
   const line = first.replace(/^ +/, '');
   const hashes = line.match(/^#*/)[0].length;
   if (hashes < 1 || hashes > 6) return '';
   return line.slice(hashes).trim().replace(/#+$/, '').trim();
-}"
-          as: :text cardinality: :one by: :name))
-(assert (xyz.tonk.element.method/file-name of: tonk:element/notebook-save
-          is: "(self, markdown) => {
+}"))
+(assert (element/method tonk:element/notebook-save name: "file-name"
+          method: "(self, markdown) => {
   let name = self.heading(markdown)
     .replace(/[\\u0000-\\u001f\\u007f<>:\"/\\\\|?*]/g, ' ')
     .replace(/\\s+/g, ' ')
@@ -197,10 +193,9 @@
   if (name.length > 120) name = name.slice(0, 120).replace(/[\\s.]+$/, '');
   if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(name)) name = `${name}_`;
   return `${name || 'notebook'}.md`;
-}"
-          as: :text cardinality: :one by: :name))
-(assert (xyz.tonk.element.method/save of: tonk:element/notebook-save
-          is: "async (self) => {
+}"))
+(assert (element/method tonk:element/notebook-save name: "save"
+          method: "async (self) => {
   const markdown = self.markdown();
   const name = self.fileName(markdown);
   const type = 'text/markdown';
@@ -233,8 +228,7 @@
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   self.dispatchEvent(new CustomEvent('notebook-saved',
     { bubbles: true, detail: { name, via: 'download' } }));
-}"
-          as: :text cardinality: :one by: :name))
+}"))
 
 ; One notebook. The element reads two hidden row sets: the notebook's own
 ; sequence, one `.notebook-order__item` per entry in position order carrying
@@ -481,7 +475,7 @@
 
 ; A placed block's position.
 (rule (block/position ?b at: ?k)
-  (notebook/blocks ?n block: {?k ?b})
+  (notebook/blocks ?n key: ?k block: ?b)
   (unless (block/stray-entry ?b at: ?k)))
 
 ; An inserted block's successor, so the position rules can recurse over it.
@@ -535,7 +529,7 @@
 ; agent's opinion and not the design's. YAML 835.
 
 ; Place an inserted block.
-(rule (assert (notebook/blocks ?n block: {?k ?b}))
+(rule (assert (notebook/blocks ?n key: ?k block: ?b))
   (block/insert of: ?b notebook: ?n source: ?s next: ?x prev: ?p)
   (block/position ?b at: ?k))
 
@@ -550,7 +544,7 @@
 ; The entry lands under `xyz.tonk.notebook/<key>`.
 
 ; Persist a placement into the notebook's sequence.
-(rule (assert (notebook/blocks ?n block: {?k ?b}))
+(rule (assert (notebook/blocks ?n key: ?k block: ?b))
   (block/place subject: ?b notebook: ?n key: ?k))
 
 ; A placement leaves the block with one entry, the placed one. The element can
@@ -563,13 +557,13 @@
 ; collection is open. YAML 885.
 
 ; A placed block leaves every other entry it held.
-(rule (retract (notebook/blocks ?n block: {?old ?b}))
+(rule (retract (notebook/blocks ?n key: ?old block: ?b))
   (block/place subject: ?b notebook: ?n key: ?k)
-  (notebook/blocks ?n block: {?old ?b})
+  (notebook/blocks ?n key: ?old block: ?b)
   (!= ?old is: ?k))
 
 ; Enter a moved block under its new position.
-(rule (assert (notebook/blocks ?n block: {?k ?b}))
+(rule (assert (notebook/blocks ?n key: ?k block: ?b))
   (block/move subject: ?b notebook: ?n key: ?k ...))
 
 ; Every entry the block held goes, not just `from`: a block entered twice is
@@ -578,9 +572,9 @@
 ; GAP: a retract of one entry of a collection, as above. YAML 916.
 
 ; A moved block leaves every other entry it held.
-(rule (retract (notebook/blocks ?n block: {?old ?b}))
+(rule (retract (notebook/blocks ?n key: ?old block: ?b))
   (block/move subject: ?b notebook: ?n key: ?k ...)
-  (notebook/blocks ?n block: {?old ?b})
+  (notebook/blocks ?n key: ?old block: ?b)
   (!= ?old is: ?k))
 
 ; Every entry the block holds, read from the sequence rather than the key the
@@ -589,9 +583,9 @@
 ; GAP: a retract of one entry of a collection, as above. YAML 937.
 
 ; Retract a removed block's every entry from the notebook's sequence.
-(rule (retract (notebook/blocks ?n block: {?k ?b}))
+(rule (retract (notebook/blocks ?n key: ?k block: ?b))
   (block/remove subject: ?b notebook: ?n ...)
-  (notebook/blocks ?n block: {?k ?b}))
+  (notebook/blocks ?n key: ?k block: ?b))
 
 ; The block's own facts go too. A block with a source and no entry is what
 ; the element treats as a placement that never landed, so a deleted block
@@ -604,14 +598,14 @@
 
 ; Seed.
 
-(assert (notebook id:notebook/scratch title: "Scratch" block: {"N1" id:notebook/scratch/1}))
+(assert (notebook id:notebook/scratch title: "Scratch" key: "N1" block: id:notebook/scratch/1))
 
 ; The YAML asserts `notebook` without its title; a write of some fields goes
 ; through a concept that holds only them.
 
-(assert (notebook/blocks id:notebook/scratch block: {"N5" id:notebook/scratch/2}))
+(assert (notebook/blocks id:notebook/scratch key: "N5" block: id:notebook/scratch/2))
 
-(assert (notebook/blocks id:notebook/scratch block: {"N9" id:notebook/scratch/3}))
+(assert (notebook/blocks id:notebook/scratch key: "N9" block: id:notebook/scratch/3))
 
 ; GAP: text spanning lines. YAML 990-993.
 

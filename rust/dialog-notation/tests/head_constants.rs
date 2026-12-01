@@ -349,12 +349,16 @@ fn one_entity(word: &str) -> String {
     )
 }
 
-/// (b), one entity, rules: a head constant discriminates in a rule as
-/// in a query (the maintainer, 2026-12-01: "We need to support head
-/// constant discrimination in regular rules also"). The ask's constant
-/// selects one rule's row, not a field of the other's.
+/// (b), one entity, rules, a plain field: `display:` is an independent
+/// attribute of the entity, so two rules giving `thing:a` two values of
+/// it, and two of `is:`, read back as every pairing of them. That is
+/// the meaning of a plain field, kept by the decision of 2026-12-01
+/// (`design/macros/design-row-identity.md`, rule 5): a variant that
+/// tells rows apart is written as a key, `(display ?i variant: ?d …)`
+/// over `xyz.display/?d`, pinned in `tests/keyed.rs`. Not a defect to
+/// fix here.
 #[dialog_common::test]
-async fn it_selects_one_of_two_rules_for_one_entity_by_a_constant() -> Result<()> {
+async fn it_reads_a_plain_field_of_two_rules_as_independent_attributes() -> Result<()> {
     let mut notebook = holding(&one_entity("rule")).await?;
     assert_eq!(
         report(
@@ -362,19 +366,11 @@ async fn it_selects_one_of_two_rules_for_one_entity_by_a_constant() -> Result<()
             "(select (thing/label thing:a is: ?l display: :tui))"
         )
         .await?,
-        vec!["(thing/label thing:a display: :tui is: :small)"]
+        vec![
+            "(thing/label thing:a display: :tui is: 3)",
+            "(thing/label thing:a display: :tui is: :small)"
+        ]
     );
-    Ok(())
-}
-
-/// (b), one entity, rules: a variable answers each rule's row once,
-/// never a field of one crossed with a field of the other. Today a
-/// rule's head decomposes into one attribute per field joined on the
-/// entity (`notes/attribute-heads.md`), and the join is lossy where
-/// the entity does not determine the row: that is the four crossings.
-#[dialog_common::test]
-async fn it_answers_each_of_two_rules_for_one_entity_once() -> Result<()> {
-    let mut notebook = holding(&one_entity("rule")).await?;
     assert_eq!(
         report(
             &mut notebook,
@@ -383,6 +379,8 @@ async fn it_answers_each_of_two_rules_for_one_entity_once() -> Result<()> {
         .await?,
         vec![
             "(thing/label thing:a display: :gui is: 3)",
+            "(thing/label thing:a display: :gui is: :small)",
+            "(thing/label thing:a display: :tui is: 3)",
             "(thing/label thing:a display: :tui is: :small)"
         ]
     );

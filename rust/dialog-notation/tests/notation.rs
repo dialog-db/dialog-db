@@ -188,9 +188,9 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
 }
 
 const COLLECTIONS: &str = "
-    (concept (notebook-entry ?b block: {?p ?x})
+    (concept (notebook-entry ?b key: ?p block: ?x)
       (xyz.tonk.notebook/?p of: ?b is: ?x as: :entity cardinality: :one by: :position))
-    (concept (element-method ?e source: {?n ?s})
+    (concept (element-method ?e key: ?n source: ?s)
       (xyz.tonk.element.method/?n of: ?e is: ?s as: :text cardinality: :one by: :name))";
 
 /// A collection's entries are its attributes: a line over one leaves
@@ -203,17 +203,17 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     let (_, diagnostics) = notebook
         .submit(&format!(
             r#"{COLLECTIONS}
-               (assert (notebook-entry notebook:1 block: {{"N1" block:a}}))
-               (assert (notebook-entry notebook:1 block: {{"N2" block:b}}))
-               (assert (element-method element:x source: {{"render" "return 1"}}))
-               (assert (element-method element:x source: {{"update" "return 2"}}))"#
+               (assert (notebook-entry notebook:1 key: "N1" block: block:a))
+               (assert (notebook-entry notebook:1 key: "N2" block: block:b))
+               (assert (element-method element:x key: "render" source: "return 1"))
+               (assert (element-method element:x key: "update" source: "return 2"))"#
         ))
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         report(
             &mut notebook,
-            "(select (notebook-entry notebook:1 block: {?p ?x}))"
+            "(select (notebook-entry notebook:1 key: ?p block: ?x))"
         )
         .await?,
         vec![
@@ -224,7 +224,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (element-method ?e source: {"update" ?s}))"#
+            r#"(select (element-method ?e key: "update" source: ?s))"#
         )
         .await?,
         vec![r#"(xyz.tonk.element.method element:x update: "return 2")"#]
@@ -249,7 +249,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (notebook-entry notebook:1 block: {"N2" ?x}))"#
+            r#"(select (notebook-entry notebook:1 key: "N2" block: ?x))"#
         )
         .await?,
         vec!["(xyz.tonk.notebook notebook:1 N2: block:b)"]
@@ -259,8 +259,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     // under a key its premises bind.
     notebook
         .submit(
-            r#"(rule (xyz.placed ?x at: ?p) (notebook-entry ?b block: {?p ?x}))
-               (rule (assert (notebook-entry ?b block: {?p ?x}))
+            r#"(rule (xyz.placed ?x at: ?p) (notebook-entry ?b key: ?p block: ?x))
+               (rule (assert (notebook-entry ?b key: ?p block: ?x))
                  (xyz.move ?x to: ?b at: ?p))
                (assert (xyz.move block:c to: notebook:1))
                (assert (xyz.move/at of: block:c is: "N3" as: :text))"#,
@@ -280,8 +280,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     notebook
         .submit(
             "(rule (xyz.stray ?x at: ?p)
-               (notebook-entry ?b block: {?p ?x})
-               (notebook-entry ?b block: {?q ?y})
+               (notebook-entry ?b key: ?p block: ?x)
+               (notebook-entry ?b key: ?q block: ?y)
                (< ?q : ?p))",
         )
         .await?;
@@ -297,14 +297,14 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         result.map_err(|error| error.downcast::<Error>())
     };
     let shape = notebook
-        .submit(r#"(assert (notebook-entry notebook:1 block: {"first" block:d}))"#)
+        .submit(r#"(assert (notebook-entry notebook:1 key: "first" block: block:d))"#)
         .await;
     assert!(matches!(why(shape), Err(Ok(Error::Refused(said))) if said.contains("the key")),);
     // A retract of one entry, its entity, key and value written,
     // retracts that entry, and its neighbours stay. One that leaves out
     // the key or the value is not decided.
     for undecided in [
-        "(retract (notebook-entry notebook:1 block: {_ block:b}))",
+        "(retract (notebook-entry notebook:1 key: _ block: block:b))",
         "(retract (notebook-entry notebook:1))",
     ] {
         let refused = notebook.submit(undecided).await;
@@ -314,12 +314,12 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         );
     }
     notebook
-        .submit(r#"(retract (notebook-entry notebook:1 block: {"N1" block:a}))"#)
+        .submit(r#"(retract (notebook-entry notebook:1 key: "N1" block: block:a))"#)
         .await?;
     assert_eq!(
         report(
             &mut notebook,
-            "(select (notebook-entry notebook:1 block: {?p ?x}))"
+            "(select (notebook-entry notebook:1 key: ?p block: ?x))"
         )
         .await?,
         vec![
@@ -335,11 +335,11 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
                  (xyz.block.place/subject of: ?c is: ?b as: :entity in: :control cardinality: :many)
                  (xyz.block.place/notebook of: ?c is: ?n as: :entity in: :control cardinality: :many)
                  (xyz.block.place/key of: ?c is: ?k as: :text in: :control cardinality: :many))
-               (rule (assert (notebook-entry ?n block: {?k ?b}))
+               (rule (assert (notebook-entry ?n key: ?k block: ?b))
                  (block/place subject: ?b notebook: ?n key: ?k))
-               (rule (retract (notebook-entry ?n block: {?old ?b}))
+               (rule (retract (notebook-entry ?n key: ?old block: ?b))
                  (block/place subject: ?b notebook: ?n key: ?k)
-                 (notebook-entry ?n block: {?old ?b})
+                 (notebook-entry ?n key: ?old block: ?b)
                  (!= ?old is: ?k))"#,
         )
         .await?;
@@ -349,7 +349,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            "(select (notebook-entry notebook:1 block: {?p ?x}))"
+            "(select (notebook-entry notebook:1 key: ?p block: ?x))"
         )
         .await?,
         vec![
@@ -570,13 +570,13 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
                  (xyz.block.insert/notebook of: ?c is: ?b as: :entity in: :control cardinality: :many)
                  (xyz.block.insert/after of: ?c is: ?lo as: :text in: :control cardinality: :many)
                  (xyz.block.insert/before of: ?c is: ?hi as: :text in: :control cardinality: :many))
-               (rule (assert (notebook-entry ?b block: {{?at ?x}}))
+               (rule (assert (notebook-entry ?b key: ?at block: ?x))
                  (block/insert block: ?x notebook: ?b after: ?lo before: ?hi)
                  (dialog/position ?x after: ?lo before: ?hi is: ?at))
                (rule (xyz.between ?x at: ?k)
-                 (notebook-entry ?b block: {{?k ?x}})
-                 (notebook-entry ?b block: {{?lo block:a}})
-                 (notebook-entry ?b block: {{?hi block:c}})
+                 (notebook-entry ?b key: ?k block: ?x)
+                 (notebook-entry ?b key: ?lo block: block:a)
+                 (notebook-entry ?b key: ?hi block: block:c)
                  (< ?lo : ?k)
                  (< ?k : ?hi))
                (assert (block/insert block: block:a notebook: notebook:1 after: "" before: ""))"#
@@ -584,7 +584,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
         .await?;
     let first = report(
         &mut notebook,
-        "(select (notebook-entry notebook:1 block: {?k block:a}))",
+        "(select (notebook-entry notebook:1 key: ?k block: block:a))",
     )
     .await?;
     assert_eq!(first.len(), 1, "{first:?}");
@@ -603,7 +603,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
         .await?;
     let last = report(
         &mut notebook,
-        "(select (notebook-entry notebook:1 block: {?k block:c}))",
+        "(select (notebook-entry notebook:1 key: ?k block: block:c))",
     )
     .await?;
     let c = key(&last[0]);
@@ -1576,7 +1576,7 @@ async fn it_reads_a_concept_over_another_concept_under_a_name_with_a_slash() -> 
          (assert (alt doc:1 v: "x"))
          (assert (doc doc:1 title: "T"))"#;
     let plain = "(concept (doc/plain ?d part: ?v) (alt ?d v: ?v))";
-    let keyed = r#"(concept (doc/parts ?d part: {"a" ?v}) (alt ?d v: ?v))"#;
+    let keyed = r#"(concept (doc/parts ?d key: "a" part: ?v) (alt ?d v: ?v))"#;
     for together in [false, true, true] {
         let mut notebook = Notebook::open().await?;
         if together {
@@ -1595,7 +1595,11 @@ async fn it_reads_a_concept_over_another_concept_under_a_name_with_a_slash() -> 
             "together: {together}"
         );
         assert_eq!(
-            report(&mut notebook, r#"(select (doc/parts ?d part: {"a" ?w}))"#).await?,
+            report(
+                &mut notebook,
+                r#"(select (doc/parts ?d key: "a" part: ?w))"#
+            )
+            .await?,
             vec![r#"(xyz.alt doc:1 v: "x")"#],
             "together: {together}"
         );
@@ -3749,7 +3753,7 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
         "{diagnostics:?}"
     );
     let scratch = "id:notebook/scratch";
-    let keys = |block: &str| format!("(select (notebook/blocks {scratch} block: {{?k {block}}}))");
+    let keys = |block: &str| format!("(select (notebook/blocks {scratch} key: ?k block: {block}))");
 
     notebook
         .submit(&format!(
@@ -3878,7 +3882,7 @@ async fn notebook_after_commands(fixture: &str) -> Result<Vec<Vec<String>>> {
         notebook.submit(&command).await?;
         let mut rows = report(
             &mut notebook,
-            &format!("(select (notebook/blocks {scratch} block: {{?k ?b}}))"),
+            &format!("(select (notebook/blocks {scratch} key: ?k block: ?b))"),
         )
         .await?;
         rows.extend(

@@ -71,8 +71,8 @@ async fn it_writes_and_reads_a_collection_by_its_key_field() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (nb/row nb:1 is: ?r))").await?,
         vec![
-            r#"(nb/row nb:1 is: {:block block:a :key "N1"})"#,
-            r#"(nb/row nb:1 is: {:block block:b :key "N2"})"#,
+            r#"(nb/row nb:1 is: {:key "N1" :block block:a})"#,
+            r#"(nb/row nb:1 is: {:key "N2" :block block:b})"#,
         ]
     );
     assert_eq!(
@@ -91,7 +91,7 @@ async fn it_retracts_the_entry_at_its_key() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (nb/row nb:1 is: ?r))").await?,
-        vec![r#"(nb/row nb:1 is: {:block block:b :key "N2"})"#]
+        vec![r#"(nb/row nb:1 is: {:key "N2" :block block:b})"#]
     );
     Ok(())
 }
@@ -176,8 +176,8 @@ async fn it_joins_keyed_lines_that_share_a_key_without_crossing() -> Result<()> 
     assert_eq!(
         report(&mut notebook, "(select (panel/row p:1 is: ?r))").await?,
         vec![
-            r#"(panel/row p:1 is: {:markup "<G>" :title "Browser" :variant "gui"})"#,
-            r#"(panel/row p:1 is: {:markup "[T]" :title "Terminal" :variant "tui"})"#,
+            r#"(panel/row p:1 is: {:variant "gui" :markup "<G>" :title "Browser"})"#,
+            r#"(panel/row p:1 is: {:variant "tui" :markup "[T]" :title "Terminal"})"#,
         ]
     );
     Ok(())
@@ -203,8 +203,8 @@ async fn it_repeats_an_unkeyed_line_beside_each_keyed_row() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (owned/row o:1 is: ?r))").await?,
         vec![
-            r#"(owned/row o:1 is: {:markup "<G>" :owner "Ann" :variant "gui"})"#,
-            r#"(owned/row o:1 is: {:markup "[T]" :owner "Ann" :variant "tui"})"#,
+            r#"(owned/row o:1 is: {:variant "gui" :markup "<G>" :owner "Ann"})"#,
+            r#"(owned/row o:1 is: {:variant "tui" :markup "[T]" :owner "Ann"})"#,
         ]
     );
     Ok(())
@@ -340,8 +340,8 @@ async fn it_collects_a_querys_entries_as_a_map_of_their_keys() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (nb/outline ?n is: ?o))").await?,
         vec![
-            r#"(nb/outline nb:1 is: {:blocks {"N1" block:a "N2" block:b} :title "Field notes"})"#,
-            r#"(nb/outline nb:2 is: {:blocks {} :title "Untitled"})"#,
+            r#"(nb/outline nb:1 is: {:title "Field notes" :blocks {"N1" block:a "N2" block:b}})"#,
+            r#"(nb/outline nb:2 is: {:title "Untitled" :blocks {}})"#,
         ]
     );
     Ok(())
