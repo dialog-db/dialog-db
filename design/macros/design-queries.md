@@ -69,7 +69,7 @@ A field that holds many says so on its line. In a head it is one of them, and a 
 
 - `distinct` stands where an elector does. `(max ?s)` chooses one of a field's claims; `(distinct ?s)` takes every one.
 - Key and value are paired by the row: a row of a keyed concept is one (entity, key), and every keyed line of the concept is read at that key.
-- What comes out is a map either way. A keyed collection's has its keys. Many plain values have none, and a map with no names is a set: `{: "errand" : "home"}`, stored in a record as a list. No list as such: many values have no order, and a sequence's order is in its keys.
+- What comes out is a map either way. A keyed collection's has its keys. Many plain values have none, and a set is written as edn writes one: `#{"errand" "home"}`, stored in a record as a list. No list as such: many values have no order, and a sequence's order is in its keys.
 - A pattern takes one value apart; `distinct` puts many rows together. `{…}` and `[…]` in a condition are always the first.
 - **A read of the whole never gates**, as `unless` never binds. So every other term in it is bound by a required condition, a constant, or blank. A query of an entity that only collects is refused: nothing would say which entities. A query of no entity that only collects answers once, and that is an index.
 - It is a fold, so it is refused in a `rule`.
@@ -97,8 +97,8 @@ A field that holds many says so on its line. In a head it is one of them, and a 
 
 | `?t` | `?card` |
 |---|---|
-| Buy milk | `{:title "Buy milk" :tags {: "errand" : "home"}}` |
-| Call mum | `{:title "Call mum" :tags {:}}` |
+| Buy milk | `{:title "Buy milk" :tags #{"errand" "home"}}` |
+| Call mum | `{:title "Call mum" :tags #{}}` |
 
 **Folded:** `tags: (count ?tags)` is 2 and 0. A fold is a function of what was collected.
 
@@ -262,7 +262,7 @@ Of the four, `?..x`. Against `(distinct ?x)` it is shorter and adds no form; the
 | the design's fold over an entity, and tonk's marker, taken this morning | a read that collects, and nothing else repeats |
 | a fold in a rule's head (`list/count-open`), and the zero written by a second rule | `(count ?open)` of a set, where counting nothing gives 0. Nothing in the engine quarantines a fold (#830) |
 | a getter | a query of an entity and a value |
-| #712: a collection that is empty | one at a time, the row is rightly missing; the whole is `{:}`, or `{}` for a collection of entries, which is what #712 expected of it |
+| #712: a collection that is empty | one at a time, the row is rightly missing; the whole is `#{}`, or `{}` for a collection of entries, which is what #712 expected of it |
 | `maybe:`, which the notation has no spelling for (it occurs 25 times in tonk's library) | the whole of a field, none or one |
 
 ## What would refute it
@@ -299,7 +299,7 @@ Built on #773, 2026-11-18, in `rust/dialog-notation`: `src/select.rs`, `src/expa
 - **How it answers.** Dialog-DB cannot fold, so the notation does. The conditions every answer needs are one Dialog-DB query; each read that collects is one more, run once and grouped in memory by the terms it shares; a call takes the called query's rows where its fields agree. A query is answered in full and then filtered by what the call passes, so a field passed bound narrows the answers and is not pushed into the read.
 - **A row is kept whole.** A query of several reads read back through its head's entity crosses the values of one entity (the view plan's workaround picks the entity that fixes most). Here each row's entity is `(id ?query-row c0: ?a c1: ?b …)` of all its values, so a row is its values and nothing else.
 - **The entry** (superseded 2026-12-01 by the key as a head field; kept as the record of what was built). `block: {?k ?b}` in a concept's head; a head with the key as a field of its own is refused. A pattern takes `{?k ?b}` apart against one entry, the one place a key is a variable. Assert and retract go through one entry.
-- **Sets.** `{: 1 : 2}` reads and prints as written. A map that names some keys and not others is refused. Written into a record it is a list, its members in the order of their values, each once; it reads back as that list.
+- **Sets.** `#{1 2}` reads and prints as written, as edn writes a set (the maintainer, 2026-12-01: "adopt set spelling from edn"); the earlier spelling, a map with no names, `{: 1 : 2}`, and every other `#` are refused. Written into a record it is a list, its members in the order of their values, each once; it reads back as that list.
 - **Refused:** a query of an entity that only collects; a term of a collecting read bound by nothing that does not collect; `distinct` in a rule, in a concept, under `unless`, in what is asked, and in a write's head ("writes the whole of a field"); a rule or a concept that applies a query; a query that calls itself; a function of a collection other than `count`.
 
 **Where it differs from the sketch, and why:**

@@ -31,9 +31,9 @@ use super::{Expander, apply, items};
 /// Where in a condition its `(distinct ?x)` stands.
 #[derive(Clone, Debug)]
 enum Place {
-    /// The part with no label at this index: the entity.
+    /// The part with no parameter name at this index: the entity.
     Item(usize),
-    /// A labelled part.
+    /// A named part.
     Term(String),
     /// None of the read's parts: the read is collected whole, each of its
     /// rows giving this item, `(distinct {?k ?b} (read …))`.
@@ -778,7 +778,7 @@ impl Expander {
         // What the call gives by value is put into the query it asks,
         // so its reads are of that and not of every answer: one card is
         // not every card. A query whose answer is markup is asked the
-        // same way: its head's labels are its parameters too.
+        // same way: its head's parameter names are its parameters too.
         // Each definition is given what the call gives by its own head.
         let written = self.queries.get(&name).cloned();
         if let Some(trees) = &written {

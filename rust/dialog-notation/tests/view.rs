@@ -397,7 +397,7 @@ async fn the_card_through_its_changes(how: How) -> Result<Vec<Vec<Patch>>> {
     )
     .await?;
     let added = card_of.step(&notebook).await?;
-    // A keyword's value is the entity of its name: `:open` is `open:`.
+    // A label's value is the entity of its name: `:open` is `open:`.
     assert_eq!(
         added,
         [Patch::Insert {

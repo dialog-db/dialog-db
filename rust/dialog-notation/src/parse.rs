@@ -199,7 +199,7 @@ mod tests {
                 Segment::Term(label.into()),
             ]
         };
-        // Above its label, and at the end of its line.
+        // Above its parameter name, and at the end of its line.
         assert_eq!(
             said(&field("text")),
             vec!["what it says", "shown in the list"]
@@ -243,7 +243,7 @@ mod tests {
         Ok(())
     }
 
-    /// A token that opens a form or labels a part ends no form, so a
+    /// A token that opens a form or parameter names a part ends no form, so a
     /// comment after it is about what is below.
     #[dialog_common::test]
     fn it_keeps_a_comment_after_a_bracket_or_a_label_on_the_form_below() -> Result<(), Error> {
@@ -291,7 +291,7 @@ mod tests {
             vec![
                 Slot::Item { at: 0, of: None },
                 Slot::Term {
-                    label: "state".into(),
+                    name: "state".into(),
                     at: at(1, 2)
                 }
             ]
@@ -388,8 +388,8 @@ mod tests {
                     19
                 ),
                 (
-                    "cannot read: a map that names some keys and not others: a set is a map \
-                     with no names, `{: 1 : 2}`, and a record names every key"
+                    "cannot read: a map with no names: a set is written `#{1 2}`, as edn \
+                     writes one, and the empty set `#{}`"
                         .to_string(),
                     5,
                     9,

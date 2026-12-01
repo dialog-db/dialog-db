@@ -189,7 +189,7 @@
 //! assert_eq!(
 //!     answers,
 //!     [
-//!         r#"(item/titles is: {: "other" : "same"})"#,
+//!         r#"(item/titles is: #{"other" "same"})"#,
 //!         "(item/size is: {:titles 2})",
 //!         "(item/count is: {:items 3})",
 //!     ]
@@ -240,7 +240,7 @@ pub use apply::{
     answer, apply, stage,
 };
 pub use check::{Checked, check, check_forms};
-pub use compile::{Query, Step, Write, compile, compile_with};
+pub use compile::{Premised, Query, Step, Write, compile, compile_with};
 pub use declare::{Concept, Declaration, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
@@ -278,8 +278,8 @@ pub fn name_sites_with(length: usize) {
 /// For tests only: laying a rule on the overlay on this thread fails at
 /// its write after `writes` more have been made, as a failing overlay
 /// would; `None` lets every write through. Only with the `inspect`
-/// feature.
-#[cfg(feature = "inspect")]
+/// feature, and the `repository` one the live driver is built with.
+#[cfg(all(feature = "inspect", feature = "repository"))]
 pub fn fail_laying_after(writes: Option<usize>) {
     live::FAIL_LAYING.with(|held| held.set(writes));
 }
@@ -323,7 +323,7 @@ impl Error {
             Error::Unknown(a) => Error::Unknown(say(&a)),
             Error::Ambiguous(a, b) => Error::Ambiguous(say(&a), say(&b)),
             Error::Refused(a) => Error::Refused(say(&a)),
-            // The label is the head's, as written.
+            // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             // A reserved name is what the document or the tree wrote,
@@ -373,7 +373,7 @@ pub enum Error {
     #[error("{0}")]
     Refused(String),
     /// A write of a keyed concept that binds no key: the form, and the
-    /// label of the head field that holds the key.
+    /// parameter name of the head field that holds the key.
     #[error("{0} writes no key: a keyed collection is written at its key, `{1}:`")]
     Unkeyed(String, String),
     /// A primitive form has no counterpart in Dialog-DB yet.

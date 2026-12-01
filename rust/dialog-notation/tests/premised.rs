@@ -24,7 +24,7 @@ const TABLE: &str = include_str!("fixtures/table.clj");
 const TABLE_VIEWS: &str = include_str!("fixtures/table-views.clj");
 
 /// The head of each `(query …)` of `text`: its name, whether it names an
-/// entity, and its labels.
+/// entity, and its parameter names.
 fn heads(text: &str) -> Vec<(String, bool, Vec<String>)> {
     let mut heads = Vec::new();
     for (at, _) in text.match_indices("(query (") {

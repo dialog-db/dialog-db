@@ -6,9 +6,9 @@
 //! one value of the entity, beside each of its rows; an assert binds the
 //! key; the entry form `block: {?k ?b}` is gone from a concept's head.
 //!
-//! A key is a name: text, `"N1"` or `"tui"`. A keyword is an entity
+//! A key is a name: text, `"N1"` or `"tui"`. A label is an entity
 //! value everywhere in the notation, `display: :tui` included, so a
-//! keyword where a key goes is refused naming the field, never read as
+//! label where a key goes is refused naming the field, never read as
 //! a name.
 
 #![allow(deprecated)]
@@ -116,7 +116,7 @@ async fn it_refuses_an_assert_without_the_key() -> Result<()> {
     Ok(())
 }
 
-/// A keyword is an entity value, not a name: where a key goes it is
+/// A label is an entity value, not a name: where a key goes it is
 /// refused naming the field, in a write and in a read. Text is the key.
 #[dialog_common::test]
 async fn it_refuses_a_keyword_where_a_key_goes() -> Result<()> {
@@ -303,7 +303,7 @@ async fn it_threads_a_key_through_a_query() -> Result<()> {
     Ok(())
 }
 
-/// A keyword given for a key by an ask is refused as a keyword written
+/// A label given for a key by an ask is refused as a label written
 /// there is: a query head's `:tui` is an entity value, and a key is a
 /// name.
 #[dialog_common::test]

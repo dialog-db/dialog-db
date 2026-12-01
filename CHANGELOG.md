@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### A label is what edn calls a keyword; a parameter name names a part of a call
+
+The maintainer's vocabulary of 2026-12-01: `:done` is a label (an entity), the `state:` of a call is a parameter name, and the `:title` of `{:title "x"}` a field name. The notation's docs and messages say so, and its public names follow.
+
+What this changes for you:
+
+- Renamed, with no alias, so a caller fails to compile rather than mean something else: `Form::Keyword` is `Form::Label`, `Part::Labelled` is `Part::Named`, `Form::label()` is `Form::field_name()`, `Form::labelled()` is `Form::named()`, `Syntax::keyword()` is `Syntax::as_label()`, `Line.label` and `Key.label` are `parameter_name`, and `Slot::Term { label, .. }` is `Slot::Term { name, .. }`.
+- Messages say "parameter name" where they said "label", and "label" where they said "keyword". A test that matches a message's words may need the new ones.
+- Nothing a document writes or a replica stores changes.
+
+Why: one word for each thing, and the word edn readers know for `:x` is not the one the notation used for `k:`.
+
+### A set is written as edn writes one, `#{1 2}`
+
+The maintainer's decision of 2026-12-01: "adopt set spelling from edn instead of our cute one". A set is `#{1 2}` and the empty set `#{}`, read and printed so by the reader, a tree's and a value's printer and the document printer. `#{` opens a set and nothing else does with a `#`.
+
+What this changes for you:
+
+- `{: 1 : 2}` is `#{1 2}` and `{:}` is `#{}`. The old spelling, a map with no names, is refused by the reader (`Error::Read`), naming the new one. It is not read beside it.
+- A `#` anywhere else is refused (`Error::Read`), saying only `#{…}` is read: edn's other dispatches (`#_` discard, tagged elements such as `#inst`), `#(`, `#"`, `#[`, a `#` apart from its brace, and a word beginning with `#`. A `#` inside text is text, as before.
+- Answers that hold a set print it `#{…}`, and the empty set `#{}`.
+- Nothing stored changes: a set is the same value, however it is spelled.
+
+Why: one spelling a reader of edn knows, and the empty label that spelled a set's keys is gone from the notation.
+
 ### A key that is not text is refused, in a rule and at commit
 
 A rule that binds a keyed collection's key to a value of no text type, an integer from a line `as: :integer`, concluded nothing and said nothing; an assert of one was already refused. Such a rule is now refused when it is defined, where its premises give the key's type, and a key a fact gives as a value of no text type at commit, where the rule left its type open, fails the commit.
@@ -2397,16 +2422,16 @@ What this changes for you:
   before are two. A refusal and an answer name it as written,
   `(list/count-open list:home is: 3)`; only the trees compiled for
   Dialog-DB hold the hash, which `Analyzer::spelled` writes as the name.
-- A set, `{: "errand" : "home"}`, is a value: an answer that holds one
+- A set, `#{"errand" "home"}`, is a value: an answer that holds one
   reads back from its text and `Syntax::value` keeps it in the order of
   its members, refusing a member twice. A set whose members are not all
-  constants, `{: ?a : 5}`, is refused with `Error::Unsupported` where it
+  constants, `#{?a 5}`, is refused with `Error::Unsupported` where it
   would be matched or written, since a stored set is a list matched in
-  order. The empty set is written `{:}` and the empty map `{}`: a
-  collected set with no member answers `{:}`, the two read back as two
-  trees and make two values, and `{:}` is stored as the empty list and
-  found by a pattern `{:}`. A blank member of a set, `{: _}` written
-  out or `{: 1 :}`, is refused by the reader.
+  order. The empty set is written `#{}` and the empty map `{}`: a
+  collected set with no member answers `#{}`, the two read back as two
+  trees and make two values, and `#{}` is stored as the empty list and
+  found by a pattern `#{}`. A blank member of a set, `#{_}` or
+  `#{1 _}`, is refused by the reader.
 - `check(analyzer, text)` gives, form by form, what a document compiles
   to, its diagnostics, and its declarations as data
   (`Declaration::Concept`, `Declaration::Query`).

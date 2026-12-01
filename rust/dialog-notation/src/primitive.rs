@@ -65,7 +65,7 @@ pub enum Term {
     Text(String),
     /// A number as written.
     Number(String),
-    /// An entity: a URI, or a keyword, which is the entity `name:`.
+    /// An entity: a URI, or a label, which is the entity `name:`.
     Entity(String),
     /// A name that stands for itself, as the domain does in
     /// `(:id xyz.todo …)`.
@@ -113,7 +113,7 @@ impl Keyed {
 /// and the type and pick it is read under.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
-    /// The label as written, which may name another domain's field.
+    /// The parameter name as written, which may name another domain's field.
     pub label: String,
     /// The attribute: `domain/name`.
     pub attribute: String,
@@ -158,11 +158,11 @@ pub struct Read {
 /// An application of a formula.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Formula {
-    /// Its name: a keyword's, or an operator.
+    /// Its name: a label's, or an operator.
     pub name: String,
-    /// The part with no label.
+    /// The part with no parameter name.
     pub subject: Option<Term>,
-    /// The labelled parts. The label `:` is the empty text.
+    /// The named parts. The parameter name `:` is the empty text.
     pub labelled: Vec<(String, Term)>,
 }
 
@@ -285,7 +285,7 @@ fn formula(node: &Syntax) -> Result<Formula, Error> {
     let (Syntax::Application(operator, operand), true) = (node, node.is_formula()) else {
         return Err(Error::Refused(format!("{node} applies no formula")));
     };
-    let name = match (operator.keyword(), &**operator) {
+    let name = match (operator.as_label(), &**operator) {
         (Some(name), _) => name.to_string(),
         (None, Syntax::Reference(name)) => name.clone(),
         _ => return Err(Error::Refused(format!("{node} applies no formula"))),
@@ -295,7 +295,7 @@ fn formula(node: &Syntax) -> Result<Formula, Error> {
         [subject] => Some(term(subject)?),
         _ => {
             return Err(Error::Refused(format!(
-                "{node} has more than one part without a label"
+                "{node} has more than one part without a parameter name"
             )));
         }
     };
@@ -348,9 +348,9 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
     };
     // `(:entry ?x key: ?p by: :position)`: every entry of a collection.
     if let Syntax::Application(operator, operand) = node
-        && operator.keyword() == Some("entry")
+        && operator.as_label() == Some("entry")
     {
-        let by = operand.terms.get("by").and_then(Syntax::keyword);
+        let by = operand.terms.get("by").and_then(Syntax::as_label);
         let (Some(at), Some(by), Some(keyed), [inner]) = (
             operand.terms.get("key"),
             by,
@@ -366,7 +366,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
     }
     while let Syntax::Application(operator, operand) = node {
         if let (Some(AMONG), [inner], Some(cases @ Syntax::Tuple(listed)), 1) = (
-            operator.keyword(),
+            operator.as_label(),
             operand.items.as_slice(),
             operand.terms.get("cases"),
             operand.terms.len(),
@@ -379,8 +379,8 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             wrapped.listed = listed
                 .iter()
                 .map(|case| {
-                    case.keyword().map(str::to_string).ok_or_else(|| {
-                        Error::Refused(format!("{case} is not a case: a case is a keyword"))
+                    case.as_label().map(str::to_string).ok_or_else(|| {
+                        Error::Refused(format!("{case} is not a case: a case is a label"))
                     })
                 })
                 .collect::<Result<_, Error>>()?;
@@ -389,7 +389,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             continue;
         }
         if let (Some(IN), [inner], Some(at), 1) = (
-            operator.keyword(),
+            operator.as_label(),
             operand.items.as_slice(),
             operand.terms.get("at"),
             operand.terms.len(),
@@ -404,7 +404,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             continue;
         }
         let (Some(word), [inner], true) = (
-            operator.keyword(),
+            operator.as_label(),
             operand.items.as_slice(),
             operand.terms.is_empty(),
         ) else {
@@ -439,13 +439,13 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
     Ok(wrapped)
 }
 
-/// The layer `at` names: a keyword, the entity of a layer a stack
+/// The layer `at` names: a label, the entity of a layer a stack
 /// declares, or a variable.
 pub(crate) fn layer(at: &Syntax) -> Result<Term, Error> {
     match term(at)? {
         layer @ (Term::Entity(_) | Term::Variable(_)) => Ok(layer),
         _ => Err(Error::Refused(format!(
-            "{at} is not a layer: a layer is named by a keyword, `in: :session`, or a \
+            "{at} is not a layer: a layer is named by a label, `in: :session`, or a \
              variable, `in: ?layer`"
         ))),
     }
@@ -474,7 +474,7 @@ fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
     let wrapped = wrapped(node)?;
     Ok(Field {
         label: label.to_string(),
-        // A label with a `/` names another relation's field, as the
+        // A parameter name with a `/` names another relation's field, as the
         // notation joins reads of one entity: that relation's domain, a
         // derived attribute's as Dialog-DB knows it.
         attribute: match label.rsplit_once('/') {
@@ -530,7 +530,7 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
         [entity] => term(entity)?,
         _ => {
             return Err(Error::Refused(format!(
-                "{node} needs its entity, and nothing else without a label"
+                "{node} needs its entity, and nothing else without a parameter name"
             )));
         }
     };
@@ -551,7 +551,7 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
         .collect::<Result<Vec<_>, _>>()?;
     if fields.iter().any(|field| field.label == "of") {
         return Err(Error::Refused(format!(
-            "{node} says `of:` twice: the part with no label is `of:`"
+            "{node} says `of:` twice: the part with no parameter name is `of:`"
         )));
     }
     if fields.is_empty() {
@@ -805,7 +805,7 @@ mod tests {
         let Head::Report(head) = &rule.head else {
             panic!("the head reports");
         };
-        // The fields come by label, since a tree keeps no order of them.
+        // The fields come by parameter name, since a tree keeps no order of them.
         assert_eq!(head.fields[0].attribute, "io.contact/email");
         assert_eq!(head.fields[1].term, Term::Entity("open:".into()));
     }

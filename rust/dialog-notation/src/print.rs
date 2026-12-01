@@ -3,7 +3,7 @@
 //! [`print()`] writes each token of a tree where the mapping says it was,
 //! in the order the mapping says the parts were written. A node the
 //! mapping does not know is written the one way a printer writes it:
-//! the parts with no label, then the labelled parts by label, a space
+//! the parts with no parameter name, then the named parts by parameter name, a space
 //! between tokens.
 
 use crate::Syntax;
@@ -87,7 +87,7 @@ impl Printer<'_> {
                 self.here.column += 1;
             }
         }
-        self.tight = matches!(text, "(" | "[" | "{");
+        self.tight = matches!(text, "(" | "[" | "{" | "#{");
         self.commented = false;
     }
 
@@ -114,7 +114,7 @@ impl Printer<'_> {
 
     /// A node, with the comments above it that stand after `label`, the
     /// place of its label: the ones before it are written with the
-    /// label.
+    /// parameter name.
     fn part(&mut self, tree: &Syntax, path: &mut Path, key: bool, label: Option<Point>) {
         let note = self.written.note(path);
         let span = note.map(|note| note.span);
@@ -153,7 +153,7 @@ impl Printer<'_> {
                     .into_iter()
                     .filter(|slot| match slot {
                         Slot::Item { at, .. } => *at < operand.items.len(),
-                        Slot::Term { label, .. } => operand.terms.contains_key(label),
+                        Slot::Term { name, .. } => operand.terms.contains_key(name),
                     })
                     .collect();
                 let nowhere = Point {
@@ -170,10 +170,10 @@ impl Printer<'_> {
                 }
                 for label in operand.terms.keys() {
                     if !slots.iter().any(
-                        |slot| matches!(slot, Slot::Term { label: known, .. } if known == label),
+                        |slot| matches!(slot, Slot::Term { name: known, .. } if known == label),
                     ) {
                         slots.push(Slot::Term {
-                            label: label.clone(),
+                            name: label.clone(),
                             at: nowhere,
                         });
                     }
@@ -192,7 +192,7 @@ impl Printer<'_> {
                             self.part(&operand.items[*at], path, false, *of);
                             path.pop();
                         }
-                        Slot::Term { label, at } => {
+                        Slot::Term { name: label, at } => {
                             path.push(Segment::Term(label.clone()));
                             self.closing(closing, &mut next, known(*at));
                             self.labelled(label, known(*at), path);
@@ -213,6 +213,27 @@ impl Printer<'_> {
                 }
                 self.closing(closing, &mut 0, None);
                 self.token(end, "]");
+            }
+            // A set, every key the empty label: `#{1 2}`, and the empty
+            // set, one blank member, `#{}`.
+            Syntax::Map(entries)
+                if !entries.is_empty()
+                    && entries
+                        .iter()
+                        .all(|(key, _)| key.form().field_name() == Some("")) =>
+            {
+                self.token(start, "#{");
+                let empty = matches!(entries.as_slice(), [(_, Syntax::Blank)]);
+                for (at, (_, member)) in entries.iter().enumerate() {
+                    if empty {
+                        break;
+                    }
+                    path.push(Segment::Value(at));
+                    self.node(member, path, false);
+                    path.pop();
+                }
+                self.closing(closing, &mut 0, None);
+                self.token(end, "}");
             }
             Syntax::Map(entries) => {
                 self.token(start, "{");
@@ -239,8 +260,8 @@ impl Printer<'_> {
         }
     }
 
-    /// A label, after the comments of the part under it that stand
-    /// above the label. The part writes the rest of them.
+    /// A parameter name, after the comments of the part under it that stand
+    /// above the parameter name. The part writes the rest of them.
     fn labelled(&mut self, label: &str, at: Option<Point>, path: &Path) {
         if let (Some(at), Some(note)) = (at, self.written.note(path)) {
             for comment in note.comments.iter().filter(|comment| comment.at < at) {

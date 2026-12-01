@@ -609,7 +609,7 @@ mod tests {
         Ok(())
     }
 
-    /// A field labelled `this:`, the name every query and rule gives the
+    /// A field named `this:`, the name every query and rule gives the
     /// entity, is refused where it is written: it panicked the engine,
     /// naming the field and the entity one variable.
     #[test]
@@ -914,7 +914,7 @@ mod tests {
     /// A concept's lines are declared as the primitive forms read them: a type,
     /// a cardinality, an elector, a variant's cases and an entry of a
     /// collection each give the line its type, its cardinality and its
-    /// label, and the value under them is what it is.
+    /// parameter name, and the value under them is what it is.
     #[test]
     fn it_declares_every_line_as_its_primitive_read() -> Result<(), Error> {
         let checked = check(
@@ -940,9 +940,9 @@ mod tests {
             concept
                 .lines
                 .iter()
-                .find(|line| line.label.as_deref() == Some(label))
+                .find(|line| line.parameter_name.as_deref() == Some(label))
                 .cloned()
-                .unwrap_or_else(|| panic!("a line labelled {label}: {:?}", concept.lines))
+                .unwrap_or_else(|| panic!("a line named {label}: {:?}", concept.lines))
         };
         let text = line(todo, "text");
         assert_eq!(text.is, Syntax::Variable("x".into()));
@@ -1138,9 +1138,9 @@ mod tests {
         Ok(())
     }
 
-    /// The reader gives labels and `...` no meaning, so what they may
+    /// The reader gives parameter names and `...` no meaning, so what they may
     /// not say is the analyzer's to refuse, at the form that says it: a
-    /// second part with no label beside labels, `of:` beside a part
+    /// second part with no parameter name beside parameter names, `of:` beside a part
     /// with none, and `...` written against what follows it.
     #[dialog_common::test]
     fn it_refuses_what_a_record_and_three_dots_may_not_say() -> Result<(), Error> {
@@ -1148,7 +1148,7 @@ mod tests {
         for (text, says, at) in [
             (
                 "(select (xyz.a ?a n: ?n)\n  (xyz.a ?a ?extra n: ?n))",
-                "has 2 parts with no label beside its labelled parts",
+                "has 2 parts with no parameter name beside its named parts",
                 (1, 2),
             ),
             (
@@ -1175,7 +1175,7 @@ mod tests {
             assert!(checked.steps.is_empty());
         }
         // `...` and what follows it are no part of their own, and a
-        // form with no label is a list of any number of parts.
+        // form with no parameter name is a list of any number of parts.
         let several = "(select (xyz.a ?a n: ?n) (xyz.a ?a n: ?n) \
                        (unless (xyz.b ?a n: ?n) (xyz.c ?a n: ?n)))";
         assert_eq!(check(&mut analyzer, several).refusals().count(), 0);
@@ -1224,7 +1224,7 @@ mod tests {
         serde_json::to_value(descriptor).expect("a descriptor writes")["the"].clone()
     }
 
-    /// A line gives the label its value goes by in the concept's head,
+    /// A line gives the parameter name its value goes by in the concept's head,
     /// and the attribute descriptor it compiles to, a line written as a
     /// read's field and one over a collection alike.
     #[dialog_common::test]
@@ -1239,7 +1239,7 @@ mod tests {
         let labels: Vec<Option<&str>> = todo
             .lines
             .iter()
-            .map(|line| line.label.as_deref())
+            .map(|line| line.parameter_name.as_deref())
             .collect();
         assert_eq!(labels, vec![Some("text"), Some("list")]);
         assert_eq!(the(&todo.lines[0]), serde_json::json!("xyz.todo/text"));
@@ -1247,10 +1247,13 @@ mod tests {
         let [entries] = list.lines.as_slice() else {
             panic!("one line: {:?}", list.lines);
         };
-        assert_eq!(entries.label.as_deref(), Some("item"));
-        // The key is a field of the head, labelled as written.
+        assert_eq!(entries.parameter_name.as_deref(), Some("item"));
+        // The key is a field of the head, named as written.
         assert_eq!(
-            entries.key.as_ref().and_then(|key| key.label.as_deref()),
+            entries
+                .key
+                .as_ref()
+                .and_then(|key| key.parameter_name.as_deref()),
             Some("key")
         );
         assert_eq!(the(entries)["domain"], serde_json::json!("xyz.list"));
@@ -1437,7 +1440,7 @@ mod tests {
     /// written name and its own, of one length whatever they are: the
     /// same concept and attribute in two documents make one relation;
     /// long names compile; a
-    /// label past what the relation leaves room for is refused saying
+    /// parameter name past what the relation leaves room for is refused saying
     /// so; and no refusal an author sees names the hash.
     #[test]
     fn it_names_a_derived_attribute_by_a_hash_of_what_it_is() -> Result<(), Error> {
@@ -1464,7 +1467,7 @@ mod tests {
             checked.diagnostics
         );
         assert_eq!(derived_in(&checked).len(), 1, "{text}");
-        // A label past the room the relation leaves, and an attribute a
+        // A parameter name past the room the relation leaves, and an attribute a
         // line names with a character a relation cannot hold.
         for (text, said) in [
             (
@@ -1630,7 +1633,7 @@ mod tests {
     /// A line of a concept or a command is a stored attribute, its domain
     /// dotted: one that names a derived attribute, which rules conclude,
     /// is refused at the declaration, naming the line, its entity written
-    /// with no label or under `of:`, in a concept or a command, whether the concept it is
+    /// with no parameter name or under `of:`, in a concept or a command, whether the concept it is
     /// derived under is declared in the same document or an earlier one.
     #[test]
     fn it_refuses_a_line_that_names_a_derived_attribute() -> Result<(), Error> {
@@ -1883,10 +1886,10 @@ mod tests {
     }
 
     /// A field a declaration declares is a declared name: a concept's, a
-    /// command's and a query's head labels and a derived attribute's head
-    /// labels are spelled as a stored name's part is, and one that is not
-    /// is refused naming the label, before anything is compiled. A select
-    /// head's labels, a value's map keys and variables are free.
+    /// command's and a query's head parameter names and a derived attribute's head
+    /// parameter names are spelled as a stored name's part is, and one that is not
+    /// is refused naming the parameter name, before anything is compiled. A select
+    /// head's parameter names, a value's map keys and variables are free.
     #[test]
     fn it_refuses_a_declared_field_spelled_as_no_stored_name_is() -> Result<(), Error> {
         let a = "(concept (a ?t n: ?n) (xyz.a/n of: ?t is: ?n as: :text cardinality: :one))";
@@ -1981,7 +1984,7 @@ mod tests {
         Ok(())
     }
 
-    /// A read of a derived attribute's label that no conclusion of it
+    /// A read of a derived attribute's parameter name that no conclusion of it
     /// this analyzer knows writes is a warning, never a refusal, said
     /// once the whole document is expanded: in the document that
     /// concludes it, and in a later one. With no conclusion known, which
