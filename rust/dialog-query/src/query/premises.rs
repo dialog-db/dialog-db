@@ -20,6 +20,8 @@ use crate::rule::types::TypeEnv;
 use crate::selection::{self, Match};
 use crate::term::Term;
 use crate::types::Any;
+use serde::ser::SerializeStruct as _;
+use serde::{Serialize, Serializer};
 
 use super::{Application, Body, Restriction};
 
@@ -143,6 +145,35 @@ impl PremiseQuery {
                     | Premise::Unless(Negation(Proposition::Resolver(_)))
             )
         })
+    }
+}
+
+/// Written as its premises, each an `assert` or an `unless` of the
+/// proposition a rule's body writes there, with the variables it
+/// selects and its `this`: what a [`QueryHash`](crate::QueryHash) of it
+/// hashes. Two spellings of one query (other variable names, or the
+/// premises in another order) are written, and hashed, apart.
+impl Serialize for PremiseQuery {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "lowercase")]
+        enum Written<'a> {
+            Assert(&'a Proposition),
+            Unless(&'a Proposition),
+        }
+        let when: Vec<Written<'_>> = self
+            .premises
+            .iter()
+            .map(|premise| match premise {
+                Premise::Assert(proposition) => Written::Assert(proposition),
+                Premise::Unless(negation) => Written::Unless(&negation.0),
+            })
+            .collect();
+        let mut query = serializer.serialize_struct("PremiseQuery", 3)?;
+        query.serialize_field("when", &when)?;
+        query.serialize_field("select", &self.select)?;
+        query.serialize_field("this", &self.this)?;
+        query.end()
     }
 }
 
@@ -302,5 +333,31 @@ impl Application for PremiseQuery {
             names.push(this);
         }
         Some(names)
+    }
+
+    /// Each selected variable bound to its value, absent where the row
+    /// has none, and the `this` variable to the row's entity: what
+    /// [`realize`](Application::realize) read, so a standing fold can
+    /// fold over this query's rows.
+    fn bindings(&self, row: &PremiseRow) -> Option<Match> {
+        let mut bindings = Match::new();
+        for variable in &self.select {
+            let term = Term::<Any>::var(variable.as_str());
+            match row.values.get(variable) {
+                Some(value) => bindings.bind(&term, value.clone()).ok()?,
+                None => bindings.bind_absent(&term).ok()?,
+            }
+        }
+        if let (Some(variable), Some(entity)) = (&self.this, &row.this)
+            && !self.select.contains(variable)
+        {
+            bindings
+                .bind(
+                    &Term::<Any>::var(variable.as_str()),
+                    Value::Entity(entity.clone()),
+                )
+                .ok()?;
+        }
+        Some(bindings)
     }
 }
