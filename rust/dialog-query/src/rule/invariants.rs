@@ -12,6 +12,7 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::PlanCache;
 use crate::concept::query::adornment::Adornment;
 use crate::error::TypeError;
+use crate::negation::Negation;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::attribute::tests::every_read;
@@ -295,5 +296,184 @@ fn a_rule_a_concept_writes_for_itself_is_refused_a_field_named_this() {
             matches!(&refused, Err(TypeError::ReservedField { field }) if field == "this"),
             "selecting {through}: refused for the field: {refused:?}"
         );
+    }
+}
+
+/// A rule is stored as the rule it is: its body decodes to the rule
+/// stored under its identity, and spells again to the bytes it was
+/// stored as.
+fn assert_round_trips(name: &str, this: Entity, stored: &[u8], decoded: (Entity, Vec<u8>)) {
+    assert_eq!(
+        decoded.0, this,
+        "{name}: the body decodes to the rule stored under its identity"
+    );
+    assert_eq!(
+        decoded.1, stored,
+        "{name}: and spells again to the bytes it was stored as"
+    );
+}
+
+/// A premise that binds one of its concept's optional fields to a
+/// variable nothing else reads is stored as the rule it is. The identity
+/// spells a variable used once as a blank, and a premise drops an
+/// optional field it binds to a blank, so a body that blanked it would
+/// decode to the rule without the field, under another identity.
+#[dialog_common::test]
+fn a_premise_binding_an_optional_field_once_is_stored_as_the_rule_it_is() {
+    let rule = compile(json!({
+        "deduce": { "with": { "name": { "the": "probe.view/name", "as": "text:" } } },
+        "when": [{
+            "assert": { "with": {
+                "name": { "the": "probe/name", "as": "text:" },
+                "retired-at": { "the": "probe/retired-at", "as": "text:", "optional": true }
+            } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "name": { "?": { "name": "name" } },
+                "retired-at": { "?": { "name": "retired" } }
+            }
+        }]
+    }));
+    let stored = rule.encode();
+    let decoded = DeductiveRule::decode(&stored).expect("the body decodes");
+    assert_eq!(
+        decoded.canonical_descriptor(),
+        rule.canonical_descriptor(),
+        "the body decodes to the premises it was spelled with"
+    );
+    assert_round_trips(
+        "optional bound once",
+        rule.this(),
+        &stored,
+        (decoded.this(), decoded.encode()),
+    );
+}
+
+/// How a grid premise binds one of its concept's fields.
+#[derive(Clone, Copy, Debug)]
+enum Binding {
+    /// To a variable nothing else reads.
+    Once,
+    /// To a variable another premise binds too.
+    Again,
+    /// To a blank.
+    Blank,
+    /// Not at all.
+    Out,
+}
+
+/// A grid rule's premises: `out` from `probe.source/out` of `this`, the
+/// variable each field bound `Again` reads from `probe.source/<field>`,
+/// and the application under test, asserted or under `unless`, of a
+/// concept of the fields `a` and `b`, each required or optional.
+fn concept_body(fields: [(&str, bool, Binding); 2], unless: bool) -> Vec<Premise> {
+    let read = |the: &str, variable: &str| -> Premise {
+        let proposition: Proposition = serde_json::from_value(json!({
+            "assert": { "with": { "v": { "the": the, "as": "text:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": variable } } }
+        }))
+        .expect("a read");
+        Premise::Assert(proposition)
+    };
+    let mut premises = vec![read("probe.source/out", "out")];
+    let mut with = serde_json::Map::new();
+    let mut bound = serde_json::Map::new();
+    bound.insert("this".into(), json!({ "?": { "name": "this" } }));
+    for (field, optional, binding) in fields {
+        let mut descriptor = json!({ "the": format!("probe/{field}"), "as": "text:" });
+        if optional {
+            descriptor["optional"] = json!(true);
+        }
+        with.insert(field.into(), descriptor);
+        let term = match binding {
+            Binding::Once => json!({ "?": { "name": format!("{field}-once") } }),
+            Binding::Again => {
+                let variable = format!("{field}-again");
+                premises.push(read(&format!("probe.source/{field}"), &variable));
+                json!({ "?": { "name": variable } })
+            }
+            Binding::Blank => json!({ "?": {} }),
+            Binding::Out => continue,
+        };
+        bound.insert(field.into(), term);
+    }
+    let application: Proposition =
+        serde_json::from_value(json!({ "assert": { "with": with }, "where": bound }))
+            .expect("an application");
+    premises.push(if unless {
+        Premise::Unless(Negation(application))
+    } else {
+        Premise::Assert(application)
+    });
+    premises
+}
+
+/// Every rule applying a concept of a required and an optional field, or
+/// of two required ones, in any order, each field bound once, again, to
+/// a blank or not at all, asserted or under `unless`, is stored as the
+/// rule it is: as a deductive rule, and as an inductive rule asserting
+/// and retracting its head. Under `unless` a variable nothing else binds
+/// is refused, whatever field it binds, as every rule kind refuses it.
+#[dialog_common::test]
+fn every_rule_applying_a_concept_of_optional_fields_is_stored_as_the_rule_it_is() {
+    let bindings = [Binding::Once, Binding::Again, Binding::Blank, Binding::Out];
+    for (a, b) in [(false, false), (false, true), (true, false)] {
+        for first in bindings {
+            for second in bindings {
+                for unless in [false, true] {
+                    let fields = [("a", a, first), ("b", b, second)];
+                    let name = format!(
+                        "a {} {first:?}, b {} {second:?}{}",
+                        if a { "optional" } else { "required" },
+                        if b { "optional" } else { "required" },
+                        if unless { ", under unless" } else { "" }
+                    );
+                    let body = || concept_body(fields, unless);
+                    let once = matches!(first, Binding::Once) || matches!(second, Binding::Once);
+                    if unless && once {
+                        let refused = [
+                            ("deduce", DeductiveRule::new(probe(), body()).err()),
+                            ("assert!", InductiveRule::new(probe(), body()).err()),
+                            ("retract!", InductiveRule::retracting(probe(), body()).err()),
+                        ];
+                        for (kind, error) in refused {
+                            assert!(
+                                matches!(error, Some(TypeError::RequiredBindings { .. })),
+                                "{kind} {name}: refused, a variable under unless bound nowhere else: {error:?}"
+                            );
+                        }
+                        continue;
+                    }
+                    let deductive = DeductiveRule::new(probe(), body())
+                        .unwrap_or_else(|error| panic!("deduce {name}: compiles: {error}"));
+                    let stored = deductive.encode();
+                    let decoded = DeductiveRule::decode(&stored)
+                        .unwrap_or_else(|error| panic!("deduce {name}: decodes: {error}"));
+                    assert_round_trips(
+                        &format!("deduce {name}"),
+                        deductive.this(),
+                        &stored,
+                        (decoded.this(), decoded.encode()),
+                    );
+                    let inductive = [
+                        ("assert!", InductiveRule::new(probe(), body())),
+                        ("retract!", InductiveRule::retracting(probe(), body())),
+                    ];
+                    for (kind, rule) in inductive {
+                        let rule =
+                            rule.unwrap_or_else(|error| panic!("{kind} {name}: compiles: {error}"));
+                        let stored = rule.encode();
+                        let decoded = InductiveRule::decode(&stored)
+                            .unwrap_or_else(|error| panic!("{kind} {name}: decodes: {error}"));
+                        assert_round_trips(
+                            &format!("{kind} {name}"),
+                            rule.this(),
+                            &stored,
+                            (decoded.this(), decoded.encode()),
+                        );
+                    }
+                }
+            }
+        }
     }
 }
