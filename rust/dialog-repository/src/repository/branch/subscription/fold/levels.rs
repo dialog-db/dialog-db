@@ -117,6 +117,7 @@ use std::mem;
 use std::sync::atomic::{self, AtomicUsize};
 
 use dialog_common::{Blake3Hash, ConditionalSync};
+use dialog_corpus::{Changes, Statement};
 use dialog_query::corpus::Value;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
@@ -126,6 +127,7 @@ use dialog_query::types::Any;
 use dialog_query::{Conclusion, Fold, FoldConclusion, QueryHash, Term};
 use serde::Serialize;
 
+use super::super::laid_writes;
 use super::{FoldInput, FoldSubscription, NestedFoldSubscription, Standing};
 use crate::{Branch, OpenStackEnv, Stack};
 
@@ -939,6 +941,11 @@ where
 /// driven by [`poll`](Self::poll).
 pub struct LevelSubscription<G: Application, Q: Standing> {
     standing: NestedFoldSubscription<G, Q>,
+    /// The hash of the nested fold alone.
+    fold: Option<QueryHash>,
+    /// What [`with`](Self::with) laid over every level.
+    laid: Changes,
+    /// The fold's hash with what is laid: the subscription's name.
     query: Option<QueryHash>,
     generation: u64,
     lineage: Option<Lineage>,
@@ -957,6 +964,8 @@ where
         standing.enter(&[], false);
         Self {
             standing,
+            fold: query.clone(),
+            laid: Changes::new(),
             query,
             generation: 0,
             lineage: None,
@@ -965,8 +974,32 @@ where
         }
     }
 
+    /// This subscription with `statement` laid over every evaluation of
+    /// every level, as [`FoldSubscription::with`] lays one. What is laid
+    /// is part of the subscription's name, [`QueryHash::laid`] of the
+    /// fold's hash, so two level subscriptions of one fold with
+    /// different statements laid are named apart and begin different
+    /// lineages. Laid after the first poll, the next poll broadcasts a
+    /// snapshot that begins a lineage under the new name, in place of a
+    /// batch.
+    pub fn with<S: Statement>(mut self, statement: S) -> Self {
+        let mut laid = Changes::new();
+        statement.assert(&mut laid);
+        laid.clone().assert(&mut self.laid);
+        self.standing = self.standing.with(laid);
+        self.query = match (&self.fold, laid_writes(&self.laid)) {
+            (Some(fold), Some(writes)) => Some(fold.laid(writes.iter().map(Vec::as_slice))),
+            _ => None,
+        };
+        if self.started {
+            self.reseed = true;
+        }
+        self
+    }
+
     /// The name of the subscription: the [`QueryHash`] of its nested
-    /// fold, or `None` when the fold has no encoding to hash.
+    /// fold, with what is laid over it (see [`with`](Self::with)), or
+    /// `None` when the fold, or what is laid, has no encoding to hash.
     pub fn query(&self) -> Option<&QueryHash> {
         self.query.as_ref()
     }

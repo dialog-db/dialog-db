@@ -48,6 +48,13 @@ What this changes for you:
   (`OtherHistory`, `Unverified` or `Misplaced`), changing nothing. Two
   producers that begin with equal rows and make equal batches are at one
   lineage, and a replica takes a batch from either.
+- `LevelSubscription::with(statement)` lays a statement over every
+  level, as `FoldSubscription::with` does. What is laid is part of the
+  subscription's name (`QueryHash::laid` of the fold's hash and the
+  writes laid), so two level subscriptions of one fold with different
+  rules laid begin different lineages, and a batch of one does not apply
+  to a replica of the other. Laid after the first poll, the next
+  broadcast is a snapshot beginning a lineage under the new name.
 - `PremiseQuery` stands as a plain query (implements `Standing`), so a
   rule joining a card to another entity can be a level.
 - `Fold::row_key`, `Fold::projection_field` and the `GroupValues` alias
