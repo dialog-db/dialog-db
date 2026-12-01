@@ -68,6 +68,37 @@ the renderer's work, the size of the change. The lineage lets a
 receiver that joins late, or holds a batch from another producer, know
 whether the batch applies to what it holds.
 
+### A subscription over a premise query is maintained as the rule its body is
+
+A `PremiseQuery` that names its entity (`.this(...)`) was evaluated again
+whole on every commit that touched anything its premises read: it was
+never restricted to one entity. It is now maintained as a concept derived
+by the same body would be. A change re-derives only the entities it
+reaches, found by the delta join a rule's affected entities are found by,
+over the premise query's own premises with its `this` variable as the
+head. Each entity is re-derived by the query restricted to it, planned
+with `this` bound.
+
+What this changes for you:
+
+- `Subscription::recomputes` stays at 1 for such a query across commits
+  that add, change or retract its rows, through a branch and through a
+  stack, its `session:` layer included. Its rows are the ones a fresh
+  select gives, as before.
+- New: `dialog_query::query::Body` and `Application::body`, the premises
+  a query evaluates read as a rule's body, and
+  `concept::query::affected::affected_by_body` and
+  `elected_attributes_of_body`, the discovery over one. `body` defaults to
+  `None`, so no other query changes.
+- A premise query that names no entity, or holds a resolver premise
+  (`notation/analyze` and the `tree/*` resolvers read through the
+  environment), is still evaluated again whole.
+
+Why: a premise query is how a view asks `notation/read` and
+`notation/analyze`, which no rule may hold, so a view over parsed text
+paid a whole evaluation on every commit that touched what it read, where
+the same body as a rule paid for the entities that changed.
+
 ### A subscription takes a rule laid over it, as a query does
 
 A rule laid over one query (`branch.query().with(rule)`) is resolved by

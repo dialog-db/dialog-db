@@ -1,11 +1,19 @@
+use std::sync::Arc;
+
 use async_stream::try_stream;
 use dialog_common::ConditionalSend;
 use dialog_corpus::Entity;
 
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::error::EvaluationError;
+use crate::negation::Negation;
+use crate::premise::Premise;
+use crate::proposition::Proposition;
+use crate::rule::deductive::DeductiveRule;
+use crate::rule::types::TypeEnv;
 use crate::selection;
 use crate::selection::Match;
+use crate::term::Term;
 
 use super::Output;
 
@@ -26,6 +34,70 @@ pub enum Restriction<Q> {
     /// The query cannot be scoped to one subject; the maintainer
     /// falls back to full re-evaluation.
     Unsupported,
+}
+
+/// The premises a query evaluates, read as the body of a rule: what an
+/// incremental maintainer needs to find the entities a change reaches
+/// without a stored rule to resolve ([`Application::body`]).
+///
+/// A rule's rows are about the entity its head binds `?this` to; a body's
+/// are about the entity its [`head`](Self::head) variable binds.
+#[derive(Clone, Copy, Debug)]
+pub struct Body<'a> {
+    premises: &'a [Premise],
+    types: &'a Arc<TypeEnv>,
+    head: &'a str,
+}
+
+impl<'a> Body<'a> {
+    /// The body of `premises`, their types inferred as `types`, each row
+    /// about the entity `head` binds.
+    pub fn new(premises: &'a [Premise], types: &'a Arc<TypeEnv>, head: &'a str) -> Self {
+        Self {
+            premises,
+            types,
+            head,
+        }
+    }
+
+    /// The body of `rule`, its rows about the entity `?this` binds.
+    pub fn of(rule: &'a DeductiveRule) -> Self {
+        let analysis = rule.analysis();
+        Self::new(&analysis.premises, &analysis.types, "this")
+    }
+
+    /// The premises, in the order they were given.
+    pub fn premises(&self) -> &'a [Premise] {
+        self.premises
+    }
+
+    /// The types the premises' variables were inferred as.
+    pub fn types(&self) -> &'a Arc<TypeEnv> {
+        self.types
+    }
+
+    /// The variable that binds the entity each row is about.
+    pub fn head(&self) -> &'a str {
+        self.head
+    }
+
+    /// Whether every premise is about the head entity: an attribute of
+    /// it, read, read if present or negated, or a constraint or formula
+    /// over what those bind. A change to one entity's facts then moves
+    /// that entity's rows alone, as for an entity-local rule
+    /// ([`AnalyzedRule::is_entity_local`](crate::rule::analyzer::AnalyzedRule::is_entity_local)).
+    pub fn is_entity_local(&self) -> bool {
+        let of_head = |term: &Term<Entity>| matches!(term, Term::Variable { name: Some(name), .. } if &**name == self.head);
+        self.premises.iter().all(|premise| match premise {
+            Premise::Assert(Proposition::Attribute(query)) => of_head(query.of()),
+            Premise::Assert(Proposition::OptionalAttribute(query)) => of_head(query.of()),
+            Premise::Assert(Proposition::Constraint(_)) => true,
+            Premise::Assert(Proposition::Formula(_)) => true,
+            Premise::Unless(Negation(Proposition::Attribute(query))) => of_head(query.of()),
+            Premise::Unless(Negation(Proposition::Constraint(_))) => true,
+            _ => false,
+        })
+    }
 }
 
 /// A query pattern that can be evaluated against a provider to produce
@@ -107,6 +179,17 @@ pub trait Application: Clone + ConditionalSend + 'static {
     /// decide whether per-entity restriction is sound (every rule
     /// entity-local, no recursion).
     fn concept(&self) -> Option<&ConceptDescriptor> {
+        None
+    }
+
+    /// The premises this query evaluates, as the body of a rule, when it
+    /// is a body asked with no rule and an incremental maintainer may find
+    /// the entities a change reaches over them, as it does over a rule's
+    /// ([`affected_by_body`](crate::concept::query::affected::affected_by_body)).
+    /// Each row's [`Conclusion::this`](crate::Conclusion::this) is then the
+    /// entity the body's head binds, and [`restrict`](Self::restrict) pins
+    /// it. The default is `None`.
+    fn body(&self) -> Option<Body<'_>> {
         None
     }
 

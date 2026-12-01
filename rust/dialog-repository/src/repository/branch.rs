@@ -133,6 +133,8 @@ mod isolation_tests;
 mod optional_field_tests;
 #[cfg(test)]
 mod pattern_rule_tests;
+#[cfg(test)]
+mod premise_maintenance_tests;
 #[cfg(all(
     test,
     any(feature = "integration-tests", feature = "web-integration-tests")
