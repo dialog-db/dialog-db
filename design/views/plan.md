@@ -116,23 +116,19 @@ per target. No step is built yet.
 
 ## First version: windowed views
 
-See [direction](direction.md#windowed-views-first-version).
+The design is `design/macros/paged-views-spike.md` (see
+[direction](direction.md#windowed-views-first-version)).
 
-- **W1. [engine] A range read from a fact narrows the scan.** A
-  comparison whose bounds are variables bound by an earlier premise
-  narrows the order key's scan, as a constant does on
-  `feat/ranged-concept-scan`. Tests:
-  - `window-joined`'s rows read per move drops to the window's order;
-  - `it_narrows_a_scan_by_bounds_read_from_a_fact` reads in the order
-    of the window under `counting()`;
-  - the same for a text order key.
-- **W2. [mount] A windowed repeat.** Tests:
-  - `it_moves_a_window_by_one_row_as_one_remove_and_one_insert`;
-  - `it_reads_the_window_and_not_the_list_per_move`, at 512 and 10,000
-    rows, under `counting()`.
-- **W3. Open:** a window over a keyed collection, the notebook's
-  positions, needs a range over a collection's key. It is unknown
-  whether the engine can take one.
+- **W0. Done:** the spike's `paged_query.rs`, `paged-query.clj` and
+  `paged-query-lists.clj` are carried onto this branch, and all five
+  tests pass.
+- **W1. [engine, with the sapling worker] Narrow the scan** of a
+  window whose bounds are read from a fact, over `list/item`'s key,
+  which a rule derives, ordered by (list, key).
+- **W2. Acceptance:** rows read per window move under `counting()`, at
+  512 and 10,000 rows, in the order of the window.
+- After S3 and the event-to-command rule, a scroll is an event, not a
+  Rust handler.
 
 ## Not scheduled: laziness
 
