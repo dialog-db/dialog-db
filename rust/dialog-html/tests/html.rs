@@ -5,13 +5,13 @@
 //! the node the host already holds.
 
 use anyhow::Result;
+use dialog_html::{HtmlHost, HtmlMount, HtmlNode};
 use dialog_notation::live::{Live, Watched};
-use dialog_notation::view::html::{HtmlHost, HtmlMount, HtmlNode};
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
 use dialog_notation::{Analyzer, Plan, Step, compile, parse};
 
-#[path = "support/session.rs"]
+#[path = "../../dialog-notation/tests/support/session.rs"]
 mod session;
 use session::Notebook;
 

@@ -71,34 +71,40 @@ What this changes for you:
 Why: a field of several values was shown as one of them, picked by
 order, and the rest were lost. This is the rule tonk's templates use.
 
-### A renderer can retain a tree that ordered edits change, and receive them in frames
+### A page applies a view's changes through the `dialog-html` crate
 
 [#909](https://github.com/dialog-db/dialog-db/pull/909).
-[Design note](design/views.md). The receiving end of view updates: a
-retained tree that edits apply to, a codec for those edits in binary
-frames, and an HTML mount that applies them to a host. What produces
-the edits from a view's changes is the next step of the
-[plan](design/views/plan.md).
+[Design note](design/views.md). The HTML applier is a crate of its own,
+`dialog-html`. It takes from `dialog-notation` only the mount layer's
+edits, the view's `Places` and the checked template tree (its `markup`
+feature). Nothing in the notation depends on it.
 
 What this changes for you:
 
-- `dialog_notation::edits::EditedTree` applies `TreeEdit`s (`Insert`,
-  `Set`, `Move`, `Remove`) to any payload type. A move, under the same
-  parent or another, carries the node's subtree. An edit it cannot
-  apply is refused with an `EditError` naming its `Refusal`.
-- `dialog_notation::edits::wire::{EditEncoder, EditDecoder}` carry
-  ordered edits in binary frames with a bounded session dictionary. A
-  frame out of sequence, or cut short, is refused, and the decoder is
-  left unchanged.
-- `dialog_notation::view::html::HtmlMount` applies the mount layer's
-  `Edit`s to an `HtmlHost`, `BrowserHost` in Wasm. It draws each row
-  from its repeat's markup in `Places`, and places it where that repeat
-  stands in the row above it, in key order. A move places the node the
-  host already holds. `HtmlMount::new` takes the view's `Places`, and
-  `apply` takes `&[Edit]`; it no longer takes `TreeEdit`s.
+- **`dialog_html::HtmlMount`** applies the mount layer's `Edit`s to an
+  `HtmlHost`, `BrowserHost` in Wasm. `HtmlMount::new` takes the view's
+  `Places`, and `apply` takes `&[Edit]`.
+  - It draws each row from its repeat's markup and places it where that
+    repeat stands in the row above it, in key order.
+  - A move places the node the host already holds.
+- **`BrowserHost`** moves a node with `moveBefore` where the page has
+  it, so the node keeps all its state. Elsewhere it takes the node out
+  and puts it back, and gives back its focus and a text field's
+  selection. `BrowserHost::without_move_before` takes that second path
+  on any page.
+- **`dialog_notation::view::text`** (with `markup`) is a value as a
+  view shows it.
+- **Removed:** #909's generic receiver and its frame codec
+  (`dialog_notation::edits::{EditedTree, TreeEdit, …}`,
+  `edits::wire::{EditEncoder, EditDecoder}`) and
+  `HtmlNode::encode`/`decode`. The mount layer's `Edit`s replace them,
+  and nothing used them.
+- **Dependencies:** `dialog-notation` no longer depends on `js-sys`,
+  `wasm-bindgen` or `web-sys`.
 
 Why: a renderer keeps its nodes, and the state they hold, when a view
-changes. The producer of these edits is decided in `design/views.md`.
+changes. A second renderer, a terminal's, takes the same mount layer
+without HTML.
 
 ### A standing fold can keep records collected by another fold
 

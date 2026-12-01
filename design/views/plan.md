@@ -107,12 +107,16 @@ per target. No step is built yet.
      `.claude/rules/cross-target-integration-tests.md`. Its browser
      tests run there, and its native tests use a host that records
      placements.
-   - **`edits.rs` and `edits/wire.rs` stay in `dialog-notation`**,
-     beside the renderer-neutral mount layer. A text-log applier or a
-     TUI applier uses them without HTML.
-
-   Test, moved from `tests/edits.rs`:
-   `it_mounts_a_move_as_a_placement_of_the_same_node`.
+   - **Done 2026-12-01.** `rust/dialog-html`:
+     - `HtmlNode`, `HtmlHost`, `HtmlMount` and `BrowserHost`, with
+       `tests/html.rs` (native, a host that keeps a tree) and
+       `tests/browser.rs` (`run_in_browser`).
+     - It depends on `dialog-notation` with `markup` alone. The
+       notation keeps `mount`, `places` and the template types, and
+       no longer depends on `js-sys`, `wasm-bindgen` or `web-sys`.
+     - `edits.rs` and `edits/wire.rs`, #909's receiver and codec, were
+       used by nothing but their own tests once `HtmlMount` took the
+       mount's `Edit`s, and were removed in the same change.
 7. **[applier] DOM applier that keeps nodes on a move**, in `dialog-html`. It uses
    `moveBefore` when present. Otherwise it uses `insertBefore` and
    restores focus and the selection range afterwards. The test decides
@@ -360,7 +364,8 @@ reference-hole form is not planned.
   - `Result` in place of `expect` and indexing.
   - `matches!` in error tests.
   - `edits.rs` and `edits/wire.rs` in dialog-notation, for steps 5 and
-    8. They now own their edit types (`TreeEdit`, `TreeId`,
+    8 (removed 2026-12-01 with step 6a: nothing used them once the
+    applier took the mount's edits). They now own their edit types (`TreeEdit`, `TreeId`,
     `TreePosition`), which left dialog-repository with the projection.
     `Move` relocates a node and its subtree under any parent, as #909's
     receiver did.

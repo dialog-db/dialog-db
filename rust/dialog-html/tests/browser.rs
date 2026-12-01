@@ -10,7 +10,7 @@
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
 use dialog_corpus::Value;
-use dialog_notation::view::html::{BrowserHost, HtmlMount};
+use dialog_html::{BrowserHost, HtmlMount};
 use dialog_notation::view::mount::{
     Broadcast, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
 };

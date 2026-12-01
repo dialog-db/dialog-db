@@ -1581,6 +1581,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dialog-html"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "dialog-common",
+ "dialog-corpus",
+ "dialog-notation",
+ "dialog-peer",
+ "dialog-repository",
+ "dialog-storage",
+ "js-sys",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+ "web-sys",
+]
+
+[[package]]
 name = "dialog-identity"
 version = "0.5.0"
 dependencies = [
@@ -1675,15 +1693,12 @@ dependencies = [
  "dialog-storage",
  "dialog-varsig",
  "futures-util",
- "js-sys",
  "merkle-reference",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
- "wasm-bindgen",
  "wasm-bindgen-test",
- "web-sys",
 ]
 
 [[package]]

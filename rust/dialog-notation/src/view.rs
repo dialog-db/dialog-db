@@ -45,8 +45,6 @@
 //! properties of the element by the attribute's name.
 
 #[cfg(feature = "repository")]
-pub mod html;
-#[cfg(feature = "repository")]
 pub mod levels;
 mod markup;
 pub mod mount;
@@ -68,6 +66,9 @@ pub(crate) use markup::{
     Attribute, CALLED, Element, Input, Node, Piece, events, template, variables,
 };
 
+/// A value as a view shows it, for a renderer filling a hole.
+#[cfg(feature = "markup")]
+pub use tree::text;
 pub use tree::{Address, Content, Given, Patch, Posted, Rendered, Shown, Slot};
 /// What keeps a view's tree from rows handed to it, for a driver of its
 /// own and for the tests; [`Live::watch`](crate::live::Live::watch)

@@ -217,8 +217,6 @@ mod compile;
 mod data;
 mod declare;
 mod diagnostic;
-#[cfg(feature = "repository")]
-pub mod edits;
 mod expand;
 mod form;
 #[cfg(feature = "repository")]

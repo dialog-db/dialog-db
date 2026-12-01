@@ -1,15 +1,18 @@
-//! The HTML applier: a mount's edits applied to an HTML host, each row
-//! drawn from its repeat's markup (`design/views/plan.md`, step 7).
+//! The HTML applier for Dialog-DB views: the notation's mount layer's
+//! edits applied to an HTML host, each row drawn from its repeat's
+//! markup (`design/views/plan.md`, step 7).
+//!
+//! It takes from `dialog-notation` only what a renderer takes: the
+//! mount's [`Edit`]s, the view's [`Places`], and the checked template
+//! tree, with its `markup` feature and no repository. Nothing in the
+//! notation depends on it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dialog_corpus::Value;
-
-use super::mount::{Edit, Holes, Path, Step};
-use super::places::{Lands, Places, Repeat};
-use super::tree::text as shown_as;
-use super::{Attribute, Element, Given, Input, Node, Piece, Posted};
-use crate::{Error, data};
+use dialog_notation::view::mount::{Edit, Holes, Path, Step};
+use dialog_notation::view::places::{Lands, Places, Repeat};
+use dialog_notation::view::text as shown_as;
+use dialog_notation::view::{Attribute, Element, Given, Input, Node, Piece, Posted};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod browser;
@@ -30,121 +33,6 @@ pub enum HtmlNode {
         /// Notation command bindings on the element.
         events: Vec<Posted>,
     },
-}
-
-fn invalid() -> Error {
-    Error::Refused("invalid HTML edit payload".into())
-}
-
-fn list(value: Value) -> Result<Vec<Value>, Error> {
-    data::items(&value)?.ok_or_else(invalid)
-}
-
-fn text(value: Value) -> Result<String, Error> {
-    String::try_from(value).map_err(|_| invalid())
-}
-
-fn array<const N: usize>(value: Value) -> Result<[Value; N], Error> {
-    list(value)?.try_into().map_err(|_| invalid())
-}
-
-impl HtmlNode {
-    /// The local payload an edit carries for this node.
-    pub fn encode(&self) -> Result<Value, Error> {
-        match self {
-            Self::Text(text) => Ok(data::text(text)),
-            Self::Element {
-                tag,
-                attributes,
-                events,
-            } => {
-                let attributes = data::list(
-                    attributes
-                        .iter()
-                        .map(|(key, value)| data::list([data::text(key), data::text(value)]))
-                        .collect::<Result<Vec<_>, _>>()?,
-                )?;
-                let events = data::list(
-                    events
-                        .iter()
-                        .map(|event| {
-                            let fields = data::list(
-                                event
-                                    .fields
-                                    .iter()
-                                    .map(|(key, given)| {
-                                        let (kind, value) = match given {
-                                            Given::Value(value) => ("value", value.clone()),
-                                            Given::Written(text) => ("written", data::text(text)),
-                                            Given::Path(path) => {
-                                                ("path", data::list(path.iter().map(data::text))?)
-                                            }
-                                        };
-                                        data::list([data::text(key), data::text(kind), value])
-                                    })
-                                    .collect::<Result<Vec<_>, Error>>()?,
-                            )?;
-                            data::list([
-                                data::text(&event.kind),
-                                data::text(&event.command),
-                                fields,
-                            ])
-                        })
-                        .collect::<Result<Vec<_>, Error>>()?,
-                )?;
-                data::list([data::text(tag), attributes, events])
-            }
-        }
-    }
-
-    /// Decode the local payload sent by a watched HTML view.
-    pub fn decode(value: Value) -> Result<Self, Error> {
-        if let Value::String(text) = value {
-            return Ok(Self::Text(text));
-        }
-        let [tag, attributes, events] = array(value)?;
-        let attributes = list(attributes)?
-            .into_iter()
-            .map(|pair| {
-                let [key, value] = array(pair)?;
-                Ok((text(key)?, text(value)?))
-            })
-            .collect::<Result<_, Error>>()?;
-        let events = list(events)?
-            .into_iter()
-            .map(|event| {
-                let [kind, command, fields] = array(event)?;
-                let fields = list(fields)?
-                    .into_iter()
-                    .map(|field| {
-                        let [key, kind, value] = array(field)?;
-                        let given = match text(kind)?.as_str() {
-                            "value" => Given::Value(value),
-                            "written" => Given::Written(text(value)?),
-                            "path" => Given::Path(
-                                list(value)?
-                                    .into_iter()
-                                    .map(text)
-                                    .collect::<Result<_, _>>()?,
-                            ),
-                            _ => return Err(invalid()),
-                        };
-                        Ok((text(key)?, given))
-                    })
-                    .collect::<Result<_, Error>>()?;
-                Ok(Posted {
-                    kind: text(kind)?,
-                    command: text(command)?,
-                    fields,
-                })
-            })
-            .collect::<Result<_, Error>>()?;
-        Ok(Self::Element {
-            tag: text(tag)?,
-            attributes,
-            events,
-        })
-    }
 }
 
 /// The operations a mounted HTML receiver requires from its host.
