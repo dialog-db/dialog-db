@@ -397,14 +397,14 @@ impl From<CardinalityName> for Cardinality {
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-enum OneOrMany<T> {
+pub(crate) enum OneOrMany<T> {
     One(T),
     Many(Vec<T>),
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-enum As {
+pub(crate) enum As {
     Kind(Type),
     Domain(Vec<Value>),
 }
@@ -510,6 +510,28 @@ impl From<AttributeDescriptor> for Wire {
 }
 
 impl AttributeDescriptor {
+    /// The attribute a concept field spells with these of the
+    /// attribute's keys, read beside the field's own (see
+    /// [`ConceptFieldDescriptor`](crate::concept::descriptor::ConceptFieldDescriptor)).
+    /// The field reads `cardinality` and `pick` itself.
+    pub(crate) fn of_field(
+        the: OneOrMany<The>,
+        description: String,
+        content: Option<As>,
+        select: Option<IgnoredAny>,
+        layer: Option<Term<Entity>>,
+    ) -> Result<Self, String> {
+        Self::try_from(Wire {
+            the,
+            description,
+            cardinality: None,
+            content,
+            pick: None,
+            select,
+            layer,
+        })
+    }
+
     /// Creates a new descriptor from a validated [`Relation`] selector.
     pub fn new(
         the: Relation,
