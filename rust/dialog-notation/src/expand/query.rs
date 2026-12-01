@@ -589,15 +589,10 @@ impl Expander {
         let name = call.applies().unwrap_or_default().to_string();
         // What the call gives by value is put into the query it asks,
         // so its reads are of that and not of every answer: one card is
-        // not every card. A query whose answer is markup is laid out for
-        // whatever entity it is rendered for, and is not.
+        // not every card. A query whose answer is markup is asked the
+        // same way: its head's labels are its parameters too.
         let written = self.queries.get(&name).cloned();
-        if let Some(tree) = &written
-            && !items(tree)
-                .iter()
-                .skip(1)
-                .any(|condition| condition.applies() == Some("view"))
-        {
+        if let Some(tree) = &written {
             let given = bound_by(call, items(tree).first());
             if !given.is_empty() {
                 self.queries
