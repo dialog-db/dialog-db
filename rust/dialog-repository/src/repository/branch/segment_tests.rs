@@ -1298,3 +1298,140 @@ async fn it_answers_a_number_held_as_two_types_as_a_full_read_does() -> Result<(
     }
     Ok(())
 }
+
+/// A window of `[lower, upper)` over 200 messages whose `at` is stored as
+/// `stored` of its position and read as `kind`: the entities it answers,
+/// sorted, and the rows its first read took from the store.
+async fn window_read(
+    kind: &str,
+    stored: fn(i64) -> Value,
+    lower: Json,
+    upper: Json,
+) -> Result<(Vec<String>, usize)> {
+    let (branch, operator) = opened(0, 0).await?;
+    let model = fresh_head();
+    let mut transaction = branch.transaction();
+    for position in 0..200i64 {
+        let this: Entity = format!("message:{position}").parse()?;
+        transaction = transaction
+            .assert(AttributeStatement {
+                the: format!("{model}/at").parse()?,
+                of: this.clone(),
+                is: stored(position),
+                cause: None,
+                cardinality: Some(Cardinality::One),
+            })
+            .assert(AttributeStatement {
+                the: format!("{model}/body").parse()?,
+                of: this,
+                is: Value::String(format!("message {position}")),
+                cause: None,
+                cardinality: Some(Cardinality::One),
+            });
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let fields = |namespace: &str| {
+        json!({ "with": {
+            "at": { "the": format!("{namespace}/at"), "as": kind },
+            "body": { "the": format!("{namespace}/body"), "as": "text:" }
+        }})
+    };
+    let head = fresh_head();
+    let at = json!({ "?": { "name": "at" } });
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": fields(&head),
+        "when": [
+            {
+                "assert": fields(&model),
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "at": at,
+                    "body": { "?": { "name": "body" } }
+                }
+            },
+            { "assert": ">=", "where": { "of": at, "with": lower } },
+            { "assert": "<", "where": { "of": at, "with": upper } }
+        ]
+    }))?;
+    let predicate: ConceptDescriptor = serde_json::from_value(fields(&head))?;
+    let mut terms = Parameters::new();
+    for name in ["this", "at", "body"] {
+        terms.insert(name.into(), Term::var(name));
+    }
+    let mut subscription = subscribed(
+        &branch,
+        &operator,
+        vec![rule.compile()?],
+        ConceptQuery { predicate, terms },
+    )
+    .await?;
+    let delta = first_poll(&mut subscription, &operator).await?;
+    let mut entities: Vec<String> = delta
+        .asserted
+        .iter()
+        .map(|row| row.entity().to_string())
+        .collect();
+    entities.sort();
+    Ok((entities, rows_read(&subscription)?))
+}
+
+/// The entities of the messages at `positions`, sorted.
+fn messages(positions: std::ops::Range<i64>) -> Vec<String> {
+    let mut entities: Vec<String> = positions.map(|at| format!("message:{at}")).collect();
+    entities.sort();
+    entities
+}
+
+/// A window of 50 positions over 200 messages reads the range of its order key
+/// and a body for each row in it: 150 rows, where a read of every row of both
+/// fields takes 400. A natural field, a text field and an integer field compared
+/// with negative literals each take the range.
+#[dialog_common::test]
+async fn it_reads_the_range_of_a_window_over_a_field_of_one_type() -> Result<()> {
+    let natural = window_read(
+        "natural:",
+        |at| Value::UnsignedInt(at as u128),
+        json!(100),
+        json!(150),
+    )
+    .await?;
+    assert_eq!(natural, (messages(100..150), 150), "natural:");
+    let text = window_read(
+        "text:",
+        |at| Value::String(format!("{at:03}")),
+        json!("100"),
+        json!("150"),
+    )
+    .await?;
+    assert_eq!(text, (messages(100..150), 150), "text:");
+    let negative = window_read(
+        "integer:",
+        |at| Value::SignedInt((at - 200) as i128),
+        json!(-100),
+        json!(-50),
+    )
+    .await?;
+    assert_eq!(negative, (messages(100..150), 150), "integer: below zero");
+    Ok(())
+}
+
+/// An integer field compared with a non-negative literal answers its window and
+/// reads every row of both fields, as a read with no range does. The literal
+/// types as natural, so its kind and the field's have no meet, and the scan keeps
+/// its own kind. A signed range alone would be wrong: an `integer:` field also
+/// reads values stored under other number types (see
+/// `it_reads_each_band_of_a_tree_that_is_not_migrated`). Narrowing it needs a
+/// range across number types, a follow-up; that change turns the 400 here into
+/// 150.
+#[dialog_common::test]
+async fn it_reads_every_row_of_an_integer_field_compared_with_a_natural_literal() -> Result<()> {
+    let window = window_read(
+        "integer:",
+        |at| Value::SignedInt(at as i128),
+        json!(100),
+        json!(150),
+    )
+    .await?;
+    assert_eq!(window, (messages(100..150), 400));
+    Ok(())
+}

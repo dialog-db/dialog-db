@@ -27,8 +27,10 @@ change.
 
 What this changes for you:
 
-- A segment of 100 rows over 1,000 messages reads 400 rows where it read
-  3,000.
+- A field of one type takes the range: `natural:`, `text:`, and
+  `integer:` compared with negative literals. A window of 50 positions
+  over 200 messages, each with a position and a body, reads 150 rows
+  where it read 400.
 - A live query of such a rule wakes for a write inside the range and not
   for one outside it.
 - A field takes the range only when the range cannot change its rows: a
@@ -36,6 +38,11 @@ What this changes for you:
   `top`, an optional field, a collection, a field a rule derives, and a
   field of `float:32`, `float:` or `natural:16`, which can round or narrow
   a stored number, are read as before.
+- A field of `integer:` compared with a non-negative literal is read as
+  before, all 400 rows of that window: the literal types as natural, its
+  kind has no meet with the field's, and an integer field also reads
+  values stored under other number types, so a signed range alone would
+  drop rows.
 - A scan under cardinality many whose value is bounded now says it comes
   in value order, so it no longer enters a merge join that needs entity
   order. Two such scans could join wrongly before.
@@ -45,7 +52,8 @@ What this changes for you:
   keep what it did before.
 
 Why: a window of a sorted list paid for every row of the list to show the
-rows of one window.
+rows of one window. A window over an `integer:` position with bounds of
+zero or more still does, until a range can span number types.
 
 ### Every rule that compiles is stored, and `this()` and `encode()` are total
 
