@@ -23,6 +23,7 @@ use crate::constraint::{Coalesce, Constraint, Equality};
 use crate::corpus::{Composite, CorpusRelation, Entity, Type, Value};
 use crate::error::{FieldTypeError, TypeError};
 use crate::proposition::Proposition;
+use crate::rule::body;
 use crate::selection;
 use crate::type_system;
 use crate::types::{Any, Scalar, TypeDescriptor, Typed};
@@ -772,7 +773,12 @@ impl<T: Typed> Term<T> {
     pub(crate) fn from_json(raw: serde_json::Value) -> Result<Self, serde_json::Error> {
         match raw {
             serde_json::Value::Object(mut map) if map.contains_key("?") => {
-                let var: VarInfo = serde_json::from_value(map.remove("?").unwrap_or_default())?;
+                let var: VarInfo = body::from_value(map.remove("?").unwrap_or_default())?;
+                // A variable is its `?` alone: a key beside it is one a
+                // body in a format this release writes does not hold.
+                for key in map.keys() {
+                    body::unknown(|| key.clone());
+                }
                 Ok(Term::Variable {
                     name: var.name.map(Arc::from),
                     descriptor: <T as Typed>::Descriptor::from_kind(var.content_type),
@@ -793,7 +799,7 @@ impl<T: Typed> Term<T> {
                 Ok(Term::Constant(value))
             }
             raw => {
-                let value: Value = serde_json::from_value(raw)?;
+                let value: Value = body::from_value(raw)?;
                 Ok(Term::Constant(value))
             }
         }

@@ -14,6 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule body in format 4 or 5 holding a key this release does not know is undecodable
+
+[#936](https://github.com/dialog-db/dialog-db/pull/936), fixes [#918](https://github.com/dialog-db/dialog-db/issues/918)
+
+A stored rule body was read by decoders that skip a key they do not
+know, so a body holding one ran as the rule without the key, under the
+same entity: a key a later release or another implementation gave a
+meaning was dropped, and the rule answered something else with nothing
+said. A body in a format this release writes, 4 or 5, is now read
+strictly. A key anywhere in it that this release does not know refuses
+it as `Undecodable`, the key named: beside the rule, in its head, in a
+head field, in a premise, in a concept premise's concept or field, in a
+binding of a field the concept does not have, or in a term. A body in
+an earlier format is read as the release that wrote it read it.
+
+What this changes for you:
+
+- `DeductiveRule::read`, `InductiveRule::read` and every path that
+  reads a stored body (a branch's rules, a commit's judgment, the rule
+  cache) refuse a format 4 or 5 body holding an unknown key with
+  `BodyError::Undecodable`, whose reason names the key, the format and
+  the path to the key. Such a body is inert where it is read, answered
+  under `dialog.rule/error`, and refused at commit.
+- A format 3 or earlier body reads as it did: a key in a struct is
+  dropped, and a binding of a name its concept does not have is read
+  as absent, as #932 reads it.
+- A rule written through the notation or the API is not affected: only
+  stored bodies are read strictly.
+- New dependency: `serde_ignored`, which reports the keys a decode
+  skipped.
+
+Why: a body whose meaning this release cannot read in full should not
+run as another rule. The format number guards a change a writer stamps;
+this guards one it did not.
+
 ### A comparison with a constant narrows a concept's scan whatever order the rule lists its premises in
 
 Fixes what [#924](https://github.com/dialog-db/dialog-db/pull/924)
@@ -2482,6 +2517,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A rule body in format 4 or 5 read strictly: one holding a key this
+  release does not know is `Undecodable`. 0.5.0 wrote format 3, which
+  reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased
+  builds between 0.5.0 and #932 wrote, for a premise leaving an optional
+  field blank, a format 4 or 5 body that still binds the field: it is
+  refused as `Undecodable`, `upgrade_rules` reports it undecodable, and
+  its rule has to be installed again.
 - A credential, site secret or certificate save on the filesystem:
   nothing stored is rewritten and the layout is unchanged. Each file
   holds the same bytes as before; only how it gets there changes. A save
