@@ -1,9 +1,9 @@
-//! A keyword is an entity whose text is `name:` or `ns/name:`: exactly one
+//! A label is an entity whose text is `name:` or `ns/name:`: exactly one
 //! `:`, and it is the last character. It is read without `url::Url`, from
 //! text and from stored bytes alike, so its case is kept and no scheme
 //! rule rewrites it. Its bytes are the bytes a scheme-only URI has, so a
-//! keyword an earlier release stored (`done:`) reads back as the same
-//! keyword and nothing migrates.
+//! label an earlier release stored (`done:`) reads back as the same
+//! label and nothing migrates.
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -13,16 +13,16 @@ use std::str::FromStr;
 use super::{Entity, IdentityError, Uri};
 
 /// What `url::Url` renders `text` as, or `None` when it refuses it: how
-/// the release before keywords read and wrote an entity.
+/// the release before labels read and wrote an entity.
 fn url_rendering(text: &str) -> Option<String> {
     url::Url::parse(text).ok().map(String::from)
 }
 
-/// Each row reads from text and from stored bytes as stated: a keyword
-/// whose name is `keyword`, kept as written.
+/// Each row reads from text and from stored bytes as stated: a label
+/// whose name is `label`, kept as written.
 #[dialog_common::test]
-fn it_reads_a_keyword_from_text_and_from_stored_bytes() -> Result<(), IdentityError> {
-    for (text, keyword) in [
+fn it_reads_a_label_from_text_and_from_stored_bytes() -> Result<(), IdentityError> {
+    for (text, label) in [
         ("done:", "done"),
         ("Foo:", "Foo"),
         ("file:", "file"),
@@ -33,13 +33,13 @@ fn it_reads_a_keyword_from_text_and_from_stored_bytes() -> Result<(), IdentityEr
     ] {
         let parsed = Entity::from_str(text)?;
         assert_eq!(parsed.as_str(), text, "{text}: kept as written");
-        assert!(parsed.is_keyword(), "{text}: a keyword");
-        assert_eq!(parsed.as_keyword(), Some(keyword), "{text}");
+        assert!(parsed.is_label(), "{text}: a label");
+        assert_eq!(parsed.as_label(), Some(label), "{text}");
 
         let stored = Entity::from_stored(text)?;
         assert_eq!(
             stored, parsed,
-            "{text}: the stored bytes read back as the keyword"
+            "{text}: the stored bytes read back as the label"
         );
         assert_eq!(
             Entity::try_from(text.to_string())?,
@@ -49,11 +49,7 @@ fn it_reads_a_keyword_from_text_and_from_stored_bytes() -> Result<(), IdentityEr
         let deserialized: Entity = serde_json::from_value(serde_json::json!(text))
             .map_err(|error| IdentityError::InvalidEntity(error.to_string()))?;
         assert_eq!(deserialized, parsed, "{text}: deserialized");
-        assert_eq!(
-            Entity::keyword(keyword)?,
-            parsed,
-            "{text}: built from its name"
-        );
+        assert_eq!(Entity::label(label)?, parsed, "{text}: built from its name");
     }
     Ok(())
 }
@@ -82,17 +78,17 @@ fn it_keeps_what_url_rewrote_or_refused() -> Result<(), IdentityError> {
     Ok(())
 }
 
-/// Text in a keyword's shape (one `:`, last) that breaks its grammar is
-/// refused with `InvalidKeyword` from text, and as a corrupt entry from
+/// Text in a label's shape (one `:`, last) that breaks its grammar is
+/// refused with `InvalidLabel` from text, and as a corrupt entry from
 /// stored bytes. Whitespace and controls are refused as before.
 #[dialog_common::test]
-fn it_refuses_text_in_a_keywords_shape_that_breaks_its_grammar() {
+fn it_refuses_text_in_a_labels_shape_that_breaks_its_grammar() {
     for text in [
         "1st:", "/x:", "x/:", "a/b/c:", ":", "/:", "a/1b:", "é:", "a~b:",
     ] {
         let parsed = Entity::from_str(text);
         assert!(
-            matches!(parsed, Err(IdentityError::InvalidKeyword(_))),
+            matches!(parsed, Err(IdentityError::InvalidLabel(_))),
             "{text}: {parsed:?}"
         );
         let stored = Entity::from_stored(text);
@@ -100,9 +96,9 @@ fn it_refuses_text_in_a_keywords_shape_that_breaks_its_grammar() {
             matches!(stored, Err(IdentityError::CorruptEntry(_))),
             "{text} stored: {stored:?}"
         );
-        let built = Entity::keyword(text.trim_end_matches(':'));
+        let built = Entity::label(text.trim_end_matches(':'));
         assert!(
-            matches!(built, Err(IdentityError::InvalidKeyword(_))),
+            matches!(built, Err(IdentityError::InvalidLabel(_))),
             "{text} built: {built:?}"
         );
     }
@@ -113,20 +109,20 @@ fn it_refuses_text_in_a_keywords_shape_that_breaks_its_grammar() {
             "{text:?}: {parsed:?}"
         );
     }
-    let built = Entity::keyword("a:b");
+    let built = Entity::label("a:b");
     assert!(
-        matches!(built, Err(IdentityError::InvalidKeyword(_))),
+        matches!(built, Err(IdentityError::InvalidLabel(_))),
         "a name holding `:`: {built:?}"
     );
 }
 
-/// Text with more than one `:` is no keyword: `a:b:` is the URI it was,
+/// Text with more than one `:` is no label: `a:b:` is the URI it was,
 /// and `::x` is refused as a URI, as before.
 #[dialog_common::test]
 fn it_reads_text_with_two_colons_as_a_uri() -> Result<(), IdentityError> {
     let uri = Entity::from_str("a:b:")?;
-    assert!(!uri.is_keyword());
-    assert_eq!(uri.as_keyword(), None);
+    assert!(!uri.is_label());
+    assert_eq!(uri.as_label(), None);
     assert_eq!(Some(uri.as_str().to_string()), url_rendering("a:b:"));
 
     let refused = Entity::from_str("::x");
@@ -137,11 +133,11 @@ fn it_reads_text_with_two_colons_as_a_uri() -> Result<(), IdentityError> {
     Ok(())
 }
 
-/// Entities an earlier release stored read back unchanged, keywords and
-/// URIs alike, and only `done:` among them is a keyword.
+/// Entities an earlier release stored read back unchanged, labels and
+/// URIs alike, and only `done:` among them is a label.
 #[dialog_common::test]
 fn it_reads_back_what_an_earlier_release_stored() -> Result<(), IdentityError> {
-    for (stored, keyword) in [
+    for (stored, label) in [
         ("done:", true),
         (
             "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
@@ -157,7 +153,7 @@ fn it_reads_back_what_an_earlier_release_stored() -> Result<(), IdentityError> {
         );
         let read = Entity::from_stored(stored)?;
         assert_eq!(read.as_str(), stored);
-        assert_eq!(read.is_keyword(), keyword, "{stored}");
+        assert_eq!(read.is_label(), label, "{stored}");
         assert_eq!(Uri::from_stored(stored)?.as_str(), stored);
     }
     Ok(())

@@ -523,13 +523,13 @@ async fn it_selects_by_entity_prefix() -> Result<()> {
     Ok(())
 }
 
-/// Keywords and URIs share one entity range, ordered by their bytes, so an
+/// Labels and URIs share one entity range, ordered by their bytes, so an
 /// entity-prefix selector ranges over both as it ranged over URIs: `on`
-/// takes the keywords `on/click:` and `on/key:`, the URI `on:x` and the
-/// keyword `once:`; `on/` takes the two `on/` keywords alone; `done` takes
+/// takes the labels `on/click:` and `on/key:`, the URI `on:x` and the
+/// label `once:`; `on/` takes the two `on/` labels alone; `done` takes
 /// `done:` and not `Done:`, whose case is kept.
 #[dialog_common::test]
-async fn it_selects_keywords_and_uris_by_entity_prefix() -> Result<()> {
+async fn it_selects_labels_and_uris_by_entity_prefix() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
@@ -568,7 +568,7 @@ async fn it_selects_keywords_and_uris_by_entity_prefix() -> Result<()> {
     assert_eq!(
         selected("on").await?,
         vec!["on/click:", "on/key:", "on:x", "once:"],
-        "a scheme-short prefix takes keywords and URIs, in byte order"
+        "a scheme-short prefix takes labels and URIs, in byte order"
     );
     assert_eq!(selected("on/").await?, vec!["on/click:", "on/key:"]);
     assert_eq!(selected("done").await?, vec!["done:"]);
