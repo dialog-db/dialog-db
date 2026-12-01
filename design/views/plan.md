@@ -162,8 +162,14 @@ per target. No step is built yet.
   within a facet, the notation and the mount layer carry its tags and
   attributes and check them against no list, and that facet's renderer
   gives them meaning. How the notation says a facet: decided late on
-  2026-12-01, option B ([facets](facets.md)).
-- **Order after the adapter, 2026-12-01 (late):**
+  2026-12-01, option B ([facets](facets.md)). **Superseded the same
+  night:**
+  - the choice is an ordinary `display:` head term on an ordinary query;
+  - a query is the union of its definitions;
+  - `view` is to become a formula requiring `display:`.
+
+  See the top of [facets](facets.md).
+- **Order after the adapter, 2026-12-01 (late), superseded:**
   - facets, option B: a `facet:` term on `view` and a template per
     facet; `Plan::of(tree, facet)`; `select` and `watch` take a facet; a
     collected query that lacks the facet is refused at check time;

@@ -138,6 +138,19 @@ Each item gets one verdict:
 - **Not stand-ins:** the mount's move ordering fix, and its taking a row
   retracted by both parent and sibling chains. Verdict: **renderer**.
 
+## Progress, 2026-12-01 (night)
+
+- **Items 1 and 4 are done**, by the notation worker on
+  `feat/notation-poc`, merged at `d7f215e`:
+  - a query is the union of its definitions, each matched by its own
+    head;
+  - a view takes an ask's constants.
+- **Views over a union are done**, by this branch at `3f44370`: a view
+  is laid out from the definition its call answers.
+- **Step 3, rows keyed by the whole head,** is what the
+  collection-key-as-field decision answers for concept-headed rules:
+  the variant is the key. That is the notation worker's.
+
 ## The shortest path to a view being a `(query …)`
 
 1. **Item 4:** views take the ordinary query's constant substitution.

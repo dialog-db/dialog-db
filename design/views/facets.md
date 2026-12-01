@@ -1,5 +1,38 @@
 # Facets: one decision, 2026-12-01
 
+> **Superseded, 2026-12-01 (night). Kept as the record.** Every option
+> below is superseded: A, B and C, B as built (`2bf5be0`, reverted), and
+> the session-fact candidate with guarded clauses. What holds now:
+>
+> - **A view is an ordinary rule or query** (the principle at the top
+>   of [plan](plan.md)). A query is the union of its definitions, each
+>   matched by its whole head, and a view takes an ask's constants as
+>   any query does (`feat/notation-poc`, merged at `d7f215e`).
+> - **The renderer's choice is an ordinary head term, `display:`.**
+>   There is one name, a definition per display told apart by a constant
+>   in the head, `(query (todo/row ?t is: ?row display: :tui) …)`. A
+>   renderer asks with its own constant, and a view that does not care
+>   threads `display: ?d` to the views it collects. A view is laid out
+>   from the one definition whose head answers its call; an ask that
+>   leaves `display:` open is refused naming it (`3f44370`,
+>   `rust/dialog-notation/tests/display.rs`).
+> - **`view` is to become an ordinary formula** that requires
+>   `display:`, so a definition that carries none fails by the general
+>   rule for a formula's required terms ([audit](audit.md)).
+> - **A collection's key is an ordinary labelled head field.** The entry
+>   form `{?k ?b}` goes, and a variable in a line's attribute name makes
+>   that field the key. A head constant tells the rows of a
+>   concept-headed rule apart, since the variant is the key.
+> - **The renderer's accept and refuse policy** comes back keyed by the
+>   value of `display:` when it is real on `view`.
+>
+> **Open, from below:**
+> - threading `display: ?d` is refused where the parent is defined
+>   today;
+> - a replica checks synced definitions under its own policies;
+> - a build with no `ui` policy, given a `display: :ui` definition,
+>   either skips it or refuses the document.
+
 The maintainer, 2026-12-01, relayed:
 
 1. "I imagined than no static set of elements and attributes would be
