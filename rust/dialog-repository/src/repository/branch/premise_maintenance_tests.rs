@@ -420,3 +420,62 @@ async fn it_maintains_a_premise_query_through_a_rule_laid_over_it() -> Result<()
     );
     Ok(())
 }
+
+/// The employer of each person whose company is not closed: a body that
+/// joins two entities and negates a claim of the joined one.
+fn open_employers() -> Result<PremiseQuery> {
+    let closed: Proposition = serde_json::from_value(json!({
+        "assert": { "with": { "value": { "the": "company/closed", "as": "boolean:", "cardinality": "many" } } },
+        "where": { "this": { "?": { "name": "company" } }, "value": true }
+    }))?;
+    Ok(PremiseQuery::new(
+        vec![
+            read("person/employer", "entity:", "this", "company")?,
+            read("company/name", "text:", "company", "employer")?,
+            Premise::Unless(dialog_query::negation::Negation(closed.conformed())),
+        ],
+        ["employer"],
+    )?
+    .this("this")?)
+}
+
+/// Under `unless`: closing a company takes away the rows of the people it
+/// employs, and reopening it brings them back, each maintained (no whole
+/// evaluation) and equal to a fresh select.
+#[dialog_common::test]
+async fn it_maintains_a_premise_query_under_a_negated_claim_of_a_joined_entity() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let branch = seeded(&operator, &peer).await?;
+    let (alice, acme) = (entity("id:alice"), entity("id:acme"));
+    let query = open_employers()?;
+    let mut subscription = branch.subscribe(query.clone());
+    subscription.poll(&operator).await?.expect("the first poll");
+    assert_eq!(
+        pairs(subscription.results()),
+        vec![(alice.clone(), text("Acme"))]
+    );
+
+    let closed = || fact("company/closed", &acme, Value::Boolean(true));
+    for (what, close, expected) in [
+        ("closed", true, Vec::new()),
+        ("reopened", false, vec![(alice.clone(), text("Acme"))]),
+    ] {
+        let transaction = branch.transaction();
+        let transaction = if close {
+            transaction.assert(closed())
+        } else {
+            transaction.retract(closed())
+        };
+        transaction.commit().publish().perform(&operator).await?;
+        subscription.poll(&operator).await?;
+        let fresh: Vec<PremiseRow> = branch
+            .select(query.clone())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(pairs(&fresh), expected, "{what}: a fresh select");
+        assert_eq!(pairs(subscription.results()), expected, "{what}");
+        assert_eq!(subscription.recomputes(), 1, "{what}: maintained");
+    }
+    Ok(())
+}
