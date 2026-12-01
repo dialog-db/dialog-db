@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read of an in-memory layer answers what a read of the tree answers
+
+Pull request to come; argued in
+[research/commit-side-gaps.md](research/commit-side-gaps.md), section (c).
+
+The session overlay, a stack's memory layers and a transaction's staged
+writes returned every entry in a selector's key range, where a scan of a
+tree checks each entry against the selector. For a selector whose range
+holds entries it excludes, such as an exact entity and an exact value under
+an attribute prefix (one entry of a keyed collection), those entries reached
+the query. A rule probing `{ this: ?notebook, block: { ?key: ?this } }` with
+both bound answered once over committed facts and failed over the same
+facts in the overlay.
+
+What this changes for you:
+
+- That read, and any other whose range can hold entries the selector
+  excludes (a prefix or name shape beside an exact component, a value
+  after a free attribute, value bounds), now answers over an in-memory
+  layer as it does over the tree. The keyed probe used to fail with
+  `Cannot assign variable` (`EvaluationError`).
+- `dialog_corpus::selector_admits_key` is new: whether an index entry's
+  key can match a selector, the check a tree scan makes per entry.
+
+Why: a query's answer must not depend on whether its facts are committed
+yet.
+
 ### A standing fold can keep records collected by another fold
 
 A fold can project its group and aggregate fields into one composite

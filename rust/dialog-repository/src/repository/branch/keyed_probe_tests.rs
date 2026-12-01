@@ -29,6 +29,7 @@ use anyhow::Result;
 use dialog_corpus::Entity;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::attribute::expression::DynamicAttributeExpression;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::types::Any;
@@ -66,11 +67,7 @@ enum Held {
 
 /// The facts of the module docs, as statements.
 /// A fact of the module docs.
-type Statement = dialog_query::attribute::expression::DynamicAttributeExpression<
-    dialog_query::Relation,
-    Entity,
-    Entity,
->;
+type Statement = DynamicAttributeExpression<dialog_query::Relation, Entity, Entity>;
 
 fn facts() -> Result<Vec<Statement>> {
     let notebook: Entity = "notebook:0".parse()?;
@@ -199,7 +196,9 @@ async fn it_probes_a_keyed_entry_wherever_the_collection_is_held_on_a_volatile_b
 #[dialog_common::test]
 async fn it_probes_a_keyed_entry_wherever_the_collection_is_held_on_a_filesystem_branch()
 -> Result<()> {
+    use crate::helpers::filesystem_session_with_peer;
+
     let root = tempfile::tempdir()?;
-    let (session, peer) = crate::helpers::filesystem_session_with_peer(root.path()).await?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     scenario(&session, &peer).await
 }

@@ -49,7 +49,7 @@ use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
     Cardinality, Cause, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
     KeyViewConstruct, Relation, Selector, SortKey, Standing, Statement, Update, fact_index_keys,
-    sort_key,
+    selector_admits_key, sort_key,
 };
 use dialog_search_tree::Manifest;
 use parking_lot::RwLock;
@@ -336,8 +336,19 @@ impl Facts {
             return Vec::new();
         }
         let range = window.range(&self.manifest);
-        self.map
-            .range(range.start(), range.end())
+        // Bounds that cross hold no key, and a map refuses such a range.
+        if range.start() > range.end() {
+            return Vec::new();
+        }
+        let rows = self.map.range(range.start(), range.end());
+        if range_is_exact(window.selector) {
+            return rows.map(|(_, fact)| fact.clone()).collect();
+        }
+        // The range holds entries the selector excludes (an exact value
+        // after an attribute prefix, an entity after a value, bounds on a
+        // value): each entry takes the check that a scan of a tree gives it.
+        let selector = window.selector.clone().for_manifest(&self.manifest);
+        rows.filter(|(key, _)| selector_admits_key(&selector, key.as_ref(), &self.manifest))
             .map(|(_, fact)| fact.clone())
             .collect()
     }
@@ -466,6 +477,40 @@ impl<'s> Window<'s> {
         } else {
             selector_range(self.selector, manifest)
         }
+    }
+}
+
+/// Whether every entry inside `selector`'s range matches it, so a read
+/// can take the range as it is. True only for the shapes whose range is a
+/// run of exact leading components of the index it reads: an entity, with
+/// its attribute and value or its attribute alone; an attribute alone, or
+/// a domain prefix alone; a value with its attribute or alone; nothing at
+/// all (a read of a whole layer). Any other prefix, name, name shape or
+/// value bound, and an exact component behind a free one (a value behind
+/// an entity whose attribute is free), leave entries in the range the
+/// selector excludes.
+fn range_is_exact(selector: &Selector<Constrained>) -> bool {
+    let narrowed = selector.entity_prefix().is_some()
+        || selector.attribute_name().is_some()
+        || selector.name_shape().is_some()
+        || selector.value_prefix().is_some()
+        || selector.value_lower().is_some()
+        || selector.value_upper().is_some();
+    if narrowed {
+        return false;
+    }
+    if selector.attribute_prefix().is_some() {
+        return selector.entity().is_none()
+            && selector.attribute().is_none()
+            && selector.value().is_none();
+    }
+    match (selector.entity(), selector.attribute(), selector.value()) {
+        (Some(_), Some(_), _)
+        | (Some(_), None, None)
+        | (None, Some(_), _)
+        | (None, None, Some(_))
+        | (None, None, None) => true,
+        (Some(_), None, Some(_)) => false,
     }
 }
 
