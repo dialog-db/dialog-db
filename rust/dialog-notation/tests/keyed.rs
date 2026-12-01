@@ -346,3 +346,51 @@ async fn it_collects_a_querys_entries_as_a_map_of_their_keys() -> Result<()> {
     );
     Ok(())
 }
+
+/// Items listed by an integer index, and the dictionary their index is
+/// meant to key: a rule taking that index for a key concludes from a
+/// value whose type is known when the rule is defined.
+const INDEXED: &str = r#"
+    (concept (list/indexed ?l at: ?at item: ?i)
+      (xyz.list.index/at of: ?l is: ?at as: :integer cardinality: :one)
+      (xyz.list.index/item of: ?l is: ?i as: :entity cardinality: :one))
+    (concept (list/item ?l key: ?k item: ?i)
+      (xyz.list.item/?k of: ?l is: ?i as: :entity cardinality: :one by: :name))
+    (assert (list/indexed list:x at: 7 item: item:a))
+"#;
+
+/// An integer where a key goes is refused in an assert, and in a rule
+/// that concludes one, deduced or asserted on commit: the key's type is
+/// known from the line the rule reads, so it is refused when the rule is
+/// defined, naming the key's field, and nothing is installed.
+#[dialog_common::test]
+async fn it_refuses_a_rule_concluding_an_integer_key() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(INDEXED).await?;
+    let written = refused(
+        &mut notebook,
+        "(assert (list/item list:x key: 7 item: item:a))",
+    )
+    .await;
+    assert!(
+        matches!(&written, Error::Refused(why) if why.contains("key:")),
+        "{written:?}"
+    );
+    for rule in [
+        "(rule (list/item ?l key: ?at item: ?i) (list/indexed ?l at: ?at item: ?i))",
+        "(rule (assert (list/item ?l key: ?at item: ?i)) (list/indexed ?l at: ?at item: ?i))",
+    ] {
+        let error = refused(&mut notebook, rule).await;
+        assert!(
+            matches!(&error, Error::Refused(why)
+                if why.contains("key:") && why.contains("?at") && why.contains("integer")),
+            "{rule}: {error:?}"
+        );
+    }
+    assert_eq!(
+        report(&mut notebook, "(select (list/item list:x key: ?k item: ?i))").await?,
+        Vec::<String>::new(),
+        "no rule was installed and nothing was written"
+    );
+    Ok(())
+}
