@@ -1545,6 +1545,8 @@ pub struct Expander {
     /// Whether the prelude has been read: what is installed after it is
     /// a document's.
     prelude_read: bool,
+    /// What each display's renderer accepts of a view's template.
+    pub(crate) policies: crate::view::policy::Policies,
 }
 
 impl Expander {
@@ -5118,7 +5120,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 29] = [
+        let files: [(&str, &str); 30] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5145,6 +5147,7 @@ mod tests {
             ("view/markup.rs", include_str!("view/markup.rs")),
             ("view/mount.rs", include_str!("view/mount.rs")),
             ("view/places.rs", include_str!("view/places.rs")),
+            ("view/policy.rs", include_str!("view/policy.rs")),
             ("view/plan.rs", include_str!("view/plan.rs")),
             ("view/tree.rs", include_str!("view/tree.rs")),
             ("written.rs", include_str!("written.rs")),

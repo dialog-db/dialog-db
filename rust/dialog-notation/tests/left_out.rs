@@ -113,7 +113,10 @@ const WRITE: &str =
 #[dialog_common::test]
 async fn it_writes_what_its_read_gave_and_reports_the_rule_left_out() -> Result<()> {
     let (session, branch, rule) = seeded().await?;
-    let checked = check(&mut Analyzer::new()?, WRITE);
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        WRITE,
+    );
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -155,7 +158,10 @@ async fn it_reports_a_rule_left_out_once_for_the_form_that_asked() -> Result<()>
           (is ?r {:ps ?ps :qs ?qs}))
         (select (out/both ?x is: ?r))
     "#;
-    let checked = check(&mut Analyzer::new()?, text);
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        text,
+    );
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -190,7 +196,10 @@ async fn it_reports_a_rule_left_out_once_for_the_form_that_asked() -> Result<()>
 #[dialog_common::test]
 async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
     let (session, branch, rule) = seeded().await?;
-    let checked = check(&mut Analyzer::new()?, WRITE);
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        WRITE,
+    );
     let applied = apply(&branch, &checked, &session).await?;
     let warnings: Vec<_> = applied
         .diagnostics
@@ -228,7 +237,10 @@ async fn it_applies_nothing_of_a_refused_document_whatever_was_left_out() -> Res
     let text = format!(
         "{WRITE}\n(assert (xyz.out/seen of: id:bob is: true as: :boolean))\n(select (nowhere ?x))"
     );
-    let checked = check(&mut Analyzer::new()?, &text);
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &text,
+    );
     assert!(
         checked.refusals().next().is_some(),
         "the last form is refused"

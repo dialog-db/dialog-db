@@ -6,6 +6,22 @@
 //! mount's [`Edit`]s, the view's [`Places`], and the checked template
 //! tree, with its `markup` feature and no repository. Nothing in the
 //! notation depends on it.
+//!
+//! It also holds the HTML renderer's policy, [`Html`]: which elements and
+//! attributes a page accepts of a `ui` view. The notation reads a `ui`
+//! view only under a policy, so an embedder that renders HTML gives its
+//! analyzer this one:
+//!
+//! ```no_run
+//! # fn main() -> Result<(), dialog_notation::Error> {
+//! let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+//! # let _ = analyzer;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Without it, a view whose head says `display: :ui`, or no display, is
+//! refused where it is defined, as `Error::Unchecked("ui")`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +29,9 @@ use dialog_notation::view::mount::{Edit, Holes, Path, Step};
 use dialog_notation::view::places::{Lands, Places, Repeat};
 use dialog_notation::view::text as shown_as;
 use dialog_notation::view::{Attribute, Element, Given, Input, Node, Piece, Posted};
+
+pub mod policy;
+pub use policy::{Html, policies};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod browser;

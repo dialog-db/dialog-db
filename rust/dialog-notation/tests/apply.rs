@@ -45,7 +45,7 @@ impl Document {
         let mut document = Document {
             operator,
             branch,
-            analyzer: Analyzer::new()?,
+            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
         };
         document.apply(CONCEPTS).await?;
         Ok(document)

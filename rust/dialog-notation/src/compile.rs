@@ -768,13 +768,23 @@ pub const ONCE_WRITE: &str = crate::syntax::namespaced!("once.write");
 /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
 /// and [`answer`](crate::answer), and should prefer them over this.
 pub fn compile(form: &Syntax) -> Result<Vec<Step>, Error> {
+    compile_with(form, &crate::view::policy::Policies::new())
+}
+
+/// [`compile`], reading a view's templates under `policies`, each
+/// display's renderer's: a `ui` view compiled with none is refused as
+/// [`Error::Unchecked`]. For HTML, `dialog_html::policies()`.
+pub fn compile_with(
+    form: &Syntax,
+    policies: &crate::view::policy::Policies,
+) -> Result<Vec<Step>, Error> {
     // What is said of the tree is said by the names it was written with.
     let names = crate::syntax::derived_names(form);
     let told = |text: &str| crate::syntax::told_with(text, &names);
     if let Some(refused) = write_refusal(form) {
         return Err(refused.said(&told));
     }
-    let mut steps = compiled(form).map_err(|error| error.said(&told))?;
+    let mut steps = compiled(form, policies).map_err(|error| error.said(&told))?;
     for step in &mut steps {
         step.name_reads(&names);
     }
@@ -937,13 +947,16 @@ fn writes_into_dialog(attribute: &str) -> bool {
 
 /// [`compile`], with no check of what `form` names and its refusals as
 /// they are made.
-pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
+pub(crate) fn compiled(
+    form: &Syntax,
+    policies: &crate::view::policy::Policies,
+) -> Result<Vec<Step>, Error> {
     // A query whose answer is markup is laid out in layers, each a query
     // of its own, and maintained where it is rendered: nothing of it is
     // folded, and nothing of it is written. It compiles when every
     // layer's query does.
     if form.applies() == Some(crate::select::SELECTED) && crate::view::plan::is_markup(form) {
-        let plan = crate::view::plan::Plan::of(form)?;
+        let plan = crate::view::plan::Plan::of(form, policies)?;
         for layer in 0..plan.layers.len() {
             if plan.layers[layer].conditions.is_empty() {
                 continue;

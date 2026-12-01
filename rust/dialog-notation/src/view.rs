@@ -51,14 +51,21 @@ pub mod mount;
 #[cfg(feature = "markup")]
 pub mod places;
 pub(crate) mod plan;
+#[cfg(feature = "markup")]
+pub mod policy;
+#[cfg(not(feature = "markup"))]
+pub(crate) mod policy;
 pub(crate) mod tree;
 
+pub(crate) use markup::shape;
 /// A template's checked tree and the reading of one, for a renderer,
 /// with the `markup` feature; it walks it from [`places`]. An embedder
 /// renders a view with `answer` or keeps one with `Live::watch`, with
 /// the `repository` feature.
 #[cfg(feature = "markup")]
-pub use markup::{Attribute, Element, Event, Input, Node, Piece, events, template, variables};
+pub use markup::{
+    Attribute, Element, Event, Input, Node, Piece, attribute, events, template, variables,
+};
 #[cfg(not(feature = "markup"))]
 pub(crate) use markup::{Attribute, Element, Input, Node, Piece, events, template, variables};
 

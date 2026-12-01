@@ -19,7 +19,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Plan, Selection, Step, compile, parse};
+use dialog_notation::{Analyzer, Plan, Selection, Step, compile_with, parse};
 use dialog_repository::RemoteSite;
 use dialog_search_tree::{DialogSearchTreeError, nodes};
 
@@ -149,9 +149,11 @@ const TAGGED: &str = r#"
 /// The one step `asked` compiles to.
 fn step(asked: &str) -> Result<Step> {
     let text = format!("{TAGGED}\n{asked}");
-    let analysis = Analyzer::new()?.analyze(&parse(&text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(&text)?);
     for tree in &analysis.analyzed {
-        if let [step] = compile(tree)?.as_slice()
+        if let [step] = compile_with(tree, &dialog_html::policies())?.as_slice()
             && matches!(step, Step::View(_) | Step::Select(_))
         {
             return Ok(step.clone());
@@ -636,7 +638,7 @@ async fn it_refuses_a_row_of_a_layer_the_plan_has_not() -> Result<()> {
 async fn it_tells_an_evaluation_error_in_the_authors_terms() -> Result<()> {
     let notebook = Notebook::open().await?;
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "(concept (list ?l name: ?n)
            (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))
          (rule (list/label ?l ?n) (list ?l name: ?n))
@@ -681,13 +683,20 @@ async fn it_tells_an_evaluation_error_of_a_view_in_the_authors_terms() -> Result
          (rule (list/label ?l ?n) (list ?l name: ?n))
          (query (list/chip ?l is: ?chip) (list/label ?l ?n) (view ?chip [:span ?n]))
          (select (list/chip ?l is: ?chip))";
-    let analysis = Analyzer::new()?.analyze(&parse(text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(text)?);
     let plan = analysis
         .analyzed
         .iter()
-        .find_map(|tree| match compile(tree).ok()?.as_slice() {
-            [Step::View(plan)] => Some((**plan).clone()),
-            _ => None,
+        .find_map(|tree| {
+            match compile_with(tree, &dialog_html::policies())
+                .ok()?
+                .as_slice()
+            {
+                [Step::View(plan)] => Some((**plan).clone()),
+                _ => None,
+            }
         })
         .ok_or_else(|| anyhow::anyhow!("a view: {:?}", analysis.diagnostics))?;
     let hash = format!("{plan:?}")
@@ -715,7 +724,7 @@ async fn it_tells_an_evaluation_error_of_a_view_in_the_authors_terms() -> Result
 /// a check of a document that derives it shows it in its steps.
 fn derived_hash(concept: &str, field: &str) -> Result<String> {
     let checked = dialog_notation::check(
-        &mut Analyzer::new()?,
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
             "(concept ({concept} ?l name: ?n)
                (xyz.probe/name of: ?l is: ?n as: :text cardinality: :one))
@@ -737,7 +746,7 @@ fn derived_hash(concept: &str, field: &str) -> Result<String> {
 async fn it_keeps_a_selection_standing_through_a_retract_of_every_claim() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let checked = dialog_notation::check(
-        &mut Analyzer::new()?,
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
         "(concept (p ?t n: ?n) (xyz.p/n of: ?t is: ?n as: :text cardinality: :one))
          (query (p/name ?t is: ?n) (p ?t n: ?n))
          (select (p/name ?t is: ?n))",

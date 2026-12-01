@@ -14,6 +14,56 @@ says how to cut a release.
 
 ## Unreleased
 
+### A view is read under its renderer's policy; the HTML lists live in `dialog-html`
+
+[Design note](design/views/facets.md). Within a display, a view's tags
+and attributes are data. The renderer of the display says which names
+it accepts, through a policy the analyzer is given. The HTML lists the
+notation applied to every view (the elements made, the shapes that
+reach script) are now the HTML renderer's policy, in `dialog-html`,
+unchanged. The maintainer: "I would imagine renderrer chooses what to
+accept and what to reject".
+
+**What an embedder that renders HTML writes, to keep today's
+behaviour:**
+
+```rust
+let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+```
+
+Without it, every view whose head says `display: :ui`, or no display,
+is refused where it is defined, with `Error::Unchecked("ui")`:
+
+    a `ui` view is read only under its renderer's policy, and the analyzer was given none
+    for `ui`: give it the renderer's, `Analyzer::new()?.with_policies(dialog_html::policies())`
+
+What this changes for you:
+
+- **`Analyzer::new()` reads views under no policy.** A `ui` view is
+  refused as `Error::Unchecked`, never accepted unchecked.
+  `Analyzer::with_policies` gives it the renderer's.
+- **The policy consulted for a view is its display's:**
+  - the constant of `display:` in its head;
+  - `ui` where the head says none (the maintainer's to confirm);
+  - the ask's display where the head takes it as a variable, read where
+    the view is laid out.
+
+  A display with no policy accepts any name: `[:line …]` under
+  `display: :tui`.
+- **New in the notation:**
+  - `view::policy::{Policy, Policies, UI}`;
+  - `view::attribute`;
+  - `compile_with(form, &Policies)`, where `compile(form)` reads views
+    under no policy.
+- **Breaking signatures:**
+  - `view::template(tree, display, &Policies)`;
+  - `Plan::of(tree, &Policies)`.
+- **New in `dialog-html`:** `dialog_html::{Html, policies}`.
+
+Why: a page and a terminal draw different elements, and only the
+renderer knows which of its names a row's values could abuse. The
+notation keeps no HTML.
+
 ### Markup that collects a query no document defines is refused, not drawn as its source
 
 [Audit](design/views/audit.md), item 6. A view whose markup holds the

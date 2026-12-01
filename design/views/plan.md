@@ -281,6 +281,30 @@ per target. No step is built yet.
     - **His terminal row's `line`.** It is refused by the HTML lists,
       which every template is read under until the policy is keyed by
       `display:`. The tests use `tui-line`.
+  - **The renderer's policy, keyed by `display:`, done 2026-12-01.**
+    The coordinator chose option 1: the HTML policy lives in
+    `dialog-html` (`dialog_html::policies()`, `ui → Html`), and the
+    notation holds none.
+    - `Analyzer::new()` carries no policies, and a `ui` view is
+      `Error::Unchecked`.
+    - The policy consulted is the one for the head's `display:`
+      constant, or `ui` where the head says none.
+    - Where the view is laid out, the head's display with the ask's
+      constants in it is read again, through `compile_with` and
+      `check`.
+    - The notation's integration tests dev-depend on `dialog-html`. Its
+      unit tests supply `for_unit_tests::policies()`, which is `cfg(test)`
+      only.
+
+    Tests: `rust/dialog-notation/tests/policy.rs` and the five HTML tests
+    in `rust/dialog-html/src/policy.rs`.
+
+    Open:
+    - a replica checks synced definitions under its own policies before
+      it plans them;
+    - a build with no `ui` policy, given a `display: :ui` definition,
+      refuses it as `Unchecked` today. Whether it should skip it is the
+      maintainer's.
   - **A missing query shown as markup is a diagnostic, done 2026-12-01.**
     `view-source` and `CALLED` are removed. A view whose markup holds the
     whole of a read is refused where it is defined ([audit](audit.md),

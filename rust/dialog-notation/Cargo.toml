@@ -14,7 +14,6 @@ default = ["repository"]
 repository = [
     "dep:dialog-repository",
     "dep:dialog-capability",
-    "dep:dialog-common",
     "dep:dialog-effects",
     "dep:dialog-search-tree",
     "markup",
@@ -30,7 +29,7 @@ inspect = ["markup"]
 dialog-corpus = { workspace = true }
 dialog-repository = { workspace = true, optional = true }
 dialog-capability = { workspace = true, optional = true }
-dialog-common = { workspace = true, optional = true }
+dialog-common = { workspace = true }
 dialog-effects = { workspace = true, optional = true }
 dialog-search-tree = { workspace = true, optional = true }
 dialog-query = { workspace = true }
@@ -42,6 +41,9 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # The integration tests look into the driver and the maintainer.
 dialog-notation = { path = ".", features = ["inspect"] }
+# A `ui` view is read only under its renderer's policy: the tests check
+# and draw views under the HTML renderer's.
+dialog-html = { path = "../dialog-html" }
 # The tests run documents against a real branch, which only the
 # repository's helpers build.
 dialog-common = { workspace = true, features = ["helpers"] }

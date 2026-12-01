@@ -59,7 +59,10 @@ async fn opened(text: &str) -> Result<(Operator, Branch, Checked)> {
     let (session, peer) = test_session_with_peer().await;
     let repo = test_repo(&session, &peer).await;
     let branch = repo.branch("main").open().perform(&session).await?;
-    let checked = check(&mut Analyzer::new()?, text);
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        text,
+    );
     if let Some(refused) = checked.refusals().next() {
         return Err(anyhow!("{text} is refused: {refused:?}"));
     }

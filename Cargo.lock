@@ -1685,6 +1685,7 @@ dependencies = [
  "dialog-common",
  "dialog-corpus",
  "dialog-effects",
+ "dialog-html",
  "dialog-notation",
  "dialog-peer",
  "dialog-query",

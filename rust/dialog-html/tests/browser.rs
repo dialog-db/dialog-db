@@ -15,7 +15,7 @@ use dialog_notation::view::mount::{
     Broadcast, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
 };
 use dialog_notation::view::places::{Places, Repeat};
-use dialog_notation::{Analyzer, Plan, Step, compile, parse};
+use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
 use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_test::wasm_bindgen_test;
 use web_sys::{Element, HtmlInputElement};
@@ -46,9 +46,13 @@ fn failed(error: impl std::fmt::Display) -> JsValue {
 fn plan() -> Result<Plan, JsValue> {
     let analysis = Analyzer::new()
         .map_err(failed)?
+        .with_policies(dialog_html::policies())
         .analyze(&parse(NOTEBOOKS).map_err(failed)?);
     for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile(tree).map_err(failed)?.as_slice() {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())
+            .map_err(failed)?
+            .as_slice()
+        {
             return Ok((**plan).clone());
         }
     }

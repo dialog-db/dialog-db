@@ -41,6 +41,7 @@ use crate::Error;
 use crate::compile::{Query, Step, compile};
 use crate::select::{COLLECT, COUNT, Folded, ROW, SELECTED, Selection};
 use crate::syntax::{Parameters, Syntax};
+use crate::view::policy::{Policies, UI, display_of};
 use crate::view::{Attribute, Element, Input, Node, Piece};
 
 /// What stands at a place in the template.
@@ -526,6 +527,9 @@ fn chosen<'a>(
 
 struct Builder<'a> {
     defined: &'a BTreeMap<String, Vec<Defined>>,
+    /// The policies a template is read under, by the display its head
+    /// says once the call's constants are in it.
+    policies: &'a Policies,
     specs: Vec<Spec>,
     counted: Vec<Counted>,
     fresh: usize,
@@ -634,7 +638,11 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let node = crate::view::template(&rename(template))?;
+        // Read under the policy of the display its head says, the call's
+        // constants put in: the ask's display reaches a view that takes
+        // it as a variable. A head that says none is `ui`'s.
+        let display = display_of(&head).unwrap_or_else(|| UI.to_string());
+        let node = crate::view::template(&rename(template), &display, self.policies)?;
         self.walk(node, path, &bound, &collected, &counts)
     }
 
@@ -856,7 +864,7 @@ fn repeat(elements: &mut [Place], layers: &[Layer]) {
 impl Plan {
     /// The plan of an analyzed `(dialog.n.select CALL QUERY…)` whose query
     /// answers with markup.
-    pub fn of(tree: &Syntax) -> Result<Plan, Error> {
+    pub fn of(tree: &Syntax, policies: &Policies) -> Result<Plan, Error> {
         let [call, queries @ ..] = items(tree) else {
             return Err(malformed(tree));
         };
@@ -883,6 +891,7 @@ impl Plan {
             .unwrap_or_default();
         let mut builder = Builder {
             defined: &defined,
+            policies,
             specs: Vec::new(),
             counted: Vec::new(),
             fresh: 0,

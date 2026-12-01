@@ -67,7 +67,7 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
     branch: &Branch,
     operator: &E,
 ) -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     answers(&mut analyzer, branch, operator, CONCEPTS).await?;
     // One stack: the session layer is the stack's own, minted when it
     // opens and gone with it.
@@ -175,7 +175,7 @@ async fn writes_into_session_through_a_bare_branch<E>(branch: &Branch, operator:
 where
     E: Writer + dialog_notation::live::Reader,
 {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     answers(&mut analyzer, branch, operator, CONCEPTS).await?;
     let revision = branch.revision();
     let sequence = branch.overlay().revision().sequence;
@@ -204,10 +204,14 @@ where
     );
 
     let text = format!("{CONCEPTS}{DRAFT_VIEW}\n(select (draft/line ?d is: ?line))");
-    let analysis = Analyzer::new()?.analyze(&dialog_notation::parse(&text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&dialog_notation::parse(&text)?);
     let mut plan = None;
     for tree in &analysis.analyzed {
-        if let [dialog_notation::Step::View(found)] = dialog_notation::compile(tree)?.as_slice() {
+        if let [dialog_notation::Step::View(found)] =
+            dialog_notation::compile_with(tree, &dialog_html::policies())?.as_slice()
+        {
             plan = Some((**found).clone());
         }
     }
@@ -258,7 +262,7 @@ async fn it_refuses_a_write_into_a_layer_nothing_binds() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     answers(&mut analyzer, &branch, &operator, CONCEPTS).await?;
     for text in [
         r#"(assert (xyz.note/text of: x:1 is: "x" in: ?l))"#,

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use dialog_notation::view::mount::{Chain, Mount};
 use dialog_notation::view::places::{Lands, PlaceError, Places, Repeat};
-use dialog_notation::{Analyzer, Attribute, Element, Node, Piece, Plan, Step, compile, parse};
+use dialog_notation::{Analyzer, Attribute, Element, Node, Piece, Plan, Step, compile_with, parse};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -27,7 +27,9 @@ const APART: &str = r#"
       (view ?line [:li {:title ?title} [:b ?name] [:i ?name]]))"#;
 
 fn plan_of(text: &str) -> Result<Plan> {
-    let analysis = Analyzer::new()?.analyze(&parse(text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(text)?);
     let refused: Vec<String> = analysis
         .diagnostics
         .iter()
@@ -35,7 +37,7 @@ fn plan_of(text: &str) -> Result<Plan> {
         .collect();
     anyhow::ensure!(refused.is_empty(), "{refused:?}");
     for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile(tree)?.as_slice() {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
             return Ok((**plan).clone());
         }
     }
@@ -264,7 +266,7 @@ fn it_reads_a_template_into_the_tree_a_renderer_walks() -> Result<()> {
         attributes,
         children,
         ..
-    }) = dialog_notation::view::template(&form)?
+    }) = dialog_notation::view::template(&form, "ui", &dialog_html::policies())?
     else {
         anyhow::bail!("no element");
     };

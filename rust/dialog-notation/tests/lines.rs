@@ -260,7 +260,7 @@ fn it_refuses_a_wrapper_a_document_writes_naming_the_line() -> Result<()> {
             "a derived attribute's cardinality is what its rules conclude",
         ),
     ] {
-        let mut analyzer = dialog_notation::Analyzer::new()?;
+        let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
         let document = format!("{LIST}\n{text}");
         let checked = dialog_notation::check(&mut analyzer, &document);
         let refusals: Vec<_> = checked.refusals().collect();
@@ -357,7 +357,7 @@ fn it_still_reads_every_wrapper_the_walker_writes() -> Result<()> {
             "v: (:control (:many ?v))",
         ),
     ] {
-        let mut analyzer = dialog_notation::Analyzer::new()?;
+        let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
         let checked = dialog_notation::check(&mut analyzer, &format!("(select {line})"));
         assert!(
             checked.refusals().next().is_none(),
@@ -368,12 +368,15 @@ fn it_still_reads_every_wrapper_the_walker_writes() -> Result<()> {
             panic!("{line}: one tree, {:?}", checked.analyzed());
         };
         assert!(tree.to_string().contains(wrapped), "{line}: {tree}");
-        assert!(dialog_notation::compile(tree).is_ok(), "{line}: {tree}");
+        assert!(
+            dialog_notation::compile_with(tree, &dialog_html::policies()).is_ok(),
+            "{line}: {tree}"
+        );
     }
     let built = dialog_notation::parse(
         "(rule (report (xyz.n ?x v: (:one (:integer ?v)))) (xyz.n ?x v: (:one (:integer ?v))))",
     )?
     .remove(0);
-    assert!(dialog_notation::compile(&built).is_ok());
+    assert!(dialog_notation::compile_with(&built, &dialog_html::policies()).is_ok());
     Ok(())
 }

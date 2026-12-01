@@ -109,7 +109,7 @@ impl Notebook {
         Ok(Notebook {
             operator,
             branch,
-            analyzer: Analyzer::new()?,
+            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
         })
     }
 

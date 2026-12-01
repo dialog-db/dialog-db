@@ -311,7 +311,10 @@ async fn it_threads_a_head_constant_through_a_call() -> Result<()> {
 /// (each test above commits one).
 #[dialog_common::test]
 fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
-    let checked = check(&mut Analyzer::new()?, &format!("{SIZES}{SMALL}"));
+    let checked = check(
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+        &format!("{SIZES}{SMALL}"),
+    );
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -590,7 +593,7 @@ async fn it_lays_out_a_view_of_two_definitions_from_the_one_the_ask_answers() ->
 #[dialog_common::test]
 async fn it_refuses_a_query_named_as_a_concept_beside_it() -> Result<()> {
     let checked = check(
-        &mut Analyzer::new()?,
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
             "{SIZES}{TUI}
             (concept (thing/label ?x is: ?l)

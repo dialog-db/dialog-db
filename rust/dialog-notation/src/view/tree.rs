@@ -1087,7 +1087,7 @@ impl Rendered {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Analyzer, compile, parse};
+    use crate::{Analyzer, parse};
 
     fn entity(uri: &str) -> Value {
         crate::syntax::entity(uri).unwrap()
@@ -1109,13 +1109,20 @@ mod tests {
               (todo/item _ list: ?l is: (distinct ?items))
               (view ?card [:article [:h2 ?name] [:ul ?items]]))
             (select (list/card ?l is: ?card))"#;
-        let analysis = Analyzer::new().unwrap().analyze(&parse(document).unwrap());
+        let analysis = Analyzer::new()
+            .unwrap()
+            .with_policies(crate::view::policy::for_unit_tests::policies())
+            .analyze(&parse(document).unwrap());
         assert!(
             analysis.diagnostics.is_empty(),
             "{:?}",
             analysis.diagnostics
         );
-        let steps = compile(&analysis.analyzed[0]).unwrap();
+        let steps = crate::compile::compile_with(
+            &analysis.analyzed[0],
+            &crate::view::policy::for_unit_tests::policies(),
+        )
+        .unwrap();
         let [crate::compile::Step::View(plan)] = steps.as_slice() else {
             panic!("a plan");
         };
@@ -1294,13 +1301,20 @@ mod tests {
               (is ?count (count ?open))
               (view ?card [:article [:h2 ?name] [:p ?count " open"] [:ul ?items]]))
             (select (list/summary ?l is: ?card))"#;
-        let analysis = Analyzer::new().unwrap().analyze(&parse(document).unwrap());
+        let analysis = Analyzer::new()
+            .unwrap()
+            .with_policies(crate::view::policy::for_unit_tests::policies())
+            .analyze(&parse(document).unwrap());
         assert!(
             analysis.diagnostics.is_empty(),
             "{:?}",
             analysis.diagnostics
         );
-        let steps = compile(&analysis.analyzed[0]).unwrap();
+        let steps = crate::compile::compile_with(
+            &analysis.analyzed[0],
+            &crate::view::policy::for_unit_tests::policies(),
+        )
+        .unwrap();
         let [crate::compile::Step::View(plan)] = steps.as_slice() else {
             panic!("a plan");
         };

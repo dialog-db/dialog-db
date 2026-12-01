@@ -66,11 +66,26 @@ impl Analyzer {
         crate::syntax::told(text)
     }
 
-    /// An analyzer that knows the core forms.
+    /// An analyzer that knows the core forms, and reads views under no
+    /// renderer's policy: a `ui` view is refused as
+    /// [`Error::Unchecked`] until it is given one with
+    /// [`with_policies`](Self::with_policies).
     pub fn new() -> Result<Self, Error> {
         Ok(Analyzer {
             expander: Expander::new()?,
         })
+    }
+
+    /// This analyzer, reading a view's template under `policies`: each
+    /// display's renderer's. For HTML, `dialog_html::policies()`.
+    pub fn with_policies(mut self, policies: crate::view::policy::Policies) -> Self {
+        self.expander.policies = policies;
+        self
+    }
+
+    /// The policies it reads views under.
+    pub(crate) fn policies(&self) -> &crate::view::policy::Policies {
+        &self.expander.policies
     }
 
     /// Analyze `trees`: keep the definitions among them, and give every

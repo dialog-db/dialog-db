@@ -19,7 +19,7 @@ use dialog_corpus::Value;
 use dialog_notation::view::Slot;
 use dialog_notation::{
     Analyzer, Change, Content, Error, Maintainer, Patch, Plan, Query, Rendered, Row, Shown, Step,
-    compile, parse, render,
+    compile_with, parse, render,
 };
 use dialog_query::query::Output as _;
 use dialog_query::{ConceptConclusion, ConceptQuery};
@@ -58,7 +58,9 @@ const CARD: &str = r#"
 /// The plan `asked` compiles to, after `documents`.
 fn plan_of(documents: &[&str], asked: &str) -> Result<Plan> {
     let text = format!("{}\n{asked}", documents.join("\n"));
-    let analysis = Analyzer::new()?.analyze(&parse(&text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(&text)?);
     let refused: Vec<String> = analysis
         .diagnostics
         .iter()
@@ -66,7 +68,7 @@ fn plan_of(documents: &[&str], asked: &str) -> Result<Plan> {
         .collect();
     assert!(refused.is_empty(), "{refused:?}");
     for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile(tree)?.as_slice() {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
             return Ok((**plan).clone());
         }
     }
@@ -80,6 +82,7 @@ fn refusal(documents: &[&str], asked: &str) -> Error {
     let text = format!("{}\n{asked}", documents.join("\n"));
     let analysis = Analyzer::new()
         .expect("an analyzer")
+        .with_policies(dialog_html::policies())
         .analyze(&parse(&text).expect("forms"));
     let told = |error: Error| {
         // What a view's author is told names only what they wrote.
@@ -94,7 +97,7 @@ fn refusal(documents: &[&str], asked: &str) -> Error {
         return told(error);
     }
     for tree in &analysis.analyzed {
-        if let Err(error) = compile(tree) {
+        if let Err(error) = compile_with(tree, &dialog_html::policies()) {
             return told(error);
         }
     }
@@ -1495,7 +1498,10 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
 fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let measure = |documents: &[&str]| -> Result<(usize, usize, usize)> {
         let text = documents.join("\n");
-        let checked = dialog_notation::check_forms(&mut Analyzer::new()?, &text);
+        let checked = dialog_notation::check_forms(
+            &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+            &text,
+        );
         for refused in checked.refusals() {
             session::spoken(&text, &refused.message);
         }

@@ -385,7 +385,7 @@ impl Expander {
                          its own, collected"
                     )));
                 }
-                crate::view::template(template)?;
+                crate::view::shape(template)?;
                 body.view = Some((target.clone(), template.clone()));
                 return Ok(());
             }
@@ -508,7 +508,13 @@ impl Expander {
             given.push(target.clone());
         }
         if let Some((target, template)) = &body.view {
-            let node = crate::view::template(template)?;
+            // Read under the policy of the display its head writes; a
+            // display the ask gives is read under its policy where the
+            // view is laid out.
+            let node = match crate::view::policy::display_of(head) {
+                Some(display) => crate::view::template(template, &display, &self.policies)?,
+                None => crate::view::shape(template)?,
+            };
             if let Some(free) = crate::view::variables(&node)
                 .into_iter()
                 .find(|name| !given.iter().any(|bound| bound == name))

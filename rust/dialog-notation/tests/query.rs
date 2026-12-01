@@ -305,10 +305,12 @@ async fn it_finds_the_concept_of_one_name_its_labels_fit_in_any_order() -> Resul
 
 /// The folds a selection asks Dialog-DB for.
 fn folds(text: &str) -> Result<usize> {
-    let analysis = dialog_notation::Analyzer::new()?.analyze(&dialog_notation::parse(text)?);
+    let analysis = dialog_notation::Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&dialog_notation::parse(text)?);
     for tree in &analysis.analyzed {
         if let [dialog_notation::Step::Select(selection)] =
-            dialog_notation::compile(tree)?.as_slice()
+            dialog_notation::compile_with(tree, &dialog_html::policies())?.as_slice()
         {
             return Ok(selection.folds.len());
         }
@@ -344,10 +346,12 @@ fn it_asks_dialog_db_to_fold_a_collected_read() -> Result<()> {
 
 /// The selection a document compiles to.
 fn selection(text: &str) -> Result<dialog_notation::Selection> {
-    let analysis = dialog_notation::Analyzer::new()?.analyze(&dialog_notation::parse(text)?);
+    let analysis = dialog_notation::Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&dialog_notation::parse(text)?);
     for tree in &analysis.analyzed {
         if let [dialog_notation::Step::Select(selection)] =
-            dialog_notation::compile(tree)?.as_slice()
+            dialog_notation::compile_with(tree, &dialog_html::policies())?.as_slice()
         {
             return Ok((**selection).clone());
         }

@@ -6,7 +6,7 @@
 //! leaves the choice open is refused, naming the term that would choose.
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Plan, Step, compile, parse};
+use dialog_notation::{Analyzer, Error, Plan, Step, compile_with, parse};
 
 #[path = "support/session.rs"]
 mod session;
@@ -24,9 +24,8 @@ const TODOS: &str = r#"
 
 /// The rows of the maintainer's shape: one name, a definition per
 /// display told apart by a constant in the head. The terminal's row is
-/// `tui-line`, not his `line`: until the renderer's policy is keyed by
-/// `display:`, every template is read under the HTML lists, which take a
-/// custom element and refuse `line`.
+/// `line`, which the HTML renderer's policy refuses and no `tui` policy is
+/// given for: each definition is read under its own display's.
 ///
 /// His list, `(query (todo/list ?l is: ?page display: ?d) … (todo/row
 /// ?t is: (distinct ?rows) display: ?d) …)`, which threads its display
@@ -44,7 +43,7 @@ const VIEWS: &str = r#"
       (view ?row [:li ?title]))
     (query (todo/row ?t list: ?l is: ?row display: :tui)
       (todo ?t list: ?l title: ?title)
-      (view ?row [:tui-line ?title]))
+      (view ?row [:line ?title]))
     (query (todo/list ?l is: ?page display: :tui)
       (list ?l name: ?name)
       (todo/row _ list: ?l is: (distinct ?rows) display: :tui)
@@ -75,7 +74,9 @@ async fn opened() -> Result<Notebook> {
 
 /// The plan `asked` compiles to, or why it does not.
 fn plan_of(asked: &str) -> Result<Result<Plan, Error>> {
-    let analysis = Analyzer::new()?.analyze(&parse(&format!("{TODOS}\n{VIEWS}\n{asked}"))?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(&format!("{TODOS}\n{VIEWS}\n{asked}"))?);
     if let Some(refused) = analysis
         .diagnostics
         .iter()
@@ -84,7 +85,7 @@ fn plan_of(asked: &str) -> Result<Result<Plan, Error>> {
         return Ok(Err(refused));
     }
     for tree in &analysis.analyzed {
-        match compile(tree) {
+        match compile_with(tree, &dialog_html::policies()) {
             Ok(steps) => {
                 if let [Step::View(plan)] = steps.as_slice() {
                     return Ok(Ok((**plan).clone()));
@@ -110,7 +111,7 @@ async fn it_draws_the_list_by_the_display_asked() -> Result<()> {
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         tui,
-        [r#"[:ol {:title "Errands"} [:tui-line "Buy milk"] [:tui-line "Ship it"]]"#]
+        [r#"[:ol {:title "Errands"} [:line "Buy milk"] [:line "Ship it"]]"#]
     );
     let (ui, diagnostics) = notebook
         .submit("(select (todo/list list:1 is: ?page display: :ui))")
@@ -132,7 +133,7 @@ async fn it_draws_a_row_by_the_definition_of_its_display() -> Result<()> {
         .submit("(select (todo/row todo:1 list: ?l is: ?row display: :tui))")
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
-    assert_eq!(tui, [r#"[:tui-line "Buy milk"]"#]);
+    assert_eq!(tui, [r#"[:line "Buy milk"]"#]);
     Ok(())
 }
 

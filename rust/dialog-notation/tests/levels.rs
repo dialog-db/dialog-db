@@ -6,7 +6,7 @@
 use anyhow::Result;
 use dialog_notation::live::{Live, Watched};
 use dialog_notation::view::mount::{Mount, TextLog};
-use dialog_notation::{Analyzer, Plan, Step, compile, parse};
+use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
 
 #[path = "support/session.rs"]
 mod session;
@@ -35,7 +35,9 @@ const AUTHORED: &str = r#"
       (view ?line [:li {:title ?title} [:b ?name] [:i ?name]]))"#;
 
 fn plan_of(text: &str) -> Result<Plan> {
-    let analysis = Analyzer::new()?.analyze(&parse(text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(text)?);
     let refused: Vec<String> = analysis
         .diagnostics
         .iter()
@@ -43,7 +45,7 @@ fn plan_of(text: &str) -> Result<Plan> {
         .collect();
     anyhow::ensure!(refused.is_empty(), "{refused:?}");
     for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile(tree)?.as_slice() {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
             return Ok((**plan).clone());
         }
     }

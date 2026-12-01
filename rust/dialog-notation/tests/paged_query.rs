@@ -11,7 +11,7 @@
 
 use anyhow::Result;
 use dialog_notation::live::{Live, Watched};
-use dialog_notation::{Analyzer, Patch, Plan, Step, check, compile, parse, stage};
+use dialog_notation::{Analyzer, Patch, Plan, Step, check, compile_with, parse, stage};
 
 #[path = "support/session.rs"]
 mod session;
@@ -37,7 +37,9 @@ const ROWS: &str = r#"
 
 fn plan_of(asked: &str) -> Result<Plan> {
     let text = format!("{PAGED}\n{LISTS}\n{asked}");
-    let analysis = Analyzer::new()?.analyze(&parse(&text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(&text)?);
     let refused: Vec<String> = analysis
         .diagnostics
         .iter()
@@ -45,7 +47,7 @@ fn plan_of(asked: &str) -> Result<Plan> {
         .collect();
     anyhow::ensure!(refused.is_empty(), "{refused:?}");
     for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile(tree)?.as_slice() {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
             return Ok((**plan).clone());
         }
     }
@@ -263,7 +265,7 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
     }
 
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     // What the documents define, known to the analyzer that stages.
     let defined = check(&mut analyzer, &format!("{PAGED}\n{LISTS}"));
     anyhow::ensure!(defined.refusals().next().is_none(), "the documents check");

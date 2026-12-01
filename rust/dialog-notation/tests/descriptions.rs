@@ -23,7 +23,12 @@ fn checked(comment: &str) -> Checked {
             .map(|line| format!("  {line}\n"))
             .collect::<String>(),
     );
-    let checked = check(&mut Analyzer::new().expect("the prelude"), &text);
+    let checked = check(
+        &mut Analyzer::new()
+            .expect("the prelude")
+            .with_policies(dialog_html::policies()),
+        &text,
+    );
     assert!(
         checked.refusals().next().is_none(),
         "{text}\n{:?}",
@@ -123,7 +128,12 @@ fn it_takes_off_one_space_after_the_marker_and_no_more() {
 #[dialog_common::test]
 fn it_keeps_the_comment_that_ends_the_line_as_a_line_after_the_block() {
     let text = "; Something to do,\n; on a list.\n(concept (todo ?t title: ?title)\n  (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one)) ; kept\n";
-    let checked = check(&mut Analyzer::new().expect("the prelude"), text);
+    let checked = check(
+        &mut Analyzer::new()
+            .expect("the prelude")
+            .with_policies(dialog_html::policies()),
+        text,
+    );
     let Some(Declaration::Concept(concept)) = checked.declarations().first() else {
         panic!("a concept: {:?}", checked.declarations());
     };

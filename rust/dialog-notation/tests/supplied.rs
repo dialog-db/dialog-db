@@ -15,7 +15,8 @@ use dialog_corpus::{Composite, Value};
 use dialog_notation::live::Live;
 use dialog_notation::supplied::supply;
 use dialog_notation::{
-    Analyzer, Answer, Applied, ApplyError, Error, Selection, Step, apply, check, compile, parse,
+    Analyzer, Answer, Applied, ApplyError, Error, Selection, Step, apply, check, compile_with,
+    parse,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
@@ -60,7 +61,7 @@ impl Notebook {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
-        let analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         supply(&operator, &analyzer);
         let mut notebook = Notebook {
             operator,
@@ -103,7 +104,7 @@ impl Notebook {
         if let Some(refused) = analyzed.refusals().next() {
             anyhow::bail!("{}", refused.message);
         }
-        match compile(&analyzed.analyzed[0])?.pop() {
+        match compile_with(&analyzed.analyzed[0], &dialog_html::policies())?.pop() {
             Some(Step::Select(selection)) => Ok(*selection),
             other => anyhow::bail!("not a select: {other:?}"),
         }
@@ -152,7 +153,10 @@ fn natural(row: &PremiseRow, cell: &str) -> u128 {
 #[dialog_common::test]
 async fn it_reads_a_constant_text_on_an_empty_branch() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
-    supply(&operator, &Analyzer::new()?);
+    supply(
+        &operator,
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
+    );
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let text = "(a ?x)\n  ; 😀\n  (b \"😀\" ?y)";
@@ -208,7 +212,10 @@ async fn it_reads_a_constant_text_on_an_empty_branch() -> Result<()> {
 #[dialog_common::test]
 async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
-    supply(&operator, &Analyzer::new()?);
+    supply(
+        &operator,
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
+    );
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let document =
