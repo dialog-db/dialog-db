@@ -1371,11 +1371,27 @@ pub fn selector_range(
         );
         Key::from(varkey::build_key(&parts))
     };
-    let by_entity = selector.entity().is_some()
-        || (selector.entity_prefix().is_some()
-            && selector.value().is_none()
-            && selector.attribute().is_none()
-            && selector.attribute_prefix().is_none());
+    // One entry of a keyed collection, `{ this: ?e, field: { ?key: ?v } }`
+    // with `?e` and `?v` bound, is an exact entity and an exact value under
+    // an attribute prefix. On the entity index the prefix stands between
+    // the two, so the range is the entity's whole collection; on the value
+    // index the value leads, and the range is the entries holding the
+    // value under the prefix. A reference is the value a collection of
+    // references holds once or a few times, so it is read by value; any
+    // other value may be shared by every entity under the prefix (a flag,
+    // a small number) and is read by entity, as before. Both ranges hold
+    // every fact the selector matches, and each entry is checked against
+    // the selector by the scan that reads it.
+    let by_reference = selector.entity().is_some()
+        && selector.attribute().is_none()
+        && selector.attribute_prefix().is_some()
+        && matches!(selector.value(), Some(Value::Entity(_)));
+    let by_entity = !by_reference
+        && (selector.entity().is_some()
+            || (selector.entity_prefix().is_some()
+                && selector.value().is_none()
+                && selector.attribute().is_none()
+                && selector.attribute_prefix().is_none()));
     if !by_entity
         && (selector.value().is_some()
             || selector.value_prefix().is_some()

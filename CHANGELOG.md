@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### A probe of one entry of a collection of references reads that entry
+
+Pull request to come; argued in
+[research/commit-side-gaps.md](research/commit-side-gaps.md), section (c).
+
+A read of one entry of a keyed collection, `{ this: ?notebook, block: { ?key: ?this } }`
+with the notebook and the block both bound, names the entity and the value
+exactly and the attribute only by its domain. It read the entity index,
+where the domain stands between the two, so it read every entry of the
+notebook's collection to find one. When the value is a reference (an
+entity), it now reads the value index, where the value leads: the entries
+holding that reference under the domain.
+
+What this changes for you:
+
+- Such a probe reads one entry where it read the collection: 1 index entry
+  instead of 128 at 128 members and 512 at 512. A rule that probes per row
+  (an `unless` over each block) drops from quadratic to linear in the
+  collection.
+- A probe whose value is not a reference (a flag, a number, a string) still
+  reads the entity's collection: such a value may be held by every entity
+  under the domain, and the value index would read all of them.
+- A reference held by many entities under the domain (a shared status or
+  tag entity) is read across all of its holders: more than before when the
+  entity's own collection is smaller than that.
+- Answers do not change: both ranges hold every matching entry, and every
+  scan checks each entry against the selector.
+
+Why: a rule over a notebook's blocks paid for the whole notebook on each
+block it probed.
+
 ### A credential, site secret or certificate read while another opener saves it is absent or whole
 
 [#929](https://github.com/dialog-db/dialog-db/pull/929)
