@@ -156,6 +156,59 @@ breaking, which the standing decision says to raise.
   `head.rs`'s decomposition is lossless and need not change. The change
   is where the head's entity comes from.
 
+## The variant as a collection key (probe, 2026-12-01)
+
+The maintainer asked why a separate key is needed when an attribute
+already identifies things, and pointed at a dictionary: the variant as
+the key of a collection field, one cell per (entity, key), `this` still
+the entity:
+
+```
+(concept (display ?i show: {?k ?v})
+  (xyz.display/?k of: ?i is: ?v as: :text cardinality: :one by: :name))
+(rule (display ?x show: {"tui" ?n}) (thing ?x name: ?n))
+(rule (display ?x show: {"gui" ?n}) (thing/noted ?x note: ?n))
+```
+
+Probed with what exists today, nothing built. The probe was a scratch
+test, not committed. Facts, as it ran:
+
+| # | question | result |
+|---|---|---|
+| 1 | a rule concludes into a keyed field, key a head constant | holds. Declared with `by: :name` (a dictionary, `The::Collection` with `Keyed::Dictionary`); without it the line is refused, "is over a collection, and says what a key is" |
+| 1 | key a head variable the body binds | holds: `{?m ?n}` with `?m` from a body read concludes under the key the body gave |
+| 2 | two rules for one entity, read by a key constant and by a key variable | under `cardinality: :many`: holds. A constant key answers that rule's row alone; a variable key answers one row per key; no crossing. Under `cardinality: :one`: fails. Each rule alone answers; together only one entry of the entity survives, the greater value (`"note A"` over `"A"`), in either order, so the `"tui"` ask answers nothing |
+| 3 | two value fields keyed by one variant, `show: {?k ?v} title: {?k ?t}` | refused by the notation: "holds 2 collections, and a concept holds one: two would give a row for every pair of their entries" (`expand.rs`, the concept's check). A record value, `show: {?k {:label ?v :title ?t}}`, is the spelling that exists |
+| 4 | threading: a caller's `?d` passed to the key | holds: `(display ?x show: {?d ?v})` in a query answers `display: "tui"` and `"gui"`, and an ask with `"tui"` selects |
+| 5 | stored form | holds: each rule decodes to the same identity and bytes |
+| 5 | cardinality-one election per cell | fails for derived rows. Stored entries elect per key: asserting `"tui" "x"`, `"gui" "y"`, `"tui" "z"` answers `gui: "y"` and `tui: "z"`. Derived entries under the same declaration elect once per entity across every key (row 2) |
+| 6 | how it is declared | a concept line with `?k` in the attribute's name and `by: :name`. Nothing new is needed to say "a dictionary keyed by X" |
+
+What this means for the declared-key proposal:
+
+- For one value per variant, a dictionary does what the `b` tests want,
+  with no new declaration and no derived entity: the variant is part of
+  the attribute (`xyz.display/tui`), so the decomposition is lossless by
+  construction. That covers `b` re-spelled, under `cardinality: :many`.
+- Two things stand in the way of it being the whole answer:
+  1. Derived entries of a cardinality-one dictionary are elected per
+     entity, not per key, unlike stored ones. That breaks the rule that
+     a derived fact behaves as an asserted one
+     (`notes/attribute-heads.md`). Hypothesis for the cause: the election
+     in `concept/query.rs` (`relation`, "keeps one candidate per
+     entity") groups a collection's derived candidates by entity, where
+     the stored read groups by entry. To be confirmed in dialog-query
+     before anything else; if it holds, it is an engine bug, whatever is
+     decided here.
+  2. Several fields per variant need a record value, since a concept
+     holds one collection. Whether that is acceptable is a spelling
+     decision, not a soundness one.
+- So: if (1) is fixed, a declared key is unnecessary for rules whose
+  variant can be a collection key, and the `b` tests could be re-spelled
+  that way. Whether `display: :tui` written as a plain field should keep
+  crossing, or be refused, or be read as a key, is then the question
+  left for the maintainer.
+
 ## Reading 3: rule and query differ in defaults only
 
 Holds, with one contradiction to settle first.
