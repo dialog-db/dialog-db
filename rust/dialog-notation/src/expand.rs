@@ -1469,8 +1469,9 @@ pub struct Expander {
     /// How many rules about syntax have been kept, ever: what tells a
     /// pass over a document that it declared something.
     declared: usize,
-    /// The queries defined, each as it was written, by name.
-    queries: BTreeMap<String, Syntax>,
+    /// The queries defined, by name: each definition as it was written,
+    /// in the order they came. A query is the union of its definitions.
+    queries: BTreeMap<String, Vec<Syntax>>,
     /// The concepts that hold a collection, each by its signature, with
     /// the label of the field that is one entry of it, `block: {?k ?b}`.
     entries: BTreeMap<Signature, String>,

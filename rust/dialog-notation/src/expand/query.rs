@@ -297,7 +297,13 @@ impl Expander {
         if self.defining.contains_key(&format!("concept {name}")) {
             self.defines(format!("concept {name}"), &name)?;
         }
-        self.defines(format!("query {name}"), &name)?;
+        // A query's name is one relation's, and a second definition of
+        // it is one more way to derive its rows, as a second rule of one
+        // head is: kept beside the first, in one document or across
+        // several. One written again as it was is the same definition.
+        self.defining
+            .entry(format!("query {name}"))
+            .or_insert(self.tree);
         if self.concepts.contains(&name) {
             return Err(Error::Refused(format!(
                 "{head}: {name} is a concept, and a query is named apart from what it reads"
@@ -312,13 +318,19 @@ impl Expander {
         self.safe(head, &body)?;
         // It answers, as far as walking it can tell: every read in it
         // expands, and every query it calls is known.
-        let before = self.queries.insert(name.clone(), tree.clone());
+        let definitions = self.queries.entry(name.clone()).or_default();
+        if definitions.contains(tree) {
+            return Ok(());
+        }
+        definitions.push(tree.clone());
         let checked = self.analyzed(&name, &mut Vec::new());
         if let Err(error) = checked {
-            match before {
-                Some(before) => self.queries.insert(name, before),
-                None => self.queries.remove(&name),
-            };
+            if let Some(definitions) = self.queries.get_mut(&name) {
+                definitions.pop();
+                if definitions.is_empty() {
+                    self.queries.remove(&name);
+                }
+            }
             return Err(error);
         }
         self.declared += 1;
@@ -591,18 +603,32 @@ impl Expander {
         // so its reads are of that and not of every answer: one card is
         // not every card. A query whose answer is markup is asked the
         // same way: its head's labels are its parameters too.
+        // Each definition is given what the call gives by its own head.
         let written = self.queries.get(&name).cloned();
-        if let Some(tree) = &written {
-            let given = bound_by(call, items(tree).first());
-            if !given.is_empty() {
-                self.queries
-                    .insert(name.clone(), crate::pattern::replaced(tree, &given));
-            }
+        if let Some(trees) = &written {
+            let given: Vec<Syntax> = trees
+                .iter()
+                .map(|tree| {
+                    // What the body builds, `(is ?v …)`, `(view ?v …)` or
+                    // `(distinct ?v)`, is not read, so a value given for it
+                    // is no read's to take: the call's own terms check it
+                    // against what was built.
+                    let built = built(tree);
+                    let mut given = bound_by(call, items(tree).first());
+                    given.retain(|variable, _| !built.contains(variable));
+                    if given.is_empty() {
+                        tree.clone()
+                    } else {
+                        crate::pattern::replaced(tree, &given)
+                    }
+                })
+                .collect();
+            self.queries.insert(name.clone(), given);
         }
         let mut reached = Vec::new();
         let analyzed = self.analyzed(&name, &mut reached);
-        if let Some(tree) = written {
-            self.queries.insert(name.clone(), tree);
+        if let Some(trees) = written {
+            self.queries.insert(name.clone(), trees);
         }
         analyzed?;
         let mut parts = vec![call.clone()];
@@ -634,13 +660,30 @@ impl Expander {
         if reached.iter().any(|(done, _)| done == name) {
             return Ok(());
         }
-        let tree = self
+        let trees = self
             .queries
             .get(name)
             .cloned()
             .ok_or_else(|| Error::Unknown(name.to_string()))?;
-        let [head, conditions @ ..] = items(&tree) else {
-            return Err(asks(&tree));
+        // A query is the union of its definitions: each is analyzed as
+        // it is written, and every one is reached.
+        for tree in &trees {
+            self.reach_one(name, tree, reached, path)?;
+        }
+        Ok(())
+    }
+
+    /// One definition of the query `name`, analyzed and added to
+    /// `reached` after the queries it calls.
+    fn reach_one(
+        &mut self,
+        name: &str,
+        tree: &Syntax,
+        reached: &mut Vec<(String, Syntax)>,
+        path: &mut Vec<String>,
+    ) -> Result<(), Error> {
+        let [head, conditions @ ..] = items(tree) else {
+            return Err(asks(tree));
         };
         let head = head.clone();
         let body = self.body(name, conditions)?;
@@ -687,13 +730,15 @@ impl Expander {
             }
             let keyed = if collect.call {
                 let callee = collect.condition.applies().unwrap_or_default();
-                let head = self
-                    .queries
+                // Collected through a call, an entry is an entry in some
+                // definition's head: the callee's definitions agree on
+                // it, as their heads are one relation's.
+                self.queries
                     .get(callee)
-                    .and_then(|tree| items(tree).first().cloned());
-                head.as_ref()
-                    .and_then(|head| at(head, &collect.place))
-                    .is_some_and(entry)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|tree| items(tree).first())
+                    .any(|head| at(head, &collect.place).is_some_and(entry))
             } else {
                 match (&collect.place, collect.condition.applies()) {
                     (Place::Term(label), Some(concept)) => {
@@ -1020,6 +1065,25 @@ fn bound_by(call: &Syntax, head: Option<&Syntax>) -> BTreeMap<String, Syntax> {
         }
     }
     given
+}
+
+/// The variables a query's body builds rather than reads: the target
+/// of each `(is ?v …)` and `(view ?v …)`, and each `(distinct ?v)`.
+fn built(tree: &Syntax) -> BTreeSet<String> {
+    let mut built = BTreeSet::new();
+    for condition in items(tree).iter().skip(1) {
+        if matches!(condition.applies(), Some("is" | "view"))
+            && let Some(Syntax::Variable(target)) = items(condition).first()
+        {
+            built.insert(target.clone());
+        }
+    }
+    for found in collects_in(tree) {
+        if let Some(Syntax::Variable(target)) = items(found).first() {
+            built.insert(target.clone());
+        }
+    }
+    built
 }
 
 /// Refuse a function of what was collected other than `count`.
