@@ -340,6 +340,11 @@ fn it_stores_every_rule_the_fixtures_hold_that_compiles() {
             "v0.4.0 top_from_salary",
             "main-120fba8 salary_from_bonus",
             "main-120fba8 tagger",
+            "v0.5.0-optional optional_bound_again",
+            "v0.5.0-optional optional_bound_once",
+            "v0.5.0-optional optional_bound_once_induced",
+            "v0.5.0-optional-blank optional_left_blank",
+            "v0.5.0-optional-blank optional_left_blank_induced",
         ],
         "every fixture rule that compiles here is stored"
     );
@@ -365,6 +370,14 @@ fn fixture_bodies() -> Vec<(String, Vec<u8>)> {
         (
             "main-f8f2655",
             include_str!("transaction/fixtures/main-f8f2655.json"),
+        ),
+        (
+            "v0.5.0-optional",
+            include_str!("transaction/fixtures/v0.5.0-optional.json"),
+        ),
+        (
+            "v0.5.0-optional-blank",
+            include_str!("transaction/fixtures/v0.5.0-optional-blank.json"),
         ),
     ];
     let mut bodies = Vec::new();

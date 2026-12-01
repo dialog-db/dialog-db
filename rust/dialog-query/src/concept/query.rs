@@ -39,7 +39,7 @@ use dialog_capability::Provider;
 use dialog_corpus::encode_value_owned;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::future;
 use std::mem;
@@ -301,19 +301,19 @@ impl<'de> Deserialize<'de> for ConceptQuery {
         let raw = ConceptQueryIn::deserialize(deserializer)?;
         let mut terms = Parameters::new();
         for (name, Buffered(value)) in raw.terms {
-            // A body in a format this release writes binds only the
-            // concept's entity, its own fields and the variable layers its
-            // fields read (`in: ?at`, bound under `at`): a binding of any
-            // other is a key it does not know.
-            if body::strict()
-                && name != "this"
-                && !raw.assert.with().iter().any(|(field, descriptor)| {
-                    field == name
-                        || descriptor.descriptor().layer().and_then(Term::name)
-                            == Some(name.as_str())
-                })
-            {
-                body::ignored(format!("where.{name}"));
+            // A binding of a name its concept does not have (not its entity,
+            // a field, a field's key or a layer a field reads): a body an
+            // earlier release wrote may hold one, which reads nothing and is
+            // read as absent (see `body::reading_earlier`); in a body in a
+            // format this release writes it is a key it does not know. An
+            // author's premise is refused for one as it compiles.
+            if !raw.assert.binds(&name) {
+                if body::reading_earlier() {
+                    continue;
+                }
+                if body::strict() {
+                    body::ignored(format!("where.{name}"));
+                }
             }
             let collection = raw.assert.collections().any(|(field, _)| field == name);
             // An entry object carries `the`/`is` and no `?`, and is
@@ -1339,21 +1339,44 @@ impl ConceptQuery {
     /// the concept on a cycle with those rules through a read the
     /// caller never asked for. Required fields stay: an entity
     /// without one is not an instance. An attribute concept is left
-    /// as it is.
+    /// as it is. A dropped field's binding goes with it, so the query
+    /// binds only fields its concept has.
     pub fn narrowed(self) -> Self {
+        self.narrowed_by(&BTreeSet::new())
+    }
+
+    /// A name this query binds that its concept does not have: not its
+    /// entity, a field, a field's key or a layer a field reads. An
+    /// author's misspelled field.
+    pub(crate) fn stray(&self) -> Option<&str> {
+        self.terms
+            .keys()
+            .map(String::as_str)
+            .find(|name| !self.predicate.binds(name))
+    }
+
+    /// [`Self::narrowed`], with an optional field bound to a variable in
+    /// `once` dropped too: a variable the rule reads nowhere else binds
+    /// nothing, and an optional field bound to it reads present or
+    /// absent, so it decides no more than a blank there does.
+    pub(crate) fn narrowed_by(mut self, once: &BTreeSet<String>) -> Self {
         if self.predicate.attribute_field().is_some() {
             return self;
         }
         let unbound = |name: &str| match self.terms.get(name) {
             None | Some(Term::Variable { name: None, .. }) => true,
+            Some(Term::Variable {
+                name: Some(variable),
+                ..
+            }) => once.contains(&**variable),
             Some(_) => false,
         };
-        let dropped: Vec<&str> = self
+        let dropped: Vec<String> = self
             .predicate
             .with()
             .iter()
             .filter(|(name, field)| field.is_optional() && unbound(name))
-            .map(|(name, _)| name)
+            .map(|(name, _)| name.to_string())
             .collect();
         if dropped.is_empty() {
             return self;
@@ -1362,14 +1385,19 @@ impl ConceptQuery {
             .predicate
             .with()
             .iter()
-            .filter(|(name, _)| !dropped.contains(name))
+            .filter(|(name, _)| !dropped.iter().any(|field| field == name))
             .map(|(name, field)| (name.to_string(), field.clone()))
             .collect();
         match ConceptDescriptor::try_from(kept) {
-            Ok(predicate) => ConceptQuery {
-                predicate,
-                terms: self.terms,
-            },
+            Ok(predicate) => {
+                for field in &dropped {
+                    self.terms.remove(field);
+                }
+                ConceptQuery {
+                    predicate,
+                    terms: self.terms,
+                }
+            }
             Err(_) => self,
         }
     }

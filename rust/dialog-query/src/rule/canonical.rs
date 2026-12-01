@@ -302,7 +302,7 @@ pub(crate) fn canonicalize(
 /// nowhere in the head or the reduce clause. `named` is every variable
 /// the premises name; the uses are counted beside it, so a rule with
 /// none used once builds nothing but the count.
-fn once_used(
+pub(crate) fn once_used(
     conclusion: &ConceptDescriptor,
     premises: &[Premise],
     reduce: &[(String, ReduceSpec)],

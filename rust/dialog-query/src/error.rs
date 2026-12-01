@@ -177,6 +177,14 @@ pub enum TypeError {
         domain: String,
     },
 
+    /// A rule's premise binds a name its concept does not have: not its
+    /// entity, a field, or a layer a field reads. A misspelled field.
+    #[error("A premise binds \"{field}\", which its concept does not have")]
+    UnknownField {
+        /// The name the premise binds.
+        field: String,
+    },
+
     /// A rule declares a parameter that none of its premises use.
     #[error("Rule {rule} does not use parameter \"{parameter}\"")]
     UnusedParameter {
@@ -460,6 +468,43 @@ pub enum TypeError {
     ReducedFieldNotInHead {
         /// The unknown reduce key.
         field: String,
+    },
+
+    /// A fold's projection binds a field the fold already binds, a
+    /// grouping field or an aggregate's.
+    #[error("A fold's projection binds \"{field}\", which the fold already binds")]
+    ProjectionField {
+        /// The field the projection would bind.
+        field: String,
+    },
+
+    /// A fold's projection names a variable a folded row does not bind:
+    /// one that is neither a grouping field nor an aggregate's, or a
+    /// blank, so the projection could never be built.
+    #[error("A fold's projection \"{field}\" names {variable}, which the fold never binds")]
+    ProjectionVariable {
+        /// The field the projection would bind.
+        field: String,
+        /// The variable, or `_` for a blank.
+        variable: String,
+    },
+
+    /// A fold's projection names the field of an aggregate that is
+    /// absent over a group with no inputs (`min`, `max`, `avg`, `last`,
+    /// `top`), so a group with none would have no projection and drop out
+    /// of whatever collects it.
+    #[error(
+        "A fold's projection \"{field}\" names \"{aggregate}\", a {aggregator} that a group \
+         with no inputs has no value for; use an aggregate with an identity, such as \
+         count or distinct"
+    )]
+    ProjectionWithoutIdentity {
+        /// The field the projection would bind.
+        field: String,
+        /// The aggregate field the pattern names.
+        aggregate: String,
+        /// Its fold.
+        aggregator: Aggregator,
     },
 
     /// A body premise binds a variable with the same name as a

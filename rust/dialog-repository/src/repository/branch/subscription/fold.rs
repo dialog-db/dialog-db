@@ -71,26 +71,21 @@
 //! Attribute and concept queries yield each row once.
 
 use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
 use std::mem;
 
-use dialog_capability::{Fork, Provider};
-use dialog_common::{ConditionalSync, Holds};
-use dialog_corpus::tree::CorpusNode;
-use dialog_effects::archive::Load as ArchiveLoad;
-use dialog_effects::archive::{Get, Put};
-use dialog_effects::authority::Identify;
-use dialog_effects::blob::Load as BlobLoad;
-use dialog_effects::blob::Read as BlobRead;
-use dialog_effects::memory::Resolve;
+use dialog_common::{ConditionalSend, ConditionalSync};
+use dialog_corpus::{Changes, Statement};
+use dialog_query::attribute::query::all::AttributeQueryAll;
+use dialog_query::attribute::query::only::AttributeQueryOnly;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
 use dialog_query::reduce::{Reduce, ReduceEntry, Running};
 use dialog_query::selection::Match;
-use dialog_query::{Conclusion, Fold, FoldConclusion};
-use dialog_search_tree::nodes;
+use dialog_query::{ConceptQuery, Conclusion, DynamicAttributeQuery, Fold, FoldConclusion};
 
 use super::{Delta, Subscription};
-use crate::{Branch, RemoteSite, Stack};
+use crate::{Branch, OpenStackEnv, Stack};
 
 /// How many times one poll polls both inner subscriptions again when
 /// something they read moved while they were polled. Past it the poll
@@ -116,10 +111,10 @@ struct Journal {
 /// of its groups query and one of its inputs query (see the [module
 /// docs](self)). Created by [`Branch::subscribe_fold`] or
 /// [`Stack::fold_subscription`]; driven by [`poll`](Self::poll).
-pub struct FoldSubscription<G: Application, Q: Application> {
+pub struct FoldSubscription<G: Application, Q: Application, I = Subscription<Q>> {
     fold: Fold<G, Q>,
     groups: Subscription<G>,
-    inputs: Subscription<Q>,
+    inputs: I,
     /// The group rows that hold, by key.
     held: Rows<G::Conclusion>,
     /// Every input row, by the key of its group.
@@ -153,6 +148,88 @@ pub struct FoldSubscription<G: Application, Q: Application> {
     evaluations: usize,
 }
 
+/// A standing fold whose inputs are another fold, kept by a standing fold
+/// of their own, level by level to whatever depth the fold has: see
+/// [`Standing`].
+pub type NestedFoldSubscription<G, Q> = FoldSubscription<G, Q, <Q as Standing>::Standing>;
+
+/// A query a standing fold reads its input rows from, with what keeps
+/// them current: a plain query is kept by a [`Subscription`], and a
+/// [`Fold`] by a [`FoldSubscription`] over its own inputs, kept the same
+/// way. So a fold whose inputs are a fold whose inputs are a fold stands
+/// level by level from the one nested value, to any depth, and a change
+/// is folded again at each level in memory, never by evaluating a level
+/// again whole.
+///
+/// The levels are the fold's type, walked when it compiles: no level is
+/// boxed and nothing is dispatched at run time. A query type of another
+/// crate stands as a plain query does, kept by a [`Subscription`], by
+/// implementing this trait with `type Standing = Subscription<Self>`.
+pub trait Standing: Application + Sized {
+    /// What keeps this query's rows current under a standing fold.
+    type Standing: FoldInput<Self::Conclusion> + ConditionalSync;
+
+    /// Keep this query current over `branch`, as [`Branch::subscribe`]
+    /// reads it.
+    fn stand_over_branch(self, branch: &Branch) -> Self::Standing;
+
+    /// Keep this query current over `stack`, the stack's alone, as
+    /// [`Stack::subscription`] reads it.
+    fn stand_over_stack(self, stack: &Stack) -> Self::Standing;
+}
+
+/// A query that stands as itself, kept by a [`Subscription`].
+macro_rules! standing_query {
+    ($($query:ty),* $(,)?) => {
+        $(
+            impl Standing for $query {
+                type Standing = Subscription<Self>;
+
+                fn stand_over_branch(self, branch: &Branch) -> Subscription<Self> {
+                    branch.subscribe(self)
+                }
+
+                fn stand_over_stack(self, stack: &Stack) -> Subscription<Self> {
+                    stack.subscription(self)
+                }
+            }
+        )*
+    };
+}
+
+standing_query!(
+    DynamicAttributeQuery,
+    AttributeQueryAll,
+    AttributeQueryOnly,
+    ConceptQuery,
+);
+
+impl<G, Q> Standing for Fold<G, Q>
+where
+    G: Application + Clone + ConditionalSync,
+    G::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+    Q: Standing + Clone + ConditionalSync,
+    Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+{
+    type Standing = FoldSubscription<G, Q, Q::Standing>;
+
+    fn stand_over_branch(self, branch: &Branch) -> Self::Standing {
+        FoldSubscription::new(
+            branch.subscribe(self.groups().clone()),
+            self.inputs().clone().stand_over_branch(branch),
+            self,
+        )
+    }
+
+    fn stand_over_stack(self, stack: &Stack) -> Self::Standing {
+        FoldSubscription::new(
+            stack.subscription(self.groups().clone()),
+            self.inputs().clone().stand_over_stack(stack),
+            self,
+        )
+    }
+}
+
 impl Branch {
     /// Register a standing fold over this branch: a
     /// [`FoldSubscription`], which keeps `fold` current from a
@@ -170,6 +247,19 @@ impl Branch {
             fold,
         )
     }
+
+    /// Register a standing fold whose inputs are a fold, to any depth:
+    /// each level is a standing fold over the level below (see
+    /// [`Standing`]), which keeps its own groups current and sends only
+    /// their changes up.
+    pub fn subscribe_nested_fold<G, Q>(&self, fold: Fold<G, Q>) -> NestedFoldSubscription<G, Q>
+    where
+        G: Application,
+        Fold<G, Q>: Standing<Standing = NestedFoldSubscription<G, Q>>,
+        Q: Standing,
+    {
+        fold.stand_over_branch(self)
+    }
 }
 
 impl Stack {
@@ -186,10 +276,54 @@ impl Stack {
             fold,
         )
     }
+
+    /// Keep every level of a nested fold current over this stack, to
+    /// any depth (see [`Standing`]).
+    pub fn nested_fold_subscription<G, Q>(&self, fold: Fold<G, Q>) -> NestedFoldSubscription<G, Q>
+    where
+        G: Application,
+        Fold<G, Q>: Standing<Standing = NestedFoldSubscription<G, Q>>,
+        Q: Standing,
+    {
+        fold.stand_over_stack(self)
+    }
 }
 
-impl<G: Application, Q: Application> FoldSubscription<G, Q> {
-    fn new(groups: Subscription<G>, inputs: Subscription<Q>, fold: Fold<G, Q>) -> Self {
+impl<G, Q, I> FoldSubscription<G, Q, I>
+where
+    G: Application,
+    Q: Application,
+    I: FoldInput<Q::Conclusion>,
+{
+    /// This fold with `statement` laid over every evaluation of its
+    /// queries, at every level of a nested fold, as
+    /// [`Subscription::with`] lays one over a subscription: a deductive
+    /// rule laid so derives what any level reads, and is written nowhere.
+    /// Chainable. Laid after a poll, each query below evaluates afresh at
+    /// the next poll and answers the change the statement makes, which
+    /// the fold folds as it folds any other.
+    ///
+    /// A fold subscription is identified by its fold and what is laid
+    /// over it, as a [`Subscription`] is by its query and what is laid
+    /// ([`Subscription::identity`]): two fold subscriptions of one fold
+    /// with different statements laid are different standing queries.
+    pub fn with<S: Statement>(self, statement: S) -> Self {
+        let mut laid = Changes::new();
+        statement.assert(&mut laid);
+        self.laid_over(laid)
+    }
+
+    /// This fold with `laid` laid over its groups query and every level
+    /// of its inputs.
+    fn laid_over(mut self, laid: Changes) -> Self {
+        self.groups = self.groups.with(laid.clone());
+        self.inputs = self.inputs.lay(laid);
+        self
+    }
+}
+
+impl<G: Application, Q: Application, I> FoldSubscription<G, Q, I> {
+    fn new(groups: Subscription<G>, inputs: I, fold: Fold<G, Q>) -> Self {
         let afresh = fold
             .reduce()
             .entries
@@ -225,8 +359,9 @@ impl<G: Application, Q: Application> FoldSubscription<G, Q> {
         &self.groups
     }
 
-    /// The subscription of the fold's inputs query.
-    pub fn inputs(&self) -> &Subscription<Q> {
+    /// The subscription of the fold's inputs query, which can itself
+    /// be a standing fold.
+    pub fn inputs(&self) -> &I {
         &self.inputs
     }
 
@@ -245,6 +380,92 @@ impl<G: Application, Q: Application> FoldSubscription<G, Q> {
     /// instead of folded again (see the [module docs](self)).
     pub fn steps(&self) -> usize {
         self.steps
+    }
+}
+
+mod sealed {
+    use super::{Application, FoldSubscription, Subscription};
+
+    pub trait Sealed {}
+    impl<Q: Application> Sealed for Subscription<Q> {}
+    impl<G: Application, Q: Application, I> Sealed for FoldSubscription<G, Q, I> {}
+}
+
+/// The source of a standing fold's input deltas.
+#[doc(hidden)]
+pub trait FoldInput<C>: sealed::Sealed + ConditionalSend {
+    /// Poll the source for changes.
+    fn poll_input<'a, Env: OpenStackEnv>(
+        &'a mut self,
+        env: &'a Env,
+    ) -> impl Future<Output = Result<Option<Delta<C>>, EvaluationError>> + ConditionalSend + 'a;
+
+    /// Whole evaluations performed by this source.
+    fn recomputes(&self) -> usize;
+
+    /// Incremental maintenances performed by this source.
+    fn maintenances(&self) -> usize;
+
+    /// This source with `laid` laid over every evaluation of it, at
+    /// every level below.
+    fn lay(self, laid: Changes) -> Self
+    where
+        Self: Sized;
+}
+
+impl<Q> FoldInput<Q::Conclusion> for Subscription<Q>
+where
+    Q: Application + ConditionalSync,
+    Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+{
+    fn poll_input<'a, Env: OpenStackEnv>(
+        &'a mut self,
+        env: &'a Env,
+    ) -> impl Future<Output = Result<Option<Delta<Q::Conclusion>>, EvaluationError>> + ConditionalSend + 'a
+    {
+        self.poll(env)
+    }
+
+    fn recomputes(&self) -> usize {
+        self.recomputes()
+    }
+
+    fn maintenances(&self) -> usize {
+        self.maintenances()
+    }
+
+    fn lay(self, laid: Changes) -> Self {
+        self.with(laid)
+    }
+}
+
+impl<G, Q, I> FoldInput<FoldConclusion> for FoldSubscription<G, Q, I>
+where
+    G: Application + ConditionalSync,
+    G::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+    Q: Application + ConditionalSync,
+    Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+    I: FoldInput<Q::Conclusion> + ConditionalSync,
+{
+    fn poll_input<'a, Env: OpenStackEnv>(
+        &'a mut self,
+        env: &'a Env,
+    ) -> impl Future<Output = Result<Option<Delta<FoldConclusion>>, EvaluationError>>
+    + ConditionalSend
+    + 'a {
+        self.poll(env)
+    }
+
+    fn recomputes(&self) -> usize {
+        self.recomputes()
+    }
+
+    fn maintenances(&self) -> usize {
+        self.maintenances()
+    }
+
+    fn lay(self, laid: Changes) -> Self {
+        self.laid_over(laid)
     }
 }
 
@@ -358,12 +579,13 @@ fn build<'r>(
     (running.rows() > 0).then_some(running)
 }
 
-impl<G, Q> FoldSubscription<G, Q>
+impl<G, Q, I> FoldSubscription<G, Q, I>
 where
     G: Application + Clone + ConditionalSync,
     G::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
     Q: Application + Clone + ConditionalSync,
     Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+    I: FoldInput<Q::Conclusion> + ConditionalSync,
 {
     /// Full evaluations so far: of the inner queries, both together,
     /// each one's first poll and every fallback from its maintenance;
@@ -398,30 +620,10 @@ where
     /// before the other is polled, and the groups it moved are kept until
     /// they are folded, so a poll that fails loses nothing: the next one
     /// folds them, and reports their rows against the ones last reported.
-    pub async fn poll<'a, Env>(
+    pub async fn poll<'a, Env: OpenStackEnv>(
         &'a mut self,
         env: &'a Env,
-    ) -> Result<Option<Delta<FoldConclusion>>, EvaluationError>
-    where
-        Env: Provider<BlobRead>
-            + Provider<Get>
-            + Provider<Put>
-            + Provider<Resolve>
-            + Provider<Identify>
-            + Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + Provider<dialog_corpus::Preload>
-            + Provider<dialog_corpus::Speculation>
-            + Provider<Fork<RemoteSite, Resolve>>
-            + Holds
-            + ConditionalSync
-            + 'static,
-    {
+    ) -> Result<Option<Delta<FoldConclusion>>, EvaluationError> {
         let mut reported = false;
         for _ in 0..ROUNDS {
             let stamp = self.groups.stamp();
@@ -437,15 +639,15 @@ where
                     delta,
                 )?;
             }
-            if let Some(delta) = self.inputs.poll(env).await? {
+            if let Some(delta) = self.inputs.poll_input(env).await? {
                 reported = true;
-                let (fold, inputs) = (&self.fold, &self.inputs);
+                let fold = &self.fold;
                 apply(
                     &mut self.rows,
                     &mut self.pending,
                     self.runs.then_some((&mut self.journal, Side::Inputs)),
                     |row| fold.key(row),
-                    |conclusion| inputs.query.bindings(conclusion),
+                    |conclusion| fold.inputs().bindings(conclusion),
                     delta,
                 )?;
             }
@@ -524,7 +726,7 @@ where
                         }
                     };
                     match folded {
-                        Some(row) => Some(self.fold.realize(row)?),
+                        Some(row) => Some(self.fold.realize_group(row)?),
                         None => None,
                     }
                 }
@@ -564,35 +766,15 @@ where
     /// Evaluate the whole fold afresh, over what the inner queries read,
     /// and report how its rows differ from the ones last reported: what
     /// a poll of a fold that orders by standing does.
-    async fn evaluate_afresh<'a, Env>(
+    async fn evaluate_afresh<'a, Env: OpenStackEnv>(
         &'a mut self,
         env: &'a Env,
-    ) -> Result<Delta<FoldConclusion>, EvaluationError>
-    where
-        Env: Provider<BlobRead>
-            + Provider<Get>
-            + Provider<Put>
-            + Provider<Resolve>
-            + Provider<Identify>
-            + Provider<ArchiveLoad>
-            + Provider<nodes::Write<CorpusNode>>
-            + ConditionalSync
-            + Provider<nodes::Read<CorpusNode>>
-            + Provider<nodes::Preload<CorpusNode>>
-            + ConditionalSync
-            + Provider<BlobLoad>
-            + Provider<dialog_corpus::Preload>
-            + Provider<dialog_corpus::Speculation>
-            + Provider<Fork<RemoteSite, Resolve>>
-            + Holds
-            + ConditionalSync
-            + 'static,
-    {
+    ) -> Result<Delta<FoldConclusion>, EvaluationError> {
         // A subscription's first poll is a whole evaluation, read as the
         // inner subscriptions read: the same branch, and the same stack.
         let mut whole = Subscription::over(
-            self.inputs.branch.clone(),
-            self.inputs.stack.clone(),
+            self.groups.branch.clone(),
+            self.groups.stack.clone(),
             self.fold.clone(),
         );
         let rows = whole

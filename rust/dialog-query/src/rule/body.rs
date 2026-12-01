@@ -51,7 +51,7 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
@@ -208,16 +208,40 @@ pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
 pub(crate) fn decode_stamped<T: DeserializeOwned>(stamp: Stamp<'_>) -> Result<T, String> {
     let bytes = stamp.bytes();
     match stamp.enveloped() {
-        None => serde_ipld_dagcbor::from_slice::<T>(bytes),
+        None => earlier(|| serde_ipld_dagcbor::from_slice::<T>(bytes)),
         Some(format) if format > FORMAT => {
             return Err(format!(
                 "the rule body is in format {format}, and this release reads up to {FORMAT}"
             ));
         }
         Some(format) if format >= TERMS_FORMAT => return read_strictly(format, bytes),
-        Some(_) => serde_ipld_dagcbor::from_slice::<Enveloped<T>>(bytes).map(|body| body.rule),
+        Some(_) => earlier(|| {
+            serde_ipld_dagcbor::from_slice::<Enveloped<T>>(bytes).map(|body| body.rule)
+        }),
     }
     .map_err(|error| format!("dag-cbor decode failed: {error}"))
+}
+
+thread_local! {
+    /// Whether a body in a format earlier than this release writes is
+    /// being read.
+    static EARLIER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `read` with [`reading_earlier`] true: a body an earlier release wrote.
+fn earlier<R>(read: impl FnOnce() -> R) -> R {
+    let outer = EARLIER.with(|earlier| earlier.replace(true));
+    let read = read();
+    EARLIER.with(|earlier| earlier.set(outer));
+    read
+}
+
+/// Whether a body an earlier release wrote is being read. Such a body
+/// may bind a name its concept does not have: a release before this one
+/// dropped an optional field its premise left blank, and kept the
+/// blank's binding. The binding reads nothing, and is read as absent.
+pub(crate) fn reading_earlier() -> bool {
+    EARLIER.with(Cell::get)
 }
 
 thread_local! {

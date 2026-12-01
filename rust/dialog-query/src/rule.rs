@@ -27,6 +27,7 @@ use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
 use crate::{Environment, Type};
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Arc;
 
@@ -269,15 +270,47 @@ fn compile_rule_as<T: Compile>(
     // A concept premise reads the fields it names and the required
     // ones: an optional field it leaves out decides nothing, and
     // selecting it could put the concept on a cycle with the rules
-    // deriving that field (see `ConceptQuery::narrowed`).
+    // deriving that field (see `ConceptQuery::narrowed`). An optional
+    // field bound to a variable the rule reads nowhere else is one it
+    // leaves out: the variable binds nothing, and a blank there is how
+    // the rule's identity spells it (`canonical::once_used`).
+    // Counted only for a rule that applies a concept with an optional
+    // field, which is the only place the count narrows anything.
+    // A concept premise binding a name its concept does not have is a
+    // misspelled field. It is refused once the analysis has run, so a
+    // variable the misspelling leaves unbound is refused as unbound.
+    let stray: Option<String> = premises.iter().find_map(|premise| match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query.stray().map(String::from),
+        _ => None,
+    });
+    let reads_optional = premises.iter().any(|premise| match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query
+            .predicate
+            .with()
+            .iter()
+            .any(|(_, field)| field.is_optional()),
+        _ => false,
+    });
+    let once = if reads_optional {
+        canonical::once_used(
+            &conclusion,
+            &premises,
+            &reduce,
+            &deductive::rename::variables(&premises),
+        )
+    } else {
+        BTreeSet::new()
+    };
     let premises: Vec<Premise> = premises
         .into_iter()
         .map(|premise| match premise {
             Premise::Assert(Proposition::Concept(query)) => {
-                Premise::Assert(Proposition::Concept(query.narrowed()))
+                Premise::Assert(Proposition::Concept(query.narrowed_by(&once)))
             }
             Premise::Unless(Negation(Proposition::Concept(query))) => {
-                Premise::Unless(Negation(Proposition::Concept(query.narrowed())))
+                Premise::Unless(Negation(Proposition::Concept(query.narrowed_by(&once))))
             }
             other => other,
         })
@@ -408,6 +441,9 @@ fn compile_rule_as<T: Compile>(
     // `DeductiveRule::canonical_spelling`), and runs as it was written.
     // The checks the spelling makes of the rule as such, before it is
     // deferred: a rule whose spelling waits is refused as any other.
+    if let Some(field) = stray {
+        return Err(TypeError::UnknownField { field });
+    }
     canonical::reserved(&conclusion)?;
     if spelling == Spelling::Deferred {
         return Ok(T::from_analysis(analysis));
