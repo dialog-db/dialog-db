@@ -66,11 +66,20 @@ impl Analyzer {
         crate::syntax::told(text)
     }
 
-    /// An analyzer that knows the core forms.
+    /// An analyzer that knows the core forms, and reads a view's
+    /// template under the policies of the crate's own renderers,
+    /// [`Policies::standard`](crate::view::policy::Policies::standard).
     pub fn new() -> Result<Self, Error> {
         Ok(Analyzer {
             expander: Expander::new()?,
         })
+    }
+
+    /// This analyzer, reading a view's template under `policies`: each
+    /// facet's renderer's, where the embedder renders it.
+    pub fn with_policies(mut self, policies: crate::view::policy::Policies) -> Self {
+        self.expander.policies = policies;
+        self
     }
 
     /// Analyze `trees`: keep the definitions among them, and give every

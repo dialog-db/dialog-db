@@ -861,7 +861,7 @@ pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
     // folded, and nothing of it is written. It compiles when every
     // layer's query does.
     if form.applies() == Some(crate::select::SELECTED) && crate::view::plan::is_markup(form) {
-        let plan = crate::view::plan::Plan::of(form)?;
+        let plan = crate::view::plan::Plan::of(form, &crate::view::policy::Policies::standard())?;
         for layer in 0..plan.layers.len() {
             if plan.layers[layer].conditions.is_empty() {
                 continue;

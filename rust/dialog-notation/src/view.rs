@@ -23,26 +23,20 @@
 //! [`compile`](crate::compile()), gives a query whose answer is markup as
 //! its plan.
 //!
-//! A row's values come from any writer of the branch. A template makes
-//! only the elements of one flat table, `ELEMENTS`: the HTML elements of
-//! sections and text, lists, tables, forms and media, and custom
-//! elements, which the page defines. Every other element is refused,
-//! SVG and MathML among them. Of the attributes, it refuses the shapes
-//! known to let a row's values reach script: a name or local name
-//! `on…` that is no `on/` event, `xml/base`, `srcdoc`, a `style` a value
-//! writes, and an attribute that takes a URL (`URLS`) unless fixed text
-//! settles its scheme as `http`, `https` or `mailto` or starts it with
-//! a path, a query or a fragment (`/`, `?`, `#`), a constant included.
-//! A `srcset` a value is written into is refused, since each of its URLs
-//! follows a comma; a constant one has each of its URLs checked. Names
-//! are compared in any case, a namespaced one written with `/` as the
-//! page reads it, `xlink:href`, and a fixed start with a control
-//! character or a space is refused. This is a refusal of known dangerous shapes and no
-//! sanitizer: the back end stays the boundary. It escapes every text and
-//! attribute value it writes and sets them as text and attributes, never
-//! as markup. An attribute's name such as `innerHTML` passes the checks
-//! here: it is safe only where the renderer sets attributes, never
-//! properties of the element by the attribute's name.
+//! A view is written per facet, `ui` for a page and `tui` for a
+//! terminal, `(view ?row [:line ?title] facet: :tui)`, and a `select`
+//! asks for one, `ui` where it names none. Within a facet a template's
+//! tags and attributes are data: the notation reads their shape, and the
+//! renderer of the facet says which names it accepts through its
+//! [`policy`]. A row's values come from any writer of the branch, so the
+//! HTML renderer's policy for `ui`, `html::policy`, refuses the shapes
+//! through which they would reach script. It is a refusal of known
+//! dangerous shapes and no sanitizer: the back end stays the boundary.
+//! It escapes every text and attribute value it writes and sets them as
+//! text and attributes, never as markup. An attribute's name such as
+//! `innerHTML` passes the checks: it is safe only where the renderer
+//! sets attributes, never properties of the element by the attribute's
+//! name.
 
 #[cfg(feature = "repository")]
 pub mod html;
@@ -53,6 +47,10 @@ pub mod mount;
 #[cfg(feature = "markup")]
 pub mod places;
 pub(crate) mod plan;
+#[cfg(feature = "markup")]
+pub mod policy;
+#[cfg(not(feature = "markup"))]
+pub(crate) mod policy;
 pub(crate) mod tree;
 
 /// A template's checked tree and the reading of one, for a renderer,

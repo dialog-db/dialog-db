@@ -215,6 +215,7 @@ fn code(diagnostic: &Diagnostic) -> &'static str {
         Some(Error::Reserved(_)) => "reserved",
         Some(Error::Clash(..)) => "clash",
         Some(Error::Unsafe(_)) => "unsafe",
+        Some(Error::Unchecked(_)) => "unchecked",
         Some(Error::Twice(..)) => "twice",
         Some(Error::Cycle(..)) => "cycle",
         Some(Error::Endless(_)) => "endless",

@@ -181,8 +181,22 @@ per target. No step is built yet.
   The mount now takes a row retracted by both its parent chain and its
   sibling chain in one frame, as two subscriptions report it, and says
   one remove (`it_takes_a_row_its_parent_chain_and_its_own_both_retract_in_one_frame`).
-  - Next: facets (B) with the policy move, then (c) a row drawn by the
-    view it names, then the DOM applier's input test.
+  - **Facets (B) and the policy move, done 2026-12-01.** Both were done
+    together, tests first:
+    - `(view … facet: :f)` gives one template per facet, and
+      `(select … facet: :f)` asks for one; `Plan.facet` records it.
+    - A collected query that lacks the facet is refused when the view
+      is defined.
+    - The HTML lists moved, unchanged, into
+      `rust/dialog-notation/src/view/html/policy.rs` (`Html`), together
+      with their five tests.
+    - The template reader consults `view::policy::Policies` at check
+      (the analyzer's) and at plan (`Policies::standard()`).
+    - `ui` with no policy is `Error::Unchecked`.
+
+    Tests: `rust/dialog-notation/tests/facets.rs`.
+  - Next: (c) a row drawn by the view it names, then the DOM applier's
+    input test.
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
   `ec7232214`, not pushed yet): a nested fold is one chain, with at most

@@ -20,6 +20,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dialog_corpus::Value;
+
 use crate::Error;
 use crate::select::{
     COLLECT, COUNT, DISTINCT, PART, ROW, ROW_FIELD, SELECTED, collected, unknown_function,
@@ -56,8 +58,36 @@ struct Body {
     calls: Vec<Syntax>,
     collects: Vec<Collecting>,
     shapes: Vec<(String, Syntax)>,
-    /// `(view ?x template)`: the answer is markup.
-    view: Option<(String, Syntax)>,
+    /// `(view ?x template facet: :f)`: the answer is markup, a template
+    /// for each facet.
+    views: Vec<View>,
+}
+
+/// One `(view ?x template facet: :f)` of a query: its answer as markup
+/// for the renderer of one facet.
+#[derive(Clone, Debug)]
+struct View {
+    /// The facet, `ui` where none is written.
+    facet: String,
+    /// The variable the markup is.
+    target: String,
+    template: Syntax,
+}
+
+/// The facets a query, as it was written, has a view for.
+fn facets(tree: &Syntax) -> Vec<String> {
+    items(tree)
+        .iter()
+        .skip(1)
+        .filter(|condition| condition.applies() == Some("view"))
+        .map(|view| {
+            view.operand()
+                .and_then(|operand| operand.terms.get("facet"))
+                .and_then(Syntax::keyword)
+                .unwrap_or(crate::view::policy::UI)
+                .to_string()
+        })
+        .collect()
 }
 
 /// The variable a query's conditions are reported under, as the entity
@@ -169,7 +199,21 @@ impl Expander {
                             .is_some_and(|name| self.queries.contains_key(name)) =>
                     {
                         let call = call.clone();
-                        self.about(&call, |this| this.selected(&call))
+                        let facet = tree
+                            .operand()
+                            .and_then(|operand| operand.terms.get("facet"));
+                        let facet = match facet {
+                            None => None,
+                            Some(facet) => {
+                                Some(facet.keyword().map(str::to_string).ok_or_else(|| {
+                                    Error::Refused(format!(
+                                        "{tree}: `facet:` names the renderer's facet the markup is \
+                                         asked for, `facet: :tui`"
+                                    ))
+                                })?)
+                            }
+                        };
+                        self.about(&call, |this| this.selected(&call, facet.as_deref()))
                             .map(|selected| Some(vec![selected]))
                     }
                     parts
@@ -355,26 +399,46 @@ impl Expander {
                 return Ok(());
             }
             Some("view") => {
+                let said = || {
+                    Error::Refused(format!(
+                        "{condition}: `view` says a variable is markup for a facet's renderer, \
+                         `(view ?row [:li ?title])`, or `(view ?row [:line ?title] facet: :tui)`"
+                    ))
+                };
                 let (Some(operand), [Syntax::Variable(target), template]) =
                     (condition.operand(), items(condition))
                 else {
-                    return Err(Error::Refused(format!(
-                        "{condition}: `view` says a variable is markup, `(view ?row [:li ?title])`"
-                    )));
+                    return Err(said());
                 };
-                if !operand.terms.is_empty() {
+                let facet = match operand.terms.iter().next() {
+                    None => crate::view::policy::UI.to_string(),
+                    Some((label, facet)) if label == "facet" && operand.terms.len() == 1 => {
+                        facet.keyword().ok_or_else(said)?.to_string()
+                    }
+                    Some(_) => return Err(said()),
+                };
+                if body.views.iter().any(|view| view.facet == facet) {
                     return Err(Error::Refused(format!(
-                        "{condition}: `view` says a variable is markup, `(view ?row [:li ?title])`"
+                        "{condition}: a query's answer is markup once for each facet, and this \
+                         is a second view for `{facet}`; a part of it is a query of its own, \
+                         collected"
                     )));
                 }
-                if body.view.is_some() {
+                if let Some(first) = body.views.first()
+                    && first.target != *target
+                {
                     return Err(Error::Refused(format!(
-                        "{condition}: a query's answer is markup once; a part of it is a query of \
-                         its own, collected"
+                        "{condition}: each view of a query is its one answer for a facet, so each \
+                         says the same variable, ?{}",
+                        first.target
                     )));
                 }
-                crate::view::template(template)?;
-                body.view = Some((target.clone(), template.clone()));
+                crate::view::template(template, &facet, &self.policies)?;
+                body.views.push(View {
+                    facet,
+                    target: target.clone(),
+                    template: template.clone(),
+                });
                 return Ok(());
             }
             Some("unless") => {
@@ -495,8 +559,9 @@ impl Expander {
             }
             given.push(target.clone());
         }
-        if let Some((target, template)) = &body.view {
-            let node = crate::view::template(template)?;
+        for view in &body.views {
+            let target = &view.target;
+            let node = crate::view::template(&view.template, &view.facet, &self.policies)?;
             if let Some(free) = crate::view::variables(&node)
                 .into_iter()
                 .find(|name| !given.iter().any(|bound| bound == name))
@@ -506,7 +571,23 @@ impl Expander {
                 )));
             }
             self.events(&node)?;
-            given.push(target.clone());
+            // A query it collects into this markup has markup for this
+            // facet too: one renderer draws the whole.
+            for collect in body.collects.iter().filter(|collect| collect.call) {
+                let callee = collect.condition.applies().unwrap_or_default();
+                let held = crate::view::variables(&node).contains(&collect.target);
+                let theirs = self.queries.get(callee).map(facets).unwrap_or_default();
+                if held && !theirs.is_empty() && !theirs.contains(&view.facet) {
+                    return Err(Error::Refused(format!(
+                        "(view ?{target} … facet: :{facet}) collects {callee}, which has no view \
+                         for `{facet}`: give {callee} a `(view … facet: :{facet})`",
+                        facet = view.facet
+                    )));
+                }
+            }
+        }
+        if let Some(view) = body.views.first() {
+            given.push(view.target.clone());
         }
         let mut held = Vec::new();
         head.variables(&mut held);
@@ -568,8 +649,8 @@ impl Expander {
         let Some(name) = collect.condition.applies() else {
             return false;
         };
-        let held = body.view.as_ref().is_some_and(|(_, template)| {
-            crate::view::template(template)
+        let held = body.views.iter().any(|view| {
+            crate::view::template(&view.template, &view.facet, &self.policies)
                 .map(|node| crate::view::variables(&node).contains(&collect.target))
                 .unwrap_or(false)
         });
@@ -584,9 +665,28 @@ impl Expander {
     }
 
     /// `(select CALL)` of a query: the query and every query it reaches,
-    /// analyzed.
-    fn selected(&mut self, call: &Syntax) -> Result<Syntax, Error> {
+    /// analyzed. A query whose answer is markup is asked for a facet,
+    /// `(select CALL facet: :tui)`, and for `ui` where none is named.
+    fn selected(&mut self, call: &Syntax, facet: Option<&str>) -> Result<Syntax, Error> {
         let name = call.applies().unwrap_or_default().to_string();
+        let held = self.queries.get(&name).map(facets).unwrap_or_default();
+        if let Some(facet) = facet
+            && !held.iter().any(|view| view == facet)
+        {
+            return Err(Error::Refused(match held.is_empty() {
+                true => format!(
+                    "{call} asked for `{facet}`: its answer is not markup, and no facet is asked \
+                     of it"
+                ),
+                false => format!(
+                    "{call} asked for `{facet}`: {name} has a view for {}, and none for `{facet}`",
+                    held.iter()
+                        .map(|view| format!("`{view}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            }));
+        }
         // What the call gives by value is put into the query it asks,
         // so its reads are of that and not of every answer: one card is
         // not every card. A query whose answer is markup is laid out for
@@ -612,7 +712,21 @@ impl Expander {
         analyzed?;
         let mut parts = vec![call.clone()];
         parts.extend(reached.into_iter().map(|(_, analyzed)| analyzed));
-        Ok(apply(SELECTED, parts))
+        Ok(Syntax::Application(
+            Box::new(Syntax::Reference(SELECTED.into())),
+            Parameters {
+                items: parts,
+                terms: facet
+                    .map(|facet| {
+                        (
+                            "facet".to_string(),
+                            Syntax::Constant(Value::String(facet.to_string())),
+                        )
+                    })
+                    .into_iter()
+                    .collect(),
+            },
+        ))
     }
 
     /// The analyzed tree of the query `name`, added to `reached` with the
@@ -774,10 +888,17 @@ impl Expander {
                 vec![Syntax::Variable(target.clone()), shape.clone()],
             ));
         }
-        if let Some((target, template)) = &body.view {
-            parts.push(apply(
-                "view",
-                vec![Syntax::Variable(target.clone()), template.clone()],
+        for view in &body.views {
+            parts.push(Syntax::Application(
+                Box::new(Syntax::Reference("view".into())),
+                Parameters {
+                    items: vec![Syntax::Variable(view.target.clone()), view.template.clone()],
+                    terms: [(
+                        "facet".to_string(),
+                        Syntax::Constant(Value::String(view.facet.clone())),
+                    )]
+                    .into(),
+                },
             ));
         }
         reached.push((name.to_string(), apply("query", parts)));
