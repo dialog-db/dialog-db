@@ -14,6 +14,137 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule binding an optional field to a variable used once is stored as the rule it is
+
+[#921](https://github.com/dialog-db/dialog-db/pull/921)
+
+#893 spelled a body variable used once as a blank in a rule's identity,
+and the body stores that spelling. A concept premise drops an optional
+field it binds to a blank, so a premise binding an optional field to a
+variable nothing else reads was stored as a body that decoded to another
+rule: the rule without the field, under another identity. A commit
+refused such a rule as forged (#903), and `Branch::upgrade_rules`
+refused to reinstall one an earlier release stored. Such a variable now
+keeps its name in the identity and the body, as it did before #893, so
+the body decodes to the rule it was stored as.
+
+What this changes for you:
+
+- A rule whose premise binds an optional field to a variable used once
+  can be asserted in a transaction again, and `upgrade_rules`
+  reinstalls the 0.5.0 bodies of such rules instead of failing.
+- Such a rule has the identity it had before #893, and moves from the
+  one #893 gave it. A variable used once on a required field, or on no
+  field of a concept, is still a blank.
+- What such a premise means is unchanged, and is now decided: binding an
+  optional field to a variable means present or absent, as in 0.5.0.
+  A rule says presence with a required field or an attribute premise.
+
+Why: a stored body must decode to the rule stored under its identity,
+and #893 is correct only where a blank means what the variable meant.
+On an optional field a blank drops the field from the premise.
+
+#### Compatibility and migration
+
+- 0.5.0 stored such a rule with the variable named, under an entity
+  this release does not give it. `Branch::upgrade_rules` reinstalls it
+  under its identity here; before this fix that upgrade failed, refused
+  as forged.
+
+### No entity can be built that this dialog would not read back
+
+[#890](https://github.com/dialog-db/dialog-db/pull/890)
+
+An entity this dialog stores is a URI in its canonical rendering, holding
+no whitespace or control character. A parse renders what it is given and
+refuses whitespace and controls. `Uri::stored_unchecked` adopted a string
+as it was, and the check of a stored string admitted whitespace, which a
+canonical rendering can still hold in an opaque path (`user:a b`): so a
+read could yield an entity a parse refuses, and a write of it stored a
+claim no read takes back as stored. Now one check decides what is
+stored, `Uri::check_stored`, and it refuses whitespace and controls. It
+returns a `Checked` proof, which only it makes, and `Uri::from_checked`
+adopts the string from that proof. `Uri::stored_unchecked` is gone.
+
+What this changes for you:
+
+- A stored claim whose entity, or whose entity value, holds whitespace
+  or a control character is a claim this replica cannot read, as an
+  uncanonical one already was. Every read passes it over: a scan, a
+  cardinality-one read and a lookup by value answer the other claims and
+  do not fail. Before, a read yielded the entity as stored.
+- `Uri::check_stored` returns `Result<Checked<'_>, IdentityError>`
+  instead of `Result<(), IdentityError>`, and refuses whitespace and
+  controls as `IdentityError::CorruptEntry`; so do `Uri::from_stored` and
+  `Entity::from_stored`.
+- `Uri::stored_unchecked` is removed. `Uri::from_checked` takes its place
+  for a string `Uri::check_stored` admitted.
+- A parse whose rendering a read would not adopt as stored is refused
+  with `IdentityError::InvalidUri`, by `Uri` and `Entity`'s `from_str`,
+  `TryFrom` and deserialization. `url` renders some inputs to a string
+  its own parse renders otherwise: `file://a/\H:#` renders
+  `file://a/H:#`. Before, such a parse succeeded and its entity was
+  written, and no read took it back.
+- No commit refuses an entity it is handed: the parse check above makes
+  every `Entity` one this dialog reads back, so the write checks
+  nothing.
+
+Why: what a read yields should be what a write may store, decided by one
+check that cannot be skipped, rather than a second check at every write
+for entities a read should never have built.
+
+### A standing fold can keep records collected by another fold
+
+A fold can project its group and aggregate fields into one composite
+value, and another fold can collect those values into a nested answer.
+A fold can collect a group's distinct values as a list.
+
+What this changes for you:
+
+- `Fold::with_projection` builds a record from a fold's row, and that
+  fold can be the input of an outer `Fold`. It refuses, when the fold is
+  built, a field the fold already binds
+  (`TypeError::ProjectionField`), a pattern naming a variable the fold's
+  rows do not bind, or a blank (`TypeError::ProjectionVariable`), and a
+  pattern naming an aggregate with no identity, `min`, `max`, `avg`,
+  `last` or `top`, over a variable the groups query does not bind
+  (`TypeError::ProjectionWithoutIdentity`): a group with no inputs has
+  no value for it, and would drop out of the fold that collects the
+  projection. Over a variable the groups query binds, such an aggregate
+  carries a scalar of the group, as `min(?title)` carries a to-do's
+  title, present also for a to-do with no inputs. A group whose grouping
+  field the pattern names is absent has the projection absent, and the
+  other groups fold as before.
+- `Application::binds` says which variables a query's rows bind, where
+  the query can say: attribute, concept and premise queries and folds
+  do. A fold over a groups query that cannot say refuses every
+  aggregate with no identity in a projection.
+- `Branch::subscribe_nested_fold` and `Stack::nested_fold_subscription`
+  take one nested fold of any depth and keep every level standing: each
+  level is a standing fold over the level below, so a commit is folded
+  again in memory at each level it reaches and no level is evaluated
+  again whole. The levels come from the fold's type through the
+  `Standing` trait, which attribute and concept queries and folds
+  implement; a query type of another crate stands as a plain query by
+  implementing it with `type Standing = Subscription<Self>`. The Stack
+  form reads the stack's layers, as `Stack::fold_subscription` does; the
+  Branch form reads the branch. `NestedFoldSubscription<G, Q>` names the
+  subscription of a fold whose groups are `G` and whose inputs are `Q`.
+- `Aggregator::Distinct` folds a group to the list of its present
+  values, each once by identity as `count-distinct` counts them: the
+  natural 3 and the float 3.0 are listed once, as the natural. No rule's
+  `reduce` spells it. It has no running value, so a standing fold builds
+  it again from the group's rows when a row of the group moves. The copy
+  on the notation branch compares values by their dag-cbor bytes and
+  lists 3 and 3.0 apart; it is replaced by this one when that branch
+  merges main.
+- `Aggregator::has_identity` says whether a fold gives a value over a
+  group with no inputs.
+- `TypeError` has three new variants.
+
+Why: a notebook can collect to-do records, each with its own collection
+of tags, with the same engine operations for a select and a subscription.
+
 ### A subscription over a premise query is maintained as the rule its body is
 
 A `PremiseQuery` that names its entity (`.this(...)`) was evaluated again
@@ -2023,6 +2154,17 @@ and names the rule.
 
 ### Compatibility and migration
 
+- An entity holding whitespace or a control character: nothing stored is
+  rewritten. A claim another writer stored with one, as its entity or as
+  its entity value, is passed over by every read of this release, where
+  an older release read it as stored. This dialog never wrote one through
+  a parse, so a replica holds one only from such a writer, and keeps it:
+  a cardinality-one write evicts it only when it shares the written
+  claim's cell, which for an entity column it cannot, since no entity
+  names its key bytes. What this release writes, an older release reads.
+  An entity an older release wrote through a parse whose rendering does
+  not read back was already refused by its reads and stays so: this
+  release refuses the parse instead. Nothing for an embedder to run.
 - Every rule that compiles is stored: nothing stored is rewritten and no
   entity moves. No stored body held an attribute read before, a
   concept's own rule is never stored, and every other rule spells and

@@ -280,4 +280,14 @@ impl Application for PremiseQuery {
         };
         Ok(PremiseRow { this, values, key })
     }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        let mut names: Vec<&str> = self.select.iter().map(String::as_str).collect();
+        if let Some(this) = self.this.as_deref()
+            && !names.contains(&this)
+        {
+            names.push(this);
+        }
+        Some(names)
+    }
 }
