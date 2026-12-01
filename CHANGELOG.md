@@ -51,6 +51,71 @@ Why: two processes open one profile directory (tonk's tests did, in
 parallel), and a save that a reader can see half done fails that reader
 for no reason it can act on.
 
+### A comparison with a constant narrows the scan of a concept's field
+
+[#924](https://github.com/dialog-db/dialog-db/pull/924)
+
+A rule that reads a concept and compares one of its fields with a
+constant, such as `segment { number }` over `message` with
+`?number >= 150` and `?number < 170`, read every row of every attribute
+of the concept and let the comparison drop nearly all of them. The scan
+of that field now reads the range of the value index the comparison
+keeps, and the rest of the concept is read for the rows it finds. The
+comparison still filters each row, so the rows a query answers do not
+change.
+
+What this changes for you:
+
+- A field of one type takes the range: `natural:`, `text:` (a window of
+  fractional position keys from `"a0"` to `"b0"` too), `entity:`, and
+  `integer:` compared with negative literals. A window of 50 positions
+  over 200 messages, each with a position and a body, reads 150 rows
+  where it read 400, and 150 over 512 or 10,000 messages.
+- Only a comparison with a constant narrows. A window whose bounds a rule
+  reads from the facts of a window entity, as a display moved by a
+  command does, reads every row of the list as before: 1,026 rows of 512
+  messages, 20,002 of 10,000.
+- A live query of such a rule wakes for a write inside the range and not
+  for one outside it.
+- A field takes the range only when the range cannot change its rows: a
+  required field with no pick or `last`. A field under `max`, `min` or
+  `top`, an optional field, a collection, a field a rule derives, and a
+  field of `float:32`, `float:` or `natural:16`, which can round or narrow
+  a stored number, are read as before.
+- A field of `integer:` compared with a non-negative literal is read as
+  before, all 400 rows of that window: the literal types as natural, its
+  kind has no meet with the field's, and an integer field also reads
+  values stored under other number types, so a signed range alone would
+  drop rows.
+- `dialog_corpus::ValueBound` has a new field, `narrowing`, and
+  `dialog_query::Header` a new field, `proved`. Code that builds either
+  with a struct literal sets them: `narrowing: false` and `proved: None`
+  keep what it did before.
+
+Why: a window of a sorted list paid for every row of the list to show the
+rows of one window. A window over an `integer:` position with bounds of
+zero or more still does, until a range can span number types.
+
+### Two attribute scans with a value range join every entity they share
+
+[#924](https://github.com/dialog-db/dialog-db/pull/924)
+
+A query of two attribute premises under cardinality many, each with a
+value term whose kind holds an interval, was planned as a merge join on
+the entity. A scan with a value range reads the value index, so its rows
+come in value order, not entity order, and the merge lost rows: 200
+entities that each hold both attributes answered 1 row. Such a scan now
+says it comes in value order, and it stays out of a merge join.
+
+What this changes for you:
+
+- A query of two such scans answers each entity that holds both, where
+  it could answer fewer rows before.
+  `it_keeps_a_scan_that_reads_a_value_range_out_of_a_merge_join` answers
+  1 row of 200 without this change.
+
+Why: a merge join is correct only over inputs in the order it joins on.
+
 ### A subscription takes a rule laid over it, as a query does
 
 A rule laid over one query (`branch.query().with(rule)`) is resolved by
