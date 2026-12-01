@@ -14,6 +14,19 @@ says how to cut a release.
 
 ## Unreleased
 
+### A call may be written as one struct, `(todo {:of ?t :state :done})`
+
+The maintainer's decision of 2026-12-01. A call whose one part is a struct of field names reads as the call it says: `(todo {:of ?t :state :done})` is `(todo ?t state: :done)`, one tree and one stored value. `:of` is the entity, and every other field name a parameter name. The struct form is only for input: the document printer writes the call, and a refusal inside the struct is said where it was written there.
+
+What this changes for you:
+
+- A lone struct of field names as a call's part is no longer that part: `(expand {:note ?n})` is `(expand note: ?n)`. A struct beside another part, `(f ?t {:k 1})`, a map whose keys are not all field names (`(distinct {?k ?v})`, `(f {"N1" 1})`), a set, and a struct with a `...` stay the part they are.
+- A field name said twice is refused as a parameter name said twice, `Error::Refused`.
+- New: `Note::restated`, set on a call written as a struct, which the document printer lays out anew as the call.
+- Nothing stored changes.
+
+Why: the call is sugar for the struct, as the reader's docs have said since 2026-11-11; now either spelling means the one tree.
+
 ### A label is what edn calls a keyword; a parameter name names a part of a call
 
 The maintainer's vocabulary of 2026-12-01: `:done` is a label (an entity), the `state:` of a call is a parameter name, and the `:title` of `{:title "x"}` a field name. The notation's docs and messages say so, and its public names follow.

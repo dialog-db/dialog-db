@@ -19,6 +19,7 @@ pub fn print(trees: &[Syntax], written: &Written) -> String {
         here: Point::default(),
         tight: true,
         commented: false,
+        anew: 0,
     };
     let mut path = Path::new();
     for (at, tree) in trees.iter().enumerate() {
@@ -44,12 +45,15 @@ struct Printer<'a> {
     /// Whether the last token was a comment, which runs to the end of
     /// its line.
     commented: bool,
+    /// How many nodes written another way than they read the printer is
+    /// inside: where their parts were written is no place to write them.
+    anew: usize,
 }
 
 impl Printer<'_> {
     /// Move to `to` when it is ahead, and say whether it was.
     fn reach(&mut self, to: Point) -> bool {
-        if to < self.here || (self.commented && to.line == self.here.line) {
+        if self.anew > 0 || to < self.here || (self.commented && to.line == self.here.line) {
             return false;
         }
         while self.here.line < to.line {
@@ -116,6 +120,13 @@ impl Printer<'_> {
     /// place of its label: the ones before it are written with the
     /// parameter name.
     fn part(&mut self, tree: &Syntax, path: &mut Path, key: bool, label: Option<Point>) {
+        let restated = self.written.note(path).is_some_and(|note| note.restated);
+        self.anew += usize::from(restated);
+        self.laid(tree, path, key, label);
+        self.anew -= usize::from(restated);
+    }
+
+    fn laid(&mut self, tree: &Syntax, path: &mut Path, key: bool, label: Option<Point>) {
         let note = self.written.note(path);
         let span = note.map(|note| note.span);
         let closing = note.map_or(&[][..], |note| &note.closing);
@@ -147,7 +158,10 @@ impl Printer<'_> {
                 path.pop();
                 // The parts in the order written, and then any the
                 // mapping does not know, the way a printer orders them.
+                // A call written as a struct is written in the call's own
+                // order, the entity first.
                 let mut slots: Vec<Slot> = note
+                    .filter(|note| !note.restated)
                     .map(|note| note.order.clone())
                     .unwrap_or_default()
                     .into_iter()

@@ -257,6 +257,10 @@ pub(crate) struct Mark {
     /// The form was not written: the `_` a struct's last key has for
     /// its value when the struct ends on the key.
     pub implied: bool,
+    /// The call was written as one struct, `(todo {:of ?t :state :done})`,
+    /// and reads as the call it says: where its parts are is where they
+    /// were written, and a printer lays it out as the call.
+    pub restated: bool,
 }
 
 /// The comments after the last form of a text, and where the text ends.
@@ -705,6 +709,37 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                 }
             }
             close(&mut mark, at);
+            // A call written as one struct of field names, `(todo {:of ?t
+            // :state :done})`, is the call `(todo ?t state: :done)`: each
+            // field name a parameter name, `:of` the entity. It reads to
+            // the call's form, so a printer writes the call; each value
+            // keeps where it was written, and each field name is where
+            // its parameter name is.
+            if let [Part::Bare(Form::Map(entries))] = parts.as_slice()
+                && !entries.is_empty()
+                && entries.iter().all(|(key, _)| {
+                    matches!(key, Form::Symbol(name) if !name.is_empty() && name != "...")
+                        && key.field_name().is_some()
+                })
+            {
+                let entries = entries.clone();
+                let written = mark.parts.pop().unwrap_or_default();
+                mark.labels.pop();
+                mark.restated = true;
+                let mut inside = written.parts.into_iter();
+                parts = Vec::new();
+                for (key, value) in entries {
+                    let key_mark = inside.next().unwrap_or_default();
+                    let value_mark = inside.next().unwrap_or_default();
+                    let name = key.field_name().unwrap_or_default().to_string();
+                    mark.parts.push(value_mark);
+                    // `:of` is the entity, which the call writes with no
+                    // parameter name.
+                    mark.labels
+                        .push((name != "of").then(|| (key_mark.span.start, key_mark.comments)));
+                    parts.push(Part::Named(name, value));
+                }
+            }
             Form::application(head, parts)
         }
         // A set, `#{1 2}`: a map whose keys are each the empty name,
@@ -896,18 +931,23 @@ mod tests {
         assert_eq!(twice.named().len(), 1);
     }
 
-    /// A struct is a value like 5: written as the one part with no
-    /// parameter name it is that part, and its entries are not the named
-    /// parts of what it is passed to.
+    /// A struct is a value like 5 beside another part: its entries are
+    /// not the named parts of what it is passed to. A call's one part
+    /// written as a struct of field names is the call
+    /// (the maintainer, 2026-12-01): `(expand {:note ?n})` is
+    /// `(expand note: ?n)`.
     #[test]
     fn it_reads_a_struct_as_the_part_it_is() {
-        let form = &read("(expand {:note ?n})").unwrap()[0];
-        let Form::Map(entries) = form.bare()[0] else {
+        let form = &read("(expand ?x {:note ?n})").unwrap()[0];
+        let Form::Map(entries) = form.bare()[1] else {
             panic!("a struct");
         };
         assert_eq!(entries.len(), 1);
         assert!(form.named().is_empty());
-        assert_ne!(form, &read("(expand note: ?n)").unwrap()[0]);
+        assert_eq!(
+            &read("(expand {:note ?n})").unwrap()[0],
+            &read("(expand note: ?n)").unwrap()[0]
+        );
     }
 
     /// A struct's key that is a name is spelled as a label, and is the

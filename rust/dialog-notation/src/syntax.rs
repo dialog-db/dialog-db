@@ -728,6 +728,7 @@ pub(crate) fn tree(
         comments: mark.comments.clone(),
         closing: mark.closing.clone(),
         after: mark.after.clone(),
+        restated: mark.restated,
         ..Note::default()
     });
     let inside = |at: usize| mark.and_then(|mark| mark.parts.get(at));
@@ -1734,23 +1735,24 @@ mod tests {
         Ok(())
     }
 
-    /// A struct is a value like 5: as the one part with no parameter name it is
-    /// an item, and what it holds are its entries and not the terms of
-    /// what it is passed to.
+    /// A struct is a value like 5 beside another part: it is an item,
+    /// and what it holds are its entries and not the terms of what it is
+    /// passed to. As a call's one part, a struct of field names is the
+    /// call (the maintainer, 2026-12-01).
     #[test]
     fn it_passes_a_struct_as_a_part() -> Result<(), Error> {
-        let Syntax::Application(_, operand) = one("(expand {:note ?n})") else {
+        let Syntax::Application(_, operand) = one("(expand ?x {:note ?n})") else {
             panic!("an application");
         };
         assert!(operand.terms.is_empty());
         assert_eq!(
-            operand.items,
-            vec![Syntax::Map(vec![(
+            operand.items[1],
+            Syntax::Map(vec![(
                 Syntax::Reference("note".into()),
                 Syntax::Variable("n".into())
-            )])]
+            )])
         );
-        assert_ne!(
+        assert_eq!(
             one("(expand {:note ?n})").reference()?,
             one("(expand note: ?n)").reference()?
         );

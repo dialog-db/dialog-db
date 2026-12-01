@@ -145,6 +145,10 @@ pub struct Note {
     /// The comments inside the node that no part is below: before its
     /// closing bracket, or before a `...`.
     pub closing: Vec<Comment>,
+    /// The node was written another way than it reads, a call as one
+    /// struct: where its parts are says where a refusal is, and a printer
+    /// lays it out anew, as the call.
+    pub restated: bool,
 }
 
 /// What the trees of a document left out of the text they were parsed
