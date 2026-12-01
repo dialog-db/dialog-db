@@ -132,6 +132,8 @@ mod isolation_tests;
 #[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]
+mod paging_tests;
+#[cfg(test)]
 mod pattern_rule_tests;
 #[cfg(all(
     test,
