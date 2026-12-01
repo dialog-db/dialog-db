@@ -45,7 +45,7 @@ thiserror = { workspace = true }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
-web-sys = { workspace = true, features = ["Document", "Element", "Node", "Text"], optional = true }
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "Node", "Text"], optional = true }
 
 [dev-dependencies]
 # The integration tests look into the driver and the maintainer.

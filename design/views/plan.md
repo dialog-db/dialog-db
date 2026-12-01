@@ -236,8 +236,19 @@ per target. No step is built yet.
       run, headless Chromium through `wbg-pool`, has it, and the check
       ran.
     - CI's `test:web` runs it with the other wasm tests.
+  - **The page without `moveBefore`, done 2026-12-01.**
+    `BrowserHost::without_move_before` takes the path of a page that has
+    none: taken out and put back, with the focus and a text field's
+    selection given back.
+    - The test runs the same move both ways.
+    - Without the restore, only the focus is lost, as measured.
+    - What cannot be kept that way (an IME composition, playing media,
+      an iframe's document, an open popover or modal dialog,
+      fullscreen, pointer capture, running animations, inner scroll
+      positions, a `contenteditable` selection) is listed, untested, on
+      `BrowserHost`.
   - Next: a missing query shown as markup (`view-source`) becomes a
-    diagnostic.
+    diagnostic, after `feat/notation-poc` is merged.
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
   `ec7232214`, not pushed yet): a nested fold is one chain, with at most

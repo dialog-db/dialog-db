@@ -73,8 +73,30 @@ fn row(repeat: &Repeat, name: &str, text: &str, children: Vec<LevelRow>) -> Leve
     }
 }
 
+/// With `moveBefore` where the page has it: the node never leaves the
+/// document.
 #[wasm_bindgen_test]
 fn it_moves_an_input_keeping_what_was_typed_its_selection_and_focus() -> Result<(), JsValue> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let probe: JsValue = document.create_element("div")?.into();
+    let moves_in_place = js_sys::Reflect::has(&probe, &JsValue::from_str("moveBefore"))?;
+    moved(true, moves_in_place)
+}
+
+/// Without `moveBefore`, as a page that has none moves: the node is
+/// taken out and put back, and the host gives back its focus and its
+/// selection.
+#[wasm_bindgen_test]
+fn it_moves_an_input_without_move_before_and_gives_back_its_focus() -> Result<(), JsValue> {
+    moved(false, true)
+}
+
+/// Move a card whose input was typed into, selected and focused, with
+/// `moveBefore` used or not, and check what the input kept; its focus
+/// is checked where `focus` says it is kept.
+fn moved(move_before: bool, focus: bool) -> Result<(), JsValue> {
     let places = Places::of(&plan()?).map_err(failed)?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
@@ -90,6 +112,10 @@ fn it_moves_an_input_keeping_what_was_typed_its_selection_and_focus() -> Result<
     let root = document.create_element("div")?;
     document.body().ok_or("a body")?.append_child(&root)?;
     let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let host = match move_before {
+        true => host,
+        false => host.without_move_before(),
+    };
     let mut html = HtmlMount::new(host, places);
 
     let edits = mount
@@ -155,8 +181,7 @@ fn it_moves_an_input_keeping_what_was_typed_its_selection_and_focus() -> Result<
         (moved.selection_start()?, moved.selection_end()?),
         (Some(2), Some(6))
     );
-    let moves_in_place = js_sys::Reflect::has(&root, &JsValue::from_str("moveBefore"))?;
-    if moves_in_place {
+    if focus {
         let focused = document.active_element().ok_or("a focused element")?;
         assert!(focused.is_same_node(Some(&input)), "focus stays");
     }
