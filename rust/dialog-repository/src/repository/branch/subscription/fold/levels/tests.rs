@@ -828,14 +828,6 @@ async fn it_reports_a_rename_of_a_shared_author_under_each_card() -> anyhow::Res
 /// added, a shared author renamed, a card moved between notebooks in one
 /// commit, an author taken away and a card taken out of one of its two
 /// notebooks, and no commit evaluates a level again whole.
-///
-/// This test fails until a premise query restricted by its `this` is
-/// discovered over its body: the bylines' `PremiseQuery` is evaluated
-/// again whole on each commit, so the recompute counts exceed what the
-/// test pins. It is not skipped; the work that closes it is on
-/// `research/ivm-audit`, in `premise-query.md` (a `PremiseQuery`
-/// restricted by its `this` and discovered over its body), and the test
-/// must pass once that lands.
 #[dialog_common::test]
 async fn it_reports_a_repeat_nested_under_a_repeat() -> anyhow::Result<()> {
     let (operator, branch) = opened().await?;
