@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_notation::view::mount::{Edit, Holes, Path, Step};
 use dialog_notation::view::places::{Lands, Places, Repeat};
+use dialog_notation::view::policy::UI;
 use dialog_notation::view::text as shown_as;
 use dialog_notation::view::{Attribute, Element, Given, Input, Node, Piece, Posted};
 
@@ -125,14 +126,37 @@ fn shown(holes: &Holes, field: &str) -> String {
         .unwrap_or_default()
 }
 
-/// An element's own content, its holes filled.
+/// `text` as one component of a URL: every byte but a letter, a digit
+/// and `-._~` percent-encoded, so a value written after a URL's fixed
+/// start stays inside the component it was written into. `/evil.org`
+/// after `/` is a path, `%2Fevil.org`, and never another origin; a `?`
+/// or `#` in it starts no query or fragment.
+fn component(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(char::from(byte));
+            }
+            other => encoded.push_str(&format!("%{other:02X}")),
+        }
+    }
+    encoded
+}
+
+/// An element's own content, its holes filled. A value written into an
+/// attribute that takes a URL is percent-encoded as one component of it
+/// ([`component`]): the policy took the URL for its fixed start, and the
+/// value must not move what that start settled.
 fn local(element: &Element, holes: &Holes) -> HtmlNode {
-    let pieces = |pieces: &[Piece]| {
+    let pieces = |name: &str, pieces: &[Piece]| {
+        let url = policy::takes_url(name);
         pieces
             .iter()
             .map(|piece| match piece {
                 Piece::Text(text) => text.clone(),
                 Piece::Value(value) => value.to_string(),
+                Piece::Variable(field) if url => component(&shown(holes, field)),
                 Piece::Variable(field) => shown(holes, field),
             })
             .collect::<String>()
@@ -147,7 +171,7 @@ fn local(element: &Element, holes: &Holes) -> HtmlNode {
                     Attribute::Text(text) => text.clone(),
                     Attribute::Value(value) => value.to_string(),
                     Attribute::Variable(field) => shown(holes, field),
-                    Attribute::Parts(parts) => pieces(parts),
+                    Attribute::Parts(parts) => pieces(name, parts),
                     Attribute::Present => String::new(),
                 };
                 (name.clone(), value)
@@ -181,13 +205,30 @@ fn local(element: &Element, holes: &Holes) -> HtmlNode {
 
 impl<H: HtmlHost> HtmlMount<H> {
     /// An empty mount of a view whose chains stand as `places` says: the
-    /// mount the edits come from was made with `places.chains()`.
-    pub fn new(host: H, places: Places) -> Self {
-        Self {
+    /// mount the edits come from was made with `places.chains()`. A view
+    /// any of whose templates was read under another display's policy
+    /// than `ui`, [`Html`]'s, is refused: a page draws only what its own
+    /// policy read.
+    pub fn new(host: H, places: Places) -> Result<Self, String> {
+        // A template read under another display's policy holds names the
+        // page's was never asked about: `[:script …]` under a terminal's.
+        let others: Vec<&String> = places
+            .displays()
+            .iter()
+            .filter(|display| display.as_str() != UI)
+            .collect();
+        if !others.is_empty() || places.displays().is_empty() {
+            return Err(format!(
+                "a page draws a view read under the `{UI}` policy alone, and this one was read \
+                 under {:?}",
+                places.displays()
+            ));
+        }
+        Ok(Self {
             host,
             places,
             rows: BTreeMap::new(),
-        }
+        })
     }
 
     /// The host after the applied edits.

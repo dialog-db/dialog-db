@@ -164,6 +164,10 @@ pub struct Plan {
     /// The entity the question names, where it names one by its value:
     /// `(select (todo/row todo:1 is: ?row))`.
     pub given: Option<Value>,
+    /// The displays its templates were read under, each by its
+    /// renderer's policy: a renderer draws a plan read under its own
+    /// alone.
+    pub displays: BTreeSet<String>,
     /// The conditions of the query asked and the reads it counts in its
     /// own markup, as a selection is compiled from them: what
     /// [`Plan::folds`] lowers to the folds Dialog-DB keeps the counts by.
@@ -530,6 +534,8 @@ struct Builder<'a> {
     /// The policies a template is read under, by the display its head
     /// says once the call's constants are in it.
     policies: &'a Policies,
+    /// The displays its templates were read under.
+    displays: BTreeSet<String>,
     specs: Vec<Spec>,
     counted: Vec<Counted>,
     fresh: usize,
@@ -643,6 +649,7 @@ impl<'a> Builder<'a> {
         // it as a variable. A head that says none is `ui`'s.
         let display = display_of(&head).unwrap_or_else(|| UI.to_string());
         let node = crate::view::template(&rename(template), &display, self.policies)?;
+        self.displays.insert(display);
         self.walk(node, path, &bound, &collected, &counts)
     }
 
@@ -906,6 +913,7 @@ impl Plan {
         let mut builder = Builder {
             defined: &defined,
             policies,
+            displays: BTreeSet::new(),
             specs: Vec::new(),
             counted: Vec::new(),
             fresh: 0,
@@ -988,6 +996,7 @@ impl Plan {
         };
         let folding = folding(call, own, &elements, &counts);
         let mut plan = Plan {
+            displays: builder.displays.clone(),
             folding,
             given,
             name,

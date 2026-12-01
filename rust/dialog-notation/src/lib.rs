@@ -393,9 +393,9 @@ pub enum Error {
     #[error("{0}: a value of a row could reach script there")]
     Unsafe(String),
     /// A template of the display given was read with no policy of its
-    /// renderer, and that display is read only under one: `ui`, a
-    /// page's. An embedder that renders HTML gives the analyzer
-    /// `dialog_html::policies()` (`view::policy`).
+    /// renderer: no template is read unchecked. An embedder that renders
+    /// HTML gives the analyzer `dialog_html::policies()`, and a renderer
+    /// of another display its own (`view::policy`).
     #[error(
         "a `{0}` view is read only under its renderer's policy, and the analyzer was given none \
          for `{0}`: give it the renderer's, `Analyzer::new()?.with_policies(dialog_html::policies())`"

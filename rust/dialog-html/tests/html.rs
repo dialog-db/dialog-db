@@ -175,7 +175,7 @@ impl Drawing {
         let mut watched = live.watch(plan, None)?;
         Ok(Self {
             mount: Mount::new(watched.chains()?.to_vec())?,
-            html: HtmlMount::new(Page::default(), places),
+            html: HtmlMount::new(Page::default(), places).map_err(anyhow::Error::msg)?,
             watched,
         })
     }
@@ -324,6 +324,77 @@ async fn it_moves_a_card_keeping_its_node() -> Result<()> {
         drawing.page().nodes.len(),
         created,
         "the li is placed, not drawn"
+    );
+    Ok(())
+}
+
+/// A value written after a URL's fixed start stays in the component it
+/// was written into: `/evil.example/x` after `/` is one path segment,
+/// never `//evil.example/x`, another origin, and a `?` or `#` in a value
+/// starts no query or fragment. The DOM's value is checked.
+#[dialog_common::test]
+async fn it_keeps_a_value_inside_the_url_component_it_is_written_into() -> Result<()> {
+    const LINKS: &str = r#"
+        (concept (link ?l path: ?path)
+          (xyz.link/path of: ?l is: ?path as: :text cardinality: :one))
+        (query (link/item ?l is: ?item)
+          (link ?l path: ?path)
+          (view ?item [:a {:href ["/" ?path] :title ?path}]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(LINKS)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (link link:1 path: "/evil.example/x"))"#,
+    )
+    .await?;
+    let plan = plan_of(LINKS, "(select (link/item ?l is: ?item))")?;
+    let mut drawing = Drawing::new(&notebook, plan)?;
+    drawing.step(&notebook).await?;
+    assert_eq!(
+        drawing.page().render(),
+        r#"<a href="/%2Fevil.example%2Fx" title="/evil.example/x"></a>"#
+    );
+    write(&mut notebook, r#"(assert (link link:1 path: "a b?c=1#d"))"#).await?;
+    drawing.step(&notebook).await?;
+    assert_eq!(
+        drawing.page().render(),
+        r#"<a href="/a%20b%3Fc%3D1%23d" title="a b?c=1#d"></a>"#
+    );
+    Ok(())
+}
+
+/// A page draws only a view its own policy read: one whose template was
+/// read under a terminal's policy, which took `[:script …]`, is refused
+/// where it is mounted, and nothing is drawn.
+#[dialog_common::test]
+fn it_refuses_to_mount_a_view_read_under_another_policy() -> Result<()> {
+    let text = r#"
+        (concept (todo ?t title: ?title)
+          (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+        (query (todo/line ?t is: ?line display: :tui)
+          (todo ?t title: ?title)
+          (view ?line [:script ?title]))
+        (select (todo/line ?t is: ?line display: :tui))"#;
+    let policies = session::renderers();
+    let analysis = Analyzer::new()?
+        .with_policies(policies.clone())
+        .analyze(&parse(text)?);
+    let mut plan = None;
+    for tree in &analysis.analyzed {
+        if let [Step::View(found)] = compile_with(tree, &policies)?.as_slice() {
+            plan = Some((**found).clone());
+        }
+    }
+    let plan = plan.ok_or_else(|| anyhow::anyhow!("no plan"))?;
+    assert_eq!(
+        plan.displays.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["tui"]
+    );
+    let refused = HtmlMount::new(Page::default(), Places::of(&plan)?);
+    assert!(
+        matches!(&refused, Err(why) if why.contains("tui")),
+        "{:?}",
+        refused.as_ref().map(|_| ())
     );
     Ok(())
 }

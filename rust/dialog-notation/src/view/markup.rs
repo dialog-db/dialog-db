@@ -98,7 +98,7 @@ fn refused(why: String) -> Error {
 /// accept ([`policy`](super::policy)).
 pub fn template(tree: &Syntax, display: &str, policies: &Policies) -> Result<Node, Error> {
     let policy = policies.of(display)?;
-    read(tree, policy)
+    read(tree, Some(policy))
 }
 
 /// The node a template is, its shape alone: for a view whose display is
@@ -398,10 +398,31 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
 mod safety {
     use super::*;
 
-    /// A template read for a display with no policy: what the notation
-    /// itself refuses, its shape.
+    /// A template read under a policy that accepts every name: what the
+    /// notation itself refuses, its shape.
     fn read(text: &str) -> Result<Node, Error> {
-        template(&crate::parse(text)?.remove(0), "any", &Policies::new())
+        template(
+            &crate::parse(text)?.remove(0),
+            crate::view::policy::UI,
+            &crate::view::policy::for_unit_tests::policies(),
+        )
+    }
+
+    /// A template of a display no renderer gave a policy for is refused
+    /// as unchecked, whatever its display: none is read unchecked.
+    #[test]
+    fn it_refuses_a_template_of_a_display_with_no_policy() {
+        for display in ["ui", "tui", "gui"] {
+            let refused = template(
+                &crate::parse("[:script ?x]").expect("a template").remove(0),
+                display,
+                &Policies::new(),
+            );
+            assert!(
+                matches!(&refused, Err(Error::Unchecked(said)) if said == display),
+                "{display}: {refused:?}"
+            );
+        }
     }
 
     /// An attribute's name is one a page can set: a letter or `_`, then

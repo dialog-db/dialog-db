@@ -120,7 +120,7 @@ fn moved(move_before: bool, focus: bool) -> Result<(), JsValue> {
         true => host,
         false => host.without_move_before(),
     };
-    let mut html = HtmlMount::new(host, places);
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
 
     let edits = mount
         .apply(vec![Broadcast::Snapshot(LevelSnapshot {

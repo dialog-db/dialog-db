@@ -76,8 +76,13 @@ What this changes for you:
   - the ask's display where the head takes it as a variable, read where
     the view is laid out.
 
-  A display with no policy accepts any name: `[:line …]` under
-  `display: :tui`.
+  A display with no policy is refused as `Error::Unchecked` too,
+  whatever its name: a terminal renderer gives its own, `tui`, for
+  `[:line …]` to be read.
+- **A plan says which displays it was read under**, `Plan::displays`
+  and `Places::displays`. `HtmlMount::new` refuses a view any of whose
+  templates was read under another display's policy than `ui`: a page
+  draws only what its own policy read.
 - **New in the notation:**
   - `view::policy::{Policy, Policies, UI}`;
   - `view::attribute`;
@@ -188,7 +193,20 @@ What this changes for you:
 
 - **`dialog_html::HtmlMount`** applies the mount layer's `Edit`s to an
   `HtmlHost`, `BrowserHost` in Wasm. `HtmlMount::new` takes the view's
-  `Places`, and `apply` takes `&[Edit]`.
+  `Places`, and refuses one not read under the `ui` policy alone.
+  `apply` takes `&[Edit]`.
+  - A value written after a URL attribute's fixed start is
+    percent-encoded as one component: `["/" ?p]` with `?p` the text
+    `/evil.example/x` is `/%2Fevil.example%2Fx`, never another origin,
+    and a `?` or `#` in a value starts no query or fragment.
+- **An attribute's name is taken by its shape** (`Html`'s policy):
+  lowercase letters and digits joined by single hyphens; no segment
+  starting `on`; a hyphenated name only `data-…`, `aria-…` or
+  `accept-charset`. `hx-get`, `x-data`, `x-init`, `v-bind`, `ng-click`,
+  `hx-on--click`, an uppercase or namespaced name are refused as
+  `Error::Unsafe`, whatever the value. A library that reads `data-…`
+  names as code (htmx's `data-hx-…`) is the page's to not load: no
+  name list can tell.
   - It draws each row from its repeat's markup and places it where that
     repeat stands in the row above it, in key order.
   - A move places the node the host already holds.

@@ -1,8 +1,8 @@
 //! A view's template is read under the policy of its display: the HTML
-//! renderer's for `ui`, supplied by `dialog_html::policies()`, and none
-//! for a display whose renderer supplies none. A `ui` view read with no
-//! policy is refused as unchecked, never accepted
-//! (`design/views/facets.md`).
+//! renderer's for `ui`, supplied by `dialog_html::policies()`, and a
+//! terminal's for `tui` where one is supplied. A view of a display no
+//! renderer supplied a policy for is refused as unchecked, never
+//! accepted, whatever the display (`design/views/facets.md`).
 
 use anyhow::Result;
 use dialog_notation::{Analyzer, Error, compile, compile_with, parse};
@@ -27,15 +27,44 @@ fn html() -> Result<Analyzer> {
     Ok(Analyzer::new()?.with_policies(dialog_html::policies()))
 }
 
+/// A terminal's renderer that takes every name.
+#[derive(Debug)]
+struct Terminal;
+
+impl dialog_notation::view::policy::Policy for Terminal {
+    fn element(&self, _: &str, _: &dialog_notation::Syntax) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn attribute(
+        &self,
+        _: &str,
+        _: &str,
+        _: &dialog_notation::view::Attribute,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// The page's policy and the terminal's.
+fn html_and_terminal() -> Result<Analyzer> {
+    Ok(Analyzer::new()?.with_policies(dialog_html::policies().with("tui", Terminal)))
+}
+
 /// `[:line …]` is a terminal's element: a view whose head says
-/// `display: :tui` holds it, since no policy is supplied for `tui`; one
-/// whose head says `:ui`, or no display, is refused it by the HTML
-/// renderer's policy.
+/// `display: :tui` holds it under the terminal's policy, and is refused
+/// as unchecked where no terminal policy is supplied; one whose head
+/// says `:ui`, or no display, is refused it by the HTML renderer's.
 #[dialog_common::test]
 fn it_takes_a_terminal_element_under_tui_and_refuses_it_under_ui() -> Result<()> {
     let tui = "(query (todo/row ?t is: ?row display: :tui) \
                (todo ?t title: ?title) (view ?row [:line ?title]))";
-    assert_eq!(refusal(html()?, tui)?, None);
+    assert_eq!(refusal(html_and_terminal()?, tui)?, None);
+    let unchecked = refusal(html()?, tui)?;
+    assert!(
+        matches!(&unchecked, Some(Error::Unchecked(display)) if display == "tui"),
+        "{unchecked:?}"
+    );
     for ui in [
         "(query (todo/row ?t is: ?row display: :ui) \
          (todo ?t title: ?title) (view ?row [:line ?title]))",
@@ -51,8 +80,9 @@ fn it_takes_a_terminal_element_under_tui_and_refuses_it_under_ui() -> Result<()>
 }
 
 /// What the HTML renderer refuses as a way to script, a `ui` view is
-/// still refused as one; the same template under `tui` is that
-/// renderer's to judge, and none is supplied here.
+/// still refused as one; the same template under `tui` is the terminal
+/// renderer's to judge: taken where it supplies a policy that takes it,
+/// refused as unchecked where it supplies none.
 #[dialog_common::test]
 fn it_refuses_an_unsafe_ui_view_and_leaves_tui_to_its_renderer() -> Result<()> {
     for template in [
@@ -71,14 +101,18 @@ fn it_refuses_an_unsafe_ui_view_and_leaves_tui_to_its_renderer() -> Result<()> {
             "{template}: {refused:?}"
         );
         let tui = ui.replace("display: :ui", "display: :tui");
-        assert_eq!(refusal(html()?, &tui)?, None, "{template}");
+        assert_eq!(refusal(html_and_terminal()?, &tui)?, None, "{template}");
+        assert!(
+            matches!(refusal(html()?, &tui)?, Some(Error::Unchecked(_))),
+            "{template}"
+        );
     }
     Ok(())
 }
 
-/// A `ui` view checked by an analyzer given no policy is refused as
-/// unchecked, its own head saying `:ui` or saying no display, and nothing
-/// of it is kept. A `tui` view is read: no renderer refuses its names.
+/// A view checked by an analyzer given no policy is refused as
+/// unchecked, its own head saying `:ui`, saying no display, or saying
+/// `:tui`: no template is read unchecked.
 #[dialog_common::test]
 fn it_refuses_a_ui_view_checked_with_no_policy() -> Result<()> {
     for ui in [
@@ -93,7 +127,11 @@ fn it_refuses_a_ui_view_checked_with_no_policy() -> Result<()> {
     }
     let tui = "(query (todo/row ?t is: ?row display: :tui) \
                (todo ?t title: ?title) (view ?row [:li ?title]))";
-    assert_eq!(refusal(Analyzer::new()?, tui)?, None);
+    let refused = refusal(Analyzer::new()?, tui)?;
+    assert!(
+        matches!(&refused, Some(Error::Unchecked(display)) if display == "tui"),
+        "{refused:?}"
+    );
     Ok(())
 }
 

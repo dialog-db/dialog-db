@@ -35,7 +35,7 @@ const SIZES: &str = r#"
 
 /// A notebook holding `SIZES` and `document`.
 async fn holding(document: &str) -> Result<Notebook> {
-    let mut notebook = Notebook::open().await?;
+    let mut notebook = Notebook::open_with(session::renderers()).await?;
     notebook.submit(SIZES).await?;
     notebook.submit(document).await?;
     Ok(notebook)
@@ -656,7 +656,7 @@ const TODOS: &str = r#"
 /// with no `display:`, nothing binds it, and it is refused naming it.
 #[dialog_common::test]
 async fn it_threads_an_asked_head_parameter_through_a_collecting_read() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
+    let mut notebook = Notebook::open_with(session::renderers()).await?;
     notebook
         .submit(&format!(
             r#"{TODOS}
@@ -694,7 +694,7 @@ async fn it_threads_an_asked_head_parameter_through_a_collecting_read() -> Resul
 /// `display:` the ask gives.
 #[dialog_common::test]
 async fn it_threads_an_asked_head_parameter_through_a_views_collecting_read() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
+    let mut notebook = Notebook::open_with(session::renderers()).await?;
     notebook
         .submit(&format!(
             r#"{TODOS}

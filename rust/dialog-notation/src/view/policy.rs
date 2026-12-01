@@ -12,12 +12,13 @@
 //! where it is laid out, for a display its ask gives. So an author is
 //! refused while writing, and an ask is refused before it mounts.
 //!
-//! The notation holds no policy of its own. A display with none accepts
-//! any name, but one: [`UI`], the display a page renders, is read only
-//! under a policy. Read with none, it is refused as
+//! The notation holds no policy of its own, and a template is read only
+//! under one: a display no renderer gave a policy for is refused as
 //! [`Error::Unchecked`](crate::Error::Unchecked), never accepted, so no
-//! `ui` template is ever read unchecked. The HTML renderer's policy is
-//! `dialog_html::policies()`.
+//! template is ever read unchecked, whatever its display. A plan says
+//! which displays it was read under (`Plan::displays`), so a renderer
+//! refuses one read under another's policy. The HTML renderer's policy
+//! is `dialog_html::policies()`.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -53,8 +54,8 @@ pub struct Policies {
 }
 
 impl Policies {
-    /// No policy for any display: every display but [`UI`] accepts any
-    /// name, and a `ui` template is refused as unchecked.
+    /// No policy for any display: every template is refused as
+    /// unchecked.
     pub fn new() -> Self {
         Self::default()
     }
@@ -66,14 +67,13 @@ impl Policies {
         self
     }
 
-    /// The policy a template of `display` is read under: `None` where any
-    /// name is accepted, and refused for [`UI`] with no policy.
-    pub(crate) fn of(&self, display: &str) -> Result<Option<&dyn Policy>, Error> {
-        match self.by_display.get(display) {
-            Some(policy) => Ok(Some(policy.as_ref())),
-            None if display == UI => Err(Error::Unchecked(display.to_string())),
-            None => Ok(None),
-        }
+    /// The policy a template of `display` is read under, refused as
+    /// unchecked where it has none.
+    pub(crate) fn of(&self, display: &str) -> Result<&dyn Policy, Error> {
+        self.by_display
+            .get(display)
+            .map(|policy| policy.as_ref())
+            .ok_or_else(|| Error::Unchecked(display.to_string()))
     }
 }
 

@@ -116,6 +116,7 @@ pub enum PlaceError {
 pub struct Places {
     chains: Vec<Chain>,
     repeats: BTreeMap<(ChainId, usize), Repeat>,
+    displays: std::collections::BTreeSet<String>,
 }
 
 impl Places {
@@ -222,7 +223,18 @@ impl Places {
                 },
             );
         }
-        Ok(Self { chains, repeats })
+        Ok(Self {
+            chains,
+            repeats,
+            displays: plan.displays.clone(),
+        })
+    }
+
+    /// The displays the plan's templates were read under, each by its
+    /// renderer's policy ([`Plan::displays`](crate::Plan)): a renderer
+    /// draws only places whose every template its own policy read.
+    pub fn displays(&self) -> &std::collections::BTreeSet<String> {
+        &self.displays
     }
 
     /// The chains, each after the one it hangs from: what

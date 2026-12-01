@@ -249,9 +249,8 @@ fn made(tag: &str) -> bool {
 
 /// The attributes whose value is a URL a browser follows or loads, older
 /// HTML's among them.
-const URLS: [&str; 20] = [
+const URLS: [&str; 19] = [
     "href",
-    "xlink:href",
     "src",
     "srcset",
     "action",
@@ -271,6 +270,12 @@ const URLS: [&str; 20] = [
     "profile",
     "archive",
 ];
+
+/// Whether the attribute `name` takes a URL: what a value written into
+/// it is percent-encoded for, where it is drawn.
+pub(crate) fn takes_url(name: &str) -> bool {
+    URLS.contains(&name)
+}
 
 /// The schemes a URL may name: the web's and mail's.
 const SCHEMES: [&str; 3] = ["http", "https", "mailto"];
@@ -297,6 +302,53 @@ fn settled(start: &str, whole: bool) -> bool {
     }
 }
 
+/// The hyphenated names of HTML attributes that are neither `data-…`
+/// nor `aria-…`.
+const HYPHENATED: [&str; 1] = ["accept-charset"];
+
+/// Whether `name` is an attribute name a view writes, by its shape alone:
+/// lowercase letters and digits in segments joined by single hyphens,
+/// the first starting with a letter; no segment `on…`, which is a
+/// handler's; and a hyphenated name only `data-…`, `aria-…` or an HTML
+/// attribute's. That leaves out every way a script library reads an
+/// attribute as code that this crate knows of without naming the
+/// library: `@click`, `:class`, `v-on:click`, `x-on:click` and
+/// `hx-on:click` hold a `:` or `@`; `hx-on--click` an empty segment;
+/// `x-data`, `x-init`, `hx-get`, `v-bind` and `ng-click` are hyphenated
+/// with another first segment. A name with no hyphen is taken whatever
+/// it is, an HTML attribute or a custom element's own (`subject`,
+/// `draft`). What it cannot see is a library that reads `data-…` names
+/// as code, htmx's `data-hx-…` among them: the page that loads such a
+/// library is the boundary there.
+fn named(name: &str) -> Result<(), &'static str> {
+    let segments: Vec<&str> = name.split('-').collect();
+    let shaped = name.starts_with(|first: char| first.is_ascii_lowercase())
+        && segments.iter().all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .chars()
+                    .all(|part| part.is_ascii_lowercase() || part.is_ascii_digit())
+        });
+    if !shaped {
+        return Err(
+            "an attribute's name is lowercase letters and digits joined by single hyphens: \
+             a name with `:`, `/`, `@`, `.`, an uppercase letter or an empty segment is a \
+             namespace's or a script library's",
+        );
+    }
+    if segments.iter().any(|segment| segment.starts_with("on")) {
+        return Err("an attribute named on… is a handler: an event is :on/<type>");
+    }
+    if segments.len() > 1 && !matches!(segments[0], "data" | "aria") && !HYPHENATED.contains(&name)
+    {
+        return Err(
+            "a hyphenated name is data-…, aria-… or an HTML attribute's: any other is a \
+             script library's directive",
+        );
+    }
+    Ok(())
+}
+
 /// Refuse an attribute through which a row's values could reach script:
 /// one named `on…`, which is an inline handler, `srcdoc`, which is a
 /// document, a `style` a value writes, and a URL whose scheme is not
@@ -304,10 +356,6 @@ fn settled(start: &str, whole: bool) -> bool {
 /// any case. A value is written into the others as text, which the back
 /// end escapes.
 fn safe(tag: &str, name: &str, attribute: &Attribute) -> Result<(), Error> {
-    // A namespaced name is written with `/`, `:xlink/href`, and compared
-    // as the page reads it, `xlink:href`; its local name is what follows.
-    let lowered = name.trim().to_ascii_lowercase().replace('/', ":");
-    let local = lowered.rsplit(':').next().unwrap_or_default();
     let refuse = |why: &str| Err(Error::Unsafe(format!("[:{tag} {{:{name} …}}]: {why}")));
     let written = |attribute: &Attribute| match attribute {
         Attribute::Variable(_) => true,
@@ -316,28 +364,25 @@ fn safe(tag: &str, name: &str, attribute: &Attribute) -> Result<(), Error> {
             .any(|piece| matches!(piece, Piece::Variable(_))),
         _ => false,
     };
-    if lowered.starts_with("on") || local.starts_with("on") {
-        return refuse("an attribute named on… is a handler: an event is :on/<type>");
+    if let Err(why) = named(name) {
+        return refuse(why);
     }
-    if lowered == "xml:base" {
-        return refuse("xml:base changes what every URL under it is read against");
-    }
-    if lowered == "srcdoc" {
+    if name == "srcdoc" {
         return refuse("srcdoc is a document of its own");
     }
-    if lowered == "style" && written(attribute) {
+    if name == "style" && written(attribute) {
         return refuse("a style a value writes");
     }
     // A srcset is URLs separated by commas, so a value anywhere in it
     // could start one.
-    if lowered == "srcset" && written(attribute) {
+    if name == "srcset" && written(attribute) {
         return refuse("a srcset a value is written into: each of its URLs follows a comma");
     }
-    if URLS.contains(&lowered.as_str()) {
+    if URLS.contains(&name) {
         let safe = match attribute {
             // Each candidate of a srcset is a URL and what it is drawn
             // at, after a comma.
-            Attribute::Text(text) if lowered == "srcset" => text.split(',').all(|candidate| {
+            Attribute::Text(text) if name == "srcset" => text.split(',').all(|candidate| {
                 let candidate = candidate.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
                 settled(
                     candidate
@@ -527,6 +572,74 @@ mod tests {
             "[:a {:href [\"#\" ?id]}]",
             "[:a {:href [\"?page=\" ?n]}]",
             "[:img {:src [\"/image/\" ?n]}]",
+        ] {
+            assert!(read(text).is_ok(), "{text}: {:?}", read(text));
+        }
+    }
+
+    /// An attribute's name is taken by its shape: script libraries'
+    /// directives are refused whatever value they hold, a constant
+    /// included, on an HTML element and a custom element alike, naming
+    /// the attribute; and the names views write are taken. A name with a
+    /// `:` (`hx-on:click`, `x-on:click`, `v-on:click`) is read as an
+    /// entity and `@click` or `-x` as no name at all, so the reader
+    /// refuses those before any policy sees them; they are pinned here
+    /// too.
+    #[test]
+    fn it_refuses_the_names_script_libraries_read_as_code() {
+        let refused_by_the_policy = [
+            "hx-on--click",
+            "hx-on-click",
+            "hx-get",
+            "hx-post",
+            "hx-vals",
+            "x-data",
+            "x-init",
+            "v-bind",
+            "ng-click",
+            "data-on-click",
+            "onclick",
+            "onClick",
+            "HREF",
+            "xlink/href",
+            "xml/base",
+            "a.b",
+            "x_data",
+            "x-",
+        ];
+        let refused_by_the_reader = [
+            "hx-on:click",
+            "x-on:click",
+            "v-on:click",
+            "@click",
+            ":class",
+            "-x",
+        ];
+        for tag in ["my-card", "div"] {
+            for value in ["?v", "\"go()\""] {
+                for name in refused_by_the_policy {
+                    let text = format!("[:{tag} {{:{name} {value}}}]");
+                    let read = read(&text);
+                    assert!(
+                        matches!(&read, Err(Error::Unsafe(said)) if said.contains(name)),
+                        "{text}: {read:?}"
+                    );
+                }
+                for name in refused_by_the_reader {
+                    let text = format!("[:{tag} {{:{name} {value}}}]");
+                    let read = read(&text);
+                    assert!(matches!(&read, Err(Error::Refused(_))), "{text}: {read:?}");
+                }
+            }
+        }
+        for text in [
+            "[:div {:class ?c :title ?t :id ?i :hidden true :lang \"en\"}]",
+            "[:div {:data-key ?k :data-hx-x ?v :aria-label ?l :role \"list\"}]",
+            "[:input {:type \"text\" :value ?v :placeholder ?p :tabindex 0}]",
+            "[:form {:accept-charset \"utf-8\"}]",
+            "[:div {:subject ?s :data-table ?t}]",
+            "[:tonk-notebook {:draft true :with [?b \"@\" ?r] :data-subject ?s}]",
+            "[:td {:colspan 2 :rowspan ?n}]",
         ] {
             assert!(read(text).is_ok(), "{text}: {:?}", read(text));
         }

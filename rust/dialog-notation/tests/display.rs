@@ -24,8 +24,8 @@ const TODOS: &str = r#"
 
 /// The rows of the maintainer's shape: one name, a definition per
 /// display told apart by a constant in the head. The terminal's row is
-/// `line`, which the HTML renderer's policy refuses and no `tui` policy is
-/// given for: each definition is read under its own display's.
+/// `line`, which the HTML renderer's policy refuses and the terminal's
+/// accepts: each definition is read under its own display's.
 ///
 /// The list is his, written once: `display: ?d` is a head term only the
 /// collecting read names, so it is a parameter the ask gives, and the
@@ -50,7 +50,7 @@ const VIEWS: &str = r#"
       (view ?page [:ol {:title ?name} ?rows]))"#;
 
 async fn opened() -> Result<Notebook> {
-    let mut notebook = Notebook::open().await?;
+    let mut notebook = Notebook::open_with(policies()).await?;
     let (_, diagnostics) = notebook.submit(&format!("{TODOS}\n{VIEWS}")).await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     let (_, diagnostics) = notebook
@@ -64,10 +64,16 @@ async fn opened() -> Result<Notebook> {
     Ok(notebook)
 }
 
+/// The policies of the two renderers: the page's, and a terminal's that
+/// accepts `[:line …]`.
+fn policies() -> dialog_notation::view::policy::Policies {
+    session::renderers()
+}
+
 /// The plan `asked` compiles to, or why it does not.
 fn plan_of(asked: &str) -> Result<Result<Plan, Error>> {
     let analysis = Analyzer::new()?
-        .with_policies(dialog_html::policies())
+        .with_policies(policies())
         .analyze(&parse(&format!("{TODOS}\n{VIEWS}\n{asked}"))?);
     if let Some(refused) = analysis
         .diagnostics
@@ -77,7 +83,7 @@ fn plan_of(asked: &str) -> Result<Result<Plan, Error>> {
         return Ok(Err(refused));
     }
     for tree in &analysis.analyzed {
-        match compile_with(tree, &dialog_html::policies()) {
+        match compile_with(tree, &policies()) {
             Ok(steps) => {
                 if let [Step::View(plan)] = steps.as_slice() {
                     return Ok(Ok((**plan).clone()));
