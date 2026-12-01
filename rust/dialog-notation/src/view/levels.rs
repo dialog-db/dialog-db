@@ -23,13 +23,10 @@
 
 use std::collections::BTreeMap;
 
-use dialog_corpus::Value;
-
 use super::mount::{
-    Broadcast, Chain, ChainId, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot,
-    RowKey,
+    Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
-use super::places::{Lands, PlaceError, Places};
+use super::places::{PlaceError, Places};
 use super::plan::Plan;
 use super::tree::{Chain as Instance, Maintainer, key_values};
 
@@ -46,39 +43,6 @@ struct Level {
     /// Each hole: its field, the place of the element it lands in, and
     /// how many places below the row's own that element stands.
     holes: Vec<(String, usize, usize)>,
-    /// Each attribute of the row's own element a hole fills, with the
-    /// hole's field.
-    attributes: Vec<(String, String)>,
-}
-
-/// A row that names a view to draw it by: its chain, its keys, the
-/// view's name and the subject it is opened for.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Named {
-    pub(crate) chain: ChainId,
-    pub(crate) keys: Vec<RowKey>,
-    pub(crate) view: String,
-    pub(crate) subject: Value,
-}
-
-/// The view a row names and the subject it is drawn for, where it names
-/// one: today, as the paged spike wrote it, an element whose `subject`
-/// and `data-view` attributes a row fills,
-/// `[:list-row {:subject ?r :data-view ?v}]`. How a row names its view
-/// is open with the facets (`design/views/facets.md`); this is the one
-/// place that reads it.
-fn names(level: &Level, holes: &Holes) -> Option<(String, Value)> {
-    let field = |attribute: &str| {
-        level
-            .attributes
-            .iter()
-            .find(|(name, _)| name == attribute)
-            .and_then(|(_, field)| holes.get(field).cloned().flatten())
-    };
-    match (field("data-view")?, field("subject")?) {
-        (Value::String(view), subject) => Some((view, subject)),
-        _ => None,
-    }
 }
 
 /// The per-level changes of one view, said from its maintainer.
@@ -128,20 +92,10 @@ impl Levels {
                         Ok((hole.field.clone(), at, hole.element.len()))
                     })
                     .collect::<Result<_, PlaceError>>()?;
-                let attributes = repeat
-                    .holes
-                    .iter()
-                    .filter(|hole| hole.element.is_empty())
-                    .filter_map(|hole| match &hole.lands {
-                        Lands::Attribute(name) => Some((name.clone(), hole.field.clone())),
-                        _ => None,
-                    })
-                    .collect();
                 line.push(Level {
                     place: repeat.place,
                     key: place.key.clone(),
                     holes,
-                    attributes,
                 });
                 depth += 1;
             }
@@ -213,31 +167,6 @@ impl Levels {
                 }))
             })
             .collect()
-    }
-
-    /// Every row last said that names a view to draw it by.
-    pub(crate) fn named(&self) -> Vec<Named> {
-        let mut found = Vec::new();
-        for (index, chain) in self.chains.iter().enumerate() {
-            let Some((_, rows)) = &self.held[index] else {
-                continue;
-            };
-            for (keys, holes) in rows {
-                let level = keys
-                    .len()
-                    .checked_sub(1)
-                    .and_then(|at| self.lines[index].get(at));
-                if let Some((view, subject)) = level.and_then(|level| names(level, holes)) {
-                    found.push(Named {
-                        chain: chain.id.clone(),
-                        keys: keys.clone(),
-                        view,
-                        subject,
-                    });
-                }
-            }
-        }
-        found
     }
 
     /// The rows of a chain as the tree stands.

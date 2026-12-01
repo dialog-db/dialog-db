@@ -219,47 +219,6 @@ pub enum Broadcast {
     Batch(LevelBatch),
     /// Everything the chain holds.
     Snapshot(LevelSnapshot),
-    /// A chain of a view a row names starts, hanging under that row:
-    /// declared before any broadcast of it in the frame.
-    Open(Opened),
-    /// A chain opened stops, with every row it holds.
-    Close(ChainId),
-    /// A row names a view that could not be opened for it.
-    Unresolved {
-        /// The chain the row is of.
-        chain: ChainId,
-        /// The row's keys, from the root down to its own.
-        keys: Vec<RowKey>,
-        /// Why.
-        error: ViewError,
-    },
-}
-
-/// A chain of a view a row names, opened under that row: the chain as
-/// the mount holds it, and which chain of which view it is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Opened {
-    /// The chain: its first `shared` levels are those of the row it
-    /// hangs under and of the view's own chains above it.
-    pub chain: Chain,
-    /// The view the row names.
-    pub view: String,
-    /// The chain of that view it is.
-    pub inner: ChainId,
-    /// How many levels stand above the view's root: a row at depth `d`
-    /// of the chain is of the view's level `d - offset`.
-    pub offset: usize,
-}
-
-/// Why a view a row names could not be opened for it.
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
-pub enum ViewError {
-    /// No view is known by that name.
-    #[error("no view is named {0}")]
-    Unknown(String),
-    /// The view is known, and could not be opened.
-    #[error("the view {0} could not be opened: {1}")]
-    Unopened(String, String),
 }
 
 /// Every broadcast of one poll, across chains: the unit the mount
@@ -301,14 +260,6 @@ pub enum Edit {
         /// The row.
         path: Path,
     },
-    /// A row names a view that could not be opened for it: it stands
-    /// with nothing drawn under it by that view.
-    Unresolved {
-        /// The row.
-        path: Path,
-        /// Why.
-        error: ViewError,
-    },
 }
 
 /// A frame, a chain or an edit that does not apply to what is held.
@@ -346,10 +297,6 @@ pub struct Mount {
     parents: Vec<Option<usize>>,
     held: Vec<Option<(u64, Option<Vec<u8>>)>>,
     rows: BTreeMap<Path, Holes>,
-    /// For each chain opened under a row, which chain of which view it
-    /// is, and whether it is open now; `None` for a chain the mount was
-    /// made with.
-    opened: Vec<Option<(Opened, bool)>>,
 }
 
 /// The paths at or under `path`, in order.
@@ -399,7 +346,6 @@ struct Plain {
     retracted: Vec<Path>,
     asserted: BTreeMap<Path, Holes>,
     sets: Vec<(Path, Holes)>,
-    unresolved: Vec<(Path, ViewError)>,
 }
 
 impl Mount {
@@ -421,7 +367,6 @@ impl Mount {
         }
         Ok(Self {
             held: vec![None; chains.len()],
-            opened: vec![None; chains.len()],
             chains,
             parents,
             rows: BTreeMap::new(),
@@ -436,52 +381,8 @@ impl Mount {
     fn chain(&self, id: &str) -> Result<usize, MountError> {
         self.chains
             .iter()
-            .zip(&self.opened)
-            .position(|(chain, opened)| {
-                chain.id == id && opened.as_ref().is_none_or(|(_, open)| *open)
-            })
+            .position(|chain| chain.id == id)
             .ok_or_else(|| MountError::UnknownChain(id.to_string()))
-    }
-
-    /// Which chain of which view a chain opened under a row is, by its
-    /// index among the mount's chains; `None` for a chain the mount was
-    /// made with.
-    pub fn opened(&self, chain: usize) -> Option<&Opened> {
-        self.opened.get(chain)?.as_ref().map(|(opened, _)| opened)
-    }
-
-    /// Take a chain opened under a row: a new one, or one closed before
-    /// under the same name, opened again.
-    fn open(&mut self, opened: Opened) -> Result<usize, MountError> {
-        let parent = match &opened.chain.parent {
-            Some(parent) => Some(self.chain(parent)?),
-            None => return Err(MountError::Hanging(opened.chain.id.clone())),
-        };
-        let again = self
-            .chains
-            .iter()
-            .zip(&self.opened)
-            .position(|(chain, held)| {
-                chain.id == opened.chain.id && matches!(held, Some((_, false)))
-            });
-        if again.is_none() && self.chains.iter().any(|chain| chain.id == opened.chain.id) {
-            return Err(MountError::Duplicate(Vec::new()));
-        }
-        let at = match again {
-            Some(at) => at,
-            None => {
-                self.chains.push(opened.chain.clone());
-                self.parents.push(parent);
-                self.held.push(None);
-                self.opened.push(None);
-                self.chains.len() - 1
-            }
-        };
-        self.chains[at] = opened.chain.clone();
-        self.parents[at] = parent;
-        self.held[at] = None;
-        self.opened[at] = Some((opened, true));
-        Ok(at)
     }
 
     /// The generation held of `chain`, if any.
@@ -563,44 +464,10 @@ impl Mount {
     /// one that names a row not held or holds one twice, is refused and
     /// changes nothing.
     pub fn apply(&mut self, frame: Frame) -> Result<Vec<Edit>, MountError> {
-        let chains = (
-            self.chains.clone(),
-            self.parents.clone(),
-            self.held.clone(),
-            self.opened.clone(),
-        );
-        let applied = self.applied(frame);
-        if applied.is_err() {
-            (self.chains, self.parents, self.held, self.opened) = chains;
-        }
-        applied
-    }
-
-    fn applied(&mut self, frame: Frame) -> Result<Vec<Edit>, MountError> {
-        let mut plain = Plain::default();
-        for broadcast in &frame {
-            if let Broadcast::Open(opened) = broadcast {
-                self.open(opened.clone())?;
-            }
-        }
         let mut held = self.held.clone();
+        let mut plain = Plain::default();
         for broadcast in frame {
             match broadcast {
-                Broadcast::Open(_) => {}
-                Broadcast::Close(id) => {
-                    let chain = self.chain(&id)?;
-                    plain.retracted.extend(self.owned_under(chain, &[]));
-                    if let Some(slot) = held.get_mut(chain) {
-                        *slot = None;
-                    }
-                    if let Some(Some((_, open))) = self.opened.get_mut(chain) {
-                        *open = false;
-                    }
-                }
-                Broadcast::Unresolved { chain, keys, error } => {
-                    let chain = self.chain(&chain)?;
-                    plain.unresolved.push((self.path(chain, &keys), error));
-                }
                 Broadcast::Batch(batch) => {
                     let chain = self.chain(&batch.chain)?;
                     let generation = held.get(chain).cloned().flatten().map(|(at, _)| at);
@@ -712,7 +579,6 @@ impl Mount {
             retracted,
             asserted,
             sets,
-            unresolved,
         } = plain;
         let mut rows = self.rows.clone();
         let mut gone: BTreeMap<Path, Holes> = BTreeMap::new();
@@ -781,21 +647,11 @@ impl Mount {
 
         let mut edits = Vec::new();
         let mut removed: Vec<&Path> = Vec::new();
-        // A row removed that holds a row moved out of it goes after the
-        // move, so the moved row is there to move.
-        let mut late: Vec<Edit> = Vec::new();
         for path in &retracted {
             // A row under one already removed went with it.
             let under = removed.iter().any(|top| path.starts_with(top));
             if !carried.contains(path) && !under {
-                let holds_moved = carried
-                    .iter()
-                    .any(|from| from.starts_with(path) && *from != path);
-                let remove = Edit::Remove { path: path.clone() };
-                match holds_moved && !asserted.contains_key(path) {
-                    true => late.push(remove),
-                    false => edits.push(remove),
-                }
+                edits.push(Edit::Remove { path: path.clone() });
                 removed.push(path);
             }
         }
@@ -823,15 +679,8 @@ impl Mount {
                 }),
             }
         }
-        edits.extend(late);
         for (path, holes) in sets {
             edits.push(Edit::Set { path, holes });
-        }
-        for (path, error) in unresolved {
-            if !rows.contains_key(&path) {
-                return Err(MountError::Missing(path));
-            }
-            edits.push(Edit::Unresolved { path, error });
         }
         self.rows = rows;
         Ok(edits)
@@ -973,13 +822,6 @@ impl TextLog {
                         self.rows.remove(&held);
                     }
                     self.lines.push(format!("remove {}", path_text(path)));
-                }
-                Edit::Unresolved { path, error } => {
-                    if !self.rows.contains_key(path) {
-                        return Err(MountError::Missing(path.clone()));
-                    }
-                    self.lines
-                        .push(format!("unresolved {}: {error}", path_text(path)));
                 }
             }
         }
