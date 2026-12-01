@@ -33,7 +33,7 @@ use dialog_query::attribute::expression::DynamicAttributeExpression;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::types::Any;
-use dialog_query::{ConceptDescriptor, ConceptQuery, Parameters, Term};
+use dialog_query::{ConceptConclusion, ConceptDescriptor, ConceptQuery, Parameters, Term};
 use serde_json::{Value as Json, json};
 
 /// Blocks in the notebook.
@@ -65,7 +65,6 @@ enum Held {
     Staged,
 }
 
-/// The facts of the module docs, as statements.
 /// A fact of the module docs.
 type Statement = DynamicAttributeExpression<dialog_query::Relation, Entity, Entity>;
 
@@ -90,12 +89,12 @@ fn facts() -> Result<Vec<Statement>> {
     Ok(facts)
 }
 
-/// The answers to `doc.slot` with the facts held as `held`.
+/// The keys `doc.slot` answers with the facts held as `held`.
 async fn answers<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     held: Held,
-) -> Result<usize> {
+) -> Result<Vec<String>> {
     let repository = test_repo(session, peer).await;
     let branch: Branch = repository.branch("main").open().perform(session).await?;
     let rule = serde_json::from_value::<DeductiveRuleDescriptor>(json!({
@@ -160,20 +159,29 @@ async fn answers<S: PeerSpace>(
                 .perform(session)
                 .try_vec()
                 .await?;
-            return Ok(answers.len());
+            return keys(&answers);
         }
     }
     let mut subscription = branch.subscribe(query);
     subscription.poll(session).await?;
-    Ok(subscription.results().len())
+    keys(subscription.results())
+}
+
+/// The `key` of each answer.
+fn keys(answers: &[ConceptConclusion]) -> Result<Vec<String>> {
+    Ok(answers
+        .iter()
+        .map(|answer| answer.get::<String>("key"))
+        .collect::<Result<_, _>>()?)
 }
 
 async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     for held in [Held::Committed, Held::Overlay, Held::Staged] {
         let answered = answers(session, peer, held).await;
         assert!(
-            matches!(answered, Ok(1)),
-            "the pinned block sits at one position, the facts {held:?}: {answered:?}"
+            matches!(&answered, Ok(keys) if keys == &[format!("N{PINNED:05}")]),
+            "the pinned block sits at its one position in the pin's notebook, the \
+             facts {held:?}: {answered:?}"
         );
     }
     Ok(())

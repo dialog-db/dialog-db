@@ -1857,4 +1857,72 @@ mod tests {
             .unwrap();
         assert!(line.rules().is_some(), "a tombstone over a rule fact names");
     }
+
+    /// A store holding `facts`.
+    fn holding(facts: &[Fact]) -> Facts {
+        let mut held = Facts::default();
+        for fact in facts {
+            held.insert(fact.clone());
+        }
+        held
+    }
+
+    /// An exact entity and an exact value with the attribute free: the
+    /// entity's range holds its other attributes' entries between the
+    /// value's bounds, and the scan answers only the entry the selector
+    /// admits.
+    #[dialog_common::test]
+    fn it_checks_a_value_behind_a_free_attribute_entry_by_entry() {
+        let held = holding(&[
+            fact("id:a", "doc/a", "x"),
+            fact("id:a", "doc/b", "y"),
+            fact("id:a", "doc/c", "x"),
+            fact("id:b", "doc/a", "x"),
+        ]);
+        let selector = Selector::new()
+            .of("id:a".parse().expect("entity"))
+            .is(Value::String("x".into()));
+        assert!(!range_is_exact(&selector), "the attribute stands between");
+        let mut answered: Vec<(String, String)> = held
+            .scan(&selector)
+            .into_iter()
+            .map(|fact| (fact.of.to_string(), fact.the.to_string()))
+            .collect();
+        answered.sort();
+        assert_eq!(
+            answered,
+            vec![
+                ("id:a".to_string(), "doc/a".to_string()),
+                ("id:a".to_string(), "doc/c".to_string()),
+            ],
+            "the entity's entry of another value is not answered"
+        );
+    }
+
+    /// A value bound reads the value index, whose range spans every
+    /// attribute: an entry of another attribute inside the bounds is
+    /// not answered.
+    #[dialog_common::test]
+    fn it_checks_a_value_bound_entry_by_entry() {
+        let held = holding(&[
+            fact("id:a", "doc/a", "m"),
+            fact("id:b", "doc/b", "m"),
+            fact("id:c", "doc/a", "z"),
+        ]);
+        let selector = Selector::new()
+            .the("doc/a".parse().expect("attribute"))
+            .is_at_least(Value::String("k".into()))
+            .is_at_most(Value::String("p".into()));
+        assert!(!range_is_exact(&selector), "a bound is no exact component");
+        let answered: Vec<(String, String)> = held
+            .scan(&selector)
+            .into_iter()
+            .map(|fact| (fact.of.to_string(), fact.the.to_string()))
+            .collect();
+        assert_eq!(
+            answered,
+            vec![("id:a".to_string(), "doc/a".to_string())],
+            "the other attribute's entry inside the bounds is not answered"
+        );
+    }
 }
