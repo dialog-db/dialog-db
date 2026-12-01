@@ -306,3 +306,145 @@ async fn it_reads_no_more_for_a_move_in_a_larger_notebook_on_a_filesystem_branch
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     scenario(&session, &peer, "filesystem").await
 }
+
+/// Every `doc.block/next` the branch holds, as `(block, next)` pairs in
+/// the order of the blocks.
+async fn links<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    branch: &Branch,
+) -> Result<Vec<(dialog_corpus::Entity, Value)>> {
+    let selector = Selector::new().the("doc.block/next".parse()?);
+    let facts: Vec<_> = branch
+        .claims()
+        .select(selector)
+        .perform(session)
+        .await?
+        .map(|item| item.and_then(|view| view.to_owned()))
+        .try_collect()
+        .await?;
+    let mut links: Vec<_> = facts.into_iter().map(|fact| (fact.of, fact.is)).collect();
+    links.sort_by_key(|(of, _)| of.to_string());
+    Ok(links)
+}
+
+/// The links of a list of blocks `0..=last`, each naming the one after.
+fn chain(last: usize) -> Result<Vec<(dialog_corpus::Entity, Value)>> {
+    let mut links = (1..=last)
+        .map(|at| Ok((block(at - 1)?, Value::Entity(block(at)?))))
+        .collect::<Result<Vec<_>>>()?;
+    links.sort_by_key(|(of, _)| of.to_string());
+    Ok(links)
+}
+
+/// What the insert rule concludes, at 128 blocks: an insert by command
+/// in a commit of its own, and an insert dispatched in the same commit
+/// as a move that writes `doc.block/next`. The second is the round the
+/// skip decides on: the rule is evaluated whole because the relation it
+/// reads changed, and the command has a row, so the rule must conclude.
+/// The rows are the whole relation, which is what main concludes too.
+async fn conclusions<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    const SIZE: usize = 128;
+    let repository: Repository<Credential> = test_repo(session, peer).await;
+    let branch: Branch = repository.branch("main").open().perform(session).await?;
+    let notebook: dialog_corpus::Entity = "notebook:1".parse()?;
+
+    let mut transaction = branch
+        .transaction()
+        .assert(reach_first()?)
+        .assert(reach_next()?)
+        .assert(insert_after()?)
+        .assert(transient_insert()?)
+        .assert(
+            dialog_query::the!("doc.notebook/first")
+                .of(notebook)
+                .is(block(0)?),
+        );
+    for at in 1..SIZE {
+        transaction = transaction.assert(
+            dialog_query::the!("doc.block/next")
+                .of(block(at - 1)?)
+                .is(block(at)?),
+        );
+    }
+    transaction.commit().publish().perform(session).await?;
+    branch.refresh(session).await?;
+
+    // An insert by command, in a commit of its own.
+    let command: dialog_corpus::Entity = "cmd:1".parse()?;
+    branch
+        .transaction()
+        .dispatch(
+            dialog_query::the!("cmd.insert/after")
+                .of(command.clone())
+                .is(block(SIZE - 1)?),
+        )
+        .dispatch(
+            dialog_query::the!("cmd.insert/block")
+                .of(command)
+                .is(block(SIZE)?),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    assert_eq!(
+        links(session, &branch).await?,
+        chain(SIZE)?,
+        "an insert by command links one block after the last"
+    );
+
+    // A move and an insert in one commit: the move links a block after
+    // the last, and the command inserts one after a block already
+    // reached.
+    let command: dialog_corpus::Entity = "cmd:2".parse()?;
+    branch
+        .transaction()
+        .assert(
+            dialog_query::the!("doc.block/next")
+                .of(block(SIZE)?)
+                .is(block(SIZE + 1)?),
+        )
+        .dispatch(
+            dialog_query::the!("cmd.insert/after")
+                .of(command.clone())
+                .is(block(SIZE + 1)?),
+        )
+        .dispatch(
+            dialog_query::the!("cmd.insert/block")
+                .of(command)
+                .is(block(SIZE + 2)?),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    assert_eq!(
+        links(session, &branch).await?,
+        chain(SIZE + 2)?,
+        "an insert beside a move concludes as one in a commit of its own"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_concludes_an_insert_beside_a_move_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    conclusions(&session, &peer).await
+}
+
+/// On the filesystem provider.
+///
+/// Native only, as the filesystem provider is: the web run of
+/// `it_concludes_an_insert_beside_a_move_on_a_volatile_branch` pins the
+/// same conclusions there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_concludes_an_insert_beside_a_move_on_a_filesystem_branch() -> Result<()> {
+    use crate::helpers::filesystem_session_with_peer;
+
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    conclusions(&session, &peer).await
+}
