@@ -510,6 +510,38 @@ async fn it_follows_the_definitions_a_resolver_reads() -> Result<()> {
     Ok(())
 }
 
+/// A premise query holding a resolver premise is not maintained, though
+/// it names its entity: a resolver reads through the environment, where a
+/// changed fact cannot be bound into it to find the rows it moves. A
+/// commit that touches what it read evaluates it again whole.
+#[dialog_common::test]
+async fn it_evaluates_a_premise_query_holding_a_resolver_again_whole() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let analyzer = Arc::new(Defined::default());
+    supply_analyze(&session, analyzer.clone());
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let a: Entity = "id:a".parse()?;
+    write(&branch, &session, the!("note/text"), &a, "hi").await?;
+    let query = PremiseQuery::new(vec![texts(), analyze_premise()?], ["out"])?.this("this")?;
+    let mut subscription = branch.subscribe(query);
+    subscription.poll(&session).await?.expect("initial");
+    assert_eq!(subscription.recomputes(), 1);
+
+    write(&branch, &session, the!("def/name"), &"id:d".parse()?, "hi").await?;
+    subscription
+        .poll(&session)
+        .await?
+        .expect("a definition it read changed");
+    assert_eq!(
+        subscription.recomputes(),
+        2,
+        "a resolver premise is evaluated again whole"
+    );
+    assert_eq!(subscription.maintenances(), 0);
+    Ok(())
+}
+
 /// `notation/analyze` takes a document's forms at once, so what it says
 /// of one form can depend on the others; each row says which form it is
 /// about, by its place in the list, from zero, as `notation/read`'s `at`
@@ -753,6 +785,61 @@ async fn it_fails_a_query_whose_reader_leaves_an_output_out() -> Result<()> {
         matches!(&answered, Err(EvaluationError::MissingOutput { formula, cell })
             if formula == "notation/read" && cell == "tree"),
         "{answered:?}"
+    );
+    Ok(())
+}
+
+/// A premise query gives the bindings each of its rows was realized
+/// from, so a standing fold can fold over it: each selected variable
+/// bound to its value, one the row binds to no value (an optional field
+/// the entity has no claim of) bound absent, and the `this` variable to
+/// the row's entity. It says it binds exactly those.
+#[dialog_common::test]
+async fn it_gives_the_bindings_of_a_premise_row() -> Result<()> {
+    use dialog_query::Application as _;
+    use dialog_query::selection::Binding;
+    use dialog_query::types::Any;
+
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let a: Entity = "id:a".parse()?;
+    write(&branch, &session, the!("note/text"), &a, "hello").await?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    terms.insert("tag".into(), Term::var("tag"));
+    let note = Premise::Assert(Proposition::Concept(ConceptQuery {
+        predicate: serde_json::from_value(serde_json::json!({
+            "with": {
+                "text": { "the": "note/text", "as": "text:" },
+                "tag": { "the": "note/tag", "as": "text:", "optional": true }
+            }
+        }))?,
+        terms,
+    }));
+    let query = PremiseQuery::new(vec![note], ["text", "tag"])?.this("this")?;
+    assert_eq!(query.binds(), Some(vec!["text", "tag", "this"]));
+    let rows = branch
+        .query()
+        .select(query.clone())
+        .perform(&session)
+        .try_vec()
+        .await?;
+    let [row] = rows.as_slice() else {
+        anyhow::bail!("one row, got {rows:?}");
+    };
+    let bindings = query
+        .bindings(row)
+        .ok_or_else(|| anyhow::anyhow!("a premise row gives its bindings"))?;
+    assert_eq!(
+        bindings.lookup(&Term::<Any>::var("text"))?,
+        Binding::Present(text("hello"))
+    );
+    assert_eq!(bindings.lookup(&Term::<Any>::var("tag"))?, Binding::Absent);
+    assert_eq!(
+        bindings.lookup(&Term::<Any>::var("this"))?,
+        Binding::Present(Value::Entity(a))
     );
     Ok(())
 }

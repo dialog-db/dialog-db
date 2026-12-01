@@ -56,11 +56,12 @@ use crate::negation::Negation;
 use crate::planner::Planner;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::query::{Body, about_head};
 use crate::rule::deductive::DeductiveRule;
 use crate::selection::{Binding, Match};
 use crate::source::SelectRules;
 use crate::term::Term;
-use crate::types::{Any, Typed};
+use crate::types::Any;
 use crate::{Entity, Environment, Value};
 
 /// The attributes the rules reachable from a concept read as
@@ -105,10 +106,41 @@ pub async fn elected_attributes<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    elected(None, vec![concept.clone()], env).await
+}
+
+/// [`elected_attributes`] for a body asked with no rule: the attributes
+/// its own premises read as single-valued, and those of the rules its
+/// concept premises reach.
+pub async fn elected_attributes_of_body<'a, Env>(
+    body: Body<'_>,
+    env: &'a Env,
+) -> Result<Elected, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    elected(Some(body), Vec::new(), env).await
+}
+
+/// The attributes read as single-valued by `body`, when there is one, and
+/// by the rules reachable from it and from `queue`.
+async fn elected<'a, Env>(
+    body: Option<Body<'_>>,
+    mut queue: Vec<ConceptDescriptor>,
+    env: &'a Env,
+) -> Result<Elected, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
     let mut attributes = Vec::new();
     let mut joins = false;
     let mut seen = BTreeSet::new();
-    let mut queue = vec![concept.clone()];
+    if let Some(body) = body {
+        joins |= !reads_only(body.premises(), body.head());
+        if let Some(elected) = note_elected(body.premises(), joins, &mut attributes, &mut queue) {
+            return Ok(elected);
+        }
+    }
     while let Some(descriptor) = queue.pop() {
         if !seen.insert(descriptor.this()) {
             continue;
@@ -117,42 +149,13 @@ where
         joins |= bundle.recursion().is_some();
         for rule in bundle.rules() {
             joins |= !reads_only_this(rule);
-            for premise in rule.analysis().premises() {
-                let (the, cardinality) = match premise {
-                    Premise::Assert(Proposition::Attribute(query)) => {
-                        (query.the(), query.cardinality())
-                    }
-                    Premise::Assert(Proposition::OptionalAttribute(query)) => {
-                        (query.query().the(), query.query().cardinality())
-                    }
-                    Premise::Unless(Negation(Proposition::Attribute(query))) => {
-                        (query.the(), query.cardinality())
-                    }
-                    _ => {
-                        if let Some((query, _)) = concept_premise(premise) {
-                            queue.push(query.predicate.clone());
-                        }
-                        continue;
-                    }
-                };
-                if cardinality != Cardinality::One {
-                    continue;
-                }
-                match the.as_constant() {
-                    Some(value) => {
-                        if !attributes.contains(value) {
-                            attributes.push(value.clone());
-                        }
-                    }
-                    None => {
-                        attributes.clear();
-                        return Ok(if joins {
-                            Elected::Any
-                        } else {
-                            Elected::Of(attributes)
-                        });
-                    }
-                }
+            if let Some(elected) = note_elected(
+                &rule.analysis().premises,
+                joins,
+                &mut attributes,
+                &mut queue,
+            ) {
+                return Ok(elected);
             }
         }
     }
@@ -160,6 +163,54 @@ where
         attributes.clear();
     }
     Ok(Elected::Of(attributes))
+}
+
+/// Note the attributes `premises` read as single-valued into
+/// `attributes`, and queue the concepts they apply. A premise reading a
+/// variable attribute as single-valued ends the search: any cell may be
+/// read that way, which it answers, as what `joins` makes of it.
+fn note_elected(
+    premises: &[Premise],
+    joins: bool,
+    attributes: &mut Vec<Value>,
+    queue: &mut Vec<ConceptDescriptor>,
+) -> Option<Elected> {
+    for premise in premises {
+        let (the, cardinality) = match premise {
+            Premise::Assert(Proposition::Attribute(query)) => (query.the(), query.cardinality()),
+            Premise::Assert(Proposition::OptionalAttribute(query)) => {
+                (query.query().the(), query.query().cardinality())
+            }
+            Premise::Unless(Negation(Proposition::Attribute(query))) => {
+                (query.the(), query.cardinality())
+            }
+            _ => {
+                if let Some((query, _)) = concept_premise(premise) {
+                    queue.push(query.predicate.clone());
+                }
+                continue;
+            }
+        };
+        if cardinality != Cardinality::One {
+            continue;
+        }
+        match the.as_constant() {
+            Some(value) => {
+                if !attributes.contains(value) {
+                    attributes.push(value.clone());
+                }
+            }
+            None => {
+                attributes.clear();
+                return Some(if joins {
+                    Elected::Any
+                } else {
+                    Elected::Of(Vec::new())
+                });
+            }
+        }
+    }
+    None
 }
 
 /// Whether every premise of `rule` is about the entity it derives:
@@ -170,21 +221,20 @@ where
 /// which [`elected_attributes`] checks as it reaches them. Wider than
 /// the analysis's entity-local, which admits no concept premise.
 fn reads_only_this(rule: &DeductiveRule) -> bool {
-    fn is_this<T: Typed>(term: &Term<T>) -> bool {
-        matches!(term, Term::Variable { name: Some(name), .. } if &**name == "this")
-    }
-    rule.analysis().is_entity_local()
-        || rule.analysis().premises().all(|premise| match premise {
-            Premise::Assert(Proposition::Attribute(query)) => is_this(query.of()),
-            Premise::Assert(Proposition::OptionalAttribute(query)) => is_this(query.of()),
-            Premise::Unless(Negation(Proposition::Attribute(query))) => is_this(query.of()),
-            Premise::Assert(Proposition::Constraint(_)) => true,
-            Premise::Assert(Proposition::Formula(_)) => true,
-            Premise::Unless(Negation(Proposition::Constraint(_))) => true,
-            _ => concept_premise(premise)
+    rule.analysis().is_entity_local() || reads_only(&rule.analysis().premises, "this")
+}
+
+/// Whether every premise of a body is about the entity `head` binds, as
+/// [`reads_only_this`] asks of a rule.
+fn reads_only(premises: &[Premise], head: &str) -> bool {
+    premises.iter().all(|premise| {
+        about_head(premise, head)
+            || concept_premise(premise)
                 .and_then(|(query, _)| query.terms.get("this"))
-                .is_some_and(is_this),
-        })
+                .is_some_and(
+                    |term| matches!(term, Term::Variable { name: Some(name), .. } if &**name == head),
+                )
+    })
 }
 
 /// Which of the two states around a change something exists in.
@@ -304,7 +354,56 @@ where
 {
     let root = concept.this();
     let states = States { before, after };
-    let changes: Vec<Change<'_>> = asserted
+    let changes = changes_of(asserted, retracted);
+    let Some(mut affected) = reached(vec![concept.clone()], &changes, &states).await? else {
+        return Ok(None);
+    };
+    Ok(affected.remove(&root).map(Heads::into_union))
+}
+
+/// The head entities of a body asked with no rule
+/// ([`Application::body`](crate::query::Application::body)) that the
+/// changed facts can affect, or `None` when the set cannot be bounded, as
+/// [`affected_entities`] finds them for a concept: the concepts its
+/// concept premises apply are resolved and their affected heads computed
+/// bottom-up, and the body's own heads are found as an entity-local
+/// rule's are, or by the delta join a rule that reads other entities
+/// takes, with the body's head variable in the place of `?this`.
+pub async fn affected_by_body<'a, Env, Before>(
+    body: Body<'_>,
+    asserted: &[Fact],
+    retracted: &[Fact],
+    after: &'a Env,
+    before: Before,
+) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+    Before: Fn() -> Option<&'a Env> + ConditionalSync,
+{
+    let states = States { before, after };
+    let changes = changes_of(asserted, retracted);
+    let targets: Vec<ConceptDescriptor> = body
+        .premises()
+        .iter()
+        .filter_map(concept_premise)
+        .map(|(query, _)| query.predicate.clone())
+        .collect();
+    let Some(affected) = reached(targets, &changes, &states).await? else {
+        return Ok(None);
+    };
+    if body.is_entity_local() {
+        let mut heads = Heads::default();
+        local_heads(body.premises(), &changes, &mut heads);
+        return Ok(Some(heads.into_union()));
+    }
+    Ok(body_heads(body, &changes, &affected, &states)
+        .await?
+        .map(Heads::into_union))
+}
+
+/// The changed facts, each with the side it is readable on.
+fn changes_of<'f>(asserted: &'f [Fact], retracted: &'f [Fact]) -> Vec<Change<'f>> {
+    asserted
         .iter()
         .map(|fact| Change {
             fact,
@@ -314,27 +413,39 @@ where
             fact,
             exists: Side::Before,
         }))
-        .collect();
+        .collect()
+}
 
+/// The candidate heads of every concept reachable from `roots`, by
+/// concept, or `None` when the set cannot be bounded.
+///
+/// Nested concept premises are followed to arbitrary depth: the
+/// reachable concepts form an acyclic graph (recursion anywhere in it
+/// returns `None`), each is resolved once, and affected sets are
+/// computed bottom-up, so a target's affected heads feed the premises
+/// that apply it.
+async fn reached<'a, Env, Before>(
+    roots: Vec<ConceptDescriptor>,
+    changes: &[Change<'_>],
+    states: &States<'a, Env, Before>,
+) -> Result<Option<HashMap<Entity, Heads>>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+    Before: Fn() -> Option<&'a Env> + ConditionalSync,
+{
     // Collect the reachable concepts and their resolved rules.
     let mut rules_of: HashMap<Entity, Vec<DeductiveRule>> = HashMap::new();
     let mut targets_of: HashMap<Entity, BTreeSet<Entity>> = HashMap::new();
-    let mut queue = vec![concept.clone()];
+    let mut queue = roots;
     while let Some(descriptor) = queue.pop() {
         let entity = descriptor.this();
         if rules_of.contains_key(&entity) {
             continue;
         }
-        let bundle = Provider::<SelectRules>::execute(after, descriptor).await?;
+        let bundle = Provider::<SelectRules>::execute(states.after, descriptor).await?;
         if bundle.recursion().is_some() {
             return Ok(None);
         }
-        // A reducing rule folds each group of its body's rows, and a
-        // group is keyed by the head entity: a group's row moves only
-        // when a row of the body for that entity appears or goes. So
-        // the entities whose body rows a change touches, on either
-        // side, bound what the fold can change, as they do for a plain
-        // rule, and re-deriving one of them folds its group again.
         let rules: Vec<DeductiveRule> = bundle.rules().cloned().collect();
         let mut targets = BTreeSet::new();
         for rule in &rules {
@@ -372,23 +483,10 @@ where
             let mut heads = Heads::default();
             for rule in &rules_of[entity] {
                 if rule.analysis().is_entity_local() {
-                    // A change to E's facts only affects E's rows, and
-                    // only under an attribute the rule reads: a change
-                    // under one it never reads leaves its rows for E as
-                    // they were. Every target an entity-local rule has
-                    // is a concept selecting stored attributes, so this
-                    // is what keeps a change to one concept's facts
-                    // from being joined through every other.
-                    for change in &changes {
-                        for bind in reading_attribute(rule, change.fact) {
-                            for side in bind.sides(change.exists) {
-                                heads.on(side).insert(change.fact.of.clone());
-                            }
-                        }
-                    }
+                    local_heads(&rule.analysis().premises, changes, &mut heads);
                     continue;
                 }
-                match rule_heads(rule, &changes, &affected, &states).await? {
+                match body_heads(Body::of(rule), changes, &affected, states).await? {
                     Some(found) => {
                         heads.before.extend(found.before);
                         heads.after.extend(found.after);
@@ -400,8 +498,23 @@ where
         }
         pending.retain(|entity| !ready.contains(entity));
     }
+    Ok(Some(affected))
+}
 
-    Ok(affected.remove(&root).map(Heads::into_union))
+/// The heads an entity-local body's changes reach: a change to E's facts
+/// only affects E's rows, and only under an attribute the body reads: a
+/// change under one it never reads leaves its rows for E as they were.
+/// Every target an entity-local rule has is a concept selecting stored
+/// attributes, so this is what keeps a change to one concept's facts
+/// from being joined through every other.
+fn local_heads(premises: &[Premise], changes: &[Change<'_>], heads: &mut Heads) {
+    for change in changes {
+        for bind in reading_attribute(premises, change.fact) {
+            for side in bind.sides(change.exists) {
+                heads.on(side).insert(change.fact.of.clone());
+            }
+        }
+    }
 }
 
 /// How a changed fact reaches the derivations through an attribute
@@ -468,11 +581,11 @@ fn attribute_premise(premise: &Premise) -> Option<Slots<'_>> {
 /// `fact` — one naming it, or one over a variable attribute, which
 /// reads any — each as how the fact binds into it.
 fn reading_attribute<'r>(
-    rule: &'r DeductiveRule,
+    premises: &'r [Premise],
     fact: &'r Fact,
 ) -> impl Iterator<Item = Bind> + 'r {
     let attribute = Value::from(Relation::from(fact.the.clone()));
-    rule.analysis().premises().filter_map(move |premise| {
+    premises.iter().filter_map(move |premise| {
         let slots = attribute_premise(premise)?;
         slots
             .the
@@ -491,14 +604,14 @@ fn concept_premise(premise: &Premise) -> Option<(&ConceptQuery, bool)> {
     }
 }
 
-/// The candidate head entities one non-local rule can produce or
-/// retract given the changed facts: per premise, bind what the
-/// change can match and join the remaining premises sideways, on
-/// the side the derivation through that premise holds. Concept
-/// premises bind their `this` slot from the target's
+/// The candidate head entities one non-local body (a rule's, or one
+/// asked with no rule) can produce or retract given the changed facts:
+/// per premise, bind what the change can match and join the remaining
+/// premises sideways, on the side the derivation through that premise
+/// holds. Concept premises bind their `this` slot from the target's
 /// already-computed affected heads, side by side.
-async fn rule_heads<'a, Env, Before>(
-    rule: &DeductiveRule,
+async fn body_heads<'a, Env, Before>(
+    body: Body<'_>,
     changes: &[Change<'_>],
     affected: &HashMap<Entity, Heads>,
     states: &States<'a, Env, Before>,
@@ -507,7 +620,7 @@ where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
-    let premises = &rule.analysis().premises;
+    let premises = body.premises();
     let mut heads = Heads::default();
 
     for premise in premises {
@@ -553,7 +666,7 @@ where
                     let Some(env) = states.on(side) else {
                         return Ok(None);
                     };
-                    match sideways_heads(premises, matched.clone(), &scope, rule, env).await? {
+                    match sideways_heads(body, matched.clone(), &scope, env).await? {
                         Some(found) => heads.on(side).extend(found),
                         None => return Ok(None),
                     }
@@ -591,7 +704,7 @@ where
                     let Some(env) = states.on(side) else {
                         return Ok(None);
                     };
-                    match sideways_heads(premises, matched, &scope, rule, env).await? {
+                    match sideways_heads(body, matched, &scope, env).await? {
                         Some(found) => heads.on(side).extend(found),
                         None => return Ok(None),
                     }
@@ -629,29 +742,28 @@ fn bind_slot(
     }
 }
 
-/// Join the rule's premises against the bound match and project the
-/// head (`?this`) of every result. The premise the change was bound
+/// Join the body's premises against the bound match and project the
+/// head (the body's head variable, `?this` for a rule) of every result. The premise the change was bound
 /// into is joined like the rest: what the change bound seeds it, and
 /// reading it again on this side binds whatever else it binds.
 /// `None` when the join cannot be planned from these bindings or a
 /// result leaves the head unbound — the caller falls back.
 async fn sideways_heads<'a, Env>(
-    premises: &[Premise],
+    body: Body<'_>,
     matched: Match,
     scope: &Environment,
-    rule: &DeductiveRule,
     env: &'a Env,
 ) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
+    let head = Term::<Any>::var(body.head());
     // The head may already be bound by the source premise itself.
-    if let Ok(Binding::Present(Value::Entity(entity))) = matched.lookup(&Term::<Any>::var("this")) {
+    if let Ok(Binding::Present(Value::Entity(entity))) = matched.lookup(&head) {
         return Ok(Some(BTreeSet::from([entity])));
     }
 
-    let Ok(plan) =
-        Planner::with_types(premises.to_vec(), rule.analysis().types.clone()).plan(scope)
+    let Ok(plan) = Planner::with_types(body.premises().to_vec(), body.types().clone()).plan(scope)
     else {
         return Ok(None);
     };
@@ -659,7 +771,7 @@ where
     let mut heads = BTreeSet::new();
     let results: Vec<Match> = plan.evaluate(matched.seed(), env).try_collect().await?;
     for result in results {
-        match result.lookup(&Term::<Any>::var("this")) {
+        match result.lookup(&head) {
             Ok(Binding::Present(Value::Entity(entity))) => {
                 heads.insert(entity);
             }

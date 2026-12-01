@@ -1,25 +1,35 @@
 //! A query of premises: what a rule's body is, asked with no rule.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::Entity;
+use futures_util::StreamExt as _;
 
 use crate::Value;
 use crate::concept::Conclusion;
 use crate::corpus::Type as ValueType;
 use crate::environment::Environment;
 use crate::error::{EvaluationError, TypeError};
+use crate::negation::Negation;
+use crate::pattern;
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
+use crate::proposition::Proposition;
+use crate::rule::types::TypeEnv;
 use crate::selection::{self, Match};
+use crate::term::Term;
+use crate::types::Any;
+use serde::ser::SerializeStruct as _;
+use serde::{Serialize, Serializer};
 
-use super::Application;
+use super::{Application, Body, Restriction};
 
 /// The entity every row of a [`PremiseQuery`] with no entity of its own
 /// stands for, as a fold's row with no entity among its groups does.
 /// What keeps a subscription's rows indexes them by an entity; a premise
-/// query is never restricted to one, so they all share this one.
+/// query that names none is never restricted to one, so they all share
+/// this one.
 ///
 /// It cannot be taken for an entity a user's facts hold: it is never
 /// written, read or joined, only the key of the rows of one query in the
@@ -37,14 +47,40 @@ const UNKEYED: &str = "premises:";
 /// It is where a formula or resolver the engine declares and a crate of
 /// dialog's own supplies ([`crate::supplied`]) is asked, since no rule
 /// may hold one. It is planned when it is built, so a premise it cannot
-/// plan, or a selected variable no premise binds, is refused then. A
-/// subscription over it evaluates it again whenever what its premises
-/// read changes: it is never restricted to one entity.
+/// plan, or a selected variable no premise binds, is refused then.
+///
+/// A subscription over one that names its entity is maintained as the
+/// rule its body is: a change re-derives the entities it reaches, found
+/// over the premises as they are found over a rule's
+/// ([`Application::body`]), each by the query restricted to that entity.
+/// One that names no entity, or holds a resolver premise (a resolver
+/// reads through the environment, where a change cannot be bound into
+/// it), is evaluated again whole whenever what its premises read changes.
 #[derive(Clone, Debug)]
 pub struct PremiseQuery {
     plan: Arc<Conjunction>,
+    premises: Arc<Vec<Premise>>,
+    types: Arc<TypeEnv>,
     this: Option<String>,
     select: Vec<String>,
+    /// What a [restriction](Application::restrict) pins: `this` bound to
+    /// one entity, with the plan made for it bound.
+    pinned: Option<Pinned>,
+    /// The premises planned with `this` bound: planned by the first
+    /// restriction and shared by every other, since each binds the same
+    /// variable. `None` inside when they cannot be planned so.
+    scoped: Arc<OnceLock<Option<Arc<Conjunction>>>>,
+}
+
+/// A [`PremiseQuery`] restricted to one entity: its `this` variable, the
+/// entity it is bound to, and the premises planned with it bound. The
+/// plan is held with the pin, so a pinned query always runs the plan made
+/// for it.
+#[derive(Clone, Debug)]
+struct Pinned {
+    this: Term<Any>,
+    entity: Entity,
+    plan: Arc<Conjunction>,
 }
 
 impl PremiseQuery {
@@ -54,11 +90,23 @@ impl PremiseQuery {
         select: impl IntoIterator<Item = impl Into<String>>,
     ) -> Result<Self, TypeError> {
         let select: Vec<String> = select.into_iter().map(Into::into).collect();
-        let plan = Planner::from(premises).plan(&Environment::new())?;
+        // Inferred over the premises as the planner lowers them, which is
+        // what planning without types infers over, so the plan is the one
+        // it would make.
+        let types = Arc::new(TypeEnv::infer(&pattern::lower(premises.clone())).map_err(
+            |error| TypeError::TypeInference {
+                reason: error.to_string(),
+            },
+        )?);
+        let plan = Planner::with_types(premises.clone(), types.clone()).plan(&Environment::new())?;
         let query = Self {
             plan: Arc::new(plan),
+            premises: Arc::new(premises),
+            types,
             this: None,
             select,
+            pinned: None,
+            scoped: Arc::new(OnceLock::new()),
         };
         if let Some(variable) = query.select.iter().find(|variable| !query.binds(variable)) {
             return Err(TypeError::UnselectedVariable {
@@ -77,11 +125,55 @@ impl PremiseQuery {
             return Err(TypeError::UnselectedVariable { variable });
         }
         self.this = Some(variable);
+        self.pinned = None;
+        self.scoped = Arc::new(OnceLock::new());
         Ok(self)
     }
 
     fn binds(&self, variable: &str) -> bool {
         self.plan.binds.contains(variable)
+    }
+
+    /// Whether a premise, asserted or negated, is a resolver's: what it
+    /// reads it reads through the environment, so a changed fact cannot
+    /// be bound into it to find the rows it moves.
+    fn resolves(&self) -> bool {
+        self.premises.iter().any(|premise| {
+            matches!(
+                premise,
+                Premise::Assert(Proposition::Resolver(_))
+                    | Premise::Unless(Negation(Proposition::Resolver(_)))
+            )
+        })
+    }
+}
+
+/// Written as its premises, each an `assert` or an `unless` of the
+/// proposition a rule's body writes there, with the variables it
+/// selects and its `this`: what a [`QueryHash`](crate::QueryHash) of it
+/// hashes. Two spellings of one query (other variable names, or the
+/// premises in another order) are written, and hashed, apart.
+impl Serialize for PremiseQuery {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "lowercase")]
+        enum Written<'a> {
+            Assert(&'a Proposition),
+            Unless(&'a Proposition),
+        }
+        let when: Vec<Written<'_>> = self
+            .premises
+            .iter()
+            .map(|premise| match premise {
+                Premise::Assert(proposition) => Written::Assert(proposition),
+                Premise::Unless(negation) => Written::Unless(&negation.0),
+            })
+            .collect();
+        let mut query = serializer.serialize_struct("PremiseQuery", 3)?;
+        query.serialize_field("when", &when)?;
+        query.serialize_field("select", &self.select)?;
+        query.serialize_field("this", &self.this)?;
+        query.end()
     }
 }
 
@@ -132,7 +224,71 @@ impl Application for PremiseQuery {
     where
         Env: crate::Scope<'a>,
     {
-        (*self.plan).clone().evaluate(selection, env)
+        // A restriction seeds every row with `this` bound to its entity and
+        // runs the plan made for it bound; the rows are then the
+        // unrestricted query's rows about that entity.
+        let (plan, pinned) = match &self.pinned {
+            Some(pinned) => (
+                pinned.plan.clone(),
+                Some((pinned.this.clone(), Value::Entity(pinned.entity.clone()))),
+            ),
+            None => (self.plan.clone(), None),
+        };
+        let seeded = selection.map(move |row| {
+            let mut row = row?;
+            if let Some((this, entity)) = &pinned {
+                row.bind(this, entity.clone())?;
+            }
+            Ok(row)
+        });
+        (*plan).clone().evaluate(seeded, env)
+    }
+
+    /// The query with `this` pinned to `entity`. A query that names no
+    /// entity, or holds a resolver premise, is not restricted.
+    fn restrict(&self, entity: &Entity) -> Restriction<Self> {
+        let Some(this) = self.this.as_deref() else {
+            return Restriction::Unsupported;
+        };
+        if self.resolves() {
+            return Restriction::Unsupported;
+        }
+        if let Some(pinned) = &self.pinned {
+            return if &pinned.entity == entity {
+                Restriction::Scoped(self.clone())
+            } else {
+                Restriction::Unaffected
+            };
+        }
+        let scoped = self.scoped.get_or_init(|| {
+            let mut scope = Environment::new();
+            scope.add(this);
+            Planner::with_types((*self.premises).clone(), self.types.clone())
+                .plan(&scope)
+                .ok()
+                .map(Arc::new)
+        });
+        let Some(plan) = scoped.clone() else {
+            return Restriction::Unsupported;
+        };
+        let mut restricted = self.clone();
+        restricted.pinned = Some(Pinned {
+            this: Term::<Any>::var(this),
+            entity: entity.clone(),
+            plan,
+        });
+        Restriction::Scoped(restricted)
+    }
+
+    /// The premises as a rule's body whose head is `this`, for a query
+    /// that names its entity, is not itself a restriction, and holds no
+    /// resolver premise.
+    fn body(&self) -> Option<Body<'_>> {
+        let this = self.this.as_deref()?;
+        if self.pinned.is_some() || self.resolves() {
+            return None;
+        }
+        Some(Body::new(&self.premises, &self.types, this))
     }
 
     fn realize(&self, input: Match) -> Result<PremiseRow, EvaluationError> {
@@ -177,5 +333,31 @@ impl Application for PremiseQuery {
             names.push(this);
         }
         Some(names)
+    }
+
+    /// Each selected variable bound to its value, absent where the row
+    /// has none, and the `this` variable to the row's entity: what
+    /// [`realize`](Application::realize) read, so a standing fold can
+    /// fold over this query's rows.
+    fn bindings(&self, row: &PremiseRow) -> Option<Match> {
+        let mut bindings = Match::new();
+        for variable in &self.select {
+            let term = Term::<Any>::var(variable.as_str());
+            match row.values.get(variable) {
+                Some(value) => bindings.bind(&term, value.clone()).ok()?,
+                None => bindings.bind_absent(&term).ok()?,
+            }
+        }
+        if let (Some(variable), Some(entity)) = (&self.this, &row.this)
+            && !self.select.contains(variable)
+        {
+            bindings
+                .bind(
+                    &Term::<Any>::var(variable.as_str()),
+                    Value::Entity(entity.clone()),
+                )
+                .ok()?;
+        }
+        Some(bindings)
     }
 }
