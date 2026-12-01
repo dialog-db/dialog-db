@@ -302,7 +302,7 @@ pub(crate) fn canonicalize(
 /// nowhere in the head or the reduce clause. `named` is every variable
 /// the premises name; the uses are counted beside it, so a rule with
 /// none used once builds nothing but the count.
-fn once_used(
+pub(crate) fn once_used(
     conclusion: &ConceptDescriptor,
     premises: &[Premise],
     reduce: &[(String, ReduceSpec)],
@@ -338,43 +338,13 @@ fn once_used(
         })
     };
     let in_reduce = |name: &str| reduce.iter().any(|(_, spec)| spec.of.name() == Some(name));
-    // A concept premise drops an optional field it binds to a blank (see
-    // `ConceptQuery::narrowed`), so blanking a variable there would spell
-    // another rule: one that does not read the field. Such a variable
-    // keeps its name.
-    let on_optional = on_optional_fields(premises);
     named
         .iter()
         .zip(uses)
         .filter(|(name, uses)| {
-            *uses == 1
-                && name.as_str() != "this"
-                && !in_head(name)
-                && !in_reduce(name)
-                && !on_optional.contains(name.as_str())
+            *uses == 1 && name.as_str() != "this" && !in_head(name) && !in_reduce(name)
         })
         .map(|(name, _)| name.clone())
-        .collect()
-}
-
-/// The variables a concept premise binds to one of its concept's optional
-/// fields, asserted or under `unless`.
-fn on_optional_fields(premises: &[Premise]) -> BTreeSet<&str> {
-    premises
-        .iter()
-        .filter_map(|premise| match premise {
-            Premise::Assert(Proposition::Concept(query))
-            | Premise::Unless(Negation(Proposition::Concept(query))) => Some(query),
-            _ => None,
-        })
-        .flat_map(|query| {
-            query
-                .predicate
-                .with()
-                .iter()
-                .filter(|(_, field)| field.is_optional())
-                .filter_map(|(field, _)| query.terms.get(field).and_then(Term::name))
-        })
         .collect()
 }
 

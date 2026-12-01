@@ -177,6 +177,14 @@ pub enum TypeError {
         domain: String,
     },
 
+    /// A rule's premise binds a name its concept does not have: not its
+    /// entity, a field, or a layer a field reads. A misspelled field.
+    #[error("A premise binds \"{field}\", which its concept does not have")]
+    UnknownField {
+        /// The name the premise binds.
+        field: String,
+    },
+
     /// A rule declares a parameter that none of its premises use.
     #[error("Rule {rule} does not use parameter \"{parameter}\"")]
     UnusedParameter {

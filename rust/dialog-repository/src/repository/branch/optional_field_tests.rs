@@ -38,11 +38,14 @@ enum Build {
     Release,
     /// `main` at 853c04c, after #893, which blanked it.
     Since893,
+    /// 0.5.0, the rules whose author left the field blank.
+    ReleaseBlank,
 }
 
 fn fixture(build: Build) -> Json {
     let text = match build {
         Build::Release => include_str!("transaction/fixtures/v0.5.0-optional.json"),
+        Build::ReleaseBlank => include_str!("transaction/fixtures/v0.5.0-optional-blank.json"),
         Build::Since893 => include_str!("transaction/fixtures/main-853c04c-optional.json"),
     };
     serde_json::from_str(text).expect("the fixture parses")
@@ -159,6 +162,36 @@ fn bound_once_induced() -> Result<InductiveRule> {
                 "this": { "?": { "name": "this" } },
                 "name": { "?": { "name": "name" } },
                 "retired-at": { "?": { "name": "retired" } }
+            }
+        }]
+    }))?)
+}
+
+/// `account.view/name` of every account, its `retired-at` not bound.
+fn left_out() -> Result<DeductiveRule> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "name": { "the": "account.view/name", "as": "text:" } } },
+        "when": [{
+            "assert": account(),
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "name": { "?": { "name": "name" } }
+            }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// `assert!` `account.copy/name` of every account, its `retired-at` not
+/// bound.
+fn left_out_induced() -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "name": { "the": "account.copy/name", "as": "text:" } } },
+        "when": [{
+            "assert": account(),
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "name": { "?": { "name": "name" } }
             }
         }]
     }))?)
@@ -350,16 +383,14 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     Ok(())
 }
 
-/// The bodies a build between #893 and this fix stored for rules binding
-/// an optional field once, which blank the variable, landed as a replica
-/// on that build holds them. Such a body is no rule here until it is
+/// The bodies a build between #893 and #921 stored for rules binding an
+/// optional field once, which blank the variable, landed as a replica on
+/// that build holds them. Such a body is no rule here until it is
 /// upgraded: it decodes to the rule without the field, which is not the
 /// rule stored under its entity, so nothing derives through it. The
-/// upgrade reinstalls it as that rule, under that rule's identity, and
-/// it derives what the rule it was written from derives, for every
-/// account. That identity is not the one this release gives the rule as
-/// written, which keeps the field: the variable's name is gone from the
-/// body, so the upgrade cannot tell it from a blank.
+/// upgrade reinstalls it as that rule, under that rule's identity, and it
+/// derives for every account. A variable used once on an optional field
+/// is the field left out, so that is the rule as written.
 async fn since_893_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -406,9 +437,9 @@ async fn since_893_scenario<S: PeerSpace>(
             read, stored,
             "{name}: the body is not the rule stored under its entity"
         );
-        assert_ne!(
+        assert_eq!(
             read, written,
-            "{name}: nor the rule as written, which keeps the field"
+            "{name}: the rule as written, which leaves the field out"
         );
         assert!(
             upgraded.reinstalled.contains(&(stored, read.clone())),
@@ -439,6 +470,86 @@ async fn since_893_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// The bodies 0.5.0 stored for rules whose author left an optional field
+/// blank, landed as a replica on that release holds them. Such a body
+/// binds the field under its authored name beside a concept that no
+/// longer has it. The upgrade reinstalls each as the rule with the field
+/// left out, under that rule's identity, with the body this release
+/// writes for it, and the deductive one derives for every account.
+async fn release_blank_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    seed(&branch, session).await?;
+    let mut changes = Changes::new();
+    for name in ["optional_left_blank", "optional_left_blank_induced"] {
+        for fact in installed_by(Build::ReleaseBlank, name) {
+            fact.assert(&mut changes);
+        }
+    }
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let expected = [
+        (
+            "optional_left_blank",
+            left_out()?.this(),
+            left_out()?.encode(),
+        ),
+        (
+            "optional_left_blank_induced",
+            left_out_induced()?.this(),
+            left_out_induced()?.encode(),
+        ),
+    ];
+    for (name, identity, encoding) in expected {
+        assert!(
+            upgraded
+                .reinstalled
+                .contains(&(stored_by(Build::ReleaseBlank, name), identity.clone())),
+            "{name}: reinstalled as the rule with the field left out: {upgraded:?}"
+        );
+        assert_eq!(
+            stored_body(&repo, session, &identity).await?,
+            encoding,
+            "{name}: the body this release writes for the rule"
+        );
+    }
+    assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
+    assert_eq!(
+        viewed(&repo, session).await?,
+        vec![text("alice"), text("bob")],
+        "the upgraded rule derives for every account"
+    );
+    let branch = repo.branch("main").load().perform(session).await?;
+    let again = branch.upgrade_rules().perform(session).await?;
+    assert!(again.reinstalled.is_empty(), "{again:?}");
+    assert!(again.rewritten.is_empty(), "{again:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_upgrades_a_release_rule_leaving_an_optional_field_blank_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    release_blank_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_upgrades_a_release_rule_leaving_an_optional_field_blank_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_upgrades_a_release_rule_leaving_an_optional_field_blank_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    release_blank_scenario(&session, &peer).await
+}
+
 #[dialog_common::test]
 async fn it_upgrades_a_rule_a_build_since_893_stored_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -466,7 +577,7 @@ fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does()
         (
             "optional_bound_once",
             bound_once()?.this(),
-            "rule:9o1281MJXNKyyuPDcv7AvvaDGiE2RmSPpdedha2PtTPH",
+            "rule:9iq69NRVwX7kePq6Rp9HCGKk8VnpT6CK7hrLwGFXayT2",
         ),
         (
             "optional_bound_again",
@@ -476,9 +587,19 @@ fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does()
         (
             "optional_bound_once_induced",
             bound_once_induced()?.this(),
-            "rule:9yunJ7Kosmz1W7fUW9froidnXbjQ5L7avqKDK3HYE9cn",
+            "rule:CKPqivJ51ZrKh2mhAnxnsudbgMuf1Vhh29BgonsiKvF6",
         ),
     ];
+    assert_eq!(
+        bound_once()?.this(),
+        left_out()?.this(),
+        "a variable used once on an optional field is the field left out"
+    );
+    assert_eq!(
+        bound_once_induced()?.this(),
+        left_out_induced()?.this(),
+        "induced: a variable used once on an optional field is the field left out"
+    );
     for (name, identity, pinned) in identities {
         assert_eq!(identity.to_string(), pinned, "{name}: its identity here");
         assert_ne!(

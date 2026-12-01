@@ -1,0 +1,64 @@
+{
+  "release": "v0.5.0 875cc7f",
+  "rules": {
+    "optional_left_blank": {
+      "entity": "rule:8tDH9Tng6StqZdLCxrjYSPspKFZpRaj4MWokhw8nbdw5",
+      "facts": [
+        {
+          "is": {
+            "bytes": "a26472756c65a2647768656e81a2657768657265a3622330a1613fa1646e616d65627e306474686973a1613fa1646e616d6564746869736a726574697265642d6174a1613fa066617373657274a16477697468a1622330a262617365746578743a637468656c6163636f756e742f6e616d6566646564756365a16477697468a1627e30a262617365746578743a63746865716163636f756e742e766965772f6e616d6566666f726d617403"
+          },
+          "of": "rule:8tDH9Tng6StqZdLCxrjYSPspKFZpRaj4MWokhw8nbdw5",
+          "the": "dialog.rule/source"
+        },
+        {
+          "is": {
+            "entity": "concept:Derkt67b5A9TvbUbb5nx2jZvcnWQUXXfQhtRmesuEK36"
+          },
+          "of": "rule:8tDH9Tng6StqZdLCxrjYSPspKFZpRaj4MWokhw8nbdw5",
+          "the": "dialog.rule/conclusion"
+        },
+        {
+          "is": {
+            "entity": "on:account.view/name"
+          },
+          "of": "rule:8tDH9Tng6StqZdLCxrjYSPspKFZpRaj4MWokhw8nbdw5",
+          "the": "dialog.rule/derives"
+        },
+        {
+          "is": {
+            "entity": "on:account/name"
+          },
+          "of": "rule:8tDH9Tng6StqZdLCxrjYSPspKFZpRaj4MWokhw8nbdw5",
+          "the": "dialog.rule/reads"
+        }
+      ]
+    },
+    "optional_left_blank_induced": {
+      "entity": "rule:6nk2wqz5EHs3smfkzkyZ23cMu3uH9z8dfCbxycRhfvm8",
+      "facts": [
+        {
+          "is": {
+            "bytes": "a26472756c65a2647768656e81a2657768657265a3622330a1613fa1646e616d65627e306474686973a1613fa1646e616d6564746869736a726574697265642d6174a1613fa066617373657274a16477697468a1622330a262617365746578743a637468656c6163636f756e742f6e616d656761737365727421a16477697468a1627e30a262617365746578743a63746865716163636f756e742e636f70792f6e616d6566666f726d617403"
+          },
+          "of": "rule:6nk2wqz5EHs3smfkzkyZ23cMu3uH9z8dfCbxycRhfvm8",
+          "the": "dialog.rule/source"
+        },
+        {
+          "is": {
+            "entity": "concept:H12y9y9YF1ixUr7WbbDkJayUcWdzRWH3UoFhnwDhePFz"
+          },
+          "of": "rule:6nk2wqz5EHs3smfkzkyZ23cMu3uH9z8dfCbxycRhfvm8",
+          "the": "dialog.rule/induces"
+        },
+        {
+          "is": {
+            "entity": "on:account/name"
+          },
+          "of": "rule:6nk2wqz5EHs3smfkzkyZ23cMu3uH9z8dfCbxycRhfvm8",
+          "the": "dialog.rule/on"
+        }
+      ]
+    }
+  }
+}
