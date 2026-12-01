@@ -17,6 +17,18 @@
 //! the level below (a `distinct` of the projection of the level below):
 //! those are its children, rows of their own.
 //!
+//! # One child level per level
+//!
+//! A [`Fold`] has one inputs query, so each level of a nested fold has
+//! at most one level below it, and a level subscription is one chain of
+//! levels. A parent path is therefore keys only: the level a key is at
+//! is its place in the path. Two repeats side by side under one parent
+//! over different rows (a card's tags and its bylines, each a level of
+//! rows) are two nested folds and two level subscriptions, one per chain,
+//! each named by its own [`QueryHash`]. A level whose aggregates collect
+//! the projection of the level below more than once collects one child
+//! level, and its rows' children are that level's rows, once.
+//!
 //! # Changes
 //!
 //! A broadcast is a [`LevelSnapshot`] of every row, or a [`LevelBatch`] of
@@ -174,7 +186,8 @@ pub struct LevelRow {
     /// Each hole of the row, by field, absent where it has no value.
     pub holes: BTreeMap<String, Option<Value>>,
     /// The rows of the level below whose parent this row is, in the
-    /// order of their keys.
+    /// order of their keys: the one child level of this level (see the
+    /// [module docs](self)).
     pub children: Vec<LevelRow>,
 }
 
@@ -184,7 +197,8 @@ pub struct LevelRow {
 pub enum LevelChange {
     /// A row started to hold under `parents`.
     Asserted {
-        /// The keys of the rows above it, outermost first.
+        /// The keys of the rows above it, outermost first: one per level
+        /// above, since each level has one child level.
         parents: Vec<RowKey>,
         /// The row, with its holes and the rows below it.
         row: LevelRow,
@@ -192,7 +206,8 @@ pub enum LevelChange {
     /// The row `key` stopped holding under `parents`, and every row
     /// below it with it.
     Retracted {
-        /// The keys of the rows above it, outermost first.
+        /// The keys of the rows above it, outermost first: one per level
+        /// above, since each level has one child level.
         parents: Vec<RowKey>,
         /// The row's key.
         key: RowKey,
@@ -200,7 +215,8 @@ pub enum LevelChange {
     /// The row `key` holds under `parents` before and after, and the
     /// values of `holes` changed: each changed hole with its new value.
     Changed {
-        /// The keys of the rows above it, outermost first.
+        /// The keys of the rows above it, outermost first: one per level
+        /// above, since each level has one child level.
         parents: Vec<RowKey>,
         /// The row's key.
         key: RowKey,

@@ -1456,3 +1456,69 @@ async fn it_takes_equal_batches_of_equal_histories_from_either_producer() -> any
     assert_eq!(replica, LevelReplica::new(&bob.state()?));
     Ok(())
 }
+
+/// Each level has one child level: two repeats side by side under one
+/// card, its tags and its bylines, are two nested folds and two level
+/// subscriptions over the same notebooks, each named apart. A tag added
+/// is a change of the one and nothing of the other; an author renamed is
+/// a change of the other and nothing of the one, and each change's
+/// parents are one key per level above it in its own chain.
+#[dialog_common::test]
+async fn it_keeps_sibling_repeats_as_separate_subscriptions() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, work) = (entity("home")?, entity("work")?);
+    let (one, ann) = (entity("one")?, entity("ann")?);
+    let mut seed = Changes::new();
+    authored_seed(&mut seed, &home, &work)?;
+    commit(&branch, &operator, seed).await?;
+    let mut tags = branch.subscribe_levels(notebooks()?);
+    let mut bylines = branch.subscribe_levels(authored()?);
+    assert_ne!(tags.query(), bylines.query());
+    let _ = mirror_of!(tags, &operator);
+    let _ = mirror_of!(bylines, &operator);
+
+    tagged(&branch, &operator, &one, "errand").await?;
+    let batch = batch_of!(tags, &operator);
+    let [LevelChange::Changed { parents, key, .. }] = &batch.changes[..] else {
+        anyhow::bail!("a tag is one changed card: {:?}", batch.changes);
+    };
+    assert_eq!(parents.len(), 1, "a card's parents are its notebook");
+    assert_eq!(value_of(key, "t")?, Value::Entity(one.clone()));
+    assert!(
+        bylines.poll(&operator).await?.is_none(),
+        "a tag is nothing of the bylines' chain"
+    );
+
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("author/name")
+                .of(ann.clone())
+                .is("Ann".to_string())
+                .retract(changes);
+            the!("author/name")
+                .of(ann.clone())
+                .is("Anne".to_string())
+                .assert(changes);
+        }),
+    )
+    .await?;
+    let batch = batch_of!(bylines, &operator);
+    assert!(!batch.changes.is_empty());
+    for change in &batch.changes {
+        let LevelChange::Changed { parents, .. } = change else {
+            anyhow::bail!("a rename changes bylines: {change:?}");
+        };
+        assert_eq!(
+            parents.len(),
+            2,
+            "a byline's parents are its notebook and card"
+        );
+    }
+    assert!(
+        tags.poll(&operator).await?.is_none(),
+        "a rename is nothing of the tags' chain"
+    );
+    Ok(())
+}
