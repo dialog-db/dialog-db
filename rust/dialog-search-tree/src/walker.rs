@@ -427,6 +427,214 @@ where
         self.stream_scan::<R, Env, KeyHandle>(range, env, reading)
     }
 
+    /// [`stream`](Self::stream) in reverse: the entries within `range`, the
+    /// greatest key first. It yields what a forward walk of the same range
+    /// yields, buffered novelty included, in the opposite order.
+    pub fn stream_reverse<R, Env>(
+        self,
+        range: R,
+        env: &Env,
+        reading: Reading,
+    ) -> impl Stream<Item = Result<Entry<Key, Value>, DialogSearchTreeError>> + ConditionalSend
+    where
+        R: RangeBounds<Key> + ConditionalSend,
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        futures_util::TryStreamExt::map_ok(
+            self.stream_scan_reverse::<R, Env, TypedKey<Key>>(range, env, reading),
+            |entry| Entry::new(entry.key.0, entry.value),
+        )
+    }
+
+    /// [`stream_reverse`](Self::stream_reverse), yielding each entry's key
+    /// as a [`KeyHandle`], as [`stream_handles`](Self::stream_handles) does.
+    pub fn stream_handles_reverse<R, Env>(
+        self,
+        range: R,
+        env: &Env,
+        reading: Reading,
+    ) -> impl Stream<Item = Result<Entry<KeyHandle, Value>, DialogSearchTreeError>> + ConditionalSend
+    where
+        R: RangeBounds<Key> + ConditionalSend,
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        self.stream_scan_reverse::<R, Env, KeyHandle>(range, env, reading)
+    }
+
+    /// The walk of [`stream_reverse`](Self::stream_reverse) and
+    /// [`stream_handles_reverse`](Self::stream_handles_reverse).
+    ///
+    /// It descends from the root to the last leaf that can hold a key
+    /// within the end bound, then steps to the previous child at each
+    /// level, reading each leaf from its last entry. At each leaf it merges
+    /// the buffered ops of the ancestors on its path, as the forward walk
+    /// does, in the opposite order: an op whose key sorts above a stored
+    /// entry yields first, and an op on the key of a stored entry takes its
+    /// place. The walk ends at the first stored key below the start bound.
+    ///
+    /// A leaf is entered from its end, so its keys are decoded whole
+    /// ([`PersistentNode::keys_by_position`]), whichever way the node is
+    /// held. It warms no sibling ahead: a reader of the greatest keys stops
+    /// after a few of them, so a read-ahead would fetch leaves that no one
+    /// reads.
+    fn stream_scan_reverse<R, Env, Out>(
+        self,
+        range: R,
+        env: &Env,
+        reading: Reading,
+    ) -> impl Stream<Item = Result<Entry<Out, Value>, DialogSearchTreeError>> + ConditionalSend
+    where
+        R: RangeBounds<Key> + ConditionalSend,
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Out: ScanKey + 'static,
+    {
+        try_stream! {
+            let Some(root) = self.root.clone() else {
+                return;
+            };
+            let start_bytes = match range.start_bound() {
+                Bound::Included(bound) => Bound::Included(bound.as_ref()),
+                Bound::Excluded(bound) => Bound::Excluded(bound.as_ref()),
+                Bound::Unbounded => Bound::Unbounded,
+            };
+            let end_bytes = match range.end_bound() {
+                Bound::Included(bound) => Bound::Included(bound.as_ref()),
+                Bound::Excluded(bound) => Bound::Excluded(bound.as_ref()),
+                Bound::Unbounded => Bound::Unbounded,
+            };
+
+            // The descent to the last leaf the range can visit: at each
+            // level, the last child that can hold a key within the end
+            // bound. Children past it hold only keys past the bound, and so
+            // does every buffered op routed to them.
+            const MAXIMUM_TREE_DEPTH: usize = 32;
+            let mut path: IndexedPath<Key, Value> = Vec::new();
+            let mut next = root;
+            loop {
+                if path.len() > MAXIMUM_TREE_DEPTH {
+                    Err(DialogSearchTreeError::Operation(format!(
+                        "Tree depth exceded the soft maximum ({MAXIMUM_TREE_DEPTH})"
+                    )))?;
+                }
+                let node = reading.node(env, &next).await?;
+                let child = match node.body() {
+                    NodeBody::Index(index) if index.is_empty() => return,
+                    NodeBody::Index(index) => {
+                        let child = index.children_within(end_bytes)?.saturating_sub(1);
+                        next = index.hash_at(child)?.clone();
+                        Some(child)
+                    }
+                    NodeBody::Segment(_) => None,
+                };
+                let leaf = child.is_none();
+                path.push((node, child));
+                if leaf {
+                    break;
+                }
+            }
+
+            'walk: while let Some((node, maybe_index)) = path.pop() {
+                if let NodeBody::Index(index) = node.body() {
+                    let child_index = match maybe_index {
+                        // The first child is done: the parent steps left.
+                        Some(0) => continue,
+                        Some(at) => at - 1,
+                        None if index.is_empty() => continue,
+                        None => index.len() - 1,
+                    };
+                    let hash = index.hash_at(child_index)?;
+                    let next_node = reading.node(env, hash).await?;
+                    path.push((node, Some(child_index)));
+                    path.push((next_node, None));
+                    continue;
+                }
+
+                // The buffered ops that cover this leaf, within the range,
+                // in key order: the same set the forward walk merges here.
+                let pending = pending_for_leaf::<Key, Value>(&path, start_bytes, end_bytes)?;
+                let mut buffered = pending.into_iter().rev().peekable();
+
+                let keys = node.keys_by_position()?;
+                let end_at = match &end_bytes {
+                    Bound::Included(bound) => {
+                        let at = keys.lower_bound(bound);
+                        if keys.get(at) == Some(*bound) { at + 1 } else { at }
+                    }
+                    Bound::Excluded(bound) => keys.lower_bound(bound),
+                    Bound::Unbounded => keys.len(),
+                };
+                // Resolved once per leaf, and only when a stored entry
+                // yields, as the forward walk does.
+                let mut segment = None;
+                for at in (0..end_at).rev() {
+                    let key = keys.get(at).ok_or_else(|| {
+                        DialogSearchTreeError::Access(format!(
+                            "a leaf's decoded keys hold no key at {at} of {}",
+                            keys.len()
+                        ))
+                    })?;
+                    // Buffered inserts sorting after this entry.
+                    while let Some((buffered_key, op)) =
+                        buffered.next_if(|(buffered_key, _)| buffered_key.as_slice() > key)
+                    {
+                        if let NoveltyOp::Assert(value) = op {
+                            let entry_key = Out::from_entry_bytes(&buffered_key)?;
+                            yield Entry::new(entry_key, value);
+                        }
+                    }
+
+                    // A covering op supersedes the stored entry.
+                    if let Some((buffered_key, op)) =
+                        buffered.next_if(|(buffered_key, _)| buffered_key.as_slice() == key)
+                    {
+                        if let NoveltyOp::Assert(value) = op {
+                            let entry_key = Out::from_entry_bytes(&buffered_key)?;
+                            yield Entry::new(entry_key, value);
+                        }
+                        continue;
+                    }
+
+                    // Entries only descend, so a key below the start ends
+                    // the walk. Every buffered op left sorts below it, and
+                    // so below the start too.
+                    if below_start(&start_bytes, key) {
+                        break 'walk;
+                    }
+                    let segment = match &segment {
+                        Some(segment) => segment,
+                        None => {
+                            let NodeBody::Segment(resolved) = node.body() else {
+                                Err(DialogSearchTreeError::Access(
+                                    "a node read as a leaf is not a segment".to_string(),
+                                ))?;
+                                return;
+                            };
+                            segment.insert(resolved)
+                        }
+                    };
+                    let value = into_owned(segment.value_at(at)?)?;
+                    let entry_key = Out::from_arena(&keys, at)?;
+                    yield Entry::new(entry_key, value);
+                }
+
+                // Buffered inserts below the first stored entry of this
+                // leaf. Already range-restricted, so every assert yields.
+                for (buffered_key, op) in buffered {
+                    if let NoveltyOp::Assert(value) = op {
+                        let entry_key = Out::from_entry_bytes(&buffered_key)?;
+                        yield Entry::new(entry_key, value);
+                    }
+                }
+            }
+        }
+    }
+
     /// The walk shared by [`stream`](Self::stream) and
     /// [`stream_handles`](Self::stream_handles); `Out` decides how yielded
     /// keys materialize (see [`ScanKey`]).
