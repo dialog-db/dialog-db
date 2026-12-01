@@ -13,7 +13,7 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
-use crate::written::{Comment, Segment, Written};
+use crate::written::{Segment, Written};
 use dialog_corpus::Value;
 
 /// What the three phases made of a text.
@@ -204,7 +204,7 @@ pub fn check(analyzer: &mut Analyzer, text: &str) -> Checked {
     let mut failed: BTreeSet<usize> = BTreeSet::new();
     for (tree, origin) in analysis.analyzed.iter().zip(&analysis.origin) {
         let tree = described(tree, &checked.written, *origin);
-        let compiled = crate::compile::compiled(&tree);
+        let compiled = crate::compile::compiled(&tree, analyzer.policies());
         let shown = tree.to_string();
         analyzed.push(tree);
         match compiled {
@@ -292,7 +292,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         let tree = described(tree, &checked.written, *origin);
         // The analyzer refused what no rule may write, so the tree is
         // compiled as `check` compiles it, and a refusal is said alike.
-        match crate::compile::compiled(&tree) {
+        match crate::compile::compiled(&tree, analyzer.policies()) {
             Ok(steps) => compiled.push((*origin, tree, steps)),
             Err(error) => {
                 refused.insert(*origin);
@@ -391,18 +391,13 @@ fn clashes<'s>(
 /// `analyzed` with what the comments about the tree it came of say as
 /// its `description:`, when it has none.
 fn described(analyzed: &Syntax, written: &Written, origin: usize) -> Syntax {
-    let said: Vec<&str> = written
-        .comments(&[Segment::Item(origin)])
-        .into_iter()
-        .map(Comment::said)
-        .filter(|said| !said.is_empty())
-        .collect();
+    let said = crate::written::description(written.comments(&[Segment::Item(origin)]));
     let mut analyzed = analyzed.clone();
-    if let (false, Syntax::Application(_, operand)) = (said.is_empty(), &mut analyzed) {
+    if let (Some(said), Syntax::Application(_, operand)) = (said, &mut analyzed) {
         operand
             .terms
             .entry("description".into())
-            .or_insert_with(|| Syntax::Constant(Value::String(said.join("\n"))));
+            .or_insert_with(|| Syntax::Constant(Value::String(said)));
     }
     analyzed
 }
@@ -411,7 +406,7 @@ fn described(analyzed: &Syntax, written: &Written, origin: usize) -> Syntax {
 mod tests {
     use super::*;
     use crate::Error;
-    use crate::written::Point;
+    use crate::written::{Comment, Point};
 
     /// A form nested past [`crate::form::DEPTH`] is refused where it
     /// goes too deep, and the forms beside it are read; one nested to the
@@ -694,11 +689,13 @@ mod tests {
             Error::Unknown(_) => "unknown",
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",
+            Error::Unkeyed(..) => "unkeyed",
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
             Error::Clash(..) => "clash",
             Error::Twice(..) => "twice",
             Error::Unsafe(_) => "unsafe",
+            Error::Unchecked(_) => "unchecked",
             Error::Cycle(..) => "cycle",
             Error::Endless(..) => "endless",
         }
@@ -807,10 +804,10 @@ mod tests {
                 "(list-kind list)",
                 "(rule (xyz.out ?t v: ?x) (list/count ?t ?x))",
             ],
-            // Two concepts of one name and other labels: an entry field
-            // under one, a plain field under the other.
+            // Two concepts of one name and other labels: a keyed
+            // collection under one, a plain field under the other.
             vec![
-                "(concept (notebook/blocks ?n block: {?k ?b}) \
+                "(concept (notebook/blocks ?n key: ?k block: ?b) \
                  (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))",
                 "(concept (notebook/blocks ?n note: ?x) \
                  (xyz.tonk.notebook/note of: ?n is: ?x as: :text cardinality: :one))",
@@ -992,6 +989,8 @@ mod tests {
     /// description: the analyzed tree holds it, and the compiler is
     /// given it. A comment with a blank line under it is not about the
     /// rule.
+    /// Its lines are kept as written (the maintainer, 2026-11-30;
+    /// `tests/descriptions.rs` pins the rule).
     #[dialog_common::test]
     fn it_gives_a_rule_the_comment_above_it_as_its_description() -> Result<(), Error> {
         let mut analyzer = Analyzer::new()?;
@@ -1215,7 +1214,7 @@ mod tests {
   (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
   (xyz.todo/list of: ?t is: ?l cardinality: :one))
 
-(concept (list ?l item: {?k ?i})
+(concept (list ?l key: ?k item: ?i)
   (xyz.list/?k of: ?l is: ?i by: :position cardinality: :many))
 ";
 
@@ -1249,10 +1248,10 @@ mod tests {
             panic!("one line: {:?}", list.lines);
         };
         assert_eq!(entries.label.as_deref(), Some("item"));
-        // The key stands in the entry, and has no label of its own.
+        // The key is a field of the head, labelled as written.
         assert_eq!(
             entries.key.as_ref().and_then(|key| key.label.as_deref()),
-            None
+            Some("key")
         );
         assert_eq!(the(entries)["domain"], serde_json::json!("xyz.list"));
         Ok(())
@@ -1384,10 +1383,10 @@ mod tests {
         );
         let checked = check(
             &mut Analyzer::new()?,
-            "(concept (bag ?s item: {?i ?b} odd: ?x)
+            "(concept (bag ?s key: ?i item: ?b odd: ?x)
                (xyz.bag/?i of: ?s is: ?b as: :entity cardinality: :many by: :position)
                (xyz.bag/entry/key of: ?s is: ?x as: :text cardinality: :one))
-             (rule (bag ?s item: {?i ?b} odd: ?x) (xyz.src ?s i: ?i b: ?b x: ?x))",
+             (rule (bag ?s key: ?i item: ?b odd: ?x) (xyz.src ?s i: ?i b: ?b x: ?x))",
         );
         assert!(
             checked.refusals().any(|refused| matches!(&refused.refusal,

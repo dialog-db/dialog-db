@@ -188,9 +188,9 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
 }
 
 const COLLECTIONS: &str = "
-    (concept (notebook-entry ?b block: {?p ?x})
+    (concept (notebook-entry ?b key: ?p block: ?x)
       (xyz.tonk.notebook/?p of: ?b is: ?x as: :entity cardinality: :one by: :position))
-    (concept (element-method ?e source: {?n ?s})
+    (concept (element-method ?e key: ?n source: ?s)
       (xyz.tonk.element.method/?n of: ?e is: ?s as: :text cardinality: :one by: :name))";
 
 /// A collection's entries are its attributes: a line over one leaves
@@ -203,17 +203,17 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     let (_, diagnostics) = notebook
         .submit(&format!(
             r#"{COLLECTIONS}
-               (assert (notebook-entry notebook:1 block: {{"N1" block:a}}))
-               (assert (notebook-entry notebook:1 block: {{"N2" block:b}}))
-               (assert (element-method element:x source: {{"render" "return 1"}}))
-               (assert (element-method element:x source: {{"update" "return 2"}}))"#
+               (assert (notebook-entry notebook:1 key: "N1" block: block:a))
+               (assert (notebook-entry notebook:1 key: "N2" block: block:b))
+               (assert (element-method element:x key: "render" source: "return 1"))
+               (assert (element-method element:x key: "update" source: "return 2"))"#
         ))
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         report(
             &mut notebook,
-            "(select (notebook-entry notebook:1 block: {?p ?x}))"
+            "(select (notebook-entry notebook:1 key: ?p block: ?x))"
         )
         .await?,
         vec![
@@ -224,7 +224,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (element-method ?e source: {"update" ?s}))"#
+            r#"(select (element-method ?e key: "update" source: ?s))"#
         )
         .await?,
         vec![r#"(xyz.tonk.element.method element:x update: "return 2")"#]
@@ -249,7 +249,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (notebook-entry notebook:1 block: {"N2" ?x}))"#
+            r#"(select (notebook-entry notebook:1 key: "N2" block: ?x))"#
         )
         .await?,
         vec!["(xyz.tonk.notebook notebook:1 N2: block:b)"]
@@ -259,8 +259,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     // under a key its premises bind.
     notebook
         .submit(
-            r#"(rule (xyz.placed ?x at: ?p) (notebook-entry ?b block: {?p ?x}))
-               (rule (assert (notebook-entry ?b block: {?p ?x}))
+            r#"(rule (xyz.placed ?x at: ?p) (notebook-entry ?b key: ?p block: ?x))
+               (rule (assert (notebook-entry ?b key: ?p block: ?x))
                  (xyz.move ?x to: ?b at: ?p))
                (assert (xyz.move block:c to: notebook:1))
                (assert (xyz.move/at of: block:c is: "N3" as: :text))"#,
@@ -280,8 +280,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     notebook
         .submit(
             "(rule (xyz.stray ?x at: ?p)
-               (notebook-entry ?b block: {?p ?x})
-               (notebook-entry ?b block: {?q ?y})
+               (notebook-entry ?b key: ?p block: ?x)
+               (notebook-entry ?b key: ?q block: ?y)
                (< ?q : ?p))",
         )
         .await?;
@@ -297,14 +297,14 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         result.map_err(|error| error.downcast::<Error>())
     };
     let shape = notebook
-        .submit(r#"(assert (notebook-entry notebook:1 block: {"first" block:d}))"#)
+        .submit(r#"(assert (notebook-entry notebook:1 key: "first" block: block:d))"#)
         .await;
     assert!(matches!(why(shape), Err(Ok(Error::Refused(said))) if said.contains("the key")),);
     // A retract of one entry, its entity, key and value written,
     // retracts that entry, and its neighbours stay. One that leaves out
     // the key or the value is not decided.
     for undecided in [
-        "(retract (notebook-entry notebook:1 block: {_ block:b}))",
+        "(retract (notebook-entry notebook:1 key: _ block: block:b))",
         "(retract (notebook-entry notebook:1))",
     ] {
         let refused = notebook.submit(undecided).await;
@@ -314,12 +314,12 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         );
     }
     notebook
-        .submit(r#"(retract (notebook-entry notebook:1 block: {"N1" block:a}))"#)
+        .submit(r#"(retract (notebook-entry notebook:1 key: "N1" block: block:a))"#)
         .await?;
     assert_eq!(
         report(
             &mut notebook,
-            "(select (notebook-entry notebook:1 block: {?p ?x}))"
+            "(select (notebook-entry notebook:1 key: ?p block: ?x))"
         )
         .await?,
         vec![
@@ -335,11 +335,11 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
                  (xyz.block.place/subject of: ?c is: ?b as: :entity in: :control cardinality: :many)
                  (xyz.block.place/notebook of: ?c is: ?n as: :entity in: :control cardinality: :many)
                  (xyz.block.place/key of: ?c is: ?k as: :text in: :control cardinality: :many))
-               (rule (assert (notebook-entry ?n block: {?k ?b}))
+               (rule (assert (notebook-entry ?n key: ?k block: ?b))
                  (block/place subject: ?b notebook: ?n key: ?k))
-               (rule (retract (notebook-entry ?n block: {?old ?b}))
+               (rule (retract (notebook-entry ?n key: ?old block: ?b))
                  (block/place subject: ?b notebook: ?n key: ?k)
-                 (notebook-entry ?n block: {?old ?b})
+                 (notebook-entry ?n key: ?old block: ?b)
                  (!= ?old is: ?k))"#,
         )
         .await?;
@@ -349,7 +349,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            "(select (notebook-entry notebook:1 block: {?p ?x}))"
+            "(select (notebook-entry notebook:1 key: ?p block: ?x))"
         )
         .await?,
         vec![
@@ -570,13 +570,13 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
                  (xyz.block.insert/notebook of: ?c is: ?b as: :entity in: :control cardinality: :many)
                  (xyz.block.insert/after of: ?c is: ?lo as: :text in: :control cardinality: :many)
                  (xyz.block.insert/before of: ?c is: ?hi as: :text in: :control cardinality: :many))
-               (rule (assert (notebook-entry ?b block: {{?at ?x}}))
+               (rule (assert (notebook-entry ?b key: ?at block: ?x))
                  (block/insert block: ?x notebook: ?b after: ?lo before: ?hi)
                  (dialog/position ?x after: ?lo before: ?hi is: ?at))
                (rule (xyz.between ?x at: ?k)
-                 (notebook-entry ?b block: {{?k ?x}})
-                 (notebook-entry ?b block: {{?lo block:a}})
-                 (notebook-entry ?b block: {{?hi block:c}})
+                 (notebook-entry ?b key: ?k block: ?x)
+                 (notebook-entry ?b key: ?lo block: block:a)
+                 (notebook-entry ?b key: ?hi block: block:c)
                  (< ?lo : ?k)
                  (< ?k : ?hi))
                (assert (block/insert block: block:a notebook: notebook:1 after: "" before: ""))"#
@@ -584,7 +584,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
         .await?;
     let first = report(
         &mut notebook,
-        "(select (notebook-entry notebook:1 block: {?k block:a}))",
+        "(select (notebook-entry notebook:1 key: ?k block: block:a))",
     )
     .await?;
     assert_eq!(first.len(), 1, "{first:?}");
@@ -603,7 +603,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
         .await?;
     let last = report(
         &mut notebook,
-        "(select (notebook-entry notebook:1 block: {?k block:c}))",
+        "(select (notebook-entry notebook:1 key: ?k block: block:c))",
     )
     .await?;
     let c = key(&last[0]);
@@ -682,7 +682,10 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
     let (rows, diagnostics) = notebook.submit(document).await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(rows, vec![r#"[:li "Buy milk"]"#]);
-    let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, document);
+    let checked = dialog_notation::check(
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+        document,
+    );
     let plans: Vec<&dialog_notation::Plan> = checked
         .steps()
         .iter()
@@ -717,7 +720,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
 /// descriptor a read of it compiles to.
 #[dialog_common::test]
 async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
-    let mut analyzer = dialog_notation::Analyzer::new()?;
+    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = dialog_notation::check(&mut analyzer, include_str!("fixtures/todo.clj"));
     assert_eq!(checked.refusals().count(), 0);
     let concepts: Vec<&dialog_notation::Concept> = checked
@@ -790,7 +793,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     // A line's description is the comment above it. A query is declared
     // beside the concepts, with whether its answer is markup.
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "; A note.
 (concept (note ?n text: ?x)
   ; What it says.
@@ -1350,7 +1353,7 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
     // written.
     let mut notebook = open().await?;
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &[kind, rule].join("\n"),
     );
     let refusals: Vec<_> = checked.refusals().collect();
@@ -1494,7 +1497,7 @@ async fn it_shows_no_hash_of_a_derived_attribute() -> Result<()> {
     assert_eq!(asked, vec![r#"(list/label list:home is: "Home")"#]);
     // Kept standing, through a query that reads it.
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
             "{concepts}
              (query (list/card ?l is: ?card) (list/label ?l ?n) (is ?card {{:label ?n}}))
@@ -1521,7 +1524,7 @@ async fn it_shows_no_hash_of_a_derived_attribute() -> Result<()> {
         include_str!("fixtures/table.clj"),
     ] {
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!("{}\n{fixture}", include_str!("fixtures/core.clj")),
         );
         said.extend(
@@ -1538,7 +1541,10 @@ async fn it_shows_no_hash_of_a_derived_attribute() -> Result<()> {
         format!("{concepts} (rule (list/count-open ?l (count ?t)) (xyz.todo ?t list: ?l))"),
         include_str!("fixtures/notebook.clj").to_string(),
     ] {
-        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, &text);
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &text,
+        );
         said.extend(
             checked
                 .diagnostics()
@@ -1576,7 +1582,7 @@ async fn it_reads_a_concept_over_another_concept_under_a_name_with_a_slash() -> 
          (assert (alt doc:1 v: "x"))
          (assert (doc doc:1 title: "T"))"#;
     let plain = "(concept (doc/plain ?d part: ?v) (alt ?d v: ?v))";
-    let keyed = r#"(concept (doc/parts ?d part: {"a" ?v}) (alt ?d v: ?v))"#;
+    let keyed = r#"(concept (doc/parts ?d key: "a" part: ?v) (alt ?d v: ?v))"#;
     for together in [false, true, true] {
         let mut notebook = Notebook::open().await?;
         if together {
@@ -1595,7 +1601,11 @@ async fn it_reads_a_concept_over_another_concept_under_a_name_with_a_slash() -> 
             "together: {together}"
         );
         assert_eq!(
-            report(&mut notebook, r#"(select (doc/parts ?d part: {"a" ?w}))"#).await?,
+            report(
+                &mut notebook,
+                r#"(select (doc/parts ?d key: "a" part: ?w))"#
+            )
+            .await?,
             vec![r#"(xyz.alt doc:1 v: "x")"#],
             "together: {together}"
         );
@@ -1861,11 +1871,13 @@ async fn it_says_an_unbound_head_variable_as_the_author_wrote_it() -> Result<()>
         assert!(session::leaks(&said).is_empty(), "{text}: {said}");
     }
     let text = format!("{list} (rule (list/count-open ?l (count ?t)) (xyz.todo ?t list: ?l))");
-    let analysis = dialog_notation::Analyzer::new()?.analyze(&dialog_notation::parse(&text)?);
+    let analysis = dialog_notation::Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&dialog_notation::parse(&text)?);
     let refused: Vec<String> = analysis
         .analyzed
         .iter()
-        .filter_map(|tree| dialog_notation::compile(tree).err())
+        .filter_map(|tree| dialog_notation::compile_with(tree, &dialog_html::policies()).err())
         .map(|error| error.to_string())
         .collect();
     assert!(!refused.is_empty(), "nothing refused");
@@ -1936,7 +1948,7 @@ async fn it_refuses_concepts_that_read_each_other_round_in_any_order() -> Result
 /// concept.
 #[dialog_common::test]
 async fn it_keeps_no_derived_use_of_a_form_that_was_refused() -> Result<()> {
-    let mut analyzer = dialog_notation::Analyzer::new()?;
+    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = dialog_notation::check_forms(
         &mut analyzer,
         "(concept (todo ?t title: ?x)
@@ -1982,7 +1994,7 @@ async fn it_names_a_derived_attribute_under_the_concept_before_its_last_slash() 
         vec![r#"(nb/blocks/count b:1 is: "blocks")"#]
     );
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!("{nb} (rule (nb/blocks/count ?l ?n) (nb ?l name: ?n))"),
     );
     assert!(
@@ -2012,8 +2024,14 @@ async fn it_refuses_a_name_the_notation_writes_at_every_way_in() -> Result<()> {
             );
         }
         for checked in [
-            check(&mut Analyzer::new()?, &text),
-            check_forms(&mut Analyzer::new()?, &text),
+            check(
+                &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+                &text,
+            ),
+            check_forms(
+                &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+                &text,
+            ),
         ] {
             let refused: Vec<_> = checked.refusals().collect();
             assert!(
@@ -3388,7 +3406,10 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    dialog_notation::supplied::supply(&notebook.operator, &dialog_notation::Analyzer::new()?);
+    dialog_notation::supplied::supply(
+        &notebook.operator,
+        &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+    );
     notebook
         .submit(
             r#"(assert (xyz.note note:1 form: '(todo ?t title: "x")))
@@ -3749,7 +3770,7 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
         "{diagnostics:?}"
     );
     let scratch = "id:notebook/scratch";
-    let keys = |block: &str| format!("(select (notebook/blocks {scratch} block: {{?k {block}}}))");
+    let keys = |block: &str| format!("(select (notebook/blocks {scratch} key: ?k block: {block}))");
 
     notebook
         .submit(&format!(
@@ -3878,7 +3899,7 @@ async fn notebook_after_commands(fixture: &str) -> Result<Vec<Vec<String>>> {
         notebook.submit(&command).await?;
         let mut rows = report(
             &mut notebook,
-            &format!("(select (notebook/blocks {scratch} block: {{?k ?b}}))"),
+            &format!("(select (notebook/blocks {scratch} key: ?k block: ?b))"),
         )
         .await?;
         rows.extend(
@@ -3969,7 +3990,7 @@ async fn it_concludes_and_reads_a_derived_attribute_with_labels() -> Result<()> 
         "(rule (dialog.n.c/list/tag ?l is: ?n other: ?n) (xyz.list ?l name: ?n))",
     )?
     .remove(0);
-    let compiled = dialog_notation::compile(&tree);
+    let compiled = dialog_notation::compile_with(&tree, &dialog_html::policies());
     assert!(compiled.is_ok(), "{compiled:?}");
     Ok(())
 }
@@ -4020,7 +4041,10 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
              or hyphens",
         ),
     ] {
-        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            text,
+        );
         let written = read(text)?;
         assert_eq!(
             checked.diagnostics().len(),
@@ -4331,7 +4355,7 @@ async fn it_refuses_the_writes_into_dialog_that_dialog_db_refuses() -> Result<()
         let engine =
             matches!(&committed, Err(error) if format!("{error:?}").contains("ReservedRelation"));
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!(r#"(assert ({domain} x:1 {field}: "v"))"#),
         );
         let refusals: Vec<_> = checked
@@ -4365,7 +4389,10 @@ fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result<()> {
         r#"(retract (dialog.anything x:1 v: 1))"#,
         r#"(rule (retract (dialog.meta ?t description: ?n)) (xyz.t ?t n: ?n))"#,
     ] {
-        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            text,
+        );
         assert_eq!(
             checked.refusals().count(),
             1,
@@ -4374,7 +4401,7 @@ fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result<()> {
         );
     }
     let read = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "(select (dialog.rule ?r invalid: ?why))",
     );
     assert!(read.refusals().next().is_none(), "{:?}", read.diagnostics());
@@ -4620,7 +4647,7 @@ async fn it_refuses_a_pick_on_a_concept_read() -> Result<()> {
         ("(select (n ?t v: ?v w: (:min ?w)))", "min"),
     ] {
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!("{concept} {read}"),
         );
         let refused: Vec<_> = checked
@@ -4636,7 +4663,7 @@ async fn it_refuses_a_pick_on_a_concept_read() -> Result<()> {
         );
     }
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!("{concept} (select (xyz.n/w of: ?t is: (max ?w)) (xyz.n/w of: ?t is: (max ?w)))"),
     );
     assert!(

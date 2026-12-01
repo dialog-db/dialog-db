@@ -146,7 +146,9 @@ pub enum Aggregator {
     #[serde(skip_deserializing)]
     Top,
     /// The set of distinct present values in the group, compared by
-    /// dag-cbor bytes, as a composite list in the order of those bytes.
+    /// identity as [`Aggregator::CountDistinct`] compares them, as a
+    /// composite list in the order of those identities. One number held
+    /// as two types is listed once, as the narrowest of them.
     /// The empty list over a group whose inputs are all absent. Never
     /// spelled in a rule's `reduce`: only a folding query gives it.
     #[serde(skip_deserializing)]
@@ -180,6 +182,24 @@ impl Aggregator {
     /// fold is not folded again from kept rows.
     pub fn orders_by_standing(self) -> bool {
         matches!(self, Aggregator::Last | Aggregator::Top)
+    }
+
+    /// Whether this fold gives a value over a group with no present
+    /// input: `count` and `count-distinct` give 0, `sum` 0 and
+    /// `distinct` the empty list. `min`, `max`, `avg`, `last` and `top`
+    /// have nothing to give, and are absent there.
+    pub fn has_identity(self) -> bool {
+        match self {
+            Aggregator::Count
+            | Aggregator::CountDistinct
+            | Aggregator::Sum
+            | Aggregator::Distinct => true,
+            Aggregator::Min
+            | Aggregator::Max
+            | Aggregator::Avg
+            | Aggregator::Last
+            | Aggregator::Top => false,
+        }
     }
 
     /// The type this fold's inputs must inhabit when present.
@@ -647,7 +667,7 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, EvaluationError> {
 /// ([`Value::identity_key`]), so one number held as two types is one
 /// group, or a marker for an absent one. Each component is written with
 /// its length, so no two keys run together.
-pub(crate) fn group_key(key: &[Option<Value>]) -> Vec<u8> {
+pub fn group_key(key: &[Option<Value>]) -> Vec<u8> {
     let mut bytes = Vec::new();
     for component in key {
         match component {
@@ -757,9 +777,20 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
             Ok(Some(Value::UnsignedInt(distinct.len() as u128)))
         }
         Aggregator::Distinct => {
-            let mut distinct = BTreeMap::new();
+            // Keyed by identity, as `count-distinct` is, so one number
+            // held as two types is listed once, as its narrowest type.
+            let mut distinct: BTreeMap<Vec<u8>, Value> = BTreeMap::new();
             for value in values {
-                distinct.entry(encode(&value)?).or_insert(value);
+                match distinct.entry(value.identity_key()) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(value);
+                    }
+                    Entry::Occupied(mut held) => {
+                        if value.narrower(held.get()) {
+                            held.insert(value);
+                        }
+                    }
+                }
             }
             Composite::list(distinct.into_values())
                 .map(|list| Some(Value::Composite(list)))
@@ -1369,6 +1400,88 @@ mod tests {
             present(ops, "values"),
             Value::Composite(Composite::list([]).unwrap())
         );
+    }
+
+    /// `distinct` lists one number held as two types once, as its
+    /// narrowest type, as `count-distinct` counts it once, whatever order
+    /// the rows came in; numbers are listed in numeric order.
+    #[dialog_common::test]
+    async fn it_lists_one_number_held_as_two_types_once() {
+        let base = [
+            row(&[("dept", Some(dept("eng"))), ("x", Some(Value::Float(3.0)))]),
+            row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::UnsignedInt(3))),
+            ]),
+            row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::SignedInt(-1))),
+            ]),
+            row(&[("dept", Some(dept("eng"))), ("x", Some(Value::Float(-1.0)))]),
+            row(&[("dept", Some(dept("eng"))), ("x", Some(Value::Float(2.5)))]),
+        ];
+        for permutation in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [1, 3, 0, 4, 2]] {
+            let rows = permutation
+                .into_iter()
+                .map(|index: usize| base[index].clone())
+                .collect();
+            let reduce = Reduce::new(
+                vec!["dept".to_string()],
+                vec![
+                    ReduceEntry::new("values", Aggregator::Distinct, Term::var("x")),
+                    ReduceEntry::new("count", Aggregator::CountDistinct, Term::var("x")),
+                ],
+            );
+            let output = reduce.fold(selection(rows)).await.unwrap();
+            let eng = find(&output, "dept", &dept("eng"));
+            assert_eq!(
+                present(eng, "values"),
+                Value::Composite(
+                    Composite::list([
+                        Value::SignedInt(-1),
+                        Value::Float(2.5),
+                        Value::UnsignedInt(3),
+                    ])
+                    .unwrap()
+                )
+            );
+            assert_eq!(present(eng, "count"), Value::UnsignedInt(3));
+        }
+    }
+
+    /// A fold over a group whose inputs are all absent is present exactly
+    /// when its aggregator has an identity.
+    #[dialog_common::test]
+    async fn it_gives_a_value_over_no_inputs_exactly_where_it_has_an_identity() {
+        for aggregator in [
+            Aggregator::Count,
+            Aggregator::CountDistinct,
+            Aggregator::Sum,
+            Aggregator::Distinct,
+            Aggregator::Min,
+            Aggregator::Max,
+            Aggregator::Avg,
+        ] {
+            let reduce = Reduce::new(
+                vec!["dept".to_string()],
+                vec![ReduceEntry::new("out", aggregator, Term::var("x"))],
+            );
+            let rows = reduce
+                .fold(selection(vec![row(&[
+                    ("dept", Some(dept("ops"))),
+                    ("x", None),
+                ])]))
+                .await
+                .unwrap();
+            let folded = rows[0].lookup(&Term::<Any>::var("out")).unwrap();
+            assert_eq!(
+                matches!(folded, Binding::Present(_)),
+                aggregator.has_identity(),
+                "{aggregator}: {folded:?}"
+            );
+        }
+        assert!(!Aggregator::Last.has_identity());
+        assert!(!Aggregator::Top.has_identity());
     }
 
     /// `distinct` takes any present value and gives a list that is never

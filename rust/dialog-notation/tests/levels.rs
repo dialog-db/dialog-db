@@ -1,0 +1,409 @@
+//! A view kept by the engine's level subscriptions, one of each chain's
+//! nested fold, said as the mount layer's frames. What a receiver holds
+//! after each frame is what a receiver given only the snapshot holds,
+//! and a mount applies every frame the engine says.
+
+use anyhow::Result;
+use dialog_notation::live::{Live, LiveError, Watched};
+use dialog_notation::view::lower::LowerError;
+use dialog_notation::view::mount::{Mount, TextLog};
+use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const PAGED: &str = include_str!("fixtures/paged-query.clj");
+const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
+
+/// A to-do's title, its authors, and two views: the authors under the
+/// title, and the authors twice under one `li`, two sibling repeats.
+const AUTHORED: &str = r#"
+    (concept (todo ?t title: ?title)
+      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+    (concept (todo/author ?t name: ?name)
+      (xyz.todo/author of: ?t is: ?name as: :text cardinality: :many))
+    (query (todo/byline ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/author ?t name: ?name)
+      (view ?line [:li ?title [:span ?name]]))
+    (query (todo/apart ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/author ?t name: ?name)
+      (view ?line [:li {:title ?title} [:b ?name] [:i ?name]]))"#;
+
+fn plan_of(text: &str) -> Result<Plan> {
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(text)?);
+    let refused: Vec<String> = analysis
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| diagnostic.refusal.as_ref().map(ToString::to_string))
+        .collect();
+    anyhow::ensure!(refused.is_empty(), "{refused:?}");
+    for tree in &analysis.analyzed {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
+            return Ok((**plan).clone());
+        }
+    }
+    Err(anyhow::anyhow!("no query whose answer is markup"))
+}
+
+async fn write(notebook: &mut Notebook, text: &str) -> Result<()> {
+    let (_, diagnostics) = notebook.submit(text).await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+fn concepts(text: &str) -> Result<String> {
+    Ok(dialog_notation::read(text)?
+        .iter()
+        .filter(|form| form.head() == Some("concept"))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// A receiver of one watched view: a mount of its chains and the rows
+/// it holds, as text.
+struct Receiver {
+    mount: Mount,
+    log: TextLog,
+}
+
+impl Receiver {
+    fn new(watched: &mut Watched) -> Result<Self> {
+        Ok(Self {
+            mount: Mount::new(watched.chains()?.to_vec())?,
+            log: TextLog::default(),
+        })
+    }
+
+    /// Poll the view, apply the frame it says, and check that a receiver
+    /// given only the snapshot holds the same rows.
+    async fn step(&mut self, watched: &mut Watched, notebook: &Notebook) -> Result<String> {
+        watched.poll(&notebook.operator).await?;
+        let frame = watched.frame(&notebook.operator).await?;
+        self.log.apply(&self.mount.apply(frame)?)?;
+        let mut fresh = Receiver::new(watched)?;
+        fresh.log.apply(&fresh.mount.apply(watched.snapshot()?)?)?;
+        assert_eq!(fresh.log.render(), self.log.render());
+        Ok(self.log.render())
+    }
+}
+
+async fn authored() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(AUTHORED)?).await?;
+    write(&mut notebook, r#"(assert (todo todo:1 title: "Buy milk"))"#).await?;
+    for author in ["Bo", "Ann"] {
+        write(
+            &mut notebook,
+            &format!(r#"(assert (todo/author todo:1 name: "{author}"))"#),
+        )
+        .await?;
+    }
+    Ok(notebook)
+}
+
+/// `[:li ?title [:span ?name]]`: one chain, the to-do and its authors.
+/// An author retracted is one row removed, and the title changed is one
+/// hole set on the to-do's row, every frame the mount's to apply.
+#[dialog_common::test]
+async fn it_says_a_repeat_per_author_as_one_chain() -> Result<()> {
+    let mut notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
+        None,
+    )?;
+    assert_eq!(watched.chains()?.len(), 1);
+    let mut receiver = Receiver::new(&mut watched)?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Bo {name: Bo}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+    )
+    .await?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(assert (todo todo:1 title: "Buy oat milk"))"#,
+    )
+    .await?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy oat milk}\n  Ann {name: Ann}\n"
+    );
+    assert_eq!(
+        receiver.log.lines(),
+        [
+            "insert todo:1",
+            "insert todo:1/Ann",
+            "insert todo:1/Bo",
+            "remove todo:1/Bo",
+            "set todo:1",
+        ]
+    );
+    Ok(())
+}
+
+/// `[:li {:title ?title} [:b ?name] [:i ?name]]`: two chains, the `i`s
+/// hanging from the to-do's. The to-do gone, both chains say their rows
+/// went in one frame, and the mount takes the to-do once.
+#[dialog_common::test]
+async fn it_says_two_sibling_repeats_as_two_chains() -> Result<()> {
+    let mut notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/apart ?t is: ?line))"))?,
+        None,
+    )?;
+    assert_eq!(watched.chains()?.len(), 2);
+    let mut receiver = Receiver::new(&mut watched)?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Bo {name: Bo}\n  Ann {name: Ann}\n  Bo {name: Bo}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+    )
+    .await?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Ann {name: Ann}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(retract (todo todo:1 title: "Buy milk"))"#,
+    )
+    .await?;
+    assert_eq!(receiver.step(&mut watched, &notebook).await?, "");
+    assert_eq!(
+        receiver.log.lines().last().map(String::as_str),
+        Some("remove todo:1")
+    );
+    Ok(())
+}
+
+/// A commit that lands after the first chain is polled and before the
+/// second is: the frame is still one state of the branch. The round's
+/// stamps moved, so every chain is polled again, and both chains say the
+/// author gone, as a receiver given only the snapshot holds them.
+#[dialog_common::test]
+async fn it_frames_one_state_when_a_commit_lands_between_two_chains() -> Result<()> {
+    let mut notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/apart ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    receiver.step(&mut watched, &notebook).await?;
+    let operator = notebook.operator.clone();
+    let mut landed = None;
+    let frame = watched
+        .frame_between(&operator, async |chain| {
+            if chain == 0 && landed.is_none() {
+                landed = Some(
+                    write(
+                        &mut notebook,
+                        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+                    )
+                    .await,
+                );
+            }
+        })
+        .await?;
+    landed.ok_or_else(|| anyhow::anyhow!("nothing landed"))??;
+    receiver.log.apply(&receiver.mount.apply(frame)?)?;
+    let mut fresh = Receiver::new(&mut watched)?;
+    fresh.log.apply(&fresh.mount.apply(watched.snapshot()?)?)?;
+    assert_eq!(fresh.log.render(), receiver.log.render());
+    assert_eq!(
+        receiver.log.render(),
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Ann {name: Ann}\n",
+        "both chains say Bo gone"
+    );
+    Ok(())
+}
+
+/// A hole its row's key does not settle: the to-do's row shows a list's
+/// name, and the list is read beside the to-do and joined to nothing, so
+/// one to-do holds one name per list. Showing one of them would be a
+/// wrong answer; the frame is refused, naming the view and the hole. With
+/// one list it is shown.
+#[dialog_common::test]
+async fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
+    const CROSSED: &str = r#"
+        (concept (todo ?t title: ?title)
+          (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+        (concept (list ?l name: ?name)
+          (xyz.list/name of: ?l is: ?name as: :text cardinality: :one))
+        (query (todo/crossed ?t is: ?line)
+          (todo ?t title: ?title)
+          (list ?l name: ?name)
+          (view ?line [:li {:title ?title} ?name]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(CROSSED)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (todo todo:1 title: "Buy milk"))
+           (assert (list list:1 name: "Errands"))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{CROSSED}\n(select (todo/crossed ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {name: Errands, title: Buy milk}\n"
+    );
+    write(&mut notebook, r#"(assert (list list:2 name: "Home"))"#).await?;
+    let refused = watched.frame(&notebook.operator).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(LiveError::Lower(LowerError::Undetermined { view, hole, count: 2 }))
+                if view == "todo/crossed" && hole == "name"
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// The paged list: the window moved, the rows it leaves go and the rows
+/// it reaches come, each a row of the list's one chain.
+#[dialog_common::test]
+async fn it_says_a_window_moved_as_rows_that_go_and_come() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &format!("{PAGED}\n{LISTS}")).await?;
+    write(
+        &mut notebook,
+        r#"
+        (assert (todo todo:a title: "a"))
+        (assert (todo todo:b title: "b"))
+        (assert (todo todo:c title: "c"))
+        (assert (todo todo:d title: "d"))
+        (assert (window window:1 list: list:todos from: "b" to: "d"))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{PAGED}\n{LISTS}\n(select (list/page ?w is: ?p))"))?,
+        Some(entity("window:1")?),
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert_eq!(keys(&shown), ["b", "c"], "{shown}");
+    write(
+        &mut notebook,
+        r#"(assert (window window:1 list: list:todos from: "c" to: "e"))"#,
+    )
+    .await?;
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert_eq!(keys(&shown), ["c", "d"], "{shown}");
+    Ok(())
+}
+
+fn entity(uri: &str) -> Result<dialog_corpus::Value> {
+    match parse(uri)?.as_slice() {
+        [dialog_notation::Syntax::Constant(value)] => Ok(value.clone()),
+        other => Err(anyhow::anyhow!("{other:?} is no entity")),
+    }
+}
+
+/// The order key of each row of the list shown: a row's key is its
+/// order key, then its member.
+fn keys(shown: &str) -> Vec<String> {
+    shown
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter_map(|row| Some(row.split_once(',')?.0.to_string()))
+        .collect()
+}
+
+/// The cost of each commit, per chain and level: groups folded and whole
+/// evaluations, after the first frame, after the to-do's title changed
+/// (its own level alone), and after an author came.
+async fn costs(view: &str) -> Result<Vec<Vec<Vec<(usize, usize)>>>> {
+    let mut notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select ({view} ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    let mut seen = Vec::new();
+    let counted = |watched: &Watched| {
+        watched
+            .level_counts()
+            .iter()
+            .map(|chain| {
+                chain
+                    .iter()
+                    .map(|level| (level.refolds, level.recomputes))
+                    .collect()
+            })
+            .collect::<Vec<Vec<_>>>()
+    };
+    receiver.step(&mut watched, &notebook).await?;
+    seen.push(counted(&watched));
+    for commit in [
+        r#"(assert (todo todo:1 title: "Buy oat milk"))"#,
+        r#"(assert (todo/author todo:1 name: "Cy"))"#,
+    ] {
+        write(&mut notebook, commit).await?;
+        receiver.step(&mut watched, &notebook).await?;
+        seen.push(counted(&watched));
+    }
+    Ok(seen)
+}
+
+/// Each level is maintained, never evaluated again whole: after the first
+/// frame, a commit refolds only the groups it reaches. The title changed
+/// refolds the to-do's group and each author's under it, whose rows join
+/// the title; an author that came refolds the to-do's group and its own.
+#[dialog_common::test]
+async fn it_maintains_each_level_without_evaluating_it_whole() -> Result<()> {
+    let seen = costs("todo/byline").await?;
+    assert_eq!(
+        seen,
+        [
+            vec![vec![(1, 3), (2, 2)]],
+            vec![vec![(2, 3), (4, 2)]],
+            vec![vec![(3, 3), (5, 2)]],
+        ],
+        "(groups folded, whole evaluations) per level, after each commit"
+    );
+    Ok(())
+}
+
+/// Two sibling repeats are two chains, and each folds the level they
+/// share: every commit, the one that changes the shared level alone
+/// included, costs each chain what the one chain of the same rows costs.
+#[dialog_common::test]
+async fn it_folds_a_shared_level_once_per_sibling_chain() -> Result<()> {
+    let one = costs("todo/byline").await?;
+    let two = costs("todo/apart").await?;
+    for (one, two) in one.iter().zip(&two) {
+        assert_eq!(two.len(), 2);
+        assert_eq!(&two[0], &one[0]);
+        assert_eq!(&two[1], &one[0]);
+    }
+    Ok(())
+}

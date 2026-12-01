@@ -124,11 +124,21 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod dictionary_election_tests;
+#[cfg(test)]
+mod entity_column_tests;
+#[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
+mod keyed_probe_tests;
+#[cfg(test)]
+mod optional_field_tests;
+#[cfg(test)]
 mod pattern_rule_tests;
+#[cfg(test)]
+mod premise_maintenance_tests;
 #[cfg(all(
     test,
     any(feature = "integration-tests", feature = "web-integration-tests")
@@ -139,7 +149,11 @@ mod report_tests;
 #[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
+mod storable_rule_tests;
+#[cfg(test)]
 mod stratum_succession_tests;
+#[cfg(test)]
+mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;
 #[cfg(test)]

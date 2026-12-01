@@ -2144,3 +2144,98 @@ The sketches of tonk's notebook and table, and the two to-do documents, stay as 
 **Learned.** Why only `:control`: no decision limits layers. On 2026-11-16 ("a concept as lines") the agent refused `in:` outright, before the engine's layers landed: the day before, the maintainer had called it "a whole another thread of work that is close to landing". On 2026-11-18 ("a command is a declared concept on a control layer") `in: :control` was admitted alone, for a command's one-tick lifetime. The comment on `LAYERS` still gives the reason, "Dialog-DB has no other layer yet", which no longer holds: the stack has `memory:` (the primary), `session:`, and the layers a schema declares.
 
 **Decided.** By the maintainer: both, queued after the engine pull request that replaces #894 and before definitions on the branch, which depend on them. A line names any layer the stack declares, on a read and on a write. A variable `in: ?layer` binds the layer on a read, and must be bound on a write: an unbound one is refused at compile time, not at run time. `Live` subscribes through the stack and settles. Not built.
+
+## 2026-11-30, Fixtures: GAP notes detached from the forms below them
+
+**Asked.** The coordinator: the `; GAP:` note lines in `tests/fixtures/{core,notebook,notebook-views,table,table-views}.clj` sat directly above forms, so by the decided rule (a comment right above a node is its description; a blank line detaches it) they were stored in the forms' descriptions. Move each above a blank line; change no rule.
+
+**Learned.** Counted two ways, so that nobody reconciles them twice. The agent's count, before `d08954bdf`: 36 forms had a GAP note attached, and 87 comment lines were attached as GAP notes, each counted from a block's first `; GAP:` line to the block's end, continuation lines included; after it, 0 and 0. The tonk session counted 57 lines; its rule of counting was not stated to the agent, and the two were not reconciled line by line.
+
+**Decided.** Each block's GAP tail moved above its real doc lines, with a blank line between; a block that was only a GAP note leaves its form with no description.
+
+**Reconciled, 2026-11-30.** The tonk session's 57 is `grep -c '^; GAP'` over the five fixtures (7 + 26 + 2 + 21 + 1): the first line of each GAP note, continuation lines left out, attached or not. The agent's 87 is the lines attached to a form, from a block's first `; GAP:` line to its end, continuation lines included. Neither is wrong; they count different things.
+
+**Learned,** from the tonk session's re-tally at `529f69fad` against `95191371` (not pinned by tonk; the coordinating session names what tonk pins):
+- Rules unchanged, 14 of 17 identical.
+- Claims: identical 290 to 291, differently 51 to 52, not at all 49 to 47, the notation's only 83 to 82. Every claim that moved is a description.
+- Expected: the descriptions move from "differently" to "identical". Found: only `notebook/retitle` did. `notebook/index-route` and `notebook/route` now read as the YAML's and moved from "not at all" to "differently": the YAML pins those concepts to an entity (gaps row 6), and the notation's sit on the entities their attributes give.
+- Five descriptions still differ in text. One, `notebook/retitled`, keeps the comment's line break ("… kept\nin `session:`."), where the YAML's is one line. The other four were not checked one by one.
+- A rule's description (`syntax.meta/description`) lost its GAP text, and stays the notation's only, since the YAML stores none.
+- Whether a description written over several comment lines should keep its breaks is a rule of the notation, which this fix was not to change. Open, for the coordinating session.
+
+## 2026-11-30, Decided: how a description's comment lines are joined
+
+**Asked.** The coordinating session relayed the maintainer, after the tonk re-tally found a description keeping its comment's line break where the YAML's is one line (`notebook/retitled`, entry above): "I would join single line break but retain second and all subsequent line breaks."
+
+**Decided.** By the maintainer: lines in a row join with one space; an empty comment line between two of them is kept as a line break, N breaks in a row in the source giving N - 1 in the description. The agent's reading where the words leave it open, kept in `primitive.md`: empty comment lines before the first line said and after the last are dropped, and the comment that ends a form's line joins after the block with a space.
+
+**Built.** Tests first (`tests/descriptions.rs`): two lines joined by a space; one empty line one break; two, two; leading and trailing empty lines dropped; the end-of-line comment joined after; a comment rewrapped at another column the same description, concept, line and analyzed rule alike. Two of the six passed before the change, since one empty line already gave one break and empty lines at the ends were already dropped; they stay as pins. Then `fd85437a4`: one function, `written::description`, used where a rule's description and a concept's and a line's are made, which each joined with `\n` before. One older test pinned the old joining, `it_gives_a_rule_the_comment_above_it_as_its_description`: its expected text is now the lines joined by spaces, and the test stays.
+
+**Open.** Not for the notation: a YAML `|` block keeps its newlines and adds a trailing one, so a description the YAML wrapped differs from the notation's whatever the rule.
+
+## 2026-11-30, Reversed: a description keeps its comment lines as written
+
+**Asked.** The coordinating session relayed the maintainer, after he looked at what other languages do, of the joining rule decided earlier the same day (entry above): "Yes follow rust", to keep the text as written, Markdown, and undo the joining.
+
+**Learned,** as relayed, the reason: Rust, Go, Clojure and Python each store a doc comment as written and interpret its line breaks when showing it. Joining at storage destroys structure, a list or a code block written across comment lines. And a description is a claim of its own, not part of a rule's or a concept's identity, so rewrapping a comment costs one description fact, not a new rule. The earlier entry's reason, that a rewrap should be the same claim, does not hold against that.
+
+**Decided.** By the maintainer: as rustdoc does for `///`. Each comment line gives one line: its marker and at most one space after it taken off, the rest kept exactly, further indentation included; the lines joined by line breaks; an empty comment line an empty line; empty lines at the ends of the block dropped. Markdown where shown. Kept from before, as the agent's reading: the comment that ends a form's line is one more line after the block. Also the agent's: the marker is every `;` that begins the line.
+
+**Built,** as new commits, `fd85437a4` not rewritten. Tests first, `tests/descriptions.rs` restated to the new rule, with a bulleted list and an indented code block kept byte for byte, a line written with two spaces after the marker keeping one, and a rewrapped comment giving another description and the same concept identity. One of the nine passed before the change, empty lines at the ends dropped, as both rules do. Then the change in `written::description`, and `check.rs`'s `it_gives_a_rule_the_comment_above_it_as_its_description` given back its text joined by line breaks.
+
+## 2026-12-01, Decided: compatibility owed is the 0.5.0 rules' migration alone
+
+**Asked.** Nothing; relayed by the coordinating session as a standing decision.
+
+**Decided.** By the maintainer: "next update will be 0.6 and it will need to migrate rules. Any other compatibility can be left out." What is owed is that rules 0.5.0 stored migrate once to 0.6 (`Branch::upgrade_rules`, and tonk's migration of a space). Not owed: compatibility with unreleased intermediate formats, with older readers, or identities kept stable across the bump. What `design-pipeline.md` says of older releases reading a rule (the answers of 2026-11-30, (a) and (c)) stays as a record of how the engine behaves, not as something to engineer for; a format question goes to the coordinating session only where the 0.5.0 migration would break or lose something.
+
+
+## 2026-12-01, Decided: head constants, the query union, and a collection's key as a head field
+
+**Asked.** The maintainer: "Constraints in heads should be allowed is so common in datalog we can't not support it and we should fix support for it." Then: "Query is also a just a rule but just a terminal one", and "We need to support head constant discrimination in regular rules also". Then, of a key: why a separate key when an attribute already identifies things, with tonk's dictionaries as the example.
+
+**Learned.**
+- A head constant concludes and selects in a rule and in a query (`tests/head_constants.rs`, cases a to g).
+- Two rules of one head for one entity cross. A rule's head splits into one attribute per field joined on the entity (`rule/deductive/head.rs`), and the join loses information where the entity does not determine the row.
+- The query lowering already keeps a row's values together as one record. So a query's definitions, once kept as a union, do not cross (`130767398`).
+- A view dropped an ask's constants on purpose (`selected`), which was spike findings 2 and 4 (`205101f6b`).
+- The engine refuses a fold in a deductive rule for assertability (`ReduceInOpenRule`). The notation refuses one for recursion. Both cannot be the reason; this is stated in [design-row-identity.md](design-row-identity.md) and left for the maintainer.
+- A keyed collection probe showed:
+  - a dictionary keeps two rules' entries for one entity apart under cardinality many;
+  - under cardinality one, derived entries are elected per entity, not per key, unlike stored ones. That is being confirmed in dialog-query as a bug on main.
+
+**Decided.**
+- A query is the union of its definitions, built.
+- A view takes an ask's constants as any query does, built.
+- By the maintainer, of his own proposal: "OK I love it lets do it and call it a decision". A collection's key is an ordinary labelled head field, `(notebook/blocks ?n key: ?k block: ?b)`, made the key by the variable in its line's attribute name. With it, rules 1 to 5 of [design-row-identity.md](design-row-identity.md):
+  - a concept's keyed lines share one key;
+  - an unkeyed line is one value per entity;
+  - an assert binds the key;
+  - one spelling, the entry form removed;
+  - an unkeyed field keeps its meaning.
+- It supersedes the declared-key candidates and reverses the entry spelling of 2026-11-18. Not built yet.
+
+**Open.**
+- How the whole of a keyed collection is collected as a map of its keys, now that the key is a field of its own.
+- How a query answering an entry, `is: {?k ?s}`, is written.
+- Whether a keyword key (`:N1`) is read as its name.
+
+## 2026-12-01, Built: the key as a head field, and distinct over a named read
+
+**Asked.** The coordinator, of collecting a keyed collection as a map now that its key is a field of its own: neither a read whose gating depends on how its variables are used elsewhere, nor a new condition form. Instead, `distinct` names the read it collects from, so its scope is on the page.
+
+**Learned.**
+- No form had a "does not gate by usage" rule. A read collects because the `distinct` stands in it, so naming the read inside `distinct` is the consistent extension.
+- It lowers to the engine's `Fold` with no engine change. The fold already folds a collecting read's rows per group and builds a keyed item from a record.
+- Two concepts that once disagreed on whether `block:` was an entry now agree. A read with `...` through both is their union, not an ambiguity.
+- A cardinality-one dictionary's entries were elected per entity once any rule concluded into it, stored entries included. Fixed in the engine on `fix/derived-dictionary-election`, merged here.
+- Keys are text. A keyword threaded from a query head is compared at run time, where no notation conversion reaches.
+
+**Decided.**
+- `(distinct {?k ?b} (read …))` and `(distinct ?v (read …))` in a shape, built.
+- An asked head parameter, or the entity, that only a collecting read names is an input: allowed where the query is defined, required where it is asked.
+
+**Open.**
+- A view's call whose constant its callee's head does not hold is refused, not filtered.
+- A view of a query of several definitions is refused.
+- A collected call to another query is still put together in memory (gaps row 3).

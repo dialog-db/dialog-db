@@ -19,7 +19,7 @@ use dialog_corpus::Value;
 use dialog_notation::view::Slot;
 use dialog_notation::{
     Analyzer, Change, Content, Error, Maintainer, Patch, Plan, Query, Rendered, Row, Shown, Step,
-    compile, parse, render,
+    compile_with, parse, render,
 };
 use dialog_query::query::Output as _;
 use dialog_query::{ConceptConclusion, ConceptQuery};
@@ -58,7 +58,9 @@ const CARD: &str = r#"
 /// The plan `asked` compiles to, after `documents`.
 fn plan_of(documents: &[&str], asked: &str) -> Result<Plan> {
     let text = format!("{}\n{asked}", documents.join("\n"));
-    let analysis = Analyzer::new()?.analyze(&parse(&text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(&text)?);
     let refused: Vec<String> = analysis
         .diagnostics
         .iter()
@@ -66,7 +68,7 @@ fn plan_of(documents: &[&str], asked: &str) -> Result<Plan> {
         .collect();
     assert!(refused.is_empty(), "{refused:?}");
     for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile(tree)?.as_slice() {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
             return Ok((**plan).clone());
         }
     }
@@ -80,6 +82,7 @@ fn refusal(documents: &[&str], asked: &str) -> Error {
     let text = format!("{}\n{asked}", documents.join("\n"));
     let analysis = Analyzer::new()
         .expect("an analyzer")
+        .with_policies(dialog_html::policies())
         .analyze(&parse(&text).expect("forms"));
     let told = |error: Error| {
         // What a view's author is told names only what they wrote.
@@ -94,7 +97,7 @@ fn refusal(documents: &[&str], asked: &str) -> Error {
         return told(error);
     }
     for tree in &analysis.analyzed {
-        if let Err(error) = compile(tree) {
+        if let Err(error) = compile_with(tree, &dialog_html::policies()) {
             return told(error);
         }
     }
@@ -1155,14 +1158,14 @@ async fn it_maintains_the_notebook_page_by_position() -> Result<()> {
 
     write(
         &mut notebook,
-        r#"(assert (notebook/blocks notebook:1 block: {"N5" block:b}))
+        r#"(assert (notebook/blocks notebook:1 key: "N5" block: block:b))
            (assert (notebook/block block:b notebook: notebook:1 source: "Second"))"#,
     )
     .await?;
     page.step(&notebook).await?;
     write(
         &mut notebook,
-        r#"(assert (notebook/blocks notebook:1 block: {"N1" block:a}))"#,
+        r#"(assert (notebook/blocks notebook:1 key: "N1" block: block:a))"#,
     )
     .await?;
     let order: dialog_notation::Address = vec![
@@ -1378,78 +1381,25 @@ async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
     Ok(())
 }
 
-/// The source of a query not found names each field of the concept
-/// apart from an entry's key, whatever the fields are labelled: a field
-/// labelled `key` beside an entry is shown with its own value.
+/// A view whose markup collects a query no document defines is refused
+/// where it is defined, naming the read and the query: markup holds a
+/// query whose answer is markup. Until 2026-12-01 it was drawn as its
+/// source, `[:view-source "(todo todo:1 …)"]`, a path of views alone
+/// (`design/views/audit.md`, item 6). A read of `todo/missing` is
+/// otherwise what it is anywhere: a derived attribute of `todo`.
 #[dialog_common::test]
-async fn it_shows_a_field_labelled_key_beside_an_entry_apart_from_its_key() -> Result<()> {
-    let concepts = r#"
-        (concept (room ?r name: ?n)
-          (xyz.room/name of: ?r is: ?n as: :text cardinality: :one))
-        (concept (shelf ?s room: ?r key: ?k item: {?i ?b})
-          (xyz.shelf/room of: ?s is: ?r as: :entity cardinality: :one)
-          (xyz.shelf/key of: ?s is: ?k as: :text cardinality: :one)
-          (xyz.shelf.item/?i of: ?s is: ?b as: :entity cardinality: :many by: :position))"#;
-    let board = r#"
-        (query (room/board ?r is: ?board)
-          (room ?r name: ?name)
-          (shelf/missing _ room: ?r is: (distinct ?shelves))
-          (view ?board [:article [:h2 ?name] ?shelves]))"#;
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, concepts).await?;
-    write(
-        &mut notebook,
-        r#"(assert (room room:1 name: "Den"))
-           (assert (shelf shelf:1 room: room:1 key: "K1" item: {"A" book:a}))"#,
-    )
-    .await?;
-    let plan = plan_of(&[concepts, board], "(select (room/board ?r is: ?board))")?;
-    let mut shown = Driven::new(&notebook, plan, entity("room:1"), How::Subscribed).await?;
-    shown.step(&notebook).await?;
-    assert_eq!(
-        shown.tree.hiccup(),
-        r#"[:article [:h2 "Den"] [:view-source "(shelf shelf:1 item: {\"A\" book:a} key: \"K1\" room: room:1)"]]"#
-    );
-    Ok(())
-}
-
-/// A query named under a declared concept and defined by no document is
-/// shown as its source: the concept applied to the entity with its
-/// fields, narrowed by what the call gives. It follows a field.
-#[dialog_common::test]
-async fn it_shows_a_query_not_found_as_its_source() -> Result<()> {
+fn it_refuses_markup_that_collects_a_query_no_document_defines() {
     let board = r#"
         (query (list/board ?l is: ?board)
           (list ?l name: ?name)
           (todo/missing _ list: ?l is: (distinct ?items))
           (view ?board [:article [:h2 ?name] ?items]))"#;
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, CONCEPTS).await?;
-    write(
-        &mut notebook,
-        r#"(assert (list list:home name: "Home"))
-           (assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
-    )
-    .await?;
-    let plan = plan_of(&[CONCEPTS, board], "(select (list/board ?l is: ?board))")?;
-    let mut shown_of = Driven::new(&notebook, plan, entity("list:home"), How::Subscribed).await?;
-    shown_of.step(&notebook).await?;
-    assert_eq!(
-        shown_of.tree.hiccup(),
-        r#"[:article [:h2 "Home"] [:view-source "(todo todo:1 list: list:home state: :open title: \"Buy milk\")"]]"#
-    );
-    write(
-        &mut notebook,
-        r#"(assert (todo todo:1 list: list:home title: "Buy oat milk" state: :open))"#,
-    )
-    .await?;
-    let patches = shown_of.step(&notebook).await?;
+    let refused = refusal(&[CONCEPTS], board);
     assert!(
-        matches!(patches.as_slice(), [Patch::SetText { text, .. }]
-            if text == r#"(todo todo:1 list: list:home state: :open title: "Buy oat milk")"#),
-        "{patches:?}"
+        matches!(&refused, Error::Refused(said)
+            if said.contains("todo/missing") && said.contains("no document defines")),
+        "{refused:?}"
     );
-    Ok(())
 }
 
 /// A query whose answer is markup, asked with `select`, is rendered once
@@ -1531,7 +1481,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
          (select (list/x ?l is: ?x))",
     );
     assert!(
-        matches!(&whole, Error::Unsupported(why) if why.contains("the whole of a read")),
+        matches!(&whole, Error::Refused(why) if why.contains("the whole of a read")),
         "{whole:?}"
     );
     Ok(())
@@ -1548,7 +1498,10 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
 fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let measure = |documents: &[&str]| -> Result<(usize, usize, usize)> {
         let text = documents.join("\n");
-        let checked = dialog_notation::check_forms(&mut Analyzer::new()?, &text);
+        let checked = dialog_notation::check_forms(
+            &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+            &text,
+        );
         for refused in checked.refusals() {
             session::spoken(&text, &refused.message);
         }
@@ -1562,8 +1515,8 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let notebook_views = include_str!("fixtures/notebook-views.clj");
     let table = include_str!("fixtures/table.clj");
     let table_views = include_str!("fixtures/table-views.clj");
-    assert_eq!(measure(&[notebook, notebook_views])?, (60, 4, 33));
-    assert_eq!(measure(&[core, notebook, notebook_views])?, (65, 0, 37));
+    assert_eq!(measure(&[notebook, notebook_views])?, (61, 4, 33));
+    assert_eq!(measure(&[core, notebook, notebook_views])?, (66, 0, 37));
     assert_eq!(measure(&[core, table, table_views])?, (55, 0, 25));
     Ok(())
 }

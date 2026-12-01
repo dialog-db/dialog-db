@@ -75,11 +75,14 @@ use std::future::Future;
 use std::mem;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
+use dialog_corpus::{Changes, Statement};
+use dialog_query::attribute::query::all::AttributeQueryAll;
+use dialog_query::attribute::query::only::AttributeQueryOnly;
 use dialog_query::error::EvaluationError;
-use dialog_query::query::Application;
+use dialog_query::query::{Application, PremiseQuery};
 use dialog_query::reduce::{Reduce, ReduceEntry, Running};
 use dialog_query::selection::Match;
-use dialog_query::{Conclusion, Fold, FoldConclusion};
+use dialog_query::{ConceptQuery, Conclusion, DynamicAttributeQuery, Fold, FoldConclusion};
 
 use super::{Delta, Subscription};
 use crate::{Branch, OpenStackEnv, Stack};
@@ -143,10 +146,93 @@ pub struct FoldSubscription<G: Application, Q: Application, I = Subscription<Q>>
     afresh: bool,
     /// Fresh evaluations of the whole fold so far.
     evaluations: usize,
+    /// What a [`LevelSubscription`] keeps of this level, when one stands
+    /// over it; `None` otherwise, and then nothing of it is computed.
+    levels: Option<Box<levels::Levelling>>,
 }
 
-/// A standing fold whose input rows come from another standing fold.
-pub type NestedFoldSubscription<G, H, Q> = FoldSubscription<G, Fold<H, Q>, FoldSubscription<H, Q>>;
+/// A standing fold whose inputs are another fold, kept by a standing fold
+/// of their own, level by level to whatever depth the fold has: see
+/// [`Standing`].
+pub type NestedFoldSubscription<G, Q> = FoldSubscription<G, Q, <Q as Standing>::Standing>;
+
+/// A query a standing fold reads its input rows from, with what keeps
+/// them current: a plain query is kept by a [`Subscription`], and a
+/// [`Fold`] by a [`FoldSubscription`] over its own inputs, kept the same
+/// way. So a fold whose inputs are a fold whose inputs are a fold stands
+/// level by level from the one nested value, to any depth, and a change
+/// is folded again at each level in memory, never by evaluating a level
+/// again whole.
+///
+/// The levels are the fold's type, walked when it compiles: no level is
+/// boxed and nothing is dispatched at run time. A query type of another
+/// crate stands as a plain query does, kept by a [`Subscription`], by
+/// implementing this trait with `type Standing = Subscription<Self>`.
+pub trait Standing: Application + Sized {
+    /// What keeps this query's rows current under a standing fold.
+    type Standing: FoldInput<Self::Conclusion> + ConditionalSync;
+
+    /// Keep this query current over `branch`, as [`Branch::subscribe`]
+    /// reads it.
+    fn stand_over_branch(self, branch: &Branch) -> Self::Standing;
+
+    /// Keep this query current over `stack`, the stack's alone, as
+    /// [`Stack::subscription`] reads it.
+    fn stand_over_stack(self, stack: &Stack) -> Self::Standing;
+}
+
+/// A query that stands as itself, kept by a [`Subscription`].
+macro_rules! standing_query {
+    ($($query:ty),* $(,)?) => {
+        $(
+            impl Standing for $query {
+                type Standing = Subscription<Self>;
+
+                fn stand_over_branch(self, branch: &Branch) -> Subscription<Self> {
+                    branch.subscribe(self)
+                }
+
+                fn stand_over_stack(self, stack: &Stack) -> Subscription<Self> {
+                    stack.subscription(self)
+                }
+            }
+        )*
+    };
+}
+
+standing_query!(
+    DynamicAttributeQuery,
+    AttributeQueryAll,
+    AttributeQueryOnly,
+    ConceptQuery,
+    PremiseQuery,
+);
+
+impl<G, Q> Standing for Fold<G, Q>
+where
+    G: Application + Clone + ConditionalSync,
+    G::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+    Q: Standing + Clone + ConditionalSync,
+    Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+{
+    type Standing = FoldSubscription<G, Q, Q::Standing>;
+
+    fn stand_over_branch(self, branch: &Branch) -> Self::Standing {
+        FoldSubscription::new(
+            branch.subscribe(self.groups().clone()),
+            self.inputs().clone().stand_over_branch(branch),
+            self,
+        )
+    }
+
+    fn stand_over_stack(self, stack: &Stack) -> Self::Standing {
+        FoldSubscription::new(
+            stack.subscription(self.groups().clone()),
+            self.inputs().clone().stand_over_stack(stack),
+            self,
+        )
+    }
+}
 
 impl Branch {
     /// Register a standing fold over this branch: a
@@ -166,17 +252,17 @@ impl Branch {
         )
     }
 
-    /// Register a fold over another fold. The input fold keeps its own
-    /// groups current and sends only their changes to the outer fold.
-    pub fn subscribe_nested_fold<G: Application, H: Application, Q: Application>(
-        &self,
-        fold: Fold<G, Fold<H, Q>>,
-    ) -> NestedFoldSubscription<G, H, Q> {
-        FoldSubscription::new(
-            self.subscribe(fold.groups().clone()),
-            self.subscribe_fold(fold.inputs().clone()),
-            fold,
-        )
+    /// Register a standing fold whose inputs are a fold, to any depth:
+    /// each level is a standing fold over the level below (see
+    /// [`Standing`]), which keeps its own groups current and sends only
+    /// their changes up.
+    pub fn subscribe_nested_fold<G, Q>(&self, fold: Fold<G, Q>) -> NestedFoldSubscription<G, Q>
+    where
+        G: Application,
+        Fold<G, Q>: Standing<Standing = NestedFoldSubscription<G, Q>>,
+        Q: Standing,
+    {
+        fold.stand_over_branch(self)
     }
 }
 
@@ -195,16 +281,48 @@ impl Stack {
         )
     }
 
-    /// Keep both levels of a nested fold current over this stack.
-    pub fn nested_fold_subscription<G: Application, H: Application, Q: Application>(
-        &self,
-        fold: Fold<G, Fold<H, Q>>,
-    ) -> NestedFoldSubscription<G, H, Q> {
-        FoldSubscription::new(
-            self.subscription(fold.groups().clone()),
-            self.fold_subscription(fold.inputs().clone()),
-            fold,
-        )
+    /// Keep every level of a nested fold current over this stack, to
+    /// any depth (see [`Standing`]).
+    pub fn nested_fold_subscription<G, Q>(&self, fold: Fold<G, Q>) -> NestedFoldSubscription<G, Q>
+    where
+        G: Application,
+        Fold<G, Q>: Standing<Standing = NestedFoldSubscription<G, Q>>,
+        Q: Standing,
+    {
+        fold.stand_over_stack(self)
+    }
+}
+
+impl<G, Q, I> FoldSubscription<G, Q, I>
+where
+    G: Application,
+    Q: Application,
+    I: FoldInput<Q::Conclusion>,
+{
+    /// This fold with `statement` laid over every evaluation of its
+    /// queries, at every level of a nested fold, as
+    /// [`Subscription::with`] lays one over a subscription: a deductive
+    /// rule laid so derives what any level reads, and is written nowhere.
+    /// Chainable. Laid after a poll, each query below evaluates afresh at
+    /// the next poll and answers the change the statement makes, which
+    /// the fold folds as it folds any other.
+    ///
+    /// A fold subscription is identified by its fold and what is laid
+    /// over it, as a [`Subscription`] is by its query and what is laid
+    /// ([`Subscription::identity`]): two fold subscriptions of one fold
+    /// with different statements laid are different standing queries.
+    pub fn with<S: Statement>(self, statement: S) -> Self {
+        let mut laid = Changes::new();
+        statement.assert(&mut laid);
+        self.laid_over(laid)
+    }
+
+    /// This fold with `laid` laid over its groups query and every level
+    /// of its inputs.
+    fn laid_over(mut self, laid: Changes) -> Self {
+        self.groups = self.groups.with(laid.clone());
+        self.inputs = self.inputs.lay(laid);
+        self
     }
 }
 
@@ -232,6 +350,7 @@ impl<G: Application, Q: Application, I> FoldSubscription<G, Q, I> {
             steps: 0,
             afresh,
             evaluations: 0,
+            levels: None,
         }
     }
 
@@ -291,6 +410,41 @@ pub trait FoldInput<C>: sealed::Sealed + ConditionalSend {
 
     /// Incremental maintenances performed by this source.
     fn maintenances(&self) -> usize;
+
+    /// The field this source's rows project, when it is a fold level.
+    fn projection(&self) -> Option<&str> {
+        None
+    }
+
+    /// Keep this source as a level of a [`LevelSubscription`] (see
+    /// [`levels`]): `outer` are the grouping fields of the level above,
+    /// and `read_whole` whether that level reads this one's projection
+    /// otherwise than through a collecting `distinct`.
+    fn enter_levels(&mut self, _outer: &[String], _read_whole: bool) {}
+
+    /// The changes this source's last poll made, as a level.
+    fn take_lifted(&mut self) -> Vec<Lifted> {
+        Vec::new()
+    }
+
+    /// Every row this source holds as a level, with its bindings.
+    fn level_rows(&self) -> Result<Vec<(Match, LevelRow)>, EvaluationError> {
+        Ok(Vec::new())
+    }
+    /// Rows this source and the levels below it have built as levels.
+    fn rows_built(&self) -> usize {
+        0
+    }
+
+    /// The counts of this source and every fold level below it,
+    /// outermost first: none for a plain query.
+    fn level_counts(&self, _counts: &mut Vec<LevelCounts>) {}
+
+    /// This source with `laid` laid over every evaluation of it, at
+    /// every level below.
+    fn lay(self, laid: Changes) -> Self
+    where
+        Self: Sized;
 }
 
 impl<Q> FoldInput<Q::Conclusion> for Subscription<Q>
@@ -312,6 +466,10 @@ where
 
     fn maintenances(&self) -> usize {
         self.maintenances()
+    }
+
+    fn lay(self, laid: Changes) -> Self {
+        self.with(laid)
     }
 }
 
@@ -338,6 +496,38 @@ where
 
     fn maintenances(&self) -> usize {
         self.maintenances()
+    }
+
+    fn projection(&self) -> Option<&str> {
+        self.fold.projection_field()
+    }
+
+    fn enter_levels(&mut self, outer: &[String], read_whole: bool) {
+        self.enter(outer, read_whole);
+    }
+
+    fn take_lifted(&mut self) -> Vec<Lifted> {
+        self.take_levelled()
+    }
+
+    fn level_rows(&self) -> Result<Vec<(Match, LevelRow)>, EvaluationError> {
+        self.level()
+    }
+
+    fn rows_built(&self) -> usize {
+        self.built()
+    }
+
+    fn level_counts(&self, counts: &mut Vec<LevelCounts>) {
+        counts.push(LevelCounts {
+            refolds: self.refolds(),
+            recomputes: self.recomputes(),
+        });
+        self.inputs.level_counts(counts);
+    }
+
+    fn lay(self, laid: Changes) -> Self {
+        self.laid_over(laid)
     }
 }
 
@@ -497,10 +687,19 @@ where
         env: &'a Env,
     ) -> Result<Option<Delta<FoldConclusion>>, EvaluationError> {
         let mut reported = false;
+        // The changes the level below made, when this is a level.
+        let mut below = Vec::new();
         for _ in 0..ROUNDS {
             let stamp = self.groups.stamp();
             if let Some(delta) = self.groups.poll(env).await? {
                 reported = true;
+                if let Some(levels) = self.levels.as_mut() {
+                    for conclusion in delta.asserted.iter().chain(&delta.retracted) {
+                        if let Some(row) = self.groups.query.bindings(conclusion) {
+                            levels.regrouped.insert(self.fold.key(&row)?);
+                        }
+                    }
+                }
                 let (fold, groups) = (&self.fold, &self.groups);
                 apply(
                     &mut self.held,
@@ -511,7 +710,11 @@ where
                     delta,
                 )?;
             }
-            if let Some(delta) = self.inputs.poll_input(env).await? {
+            let polled = self.inputs.poll_input(env).await?;
+            if self.levels.is_some() {
+                below.extend(self.inputs.take_lifted());
+            }
+            if let Some(delta) = polled {
                 reported = true;
                 let fold = &self.fold;
                 apply(
@@ -531,7 +734,36 @@ where
             return Ok(None);
         }
         if self.afresh {
-            return self.evaluate_afresh(env).await.map(Some);
+            let first = !self.initialized;
+            let delta = self.evaluate_afresh(env).await?;
+            if self.levels.is_some() && !first {
+                let mut moved: HashMap<Vec<u8>, (Option<FoldConclusion>, Option<FoldConclusion>)> =
+                    HashMap::new();
+                for (side, rows) in [(false, &delta.retracted), (true, &delta.asserted)] {
+                    for row in rows {
+                        let bindings =
+                            self.fold
+                                .bindings(row)
+                                .ok_or_else(|| EvaluationError::Planning {
+                                    message: "a folded row gives its bindings".to_string(),
+                                })?;
+                        let slot = moved.entry(self.fold.key(&bindings)?).or_default();
+                        if side {
+                            slot.1 = Some(row.clone());
+                        } else {
+                            slot.0 = Some(row.clone());
+                        }
+                    }
+                }
+                let moved = moved
+                    .into_iter()
+                    .map(|(key, (before, after))| (key, before, after))
+                    .collect();
+                self.record_levels(moved, below, false)?;
+            } else {
+                self.record_levels(Vec::new(), below, first)?;
+            }
+            return Ok(Some(delta));
         }
 
         // Every fallible step runs before what was reported changes, so
@@ -544,6 +776,22 @@ where
         let (mut refolds, mut steps) = (0, 0);
         let reduce = self.fold.reduce();
         for key in &self.pending {
+            // A level that only collects the level below, or reads its
+            // group row, leaves a group whose own rows did not move
+            // unfolded: its holes did not change (see [`levels`]).
+            if self.initialized
+                && self
+                    .levels
+                    .as_deref()
+                    .is_some_and(|levels| levels.skips && !levels.regrouped.contains(key))
+                && self.folded.contains_key(key)
+                && self.held.contains_key(key)
+            {
+                self.journal.remove(key);
+                self.running.remove(key);
+                now.push(None);
+                continue;
+            }
             let journal = self.journal.remove(key).unwrap_or_default();
             let row = match self.held.get(key) {
                 Some(groups) => {
@@ -607,7 +855,7 @@ where
                     None
                 }
             };
-            now.push(row);
+            now.push(Some(row));
         }
         self.refolds += refolds;
         self.steps += steps;
@@ -616,7 +864,18 @@ where
             asserted: Vec::new(),
             retracted: Vec::new(),
         };
+        // A first poll's rows go out as the snapshot, so it notes no
+        // change of a group (see [`levels`]).
+        let first = !self.initialized;
+        let levelled = self.levels.is_some() && !first;
+        let mut moved = Vec::new();
         for (key, row) in mem::take(&mut self.pending).into_iter().zip(now) {
+            // A group left unfolded (see above).
+            let Some(row) = row else {
+                continue;
+            };
+            let after = if levelled { row.clone() } else { None };
+            let kept = levelled.then(|| key.clone());
             let before = match row {
                 Some(row) => {
                     if self.folded.get(&key) == Some(&row) {
@@ -627,11 +886,15 @@ where
                 }
                 None => self.folded.remove(&key),
             };
+            if let Some(key) = kept {
+                moved.push((key, before.clone(), after));
+            }
             if let Some(before) = before {
                 delta.retracted.push(before);
             }
         }
         self.initialized = true;
+        self.record_levels(moved, below, first)?;
         Ok(Some(delta))
     }
 
@@ -685,6 +948,12 @@ where
         Ok(delta)
     }
 }
+
+mod levels;
+pub use levels::{
+    LevelBatch, LevelBroadcast, LevelChange, LevelCounts, LevelNode, LevelRefused, LevelReplica,
+    LevelRow, LevelSnapshot, LevelSubscription, Lifted, Lineage, RowKey,
+};
 
 #[cfg(test)]
 mod tests;

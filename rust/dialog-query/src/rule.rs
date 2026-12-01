@@ -27,6 +27,7 @@ use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
 use crate::{Environment, Type};
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Arc;
 
@@ -197,7 +198,18 @@ pub(crate) fn compile_rule<T: Compile>(
         let rule = Box::new(T::in_progress(conclusion, premises).into());
         return Err(TypeError::ReduceInOpenRule { rule });
     }
-    compile_rule_as::<T>(conclusion, premises, reduce)
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Now)
+}
+
+/// When a compiled rule takes its canonical spelling.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spelling {
+    /// As it compiles: a rule its writer compiles, whose identity
+    /// everything keyed by it asks for.
+    Now,
+    /// On first ask: a rule the engine writes for itself, built for
+    /// every concept a query reads and rarely stored.
+    Deferred,
 }
 
 /// [`compile_rule`] for a rule the engine writes for itself: a
@@ -210,7 +222,7 @@ pub(crate) fn compile_internal<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, Vec::new())
+    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Now)
 }
 
 /// [`compile_internal`] for a selecting rule some of whose fields read a
@@ -221,13 +233,27 @@ pub(crate) fn compile_selective<T: Compile>(
     premises: Vec<Premise>,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, reduce)
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Now)
+}
+
+/// [`compile_selective`] for a concept's own rule, the rule the engine
+/// builds for every concept a query reads: an empty `reduce` for its
+/// implicit rule, the folds of a selecting one otherwise. It takes its
+/// canonical spelling on first ask, since it is rarely stored, and runs
+/// as it was written.
+pub(crate) fn compile_concept<T: Compile>(
+    conclusion: ConceptDescriptor,
+    premises: Vec<Premise>,
+    reduce: Vec<(String, ReduceSpec)>,
+) -> Result<T, TypeError> {
+    compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred)
 }
 
 fn compile_rule_as<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
     reduce: Vec<(String, ReduceSpec)>,
+    spelling: Spelling,
 ) -> Result<T, TypeError> {
     // A concept with no required (`with`) attributes is
     // unconstructable (see `ConceptDescriptor`'s `TryFrom` /
@@ -242,15 +268,47 @@ fn compile_rule_as<T: Compile>(
     // A concept premise reads the fields it names and the required
     // ones: an optional field it leaves out decides nothing, and
     // selecting it could put the concept on a cycle with the rules
-    // deriving that field (see `ConceptQuery::narrowed`).
+    // deriving that field (see `ConceptQuery::narrowed`). An optional
+    // field bound to a variable the rule reads nowhere else is one it
+    // leaves out: the variable binds nothing, and a blank there is how
+    // the rule's identity spells it (`canonical::once_used`).
+    // Counted only for a rule that applies a concept with an optional
+    // field, which is the only place the count narrows anything.
+    // A concept premise binding a name its concept does not have is a
+    // misspelled field. It is refused once the analysis has run, so a
+    // variable the misspelling leaves unbound is refused as unbound.
+    let stray: Option<String> = premises.iter().find_map(|premise| match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query.stray().map(String::from),
+        _ => None,
+    });
+    let reads_optional = premises.iter().any(|premise| match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query
+            .predicate
+            .with()
+            .iter()
+            .any(|(_, field)| field.is_optional()),
+        _ => false,
+    });
+    let once = if reads_optional {
+        canonical::once_used(
+            &conclusion,
+            &premises,
+            &reduce,
+            &deductive::rename::variables(&premises),
+        )
+    } else {
+        BTreeSet::new()
+    };
     let premises: Vec<Premise> = premises
         .into_iter()
         .map(|premise| match premise {
             Premise::Assert(Proposition::Concept(query)) => {
-                Premise::Assert(Proposition::Concept(query.narrowed()))
+                Premise::Assert(Proposition::Concept(query.narrowed_by(&once)))
             }
             Premise::Unless(Negation(Proposition::Concept(query))) => {
-                Premise::Unless(Negation(Proposition::Concept(query.narrowed())))
+                Premise::Unless(Negation(Proposition::Concept(query.narrowed_by(&once))))
             }
             other => other,
         })
@@ -376,8 +434,19 @@ fn compile_rule_as<T: Compile>(
     // a query binds the head by them. The narrowed premises are
     // canonicalised and analysed again, which is the same analysis
     // under other names; the authored spelling is kept for display,
-    // and the canonical one is what the body stores.
-    let analysis = match canonical::canonicalize(
+    // and the canonical one is what the body stores. A rule the engine
+    // writes for itself takes it on first ask (see
+    // `DeductiveRule::canonical_spelling`), and runs as it was written.
+    // The checks the spelling makes of the rule as such, before it is
+    // deferred: a rule whose spelling waits is refused as any other.
+    if let Some(field) = stray {
+        return Err(TypeError::UnknownField { field });
+    }
+    canonical::reserved(&conclusion)?;
+    if spelling == Spelling::Deferred {
+        return Ok(T::from_analysis(analysis));
+    }
+    let canonical = canonical::canonicalize(
         &conclusion,
         &analysis.premises,
         &authored_reduce
@@ -391,30 +460,25 @@ fn compile_rule_as<T: Compile>(
                 (field.clone(), ReduceSpec::from(entry))
             })
             .collect::<Vec<_>>(),
-    )? {
-        Some(canonical) => {
-            let respelled = canonical.premises != analysis.premises;
-            let authored = Authored {
-                premises: analysis.premises,
-                reduce: analysis.reduce,
-            };
-            let mut analysis = analyzer::analyze_with(
-                conclusion.clone(),
-                canonical.premises,
-                T::KIND,
-                canonical.reduce,
-            )
-            .map_err(|error| TypeError::TypeInference {
-                reason: format!("canonical spelling fails analysis: {error:?}"),
-            })?;
-            if respelled {
-                analysis.authored = Some(Arc::new(authored));
-            }
-            analysis.canonical = Some(Arc::new(canonical.identity));
-            analysis
-        }
-        None => analysis,
+    )?;
+    let respelled = canonical.premises != analysis.premises;
+    let authored = Authored {
+        premises: analysis.premises,
+        reduce: analysis.reduce,
     };
+    let mut analysis = analyzer::analyze_with(
+        conclusion.clone(),
+        canonical.premises,
+        T::KIND,
+        canonical.reduce,
+    )
+    .map_err(|error| TypeError::TypeInference {
+        reason: format!("canonical spelling fails analysis: {error:?}"),
+    })?;
+    if respelled {
+        analysis.authored = Some(Arc::new(authored));
+    }
+    analysis.canonical = Some(Arc::new(canonical.identity));
 
     Ok(T::from_analysis(analysis))
 }

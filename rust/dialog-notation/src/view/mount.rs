@@ -41,7 +41,16 @@ pub type ChainId = String;
 
 /// A row's key among the rows of its parent: its key fields and their
 /// values. Keys compare, order and hash by their encoding, which orders
-/// as the values do.
+/// as the values do: the order siblings are shown in.
+///
+/// The encoding is of each value's identity key, escaped and ended, so
+/// two keys are one exactly when their values are one as Dialog-DB keeps
+/// them: a number is one whatever numeric type holds it, and an absent
+/// component is unlike every present one. The engine keys a fold's rows
+/// by the same identity keys, each after its length
+/// (`dialog_query::reduce::group_key`), which is why a key it holds is
+/// one here exactly when it is one there; that length is also why the
+/// engine's bytes do not order as the values do, and are not used here.
 #[derive(Clone, Debug)]
 pub struct RowKey {
     bytes: Vec<u8>,
@@ -182,8 +191,14 @@ pub enum LevelChange {
 }
 
 /// The changes one chain broadcasts: what takes a receiver holding
-/// generation `from` of it to generation `to`. `lineage` is the
-/// producer's value, carried through untouched.
+/// generation `from` of lineage `from_lineage` to generation `to` of
+/// lineage `lineage`. The lineages are the producer's values: the mount
+/// refuses a batch whose `from_lineage` is not the one it holds of the
+/// chain, as `LevelReplica` refuses one of another history, and keeps
+/// `lineage`. It does not check that `lineage` is what the changes make
+/// of `from_lineage` (`LevelRefused::Unverified`): that takes the
+/// engine's hash, and the mount builds without the engine. A receiver in
+/// another process than its producer checks it with a `LevelReplica`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelBatch {
     /// The chain.
@@ -192,7 +207,10 @@ pub struct LevelBatch {
     pub from: u64,
     /// The generation they make.
     pub to: u64,
-    /// The producer's lineage value.
+    /// The producer's lineage value the changes apply to, where it says
+    /// one.
+    pub from_lineage: Option<Vec<u8>>,
+    /// The producer's lineage value they make.
     pub lineage: Option<Vec<u8>>,
     /// The changes.
     pub changes: Vec<LevelChange>,
@@ -281,6 +299,13 @@ pub enum MountError {
         held: Option<u64>,
         /// The generation the batch applies to.
         from: u64,
+    },
+    /// A batch continues another lineage than the one held of its chain:
+    /// another history of its rows.
+    #[error("a batch of {chain} continues another history of its rows than the one held")]
+    Lineage {
+        /// The chain.
+        chain: ChainId,
     },
     /// No row is held at the path.
     #[error("no row is held at {0:?}")]
@@ -470,13 +495,19 @@ impl Mount {
             match broadcast {
                 Broadcast::Batch(batch) => {
                     let chain = self.chain(&batch.chain)?;
-                    let generation = held.get(chain).cloned().flatten().map(|(at, _)| at);
+                    let at = held.get(chain).cloned().flatten();
+                    let generation = at.as_ref().map(|(at, _)| *at);
                     if generation != Some(batch.from) {
                         return Err(MountError::Generation {
                             chain: batch.chain,
                             held: generation,
                             from: batch.from,
                         });
+                    }
+                    if let (Some(from), Some((_, Some(lineage)))) = (&batch.from_lineage, &at)
+                        && from != lineage
+                    {
+                        return Err(MountError::Lineage { chain: batch.chain });
                     }
                     for change in batch.changes {
                         self.plain(chain, change, &mut plain)?;
@@ -583,6 +614,12 @@ impl Mount {
         let mut rows = self.rows.clone();
         let mut gone: BTreeMap<Path, Holes> = BTreeMap::new();
         for path in &retracted {
+            // A sibling chain retracts its rows under a row its parent
+            // chain retracts in the same frame, as their subscriptions
+            // each report it: the first retract took both.
+            if gone.contains_key(path) {
+                continue;
+            }
             if !rows.contains_key(path) {
                 return Err(MountError::Missing(path.clone()));
             }
@@ -640,9 +677,23 @@ impl Mount {
         let carried: BTreeSet<&Path> = moves.values().collect();
 
         let mut edits = Vec::new();
+        let mut removed: Vec<&Path> = Vec::new();
+        // A row removed that holds a row moved out of it goes after the
+        // move, so the moved row is there to move.
+        let mut late: Vec<Edit> = Vec::new();
         for path in &retracted {
-            if !carried.contains(path) {
-                edits.push(Edit::Remove { path: path.clone() });
+            // A row under one already removed went with it.
+            let under = removed.iter().any(|top| path.starts_with(top));
+            if !carried.contains(path) && !under {
+                let holds_moved = carried
+                    .iter()
+                    .any(|from| from.starts_with(path) && *from != path);
+                let remove = Edit::Remove { path: path.clone() };
+                match holds_moved && !asserted.contains_key(path) {
+                    true => late.push(remove),
+                    false => edits.push(remove),
+                }
+                removed.push(path);
             }
         }
         // Parents before children, siblings in key order: each insert's
@@ -669,6 +720,7 @@ impl Mount {
                 }),
             }
         }
+        edits.extend(late);
         for (path, holes) in sets {
             edits.push(Edit::Set { path, holes });
         }

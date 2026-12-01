@@ -75,15 +75,17 @@
 ; Concepts. Every line is `cardinality: :one`: the YAML's fields give no
 ; pick, and tonk reads such a field's newest claim.
 
-; A spreadsheet workbook edited with <tonk-table>.
 ; GAP: a concept pinned to an entity, `this: tonk:table`. The design gives
 ; a concept the identity of its attributes. YAML 98.
+
+; A spreadsheet workbook edited with <tonk-table>.
 (concept (table ?t name: ?name)
   ; The workbook's display name.
   (xyz.tonk.table/name of: ?t is: ?name as: :text cardinality: :one))
 
-; One sheet of a table workbook.
 ; GAP: a concept pinned to an entity, `this: tonk:table/sheet`. YAML 107.
+
+; One sheet of a table workbook.
 (concept (table/sheet ?s table: ?table name: ?name order: ?order)
   ; The workbook a sheet belongs to.
   (xyz.tonk.table.sheet/table of: ?s is: ?table as: :entity cardinality: :one)
@@ -99,11 +101,12 @@
   ; The sheet's display name.
   (xyz.tonk.table.sheet/name of: ?s is: ?name as: :text cardinality: :one))
 
-; One non-empty cell of a sheet.
 ; GAP: a concept pinned to an entity, `this: tonk:table/cell`. YAML 121.
 ; GAP: an optional field, `maybe: style`: the cell's style, absent when
 ; plain. The design lists optional fields open, so the field is left out.
 ; YAML 127-128.
+
+; One non-empty cell of a sheet.
 (concept (table/cell ?c sheet: ?sheet at: ?at content: ?content)
   ; The sheet a cell belongs to.
   (xyz.tonk.table.cell/sheet of: ?c is: ?sheet as: :entity cardinality: :one)
@@ -133,8 +136,9 @@
 ; other line uses the engine default, so a fresh sheet mints zero sizing
 ; claims.
 
-; An explicitly-sized column of a sheet.
 ; GAP: a concept pinned to an entity, `this: tonk:table/column`. YAML 149.
+
+; An explicitly-sized column of a sheet.
 (concept (table/column ?k sheet: ?sheet at: ?at width: ?width)
   ; The sheet a sized column belongs to.
   (xyz.tonk.table.column/sheet of: ?k is: ?sheet as: :entity cardinality: :one)
@@ -148,8 +152,9 @@
   ; The column's width in px, as decimal text.
   (xyz.tonk.table.column/width of: ?k is: ?width as: :text cardinality: :one))
 
-; An explicitly-sized row of a sheet.
 ; GAP: a concept pinned to an entity, `this: tonk:table/row`. YAML 162.
+
+; An explicitly-sized row of a sheet.
 (concept (table/row ?r sheet: ?sheet at: ?at height: ?height)
   ; The sheet a sized row belongs to.
   (xyz.tonk.table.row/sheet of: ?r is: ?sheet as: :entity cardinality: :one)
@@ -285,10 +290,11 @@
 ; Sheet lifecycle. The created sheet's entity is the command entity (`?this`
 ; flows from the command match into the head).
 
-; Creates a sheet.
 ; GAP: a command's own entity, read with `of:` on the command premise, as
 ; the YAML reads it with `this: ?this`. That spelling is the managing
 ; agent's opinion, not the design's. YAML 399-404.
+
+; Creates a sheet.
 (rule (assert (table/sheet ?this table: ?table name: ?name order: ?order))
   (table/create-sheet of: ?this table: ?table name: ?name order: ?order))
 
@@ -299,9 +305,10 @@
 ; Cell lifecycle. Created cells are the command entity; edits upsert the
 ; content facet in place.
 
-; Sets a previously-empty cell.
 ; GAP: a command's own entity, read with `of:` as above, the managing
 ; agent's opinion and not the design's. YAML 415-420.
+
+; Sets a previously-empty cell.
 (rule (assert (table/cell ?this sheet: ?sheet at: ?at content: ?content))
   (table/create-cell of: ?this sheet: ?sheet at: ?at content: ?content))
 
@@ -321,9 +328,10 @@
 ; Sizing lifecycle, same shape as cells: creates flow the command entity
 ; into the head, resizes upsert the single-fact facet.
 
-; Sizes a previously-default column.
 ; GAP: a command's own entity, read with `of:` as above, the managing
 ; agent's opinion and not the design's. YAML 443-448.
+
+; Sizes a previously-default column.
 (rule (assert (table/column ?this sheet: ?sheet at: ?at width: ?width))
   (table/create-column of: ?this sheet: ?sheet at: ?at width: ?width))
 
@@ -331,9 +339,10 @@
 (rule (assert (table/column-width ?this width: ?width))
   (table/resize-column column: ?this width: ?width))
 
-; Sizes a previously-default row.
 ; GAP: a command's own entity, read with `of:` as above, the managing
 ; agent's opinion and not the design's. YAML 457-462.
+
+; Sizes a previously-default row.
 (rule (assert (table/row ?this sheet: ?sheet at: ?at height: ?height))
   (table/create-row of: ?this sheet: ?sheet at: ?at height: ?height))
 

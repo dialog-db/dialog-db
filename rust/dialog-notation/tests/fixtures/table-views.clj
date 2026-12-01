@@ -3,7 +3,9 @@
 ; after core.clj and table.clj. Four are a row each; the page collects
 ; them; the directory is a query of no entity, which stands once.
 
-; One sheet's row. YAML 480-491.
+; YAML 480-491.
+
+; One sheet's row.
 (query (table/sheet-row ?s is: ?row)
   (table/sheet ?s table: ?table name: ?name order: ?order)
   (view ?row [:div {:class "table-sheet-row"
@@ -12,8 +14,9 @@
                     :data-name ?name
                     :data-order ?order}]))
 
-; One cell's row.
 ; GAP: an optional field, `data-style={style}`, as in table.clj. YAML 493.
+
+; One cell's row.
 (query (table/cell-row ?c is: ?row)
   (table/cell ?c sheet: ?sheet at: ?at content: ?content)
   (view ?row [:div {:class "table-cell-row"
@@ -40,9 +43,10 @@
                     :data-at ?at
                     :data-height ?height}]))
 
-; The live grid, and under it the four sets of rows it reads. Each set is
-; every row of its kind, collected with `_` for the entity, as the YAML's
-; displays are. YAML 512-540.
+; Each set is every row of its kind, collected with `_` for the entity, as
+; the YAML's displays are. YAML 512-540.
+
+; The live grid, and under it the four sets of rows it reads.
 (query (table/ui ?t is: ?ui)
   (table ?t name: ?name)
   (table/sheet-row _ is: (distinct ?sheets))
@@ -82,9 +86,11 @@
         [:div {:class "table-column-rows"} ?columns]
         [:div {:class "table-rowsize-rows"} ?sizes]]]))
 
-; Every workbook, each its page, in one directory. No entity: it answers
-; once, and stands empty when there is no table, as tonk's YAML keeps the
-; outer div and repeats the display inside it. YAML 543-549.
+; No entity: it answers once, and stands empty when there is no table, as
+; tonk's YAML keeps the outer div and repeats the display inside it. YAML
+; 543-549.
+
+; Every workbook, each its page, in one directory.
 (query (table/directory is: ?directory)
   (table/ui _ is: (distinct ?tables))
   (view ?directory [:div {:class "table-directory"} ?tables]))

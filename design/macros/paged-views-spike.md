@@ -43,11 +43,101 @@ Messages by time join the same way, with an integer key and their own view: `(ru
 ## Findings
 
 1. **The hypothesis holds.** A monotone rule per list puts members into `list/item`. One query, written once, pages whichever list a window names. The window lives in no rule. Live: a member added inside the window is one row inserted, one outside it or in another list is no patch, and moving the window removes and inserts rows (`it_moves_the_window_the_renderer_keeps_and_stays_live`). Text and integer keys work in the same query, because `list/item`'s key and the window's bounds have no type.
-2. **The bounds cannot be the query's own parameters.** `(query (list/span ?l from: ?lo to: ?hi is: ?s) … (<= ?lo : ?k) (< ?k : ?hi) …)` is refused: a layer compiles to a rule whose head concludes `?lo`, and a comparison binds nothing (`it_refuses_bounds_that_are_only_compared`). So the window is a fact the query reads. **Smallest addition:** where the ask gives a parameter as a constant, put the constant into the layer's query in place of concluding it, so a parameter needs no premise to bind it. That is a change to the notation's view plan. A standing view of other bounds is then a new ask, sapling's "a segment is a query with constant bounds".
+2. **The bounds cannot be the query's own parameters.** `(query (list/span ?l from: ?lo to: ?hi is: ?s) … (<= ?lo : ?k) (< ?k : ?hi) …)` is refused: a layer compiles to a rule whose head concludes `?lo`, and a comparison binds nothing (`it_refuses_bounds_that_are_only_compared`, replaced on 2026-12-01 by `it_takes_bounds_as_the_querys_own_parameters` once an ask binds a compared parameter). So the window is a fact the query reads. **Smallest addition:** where the ask gives a parameter as a constant, put the constant into the layer's query in place of concluding it, so a parameter needs no premise to bind it. That is a change to the notation's view plan. A standing view of other bounds is then a new ask, sapling's "a segment is a query with constant bounds".
 3. **The window state belongs in the stack's `session:` layer, and the engine supports it; the notation's driver does not reach it yet.** See "How the window moves on scroll" below, and `it_moves_a_window_kept_in_the_session_layer`.
 4. **A query's head needs an entity.** (The form the maintainer dropped is a bare dotted domain as the operator, `(xyz.list ?t in: …)`, which none of these documents writes.) I tried a head of labels only, `(list/page window: ?w is: ?p)`, asked as `(select (list/page window: window:2 is: ?p))`. Its answer merged both windows' rows into one tree under window:1, and both asks gave the same answer: an instance is keyed by the head's entity, and the ask's constant on a label was not applied. So the query forms here are `(name entity … is: ?x)`, the only form the notation has for a query that answers markup. No premise, head or write in these documents is an attribute read or written directly.
 5. **Custom markup per list works as an interface, through the renderer.** A rule cannot conclude markup, so markup does not flow through `list/item`. The member carries its entity and the name of its view (`view: "todo/row"`). The list's markup is one place per member, `[:list-row {:subject … :data-view …}]`. The renderer asks that view for that entity. The test plays the renderer and draws to-dos as `[:li …]` and messages as `[:p [:time …] …]` (`it_draws_each_row_by_the_view_its_list_names`). Not built: the renderer doing this itself, as a nested view call that names its query from a value.
 6. **An entity that fits several concepts.** The view is not looked up from the entity: the rule that joins the member to the list names it, so a list that holds people as authors draws them by the author view, whatever else they are. tonk's `xyz.tonk.view/model` names a concept per view and finds the view by concept, which is ambiguous for such an entity; naming the view on the member is not. An entity in two lists is not handled. `list/item` is three attributes of the member, not one record. A second list's rule would conclude a second list and key for the same entity, and its cardinality-one fields would conflict. A record keyed by member and list (an entity derived from both) would fix it. Not tried.
+
+## Read again under the decisions of 2026-12-01
+
+Four decisions of 2026-12-01 change how this spike reads.
+- A query is the union of its definitions, each matched by its whole
+  head.
+- A view takes an ask's constants as any query does.
+- A view is an ordinary rule or query, chosen per renderer by an
+  ordinary `display:` head term, with `view` to become an ordinary
+  formula.
+- A collection's key is an ordinary labelled head field: the entry form
+  `block: {?k ?b}` goes, and a variable in a line's attribute name makes
+  that field the key.
+
+The findings, item by item:
+
+- **Finding 2 (bounds cannot be parameters)** no longer holds as written.
+  A head label the body only compares is now bound by the ask
+  (`feat/notation-poc`, merged at `d7f215e`). So
+  `(query (list/span ?l from: ?lo to: ?hi is: ?s) …)` asked with
+  constant bounds is a query with constant bounds. Whether that narrows
+  the scan is the engine's question (below).
+- **Finding 4 (a head needs an entity; an ask's label constant was not
+  applied)** no longer holds as written: an ask's constant on a label
+  now selects, for a view too.
+- **Finding 5** was wrong as written: a rule can conclude flat markup as
+  a value. Only the `(view …)` form and a fold are refused in a rule
+  (`design/views/audit.md`, item 2).
+- **Finding 6 (an entity in two lists)** is what keying by the list
+  answers (below).
+
+### `list/item`, with its order key as a field
+
+A list's members keyed by their order key are a keyed line, so
+`list/item` is better written with the key in the attribute, under the
+list:
+
+```clj
+(concept (list/item ?l key: ?k member: ?r view: ?v)
+  (xyz.list.item/?k of: ?l is: ?r as: :entity cardinality: :one)
+  (xyz.list.view/?k of: ?l is: ?v as: :text cardinality: :one))
+
+(rule (list/item list:todos key: ?title member: ?t view: "todo/row")
+  (todo ?t title: ?title ...))
+```
+
+What this changes:
+
+- **One list's members are adjacent, in key order.** The list is the
+  entity, and the key is in the attribute's name, so a list's members
+  are its own claims, stored together, in the order of their keys. Today
+  `list/item` is three attributes of each member, and one list's members
+  are spread across the store, entity by entity.
+- **An entity in two lists is no conflict.** Each list holds its own
+  claim for it, under its own key. Today a second list's rule concludes
+  a second `list:` and `key:` for the same member, and its
+  cardinality-one fields conflict (finding 6).
+- **The window becomes a range of attribute names under one entity**,
+  `xyz.list.item/b` up to `xyz.list.item/d` of `list:todos`. Whether the
+  engine scans such a range is open: today a scan narrows on a
+  constant value, not on a range of attribute names (`design/views/claims.md`).
+
+Also open, and not tried:
+
+- **Order of a numeric key.** The order is the order of the attribute's
+  name. A key of integers (`message/row`'s `?at`) orders as its numbers
+  only if the name encodes the key so that it orders as the values do.
+- **Duplicate keys.** Two members of one list with the same order key
+  are one claim. A key that must be unique takes the member as well, a
+  key of two parts, or is a position (`by: :position`, as the
+  maintainer's notebook example writes it).
+- **`view:`.** It stays as data naming the query that draws the member.
+  Which definition of that query draws it is chosen by the renderer's
+  `display:`. The renderer opening the view itself is superseded: a row
+  drawn by the view it names is a join the engine evaluates
+  (`design/views/plan.md`, (c)).
+
+Tried once the keyed-field form reached this branch (`feat/notation-poc`
+at `f47de1e`), in `it_pages_a_list_keyed_under_the_list`
+(`tests/paged_query.rs`). Each keyed line also needs `by: :name`.
+With that, one window query pages a list keyed under it, and one to-do
+is a member of two lists with no conflict: finding 6 is answered.
+
+The fixtures (`tests/fixtures/paged-query.clj`) keep the member-held
+spelling, because a key is text. `list:messages` orders by an integer
+`at:`, which has no keyed spelling. Asserting an integer key is
+refused, but a rule that derives one (`key: ?at`) concludes nothing and
+says nothing. Moving the fixtures waits on two things: a key that
+orders as its values do (the open question of a numeric key, above),
+and a refusal where a rule binds a key to something other than text.
 
 ## How the window moves on scroll
 

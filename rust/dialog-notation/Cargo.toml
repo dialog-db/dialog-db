@@ -14,14 +14,12 @@ default = ["repository"]
 repository = [
     "dep:dialog-repository",
     "dep:dialog-capability",
-    "dep:dialog-common",
     "dep:dialog-effects",
     "dep:dialog-search-tree",
-    "dep:js-sys",
-    "dep:wasm-bindgen",
-    "dep:web-sys",
+    "markup",
 ]
-# A renderer's input: the checked, renderer-neutral Hiccup tree.
+# A renderer's input, with no repository: a view's checked template
+# tree, and where each chain of a view stands in it (`view::places`).
 markup = []
 # What the tests look into: the maintainer of a view's tree and the
 # counts of what a driver evaluated. Not part of the crate's surface.
@@ -31,7 +29,7 @@ inspect = ["markup"]
 dialog-corpus = { workspace = true }
 dialog-repository = { workspace = true, optional = true }
 dialog-capability = { workspace = true, optional = true }
-dialog-common = { workspace = true, optional = true }
+dialog-common = { workspace = true }
 dialog-effects = { workspace = true, optional = true }
 dialog-search-tree = { workspace = true, optional = true }
 dialog-query = { workspace = true }
@@ -40,14 +38,12 @@ base58 = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-js-sys = { workspace = true, optional = true }
-wasm-bindgen = { workspace = true, optional = true }
-web-sys = { workspace = true, features = ["Document", "Element", "Node", "Text"], optional = true }
-
 [dev-dependencies]
 # The integration tests look into the driver and the maintainer.
 dialog-notation = { path = ".", features = ["inspect"] }
+# A `ui` view is read only under its renderer's policy: the tests check
+# and draw views under the HTML renderer's.
+dialog-html = { path = "../dialog-html" }
 # The tests run documents against a real branch, which only the
 # repository's helpers build.
 dialog-common = { workspace = true, features = ["helpers"] }

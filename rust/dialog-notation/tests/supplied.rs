@@ -15,7 +15,8 @@ use dialog_corpus::{Composite, Value};
 use dialog_notation::live::Live;
 use dialog_notation::supplied::supply;
 use dialog_notation::{
-    Analyzer, Answer, Applied, ApplyError, Error, Selection, Step, apply, check, compile, parse,
+    Analyzer, Answer, Applied, ApplyError, Error, Selection, Step, apply, check, compile_with,
+    parse,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
@@ -60,7 +61,7 @@ impl Notebook {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
-        let analyzer = Analyzer::new()?;
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         supply(&operator, &analyzer);
         let mut notebook = Notebook {
             operator,
@@ -103,7 +104,7 @@ impl Notebook {
         if let Some(refused) = analyzed.refusals().next() {
             anyhow::bail!("{}", refused.message);
         }
-        match compile(&analyzed.analyzed[0])?.pop() {
+        match compile_with(&analyzed.analyzed[0], &dialog_html::policies())?.pop() {
             Some(Step::Select(selection)) => Ok(*selection),
             other => anyhow::bail!("not a select: {other:?}"),
         }
@@ -152,7 +153,10 @@ fn natural(row: &PremiseRow, cell: &str) -> u128 {
 #[dialog_common::test]
 async fn it_reads_a_constant_text_on_an_empty_branch() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
-    supply(&operator, &Analyzer::new()?);
+    supply(
+        &operator,
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
+    );
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let text = "(a ?x)\n  ; 😀\n  (b \"😀\" ?y)";
@@ -208,7 +212,10 @@ async fn it_reads_a_constant_text_on_an_empty_branch() -> Result<()> {
 #[dialog_common::test]
 async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
-    supply(&operator, &Analyzer::new()?);
+    supply(
+        &operator,
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
+    );
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let document =
@@ -300,6 +307,40 @@ async fn it_counts_a_character_in_utf16_units() -> Result<()> {
             .any(|row| row.contains("at: 1") && row.contains(&format!("character: {units} "))),
         "a form starting at unit {units}: {forms:?}"
     );
+    Ok(())
+}
+
+#[path = "support/premised.rs"]
+mod premised;
+
+/// A query asking `notation/read` is asked with no rule, and the premises
+/// it is asked with ([`dialog_notation::Query::premised`]), the read
+/// among them, answer what it answers: a view over parsed text lowers
+/// onto those premises.
+#[dialog_common::test]
+async fn it_answers_a_query_asking_read_through_its_premises() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.apply(PLACES).await?;
+    notebook.write("x:1", "(a ?x) (b ?y)").await?;
+    let selection = notebook.selection("(select (cell/places ?c is: ?n))")?;
+    let mut rows = 0;
+    for query in &selection.queries {
+        assert!(query.asked_query().is_some(), "{query:?}");
+        // The author's variables, as the premises bind them: the cell is
+        // the row's entity, the place a variable of its own.
+        let (_, variables) = query.premised();
+        assert_eq!(
+            variables.get("c").map(String::as_str),
+            Some("this"),
+            "{variables:?}"
+        );
+        assert!(
+            variables.get("n").is_some_and(|bound| bound != "this"),
+            "{variables:?}"
+        );
+        rows += premised::agree(&notebook.branch, query, &notebook.operator).await?;
+    }
+    assert_eq!(rows, 2, "a row for each of the cell's two forms");
     Ok(())
 }
 

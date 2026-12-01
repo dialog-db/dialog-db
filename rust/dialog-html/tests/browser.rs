@@ -1,0 +1,195 @@
+//! The HTML applier in a page's DOM: a row moved by the mount is the
+//! element the page already holds, placed again, so what a person did
+//! in it stays. An input moved to another list keeps the text typed
+//! into it, its selection, and, where the page can move a node without
+//! taking it out (`moveBefore`), its focus.
+//!
+//! Browser only: it needs a DOM, which a dedicated worker has not. The
+//! native tests of the applier, `tests/html.rs`, run on a host that keeps
+//! a tree as a page does.
+#![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+
+use dialog_corpus::Value;
+use dialog_html::{BrowserHost, HtmlMount};
+use dialog_notation::view::mount::{
+    Broadcast, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
+};
+use dialog_notation::view::places::{Places, Repeat};
+use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
+use wasm_bindgen::{JsCast as _, JsValue};
+use wasm_bindgen_test::wasm_bindgen_test;
+use web_sys::{Element, HtmlInputElement};
+
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
+/// Notebooks, each a section of its cards, a card an input of its
+/// title.
+const NOTEBOOKS: &str = r#"
+    (concept (notebook ?n name: ?name)
+      (xyz.notebook/name of: ?n is: ?name as: :text cardinality: :one))
+    (concept (card ?c notebook: ?n title: ?title)
+      (xyz.card/notebook of: ?c is: ?n as: :entity cardinality: :one)
+      (xyz.card/title of: ?c is: ?title as: :text cardinality: :one))
+    (query (card/item ?c notebook: ?n is: ?item)
+      (card ?c notebook: ?n title: ?title)
+      (view ?item [:li [:input {:name ?title}]]))
+    (query (notebook/cards ?n is: ?view)
+      (notebook ?n name: ?name)
+      (card/item _ notebook: ?n is: (distinct ?items))
+      (view ?view [:section [:h2 ?name] [:ul ?items]]))
+    (select (notebook/cards ?n is: ?view))"#;
+
+fn failed(error: impl std::fmt::Display) -> JsValue {
+    JsValue::from_str(&error.to_string())
+}
+
+fn plan() -> Result<Plan, JsValue> {
+    let analysis = Analyzer::new()
+        .map_err(failed)?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(NOTEBOOKS).map_err(failed)?);
+    for tree in &analysis.analyzed {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())
+            .map_err(failed)?
+            .as_slice()
+        {
+            return Ok((**plan).clone());
+        }
+    }
+    Err(failed(format!("no view: {:?}", analysis.diagnostics)))
+}
+
+fn key(name: &str) -> RowKey {
+    RowKey::new([("this", Some(Value::String(name.into())))])
+}
+
+/// A row of `repeat` keyed `name`, each hole of it given `text`.
+fn row(repeat: &Repeat, name: &str, text: &str, children: Vec<LevelRow>) -> LevelRow {
+    let holes: Holes = repeat
+        .holes
+        .iter()
+        .map(|hole| (hole.field.clone(), Some(Value::String(text.into()))))
+        .collect();
+    LevelRow {
+        key: key(name),
+        holes,
+        children,
+    }
+}
+
+/// With `moveBefore` where the page has it: the node never leaves the
+/// document.
+#[wasm_bindgen_test]
+fn it_moves_an_input_keeping_what_was_typed_its_selection_and_focus() -> Result<(), JsValue> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let probe: JsValue = document.create_element("div")?.into();
+    let moves_in_place = js_sys::Reflect::has(&probe, &JsValue::from_str("moveBefore"))?;
+    moved(true, moves_in_place)
+}
+
+/// Without `moveBefore`, as a page that has none moves: the node is
+/// taken out and put back, and the host gives back its focus and its
+/// selection.
+#[wasm_bindgen_test]
+fn it_moves_an_input_without_move_before_and_gives_back_its_focus() -> Result<(), JsValue> {
+    moved(false, true)
+}
+
+/// Move a card whose input was typed into, selected and focused, with
+/// `moveBefore` used or not, and check what the input kept; its focus
+/// is checked where `focus` says it is kept.
+fn moved(move_before: bool, focus: bool) -> Result<(), JsValue> {
+    let places = Places::of(&plan()?).map_err(failed)?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let section = places.get(&chain, 0).ok_or("the section")?.clone();
+    let card = places.get(&chain, 1).ok_or("the card")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let host = match move_before {
+        true => host,
+        false => host.without_move_before(),
+    };
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![
+                row(
+                    &section,
+                    "home",
+                    "Home",
+                    vec![row(&card, "milk", "Buy milk", vec![])],
+                ),
+                row(&section, "work", "Work", vec![]),
+            ],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+
+    let input: HtmlInputElement = root
+        .query_selector("input")?
+        .ok_or("the card's input")?
+        .dyn_into()?;
+    input.set_value("half typed");
+    input.focus()?;
+    input.set_selection_range(2, 6)?;
+
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain,
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![
+                LevelChange::Retracted {
+                    parents: vec![key("home")],
+                    key: key("milk"),
+                },
+                LevelChange::Asserted {
+                    parents: vec![key("work")],
+                    row: row(&card, "milk", "Buy milk", vec![]),
+                },
+            ],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+
+    let moved: HtmlInputElement = root
+        .query_selector("section:nth-of-type(2) input")?
+        .ok_or("the input under the second section")?
+        .dyn_into()?;
+    assert!(
+        moved.is_same_node(Some(&input)),
+        "the same input, placed again"
+    );
+    assert!(
+        root.query_selector("section:nth-of-type(1) input")?
+            .is_none()
+    );
+    assert_eq!(moved.value(), "half typed");
+    assert_eq!(
+        (moved.selection_start()?, moved.selection_end()?),
+        (Some(2), Some(6))
+    );
+    if focus {
+        let focused = document.active_element().ok_or("a focused element")?;
+        assert!(focused.is_same_node(Some(&input)), "focus stays");
+    }
+    root.remove();
+    Ok(())
+}

@@ -10,6 +10,8 @@
 //! node, which the mapping the parser gave beside the trees
 //! ([`Written`]) turns into a span.
 
+use dialog_corpus::Entity;
+
 use crate::written::{Path, Span, Written};
 use crate::{Error, Syntax};
 
@@ -20,6 +22,27 @@ pub enum Severity {
     Error,
     /// The document stands, and something about it is worth saying.
     Warning,
+}
+
+/// What a read left out: something its derivation reached and did not
+/// take part, so the read may answer fewer rows than the document says.
+/// Never a refusal: a write whose read left something out is applied
+/// with the rows its read gave (`design/macros/design-partial-writes.md`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeftOut {
+    /// A rule the store holds that did not take part here.
+    Rule {
+        /// The rule's entity.
+        rule: Entity,
+        /// What it would have concluded: the `on:` entity it is indexed
+        /// under, `on:` and the attribute it derives.
+        concludes: Entity,
+        /// Why it did not take part, as the store says it.
+        reason: String,
+    },
+    /// Something else the store says it left out, as it says it: what a
+    /// later store reports that this notation does not know yet.
+    Other(String),
 }
 
 /// Something said about a part of a document: a refusal, or what a rule
@@ -38,6 +61,8 @@ pub struct Diagnostic {
     pub span: Option<Span>,
     /// The refusal, when this is one.
     pub refusal: Option<Error>,
+    /// What a read of the form left out, when this says so: a warning.
+    pub left_out: Option<LeftOut>,
 }
 
 impl Diagnostic {
@@ -49,6 +74,7 @@ impl Diagnostic {
             path,
             span: None,
             refusal: Some(error),
+            left_out: None,
         }
     }
 
@@ -57,6 +83,19 @@ impl Diagnostic {
         Diagnostic {
             span: Some(span),
             ..Diagnostic::refused(None, Path::new(), error)
+        }
+    }
+
+    /// What a read of `form`, at `path`, left out, said as `message`: a
+    /// warning, never a refusal.
+    pub fn left_out(form: Option<Syntax>, path: Path, left_out: LeftOut, message: String) -> Self {
+        Diagnostic {
+            form,
+            message,
+            path,
+            span: None,
+            refusal: None,
+            left_out: Some(left_out),
         }
     }
 

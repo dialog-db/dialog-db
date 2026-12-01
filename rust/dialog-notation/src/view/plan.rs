@@ -41,6 +41,7 @@ use crate::Error;
 use crate::compile::{Query, Step, compile};
 use crate::select::{COLLECT, COUNT, Folded, ROW, SELECTED, Selection};
 use crate::syntax::{Parameters, Syntax};
+use crate::view::policy::{Policies, UI, display_of};
 use crate::view::{Attribute, Element, Input, Node, Piece};
 
 /// What stands at a place in the template.
@@ -84,8 +85,6 @@ pub enum Why {
     Required,
     /// It is the read a query collects and counts.
     Counted,
-    /// It reads a query no document defines, as its source.
-    Source,
     /// It is a condition of a layer above, taken so that a row binds the
     /// key of an element above.
     Joined,
@@ -126,23 +125,6 @@ pub struct Count {
     pub place: usize,
 }
 
-/// A query no document defines, shown as its source: the concept it is
-/// named under applied to the entity with its fields, as the notation
-/// writes it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Source {
-    /// The place that shows it, a `view-source` element.
-    pub place: usize,
-    /// The variable its text is held under.
-    pub text: String,
-    /// The concept.
-    pub concept: String,
-    /// The entity, a variable or a value.
-    pub entity: Syntax,
-    /// Each field and its term.
-    pub fields: Vec<(String, Syntax)>,
-}
-
 /// A query whose answer is markup, laid out in layers: what a back end
 /// that maintains it walks.
 #[derive(Clone, Debug, PartialEq)]
@@ -179,14 +161,13 @@ pub struct Plan {
     pub counts: Vec<Count>,
     #[cfg(not(feature = "inspect"))]
     pub(crate) counts: Vec<Count>,
-    /// The queries not found, shown as their source.
-    #[cfg(feature = "inspect")]
-    pub sources: Vec<Source>,
-    #[cfg(not(feature = "inspect"))]
-    pub(crate) sources: Vec<Source>,
     /// The entity the question names, where it names one by its value:
     /// `(select (todo/row todo:1 is: ?row))`.
     pub given: Option<Value>,
+    /// The displays its templates were read under, each by its
+    /// renderer's policy: a renderer draws a plan read under its own
+    /// alone.
+    pub displays: BTreeSet<String>,
     /// The conditions of the query asked and the reads it counts in its
     /// own markup, as a selection is compiled from them: what
     /// [`Plan::folds`] lowers to the folds Dialog-DB keeps the counts by.
@@ -211,9 +192,6 @@ pub struct FoldedCount {
     /// The field of a folded row that holds the count.
     pub field: String,
 }
-
-/// The tag a query not found, shown as its source, is wrapped in.
-pub const SOURCE_TAG: &str = "view-source";
 
 /// The relation a layer's rows are reported in.
 const LAYER: &str = crate::syntax::namespaced!("view.layer");
@@ -337,18 +315,13 @@ enum From {
     Rows(Vec<Syntax>),
     /// A query called.
     Call(Syntax),
-    /// A query no document defines.
-    Missing {
-        concept: String,
-        entity: Syntax,
-        fields: Vec<(String, Syntax)>,
-        premises: Vec<Syntax>,
-    },
 }
 
 /// A query, as its analyzed tree says it.
 #[derive(Clone, Debug)]
 struct Defined {
+    /// The definition as analysis gave it.
+    tree: Syntax,
     head: Syntax,
     required: Vec<Syntax>,
     calls: Vec<Syntax>,
@@ -364,6 +337,7 @@ impl Defined {
         };
         let name = head.applies().ok_or_else(|| malformed(head))?.to_string();
         let mut defined = Defined {
+            tree: tree.clone(),
             head: head.clone(),
             required: Vec::new(),
             calls: Vec::new(),
@@ -379,27 +353,6 @@ impl Defined {
                     let from = match (source.applies(), items(source)) {
                         (Some("rows"), [_, rules @ ..]) => From::Rows(premises(rules)?),
                         (Some("call"), [call]) => From::Call(call.clone()),
-                        (
-                            Some("missing"),
-                            [
-                                Syntax::Reference(concept),
-                                entity,
-                                Syntax::Map(fields),
-                                _,
-                                rules @ ..,
-                            ],
-                        ) => From::Missing {
-                            concept: concept.clone(),
-                            entity: entity.clone(),
-                            fields: fields
-                                .iter()
-                                .filter_map(|(label, term)| match label {
-                                    Syntax::Reference(label) => Some((label.clone(), term.clone())),
-                                    _ => None,
-                                })
-                                .collect(),
-                            premises: premises(rules)?,
-                        },
                         _ => return Err(malformed(source)),
                     };
                     defined.collects.push((target.clone(), item.clone(), from));
@@ -496,31 +449,113 @@ struct Counted {
 }
 
 /// A query's template, each query it collects into it put in its place.
+/// The definition of `name`, of those in `defined`, whose head answers
+/// `call`: the ask for the root, the caller's call for a view collected.
+/// A head's constant answers a call's equal constant and no other; a
+/// call that leaves a term free there, a variable or `_`, leaves the
+/// choice open. A place holds one template, so exactly one definition
+/// must answer: none is the call unknown, several the call ambiguous,
+/// naming the terms of the heads that would have chosen.
+fn chosen<'a>(
+    defined: &'a BTreeMap<String, Vec<Defined>>,
+    name: &str,
+    call: &Syntax,
+) -> Result<&'a Defined, Error> {
+    let definitions = defined
+        .get(name)
+        .ok_or_else(|| Error::Unknown(name.to_string()))?;
+    if let [one] = definitions.as_slice() {
+        return Ok(one);
+    }
+    let wanted = call.operand().cloned().unwrap_or_default();
+    let mut open: BTreeSet<String> = BTreeSet::new();
+    let answering: Vec<&Defined> = definitions
+        .iter()
+        .filter(|definition| {
+            let head = definition.head.operand().cloned().unwrap_or_default();
+            let pairs = wanted
+                .items
+                .iter()
+                .zip(&head.items)
+                .map(|(term, own)| (String::new(), term, own))
+                .chain(wanted.terms.iter().filter_map(|(label, term)| {
+                    head.terms
+                        .get(label)
+                        .map(|own| (format!("{label}:"), term, own))
+                }));
+            let mut answers = true;
+            // A head's constant under a label the call does not give is
+            // left open by it.
+            for (label, own) in &head.terms {
+                if matches!(own, Syntax::Constant(_)) && !wanted.terms.contains_key(label) {
+                    open.insert(format!("`{label}:`"));
+                }
+            }
+            for (label, term, own) in pairs {
+                match (own, term) {
+                    (Syntax::Constant(own), Syntax::Constant(term)) if own != term => {
+                        answers = false;
+                    }
+                    (Syntax::Constant(_), Syntax::Constant(_)) => {}
+                    (Syntax::Constant(_), _) => {
+                        open.insert(match label.is_empty() {
+                            true => "the entity".to_string(),
+                            false => format!("`{label}`"),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            answers
+        })
+        .collect();
+    match answering.as_slice() {
+        [one] => Ok(one),
+        [] => Err(Error::Unknown(call.to_string())),
+        several => Err(Error::Ambiguous(
+            call.to_string(),
+            format!(
+                "{} definitions of {name} answer it, and a place holds one template: {}",
+                several.len(),
+                match open.is_empty() {
+                    true => "their heads overlap".to_string(),
+                    false => format!(
+                        "{} would choose one, and the call gives it no value",
+                        open.into_iter().collect::<Vec<_>>().join(", ")
+                    ),
+                }
+            ),
+        )),
+    }
+}
+
 struct Builder<'a> {
-    defined: &'a BTreeMap<String, Defined>,
+    defined: &'a BTreeMap<String, Vec<Defined>>,
+    /// The policies a template is read under, by the display its head
+    /// says once the call's constants are in it.
+    policies: &'a Policies,
+    /// The displays its templates were read under.
+    displays: BTreeSet<String>,
     specs: Vec<Spec>,
     counted: Vec<Counted>,
-    sources: Vec<(Vec<usize>, Source)>,
     fresh: usize,
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
     /// The template of the query `name`, its variables named apart by
     /// `prefix` but for those `given`, standing at `path`: its layer, and
     /// those of what it collects, are noted.
+    #[allow(clippy::too_many_arguments)]
     fn instantiate(
         &mut self,
         name: &str,
+        defined: &'a Defined,
         prefix: &str,
         given: &BTreeMap<String, Syntax>,
         path: Vec<usize>,
         above: &BTreeSet<String>,
         root: bool,
     ) -> Result<Node, Error> {
-        let defined = self
-            .defined
-            .get(name)
-            .ok_or_else(|| Error::Unknown(name.to_string()))?;
         let Some((_, template)) = &defined.view else {
             return Err(Error::Refused(format!(
                 "the query {name} is collected into markup, and its answer is not markup: it \
@@ -585,20 +620,6 @@ impl Builder<'_> {
             let from = match from {
                 From::Rows(premises) => From::Rows(premises.iter().map(rename).collect()),
                 From::Call(call) => From::Call(rename(call)),
-                From::Missing {
-                    concept,
-                    entity,
-                    fields,
-                    premises,
-                } => From::Missing {
-                    concept: concept.clone(),
-                    entity: rename(entity),
-                    fields: fields
-                        .iter()
-                        .map(|(label, term)| (label.clone(), rename(term)))
-                        .collect(),
-                    premises: premises.iter().map(rename).collect(),
-                },
             };
             collected.insert(
                 named(&rename(&Syntax::Variable(target.clone()))),
@@ -623,7 +644,12 @@ impl Builder<'_> {
                 }
             }
         }
-        let node = crate::view::template(&rename(template))?;
+        // Read under the policy of the display its head says, the call's
+        // constants put in: the ask's display reaches a view that takes
+        // it as a variable. A head that says none is `ui`'s.
+        let display = display_of(&head).unwrap_or_else(|| UI.to_string());
+        let node = crate::view::template(&rename(template), &display, self.policies)?;
+        self.displays.insert(display);
         self.walk(node, path, &bound, &collected, &counts)
     }
 
@@ -670,7 +696,6 @@ impl Builder<'_> {
             let child = match child {
                 Node::Variable(name) => match collected.get(&name) {
                     Some((item, From::Call(call))) => self.called(call, item, below, bound)?,
-                    Some((_, From::Missing { .. })) => self.missing(&name, collected, below)?,
                     Some((_, From::Rows(_))) => {
                         return Err(Error::Unsupported(format!(
                             "?{name} in markup is the whole of a read: markup holds the whole \
@@ -696,10 +721,7 @@ impl Builder<'_> {
         bound: &BTreeSet<String>,
     ) -> Result<Node, Error> {
         let name = call.applies().ok_or_else(|| malformed(call))?.to_string();
-        let defined = self
-            .defined
-            .get(&name)
-            .ok_or_else(|| Error::Unknown(name.clone()))?;
+        let defined = chosen(self.defined, &name, call)?;
         let (Some(head), Some(wanted)) = (defined.head.operand(), call.operand()) else {
             return Err(malformed(call));
         };
@@ -723,90 +745,23 @@ impl Builder<'_> {
                 pair(term, own);
             }
         }
+        // A head constant the call does not give as the same constant
+        // would have to filter the callee's rows, and a layer does not
+        // yet: refused, never laid out unfiltered.
+        for (label, term) in &wanted.terms {
+            if let Some(own @ Syntax::Constant(_)) = head.terms.get(label)
+                && term != own
+                && !matches!(term, Syntax::Blank)
+            {
+                return Err(Error::Unsupported(format!(
+                    "{call} gives `{label}:` as {term}, and {name}'s head says {own}: a view of \
+                     a call that a head constant must filter is not laid out yet"
+                )));
+            }
+        }
         self.fresh += 1;
         let prefix = format!("[q{}]", self.fresh);
-        self.instantiate(&name, &prefix, &given, path, bound, false)
-    }
-
-    /// A query no document defines, shown as its source.
-    fn missing(
-        &mut self,
-        name: &str,
-        collected: &BTreeMap<String, (Syntax, From)>,
-        path: Vec<usize>,
-    ) -> Result<Node, Error> {
-        let Some((
-            _,
-            From::Missing {
-                concept,
-                entity,
-                fields,
-                premises,
-            },
-        )) = collected.get(name)
-        else {
-            return Err(Error::Unknown(name.to_string()));
-        };
-        self.fresh += 1;
-        let prefix = format!("[q{}]", self.fresh);
-        // Only the source's own variables are named apart: those of the
-        // query it stands in are bound above.
-        let own: BTreeSet<String> = premises
-            .iter()
-            .flat_map(|premise| {
-                let mut names = Vec::new();
-                premise.variables(&mut names);
-                names
-            })
-            .filter(|variable| variable.starts_with("[source") || variable == crate::view::CALLED)
-            .collect();
-        let given: BTreeMap<String, Syntax> = premises
-            .iter()
-            .flat_map(|premise| {
-                let mut names = Vec::new();
-                premise.variables(&mut names);
-                names
-            })
-            .filter(|variable| !own.contains(variable))
-            .map(|variable| (variable.clone(), Syntax::Variable(variable)))
-            .collect();
-        let named = |tree: &Syntax| renamed(tree, &prefix, &given);
-        let entity = named(entity);
-        let text = format!("{prefix}view-source");
-        let key = match &entity {
-            Syntax::Variable(variable) => vec![variable.clone()],
-            _ => Vec::new(),
-        };
-        self.specs.push(Spec {
-            path: path.clone(),
-            conditions: premises
-                .iter()
-                .map(|premise| Condition {
-                    premise: named(premise),
-                    why: Why::Source,
-                })
-                .collect(),
-            key,
-        });
-        self.sources.push((
-            path,
-            Source {
-                place: 0,
-                text: text.clone(),
-                concept: concept.clone(),
-                entity,
-                fields: fields
-                    .iter()
-                    .map(|(label, term)| (label.clone(), named(term)))
-                    .collect(),
-            },
-        ));
-        Ok(Node::Element(Element {
-            tag: SOURCE_TAG.into(),
-            attributes: Vec::new(),
-            events: Vec::new(),
-            children: vec![Node::Variable(text)],
-        }))
+        self.instantiate(&name, defined, &prefix, &given, path, bound, false)
     }
 }
 
@@ -930,18 +885,25 @@ fn repeat(elements: &mut [Place], layers: &[Layer]) {
 impl Plan {
     /// The plan of an analyzed `(dialog.n.select CALL QUERY…)` whose query
     /// answers with markup.
-    pub fn of(tree: &Syntax) -> Result<Plan, Error> {
+    pub fn of(tree: &Syntax, policies: &Policies) -> Result<Plan, Error> {
         let [call, queries @ ..] = items(tree) else {
             return Err(malformed(tree));
         };
         let name = call.applies().ok_or_else(|| malformed(call))?.to_string();
-        let defined: BTreeMap<String, Defined> = queries
+        let read: Vec<(String, Defined)> = queries
             .iter()
             .map(Defined::read)
             .collect::<Result<_, _>>()?;
-        let entity = defined
-            .get(&name)
-            .and_then(|query| query.head.operand())
+        // Every definition of each query it reaches, by name: a place is
+        // laid out from the one whose head answers its call.
+        let mut defined: BTreeMap<String, Vec<Defined>> = BTreeMap::new();
+        for (query, definition) in read {
+            defined.entry(query).or_default().push(definition);
+        }
+        let own = chosen(&defined, &name, call)?;
+        let entity = own
+            .head
+            .operand()
             .and_then(|operand| operand.items.first())
             .map(|entity| match entity {
                 Syntax::Variable(variable) => variable.clone(),
@@ -950,13 +912,15 @@ impl Plan {
             .unwrap_or_default();
         let mut builder = Builder {
             defined: &defined,
+            policies,
+            displays: BTreeSet::new(),
             specs: Vec::new(),
             counted: Vec::new(),
-            sources: Vec::new(),
             fresh: 0,
         };
         let template = builder.instantiate(
             &name,
+            own,
             "",
             &BTreeMap::new(),
             Vec::new(),
@@ -1025,20 +989,14 @@ impl Plan {
                 place,
             });
         }
-        let sources = builder
-            .sources
-            .into_iter()
-            .filter_map(|(path, mut source)| {
-                source.place = elements.iter().position(|place| place.path == path)?;
-                Some(source)
-            })
-            .collect();
+
         let given = match call.operand().and_then(|operand| operand.items.first()) {
             Some(Syntax::Constant(value)) => Some(value.clone()),
             _ => None,
         };
-        let folding = folding(call, &name, queries, &defined, &elements, &counts);
+        let folding = folding(call, own, &elements, &counts);
         let mut plan = Plan {
+            displays: builder.displays.clone(),
             folding,
             given,
             name,
@@ -1047,7 +1005,6 @@ impl Plan {
             elements,
             layers,
             counts,
-            sources,
         };
         plan.join();
         plan.rows();
@@ -1200,19 +1157,6 @@ impl Plan {
                     }
                 }
             }
-            for source in &self.sources {
-                if self.elements[source.place].layer == index {
-                    for (_, term) in &source.fields {
-                        let mut names = Vec::new();
-                        term.variables(&mut names);
-                        for name in names {
-                            if own.contains(&name) {
-                                add(&name, &mut row);
-                            }
-                        }
-                    }
-                }
-            }
             self.layers[index].row = row;
         }
     }
@@ -1318,7 +1262,7 @@ impl Plan {
 
     /// The variables a layer's query reports, the entity left out where
     /// it is given.
-    fn columns(&self, layer: usize, given: bool) -> Result<Vec<String>, Error> {
+    pub(crate) fn columns(&self, layer: usize, given: bool) -> Result<Vec<String>, Error> {
         let layer = self.layers.get(layer).ok_or_else(|| {
             Error::Refused(format!(
                 "a plan of {} layers has no layer {layer}",
@@ -1404,15 +1348,7 @@ impl Plan {
 /// what its own markup counts: its conditions every answer needs, and each
 /// read collected that a count of [`Plan::counts`] counts. `None` where
 /// there is none.
-fn folding(
-    call: &Syntax,
-    name: &str,
-    queries: &[Syntax],
-    defined: &BTreeMap<String, Defined>,
-    elements: &[Place],
-    counts: &[Count],
-) -> Option<Syntax> {
-    let own = defined.get(name)?;
+fn folding(call: &Syntax, own: &Defined, elements: &[Place], counts: &[Count]) -> Option<Syntax> {
     let wholes: BTreeSet<&String> = counts
         .iter()
         .filter(|count| elements[count.host].layer == 0)
@@ -1426,10 +1362,7 @@ fn folding(
     if wholes.is_empty() {
         return None;
     }
-    let query = queries
-        .iter()
-        .find(|query| items(query).first().and_then(Syntax::applies) == Some(name))?;
-    let [head, parts @ ..] = items(query) else {
+    let [head, parts @ ..] = items(&own.tree) else {
         return None;
     };
     let mut kept = vec![head.clone()];
@@ -1457,16 +1390,19 @@ fn folding(
     Some(apply(SELECTED, vec![call.clone(), apply("query", kept)]))
 }
 
-/// The entity a layer's reads are about: the variable most of its reads
-/// are of, the first of those that tie.
+/// The entity a layer's reads are about: the variable or the entity
+/// most of its reads are of, the first of those that tie. An entity an
+/// ask put in for a variable is read as the variable was.
 fn about(premises: &[Syntax]) -> Option<Syntax> {
-    let mut counted: Vec<(String, usize)> = Vec::new();
+    let mut counted: Vec<(Syntax, usize)> = Vec::new();
     for premise in premises {
         if !premise.is_read() {
             continue;
         }
-        if let Some(Syntax::Variable(entity)) = items(premise).first() {
-            match counted.iter_mut().find(|(name, _)| name == entity) {
+        if let Some(entity @ (Syntax::Variable(_) | Syntax::Constant(Value::Entity(_)))) =
+            items(premise).first()
+        {
+            match counted.iter_mut().find(|(seen, _)| seen == entity) {
                 Some((_, count)) => *count += 1,
                 None => counted.push((entity.clone(), 1)),
             }
@@ -1476,7 +1412,7 @@ fn about(premises: &[Syntax]) -> Option<Syntax> {
     counted
         .into_iter()
         .find(|(_, count)| *count == most)
-        .map(|(name, _)| Syntax::Variable(name))
+        .map(|(entity, _)| entity)
 }
 
 /// `(report head)`.

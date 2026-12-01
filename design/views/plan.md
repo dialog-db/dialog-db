@@ -1,5 +1,17 @@
 # Plan: views
 
+> **The principle, 2026-12-01.** The maintainer: "views should be
+> fucking rules or queries and saved as everything else, why are you
+> trying to make everything non standard bypassing general
+> architecture". A view is an ordinary rule or query. It is defined,
+> stored, synced, identified, upgraded and evaluated the way every other
+> rule or query is. Nothing about views gets its own mechanism where the
+> general one can be made to do the job. Where the general mechanism
+> cannot do it today, that is a gap in the general mechanism to name and
+> close, not a licence for a view-only path. Every decision below is
+> held to this; [audit](audit.md) lists where the code departs
+> from it.
+
 Ordered steps, each one reviewable change. **[engine]** goes against
 main; **[mount]** goes in the notation's view module; **[applier]** is
 per target. No step is built yet.
@@ -95,12 +107,16 @@ per target. No step is built yet.
      `.claude/rules/cross-target-integration-tests.md`. Its browser
      tests run there, and its native tests use a host that records
      placements.
-   - **`edits.rs` and `edits/wire.rs` stay in `dialog-notation`**,
-     beside the renderer-neutral mount layer. A text-log applier or a
-     TUI applier uses them without HTML.
-
-   Test, moved from `tests/edits.rs`:
-   `it_mounts_a_move_as_a_placement_of_the_same_node`.
+   - **Done 2026-12-01.** `rust/dialog-html`:
+     - `HtmlNode`, `HtmlHost`, `HtmlMount` and `BrowserHost`, with
+       `tests/html.rs` (native, a host that keeps a tree) and
+       `tests/browser.rs` (`run_in_browser`).
+     - It depends on `dialog-notation` with `markup` alone. The
+       notation keeps `mount`, `places` and the template types, and
+       no longer depends on `js-sys`, `wasm-bindgen` or `web-sys`.
+     - `edits.rs` and `edits/wire.rs`, #909's receiver and codec, were
+       used by nothing but their own tests once `HtmlMount` took the
+       mount's `Edit`s, and were removed in the same change.
 7. **[applier] DOM applier that keeps nodes on a move**, in `dialog-html`. It uses
    `moveBefore` when present. Otherwise it uses `insertBefore` and
    restores focus and the selection range afterwards. The test decides
@@ -122,8 +138,179 @@ per target. No step is built yet.
   layer's input knows the adapter's source.
   - Done: the mount core and the text-log applier
     (`rust/dialog-notation/tests/mount.rs`, hand-written batches).
-  - Next: the adapter, then (c) a row drawn by the view it names, then
-    the DOM applier's input test.
+  - Done: where each chain's level stands in the markup, defined once
+    for every applier (`rust/dialog-notation/src/view/places.rs`,
+    `Places::of(&Plan)`): each repeat is one `(ChainId, level)`, with
+    the element of the enclosing row its rows are children of and their
+    slot there, one row's markup, and where each hole lands (a text
+    child, an attribute, a part of one, an event's field). The chains
+    it gives are what `Mount::new` takes. A repeat it cannot place is
+    `PlaceError`, not a panic (`rust/dialog-notation/tests/places.rs`).
+    Chain names stand in as `<view>#<index>` until the engine names a
+    subscription by its query's hash. The checked template tree and
+    `view::places` are the crate's `markup` feature, which needs no
+    repository, so `dialog-html` and `dialog-tui` take them without it
+    (`cargoChecks.notationMarkup` in `nix/rust.nix` builds it so).
+- **A view per facet; within it, tags and attributes are open data,
+  2026-12-01.** The maintainer: "I imagined than no static set of
+  elements and attributes would be predefined but rather rendererr will
+  decide how to interpret them", and "I expected that html views and
+  tui views would use different facets kind of how in tonk we have `ui`
+  for html and I imagined `tui` for console based views. That is to say
+  two would probably have different set of components and events". A
+  view is written per facet, `ui` for HTML and `tui` for a terminal;
+  within a facet, the notation and the mount layer carry its tags and
+  attributes and check them against no list, and that facet's renderer
+  gives them meaning. How the notation says a facet: decided late on
+  2026-12-01, option B ([facets](facets.md)). **Superseded the same
+  night:**
+  - the choice is an ordinary `display:` head term on an ordinary query;
+  - a query is the union of its definitions;
+  - `view` is to become a formula requiring `display:`.
+
+  See the top of [facets](facets.md).
+- **Order after the adapter, 2026-12-01 (late), superseded:**
+  - facets, option B: a `facet:` term on `view` and a template per
+    facet; `Plan::of(tree, facet)`; `select` and `watch` take a facet; a
+    collected query that lacks the facet is refused at check time;
+  - the policy move: the HTML lists leave `view/markup.rs` for the `ui`
+    renderer, behind a policy trait the template reader consults
+    wherever it reads a template;
+  - listing a concept's views by facet waits on definitions as facts.
+
+  Facet names are open, and there is no fallback between facets.
+  Whether a `view` with no facet is `ui` is proposed and waits on the
+  maintainer. Until the policy move, the template reader refuses
+  against fixed sets (`ELEMENTS`, `SCRIPTED`, `URLS` in
+  `view/markup.rs`) for every view, and the checker and the plan read
+  through it ([claims](claims.md)).
+- **The adapter, done 2026-12-01.** `rust/dialog-notation/src/view/levels.rs`
+  (`Levels`) reads the instances the view's `Maintainer` keeps and says
+  them as frames:
+  - every chain's snapshot first, then a batch for each chain whose
+    rows changed, generation counting batches;
+  - `Watched::frame`, `Watched::snapshot` and `Watched::chains` give
+    them, after `Watched::poll`.
+
+  Its module doc states its removal condition. Each frame reads the
+  whole view, so a change costs the size of the view: the slack the
+  engine's producer removes.
+
+  Tests are in `rust/dialog-notation/tests/levels.rs`: one chain, two
+  sibling chains, and the paged window moved. After each frame, a
+  receiver given only the snapshot holds the same rows.
+
+  The mount now takes a row retracted by both its parent chain and its
+  sibling chain in one frame, as two subscriptions report it, and says
+  one remove (`it_takes_a_row_its_parent_chain_and_its_own_both_retract_in_one_frame`).
+  - **Facets and the policy move, on hold, 2026-12-01 (night).** The
+    maintainer: "I'm not sure I love your facet example either". The
+    built commit `2bf5be0` is reverted; see [facets](facets.md).
+  - **(c) is superseded, 2026-12-01.** A row drawn by the view it
+    names is a join the engine evaluates, not a second subscription
+    that notation code opens. `de9443f` (`Drawn`, `Resolver`,
+    `Broadcast::Open`/`Close`/`Unresolved`, `ViewError`,
+    `Edit::Unresolved`, `Mount::opened`, `names`) is reverted. The
+    reason is in the [audit](audit.md). Its one renderer-side fix stays:
+    a row moved out of a row removed in the same frame moves before
+    that row goes
+    (`it_moves_a_row_out_of_a_parent_removed_in_the_same_frame`).
+  - **Ownership, 2026-12-01.** The notation worker
+    (`feat/notation-poc`) owns the general mechanism: views take the
+    ordinary constant substitution, several definitions per name as a
+    union, and a query as a terminal rule. This branch takes them by
+    merging that branch, and does not edit `expand/query.rs`,
+    `select.rs` or `compile.rs` for them.
+  - **`HtmlMount` on `mount::Edit` and `Places`, done 2026-12-01.**
+    `rust/dialog-notation/src/view/html.rs`:
+    - It draws a row from its repeat's markup, holes filled.
+    - It places the row under the enclosing row's element at the
+      repeat's `at`, before the next row of its repeat, or before what
+      follows its slot.
+    - `Set` changes the hole's text or the element's attributes in
+      place, and a move places the held node.
+
+    Tests: `rust/dialog-notation/tests/html.rs`, on real watched views
+    through the mount and a host that keeps a tree:
+    - a view drawn and kept;
+    - two repeats in their slots before a static element;
+    - a card moved between notebooks, with nothing created.
+  - **The input moved keeps what was typed, done 2026-12-01.**
+    `rust/dialog-notation/tests/browser.rs`, `run_in_browser`, drives
+    `BrowserHost` in a page.
+    - A card holding an `<input>`, typed into, with a selection and
+      focus, is moved to another notebook by one frame.
+    - It is the same element under the other section, with its value,
+      its selection (2 to 6) and its focus.
+    - The focus is checked where the page has `moveBefore`. The local
+      run, headless Chromium through `wbg-pool`, has it, and the check
+      ran.
+    - CI's `test:web` runs it with the other wasm tests.
+  - **The page without `moveBefore`, done 2026-12-01.**
+    `BrowserHost::without_move_before` takes the path of a page that has
+    none: taken out and put back, with the focus and a text field's
+    selection given back.
+    - The test runs the same move both ways.
+    - Without the restore, only the focus is lost, as measured.
+    - What cannot be kept that way (an IME composition, playing media,
+      an iframe's document, an open popover or modal dialog,
+      fullscreen, pointer capture, running animations, inner scroll
+      positions, a `contenteditable` selection) is listed, untested, on
+      `BrowserHost`.
+  - **A view of a union of definitions, 2026-12-01.** `feat/notation-poc`
+    is merged at `d7f215e`: a query is the union of its definitions,
+    and a view takes an ask's constants.
+    - `Plan::of` lays a place out from the definition whose head answers
+      its call (`chosen` in `view/plan.rs`): the ask for the root, the
+      caller's call for a view collected.
+    - A call that leaves the choice open is `Error::Ambiguous`, naming
+      the term (`display:`). One that nothing answers is
+      `Error::Unknown`.
+    - Tests: `rust/dialog-notation/tests/display.rs`, the maintainer's
+      shape, a definition per display:
+      - each display drawn from one name;
+      - a row asked alone;
+      - an ask with no `display:` refused naming it;
+      - a display nothing answers.
+
+    Not yet, and not this branch's:
+    - **Threading `display: ?d` through a parent, done on merging
+      `feat/notation-poc` at `f47de1e`.** A head term that only a
+      collecting read names is a parameter the ask gives, so the list
+      in `tests/display.rs` is written once, threading `?d`. Asked
+      without it, the list is refused where it is checked, naming
+      `display:`.
+    - **His terminal row's `line`.** It is refused by the HTML lists,
+      which every template is read under until the policy is keyed by
+      `display:`. The tests use `tui-line`.
+  - **The renderer's policy, keyed by `display:`, done 2026-12-01.**
+    The coordinator chose option 1: the HTML policy lives in
+    `dialog-html` (`dialog_html::policies()`, `ui → Html`), and the
+    notation holds none.
+    - `Analyzer::new()` carries no policies, and a `ui` view is
+      `Error::Unchecked`.
+    - The policy consulted is the one for the head's `display:`
+      constant, or `ui` where the head says none.
+    - Where the view is laid out, the head's display with the ask's
+      constants in it is read again, through `compile_with` and
+      `check`.
+    - The notation's integration tests dev-depend on `dialog-html`. Its
+      unit tests supply `for_unit_tests::policies()`, which is `cfg(test)`
+      only.
+
+    Tests: `rust/dialog-notation/tests/policy.rs` and the five HTML tests
+    in `rust/dialog-html/src/policy.rs`.
+
+    Open:
+    - a replica checks synced definitions under its own policies before
+      it plans them;
+    - a build with no `ui` policy, given a `display: :ui` definition,
+      refuses it as `Unchecked` today. Whether it should skip it is the
+      maintainer's.
+  - **A missing query shown as markup is a diagnostic, done 2026-12-01.**
+    `view-source` and `CALLED` are removed. A view whose markup holds the
+    whole of a read is refused where it is defined ([audit](audit.md),
+    item 6).
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
   `ec7232214`, not pushed yet): a nested fold is one chain, with at most
@@ -170,6 +357,97 @@ per target. No step is built yet.
   incremental maintenance (the maintainer's requirement). It replaces
   the adapter's source. Do not merge `feat/nested-fold-levels` at
   `c0d5c7b`: it is stale, and the engine worker will push a new head.
+  - **The engine API is on `main`, 2026-12-01** (`f19b9e4`, #939:
+    `Branch::subscribe_levels`, `LevelReplica`, lineages, `stamp()`).
+    It reaches this branch through `feat/notation-poc`.
+  - **A view is kept at most 4 levels deep: temporary slack.** A nested
+    fold's depth is its type (`Fold<A, Fold<B, …>>`), and a view's depth
+    is known only once its document is read.
+    - `view::lower::nest` builds one of four concrete fold types and
+      refuses a deeper chain with `LowerError::Deep { view, depth, cap }`.
+      The coordinator decided this as option (a).
+    - Pinned by `it_nests_a_line_as_deep_as_the_cap` and
+      `it_refuses_a_line_deeper_than_the_cap`, in
+      `rust/dialog-notation/tests/lower.rs`.
+    - **It goes when the engine has a level type whose depth is set at
+      run time** (option (b), the engine worker's to size). `nest` is the
+      one function to replace.
+  - **Done without the engine API:**
+    - `view::lower::lines`, the mapping from places to levels, moved out
+      of the adapter;
+    - each level's `Reduce` and projection: grouped by its own keys and
+      those of every place above, each other hole the `distinct` values
+      in the group, the level below collected `distinct`. A group whose
+      hole holds several values is refused as
+      `LowerError::Undetermined`, never shown as one of them;
+    - the depth dispatch.
+  - **Each level's rows are a `PremiseQuery`** (`view::lower::level_query`),
+    binding each column under a name only the view uses. A fold
+    groups by fields, and a layer's query reports its row as one record.
+    - It is read from the layer's own compiled query: one read is that
+      read, whose variables are the view's (`?name`); more are a rule,
+      whose record pattern says which variable each column is.
+    - `compile.rs` is not changed. The extraction the coordinator
+      authorized was not needed.
+    - A layer asking one of the notation's formulas is refused as
+      `Unsupported` for now.
+  - **The driver is done**, on `main` `20a663c` through `feat/notation-poc`
+    `58f5785`. `view::leveled::Leveled` keeps each chain as one
+    `Branch::subscribe_levels` of its nested fold, and gathers a frame at
+    one read stamp. The adapter `view/levels.rs` is deleted, and
+    `tests/levels.rs` passes over the engine with its assertions
+    unchanged.
+  - **Cost, measured** (`tests/levels.rs`, `LevelCounts` per chain and
+    level, outermost first, as groups folded and whole evaluations):
+    - the byline, one chain of two levels, first frame `(1, 3) (2, 2)`;
+      a commit that changes the to-do's title alone adds `+1` and `+2`
+      groups and no whole evaluation, and an author that came adds `+1`
+      and `+1`;
+    - the two sibling repeats, two chains over the same rows, cost each
+      chain exactly what the one chain costs, at every commit, the one
+      that touches the shared level alone included: the shared level is
+      folded once per chain;
+    - each level names the entity its rows are about (`PremiseQuery::this`).
+      Without it every commit evaluated every level whole: the first
+      measurement showed `+3` and `+2` whole evaluations a commit.
+
+## Gaps of the lowering, each with what closes it
+
+- **A view that shows a count is refused** by `Leveled::new` with
+  `LowerError::Counted`.
+  - The adapter read the maintainer, which keeps counts, so it could
+    frame such a view: this is a regression in reach, though no test
+    framed one.
+  - No fixture or tonk-port view shows a count. `tests/view.rs`'s
+    `list/summary` (`(is ?count (count ?open))`) does, watched through
+    patches, which are unchanged.
+  - Closed by lowering a count as a `count` aggregate of the level that
+    shows it, over the counted read as a level that is folded and not
+    shown.
+- **A chain is at most 4 levels deep** (`view::lower::DEPTH`), because
+  a nested fold's depth is its type. Every fixture view is within it:
+  the deepest is 3, `table/directory`. Closed by an engine level type
+  whose depth is set at run time; `nest` is the one function to
+  replace.
+- **Numbers read through a layer and through a level differ as Rust
+  values.** A layer's own query reports its row as one record, which
+  holds a stored integer `10` as the natural `UnsignedInt(10)`; a level
+  reads `SignedInt(10)` as stored. The notation writes both `10`, and
+  the keys agree (an identity key is one for every numeric type), so a
+  renderer sees no difference. A test that compares Rust values of the
+  two paths does. Closed when the layer path is gone, or by reading the
+  record back with the stored type.
+- **A view over the notation's own formulas** (`notation/read`,
+  `notation/analyze`) is no level: `level_query` refuses its layer as
+  `Unsupported`. It is unreachable today, since such a view is refused
+  where it compiles. Closed by `Query::premised()`, with the notation
+  worker: the compiler hands out each layer's premises and variables,
+  the asked formulas among them, and `level_query` stops reading them
+  back out of the compiled rule.
+- **The differential test has no row with an absent optional hole.**
+  The notation has no optional field yet (the GAP at `data-style` in
+  `tests/fixtures/table-views.clj`). Closed by adding a third set of
+  facts to `it_reads_each_level_as_its_layer_reads_it` once it has one.
 
 ## First version: windowed views
 
@@ -206,9 +484,12 @@ The design is `design/macros/paged-views-spike.md` (see
 ## Future, not scheduled: `dialog-tui`
 
 The maintainer, 2026-12-01: a terminal applier, `dialog-tui`, is future
-work and not scheduled. Nothing is built for it. It stays only as a
-design constraint: the mount layer and its edits are renderer-neutral,
-with no DOM assumptions. The text-log applier
+work and not scheduled. It stays a design constraint: the mount layer
+and its edits are renderer-neutral, with no DOM assumptions. Later the
+same day the coordinator relayed that another agent is building it on
+the branch `dialog-tui`, against the mount layer; it and `dialog-html`
+take where chains stand in the markup from `Places`
+(`rust/dialog-notation/src/view/places.rs`), and neither derives it. The text-log applier
 (`rust/dialog-notation/src/view/mount.rs`, `TextLog`) proves it.
 
 ## Not scheduled: laziness
@@ -232,7 +513,8 @@ reference-hole form is not planned.
   - `Result` in place of `expect` and indexing.
   - `matches!` in error tests.
   - `edits.rs` and `edits/wire.rs` in dialog-notation, for steps 5 and
-    8. They now own their edit types (`TreeEdit`, `TreeId`,
+    8 (removed 2026-12-01 with step 6a: nothing used them once the
+    applier took the mount's edits). They now own their edit types (`TreeEdit`, `TreeId`,
     `TreePosition`), which left dialog-repository with the projection.
     `Move` relocates a node and its subtree under any parent, as #909's
     receiver did.

@@ -222,6 +222,19 @@ impl ConceptDescriptor {
         )
     }
 
+    /// Whether an application of this concept may bind `name`: its
+    /// entity, one of its fields, a field's key, or a layer a field
+    /// reads (`in: ?at`, bound under `at`).
+    pub(crate) fn binds(&self, name: &str) -> bool {
+        name == "this"
+            || self.with().iter().any(|(field, descriptor)| {
+                field == name
+                    || (matches!(descriptor.the(), The::Collection { .. })
+                        && The::is_key_operand(name, field))
+                    || descriptor.descriptor().layer().and_then(Term::name) == Some(name)
+            })
+    }
+
     /// The field of this concept when it is an attribute concept: a
     /// single required, non-conforming attribute. Such a concept is
     /// the relation of that attribute, whatever the field is named.
@@ -945,6 +958,16 @@ impl Application for ConceptQuery {
     /// recomputed one does.
     fn bindings(&self, conclusion: &ConceptConclusion) -> Option<Match> {
         Some(conclusion.source.clone())
+    }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        let mut names = Vec::new();
+        for name in self.terms.leaves().filter_map(Term::name) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        Some(names)
     }
 
     /// A restriction pins `this` to a constant, so the rows it realizes

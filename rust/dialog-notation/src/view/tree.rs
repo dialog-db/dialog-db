@@ -174,7 +174,7 @@ pub struct Counts {
 /// A value with an order over every value: the order values have, and
 /// their printed form where they have none.
 #[derive(Clone, Debug)]
-struct Datum(Value);
+pub(crate) struct Datum(Value);
 
 impl Ord for Datum {
     fn cmp(&self, other: &Self) -> Ordering {
@@ -199,7 +199,9 @@ impl PartialEq for Datum {
 impl Eq for Datum {}
 
 type Key = Vec<Datum>;
-type Chain = Vec<Key>;
+/// An instance of a place: the key of each place from the root down to
+/// it.
+pub(crate) type Chain = Vec<Key>;
 type Kept = Vec<(String, Datum)>;
 /// For each instance a change touched: whether it was in the tree, and
 /// the row it showed.
@@ -473,54 +475,6 @@ impl Maintainer {
                         None => self.tally(count.place, &prefix),
                     };
                 values.insert(count.variable.clone(), Value::UnsignedInt(number.into()));
-            }
-            // A query not found shows the concept applied to its entity
-            // with its fields, as the notation writes it.
-            for source in self
-                .plan
-                .sources
-                .iter()
-                .filter(|source| source.place == *at)
-            {
-                use crate::syntax::{Parameters, Syntax};
-                let filled = |term: &Syntax| -> Syntax {
-                    match term {
-                        Syntax::Variable(name) => values
-                            .get(name)
-                            .cloned()
-                            .map(Syntax::Constant)
-                            .unwrap_or_else(|| term.clone()),
-                        Syntax::Map(entries) => Syntax::Map(
-                            entries
-                                .iter()
-                                .map(|(key, value)| {
-                                    let fill = |part: &Syntax| match part {
-                                        Syntax::Variable(name) => values
-                                            .get(name)
-                                            .cloned()
-                                            .map(Syntax::Constant)
-                                            .unwrap_or_else(|| part.clone()),
-                                        other => other.clone(),
-                                    };
-                                    (fill(key), fill(value))
-                                })
-                                .collect(),
-                        ),
-                        other => other.clone(),
-                    }
-                };
-                let written = Syntax::Application(
-                    Box::new(Syntax::Reference(source.concept.clone())),
-                    Parameters {
-                        items: vec![filled(&source.entity)],
-                        terms: source
-                            .fields
-                            .iter()
-                            .map(|(label, term)| (label.clone(), filled(term)))
-                            .collect(),
-                    },
-                );
-                values.insert(source.text.clone(), Value::String(written.to_string()));
             }
         }
         values
@@ -1090,7 +1044,7 @@ impl Rendered {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Analyzer, compile, parse};
+    use crate::{Analyzer, parse};
 
     fn entity(uri: &str) -> Value {
         crate::syntax::entity(uri).unwrap()
@@ -1112,13 +1066,20 @@ mod tests {
               (todo/item _ list: ?l is: (distinct ?items))
               (view ?card [:article [:h2 ?name] [:ul ?items]]))
             (select (list/card ?l is: ?card))"#;
-        let analysis = Analyzer::new().unwrap().analyze(&parse(document).unwrap());
+        let analysis = Analyzer::new()
+            .unwrap()
+            .with_policies(crate::view::policy::for_unit_tests::policies())
+            .analyze(&parse(document).unwrap());
         assert!(
             analysis.diagnostics.is_empty(),
             "{:?}",
             analysis.diagnostics
         );
-        let steps = compile(&analysis.analyzed[0]).unwrap();
+        let steps = crate::compile::compile_with(
+            &analysis.analyzed[0],
+            &crate::view::policy::for_unit_tests::policies(),
+        )
+        .unwrap();
         let [crate::compile::Step::View(plan)] = steps.as_slice() else {
             panic!("a plan");
         };
@@ -1297,13 +1258,20 @@ mod tests {
               (is ?count (count ?open))
               (view ?card [:article [:h2 ?name] [:p ?count " open"] [:ul ?items]]))
             (select (list/summary ?l is: ?card))"#;
-        let analysis = Analyzer::new().unwrap().analyze(&parse(document).unwrap());
+        let analysis = Analyzer::new()
+            .unwrap()
+            .with_policies(crate::view::policy::for_unit_tests::policies())
+            .analyze(&parse(document).unwrap());
         assert!(
             analysis.diagnostics.is_empty(),
             "{:?}",
             analysis.diagnostics
         );
-        let steps = compile(&analysis.analyzed[0]).unwrap();
+        let steps = crate::compile::compile_with(
+            &analysis.analyzed[0],
+            &crate::view::policy::for_unit_tests::policies(),
+        )
+        .unwrap();
         let [crate::compile::Step::View(plan)] = steps.as_slice() else {
             panic!("a plan");
         };

@@ -96,11 +96,6 @@ impl RuleRegistry {
     /// through recursion) are checked by
     /// [`validate`](Self::validate) and at query time, never here.
     pub fn register(&mut self, rule: DeductiveRule) -> Result<(), EvaluationError> {
-        if rule.try_this().is_none() {
-            return Err(EvaluationError::RuleWithoutIdentity {
-                concept: rule.conclusion().this().to_string(),
-            });
-        }
         let heads = rule
             .heads()
             .map_err(|error| EvaluationError::Store(error.to_string()))?;
@@ -108,7 +103,7 @@ impl RuleRegistry {
         let mut registered = self.registered.write().map_err(poisoned)?;
         let order = registered.len() as u64;
         for head in heads {
-            if let Some(identity) = head.rule.try_this() {
+            if let Some(identity) = head.rule.compiled_identity() {
                 registered.entry(identity).or_insert(order);
             }
             let key = relation_key(&head.field);
@@ -127,7 +122,7 @@ impl RuleRegistry {
     fn installed(&self, rule: &DeductiveRule) -> Result<Installed, EvaluationError> {
         let registered = self.registered.read().map_err(poisoned)?;
         Ok(rule
-            .try_this()
+            .compiled_identity()
             .and_then(|identity| registered.get(&identity).copied())
             .map(Installed::Registered)
             .unwrap_or(Installed::Builtin))

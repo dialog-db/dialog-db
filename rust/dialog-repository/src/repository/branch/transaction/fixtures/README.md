@@ -394,3 +394,68 @@ fn main() {
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }
 ```
+
+# Fixtures of rules binding an optional field
+
+`v0.5.0-optional.json` is what the `v0.5.0` release stores for three
+rules over an account, a required `account/name` and an optional
+`account/retired-at`: a deductive rule binding `retired-at` to a
+variable used once (`optional_bound_once`), one whose head reads that
+variable again (`optional_bound_again`), and an inductive rule binding it
+once (`optional_bound_once_induced`). `main-853c04c-optional.json` is
+what `main` at `853c04c`, after #893 and before the optional-field fix,
+stores for the first and the third: a body that blanks the variable.
+`../optional_field_tests.rs` replays both through `Branch::upgrade_rules`.
+
+Each was produced by a test added to `rust/dialog-query/src` of a
+checkout of that revision, with `facts` and `value` as above (an
+instruction there is `Instruction::Assert(fact, _)`) and the rules below,
+writing the JSON with `serde_json::to_string_pretty`.
+
+```rust
+fn account() -> Json {
+    json!({ "with": {
+        "name": { "the": "account/name", "as": "text:" },
+        "retired-at": { "the": "account/retired-at", "as": "text:", "optional": true }
+    } })
+}
+
+let once: DeductiveRuleDescriptor = serde_json::from_value(json!({
+    "deduce": { "with": { "name": { "the": "account.view/name", "as": "text:" } } },
+    "when": [{ "assert": account(), "where": {
+        "this": { "?": { "name": "this" } },
+        "name": { "?": { "name": "name" } },
+        "retired-at": { "?": { "name": "retired" } } } }]
+})).unwrap();
+let again: DeductiveRuleDescriptor = serde_json::from_value(json!({
+    "deduce": { "with": {
+        "name": { "the": "account.view/name", "as": "text:" },
+        "at": { "the": "account.view/retired-at", "as": "text:", "optional": true } } },
+    "when": [{ "assert": account(), "where": {
+        "this": { "?": { "name": "this" } },
+        "name": { "?": { "name": "name" } },
+        "retired-at": { "?": { "name": "at" } } } }]
+})).unwrap();
+let induced: InductiveRule = serde_json::from_value(json!({
+    "assert!": { "with": { "name": { "the": "account.copy/name", "as": "text:" } } },
+    "when": [{ "assert": account(), "where": {
+        "this": { "?": { "name": "this" } },
+        "name": { "?": { "name": "name" } },
+        "retired-at": { "?": { "name": "retired" } } } }]
+})).unwrap();
+let out = json!({
+    "release": "v0.5.0 875cc7f",
+    "rules": {
+        "optional_bound_once": { "entity": once.compile().unwrap().this().to_string(), "facts": facts(&once.compile().unwrap()) },
+        "optional_bound_again": { "entity": again.compile().unwrap().this().to_string(), "facts": facts(&again.compile().unwrap()) },
+        "optional_bound_once_induced": { "entity": induced.this().to_string(), "facts": facts(&induced) },
+    },
+});
+```
+
+`v0.5.0-optional-blank.json` is what the `v0.5.0` release stores for the
+same account with `retired-at` left blank by its author
+(`"retired-at": { "?": {} }` in the premise's `where`), as a deductive
+rule concluding `account.view/name` (`optional_left_blank`) and an
+inductive rule asserting `account.copy/name`
+(`optional_left_blank_induced`), captured the same way.

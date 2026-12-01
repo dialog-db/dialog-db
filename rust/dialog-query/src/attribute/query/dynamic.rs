@@ -111,6 +111,22 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// See [`AttributeQueryAll::is_ranged`].
+    pub(crate) fn is_ranged(&self) -> bool {
+        match self {
+            DynamicAttributeQuery::All(query) => query.is_ranged(),
+            DynamicAttributeQuery::Only(query) => query.is_ranged(),
+        }
+    }
+
+    /// See [`AttributeQueryAll::ranged`].
+    pub(crate) fn ranged(self) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.ranged()),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.ranged()),
+        }
+    }
+
     /// Return a copy with the `the`/`of` variable terms carrying
     /// the given kinds. See [`AttributeQueryAll::with_subject_kinds`].
     pub(crate) fn with_subject_kinds(self, the: Option<Kind>, of: Option<Kind>) -> Self {
@@ -270,6 +286,25 @@ impl Application for DynamicAttributeQuery {
             DynamicAttributeQuery::All(q) => Application::bindings(q, claim),
             DynamicAttributeQuery::Only(q) => Application::bindings(q, claim),
         }
+    }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        let mut names = Vec::new();
+        for name in [
+            self.the().name(),
+            self.of().name(),
+            self.is().name(),
+            self.cause().name(),
+            self.layer().name(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        Some(names)
     }
 
     fn restrict(&self, entity: &Entity) -> Restriction<Self> {

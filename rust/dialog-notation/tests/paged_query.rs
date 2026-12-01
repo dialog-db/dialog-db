@@ -11,7 +11,7 @@
 
 use anyhow::Result;
 use dialog_notation::live::{Live, Watched};
-use dialog_notation::{Analyzer, Patch, Plan, Step, check, compile, parse, stage};
+use dialog_notation::{Analyzer, Patch, Plan, Step, check, compile_with, parse, stage};
 
 #[path = "support/session.rs"]
 mod session;
@@ -37,7 +37,9 @@ const ROWS: &str = r#"
 
 fn plan_of(asked: &str) -> Result<Plan> {
     let text = format!("{PAGED}\n{LISTS}\n{asked}");
-    let analysis = Analyzer::new()?.analyze(&parse(&text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(&text)?);
     let refused: Vec<String> = analysis
         .diagnostics
         .iter()
@@ -45,7 +47,7 @@ fn plan_of(asked: &str) -> Result<Plan> {
         .collect();
     anyhow::ensure!(refused.is_empty(), "{refused:?}");
     for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile(tree)?.as_slice() {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
             return Ok((**plan).clone());
         }
     }
@@ -209,14 +211,13 @@ async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
     Ok(())
 }
 
-/// The bounds cannot be the query's own parameters, given by the one who
-/// asks: a parameter that is only compared is bound by no premise, and
-/// the rule a layer compiles to concludes it.
+/// The bounds are the query's own parameters, given by the one who asks
+/// (spike finding 2, refused until 2026-12-01): a head label the body
+/// only compares is bound by the ask's constant, as any query's is.
 #[dialog_common::test]
-async fn it_refuses_bounds_that_are_only_compared() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, PAGED).await?;
-    let refused = notebook
+async fn it_takes_bounds_as_the_querys_own_parameters() -> Result<()> {
+    let mut notebook = opened().await?;
+    let (span, diagnostics) = notebook
         .submit(
             r#"(query (list/span ?l from: ?lo to: ?hi is: ?span)
                  (list/item ?r list: ?l key: ?k view: ?v)
@@ -225,11 +226,11 @@ async fn it_refuses_bounds_that_are_only_compared() -> Result<()> {
                  (view ?span [:li ?k]))
                (select (list/span list:todos from: "b" to: "d" is: ?s))"#,
         )
-        .await;
-    assert!(
-        matches!(&refused, Err(error) if format!("{error:#}").contains("do not bind what its head concludes under ?lo")),
-        "{refused:?}"
-    );
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    let mut span = span;
+    span.sort();
+    assert_eq!(span, [r#"[:li "b"]"#, r#"[:li "c"]"#]);
     Ok(())
 }
 
@@ -264,7 +265,7 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
     }
 
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     // What the documents define, known to the analyzer that stages.
     let defined = check(&mut analyzer, &format!("{PAGED}\n{LISTS}"));
     anyhow::ensure!(defined.refusals().next().is_none(), "the documents check");
@@ -287,13 +288,15 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
     let mut reader = stack.subscribe(query.select.clone());
     stack.settle(&notebook.operator).await?;
     reader.poll();
+    // A row is reported under the window, its values together, the
+    // member among them.
     let members = |results: &[_]| {
         ["todo:a", "todo:b", "todo:c", "todo:d"]
             .into_iter()
             .filter(|member| {
                 results
                     .iter()
-                    .any(|row| format!("{row:?}").contains(&format!("this: Held({member})")))
+                    .any(|row| format!("{row:?}").contains(&format!("Entity({member})")))
             })
             .collect::<Vec<_>>()
     };
@@ -328,4 +331,83 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
         "the driver reads through the branch and sees no session: window"
     );
     Ok(())
+}
+
+/// `list/item` keyed under the list, the re-spelling
+/// `design/macros/paged-views-spike.md` proposes under the keyed-field
+/// decision of 2026-12-01: the list is the entity, the order key names
+/// the attribute. One to-do is a member of two lists without conflict
+/// (spike finding 6), and one window query pages either. A key is text,
+/// so the integer-ordered `list:messages` of `fixtures/paged-query-lists.clj`
+/// has no such spelling; the fixture keeps the member-held form for it.
+#[dialog_common::test]
+async fn it_pages_a_list_keyed_under_the_list() -> Result<()> {
+    const KEYED: &str = r#"
+        (concept (list/item ?l key: ?k member: ?r view: ?v)
+          (xyz.list.item/?k of: ?l is: ?r as: :entity cardinality: :one by: :name)
+          (xyz.list.view/?k of: ?l is: ?v as: :text cardinality: :one by: :name))
+        (concept (window ?w list: ?l from: ?lo to: ?hi)
+          (xyz.window/list of: ?w is: ?l as: :entity cardinality: :one)
+          (xyz.window/from of: ?w is: ?lo cardinality: :one)
+          (xyz.window/to of: ?w is: ?hi cardinality: :one))
+        (concept (todo ?t title: ?title)
+          (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+        (rule (list/item list:todos key: ?title member: ?t view: "todo/row")
+          (todo ?t title: ?title))
+        (rule (list/item list:starred key: ?title member: ?t view: "todo/star")
+          (todo ?t title: ?title)
+          (<= "c" : ?title)
+          (< ?title : "d"))
+        (query (list/row ?w key: ?k is: ?row)
+          (window ?w list: ?l from: ?lo to: ?hi)
+          (list/item ?l key: ?k member: ?r view: ?v)
+          (<= ?lo : ?k)
+          (< ?k : ?hi)
+          (view ?row [:list-row {:subject ?r :data-key ?k :data-view ?v}]))
+        (query (list/page ?w is: ?page)
+          (window ?w list: ?l ...)
+          (list/row ?w key: _ is: (distinct ?rows))
+          (view ?page [:ol {:data-list ?l} ?rows]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, KEYED).await?;
+    write(
+        &mut notebook,
+        &format!(
+            r#"(assert (todo todo:a title: "a"))
+               (assert (todo todo:b title: "b"))
+               (assert (todo todo:c title: "c"))
+               (assert (todo todo:d title: "d"))
+               (assert (window window:1 list: list:todos from: {} to: {}))
+               (assert (window window:3 list: list:starred from: {} to: {}))"#,
+            key("b"),
+            key("d"),
+            key("a"),
+            key("z"),
+        ),
+    )
+    .await?;
+    assert_eq!(
+        page(&mut notebook, "window:1").await?,
+        format!(
+            r#"[:ol {{:data-list "list:todos"}} [:list-row {{:subject "todo:b" :data-key {} :data-view "todo/row"}}] [:list-row {{:subject "todo:c" :data-key {} :data-view "todo/row"}}]]"#,
+            key("b"),
+            key("c"),
+        )
+    );
+    assert_eq!(
+        page(&mut notebook, "window:3").await?,
+        format!(
+            r#"[:ol {{:data-list "list:starred"}} [:list-row {{:subject "todo:c" :data-key {} :data-view "todo/star"}}]]"#,
+            key("c"),
+        )
+    );
+    Ok(())
+}
+
+/// A key as the notation writes it: text today. The maintainer is
+/// reconsidering whether a key is text or a name; a respelling is this
+/// one edit, and the rules above that key a list by a title, which is
+/// text, then say how a title becomes a key.
+fn key(name: &str) -> String {
+    format!("{name:?}")
 }

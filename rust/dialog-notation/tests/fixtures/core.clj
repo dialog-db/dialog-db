@@ -9,12 +9,13 @@
 ; `cardinality: :one`: core's fields give no pick, and tonk reads such a
 ; field's newest claim.
 
-; A tab's location and the route concept it renders.
 ; GAP: a concept pinned to an entity, `this: tonk:site`. The design gives
 ; a concept the identity of its attributes. YAML 1700.
 ; GAP: an optional field, `maybe: selection`: the text selected in the
 ; tab's page, absent when nothing is. The design lists optional fields
 ; open, so the field is left out. YAML 1744-1751.
+
+; A tab's location and the route concept it renders.
 (concept (site ?s path: ?path anchor: ?anchor space: ?space branch: ?branch
                replica: ?replica branch-entity: ?branch-entity
                profile-branch: ?profile-branch route: ?route concept: ?concept)
@@ -40,18 +41,20 @@
   ; Matched route's concept (the model the shell mounts).
   (xyz.tonk.site/concept of: ?s is: ?concept as: :entity cardinality: :one))
 
-; A route: maps a path pattern to the model the SW mounts.
 ; GAP: a concept pinned to an entity, `this: tonk:route`. YAML 1804.
+
+; A route: maps a path pattern to the model the SW mounts.
 (concept (route ?r path: ?path concept: ?concept)
   ; The axum/matchit path pattern.
   (xyz.tonk.route/path of: ?r is: ?path as: :text cardinality: :one)
   ; The route model to render when this path matches.
   (xyz.tonk.route/concept of: ?r is: ?concept as: :entity cardinality: :one))
 
-; One opening of the command palette, as interpreted so far. Session facts.
 ; GAP: an optional field, `maybe: selection`, as on `site`. YAML 2750-2754.
 ; GAP: a layer named by the YAML's prose, "Session facts": the design's
 ; `in:` names a layer, and core says it in a description only.
+
+; One opening of the command palette, as interpreted so far. Session facts.
 (concept (intent/expression ?e input: ?input site: ?site time: ?time)
   ; What is typed.
   (tonk.dialog.intent.expression/input of: ?e is: ?input as: :text cardinality: :one)
@@ -74,11 +77,12 @@
 ; rules copy that command's life into the stack's `session:` layer.
 ; Ported from tonk's core.yaml 3005-3036.
 
-; A followed command as it lands, in `control:` for one tick.
 ; GAP: a concept pinned to an entity, `this: tonk:command/invoked`: the
 ; notation names no entity for a concept (gaps row 6). YAML 3026.
 ; GAP: a sized type, `as: float:64`: the notation's types are unsized, so
 ; `at` is `:float`. YAML 3031.
+
+; A followed command as it lands, in `control:` for one tick.
 (concept (command/invoked ?c at: ?at concept: ?concept)
   ; When the invoker ran it, in milliseconds since the epoch, by its own clock.
   (xyz.tonk.command/invoked-at of: ?c is: ?at as: :float cardinality: :one)

@@ -102,14 +102,21 @@ pub struct Notebook {
 }
 
 impl Notebook {
+    #[allow(dead_code)]
     pub async fn open() -> Result<Self> {
+        Self::open_with(dialog_html::policies()).await
+    }
+
+    /// A notebook whose analyzer reads views under `policies`.
+    #[allow(dead_code)]
+    pub async fn open_with(policies: dialog_notation::view::policy::Policies) -> Result<Self> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         Ok(Notebook {
             operator,
             branch,
-            analyzer: Analyzer::new()?,
+            analyzer: Analyzer::new()?.with_policies(policies),
         })
     }
 
@@ -193,4 +200,34 @@ fn live(error: LiveError) -> anyhow::Error {
         LiveError::Notation(error) => anyhow::Error::new(error),
         other => anyhow::Error::new(other),
     }
+}
+
+/// A renderer for a test's other displays that accepts every name:
+/// `[:line …]` on a terminal. The tests that use it are about how a
+/// display is chosen, not what a renderer accepts.
+#[derive(Debug)]
+pub struct AcceptsEveryName;
+
+impl dialog_notation::view::policy::Policy for AcceptsEveryName {
+    fn element(&self, _: &str, _: &dialog_notation::Syntax) -> Result<(), dialog_notation::Error> {
+        Ok(())
+    }
+
+    fn attribute(
+        &self,
+        _: &str,
+        _: &str,
+        _: &dialog_notation::view::Attribute,
+    ) -> Result<(), dialog_notation::Error> {
+        Ok(())
+    }
+}
+
+/// The page's policy for `ui`, and one that accepts every name for the
+/// tests' other displays, `tui` and `gui`.
+#[allow(dead_code)]
+pub fn renderers() -> dialog_notation::view::policy::Policies {
+    dialog_html::policies()
+        .with("tui", AcceptsEveryName)
+        .with("gui", AcceptsEveryName)
 }

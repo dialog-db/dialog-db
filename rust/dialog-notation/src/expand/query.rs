@@ -26,7 +26,7 @@ use crate::select::{
 };
 use crate::syntax::{Parameters, Signature, Syntax};
 
-use super::{Expander, apply, items, open};
+use super::{Expander, apply, items};
 
 /// Where in a condition its `(distinct ?x)` stands.
 #[derive(Clone, Debug)]
@@ -35,7 +35,13 @@ enum Place {
     Item(usize),
     /// A labelled part.
     Term(String),
+    /// None of the read's parts: the read is collected whole, each of its
+    /// rows giving this item, `(distinct {?k ?b} (read …))`.
+    Within(Syntax),
 }
+
+/// The word a read's term collects with, `(distinct ?x)`.
+pub(super) const DISTINCT_WORD: &str = DISTINCT;
 
 /// A condition that collects.
 #[derive(Clone, Debug)]
@@ -112,6 +118,7 @@ fn replaced(tree: &Syntax, place: &Place, by: Syntax) -> Syntax {
         Place::Term(label) => {
             operand.terms.insert(label.clone(), by);
         }
+        Place::Within(_) => return tree.clone(),
     }
     Syntax::Application(operator.clone(), operand)
 }
@@ -122,6 +129,7 @@ fn at<'a>(tree: &'a Syntax, place: &Place) -> Option<&'a Syntax> {
     match place {
         Place::Item(at) => operand.items.get(*at),
         Place::Term(label) => operand.terms.get(label),
+        Place::Within(_) => None,
     }
 }
 
@@ -297,7 +305,13 @@ impl Expander {
         if self.defining.contains_key(&format!("concept {name}")) {
             self.defines(format!("concept {name}"), &name)?;
         }
-        self.defines(format!("query {name}"), &name)?;
+        // A query's name is one relation's, and a second definition of
+        // it is one more way to derive its rows, as a second rule of one
+        // head is: kept beside the first, in one document or across
+        // several. One written again as it was is the same definition.
+        self.defining
+            .entry(format!("query {name}"))
+            .or_insert(self.tree);
         if self.concepts.contains(&name) {
             return Err(Error::Refused(format!(
                 "{head}: {name} is a concept, and a query is named apart from what it reads"
@@ -312,13 +326,19 @@ impl Expander {
         self.safe(head, &body)?;
         // It answers, as far as walking it can tell: every read in it
         // expands, and every query it calls is known.
-        let before = self.queries.insert(name.clone(), tree.clone());
+        let definitions = self.queries.entry(name.clone()).or_default();
+        if definitions.contains(tree) {
+            return Ok(());
+        }
+        definitions.push(tree.clone());
         let checked = self.analyzed(&name, &mut Vec::new());
         if let Err(error) = checked {
-            match before {
-                Some(before) => self.queries.insert(name, before),
-                None => self.queries.remove(&name),
-            };
+            if let Some(definitions) = self.queries.get_mut(&name) {
+                definitions.pop();
+                if definitions.is_empty() {
+                    self.queries.remove(&name);
+                }
+            }
             return Err(error);
         }
         self.declared += 1;
@@ -350,8 +370,9 @@ impl Expander {
                         "{condition}: `is` says what a variable is, `(is ?card {{:title ?title}})`"
                     )));
                 }
-                functions(shape)?;
-                body.shapes.push((target.clone(), shape.clone()));
+                let shape = self.within(shape, body)?;
+                functions(&shape)?;
+                body.shapes.push((target.clone(), shape));
                 return Ok(());
             }
             Some("view") => {
@@ -373,7 +394,7 @@ impl Expander {
                          its own, collected"
                     )));
                 }
-                crate::view::template(template)?;
+                crate::view::shape(template)?;
                 body.view = Some((target.clone(), template.clone()));
                 return Ok(());
             }
@@ -441,6 +462,104 @@ impl Expander {
         Ok(())
     }
 
+    /// `shape` with each `(distinct ITEM READ)` in it put in by a variable
+    /// of its own, the whole of what the read gives as ITEM, and the read
+    /// kept as a collect of `body`. The read is the distinct's own, so its
+    /// scope is on the page: a variable bound outside it correlates, one
+    /// first bound in it is its own (checked in `safe`).
+    fn within(&mut self, shape: &Syntax, body: &mut Body) -> Result<Syntax, Error> {
+        if shape.applies() == Some(DISTINCT) {
+            let operand = shape.operand().cloned().unwrap_or_default();
+            match operand.items.as_slice() {
+                [item, read] if operand.terms.is_empty() => {
+                    let pair = matches!(item, Syntax::Variable(_))
+                        || matches!(item, Syntax::Map(entries)
+                            if matches!(entries.as_slice(),
+                                [(Syntax::Variable(_), Syntax::Variable(_))]));
+                    if !pair {
+                        return Err(Error::Refused(format!(
+                            "{shape}: distinct collects a variable or one entry of two, \
+                             `(distinct {{?k ?b}} (notebook/blocks ?n key: ?k block: ?b))`"
+                        )));
+                    }
+                    let Some(called) = read.applies() else {
+                        return Err(Error::Refused(format!(
+                            "{shape}: what distinct collects from is one read, `(notebook/blocks \
+                             ?n key: ?k block: ?b)`"
+                        )));
+                    };
+                    if read.is_formula() || matches!(called, "is" | "view" | "unless") {
+                        return Err(Error::Refused(format!(
+                            "{shape}: what distinct collects from is one read, `(notebook/blocks \
+                             ?n key: ?k block: ?b)`"
+                        )));
+                    }
+                    if self.queries.contains_key(called) {
+                        return Err(Error::Unsupported(format!(
+                            "{shape} collects from the query {called}: a query is collected by \
+                             its answer, `({called} … is: (distinct ?x))`"
+                        )));
+                    }
+                    let mut wanted = Vec::new();
+                    item.variables(&mut wanted);
+                    let mut read_names = Vec::new();
+                    read.variables(&mut read_names);
+                    if let Some(free) = wanted.iter().find(|name| !read_names.contains(name)) {
+                        return Err(Error::Refused(format!(
+                            "{shape}: ?{free} is collected and the read does not bind it"
+                        )));
+                    }
+                    let target = format!("[within-{}]", body.collects.len());
+                    body.collects.push(Collecting {
+                        target: target.clone(),
+                        condition: read.clone(),
+                        place: Place::Within(item.clone()),
+                        call: false,
+                    });
+                    return Ok(Syntax::Variable(target));
+                }
+                [_] if operand.terms.is_empty() => {
+                    return Err(Error::Refused(format!(
+                        "{shape}: in a shape, distinct names the read it collects from, \
+                         `(distinct ?b (notebook/blocks ?n key: ?k block: ?b))`; a read's own \
+                         field collects with `(notebook/blocks ?n block: (distinct ?b) …)`"
+                    )));
+                }
+                _ => {
+                    return Err(Error::Refused(format!(
+                        "{shape}: distinct collects from one read: `(distinct {{?k ?b}} \
+                         (notebook/blocks ?n key: ?k block: ?b))`"
+                    )));
+                }
+            }
+        }
+        Ok(match shape {
+            Syntax::Application(operator, operand) => {
+                let mut operand = operand.clone();
+                for item in &mut operand.items {
+                    *item = self.within(item, body)?;
+                }
+                for term in operand.terms.values_mut() {
+                    *term = self.within(term, body)?;
+                }
+                Syntax::Application(operator.clone(), operand)
+            }
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), self.within(value, body)?)))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(
+                items
+                    .iter()
+                    .map(|item| self.within(item, body))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            other => other.clone(),
+        })
+    }
+
     /// The safety of a query: what every answer is bound by.
     fn safe(&self, head: &Syntax, body: &Body) -> Result<(), Error> {
         let mut bound: Vec<String> = variables(
@@ -450,26 +569,72 @@ impl Expander {
         );
         bound.extend(variables(&body.calls));
         let entity = items(head).first();
-        if entity.is_some() && body.required.is_empty() && body.calls.is_empty() {
-            return Err(Error::Refused(format!(
-                "{head} answers of an entity and its body only collects: nothing says which \
-                 entities it answers for. A read that does not collect says that, or a query of \
-                 no entity, `(query (table/directory is: ?d) …)`, answers once"
-            )));
+        // An entity only a collecting read names is given by the ask, as
+        // a parameter is: checked when asked (`collected_inputs`).
+        let given_entity = entity.is_some_and(|entity| {
+            body.collects.iter().any(|collect| {
+                let mut held = Vec::new();
+                replaced(&collect.condition, &collect.place, Syntax::Blank).variables(&mut held);
+                matches!(entity, Syntax::Variable(name) if held.contains(name))
+            })
+        });
+        if entity.is_some() && body.required.is_empty() && body.calls.is_empty() && !given_entity {
+            return Err(only_collects(head));
         }
         if let Some(Syntax::Variable(name)) = entity
             && !bound.contains(name)
+            && !given_entity
         {
             return Err(Error::Refused(format!(
                 "{head}: ?{name}, the entity it answers of, is bound by no condition that does \
                  not collect"
             )));
         }
+        // A term of the head other than its entity and its answer is a
+        // parameter the asker may give: where only a collecting read names
+        // it, it is an input, bound by the ask (checked when asked,
+        // `collected_inputs`).
+        let inputs = inputs(head);
         let mut given = bound.clone();
-        for collect in &body.collects {
+        for (at, collect) in body.collects.iter().enumerate() {
             let mut held = Vec::new();
             replaced(&collect.condition, &collect.place, Syntax::Blank).variables(&mut held);
-            if let Some(free) = held.iter().find(|name| !bound.contains(name)) {
+            // A read distinct collects from in a shape: what it first binds
+            // is its own, and used nowhere else.
+            if let Place::Within(_) = &collect.place {
+                let mut outside = Vec::new();
+                head.variables(&mut outside);
+                for condition in body.required.iter().chain(&body.calls) {
+                    condition.variables(&mut outside);
+                }
+                for (other, each) in body.collects.iter().enumerate() {
+                    if other != at {
+                        each.condition.variables(&mut outside);
+                    }
+                }
+                for (_, shape) in &body.shapes {
+                    shape.variables(&mut outside);
+                }
+                if let Some((_, template)) = &body.view {
+                    template.variables(&mut outside);
+                }
+                if let Some(local) = held
+                    .iter()
+                    .find(|name| !bound.contains(name) && outside.contains(name))
+                {
+                    return Err(Error::Refused(format!(
+                        "?{local} is first bound in {}, which distinct collects from, and is that \
+                         read's own: it is used outside it",
+                        collect.condition
+                    )));
+                }
+                given.push(collect.target.clone());
+                continue;
+            }
+            if let Some(free) = held
+                .iter()
+                .find(|name| !bound.contains(name) && !inputs.contains(name))
+            {
                 return Err(Error::Refused(format!(
                     "{} collects, and a read that collects binds nothing and keeps no row from \
                      being an answer: so ?{free} in it is bound by a condition that does not \
@@ -484,6 +649,13 @@ impl Expander {
                 )));
             }
             given.push(collect.target.clone());
+            // An input the read names is given by the ask.
+            given.extend(
+                held.iter()
+                    .filter(|name| inputs.contains(name) && !given.contains(name))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
         }
         for (target, shape) in &body.shapes {
             let mut held = Vec::new();
@@ -496,7 +668,13 @@ impl Expander {
             given.push(target.clone());
         }
         if let Some((target, template)) = &body.view {
-            let node = crate::view::template(template)?;
+            // Read under the policy of the display its head writes; a
+            // display the ask gives is read under its policy where the
+            // view is laid out.
+            let node = match crate::view::policy::display_of(head) {
+                Some(display) => crate::view::template(template, &display, &self.policies)?,
+                None => crate::view::shape(template)?,
+            };
             if let Some(free) = crate::view::variables(&node)
                 .into_iter()
                 .find(|name| !given.iter().any(|bound| bound == name))
@@ -506,6 +684,25 @@ impl Expander {
                 )));
             }
             self.events(&node)?;
+            // Markup holds a query whose answer is markup, collected, or
+            // a count: the whole of a read is no markup.
+            let held = crate::view::variables(&node);
+            if let Some(collect) = body
+                .collects
+                .iter()
+                .find(|collect| !collect.call && held.contains(&collect.target))
+            {
+                let name = collect.condition.applies().unwrap_or_default();
+                let what = match self.concepts.contains(name) {
+                    true => format!("{name} is a concept, and its read is no markup"),
+                    false => format!("no document defines a query {name}"),
+                };
+                return Err(Error::Refused(format!(
+                    "{}: (view ?{target} …) holds ?{} in its markup, the whole of a read, and \
+                     markup holds a query whose answer is markup, collected: {what}",
+                    collect.condition, collect.target
+                )));
+            }
             given.push(target.clone());
         }
         let mut held = Vec::new();
@@ -561,53 +758,42 @@ impl Expander {
         Ok(())
     }
 
-    /// Whether a collecting read is of a query no document defines, named
-    /// under a declared concept, whose whole the query's markup holds: a
-    /// view not found, shown as its source.
-    fn missing(&self, collect: &Collecting, body: &Body) -> bool {
-        let Some(name) = collect.condition.applies() else {
-            return false;
-        };
-        let held = body.view.as_ref().is_some_and(|(_, template)| {
-            crate::view::template(template)
-                .map(|node| crate::view::variables(&node).contains(&collect.target))
-                .unwrap_or(false)
-        });
-        held && !collect.call
-            && matches!(&collect.place, Place::Term(label) if label == "is")
-            && !self.concepts.contains(name)
-            && !self.queries.contains_key(name)
-            && crate::syntax::declarable(name)
-            && name
-                .rsplit_once('/')
-                .is_some_and(|(concept, _)| self.concepts.contains(concept))
-    }
-
     /// `(select CALL)` of a query: the query and every query it reaches,
     /// analyzed.
     fn selected(&mut self, call: &Syntax) -> Result<Syntax, Error> {
         let name = call.applies().unwrap_or_default().to_string();
         // What the call gives by value is put into the query it asks,
         // so its reads are of that and not of every answer: one card is
-        // not every card. A query whose answer is markup is laid out for
-        // whatever entity it is rendered for, and is not.
+        // not every card. A query whose answer is markup is asked the
+        // same way: its head's labels are its parameters too.
+        // Each definition is given what the call gives by its own head.
         let written = self.queries.get(&name).cloned();
-        if let Some(tree) = &written
-            && !items(tree)
+        if let Some(trees) = &written {
+            let given: Vec<Syntax> = trees
                 .iter()
-                .skip(1)
-                .any(|condition| condition.applies() == Some("view"))
-        {
-            let given = bound_by(call, items(tree).first());
-            if !given.is_empty() {
-                self.queries
-                    .insert(name.clone(), crate::pattern::replaced(tree, &given));
-            }
+                .map(|tree| {
+                    // What the body builds, `(is ?v …)`, `(view ?v …)` or
+                    // `(distinct ?v)`, is not read, so a value given for it
+                    // is no read's to take: the call's own terms check it
+                    // against what was built.
+                    let built = built(tree);
+                    let mut given = bound_by(call, items(tree).first());
+                    given.retain(|variable, _| !built.contains(variable));
+                    if given.is_empty() {
+                        tree.clone()
+                    } else {
+                        crate::pattern::replaced(tree, &given)
+                    }
+                })
+                .collect();
+            self.queries.insert(name.clone(), given);
         }
         let mut reached = Vec::new();
+        let asking = std::mem::replace(&mut self.asking, true);
         let analyzed = self.analyzed(&name, &mut reached);
-        if let Some(tree) = written {
-            self.queries.insert(name.clone(), tree);
+        self.asking = asking;
+        if let Some(trees) = written {
+            self.queries.insert(name.clone(), trees);
         }
         analyzed?;
         let mut parts = vec![call.clone()];
@@ -639,16 +825,36 @@ impl Expander {
         if reached.iter().any(|(done, _)| done == name) {
             return Ok(());
         }
-        let tree = self
+        let trees = self
             .queries
             .get(name)
             .cloned()
             .ok_or_else(|| Error::Unknown(name.to_string()))?;
-        let [head, conditions @ ..] = items(&tree) else {
-            return Err(asks(&tree));
+        // A query is the union of its definitions: each is analyzed as
+        // it is written, and every one is reached.
+        for tree in &trees {
+            self.reach_one(name, tree, reached, path)?;
+        }
+        Ok(())
+    }
+
+    /// One definition of the query `name`, analyzed and added to
+    /// `reached` after the queries it calls.
+    fn reach_one(
+        &mut self,
+        name: &str,
+        tree: &Syntax,
+        reached: &mut Vec<(String, Syntax)>,
+        path: &mut Vec<String>,
+    ) -> Result<(), Error> {
+        let [head, conditions @ ..] = items(tree) else {
+            return Err(asks(tree));
         };
         let head = head.clone();
         let body = self.body(name, conditions)?;
+        if self.asking {
+            collected_inputs(&head, &body)?;
+        }
         path.push(name.to_string());
         for called in body.calls.iter().chain(
             body.collects
@@ -677,52 +883,67 @@ impl Expander {
         for call in &body.calls {
             parts.push(apply("call", vec![call.clone()]));
         }
+        let outer: Vec<String> = {
+            let mut outer = variables(
+                body.required
+                    .iter()
+                    .filter(|condition| condition.applies() != Some("unless")),
+            );
+            outer.extend(variables(&body.calls));
+            outer
+        };
         for (index, collect) in body.collects.iter().enumerate() {
-            if self.missing(collect, &body) {
-                let source = self.about(&collect.condition, |this| this.source(collect))?;
+            // A read distinct collects from in a shape: its rows, grouped
+            // by what it shares with the rest, each giving the item.
+            if let Place::Within(item) = &collect.place {
+                let mut read = Vec::new();
+                collect.condition.variables(&mut read);
+                let mut columns: Vec<String> = read
+                    .iter()
+                    .filter(|name| outer.contains(name))
+                    .cloned()
+                    .collect();
+                columns.dedup();
+                let mut wanted = Vec::new();
+                item.variables(&mut wanted);
+                for name in wanted {
+                    if !columns.contains(&name) {
+                        columns.push(name);
+                    }
+                }
+                let rules = self.about(&collect.condition, |this| {
+                    this.reported(&columns, std::slice::from_ref(&collect.condition))
+                })?;
+                let mut rows = vec![Syntax::Tuple(
+                    columns.iter().cloned().map(Syntax::Variable).collect(),
+                )];
+                rows.extend(rules);
                 parts.push(apply(
                     COLLECT,
                     vec![
                         Syntax::Variable(collect.target.clone()),
-                        Syntax::Blank,
-                        source,
+                        item.clone(),
+                        apply("rows", rows),
                     ],
                 ));
                 continue;
             }
             let keyed = if collect.call {
                 let callee = collect.condition.applies().unwrap_or_default();
-                let head = self
-                    .queries
+                // Collected through a call, an entry is an entry in some
+                // definition's head: the callee's definitions agree on
+                // it, as their heads are one relation's.
+                self.queries
                     .get(callee)
-                    .and_then(|tree| items(tree).first().cloned());
-                head.as_ref()
-                    .and_then(|head| at(head, &collect.place))
-                    .is_some_and(entry)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|tree| items(tree).first())
+                    .any(|head| at(head, &collect.place).is_some_and(entry))
             } else {
-                match (&collect.place, collect.condition.applies()) {
-                    (Place::Term(label), Some(concept)) => {
-                        let labels: BTreeSet<String> = collect
-                            .condition
-                            .operand()
-                            .map(|operand| operand.terms.keys().cloned().collect())
-                            .unwrap_or_default();
-                        // A read through several concepts is read
-                        // through each, so they agree on whether the
-                        // field is an entry, or the read is refused.
-                        let dotted = open(&collect.condition).1;
-                        let fitting = self.fitting(concept, &labels, dotted);
-                        let mut keyed = fitting
-                            .iter()
-                            .map(|signature| self.entries.get(*signature) == Some(label));
-                        let first = keyed.next().unwrap_or(false);
-                        if keyed.any(|other| other != first) {
-                            return Err(Self::ambiguous(collect.condition.to_string(), &fitting));
-                        }
-                        first
-                    }
-                    _ => false,
-                }
+                // A concept's field is a value: its key, where it has
+                // one, is a field of its own, and an entry is collected by
+                // naming the read, `(distinct {?k ?b} (read …))`.
+                false
             };
             let item = if keyed {
                 Syntax::Map(vec![(
@@ -782,86 +1003,6 @@ impl Expander {
         }
         reached.push((name.to_string(), apply("query", parts)));
         Ok(())
-    }
-
-    /// What shows a query no document defines as its source: the
-    /// concept it is named under, applied to the call's entity with every
-    /// field, those the call names narrowed by what it gives:
-    /// `(missing CONCEPT ENTITY {label term …} [column…] RULE…)`.
-    fn source(&mut self, collect: &Collecting) -> Result<Syntax, Error> {
-        let name = collect.condition.applies().unwrap_or_default().to_string();
-        let concept = name
-            .rsplit_once('/')
-            .map(|(concept, _)| concept.to_string())
-            .unwrap_or_default();
-        let operand = collect.condition.operand().cloned().unwrap_or_default();
-        let entity = match operand.items.first() {
-            Some(entity @ (Syntax::Variable(_) | Syntax::Constant(_))) => entity.clone(),
-            _ => Syntax::Variable(crate::view::CALLED.into()),
-        };
-        // The concept the call's labels fit, `is:` aside, which is the
-        // query's own.
-        let labels: BTreeSet<String> = operand
-            .terms
-            .keys()
-            .filter(|label| *label != "is")
-            .cloned()
-            .collect();
-        // A view's source is one concept: two the call fits are refused.
-        // Every field of it is read, so it fits by the labels it names.
-        let declared = match self.fitting(&concept, &labels, true).as_slice() {
-            [] => None,
-            [one] => Some((*one).clone()),
-            several => return Err(Self::ambiguous(collect.condition.to_string(), several)),
-        };
-        let fields: Vec<String> = declared
-            .as_ref()
-            .map(|signature| signature.parameters.iter().cloned().collect())
-            .unwrap_or_default();
-        let entry = declared
-            .as_ref()
-            .and_then(|signature| self.entries.get(signature))
-            .cloned();
-        let mut terms = BTreeMap::new();
-        for label in &fields {
-            let term = match operand.terms.get(label) {
-                Some(term) if label != "is" => term.clone(),
-                _ => {
-                    // A field is `[source]` and its label, the entry's
-                    // key `[source-key]`: the one has `]` where the
-                    // other has `-`, so no label names the key.
-                    let value = Syntax::Variable(format!("[source]{label}"));
-                    if entry.as_ref() == Some(label) {
-                        Syntax::Map(vec![(Syntax::Variable("[source-key]".into()), value)])
-                    } else {
-                        value
-                    }
-                }
-            };
-            terms.insert(label.clone(), term);
-        }
-        let read = Syntax::Application(
-            Box::new(Syntax::Reference(concept.clone())),
-            Parameters {
-                items: vec![entity.clone()],
-                terms: terms.clone(),
-            },
-        );
-        let columns = variables([&read]);
-        let rules = self.reported(&columns, std::slice::from_ref(&read))?;
-        let mut parts = vec![
-            Syntax::Reference(concept),
-            entity,
-            Syntax::Map(
-                terms
-                    .into_iter()
-                    .map(|(label, term)| (Syntax::Reference(label), term))
-                    .collect(),
-            ),
-            Syntax::Tuple(columns.into_iter().map(Syntax::Variable).collect()),
-        ];
-        parts.extend(rules);
-        Ok(apply("missing", parts))
     }
 
     /// The primitive rules that report what `conditions` bind, a column a
@@ -1025,6 +1166,99 @@ fn bound_by(call: &Syntax, head: Option<&Syntax>) -> BTreeMap<String, Syntax> {
         }
     }
     given
+}
+
+/// What a query of an entity whose body only collects is refused with
+/// where nothing gives the entity.
+fn only_collects(head: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{head} answers of an entity and its body only collects: nothing says which entities it \
+         answers for. Ask it of one, a read that does not collect says that, or a query of no \
+         entity, `(query (table/directory is: ?d) …)`, answers once"
+    ))
+}
+
+/// Refuse, when a query is asked, a collecting read one of whose terms
+/// is an input the ask left unbound: an input stands where the ask's
+/// constants were put in, so a variable still there is given by nothing.
+fn collected_inputs(head: &Syntax, body: &Body) -> Result<(), Error> {
+    let mut bound: Vec<String> = variables(
+        body.required
+            .iter()
+            .filter(|condition| condition.applies() != Some("unless")),
+    );
+    bound.extend(variables(&body.calls));
+    let inputs = inputs(head);
+    if let Some(Syntax::Variable(entity)) = items(head).first()
+        && !bound.contains(entity)
+        && body.collects.iter().any(|collect| {
+            let mut held = Vec::new();
+            replaced(&collect.condition, &collect.place, Syntax::Blank).variables(&mut held);
+            held.contains(entity)
+        })
+    {
+        return Err(only_collects(head));
+    }
+    for collect in &body.collects {
+        let mut held = Vec::new();
+        replaced(&collect.condition, &collect.place, Syntax::Blank).variables(&mut held);
+        if let Some(free) = held
+            .iter()
+            .find(|name| inputs.contains(name) && !bound.contains(name))
+        {
+            let label = head
+                .operand()
+                .and_then(|operand| {
+                    operand.terms.iter().find_map(|(label, term)| {
+                        matches!(term, Syntax::Variable(name) if name == free).then_some(label)
+                    })
+                })
+                .cloned()
+                .unwrap_or_default();
+            return Err(Error::Refused(format!(
+                "{} collects, and ?{free} in it is `{label}:` of {head}, which the ask gives: \
+                 ask with `{label}:` bound",
+                collect.condition
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The variables of `head`'s entity and of its terms other than its
+/// answer, `is:`: the parameters an asker may give.
+fn inputs(head: &Syntax) -> Vec<String> {
+    let mut inputs = Vec::new();
+    if let Some(Syntax::Variable(entity)) = items(head).first() {
+        inputs.push(entity.clone());
+    }
+    if let Some(operand) = head.operand() {
+        for (label, term) in &operand.terms {
+            if label != "is" {
+                term.variables(&mut inputs);
+            }
+        }
+    }
+    inputs
+}
+
+/// The variables a query's body builds rather than reads: the target
+/// of each `(is ?v …)` and `(view ?v …)`, and each `(distinct ?v)`.
+fn built(tree: &Syntax) -> BTreeSet<String> {
+    let mut built = BTreeSet::new();
+    for condition in items(tree).iter().skip(1) {
+        if matches!(condition.applies(), Some("is" | "view"))
+            && let Some(Syntax::Variable(target)) = items(condition).first()
+        {
+            built.insert(target.clone());
+        }
+    }
+    for found in collects_in(tree) {
+        if let Some(Syntax::Variable(target)) = items(found).first() {
+            built.insert(target.clone());
+        }
+    }
+    built
 }
 
 /// Refuse a function of what was collected other than `count`.

@@ -1,5 +1,17 @@
 # A subscribed view answers its first tree and then its changes, from the engine's own maintenance
 
+> **The principle, 2026-12-01.** The maintainer: "views should be
+> fucking rules or queries and saved as everything else, why are you
+> trying to make everything non standard bypassing general
+> architecture". A view is an ordinary rule or query. It is defined,
+> stored, synced, identified, upgraded and evaluated the way every other
+> rule or query is. Nothing about views gets its own mechanism where the
+> general one can be made to do the job. Where the general mechanism
+> cannot do it today, that is a gap in the general mechanism to name and
+> close, not a licence for a view-only path. Every decision below is
+> held to this; [audit](views/audit.md) lists where the code departs
+> from it.
+
 **Phase: Designing.** The direction is decided (2026-11-30); the
 [plan](views/plan.md) is the implementation, still unbuilt.
 
@@ -60,3 +72,13 @@ Decided by the maintainer on 2026-11-30, with
   A move split over two commits is rebuilt.
 - **Generations.** Every batch names the generation it applies to and
   the one it produces ([design-generation](views/design-generation.md)).
+- **Displays.** A view is an ordinary query, and a renderer chooses
+  among its definitions by an ordinary head term, `display:`:
+  - one name, a definition per display, told apart by a constant in its
+    head;
+  - a renderer asks with its own constant, and a view that does not
+    care threads `display: ?d` to the views it collects.
+
+  Within a display, tags and attributes are open data the renderer
+  gives meaning to. The facet options considered first are superseded
+  and kept as the record ([facets](views/facets.md)).

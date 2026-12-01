@@ -49,14 +49,16 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
 use dialog_query::error::EvaluationError;
-use dialog_query::query::Output as _;
 use dialog_query::query::{PremiseQuery, PremiseRow};
 use dialog_query::{ConceptConclusion, ConceptQuery, FoldConclusion};
 use dialog_repository::{Branch, Delta, Ephemeral, FoldSubscription, RemoteSite, Subscription};
 use dialog_search_tree::nodes;
 
 use crate::select::Selection;
+use crate::store::{LeftOut, Read as _, Rows};
 use crate::syntax::Syntax;
+use crate::view::leveled::Leveled;
+use crate::view::mount::{Chain, Frame};
 use crate::view::plan::{FoldedCount, Plan};
 use crate::view::tree::{Change, Counts, Maintainer, Patch, Rendered, Row};
 use crate::{Error, Query};
@@ -118,6 +120,12 @@ pub enum LiveError {
     /// A rule could not be laid on the branch's overlay.
     #[error("a rule could not be laid on the branch: {}", crate::syntax::told(.0))]
     Rule(String),
+    /// A view's chains could not be placed in its markup.
+    #[error(transparent)]
+    Place(#[from] crate::view::places::PlaceError),
+    /// A view could not be lowered to the engine's nested folds.
+    #[error(transparent)]
+    Lower(#[from] crate::view::lower::LowerError),
 }
 
 /// A branch the notation's selections and views are kept on.
@@ -391,69 +399,79 @@ impl Live {
         selection: &Selection,
         env: &E,
     ) -> Result<Vec<Syntax>, LiveError> {
+        Ok(self.selected(selection, env).await?.rows)
+    }
+
+    /// [`select`](Self::select)'s answers, with what their reads left
+    /// out, each rule once.
+    pub(crate) async fn selected<E: Reader>(
+        &self,
+        selection: &Selection,
+        env: &E,
+    ) -> Result<Rows<Syntax>, LiveError> {
+        let mut left_out = Vec::new();
         let mut results = Vec::new();
         for (query, read) in selection.queries.iter().zip(selection.read()) {
             if !read {
                 results.push(Vec::new());
                 continue;
             }
-            results.push(self.asked(query, env).await?);
+            let asked = self.asked(query, env).await?;
+            gather(&mut left_out, asked.left_out);
+            results.push(asked.rows);
         }
         let mut folded = Vec::new();
         for fold in &selection.folds {
-            let mut layer = self.branch.query();
-            for rule in &fold.rules {
-                layer = layer.with(rule.clone());
-            }
-            let rows = layer
-                .select(fold.fold.clone())
-                .perform(env)
-                .try_vec()
+            let read = self
+                .branch
+                .read(fold.fold.clone(), &fold.rules, env)
                 .await?;
-            folded.push(rows.iter().map(|row| fold.values(row)).collect());
+            gather(&mut left_out, read.left_out);
+            folded.push(read.rows.iter().map(|row| fold.values(row)).collect());
         }
-        Ok(selection.answer(&results, &folded)?)
+        Ok(Rows {
+            rows: selection.answer(&results, &folded)?,
+            left_out,
+        })
     }
 
-    /// The rows of `query` as the branch stands, asked once.
+    /// The rows of `query` as the branch stands, asked once, with what
+    /// the read left out.
     async fn asked<E: Reader>(
         &self,
         query: &Query,
         env: &E,
-    ) -> Result<Vec<BTreeMap<String, Value>>, LiveError> {
+    ) -> Result<Rows<BTreeMap<String, Value>>, LiveError> {
         if let Some(asked) = &query.asked {
-            let rows: Vec<PremiseRow> = self
-                .branch
-                .query()
-                .select(asked.query.clone())
-                .perform(env)
-                .try_vec()
-                .await?;
-            return Ok(rows
-                .iter()
-                .map(|row| query.asked_values(row))
-                .collect::<Result<Vec<_>, _>>()?);
+            let read: Rows<PremiseRow> = self.branch.read(asked.query.clone(), &[], env).await?;
+            return Ok(Rows {
+                rows: read
+                    .rows
+                    .iter()
+                    .map(|row| query.asked_values(row))
+                    .collect::<Result<Vec<_>, _>>()?,
+                left_out: read.left_out,
+            });
         }
-        let rows = self.conclusions(query, env).await?;
-        Ok(rows
-            .iter()
-            .map(|row| query.values(row))
-            .collect::<Result<Vec<_>, _>>()?)
+        let read = self.conclusions(query, env).await?;
+        Ok(Rows {
+            rows: read
+                .rows
+                .iter()
+                .map(|row| query.values(row))
+                .collect::<Result<Vec<_>, _>>()?,
+            left_out: read.left_out,
+        })
     }
 
     async fn conclusions<E: Reader>(
         &self,
         query: &Query,
         env: &E,
-    ) -> Result<Vec<ConceptConclusion>, LiveError> {
-        let mut layer = self.branch.query();
-        if let Some(rule) = &query.rule {
-            layer = layer.with(rule.clone());
-        }
-        Ok(layer
-            .select(query.select.clone())
-            .perform(env)
-            .try_vec()
+    ) -> Result<Rows<ConceptConclusion>, LiveError> {
+        Ok(self
+            .branch
+            .read(query.select.clone(), query.rule.as_slice(), env)
             .await?)
     }
 
@@ -467,17 +485,19 @@ impl Live {
         entity: Option<&Value>,
         env: &E,
     ) -> Result<Rendered, LiveError> {
-        self.rendered(plan, entity, env).await
+        Ok(self.rendered(plan, entity, env).await?.0)
     }
 
     /// The view `plan` rendered once for `entity`, every layer asked as
-    /// the branch stands.
+    /// the branch stands, with what the layers' reads left out, each rule
+    /// once.
     pub(crate) async fn rendered<E: Reader>(
         &self,
         plan: &Plan,
         entity: Option<&Value>,
         env: &E,
-    ) -> Result<Rendered, LiveError> {
+    ) -> Result<(Rendered, Vec<LeftOut>), LiveError> {
+        let mut left_out = Vec::new();
         let mut rows = Vec::new();
         for layer in 0..plan.layers.len() {
             if plan.layers[layer].conditions.is_empty() {
@@ -486,14 +506,16 @@ impl Live {
             }
             let query = plan.query(layer, entity)?;
             let found = self.conclusions(&query, env).await?;
+            gather(&mut left_out, found.left_out);
             rows.push(
                 found
+                    .rows
                     .iter()
                     .map(|row| plan.row(layer, &query, row, entity))
                     .collect::<Result<Vec<_>, _>>()?,
             );
         }
-        Ok(crate::view::tree::render(plan, entity, &rows))
+        Ok((crate::view::tree::render(plan, entity, &rows), left_out))
     }
 
     /// `selection` kept current: its rules laid, a subscription of each
@@ -578,6 +600,8 @@ impl Live {
             entity,
             layers,
             polled: false,
+            branch: self.branch.clone(),
+            leveled: None,
             _lease: lease,
         })
     }
@@ -806,6 +830,11 @@ pub struct Watched {
     /// here, and the next gives it.
     taken: Vec<Taken>,
     polled: bool,
+    /// The branch it is kept on.
+    branch: Branch,
+    /// The engine's level subscriptions of its chains, once its chains or
+    /// a frame are asked for.
+    leveled: Option<Leveled>,
     /// The rules it holds on the overlay.
     _lease: Lease,
 }
@@ -848,6 +877,59 @@ impl Watched {
     /// The tree as the patches so far leave it.
     pub fn tree(&self) -> Rendered {
         self.maintainer.tree()
+    }
+
+    /// The view's chains, as [`Mount::new`](crate::view::mount::Mount::new)
+    /// takes them.
+    pub fn chains(&mut self) -> Result<&[Chain], LiveError> {
+        Ok(self.leveled()?.chains())
+    }
+
+    /// The view's per-level changes since the last frame, as one frame:
+    /// every chain's snapshot the first time, then a batch of each chain
+    /// that changed. Kept by the engine's level subscriptions, one of
+    /// each chain's nested fold ([`leveled`](crate::view::leveled)),
+    /// apart from what [`poll`](Self::poll) keeps for the patches.
+    pub async fn frame<E: Reader>(&mut self, env: &E) -> Result<Frame, LiveError> {
+        self.leveled()?.poll(env).await
+    }
+
+    /// [`frame`](Self::frame), running `between` after each chain is
+    /// polled, by its index in [`chains`](Self::chains): for the tests,
+    /// to land a commit between two chains' polls.
+    #[cfg(feature = "inspect")]
+    pub async fn frame_between<E: Reader>(
+        &mut self,
+        env: &E,
+        between: impl AsyncFnMut(usize),
+    ) -> Result<Frame, LiveError> {
+        self.leveled()?.poll_between(env, between).await
+    }
+
+    /// Every chain as the engine holds it, each a snapshot: what a
+    /// receiver that holds nothing, or is out of date, is sent.
+    pub fn snapshot(&mut self) -> Result<Frame, LiveError> {
+        self.leveled()?.snapshot()
+    }
+
+    /// What each chain's levels have done so far, by chain in the order
+    /// of [`chains`](Self::chains), outermost level first: groups folded
+    /// and whole evaluations. Diagnostics, for what a change costs; empty
+    /// before the chains or a frame are asked for.
+    #[cfg(feature = "inspect")]
+    pub fn level_counts(&self) -> Vec<Vec<dialog_repository::LevelCounts>> {
+        self.leveled
+            .as_ref()
+            .map(Leveled::counts)
+            .unwrap_or_default()
+    }
+
+    fn leveled(&mut self) -> Result<&mut Leveled, LiveError> {
+        let leveled = match self.leveled.take() {
+            Some(leveled) => leveled,
+            None => Leveled::new(&self.branch, &self.plan, self.entity.as_ref())?,
+        };
+        Ok(self.leveled.insert(leveled))
     }
 
     /// For each layer with a query, how many times its subscription
@@ -997,4 +1079,13 @@ fn tallied(folded: &FoldedCount, row: &FoldConclusion) -> Result<(Row, u64), Liv
         None => 0,
     };
     Ok((host, number))
+}
+
+/// `more` added to `into`, each once.
+pub(crate) fn gather(into: &mut Vec<LeftOut>, more: Vec<LeftOut>) {
+    for left_out in more {
+        if !into.contains(&left_out) {
+            into.push(left_out);
+        }
+    }
 }

@@ -45,7 +45,7 @@ impl Document {
         let mut document = Document {
             operator,
             branch,
-            analyzer: Analyzer::new()?,
+            analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
         };
         document.apply(CONCEPTS).await?;
         Ok(document)
@@ -303,6 +303,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                         format!("installed {kind:?} {}", entity.is_some())
                     }
                     Did::Read => "read".into(),
+                    Did::LeftOut(left_out) => format!("left out {}", left_out.len()),
                     Did::Asked => "asked".into(),
                     Did::Repeats(earlier) => format!("same as {earlier}"),
                 })

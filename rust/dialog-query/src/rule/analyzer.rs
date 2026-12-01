@@ -36,6 +36,7 @@ use crate::formula::FormulaQuery;
 use crate::planner::categorize;
 use crate::premise::Negation;
 use crate::proposition::Proposition;
+use crate::query::about_head;
 use crate::reduce::{ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
 use crate::rule::RuleKind;
@@ -44,7 +45,7 @@ use crate::rule::types::TypeEnv;
 use crate::supplied::{ANALYZE, READ};
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
-use crate::{Entity, Environment, Premise, Term};
+use crate::{Entity, Environment, Premise};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -214,7 +215,9 @@ pub struct AnalyzedRule {
     pub authored: Option<Arc<Authored>>,
     /// The rule's canonical spelling (see
     /// [`canonical`](crate::rule::canonical)), which its identity
-    /// hashes; `None` for a body the notation cannot express.
+    /// hashes, when it was taken as the rule compiled: a rule its writer
+    /// compiles. `None` for a rule the engine writes for itself, which takes
+    /// its spelling on first ask (`DeductiveRule::canonical_spelling`).
     pub canonical: Option<Arc<Identity>>,
 }
 
@@ -286,21 +289,11 @@ impl AnalyzedRule {
     /// premises: its folds read the whole relation, so one entity's
     /// fact change moves its entire group's row.
     pub fn is_entity_local(&self) -> bool {
-        fn of_is_this(term: &Term<Entity>) -> bool {
-            matches!(term, Term::Variable { name: Some(name), .. } if &**name == "this")
-        }
-        if !self.reduce.is_empty() {
-            return false;
-        }
-        self.premises.iter().all(|premise| match premise {
-            Premise::Assert(Proposition::Attribute(query)) => of_is_this(query.of()),
-            Premise::Assert(Proposition::OptionalAttribute(query)) => of_is_this(query.of()),
-            Premise::Assert(Proposition::Constraint(_)) => true,
-            Premise::Assert(Proposition::Formula(_)) => true,
-            Premise::Unless(Negation(Proposition::Attribute(query))) => of_is_this(query.of()),
-            Premise::Unless(Negation(Proposition::Constraint(_))) => true,
-            _ => false,
-        })
+        self.reduce.is_empty()
+            && self
+                .premises
+                .iter()
+                .all(|premise| about_head(premise, "this"))
     }
 }
 
@@ -571,6 +564,38 @@ pub fn analyze_with(
                 bound_by,
             });
         }
+    }
+    // A collection's key is text: the name half of the attribute each
+    // entry is written under. A key the body binds to a value of no text
+    // type names no entry, so the rule would conclude nothing; it is
+    // refused here, where the type is known, rather than dropped at run
+    // time.
+    for (name, field) in conclusion.collections() {
+        let key = The::key_operand(name);
+        let Some(inferred) = types.get(&key) else {
+            continue;
+        };
+        let declared = Kind::from(ValueType::String);
+        let present = inferred.clone().required().primitive_part();
+        let Some(offending) = disjoint(present, declared.primitive_part()) else {
+            continue;
+        };
+        let bound_by = types
+            .narrowings()
+            .iter()
+            .find(|step| step.variable == key && step.to.primitive_part().contains(offending))
+            .map(|step| step.premise.clone());
+        return Err(AnalysisError::HeadField {
+            field: key.clone(),
+            declared: Box::new(declared),
+            variable: key,
+            inferred: Box::new(inferred.clone()),
+            reason: format!(
+                "the key of {} names the attribute an entry is written under, and a name is text; bind the key from text",
+                field.the()
+            ),
+            bound_by,
+        });
     }
     let types = Arc::new(types);
 

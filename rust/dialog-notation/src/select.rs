@@ -287,7 +287,9 @@ pub struct Selection {
     pub folds: Vec<Folded>,
     #[cfg(not(feature = "inspect"))]
     pub(crate) folds: Vec<Folded>,
-    defined: BTreeMap<String, Defined>,
+    /// Each query reached, by name: its definitions, whose answers are
+    /// one union.
+    defined: BTreeMap<String, Vec<Defined>>,
     /// The derived attributes the tree it was compiled of names, by
     /// Dialog-DB's name for each: what is said of it is said by these.
     /// Only the live driver reads them, which needs `repository`.
@@ -388,7 +390,7 @@ impl Selection {
                     .as_ref()
                     .and_then(|required| selection.fold(required, collect));
             }
-            selection.defined.insert(name, defined);
+            selection.defined.entry(name).or_default().push(defined);
         }
         Ok(selection)
     }
@@ -510,10 +512,10 @@ impl Selection {
     pub fn folded(&self, name: &str) -> Vec<FoldedPart> {
         self.defined
             .get(name)
-            .map(|defined| {
-                defined
-                    .collects
+            .map(|definitions| {
+                definitions
                     .iter()
+                    .flat_map(|defined| &defined.collects)
                     .filter_map(|collect| {
                         let lowered = collect.folded.as_ref()?;
                         Some(FoldedPart {
@@ -546,7 +548,7 @@ impl Selection {
     /// only a fold reads may be given as none.
     pub fn read(&self) -> Vec<bool> {
         let mut read = vec![false; self.queries.len()];
-        for defined in self.defined.values() {
+        for defined in self.defined.values().flatten() {
             let parts = defined
                 .required
                 .iter()
@@ -641,14 +643,16 @@ struct Evaluation<'a> {
     folded: &'a [Vec<BTreeMap<String, Value>>],
     /// The rows of each fold by the terms it groups by.
     folds: BTreeMap<usize, HashMap<String, usize>>,
-    done: BTreeMap<String, Vec<Row>>,
+    /// The rows of each definition, by the query's name and the
+    /// definition's place among its definitions.
+    done: BTreeMap<(String, usize), Vec<Row>>,
     /// The rows of each part's queries, by its first query.
     read: BTreeMap<usize, Vec<Row>>,
     /// The rows of a collecting read grouped by the terms it shares, by
     /// its first query.
     grouped: BTreeMap<usize, HashMap<String, Vec<usize>>>,
     /// The answers of a query by the value of its entity.
-    indexed: BTreeMap<String, HashMap<String, Vec<usize>>>,
+    indexed: BTreeMap<(String, usize), HashMap<String, Vec<usize>>>,
 }
 
 impl Evaluation<'_> {
@@ -696,16 +700,18 @@ impl Evaluation<'_> {
         Ok(all)
     }
 
-    /// Every row of the query named `name`: what each variable of its
-    /// head and body is bound to.
-    fn query(&mut self, name: &str) -> Result<(), Error> {
-        if self.done.contains_key(name) {
+    /// Every row of the definition `at` of the query named `name`: what
+    /// each variable of its head and body is bound to.
+    fn query(&mut self, name: &str, at: usize) -> Result<(), Error> {
+        let key = (name.to_string(), at);
+        if self.done.contains_key(&key) {
             return Ok(());
         }
         let defined = self
             .selection
             .defined
             .get(name)
+            .and_then(|definitions| definitions.get(at))
             .ok_or_else(|| Error::Unknown(name.to_string()))?;
         let mut rows = match &defined.required {
             Some(required) => self.rows(required)?,
@@ -743,15 +749,15 @@ impl Evaluation<'_> {
                 kept.push(row);
             }
         }
-        self.done.insert(name.to_string(), kept);
+        self.done.insert(key, kept);
         Ok(())
     }
 
     /// The answers of the query `name` whose entity is `entity`, by an
     /// index made once.
-    fn answers_of(&mut self, name: &str, head: &Syntax, entity: &Syntax) -> Vec<usize> {
-        let answers = self.done.get(name).map(Vec::as_slice).unwrap_or_default();
-        let index = self.indexed.entry(name.to_string()).or_insert_with(|| {
+    fn answers_of(&mut self, key: &(String, usize), head: &Syntax, entity: &Syntax) -> Vec<usize> {
+        let answers = self.done.get(key).map(Vec::as_slice).unwrap_or_default();
+        let index = self.indexed.entry(key.clone()).or_insert_with(|| {
             let mut index: HashMap<String, Vec<usize>> = HashMap::new();
             let own = head.operand().and_then(|operand| operand.items.first());
             for (at, answer) in answers.iter().enumerate() {
@@ -771,17 +777,49 @@ impl Evaluation<'_> {
 
     /// The rows `row` extends to where `call` holds: one for each answer
     /// of the query it applies whose head agrees with the call's terms.
+    /// A query is the union of its definitions: each is answered on its
+    /// own and matched by its own head, so a definition whose head holds
+    /// a constant the call does not agree with gives nothing, and two
+    /// whose heads both agree give the answers of both, each once.
     /// Where the call's entity is bound, only the answers of that entity
     /// are looked at.
     fn called(&mut self, call: &Syntax, row: &Row) -> Result<Vec<Row>, Error> {
         let name = call.applies().ok_or_else(|| malformed(call))?;
-        let head = self
+        let heads: Vec<Syntax> = self
             .selection
             .defined
             .get(name)
-            .map(|defined| defined.head.clone())
+            .map(|definitions| {
+                definitions
+                    .iter()
+                    .map(|defined| defined.head.clone())
+                    .collect()
+            })
             .ok_or_else(|| Error::Unknown(name.to_string()))?;
-        self.query(name)?;
+        let mut extended = Vec::new();
+        let mut seen = HashSet::new();
+        for (at, head) in heads.iter().enumerate() {
+            for joined in self.called_by(call, row, name, at, head)? {
+                if seen.insert(format!("{:?}", canonical_row(&joined))) {
+                    extended.push(joined);
+                }
+            }
+        }
+        Ok(extended)
+    }
+
+    /// The rows `row` extends to where `call` holds of the definition
+    /// `at` of the query `name`, whose head is `head`.
+    fn called_by(
+        &mut self,
+        call: &Syntax,
+        row: &Row,
+        name: &str,
+        at: usize,
+        head: &Syntax,
+    ) -> Result<Vec<Row>, Error> {
+        self.query(name, at)?;
+        let key = (name.to_string(), at);
         let (Some(wanted), Some(given)) = (call.operand(), head.operand()) else {
             return Err(malformed(call));
         };
@@ -791,10 +829,10 @@ impl Evaluation<'_> {
             _ => None,
         });
         let candidates: Vec<usize> = match (&bound, given.items.first()) {
-            (Some(entity), Some(Syntax::Variable(_))) => self.answers_of(name, &head, entity),
-            _ => (0..self.done.get(name).map(Vec::len).unwrap_or_default()).collect(),
+            (Some(entity), Some(Syntax::Variable(_))) => self.answers_of(&key, head, entity),
+            _ => (0..self.done.get(&key).map(Vec::len).unwrap_or_default()).collect(),
         };
-        let answers = self.done.get(name).map(Vec::as_slice).unwrap_or_default();
+        let answers = self.done.get(&key).map(Vec::as_slice).unwrap_or_default();
         let mut extended = Vec::new();
         'answers: for at in candidates {
             let answer = &answers[at];
