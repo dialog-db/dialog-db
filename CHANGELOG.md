@@ -26,15 +26,21 @@ with `unrecognized credential format: length=0`, a site secret loaded as
 zero bytes, and a certificate already held vanished from a listing while
 the same delegation was saved again. Each is now staged beside its file
 and renamed into place, as archive blocks and memory cells already were.
+A certificate file that already holds its certificate whole is left as
+it is when its delegation is saved again: on some filesystems (btrfs) a
+listing running while a file is renamed over a name can miss that name.
 
 What this changes for you:
 
 - Loading a credential or a site secret while another process saves it
   finds it absent, the old value or the new one. It no longer fails as
   corrupted or reads as empty.
-- Listing or exporting certificates while a delegation is saved, or
-  saved again, lists each certificate once. A save's staging file, named
-  `*.tmp`, is not read as a certificate.
+- Listing or exporting certificates while a delegation the store
+  already holds is saved again lists each certificate once. A
+  certificate saved for the first time is absent until its save lands,
+  and a listing running during that save may or may not include it;
+  every other certificate lists. A save's staging file, named `*.tmp`,
+  is not read as a certificate.
 
 Why: two processes open one profile directory (tonk's tests did, in
 parallel), and a save that a reader can see half done fails that reader
@@ -2153,9 +2159,10 @@ and names the rule.
   nothing stored is rewritten and the layout is unchanged. Each file
   holds the same bytes as before; only how it gets there changes. A save
   that dies before its rename can leave a `*.tmp` file beside the
-  credential or certificate, which every read ignores. An older release
-  reads what this one writes, and the other way round. Nothing for an
-  embedder to run.
+  credential or certificate, which every read ignores. A certificate
+  file an older release left partial is rewritten whole by the next save
+  of its delegation. An older release reads what this one writes, and
+  the other way round. Nothing for an embedder to run.
 - An entity holding whitespace or a control character: nothing stored is
   rewritten. A claim another writer stored with one, as its entity or as
   its entity value, is passed over by every read of this release, where

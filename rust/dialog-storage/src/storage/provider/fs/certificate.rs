@@ -156,16 +156,25 @@ where
             };
             let issuer = cert.issuer();
 
-            // Write to certificate/{audience}/{subject}/{issuer}.{hash}
-            // write_atomic() creates parent directories, and a reader of
-            // the same store never sees the file empty, even when the same
-            // delegation is saved again over it.
+            // Write to certificate/{audience}/{subject}/{issuer}.{hash}.
             let filename = format!("{issuer}.{id}");
             let file_handle = self
                 .certificate()?
                 .resolve(audience.as_ref())?
                 .resolve(&subject_segment)?
                 .resolve(&filename)?;
+            // The name is the content's hash, so a file under it that holds
+            // these bytes is this certificate: leave it. Rewriting it would
+            // rename a new file over the name, and a listing of the
+            // directory running meanwhile can miss the entry on some
+            // filesystems (btrfs moves a renamed entry), so a delegation
+            // saved again would vanish from a concurrent `list`. A file
+            // that is absent, or not whole (an older release truncated,
+            // then wrote), is written: write_atomic() creates the parent
+            // directories, and a reader never sees the file empty.
+            if file_handle.read().await.is_ok_and(|stored| stored == bytes) {
+                continue;
+            }
             file_handle.write_atomic(&bytes).await?;
         }
 

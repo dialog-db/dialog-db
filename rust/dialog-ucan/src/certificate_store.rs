@@ -644,8 +644,20 @@ mod tests {
     /// neither takes its certificate away from a concurrent reader, even
     /// for a moment, nor lists the copy being saved beside it. Two stores
     /// open one directory, on two threads, as two processes of one profile
-    /// would; the window a non-atomic save leaves is a race, so the writer
-    /// saves many times and the reader lists until it is done.
+    /// would; the window a save leaves is a race, so the writer saves many
+    /// times and the reader lists until it is done.
+    ///
+    /// It holds because a re-save changes nothing on disk
+    /// (`a_certificate_saved_again_is_left_in_place`). An atomic rewrite
+    /// was not enough: on btrfs a rename over a name moves its directory
+    /// entry, and a listing running meanwhile missed the certificate in
+    /// about 1% of lists, as CI's temp directory showed. On ext4 the race
+    /// cannot show, as a rename rewrites the entry in place. What a
+    /// concurrent list can still miss is a certificate being saved for the
+    /// first time, or rewritten because its file was not whole: until its
+    /// rename lands it is absent, and a list during the rename may or may
+    /// not see it. Every other certificate in the directory lists, as a
+    /// listing returns each entry left unchanged while it runs.
     ///
     /// Native only, as the race needs two threads over one directory. On
     /// wasm the store is IndexedDB, where a save is one `put` in a
