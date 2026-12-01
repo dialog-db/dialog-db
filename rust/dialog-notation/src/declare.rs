@@ -80,7 +80,7 @@ pub struct Line {
     /// The parameter name the concept's head gives the line's value, `title` for
     /// `(todo ?t title: ?x)` over `(xyz.todo/title of: ?t is: ?x)`: the
     /// name a field goes by. None where the value is no head field.
-    pub label: Option<String>,
+    pub parameter_name: Option<String>,
     /// The attribute descriptor the line compiles to, as Dialog-DB reads
     /// it.
     pub descriptor: Option<AttributeDescriptor>,
@@ -97,7 +97,7 @@ pub struct Key {
     /// `(notebook/blocks ?n key: ?k block: ?b)`: the field whose variable
     /// stands in the line's attribute name. `None` where the key is a
     /// constant of the line itself.
-    pub label: Option<String>,
+    pub parameter_name: Option<String>,
 }
 
 /// What the comments right above the node at `path` say.
@@ -106,7 +106,7 @@ pub(crate) fn said(written: &Written, path: &[Segment]) -> Option<String> {
 }
 
 fn keyword(node: Option<&Syntax>) -> Option<String> {
-    node.and_then(Syntax::keyword).map(str::to_string)
+    node.and_then(Syntax::as_label).map(str::to_string)
 }
 
 /// The lines a body part says: one, for a line, or one a field, for a
@@ -132,7 +132,7 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
                     None => Syntax::Constant(dialog_corpus::Value::String(field.to_string())),
                 },
                 by,
-                label: None,
+                parameter_name: None,
             }
         });
         return Ok(vec![Line {
@@ -143,12 +143,12 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
             cardinality: keyword(operand.terms.get("cardinality")),
             layer: operand.terms.get("in").map(|layer| {
                 layer
-                    .keyword()
+                    .as_label()
                     .map_or_else(|| layer.to_string(), str::to_string)
             }),
             key,
             description,
-            label: None,
+            parameter_name: None,
             descriptor: None,
         }]);
     }
@@ -186,10 +186,10 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
                 key: wrapped.key.map(|(at, by, _)| Key {
                     term: at.clone(),
                     by,
-                    label: None,
+                    parameter_name: None,
                 }),
                 description: description.clone(),
-                label: None,
+                parameter_name: None,
                 descriptor: None,
             })
         })
@@ -265,9 +265,9 @@ pub(crate) fn concept(
         })
     };
     for line in &mut lines {
-        line.label = labelled(&line.is);
+        line.parameter_name = labelled(&line.is);
         if let Some(key) = &mut line.key {
-            key.label = head_operand.terms.iter().find_map(|(label, field)| {
+            key.parameter_name = head_operand.terms.iter().find_map(|(label, field)| {
                 (field == &key.term && matches!(key.term, Syntax::Variable(_)))
                     .then(|| label.clone())
             });

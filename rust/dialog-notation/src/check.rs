@@ -939,7 +939,7 @@ mod tests {
             concept
                 .lines
                 .iter()
-                .find(|line| line.label.as_deref() == Some(label))
+                .find(|line| line.parameter_name.as_deref() == Some(label))
                 .cloned()
                 .unwrap_or_else(|| panic!("a line named {label}: {:?}", concept.lines))
         };
@@ -1238,7 +1238,7 @@ mod tests {
         let labels: Vec<Option<&str>> = todo
             .lines
             .iter()
-            .map(|line| line.label.as_deref())
+            .map(|line| line.parameter_name.as_deref())
             .collect();
         assert_eq!(labels, vec![Some("text"), Some("list")]);
         assert_eq!(the(&todo.lines[0]), serde_json::json!("xyz.todo/text"));
@@ -1246,10 +1246,13 @@ mod tests {
         let [entries] = list.lines.as_slice() else {
             panic!("one line: {:?}", list.lines);
         };
-        assert_eq!(entries.label.as_deref(), Some("item"));
+        assert_eq!(entries.parameter_name.as_deref(), Some("item"));
         // The key is a field of the head, named as written.
         assert_eq!(
-            entries.key.as_ref().and_then(|key| key.label.as_deref()),
+            entries
+                .key
+                .as_ref()
+                .and_then(|key| key.parameter_name.as_deref()),
             Some("key")
         );
         assert_eq!(the(entries)["domain"], serde_json::json!("xyz.list"));

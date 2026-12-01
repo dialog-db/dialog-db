@@ -285,7 +285,7 @@ fn formula(node: &Syntax) -> Result<Formula, Error> {
     let (Syntax::Application(operator, operand), true) = (node, node.is_formula()) else {
         return Err(Error::Refused(format!("{node} applies no formula")));
     };
-    let name = match (operator.keyword(), &**operator) {
+    let name = match (operator.as_label(), &**operator) {
         (Some(name), _) => name.to_string(),
         (None, Syntax::Reference(name)) => name.clone(),
         _ => return Err(Error::Refused(format!("{node} applies no formula"))),
@@ -348,9 +348,9 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
     };
     // `(:entry ?x key: ?p by: :position)`: every entry of a collection.
     if let Syntax::Application(operator, operand) = node
-        && operator.keyword() == Some("entry")
+        && operator.as_label() == Some("entry")
     {
-        let by = operand.terms.get("by").and_then(Syntax::keyword);
+        let by = operand.terms.get("by").and_then(Syntax::as_label);
         let (Some(at), Some(by), Some(keyed), [inner]) = (
             operand.terms.get("key"),
             by,
@@ -366,7 +366,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
     }
     while let Syntax::Application(operator, operand) = node {
         if let (Some(AMONG), [inner], Some(cases @ Syntax::Tuple(listed)), 1) = (
-            operator.keyword(),
+            operator.as_label(),
             operand.items.as_slice(),
             operand.terms.get("cases"),
             operand.terms.len(),
@@ -379,7 +379,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             wrapped.listed = listed
                 .iter()
                 .map(|case| {
-                    case.keyword().map(str::to_string).ok_or_else(|| {
+                    case.as_label().map(str::to_string).ok_or_else(|| {
                         Error::Refused(format!("{case} is not a case: a case is a label"))
                     })
                 })
@@ -389,7 +389,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             continue;
         }
         if let (Some(IN), [inner], Some(at), 1) = (
-            operator.keyword(),
+            operator.as_label(),
             operand.items.as_slice(),
             operand.terms.get("at"),
             operand.terms.len(),
@@ -404,7 +404,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
             continue;
         }
         let (Some(word), [inner], true) = (
-            operator.keyword(),
+            operator.as_label(),
             operand.items.as_slice(),
             operand.terms.is_empty(),
         ) else {

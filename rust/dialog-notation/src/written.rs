@@ -121,7 +121,7 @@ pub enum Slot {
     /// A named part.
     Term {
         /// Its parameter name.
-        label: String,
+        name: String,
         /// Where the parameter name is.
         at: Point,
     },
@@ -208,7 +208,7 @@ impl Written {
             .order
             .iter()
             .find_map(|slot| match (slot, last) {
-                (Slot::Term { label, at }, Segment::Term(named)) if label == named => Some(*at),
+                (Slot::Term { name, at }, Segment::Term(named)) if name == named => Some(*at),
                 (Slot::Item { at, of }, Segment::Item(item)) if at == item => *of,
                 _ => None,
             })

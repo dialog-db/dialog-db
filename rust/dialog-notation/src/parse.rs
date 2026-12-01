@@ -291,7 +291,7 @@ mod tests {
             vec![
                 Slot::Item { at: 0, of: None },
                 Slot::Term {
-                    label: "state".into(),
+                    name: "state".into(),
                     at: at(1, 2)
                 }
             ]

@@ -153,7 +153,7 @@ impl Printer<'_> {
                     .into_iter()
                     .filter(|slot| match slot {
                         Slot::Item { at, .. } => *at < operand.items.len(),
-                        Slot::Term { label, .. } => operand.terms.contains_key(label),
+                        Slot::Term { name, .. } => operand.terms.contains_key(name),
                     })
                     .collect();
                 let nowhere = Point {
@@ -170,10 +170,10 @@ impl Printer<'_> {
                 }
                 for label in operand.terms.keys() {
                     if !slots.iter().any(
-                        |slot| matches!(slot, Slot::Term { label: known, .. } if known == label),
+                        |slot| matches!(slot, Slot::Term { name: known, .. } if known == label),
                     ) {
                         slots.push(Slot::Term {
-                            label: label.clone(),
+                            name: label.clone(),
                             at: nowhere,
                         });
                     }
@@ -192,7 +192,7 @@ impl Printer<'_> {
                             self.part(&operand.items[*at], path, false, *of);
                             path.pop();
                         }
-                        Slot::Term { label, at } => {
+                        Slot::Term { name: label, at } => {
                             path.push(Segment::Term(label.clone()));
                             self.closing(closing, &mut next, known(*at));
                             self.labelled(label, known(*at), path);
@@ -220,7 +220,7 @@ impl Printer<'_> {
                 if !entries.is_empty()
                     && entries
                         .iter()
-                        .all(|(key, _)| key.form().label() == Some("")) =>
+                        .all(|(key, _)| key.form().field_name() == Some("")) =>
             {
                 self.token(start, "#{");
                 let empty = matches!(entries.as_slice(), [(_, Syntax::Blank)]);

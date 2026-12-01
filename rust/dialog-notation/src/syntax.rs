@@ -769,7 +769,7 @@ fn made<'a>(
     Ok(match form {
         Form::Text(text) => Syntax::Constant(Value::String(text.clone())),
         Form::Number(text) => Syntax::Constant(number(text)?),
-        Form::Keyword(name) => Syntax::Constant(entity(&format!("{name}:"))?),
+        Form::Label(name) => Syntax::Constant(entity(&format!("{name}:"))?),
         Form::Symbol(name) if name == "true" || name == "false" => {
             Syntax::Constant(Value::Boolean(name == "true"))
         }
@@ -823,7 +823,7 @@ fn made<'a>(
                         });
                         bare.push((part, part_mark));
                     }
-                    Part::Labelled(label, part) => {
+                    Part::Named(label, part) => {
                         let item = primary && label == "of";
                         path.push(if item {
                             Segment::Item(0)
@@ -844,7 +844,7 @@ fn made<'a>(
                                 }
                             } else {
                                 Slot::Term {
-                                    label: label.clone(),
+                                    name: label.clone(),
                                     at: *at,
                                 }
                             });
@@ -1043,7 +1043,7 @@ impl Syntax {
 
     /// The label this is, without its `:`. A label is the entity
     /// `name:`.
-    pub fn keyword(&self) -> Option<&str> {
+    pub fn as_label(&self) -> Option<&str> {
         match self {
             Syntax::Constant(Value::Entity(entity)) => entity
                 .as_str()
@@ -1069,7 +1069,7 @@ impl Syntax {
     pub fn is_formula(&self) -> bool {
         match self {
             Syntax::Application(operator, _) => {
-                operator.keyword().is_some()
+                operator.as_label().is_some()
                     || matches!(&**operator, Syntax::Reference(name) if Kind::of(name) == Kind::Operator)
             }
             _ => false,
@@ -1208,8 +1208,8 @@ impl Syntax {
     /// where it can be.
     pub fn spelled(&self, key: bool) -> String {
         match (key, self.form()) {
-            (true, form) if form.label().is_some() => {
-                format!(":{}", form.label().unwrap_or_default())
+            (true, form) if form.field_name().is_some() => {
+                format!(":{}", form.field_name().unwrap_or_default())
             }
             (_, form) => form.to_string(),
         }
@@ -1229,7 +1229,7 @@ impl Syntax {
                     operand
                         .terms
                         .iter()
-                        .map(|(label, term)| Part::Labelled(label.clone(), term.form())),
+                        .map(|(label, term)| Part::Named(label.clone(), term.form())),
                 );
                 Form::Application(Box::new(operator.form()), parts)
             }
@@ -1243,7 +1243,7 @@ impl Syntax {
                 Value::Float(float) => Form::Number(format!("{float:?}")),
                 Value::Entity(entity) => match entity.as_str().strip_suffix(':') {
                     Some(name) if !name.is_empty() && !name.contains(':') => {
-                        Form::Keyword(name.to_string())
+                        Form::Label(name.to_string())
                     }
                     _ => Form::Symbol(entity.as_str().to_string()),
                 },

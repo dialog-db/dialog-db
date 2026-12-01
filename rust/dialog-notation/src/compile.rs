@@ -373,7 +373,7 @@ pub struct Query {
     variables: BTreeMap<String, String>,
 }
 
-/// What [`Query::premised`] gives: the premises a query's rows come from,
+/// What `Query::premised` gives: the premises a query's rows come from,
 /// the variable they bind each of the form's variables as, and the
 /// variable the entity is.
 pub type Premised = (Vec<DialogPremise>, BTreeMap<String, String>, Option<String>);

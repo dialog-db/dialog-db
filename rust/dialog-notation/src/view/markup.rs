@@ -88,7 +88,7 @@ pub enum Input {
 }
 
 fn keyword(node: &Syntax) -> Option<&str> {
-    node.keyword()
+    node.as_label()
 }
 
 fn refused(why: String) -> Error {
@@ -428,7 +428,7 @@ fn scripted(tree: &Syntax) -> bool {
     let mut open = vec![tree];
     while let Some(part) = open.pop() {
         if let Syntax::Tuple(items) = part {
-            if let Some(tag) = items.first().and_then(Syntax::keyword)
+            if let Some(tag) = items.first().and_then(Syntax::as_label)
                 && SCRIPTED.contains(&tag.to_ascii_lowercase().as_str())
             {
                 return true;

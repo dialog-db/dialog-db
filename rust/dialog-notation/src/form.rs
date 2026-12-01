@@ -26,7 +26,7 @@ pub enum Form {
     /// `_`.
     Blank,
     /// `:name`, held without its `:`. A label is the entity `name:`.
-    Keyword(String),
+    Label(String),
     /// `"text"`.
     Text(String),
     /// A number as it was written.
@@ -45,7 +45,7 @@ pub enum Part {
     /// A part with no parameter name.
     Bare(Form),
     /// `label: part`. The parameter name `:` alone is the empty parameter name.
-    Labelled(String, Form),
+    Named(String, Form),
 }
 
 /// What kind of thing a symbol names, told from its spelling alone.
@@ -92,7 +92,7 @@ impl Form {
     /// The field name a map's key is written as, where it can be one: the
     /// name of a symbol that is not an entity or an operator. In a map
     /// it is spelled as a label, `:author`.
-    pub fn label(&self) -> Option<&str> {
+    pub fn field_name(&self) -> Option<&str> {
         match (self, self.kind()) {
             // `...` is a key like any other, and never written as a
             // label: `{:author ?who ... ?others}`.
@@ -126,7 +126,7 @@ impl Form {
             return None;
         }
         self.parts().iter().find_map(|part| match part {
-            Part::Labelled(label, form) if label == "of" => Some(form),
+            Part::Named(label, form) if label == "of" => Some(form),
             _ => None,
         })
     }
@@ -175,7 +175,7 @@ impl Form {
     /// operator.
     pub fn is_formula(&self) -> bool {
         self.as_application().is_some_and(|(head, _)| {
-            matches!(head, Form::Keyword(_)) || head.kind() == Some(Kind::Operator)
+            matches!(head, Form::Label(_)) || head.kind() == Some(Kind::Operator)
         })
     }
 
@@ -190,7 +190,7 @@ impl Form {
         self.parts()
             .iter()
             .filter_map(|part| match part {
-                Part::Labelled(..) => None,
+                Part::Named(..) => None,
                 Part::Bare(form) => Some(form),
             })
             .collect()
@@ -198,13 +198,13 @@ impl Form {
 
     /// The named parts of an application, in the order written,
     /// without an `of:` that is its primary.
-    pub fn labelled(&self) -> Vec<(&str, &Form)> {
+    pub fn named(&self) -> Vec<(&str, &Form)> {
         let primary = self.of().is_some();
         self.parts()
             .iter()
             .filter_map(|part| match part {
-                Part::Labelled(label, _) if primary && label == "of" => None,
-                Part::Labelled(label, form) => Some((label.as_str(), form)),
+                Part::Named(label, _) if primary && label == "of" => None,
+                Part::Named(label, form) => Some((label.as_str(), form)),
                 Part::Bare(_) => None,
             })
             .collect()
@@ -212,7 +212,7 @@ impl Form {
 
     /// The form under `label`.
     pub fn at(&self, label: &str) -> Option<&Form> {
-        self.labelled()
+        self.named()
             .into_iter()
             .find_map(|(name, form)| (name == label).then_some(form))
     }
@@ -517,7 +517,7 @@ pub(crate) fn atom(token: &str) -> Form {
     } else if is_number(token) {
         Form::Number(token.to_string())
     } else if let Some(name) = token.strip_prefix(':') {
-        Form::Keyword(name.to_string())
+        Form::Label(name.to_string())
     } else {
         Form::Symbol(token.to_string())
     }
@@ -632,7 +632,7 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                     None => {
                         let start = next.span;
                         let (key, inside) = form(tokens, at, depth + 1)?;
-                        if let Some(name) = key.label() {
+                        if let Some(name) = key.field_name() {
                             return Err((former_key(name), start));
                         }
                         mark.parts.push(inside);
@@ -694,7 +694,7 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                         mark.parts.push(inside);
                         mark.labels
                             .push(Some((next.span.start, next.comments.clone())));
-                        parts.push(Part::Labelled(name.to_string(), part));
+                        parts.push(Part::Named(name.to_string(), part));
                     }
                     None => {
                         let (part, inside) = form(tokens, at, depth + 1)?;
@@ -783,7 +783,7 @@ impl Display for Form {
             Form::Symbol(name) => write!(f, "{name}"),
             Form::Variable(name) => write!(f, "?{name}"),
             Form::Blank => write!(f, "_"),
-            Form::Keyword(name) => write!(f, ":{name}"),
+            Form::Label(name) => write!(f, ":{name}"),
             Form::Text(text) => {
                 write!(f, "\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
             }
@@ -798,13 +798,13 @@ impl Display for Form {
                 }
                 write!(f, "]")
             }
-            Form::Map(entries) if matches!(entries.as_slice(), [(key, Form::Blank)] if key.label() == Some("")) =>
+            Form::Map(entries) if matches!(entries.as_slice(), [(key, Form::Blank)] if key.field_name() == Some("")) =>
             {
                 write!(f, "#{{}}")
             }
             Form::Map(entries)
                 if !entries.is_empty()
-                    && entries.iter().all(|(key, _)| key.label() == Some("")) =>
+                    && entries.iter().all(|(key, _)| key.field_name() == Some("")) =>
             {
                 write!(f, "#{{")?;
                 for (at, (_, member)) in entries.iter().enumerate() {
@@ -821,7 +821,7 @@ impl Display for Form {
                     if at > 0 {
                         write!(f, " ")?;
                     }
-                    match key.label() {
+                    match key.field_name() {
                         Some(label) => write!(f, ":{label} {value}")?,
                         None => write!(f, "{key} {value}")?,
                     }
@@ -838,7 +838,7 @@ impl Display for Form {
                 for part in parts {
                     match part {
                         Part::Bare(form) => write!(f, " {form}")?,
-                        Part::Labelled(label, form) => write!(f, " {label}: {form}")?,
+                        Part::Named(label, form) => write!(f, " {label}: {form}")?,
                     }
                 }
                 write!(f, ")")
@@ -863,10 +863,10 @@ mod tests {
     fn it_tells_a_label_from_an_entity_and_a_keyword() {
         let forms = read("(xyz.todo todo:1 list: list:home state: :open)").unwrap();
         assert_eq!(
-            forms[0].labelled(),
+            forms[0].named(),
             vec![
                 ("list", &Form::symbol("list:home")),
-                ("state", &Form::Keyword("open".into()))
+                ("state", &Form::Label("open".into()))
             ]
         );
         assert_eq!(forms[0].bare(), vec![&Form::symbol("todo:1")]);
@@ -888,15 +888,12 @@ mod tests {
         let labelled = &read("(todo state: :open of: ?t)").unwrap()[0];
         for form in [bare, labelled] {
             assert_eq!(form.bare(), vec![&Form::Variable("t".into())]);
-            assert_eq!(
-                form.labelled(),
-                vec![("state", &Form::Keyword("open".into()))]
-            );
+            assert_eq!(form.named(), vec![("state", &Form::Label("open".into()))]);
         }
         // Beside a part with no parameter name, `of:` is a parameter name like any other.
         let twice = &read("(fam.parent ?a of: ?b)").unwrap()[0];
         assert_eq!(twice.bare(), vec![&Form::Variable("a".into())]);
-        assert_eq!(twice.labelled().len(), 1);
+        assert_eq!(twice.named().len(), 1);
     }
 
     /// A struct is a value like 5: written as the one part with no
@@ -909,7 +906,7 @@ mod tests {
             panic!("a struct");
         };
         assert_eq!(entries.len(), 1);
-        assert!(form.labelled().is_empty());
+        assert!(form.named().is_empty());
         assert_ne!(form, &read("(expand note: ?n)").unwrap()[0]);
     }
 

@@ -493,7 +493,7 @@ fn retired(tree: &Syntax) -> Result<(), Error> {
     };
     match tree {
         Syntax::Application(operator, operand) => {
-            if operator.keyword() == Some(RETIRED) {
+            if operator.as_label() == Some(RETIRED) {
                 return refuse(tree);
             }
             for term in operand.terms.values() {
@@ -572,7 +572,7 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
     // and says what a key is.
     let by = terms.remove("by");
     let (field, key) = match (field.strip_prefix('?'), by) {
-        (Some(key), Some(by)) => match by.keyword().and_then(Keyed::of) {
+        (Some(key), Some(by)) => match by.as_label().and_then(Keyed::of) {
             Some(_) => ("entry", Some((Syntax::Variable(key.to_string()), by))),
             None => {
                 return Err(Error::Refused(format!(
@@ -588,7 +588,7 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
         }
         // One entry, its key written in the name: `by:` is part of the
         // attribute's identity, so it is said here too.
-        (None, Some(by)) => match by.keyword().and_then(Keyed::of) {
+        (None, Some(by)) => match by.as_label().and_then(Keyed::of) {
             Some(_) => (
                 "entry",
                 Some((
@@ -635,13 +635,13 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
             // A variant, `[:open :done]`: each of its cases is an entity,
             // listed least first.
             Syntax::Tuple(listed)
-                if !listed.is_empty() && listed.iter().all(|case| case.keyword().is_some()) =>
+                if !listed.is_empty() && listed.iter().all(|case| case.as_label().is_some()) =>
             {
                 cases = Some(kind.clone());
                 "entity"
             }
             kind => kind
-                .keyword()
+                .as_label()
                 .filter(|word| TYPES.contains(word))
                 .ok_or_else(|| {
                     Error::Refused(format!(
@@ -662,7 +662,7 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
         );
     }
     if let Some(cardinality) = terms.remove("cardinality") {
-        let word = match cardinality.keyword() {
+        let word = match cardinality.as_label() {
             Some(word @ ("one" | "many")) => word,
             _ => {
                 return Err(Error::Refused(format!(
@@ -677,7 +677,7 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
     }
     if let Some(layer) = terms.remove("in") {
         crate::primitive::layer(&layer)?;
-        value = match layer.keyword() {
+        value = match layer.as_label() {
             Some(CONTROL) => wrap(CONTROL, value)?,
             _ => Syntax::Application(
                 Box::new(Syntax::Constant(syntax::entity(&format!("{IN}:"))?)),
@@ -781,11 +781,11 @@ fn derived(
     let typed = |kind: &Syntax| -> Result<Syntax, Error> {
         if let Syntax::Tuple(listed) = kind
             && !listed.is_empty()
-            && listed.iter().all(|case| case.keyword().is_some())
+            && listed.iter().all(|case| case.as_label().is_some())
         {
             return Ok(kind.clone());
         }
-        kind.keyword()
+        kind.as_label()
             .filter(|word| crate::primitive::TYPES.contains(word))
             .map(|_| kind.clone())
             .ok_or_else(|| {
@@ -804,7 +804,7 @@ fn derived(
                 // A map's key `:status` is read as the name `status`.
                 let named = match label {
                     Syntax::Reference(name) if !name.contains(['/', '.']) => Some(name.as_str()),
-                    other => other.keyword(),
+                    other => other.as_label(),
                 };
                 let Some(label) = named else {
                     return Err(Error::Refused(format!(
@@ -850,7 +850,7 @@ fn derived(
                 );
             }
             Some(kind) => {
-                if let Some(word) = kind.keyword() {
+                if let Some(word) = kind.as_label() {
                     value = wrap(word, value)?;
                 }
             }
@@ -1036,7 +1036,7 @@ fn blanked(rule: Syntax) -> Syntax {
 /// type's cases, `(:among ?s cases: [:open :done])`.
 fn wrapper(tree: &Syntax) -> bool {
     match tree {
-        Syntax::Application(operator, operand) => match operator.keyword() {
+        Syntax::Application(operator, operand) => match operator.as_label() {
             Some(AMONG) => {
                 operand.items.len() == 1
                     && operand.terms.len() == 1
@@ -1086,7 +1086,7 @@ impl<'a> Peeled<'a> {
             let Syntax::Application(operator, operand) = node else {
                 break;
             };
-            let (Some(word), [inner]) = (operator.keyword(), operand.items.as_slice()) else {
+            let (Some(word), [inner]) = (operator.as_label(), operand.items.as_slice()) else {
                 break;
             };
             if word == AMONG {
@@ -1163,7 +1163,7 @@ fn items(tree: &Syntax) -> &[Syntax] {
 
 /// Whether a term is read on the control layer: `(:control …)`.
 fn controlled(term: &Syntax) -> bool {
-    matches!(term, Syntax::Application(operator, _) if operator.keyword() == Some(CONTROL))
+    matches!(term, Syntax::Application(operator, _) if operator.as_label() == Some(CONTROL))
 }
 
 /// Whether a read is of claims on the control layer: every named
@@ -1243,7 +1243,7 @@ fn members(tree: Syntax) -> Vec<Syntax> {
 fn keyed_by(pattern: &Syntax, template: &Syntax) -> Option<String> {
     let key = members(template.clone()).into_iter().find_map(|line| {
         line.operand()?.terms.values().find_map(|term| match term {
-            Syntax::Application(operator, operand) if operator.keyword() == Some("entry") => {
+            Syntax::Application(operator, operand) if operator.as_label() == Some("entry") => {
                 match operand.terms.get("key") {
                     Some(Syntax::Variable(key)) => Some(key.clone()),
                     _ => None,
@@ -2287,7 +2287,7 @@ impl Expander {
         };
         let position = match expand.operand().and_then(|operand| operand.terms.get("in")) {
             None => None,
-            Some(word) => match word.keyword() {
+            Some(word) => match word.as_label() {
                 Some("head") => Some(Position::Head),
                 Some("premise") => Some(Position::Premise),
                 _ => return Err(Error::Refused(format!("{word} is not a position"))),
@@ -2521,7 +2521,7 @@ impl Expander {
         for entry in said
             .iter()
             .flat_map(|tree| tree.operand().into_iter().flat_map(|operand| operand.terms.values()))
-            .filter(|term| matches!(term, Syntax::Application(operator, _) if operator.keyword() == Some("entry")))
+            .filter(|term| matches!(term, Syntax::Application(operator, _) if operator.as_label() == Some("entry")))
         {
             if let Some(key) = entry.operand().and_then(|operand| operand.terms.get("key"))
                 && !keys.contains(&key)
@@ -2673,7 +2673,7 @@ impl Expander {
             }
             Some(bindings)
         };
-        match (operator.keyword(), &**operator) {
+        match (operator.as_label(), &**operator) {
             // A command declared, and the domain its claims are in.
             // A name that is a command under one domain: two commands of
             // one name in two domains say no one domain, and are no
