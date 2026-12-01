@@ -56,7 +56,7 @@ use crate::negation::Negation;
 use crate::planner::Planner;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
-use crate::query::Body;
+use crate::query::{Body, about_head};
 use crate::rule::deductive::DeductiveRule;
 use crate::selection::{Binding, Match};
 use crate::source::SelectRules;
@@ -227,19 +227,13 @@ fn reads_only_this(rule: &DeductiveRule) -> bool {
 /// Whether every premise of a body is about the entity `head` binds, as
 /// [`reads_only_this`] asks of a rule.
 fn reads_only(premises: &[Premise], head: &str) -> bool {
-    let is_head = |term: &Term<Entity>| matches!(term, Term::Variable { name: Some(name), .. } if &**name == head);
-    premises.iter().all(|premise| match premise {
-        Premise::Assert(Proposition::Attribute(query)) => is_head(query.of()),
-        Premise::Assert(Proposition::OptionalAttribute(query)) => is_head(query.of()),
-        Premise::Unless(Negation(Proposition::Attribute(query))) => is_head(query.of()),
-        Premise::Assert(Proposition::Constraint(_)) => true,
-        Premise::Assert(Proposition::Formula(_)) => true,
-        Premise::Unless(Negation(Proposition::Constraint(_))) => true,
-        _ => concept_premise(premise)
-            .and_then(|(query, _)| query.terms.get("this"))
-            .is_some_and(
-                |term| matches!(term, Term::Variable { name: Some(name), .. } if &**name == head),
-            ),
+    premises.iter().all(|premise| {
+        about_head(premise, head)
+            || concept_premise(premise)
+                .and_then(|(query, _)| query.terms.get("this"))
+                .is_some_and(
+                    |term| matches!(term, Term::Variable { name: Some(name), .. } if &**name == head),
+                )
     })
 }
 
