@@ -105,6 +105,7 @@ impl Planner {
                 };
                 let cost = self
                     .ranged_cost(premise, &bound)
+                    .or_else(|| narrowed_cost(premise, &bound, shared.as_deref()))
                     .or_else(|| premise.estimate(&bound))
                     .unwrap_or(usize::MAX);
                 if best
@@ -240,6 +241,21 @@ impl Planner {
 
         unreachable!("a non-empty remaining set has at least one premise with requirements");
     }
+}
+
+/// The cost of a concept read that a comparison with a constant narrows: one
+/// of its fields reads the range the comparison proved
+/// ([`ConceptQuery::narrowed_estimate`]). `None` for any other premise, and
+/// for a rule that proves no range, so such a rule plans as it did.
+fn narrowed_cost(
+    premise: &Premise,
+    bound: &Environment,
+    proved: Option<&Environment>,
+) -> Option<usize> {
+    let Premise::Assert(Proposition::Concept(query)) = premise else {
+        return None;
+    };
+    query.narrowed_estimate(bound, proved?)
 }
 
 /// The variables that a comparison with a constant filters, among `premises`,
@@ -553,6 +569,7 @@ mod plan_ordering {
     use crate::formula::Formula;
     use crate::formula::string::Length;
     use crate::optional::OptionalAttributeQuery;
+    use crate::rule::DeductiveRuleDescriptor;
     use crate::the;
     use crate::{
         AttributeDescriptor, Cardinality, ConceptDescriptor, Parameters, Proposition, Term, Type,
@@ -934,5 +951,129 @@ mod plan_ordering {
         // Deterministic across replans.
         let replanned = Planner::from(premises).plan(&scope).unwrap();
         assert_eq!(kinds(&plan), kinds(&replanned));
+    }
+
+    /// The premises of a window over messages, in the order given: a
+    /// concept of each message's key, a concept of its body, and two
+    /// comparisons of the key with constants. With nothing bound, the two
+    /// concept premises estimate the same unless one is narrowed.
+    fn window_premises(compare: bool) -> (Vec<Premise>, Arc<TypeEnv>) {
+        let mut when = vec![
+            serde_json::json!({
+                "assert": { "with": {
+                    "key": { "the": "test.window/at", "as": "integer:" }
+                }},
+                "where": { "this": { "?": { "name": "this" } }, "key": { "?": { "name": "key" } } }
+            }),
+            serde_json::json!({
+                "assert": { "with": {
+                    "body": { "the": "test.window/body", "as": "text:" }
+                }},
+                "where": { "this": { "?": { "name": "this" } }, "body": { "?": { "name": "body" } } }
+            }),
+        ];
+        if compare {
+            when.push(serde_json::json!({
+                "assert": ">=", "where": { "of": { "?": { "name": "key" } }, "with": 256 }
+            }));
+            when.push(serde_json::json!({
+                "assert": "<", "where": { "of": { "?": { "name": "key" } }, "with": 306 }
+            }));
+        }
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "key": { "the": "test.page/key", "as": "integer:" },
+                "body": { "the": "test.page/body", "as": "text:" }
+            }},
+            "when": when
+        }))
+        .expect("the window rule reads");
+        let rule = rule.compile().expect("the window rule compiles");
+        let premises = rule.analysis().premises().cloned().collect();
+        (premises, rule.analysis().types.clone())
+    }
+
+    /// The field each concept premise of a plan reads, in plan order.
+    fn concept_order(plan: &Conjunction) -> Vec<String> {
+        plan.steps
+            .iter()
+            .filter_map(|step| match step {
+                Plan::Concept(_, query) => query
+                    .predicate
+                    .with()
+                    .iter()
+                    .next()
+                    .map(|(name, _)| name.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The two concept premises of `premises`, key first or body first,
+    /// followed by the rest as given.
+    fn ordered(premises: &[Premise], key_first: bool) -> Vec<Premise> {
+        let reads = |premise: &Premise, field: &str| matches!(premise, Premise::Assert(Proposition::Concept(query)) if query.predicate.with().iter().any(|(name, _)| name == field));
+        let key = premises
+            .iter()
+            .find(|p| reads(p, "key"))
+            .cloned()
+            .expect("a key concept");
+        let body = premises
+            .iter()
+            .find(|p| reads(p, "body"))
+            .cloned()
+            .expect("a body concept");
+        let rest = premises
+            .iter()
+            .filter(|p| !reads(p, "key") && !reads(p, "body"))
+            .cloned();
+        let mut ordered = if key_first {
+            vec![key, body]
+        } else {
+            vec![body, key]
+        };
+        ordered.extend(rest);
+        ordered
+    }
+
+    /// A concept whose field a comparison with a constant narrows is planned
+    /// before a concept of the same shape that nothing narrows, whichever
+    /// the rule lists first. Its scan reads the comparison's range, as
+    /// `ConceptQuery::bounds` admits it at evaluation, so it estimates as a
+    /// range scan and not as a scan of the whole attribute.
+    #[dialog_common::test]
+    fn it_plans_a_concept_narrowed_by_a_comparison_before_one_that_is_not() {
+        let (premises, types) = window_premises(true);
+        for key_first in [true, false] {
+            let plan = Planner::with_types(ordered(&premises, key_first), types.clone())
+                .plan(&Environment::new())
+                .unwrap();
+            assert_eq!(
+                concept_order(&plan),
+                vec!["key".to_string(), "body".to_string()],
+                "listed {}, the narrowed key concept is planned first",
+                if key_first { "key first" } else { "body first" }
+            );
+            assert_eq!(
+                kinds(&plan),
+                vec!["concept", "constraint", "constraint", "concept"],
+                "the comparisons run before the body is read"
+            );
+        }
+    }
+
+    /// With no comparison, the two concepts of the window estimate as they
+    /// did, so the tie goes to the premise listed first: the narrowed
+    /// estimate changes no plan of a rule that proves no range.
+    #[dialog_common::test]
+    fn it_plans_concepts_that_nothing_narrows_as_listed() {
+        let (premises, types) = window_premises(false);
+        for (key_first, expected) in [(true, ["key", "body"]), (false, ["body", "key"])] {
+            let plan = Planner::with_types(ordered(&premises, key_first), types.clone())
+                .plan(&Environment::new())
+                .unwrap();
+            assert_eq!(concept_order(&plan), expected.map(String::from).to_vec());
+            assert_eq!(plan.steps[0].cost(), 2_100, "an unnarrowed concept scan");
+        }
     }
 }
