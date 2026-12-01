@@ -14,6 +14,105 @@ says how to cut a release.
 
 ## Unreleased
 
+### A subscription over a premise query is maintained as the rule its body is
+
+[#935](https://github.com/dialog-db/dialog-db/pull/935)
+
+A `PremiseQuery` that names its entity (`.this(...)`) was evaluated again
+whole on every commit that touched anything its premises read: it was
+never restricted to one entity. It is now maintained as a concept derived
+by the same body would be. A change re-derives only the entities it
+reaches, found by the delta join a rule's affected entities are found by,
+over the premise query's own premises with its `this` variable as the
+head. Each entity is re-derived by the query restricted to it, planned
+with `this` bound.
+
+What this changes for you:
+
+- `Subscription::recomputes` stays at 1 for such a query across commits
+  that add, change or retract its rows, through a branch and through a
+  stack, its `session:` layer included. Its rows are the ones a fresh
+  select gives, as before.
+- New: `dialog_query::query::Body` and `Application::body`, the premises
+  a query evaluates read as a rule's body, and
+  `concept::query::affected::affected_by_body` and
+  `elected_attributes_of_body`, the discovery over one. `body` defaults to
+  `None`, so no other query changes.
+- A premise query that names no entity, or holds a resolver premise
+  (`notation/analyze` and the `tree/*` resolvers read through the
+  environment), is still evaluated again whole.
+
+Why: a premise query is how a view asks `notation/read` and
+`notation/analyze`, which no rule may hold, so a view over parsed text
+paid a whole evaluation on every commit that touched what it read, where
+the same body as a rule paid for the entities that changed.
+
+### A read of an in-memory layer answers what a read of the tree answers
+
+[#934](https://github.com/dialog-db/dialog-db/pull/934); argued in
+[research/commit-side-gaps.md](research/commit-side-gaps.md), section (c).
+
+The session overlay, a stack's memory layers and a transaction's staged
+writes returned every entry in a selector's key range, where a scan of a
+tree checks each entry against the selector. For a selector whose range
+holds entries it excludes, such as an exact entity and an exact value under
+an attribute prefix (one entry of a keyed collection), those entries reached
+the query. A rule probing `{ this: ?notebook, block: { ?key: ?this } }` with
+both bound answered once over committed facts and failed over the same
+facts in the overlay.
+
+What this changes for you:
+
+- That read, and any other whose range can hold entries the selector
+  excludes (a prefix or name shape beside an exact component, a value
+  after a free attribute), now answers over an in-memory layer as it does
+  over the tree. The keyed probe used to fail with `Cannot assign
+  variable` (`EvaluationError`). Reads with value bounds were checked
+  already (#924); they keep the check.
+
+Why: a query's answer must not depend on whether its facts are committed
+yet.
+
+### An optional field a premise leaves blank, or binds to a variable used once, is left out of the rule
+
+[#932](https://github.com/dialog-db/dialog-db/pull/932), fixes [#922](https://github.com/dialog-db/dialog-db/issues/922)
+
+A premise that left an optional field blank read the concept without
+the field, but kept the field's binding under its authored name. The
+stored body bound a field its concept did not have, and the name was
+hashed into the rule's identity, so two rules that differed only in
+what they called that field were two rules. A premise now drops the
+binding with the field. And since binding an optional field means
+present or absent, a variable nothing else reads binds nothing there:
+such a field is left out as a blank is.
+
+What this changes for you:
+
+- A premise binding an optional field to a variable used once, to a
+  blank, or not at all is one rule, under one identity: the rule that
+  does not read the field. Such rules move to that identity.
+- A stored body binds only its concept's entity, its fields and the
+  variable layers they read. A body an earlier release stored with
+  another binding is read without it.
+- New: `TypeError::UnknownField`. A premise an author writes that binds
+  a name its concept does not have (a misspelled field) is refused with
+  it, where it compiled before with the binding carried and reading
+  nothing. One whose misspelled variable the head reads is refused as
+  before, with `TypeError::UnboundVariable`.
+- Under `unless`, an optional field bound to a variable used once
+  compiles, as a blank there does, and tests what the concept without
+  the field tests: its required fields. On a required field it is still
+  refused (`TypeError::RequiredBindings`).
+
+Why: a field name, or a name nothing reads, should not make another
+rule.
+
+#### Compatibility and migration
+
+- 0.5.0 stored such rules with the field's binding, under entities this
+  release does not give them. `Branch::upgrade_rules` reinstalls each
+  as the rule with the field left out, under its identity here.
+
 ### A comparison with a constant narrows the scan of a concept's field
 
 [#924](https://github.com/dialog-db/dialog-db/pull/924)
