@@ -2024,6 +2024,36 @@ mod tests {
     /// whole number too large for 64 bits is refused, not read as a
     /// float.
     #[test]
+    fn it_prints_a_set_as_it_is_read() -> Result<(), Error> {
+        for text in [
+            "#{1 2}",
+            "#{}",
+            "(assert (todo todo:1 tags: #{:errand :home}))",
+            "#{#{} \"x\"}",
+        ] {
+            let (trees, written) = crate::parse_written(text)?;
+            let shown: Vec<String> = trees.iter().map(ToString::to_string).collect();
+            assert_eq!(shown.join(" "), text);
+            assert_eq!(crate::print(&trees, &written).trim_end(), text);
+            assert_eq!(crate::print(&trees, &Written::default()).trim_end(), text);
+            assert_eq!(crate::parse(&crate::print(&trees, &written))?, trees);
+            // As a value, stored and read back: a map is stored with its
+            // entries in the order of their bytes, so what is read back
+            // prints as a set and stores as the same value.
+            for tree in &trees {
+                if let Syntax::Map(_) = tree {
+                    let value = tree.value()?;
+                    let back = Syntax::try_from(&value)?;
+                    assert!(back.to_string().starts_with("#{"), "{back}");
+                    assert_eq!(back.value()?, value);
+                    assert_eq!(crate::parse(&back.to_string())?[0].value()?, value);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn it_reads_back_what_it_prints() -> Result<(), Error> {
         let mut read = 0;
         for seed in 1..=400u64 {

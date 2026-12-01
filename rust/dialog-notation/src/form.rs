@@ -878,13 +878,15 @@ mod tests {
                 read(text)
             );
         }
-        // A map with no names is a set; one that names some keys and not
-        // others is refused.
-        assert!(read("{: 1}").is_ok());
-        assert!(matches!(
-            read("{:a 1 : 2}"),
-            Err(Error::Read(why)) if why.contains("names some keys and not others")
-        ));
+        // A map with no names, the spelling a set had, is refused,
+        // alone and beside named keys.
+        for text in ["{: 1}", "{:a 1 : 2}"] {
+            assert!(
+                matches!(read(text), Err(Error::Read(why)) if why.contains("#{1 2}")),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
         // A rest stays what it was.
         let rest = read("{:of ?t ... ?rest}").unwrap();
         let Form::Map(entries) = &rest[0] else {
@@ -924,11 +926,12 @@ mod tests {
         );
     }
 
-    /// A set is a map with no names: each key is the empty label. It
-    /// reads, and prints back as it was written.
+    /// A set is written as edn writes one, `#{1 2}`, and read as a map
+    /// with no names: each key is the empty label. It prints back as it
+    /// was written.
     #[test]
-    fn it_reads_a_set_as_a_map_with_no_names() {
-        let forms = read(r#"{: 1 : 2} {: "errand" : "home"} {}"#).unwrap();
+    fn it_reads_a_set_written_with_a_hash() {
+        let forms = read(r#"#{1 2} #{"errand" "home"} #{:open #{}} {}"#).unwrap();
         let Form::Map(entries) = &forms[0] else {
             panic!("a map");
         };
@@ -941,17 +944,16 @@ mod tests {
         );
         assert_eq!(
             forms.iter().map(Form::to_string).collect::<Vec<_>>(),
-            vec!["{: 1 : 2}", r#"{: "errand" : "home"}"#, "{}"]
+            vec!["#{1 2}", r#"#{"errand" "home"}"#, "#{:open #{}}", "{}"]
         );
     }
 
-    /// The empty set is `{:}`, a set of one blank member, and is told
+    /// The empty set is `#{}`, a set of one blank member, and is told
     /// apart from the empty map `{}`. A blank is no member of a set
-    /// otherwise: `{: _}` written out, and `{: 1 :}` or `{: 1 : _}`, are
-    /// refused at the blank.
+    /// otherwise: `#{_}` and `#{1 _}` are refused at the blank.
     #[test]
     fn it_reads_the_empty_set_apart_from_the_empty_map() {
-        let forms = read("{:} {}").unwrap();
+        let forms = read("#{} {}").unwrap();
         assert_eq!(
             forms,
             vec![
@@ -961,11 +963,48 @@ mod tests {
         );
         assert_eq!(
             forms.iter().map(Form::to_string).collect::<Vec<_>>(),
-            vec!["{:}", "{}"]
+            vec!["#{}", "{}"]
         );
-        for text in ["{: _}", "{: 1 :}", "{: 1 : _}", "{: _ : 1}"] {
+        for text in ["#{_}", "#{1 _}", "#{_ 1}"] {
             assert!(
-                matches!(read(text), Err(Error::Read(why)) if why.contains("{:}")),
+                matches!(read(text), Err(Error::Read(why)) if why.contains("#{}")),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+    }
+
+    /// The spelling a set had, a map with no names, `{: 1 : 2}` and
+    /// `{:}`, is refused, naming the one it has now.
+    #[test]
+    fn it_refuses_a_set_spelled_as_a_map_with_no_names() {
+        for (text, now) in [("{: 1 : 2}", "#{1 2}"), ("{:}", "#{}"), ("{: \"x\"}", "#{")] {
+            assert!(
+                matches!(read(text), Err(Error::Read(why)) if why.contains(now)),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+    }
+
+    /// `#{` opens a set and nothing else does with a `#`: edn's other
+    /// dispatches, `#_` discard, a tagged element `#inst`, `#(`, `#"`
+    /// and `#[`, a `#` apart from its brace, and a word beginning with
+    /// `#` are each refused, saying only `#{…}` is read.
+    #[test]
+    fn it_refuses_every_hash_but_a_set() {
+        for text in [
+            "#_ x",
+            "#inst \"2026\"",
+            "#(a)",
+            "#\"x\"",
+            "#[1]",
+            "# {1}",
+            "#",
+            "(todo #t)",
+        ] {
+            assert!(
+                matches!(read(text), Err(Error::Read(why)) if why.contains("#{")),
                 "{text}: {:?}",
                 read(text)
             );

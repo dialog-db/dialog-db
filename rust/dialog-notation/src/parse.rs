@@ -388,8 +388,8 @@ mod tests {
                     19
                 ),
                 (
-                    "cannot read: a map that names some keys and not others: a set is a map \
-                     with no names, `{: 1 : 2}`, and a record names every key"
+                    "cannot read: a map with no names: a set is written `#{1 2}`, as edn \
+                     writes one, and the empty set `#{}`"
                         .to_string(),
                     5,
                     9,
