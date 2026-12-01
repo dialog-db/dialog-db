@@ -186,12 +186,10 @@ pub fn column(name: &str) -> String {
 }
 
 /// The query of the rows of `layer` of `plan`, for `entity` where it is
-/// given: the premises of the layer, and each of its columns bound under
-/// its [`column`] name. A layer of one read is that read; a layer of more
-/// is a rule, which binds the columns under names of its own and reports
-/// them as one record, which a fold cannot group by, so the record's
-/// pattern among its premises says which of its variables each column
-/// is. A column the premises do not bind is refused.
+/// given: the premises the layer's query compiled to
+/// ([`Query::premised`](crate::Query::premised)), and each of its columns
+/// bound under its [`column`] name, from the variable the premises bind
+/// it as. A column they do not bind is refused.
 pub fn level_query(
     plan: &Plan,
     layer: usize,
@@ -206,9 +204,9 @@ pub fn level_query(
         )));
     }
     let columns = plan.columns(layer, entity.is_some())?;
-    // Each column's variable in the premises, and the premises.
+    let (mut premises, variables) = query.premised();
     // The entity a row is about, which the engine restricts a change to:
-    // a rule's head entity, `this`, or the one read's.
+    // the variable the premises bind the query's entity as.
     let about = match &query.rule {
         Some(_) => Some("this".to_string()),
         None => query
@@ -217,91 +215,18 @@ pub fn level_query(
             .get("this")
             .and_then(|term| term.name().map(str::to_string)),
     };
-    let (premises, bound): (Vec<Premise>, Vec<Option<String>>) = match &query.rule {
-        // A layer of one read is that read, selected: its variables are
-        // the view's, each as the read names it, `?name`.
-        None => {
-            let read = query.select.binds().unwrap_or_default();
-            let bound = columns
-                .iter()
-                .map(|name| {
-                    let named = format!("?{name}");
-                    read.contains(&named.as_str()).then_some(named)
-                })
-                .collect();
-            (
-                vec![Premise::Assert(Proposition::Concept(query.select.clone()))],
-                bound,
-            )
-        }
-        // A rule reports its row as one record, `{c0 ?a c1 ?b …}`, each
-        // `cN` its own variable for the column at N.
-        Some(rule) => {
-            // Only the record of exactly the layer's columns, bound to
-            // the rule's own `c0`: any other shape, or two of them, is
-            // refused, never guessed at.
-            let mut wanted: Vec<Value> = (0..columns.len())
-                .map(|at| data::text(format!("c{at}")))
-                .collect();
-            wanted.sort_by_key(|key| format!("{key:?}"));
-            let records: Vec<&MapPattern> = rule
-                .analysis()
-                .premises()
-                .filter_map(|premise| match premise {
-                    Premise::Assert(Proposition::Constraint(Constraint::Equality(Equality {
-                        this: Pattern::Map(map),
-                        is: Pattern::Term(is),
-                    }))) if is.name() == Some("c0") => {
-                        let mut held: Vec<Value> =
-                            map.entries().iter().map(|(key, _)| key.clone()).collect();
-                        held.sort_by_key(|key| format!("{key:?}"));
-                        (held == wanted).then_some(map)
-                    }
-                    _ => None,
-                })
-                .collect();
-            let record = match records.as_slice() {
-                [one] => Some((*one).clone()),
-                [] if columns.is_empty() => None,
-                found => {
-                    return Err(Error::Refused(format!(
-                        "layer {layer} of the view {} reports its row as {} records of its \
-                         columns, where a level reads one",
-                        plan.name,
-                        found.len()
-                    )));
-                }
-            };
-            let bound = (0..columns.len())
-                .map(|at| {
-                    record.as_ref().and_then(|map| {
-                        map.entries()
-                            .iter()
-                            .find_map(|(key, pattern)| match pattern {
-                                Pattern::Term(term) if *key == data::text(format!("c{at}")) => {
-                                    term.name().map(str::to_string)
-                                }
-                                _ => None,
-                            })
-                    })
-                })
-                .collect();
-            (rule.analysis().premises().cloned().collect(), bound)
-        }
-    };
-    let mut premises = premises;
     let mut selected = Vec::new();
-    for ((at, name), bound) in columns.iter().enumerate().zip(bound) {
-        let Some(bound) = bound else {
+    for name in &columns {
+        let Some(bound) = variables.get(name) else {
             return Err(Error::Refused(format!(
-                "layer {layer} of the view {} reports no column {at}, ?{name}",
+                "layer {layer} of the view {} binds no ?{name} in its premises",
                 plan.name
             )));
         };
         premises.push(Premise::Assert(Proposition::Constraint(
             Constraint::Equality(Equality {
                 this: Pattern::Term(Term::var(column(name))),
-                is: Pattern::Term(Term::var(bound)),
+                is: Pattern::Term(Term::var(bound.clone())),
             }),
         )));
         selected.push(column(name));
