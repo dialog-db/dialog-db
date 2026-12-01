@@ -77,6 +77,10 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   **Designing.** Per-level changes from a nested fold, a
   renderer-neutral mount layer of key-path edits, and appliers per
   target, decided 2026-11-30; the [plan](views/plan.md) is unbuilt.
+- [A view renders in a terminal from the same edits the DOM gets](tui.md):
+  **Describing.** What a terminal renderer plugs into is decided in the
+  views topic; what is specific to a terminal is open, and
+  `rust/dialog-tui` is an empty crate for it.
 - [Macros as rules](macros.md): **Designing.** A slim set of primitive forms (`rule`, two
   kinds of application, the write relations) and every other form a macro
   that is a rule. The [core forms](macros/primitive.md) are defined and

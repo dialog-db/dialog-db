@@ -2166,6 +2166,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dialog-tui"
+version = "0.5.0"
+dependencies = [
+ "dialog-notation",
+]
+
+[[package]]
 name = "dialog-ucan"
 version = "0.5.0"
 dependencies = [

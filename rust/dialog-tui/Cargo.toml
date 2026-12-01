@@ -1,0 +1,14 @@
+[package]
+name = "dialog-tui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "A terminal renderer for Dialog-DB views, from the edits of the notation's mount layer"
+license.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+# The mount layer and its edits need no repository.
+[dependencies]
+dialog-notation = { path = "../dialog-notation", default-features = false }
