@@ -74,6 +74,33 @@ the renderer's work, the size of the change. The lineage lets a
 receiver that joins late, or holds a batch from another producer, know
 whether the batch applies to what it holds.
 
+### A dictionary's entries are elected per key whatever derives them
+
+[#937](https://github.com/dialog-db/dialog-db/pull/937)
+
+A keyed collection holds one relation per key, and a stored read elects
+each cell on its own. Once any rule concluded into a keyed attribute
+under cardinality one, every entity kept one entry of it: the read
+elected the stored and derived candidates of the whole collection per
+entity, so two entries of one entity under two keys became one, the
+greater value, stored entries of entities no rule concluded for
+included. The read now elects per entity and key, as a stored read
+does, whether rules stand beside stored entries, one rule derives alone,
+or a rule reads the dictionary it concludes.
+
+What this changes for you:
+
+- A cardinality-one dictionary read with a rule concluding into it
+  answers every key's entry, where it answered one per entity.
+- At one key, a stored entry and a derived one compete as two stored
+  claims of the cell do: the newer stands.
+- Under cardinality many nothing changes: every (key, value) stays.
+- A field's `max` or `min` over a keyed collection stays refused, as it
+  was; now pinned by a test.
+
+Why: a derived entry must read as the same entry asserted does, and a
+dictionary's key is part of what its entry is.
+
 ### A subscription over a premise query is maintained as the rule its body is
 
 [#935](https://github.com/dialog-db/dialog-db/pull/935)

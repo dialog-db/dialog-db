@@ -955,3 +955,33 @@ async fn it_reads_max_and_min_over_a_listing_of_an_unordered_type() -> anyhow::R
     }
     Ok(())
 }
+
+/// A pick never ranks a keyed collection: its entries are each a claim
+/// of their own, one cell per key, so a `max` or a `min` over them would
+/// choose among cells, not among the claims of one. Refused for every
+/// pick, a dictionary and a sequence alike. This is why the per-entity
+/// grouping of a field's pick (`pick`, `concept/query.rs`) only ever
+/// meets one attribute's claims.
+#[dialog_common::test]
+fn it_refuses_a_pick_over_a_keyed_collection() {
+    use crate::attribute::{Keyed, The};
+    use dialog_corpus::Symbol;
+    use std::str::FromStr as _;
+    for keyed in [Keyed::Dictionary, Keyed::Sequence] {
+        let entries = AttributeDescriptor::over(
+            The::collection(Symbol::from_str("xyz.display").expect("a domain"), keyed),
+            "the display's entries",
+            Cardinality::Many,
+            Some(Type::String),
+        );
+        for pick in [Selective::Max, Selective::Min] {
+            assert!(
+                matches!(
+                    ConceptFieldDescriptor::required(entries.clone()).picking(pick),
+                    Err(TypeError::SelectiveAggregate { .. })
+                ),
+                "{keyed:?} under {pick:?}"
+            );
+        }
+    }
+}
