@@ -1,0 +1,125 @@
+{
+  "release": "v0.5.0 875cc7f",
+  "rules": {
+    "optional_bound_again": {
+      "entity": "rule:THeHzAbL5ww7Fuu1yFQGLcBmfVyd3zms7w8y4GtQTCk",
+      "facts": [
+        {
+          "is": {
+            "bytes": "a26472756c65a2647768656e81a2657768657265a3622330a1613fa1646e616d65627e30622331a1613fa1646e616d65627e316474686973a1613fa1646e616d65647468697366617373657274a16477697468a2622330a262617365746578743a637468656c6163636f756e742f6e616d65622331a362617365746578743a63746865726163636f756e742f726574697265642d6174686f7074696f6e616cf566646564756365a16477697468a2627e30a262617365746578743a63746865716163636f756e742e766965772f6e616d65627e31a362617365746578743a63746865776163636f756e742e766965772f726574697265642d6174686f7074696f6e616cf566666f726d617403"
+          },
+          "of": "rule:THeHzAbL5ww7Fuu1yFQGLcBmfVyd3zms7w8y4GtQTCk",
+          "the": "dialog.rule/source"
+        },
+        {
+          "is": {
+            "entity": "concept:Gx1UiuoAGciYKwqQiUTZ45Mf1amyUYiuEGK8hxYwZVXP"
+          },
+          "of": "rule:THeHzAbL5ww7Fuu1yFQGLcBmfVyd3zms7w8y4GtQTCk",
+          "the": "dialog.rule/conclusion"
+        },
+        {
+          "is": {
+            "entity": "on:account.view/name"
+          },
+          "of": "rule:THeHzAbL5ww7Fuu1yFQGLcBmfVyd3zms7w8y4GtQTCk",
+          "the": "dialog.rule/derives"
+        },
+        {
+          "is": {
+            "entity": "on:account.view/retired-at"
+          },
+          "of": "rule:THeHzAbL5ww7Fuu1yFQGLcBmfVyd3zms7w8y4GtQTCk",
+          "the": "dialog.rule/derives"
+        },
+        {
+          "is": {
+            "entity": "on:account/name"
+          },
+          "of": "rule:THeHzAbL5ww7Fuu1yFQGLcBmfVyd3zms7w8y4GtQTCk",
+          "the": "dialog.rule/reads"
+        },
+        {
+          "is": {
+            "entity": "on:account/retired-at"
+          },
+          "of": "rule:THeHzAbL5ww7Fuu1yFQGLcBmfVyd3zms7w8y4GtQTCk",
+          "the": "dialog.rule/reads"
+        }
+      ]
+    },
+    "optional_bound_once": {
+      "entity": "rule:DKQwS27fLMKGhamBxysV4tmc3a7oViX5GEFPeAQEjSse",
+      "facts": [
+        {
+          "is": {
+            "bytes": "a26472756c65a2647768656e81a2657768657265a3622330a1613fa1646e616d65627e30622331a1613fa1646e616d65627e316474686973a1613fa1646e616d65647468697366617373657274a16477697468a2622330a262617365746578743a637468656c6163636f756e742f6e616d65622331a362617365746578743a63746865726163636f756e742f726574697265642d6174686f7074696f6e616cf566646564756365a16477697468a1627e30a262617365746578743a63746865716163636f756e742e766965772f6e616d6566666f726d617403"
+          },
+          "of": "rule:DKQwS27fLMKGhamBxysV4tmc3a7oViX5GEFPeAQEjSse",
+          "the": "dialog.rule/source"
+        },
+        {
+          "is": {
+            "entity": "concept:Derkt67b5A9TvbUbb5nx2jZvcnWQUXXfQhtRmesuEK36"
+          },
+          "of": "rule:DKQwS27fLMKGhamBxysV4tmc3a7oViX5GEFPeAQEjSse",
+          "the": "dialog.rule/conclusion"
+        },
+        {
+          "is": {
+            "entity": "on:account.view/name"
+          },
+          "of": "rule:DKQwS27fLMKGhamBxysV4tmc3a7oViX5GEFPeAQEjSse",
+          "the": "dialog.rule/derives"
+        },
+        {
+          "is": {
+            "entity": "on:account/name"
+          },
+          "of": "rule:DKQwS27fLMKGhamBxysV4tmc3a7oViX5GEFPeAQEjSse",
+          "the": "dialog.rule/reads"
+        },
+        {
+          "is": {
+            "entity": "on:account/retired-at"
+          },
+          "of": "rule:DKQwS27fLMKGhamBxysV4tmc3a7oViX5GEFPeAQEjSse",
+          "the": "dialog.rule/reads"
+        }
+      ]
+    },
+    "optional_bound_once_induced": {
+      "entity": "rule:GGbNAKoA8zKzMhXx2jsav8a4hGSSSM2FdnVSxw4KR335",
+      "facts": [
+        {
+          "is": {
+            "bytes": "a26472756c65a2647768656e81a2657768657265a3622330a1613fa1646e616d65627e30622331a1613fa1646e616d65627e316474686973a1613fa1646e616d65647468697366617373657274a16477697468a2622330a262617365746578743a637468656c6163636f756e742f6e616d65622331a362617365746578743a63746865726163636f756e742f726574697265642d6174686f7074696f6e616cf56761737365727421a16477697468a1627e30a262617365746578743a63746865716163636f756e742e636f70792f6e616d6566666f726d617403"
+          },
+          "of": "rule:GGbNAKoA8zKzMhXx2jsav8a4hGSSSM2FdnVSxw4KR335",
+          "the": "dialog.rule/source"
+        },
+        {
+          "is": {
+            "entity": "concept:H12y9y9YF1ixUr7WbbDkJayUcWdzRWH3UoFhnwDhePFz"
+          },
+          "of": "rule:GGbNAKoA8zKzMhXx2jsav8a4hGSSSM2FdnVSxw4KR335",
+          "the": "dialog.rule/induces"
+        },
+        {
+          "is": {
+            "entity": "on:account/name"
+          },
+          "of": "rule:GGbNAKoA8zKzMhXx2jsav8a4hGSSSM2FdnVSxw4KR335",
+          "the": "dialog.rule/on"
+        },
+        {
+          "is": {
+            "entity": "on:account/retired-at"
+          },
+          "of": "rule:GGbNAKoA8zKzMhXx2jsav8a4hGSSSM2FdnVSxw4KR335",
+          "the": "dialog.rule/on"
+        }
+      ]
+    }
+  }
+}

@@ -14,6 +14,125 @@ says how to cut a release.
 
 ## Unreleased
 
+### A subscription takes a rule laid over it, as a query does
+
+A rule laid over one query (`branch.query().with(rule)`) is resolved by
+that query and stored nowhere, but a subscription had no such form: a
+standing query whose rule was not committed had to lay it on the
+branch's session overlay, where every other read of the branch saw it
+and whoever laid it had to count its holders to take it off. A
+subscription now takes the rule itself: `branch.subscribe(query)
+.with(rule)`, `branch.subscribe_fold(fold).with(rule)` and the stack's
+`subscription` and `fold_subscription` alike, and a nested fold's
+subscription at every level. Each poll resolves the rule as a query
+resolves one laid over it, and a change to a fact the rule reads
+arrives as a delta.
+
+What this changes for you:
+
+- New: `Subscription::with(statement)` and `FoldSubscription::with(statement)`,
+  chainable. Laid after a poll, the next poll evaluates afresh rather
+  than maintain what was kept without it, and answers what the statement
+  adds and takes away. On a `NestedFoldSubscription`
+  it is laid over every level, so a rule laid once derives what any
+  level reads. What is laid is read beside the branch on every
+  evaluation, as a query layer's changes are; it is not committed, not
+  written to the session overlay, and a subscription or a query that
+  does not lay it does not see it.
+- A subscription is identified by its query and what is laid over it:
+  `Subscription::identity()` is the query's `QueryHash` with nothing laid,
+  as the shared stack subscription names it, and `QueryHash::laid` of the
+  statements with some laid. Two subscriptions of one query with
+  different rules laid are named apart.
+- `Delta` is defined in `dialog_query::query` and re-exported from
+  `dialog_repository` at the path it had, so code naming
+  `dialog_repository::Delta` is unchanged.
+- The shared stack subscription, `Stack::subscribe`, which hands one
+  evaluation to every reader of the same query, takes no rule: readers
+  share it by the query's identity alone.
+
+Why: what a standing query needs of a rule is the query's, as it is for a
+one-shot query; laying it on the shared overlay made it everyone's.
+
+### A rule binding an optional field to a variable used once is stored as the rule it is
+
+[#921](https://github.com/dialog-db/dialog-db/pull/921)
+
+#893 spelled a body variable used once as a blank in a rule's identity,
+and the body stores that spelling. A concept premise drops an optional
+field it binds to a blank, so a premise binding an optional field to a
+variable nothing else reads was stored as a body that decoded to another
+rule: the rule without the field, under another identity. A commit
+refused such a rule as forged (#903), and `Branch::upgrade_rules`
+refused to reinstall one an earlier release stored. Such a variable now
+keeps its name in the identity and the body, as it did before #893, so
+the body decodes to the rule it was stored as.
+
+What this changes for you:
+
+- A rule whose premise binds an optional field to a variable used once
+  can be asserted in a transaction again, and `upgrade_rules`
+  reinstalls the 0.5.0 bodies of such rules instead of failing.
+- Such a rule has the identity it had before #893, and moves from the
+  one #893 gave it. A variable used once on a required field, or on no
+  field of a concept, is still a blank.
+- What such a premise means is unchanged, and is now decided: binding an
+  optional field to a variable means present or absent, as in 0.5.0.
+  A rule says presence with a required field or an attribute premise.
+
+Why: a stored body must decode to the rule stored under its identity,
+and #893 is correct only where a blank means what the variable meant.
+On an optional field a blank drops the field from the premise.
+
+#### Compatibility and migration
+
+- 0.5.0 stored such a rule with the variable named, under an entity
+  this release does not give it. `Branch::upgrade_rules` reinstalls it
+  under its identity here; before this fix that upgrade failed, refused
+  as forged.
+
+### No entity can be built that this dialog would not read back
+
+[#890](https://github.com/dialog-db/dialog-db/pull/890)
+
+An entity this dialog stores is a URI in its canonical rendering, holding
+no whitespace or control character. A parse renders what it is given and
+refuses whitespace and controls. `Uri::stored_unchecked` adopted a string
+as it was, and the check of a stored string admitted whitespace, which a
+canonical rendering can still hold in an opaque path (`user:a b`): so a
+read could yield an entity a parse refuses, and a write of it stored a
+claim no read takes back as stored. Now one check decides what is
+stored, `Uri::check_stored`, and it refuses whitespace and controls. It
+returns a `Checked` proof, which only it makes, and `Uri::from_checked`
+adopts the string from that proof. `Uri::stored_unchecked` is gone.
+
+What this changes for you:
+
+- A stored claim whose entity, or whose entity value, holds whitespace
+  or a control character is a claim this replica cannot read, as an
+  uncanonical one already was. Every read passes it over: a scan, a
+  cardinality-one read and a lookup by value answer the other claims and
+  do not fail. Before, a read yielded the entity as stored.
+- `Uri::check_stored` returns `Result<Checked<'_>, IdentityError>`
+  instead of `Result<(), IdentityError>`, and refuses whitespace and
+  controls as `IdentityError::CorruptEntry`; so do `Uri::from_stored` and
+  `Entity::from_stored`.
+- `Uri::stored_unchecked` is removed. `Uri::from_checked` takes its place
+  for a string `Uri::check_stored` admitted.
+- A parse whose rendering a read would not adopt as stored is refused
+  with `IdentityError::InvalidUri`, by `Uri` and `Entity`'s `from_str`,
+  `TryFrom` and deserialization. `url` renders some inputs to a string
+  its own parse renders otherwise: `file://a/\H:#` renders
+  `file://a/H:#`. Before, such a parse succeeded and its entity was
+  written, and no read took it back.
+- No commit refuses an entity it is handed: the parse check above makes
+  every `Entity` one this dialog reads back, so the write checks
+  nothing.
+
+Why: what a read yields should be what a write may store, decided by one
+check that cannot be skipped, rather than a second check at every write
+for entities a read should never have built.
+
 ### A standing fold can keep records collected by another fold
 
 A fold can project its group and aggregate fields into one composite
@@ -2044,6 +2163,17 @@ and names the rule.
 
 ### Compatibility and migration
 
+- An entity holding whitespace or a control character: nothing stored is
+  rewritten. A claim another writer stored with one, as its entity or as
+  its entity value, is passed over by every read of this release, where
+  an older release read it as stored. This dialog never wrote one through
+  a parse, so a replica holds one only from such a writer, and keeps it:
+  a cardinality-one write evicts it only when it shares the written
+  claim's cell, which for an entity column it cannot, since no entity
+  names its key bytes. What this release writes, an older release reads.
+  An entity an older release wrote through a parse whose rendering does
+  not read back was already refused by its reads and stays so: this
+  release refuses the parse instead. Nothing for an embedder to run.
 - Every rule that compiles is stored: nothing stored is rewritten and no
   entity moves. No stored body held an attribute read before, a
   concept's own rule is never stored, and every other rule spells and
