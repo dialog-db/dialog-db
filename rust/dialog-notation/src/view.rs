@@ -56,6 +56,7 @@ pub use markup::{
     Attribute, CALLED, Element, Event, Input, Node, Piece, events, template, variables,
 };
 #[cfg(not(feature = "inspect"))]
+#[cfg_attr(not(feature = "repository"), allow(unused_imports))]
 pub(crate) use markup::{
     Attribute, CALLED, Element, Event, Input, Node, Piece, events, template, variables,
 };

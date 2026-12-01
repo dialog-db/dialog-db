@@ -370,13 +370,16 @@ pub struct Query {
 /// notation's is.
 #[derive(Debug, Clone)]
 pub(crate) struct Asked {
-    /// The query.
+    /// The query. Read by the repository driver alone (`live`).
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     pub(crate) query: PremiseQuery,
     /// The first such formula it asks, to say where a form that cannot
     /// hold it is refused.
     pub(crate) formula: &'static str,
 }
 
+/// Read by the repository driver alone (`apply`).
+#[cfg(feature = "repository")]
 impl Query {
     /// What a read of this query left out, said in the author's terms:
     /// the relation the rule concludes by the name it was written with,
@@ -388,6 +391,7 @@ impl Query {
 
 /// What a read left out, said with `names`, the names its form wrote
 /// for the derived relations it holds.
+#[cfg(feature = "repository")]
 pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) -> String {
     {
         let said = match left_out {
@@ -419,6 +423,7 @@ pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) 
 /// `text` with each `on:` index entity it names said as the relation it
 /// indexes: `on:xyz.todo/title` as `xyz.todo/title`. Only a word that
 /// begins with `on:` is one, so `reason:` stays as it is.
+#[cfg(feature = "repository")]
 fn unindexed(text: &str) -> String {
     let mut said = String::with_capacity(text.len());
     let mut rest = text;
@@ -505,6 +510,7 @@ impl Query {
 
     /// What `slot` is in a row of [`asked`](Self::asked): the entity the
     /// row carries, or the value of the variable the slot is bound to.
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     fn asked_value(row: &PremiseRow, slot: &Slot) -> Result<Value, Error> {
         match slot {
             Slot::Is(Syntax::Constant(value)) => Ok(value.clone()),
@@ -526,6 +532,7 @@ impl Query {
 
     /// The values of a row of [`asked`](Self::asked): each field's, from
     /// the variable its slot is bound to.
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     pub(crate) fn asked_values(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
         self.fields
             .iter()
@@ -535,6 +542,7 @@ impl Query {
 
     /// A row of [`asked`](Self::asked), as the head the query reports
     /// with its variables replaced by what they were bound to.
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     pub(crate) fn asked_row(&self, row: &PremiseRow) -> Result<Syntax, Error> {
         self.filled(|slot: &Slot| match slot {
             Slot::Is(form) => Ok(form.clone()),
