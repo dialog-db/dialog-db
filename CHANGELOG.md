@@ -50,9 +50,6 @@ What this changes for you:
   kind has no meet with the field's, and an integer field also reads
   values stored under other number types, so a signed range alone would
   drop rows.
-- A scan under cardinality many whose value is bounded now says it comes
-  in value order, so it no longer enters a merge join that needs entity
-  order. Two such scans could join wrongly before.
 - `dialog_corpus::ValueBound` has a new field, `narrowing`, and
   `dialog_query::Header` a new field, `proved`. Code that builds either
   with a struct literal sets them: `narrowing: false` and `proved: None`
@@ -61,6 +58,26 @@ What this changes for you:
 Why: a window of a sorted list paid for every row of the list to show the
 rows of one window. A window over an `integer:` position with bounds of
 zero or more still does, until a range can span number types.
+
+### Two attribute scans with a value range join every entity they share
+
+[#924](https://github.com/dialog-db/dialog-db/pull/924)
+
+A query of two attribute premises under cardinality many, each with a
+value term whose kind holds an interval, was planned as a merge join on
+the entity. A scan with a value range reads the value index, so its rows
+come in value order, not entity order, and the merge lost rows: 200
+entities that each hold both attributes answered 1 row. Such a scan now
+says it comes in value order, and it stays out of a merge join.
+
+What this changes for you:
+
+- A query of two such scans answers each entity that holds both, where
+  it could answer fewer rows before.
+  `it_keeps_a_scan_that_reads_a_value_range_out_of_a_merge_join` answers
+  1 row of 200 without this change.
+
+Why: a merge join is correct only over inputs in the order it joins on.
 
 ### A standing fold can keep records collected by another fold
 
