@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A comparison of a keyed collection's key with a constant reads only the entries in its range
+
+An entry of a keyed collection is a fact whose attribute is the
+collection's domain, a `/`, and the key, so the entries of one entity's
+collection sit side by side in the entity index in key order. A rule
+that compares the key with a constant now restates that range as a range
+of the attribute, and the scan reads the entries in it alone. Before, it
+read every entry of the collection and the comparison dropped the rest.
+The rows a query answers do not change.
+
+What this changes for you:
+
+- A window of 50 keys with constant bounds over a keyed collection, each
+  entry joined to its message, reads 200 rows over 512 entries and over
+  10,000. Before, it read 1,124 and 20,100.
+- `Selector` gains an attribute range: `the_at_least`,
+  `the_greater_than`, `the_at_most` and `the_less_than`, read back with
+  `attribute_lower` and `attribute_upper`. Under an entity it ranges over
+  the entity index, and with no entity over the attribute index.
+- A window whose bounds are held as facts still reads every entry: a
+  range comes only from a constant.
+
+Why: a list kept as a keyed collection, such as a channel's log, is paged
+by windows of its keys, and a window should cost its rows and not its
+list.
+
 ### A comparison with a constant narrows a concept's scan whatever order the rule lists its premises in
 
 Fixes what [#924](https://github.com/dialog-db/dialog-db/pull/924)

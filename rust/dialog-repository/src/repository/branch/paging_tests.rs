@@ -573,18 +573,22 @@ async fn it_pins_the_rows_a_window_reads_over_a_keyed_collection() -> Result<()>
 /// reads a window's worth: as many rows over 10,000 entries as over 512.
 /// The entries of one list sit side by side in the entity index in key
 /// order, so a comparison of the key with a constant ranges over them.
-/// It reads four rows for each row of the window, one more than the same
+/// It reads the same under two namespaces, so the order the rule's spelling
+/// lists its premises in does not decide it. It reads four rows for each
+/// row of the window, one more than the same
 /// window over a field (three a row, 150): where the fourth comes from is
 /// not known yet.
 #[dialog_common::test]
 async fn it_reads_a_window_s_worth_of_a_keyed_collection_under_constant_bounds() -> Result<()> {
-    let small = window(MODEL, Shape::Keyed, Held::Constant, 512).await?;
-    let large = window(MODEL, Shape::Keyed, Held::Constant, 10_000).await?;
-    assert_eq!(
-        (small.first, large.first),
-        (4 * WIDTH as usize, 4 * WIDTH as usize),
-        "rows read by a constant window of {WIDTH}, over 512 and over 10,000"
-    );
+    for model in [MODEL, "test.paging.l7"] {
+        let small = window(model, Shape::Keyed, Held::Constant, 512).await?;
+        let large = window(model, Shape::Keyed, Held::Constant, 10_000).await?;
+        assert_eq!(
+            (small.first, large.first),
+            (4 * WIDTH as usize, 4 * WIDTH as usize),
+            "rows read by a constant window of {WIDTH} under {model}, over 512 and over 10,000"
+        );
+    }
     Ok(())
 }
 
