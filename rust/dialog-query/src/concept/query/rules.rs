@@ -232,7 +232,7 @@ impl ConceptRules {
             .installed
             .iter()
             .map(|rule| {
-                rule.try_this()
+                rule.compiled_identity()
                     .is_none_or(|this| !quarantined.iter().any(|set_aside| set_aside.rule == this))
             })
             .collect();
