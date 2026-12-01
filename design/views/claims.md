@@ -62,4 +62,5 @@
 | On `main`'s baseline at 30,000 rows, a window move reads 60,000 rows with constant bounds and 240,410 with bounds joined from a fact | fact | `perf/baseline/window-constant.json`, `perf/baseline/window-joined.json`, `rows.read` | holds on `main` |
 | Windowed views were designed and spiked with the maintainer on 2026-11-26: the window in the query, a `window` fact in `session:`, `list/item` per list, `list/page` once | fact | `design/macros/paged-views-spike.md`, from `origin/spike/paged-views` at `2adbbc5`; `rust/dialog-notation/tests/paged_query.rs`, five tests passing on this branch | holds |
 | A write `in: :session` through a bare branch lands in the branch's own overlay, and that is intended | opinion, and a fact | decided by the maintainer, 2026-12-01, relayed; `it_writes_into_session_through_a_bare_branch_on_a_volatile_branch` and `…_on_a_filesystem_branch` | decided, pinned |
+| The adapter feeding the mount layer from the view's layers is temporary: "I'm ok with some slack but it should be temporary not permanent" | opinion | the maintainer, 2026-12-01, relayed | decided; its removal condition is in plan.md |
 

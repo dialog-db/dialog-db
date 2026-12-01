@@ -132,6 +132,22 @@ per target. No step is built yet.
   The engine's `LevelChange` at `c0d5c7b` has keys only. A template can
   repeat two places under one parent, `[:li [:b ?n] [:i ?n]]`, so the
   key alone does not say which.
+- **The slack is temporary, 2026-12-01.** The maintainer: "I'm ok with
+  some slack but it should be temporary not permanent."
+  - **The adapter goes** when both hold: the per-level change PR is on
+    `main`, and (A)'s lowering passes the same mount-layer tests with
+    the adapter deleted. The adapter module's doc comment states the
+    same condition.
+  - **(A) starts when the per-level branch is pushed**, not when it
+    merges. The lowering is written against the pushed branch. It is
+    the step directly after the mount layer's acceptance tests, ahead
+    of `dialog-html` polish and `dialog-tui`.
+  - **0.6 does not ship views produced through the adapter.**
+  - **The proof the swap is real:** the mount-layer tests are written
+    against the input type only (`LevelBatch`, `LevelSnapshot`), never
+    against the adapter or its source, so they run unchanged over
+    either producer. `rust/dialog-notation/tests/mount.rs` is so
+    today.
 - **(A) next, not optional:** the lowering from a view plan to one
   nested fold, a level per repeat, so views ride the engine's
   incremental maintenance (the maintainer's requirement). It replaces
