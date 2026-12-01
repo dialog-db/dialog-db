@@ -303,6 +303,28 @@ async fn it_counts_a_character_in_utf16_units() -> Result<()> {
     Ok(())
 }
 
+#[path = "support/premised.rs"]
+mod premised;
+
+/// A query asking `notation/read` is asked with no rule, and the premises
+/// it is asked with ([`dialog_notation::Query::premised`]), the read
+/// among them, answer what it answers: a view over parsed text lowers
+/// onto those premises.
+#[dialog_common::test]
+async fn it_answers_a_query_asking_read_through_its_premises() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.apply(PLACES).await?;
+    notebook.write("x:1", "(a ?x) (b ?y)").await?;
+    let selection = notebook.selection("(select (cell/places ?c is: ?n))")?;
+    let mut rows = 0;
+    for query in &selection.queries {
+        assert!(query.asked_query().is_some(), "{query:?}");
+        rows += premised::agree(&notebook.branch, query, &notebook.operator).await?;
+    }
+    assert_eq!(rows, 2, "a row for each of the cell's two forms");
+    Ok(())
+}
+
 /// A select of a query asking `notation/read`, kept standing, answers
 /// again as a cell's text is edited: a form written goes, a form added
 /// comes.
