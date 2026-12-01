@@ -153,6 +153,7 @@ fn moved(move_before: bool, focus: bool) -> Result<(), JsValue> {
             chain,
             from: 0,
             to: 1,
+            from_lineage: None,
             lineage: None,
             changes: vec![
                 LevelChange::Retracted {
