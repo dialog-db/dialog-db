@@ -539,6 +539,106 @@ mod tests {
         }
     }
 
+    /// The file a store holds for `delegation`'s one certificate, and the
+    /// names in its directory.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn stored_file(
+        store: &Store,
+        audience: &Signer,
+        subject: &Signer,
+    ) -> (std::path::PathBuf, Vec<String>) {
+        let dir = store
+            .certificate()
+            .and_then(|root| root.resolve(audience.did().as_ref()))
+            .and_then(|dir| dir.resolve(&subject.did().to_string()))
+            .unwrap();
+        let names = dir.list().await.unwrap();
+        assert_eq!(names.len(), 1, "one certificate file: {names:?}");
+        let path = std::path::PathBuf::try_from(dir.resolve(&names[0]).unwrap()).unwrap();
+        (path, names)
+    }
+
+    /// Saving a delegation the store already holds leaves its certificate
+    /// file in place: the same file, under the same name, with nothing
+    /// staged beside it. A file is named by its content's hash, so the one
+    /// already there holds the bytes a save would write. Rewriting it
+    /// would rename a new file over the name, and a directory listing
+    /// running meanwhile may then miss the certificate on some
+    /// filesystems (btrfs; see `a_certificate_saved_again_is_listed_throughout`).
+    ///
+    /// Native and unix only: it compares the file's inode. On wasm the
+    /// store is IndexedDB, whose save is one `put` that lists no file, and
+    /// `it_saves_and_lists_certificates` pins a save and a list there.
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[dialog_common::test]
+    async fn a_certificate_saved_again_is_left_in_place() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let store = open_store(&unique_name("cert-in-place")).await;
+        let space = generate_signer().await;
+        let operator = generate_signer().await;
+        let delegation = delegate(&space, &operator, Subject::Specific(space.did())).await;
+        CertificateStore::<Ucan>::save(&store, &delegation)
+            .await
+            .unwrap();
+        let (path, names) = stored_file(&store, &operator, &space).await;
+        let inode = std::fs::metadata(&path).unwrap().ino();
+
+        for _ in 0..3 {
+            CertificateStore::<Ucan>::save(&store, &delegation)
+                .await
+                .unwrap();
+        }
+
+        let (again, names_again) = stored_file(&store, &operator, &space).await;
+        assert_eq!((&again, &names_again), (&path, &names));
+        assert_eq!(
+            std::fs::metadata(&again).unwrap().ino(),
+            inode,
+            "a re-save replaced the certificate file"
+        );
+    }
+
+    /// A certificate file that does not hold its certificate whole, as an
+    /// older release's interrupted save could leave it (it truncated, then
+    /// wrote), is rewritten whole by the next save of the delegation, and
+    /// lists again.
+    ///
+    /// Native only: it truncates the file on disk. On wasm the store is
+    /// IndexedDB, which never left a record half written.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn a_certificate_file_left_partial_is_rewritten_on_save() {
+        let store = open_store(&unique_name("cert-partial")).await;
+        let space = generate_signer().await;
+        let operator = generate_signer().await;
+        let delegation = delegate(&space, &operator, Subject::Specific(space.did())).await;
+        CertificateStore::<Ucan>::save(&store, &delegation)
+            .await
+            .unwrap();
+        let (path, _) = stored_file(&store, &operator, &space).await;
+        let whole = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+        let listed = |store: &Store| {
+            let (audience, subject) = (operator.did(), space.did());
+            let store = store.clone();
+            async move {
+                CertificateStore::<Ucan>::list(&store, &audience, Some(&subject))
+                    .await
+                    .unwrap()
+                    .len()
+            }
+        };
+        assert_eq!(listed(&store).await, 0, "a partial file does not list");
+
+        CertificateStore::<Ucan>::save(&store, &delegation)
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), whole);
+        assert_eq!(listed(&store).await, 1);
+    }
+
     /// A certificate read while another opener of the same store saves it
     /// again is listed exactly once: re-saving a delegation already held
     /// neither takes its certificate away from a concurrent reader, even
@@ -593,25 +693,28 @@ mod tests {
         let reading = std::thread::spawn(move || {
             runtime().block_on(async move {
                 let store = open_store(&name).await;
-                let mut missing = 0usize;
-                let mut reads = 0usize;
+                let (mut missed, mut doubled, mut reads) = (0usize, 0usize, 0usize);
                 while !done.load(Ordering::Acquire) {
                     let certs = CertificateStore::<Ucan>::list(&store, &audience, Some(&subject))
                         .await
                         .unwrap();
                     reads += 1;
-                    if certs.len() != 1 {
-                        missing += 1;
+                    match certs.len() {
+                        0 => missed += 1,
+                        1 => {}
+                        _ => doubled += 1,
                     }
                 }
-                (missing, reads)
+                (missed, doubled, reads)
             })
         });
         writing.join().unwrap();
-        let (missing, reads) = reading.join().unwrap();
+        let (missed, doubled, reads) = reading.join().unwrap();
         assert_eq!(
-            missing, 0,
-            "{missing} of {reads} lists during a re-save did not list the certificate once"
+            (missed, doubled),
+            (0, 0),
+            "of {reads} lists during a re-save, {missed} missed the certificate and \
+             {doubled} listed it more than once"
         );
     }
 }
