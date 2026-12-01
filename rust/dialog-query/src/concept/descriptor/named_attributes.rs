@@ -6,6 +6,7 @@ use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Type;
 use crate::error::TypeError;
 use crate::memo::Memo;
+use crate::rule::body;
 use crate::selective::{Ranking, Selective};
 use crate::type_system::Primitive;
 use serde::de::{Error as _, IgnoredAny};
@@ -149,12 +150,21 @@ struct FieldWire {
     optional: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     conforms: Option<Box<ConceptDescriptor>>,
+    /// Every key neither the field nor its attribute knows. A flattened
+    /// attribute hides the keys it drops from the decoder, so they are
+    /// gathered here, and a body in a format this release writes is
+    /// refused for any.
+    #[serde(flatten, skip_serializing)]
+    unknown: BTreeMap<String, IgnoredAny>,
 }
 
 impl TryFrom<FieldWire> for ConceptFieldDescriptor {
     type Error = String;
 
     fn try_from(wire: FieldWire) -> Result<Self, Self::Error> {
+        for key in wire.unknown.keys() {
+            body::ignored(key.clone());
+        }
         let cardinality = wire
             .cardinality
             .map(Cardinality::from)
@@ -205,6 +215,7 @@ impl From<ConceptFieldDescriptor> for FieldWire {
             pick,
             optional: field.optional,
             conforms: field.conforms,
+            unknown: BTreeMap::new(),
         }
     }
 }

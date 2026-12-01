@@ -109,3 +109,45 @@ fn an_earlier_body_with_a_key_this_release_does_not_know_reads_as_it_did() {
         }
     }
 }
+
+/// A formula premise is held to the same: a key beside it, and a
+/// binding of a parameter the formula does not take, are refused in a
+/// current body and the key named.
+#[dialog_common::test]
+fn a_current_body_refuses_a_formula_premise_key_it_does_not_know() {
+    let rule = || {
+        json!({
+            "deduce": { "with": { "total": { "the": "probe/total", "as": "natural:" } } },
+            "when": [
+                {
+                    "assert": { "with": { "count": { "the": "probe/count", "as": "natural:" } } },
+                    "where": { "this": { "?": { "name": "this" } }, "count": { "?": { "name": "n" } } }
+                },
+                {
+                    "assert": "math/sum",
+                    "where": { "of": { "?": { "name": "n" } }, "with": 1, "is": { "?": { "name": "total" } } }
+                }
+            ]
+        })
+    };
+    let plain = body::encode_as(TERMS_FORMAT, &rule()).expect("a body");
+    assert!(
+        DeductiveRule::read(&plain).is_ok(),
+        "the formula rule decodes"
+    );
+    let mut beside = rule();
+    beside["when"][1]["extra"] = json!(1);
+    let mut binding = rule();
+    binding["when"][1]["where"]["extra"] = json!(1);
+    for (place, spelled) in [("beside the formula", beside), ("in its bindings", binding)] {
+        let stored = body::encode_as(TERMS_FORMAT, &spelled).expect("a body");
+        let read = DeductiveRule::read(&stored);
+        assert!(
+            matches!(
+                &read,
+                Err(BodyError::Undecodable(reason)) if reason.contains("unknown field `extra`")
+            ),
+            "{place}: refused, the key named: {read:?}"
+        );
+    }
+}

@@ -21,6 +21,7 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan};
+use crate::rule::body;
 use crate::rule::deductive::DeductiveRule;
 use crate::schema::CONCEPT_OVERHEAD;
 use crate::selection::{Selection, Standing};
@@ -300,6 +301,15 @@ impl<'de> Deserialize<'de> for ConceptQuery {
         let raw = ConceptQueryIn::deserialize(deserializer)?;
         let mut terms = Parameters::new();
         for (name, Buffered(value)) in raw.terms {
+            // A body in a format this release writes binds only the
+            // concept's own fields and its entity: a binding of any other
+            // is a key it does not know.
+            if body::strict()
+                && name != "this"
+                && !raw.assert.with().keys().any(|field| field == name)
+            {
+                body::ignored(format!("where.{name}"));
+            }
             let collection = raw.assert.collections().any(|(field, _)| field == name);
             // An entry object carries `the`/`is` and no `?`, and is
             // empty when both are blank, which are left out; anything
@@ -312,9 +322,9 @@ impl<'de> Deserialize<'de> for ConceptQuery {
                             && (map.contains_key("the") || map.contains_key("is")))
                 });
             let bound: Bound = if entry {
-                serde_json::from_value(value).map_err(D::Error::custom)?
+                body::from_value(value).map_err(D::Error::custom)?
             } else {
-                Bound::Term(serde_json::from_value(value).map_err(D::Error::custom)?)
+                Bound::Term(body::from_value(value).map_err(D::Error::custom)?)
             };
             match bound {
                 Bound::Entry { the, is } => {

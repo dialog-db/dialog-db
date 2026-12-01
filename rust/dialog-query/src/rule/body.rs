@@ -51,6 +51,7 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
@@ -70,6 +71,10 @@ struct Envelope<'a, T> {
 
 #[derive(Deserialize)]
 struct Enveloped<T> {
+    /// The stamp, read by [`Stamp`] before the body is; a known key, so
+    /// a strict read does not count it as one it ignored.
+    #[serde(rename = "format")]
+    _format: u64,
     rule: T,
 }
 
@@ -209,9 +214,69 @@ pub(crate) fn decode_stamped<T: DeserializeOwned>(stamp: Stamp<'_>) -> Result<T,
                 "the rule body is in format {format}, and this release reads up to {FORMAT}"
             ));
         }
+        Some(format) if format >= TERMS_FORMAT => return read_strictly(format, bytes),
         Some(_) => serde_ipld_dagcbor::from_slice::<Enveloped<T>>(bytes).map(|body| body.rule),
     }
     .map_err(|error| format!("dag-cbor decode failed: {error}"))
+}
+
+thread_local! {
+    /// The keys a decode ignored while a body in a format this release
+    /// writes is read: `Some` only during such a read.
+    static IGNORED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+/// Whether a body in a format this release writes is being read: one
+/// that holds only the keys this release knows.
+pub(crate) fn strict() -> bool {
+    IGNORED.with(|ignored| ignored.borrow().is_some())
+}
+
+/// Note a key a strict read's decode ignored, at `path`.
+pub(crate) fn ignored(path: String) {
+    IGNORED.with(|ignored| {
+        if let Some(paths) = ignored.borrow_mut().as_mut() {
+            paths.push(path);
+        }
+    });
+}
+
+/// `T` from `value`, as `serde_json::from_value` reads it. During a
+/// strict read, the keys it ignores are noted, and only when it
+/// succeeds: a decode tried and given up for another reads nothing into
+/// the body.
+pub(crate) fn from_value<T: DeserializeOwned>(
+    value: serde_json::Value,
+) -> Result<T, serde_json::Error> {
+    if !strict() {
+        return serde_json::from_value(value);
+    }
+    let mut keys = Vec::new();
+    let decoded = serde_ignored::deserialize(value, |path| keys.push(path.to_string()))?;
+    keys.into_iter().for_each(ignored);
+    Ok(decoded)
+}
+
+/// A body in `format`, one this release writes, read strictly: a key
+/// anywhere in it this release does not know refuses it, named.
+fn read_strictly<T: DeserializeOwned>(format: u64, bytes: &[u8]) -> Result<T, String> {
+    let outer = IGNORED.with(|ignored| ignored.replace(Some(Vec::new())));
+    let mut deserializer = serde_ipld_dagcbor::de::Deserializer::from_slice(bytes);
+    let decoded = serde_ignored::deserialize(&mut deserializer, |path| ignored(path.to_string()))
+        .and_then(|body: Enveloped<T>| deserializer.end().map(|()| body.rule));
+    let keys = IGNORED
+        .with(|ignored| ignored.replace(outer))
+        .unwrap_or_default();
+    let rule = decoded.map_err(|error| format!("dag-cbor decode failed: {error}"))?;
+    match keys.first() {
+        Some(path) => {
+            let key = path.rsplit('.').next().unwrap_or(path);
+            Err(format!(
+                "unknown field `{key}` in a format {format} rule body, at `{path}`"
+            ))
+        }
+        None => Ok(rule),
+    }
 }
 
 #[cfg(test)]
