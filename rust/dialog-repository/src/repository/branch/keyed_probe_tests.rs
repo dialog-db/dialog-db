@@ -18,7 +18,8 @@
 //! of a tree checks each entry against the selector, and an in-memory
 //! store (the session overlay, a transaction's staged writes) must too,
 //! or the other entries reach the query with a value that contradicts
-//! the bound one.
+//! the bound one. Another notebook holds the pinned block as well, so a
+//! read by the value finds that notebook's entry in its range too.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -80,6 +81,15 @@ fn facts() -> Result<Vec<Statement>> {
                 .is(block(at)?),
         );
     }
+    // Another notebook holds the pinned block too, at a key of its own:
+    // a read of the pin's notebook must not answer it.
+    let other: Entity = "notebook:1".parse()?;
+    let member: dialog_corpus::Relation = "doc.block/N00099".parse()?;
+    facts.push(
+        dialog_query::Relation::from(member)
+            .of(other)
+            .is(block(PINNED)?),
+    );
     facts.push(
         dialog_query::the!("doc.pin/block")
             .of(pin.clone())

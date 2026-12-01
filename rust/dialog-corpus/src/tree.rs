@@ -2362,6 +2362,9 @@ mod number_band_tests;
 mod number_semantics_tests;
 
 #[cfg(test)]
+mod keyed_probe_tests;
+
+#[cfg(test)]
 mod selector_range_tests {
     #![allow(unexpected_cfgs)]
     // The dialog_common::test macro requires async test fns; this pure
