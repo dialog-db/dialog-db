@@ -10,6 +10,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
@@ -1376,7 +1377,7 @@ async fn window_read(
 }
 
 /// The entities of the messages at `positions`, sorted.
-fn messages(positions: std::ops::Range<i64>) -> Vec<String> {
+fn messages(positions: Range<i64>) -> Vec<String> {
     let mut entities: Vec<String> = positions.map(|at| format!("message:{at}")).collect();
     entities.sort();
     entities
