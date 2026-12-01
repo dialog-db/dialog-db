@@ -4,7 +4,6 @@ pub mod adornment;
 pub mod affected;
 /// Semi-naive fixpoint evaluation for recursive concepts.
 pub mod fixpoint;
-
 #[cfg(test)]
 mod invariants;
 /// Shared, branch-owned plan cache keyed by (rule identity, adornment).
