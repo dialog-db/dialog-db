@@ -32,6 +32,15 @@ What this changes for you:
   `Mount::new` takes. It also gives each `(ChainId, level)`'s `Repeat`:
   its slot in the enclosing row, the markup of one row, and where each
   `Hole` lands. A plan it cannot place is a `PlaceError`.
+- `live::Drawn` draws each row that names a view by that view: the
+  paged spike's `[:list-row {:subject ?r :data-view ?v}]` opens the view
+  `?v` for `?r` under the row, through a `Resolver` from the view's name
+  to its plan. A frame can now open and close chains under a row
+  (`Broadcast::Open`, `Broadcast::Close`), and `Mount::opened` says
+  which view's chain each one is. A row whose view cannot be opened is
+  `Edit::Unresolved` with a `ViewError`, and the rest is drawn.
+- A row moved out of a row removed in the same frame is moved before
+  that row is removed.
 - `Watched::frame` says a watched view's changes as such frames, after
   each `Watched::poll`. `Watched::snapshot` says every chain whole, for
   a receiver that holds nothing, and `Watched::chains` gives what

@@ -190,6 +190,81 @@ fn it_moves_a_row_between_parents_in_one_frame() -> Result<()> {
     Ok(())
 }
 
+/// A row of one chain moved out of a parent of another chain removed in
+/// the same frame, into a parent inserted in it: a row's view drawn
+/// under a list row whose key changed. The new parent is inserted, the
+/// row moved, and only then is the old parent removed, so the row is
+/// there to move.
+#[dialog_common::test]
+fn it_moves_a_row_out_of_a_parent_removed_in_the_same_frame() -> Result<()> {
+    let mut mount = sibling_chains()?;
+    let mut log = TextLog::default();
+    log.apply(&mount.apply(vec![
+        snapshot(
+            "cards",
+            0,
+            vec![row("t1", &[("title", "Buy milk")], vec![])],
+        ),
+        snapshot(
+            "bold",
+            0,
+            vec![row("t1", &[], vec![row("ann", &[("n", "Ann")], vec![])])],
+        ),
+        snapshot("italic", 0, vec![]),
+    ])?)?;
+    let edits = mount.apply(vec![
+        batch(
+            "cards",
+            0,
+            vec![
+                retracted(&[], "t1"),
+                asserted(&[], row("t2", &[("title", "Buy milk")], vec![])),
+            ],
+        ),
+        batch(
+            "bold",
+            0,
+            vec![
+                retracted(&["t1"], "ann"),
+                asserted(&["t2"], row("ann", &[("n", "Ann")], vec![])),
+            ],
+        ),
+    ])?;
+    let at = |card: &str, chain: usize, name: &str| -> Path {
+        vec![
+            Step {
+                chain: 0,
+                key: key(card),
+            },
+            Step {
+                chain,
+                key: key(name),
+            },
+        ]
+    };
+    assert_eq!(
+        edits,
+        [
+            Edit::Insert {
+                path: path(0, &["t2"]),
+                after: None,
+                holes: holes(&[("title", "Buy milk")]),
+            },
+            Edit::Move {
+                from: at("t1", 1, "ann"),
+                to: at("t2", 1, "ann"),
+                after: None,
+            },
+            Edit::Remove {
+                path: path(0, &["t1"]),
+            },
+        ]
+    );
+    log.apply(&edits)?;
+    assert_eq!(log.render(), "t2 {title: Buy milk}\n  ann {n: Ann}\n");
+    Ok(())
+}
+
 /// What differs under a moved row is edited at its new path, after the
 /// move.
 #[dialog_common::test]

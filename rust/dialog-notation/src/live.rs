@@ -58,10 +58,13 @@ use dialog_search_tree::nodes;
 use crate::select::Selection;
 use crate::syntax::Syntax;
 use crate::view::levels::Levels;
+
+mod drawn;
 use crate::view::mount::{Chain, Frame};
 use crate::view::plan::{FoldedCount, Plan};
 use crate::view::tree::{Change, Counts, Maintainer, Patch, Rendered, Row};
 use crate::{Error, Query};
+pub use drawn::{Drawn, Resolver};
 
 /// What a subscription of a branch reads through: the env every poll is
 /// given, as [`Subscription::poll`] takes it.
@@ -884,6 +887,11 @@ impl Watched {
     /// receiver that holds nothing, or is out of date, is sent.
     pub fn snapshot(&mut self) -> Result<Frame, LiveError> {
         Ok(self.levels()?.snapshot())
+    }
+
+    /// Every row the last frame said that names a view to draw it by.
+    pub(crate) fn named(&self) -> Vec<crate::view::levels::Named> {
+        self.levels.as_ref().map(Levels::named).unwrap_or_default()
     }
 
     fn levels(&mut self) -> Result<&mut Levels, LiveError> {

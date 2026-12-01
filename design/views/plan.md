@@ -184,8 +184,27 @@ per target. No step is built yet.
   - **Facets and the policy move, on hold, 2026-12-01 (night).** The
     maintainer: "I'm not sure I love your facet example either". The
     built commit `2bf5be0` is reverted; see [facets](facets.md).
-  - Next: (c) a row drawn by the view it names, needed under any facet
-    design, then the DOM applier's input test.
+  - **(c) A row drawn by the view it names, done 2026-12-01.**
+    `rust/dialog-notation/src/live/drawn.rs` (`Drawn`):
+    - For each row whose markup names a view, it opens that view for the
+      row's subject and says its chains as chains opened under the row
+      (`Broadcast::Open`, with `Opened { view, inner, offset }` for the
+      applier to find the view's `Places`).
+    - A row that leaves closes them (`Broadcast::Close`) and drops the
+      view's subscription.
+    - A row whose view cannot be opened is `Edit::Unresolved` with a
+      `ViewError`, and the rest is drawn.
+    - How a row names its view is one function (`names` in
+      `view/levels.rs`; today the spike's `subject` and `data-view`
+      attributes). What a name stands for is the embedder's `Resolver`,
+      where a facet rule can slot in.
+
+    Tests: `rust/dialog-notation/tests/drawn.rs`. They found a mount bug,
+    now fixed and pinned in `tests/mount.rs`
+    (`it_moves_a_row_out_of_a_parent_removed_in_the_same_frame`): a row
+    moved out of a row removed in the same frame is moved before the
+    removal.
+  - Next: the DOM applier's input test.
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
   `ec7232214`, not pushed yet): a nested fold is one chain, with at most
