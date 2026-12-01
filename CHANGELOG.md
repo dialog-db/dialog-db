@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A rule binding an optional field to a variable used once is stored as the rule it is
 
+[#921](https://github.com/dialog-db/dialog-db/pull/921)
+
 #893 spelled a body variable used once as a blank in a rule's identity,
 and the body stores that spelling. A concept premise drops an optional
 field it binds to a blank, so a premise binding an optional field to a

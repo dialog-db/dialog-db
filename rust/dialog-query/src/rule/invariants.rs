@@ -413,9 +413,26 @@ fn concept_body(fields: [(&str, bool, Binding); 2], unless: bool) -> Vec<Premise
 /// a blank or not at all, asserted or under `unless`, is stored as the
 /// rule it is: as a deductive rule, and as an inductive rule asserting
 /// and retracting its head. Under `unless` a variable nothing else binds
-/// is refused, whatever field it binds, as every rule kind refuses it.
+/// is refused, whatever field it binds, as every rule kind refuses it. A
+/// concept of two optional fields is no concept, so no rule applies one.
 #[dialog_common::test]
 fn every_rule_applying_a_concept_of_optional_fields_is_stored_as_the_rule_it_is() {
+    let optional = |descriptor| {
+        ConceptFieldDescriptor::optional(AttributeDescriptor::new(
+            descriptor,
+            "",
+            Cardinality::One,
+            Some(Type::String),
+        ))
+    };
+    let only_optional = ConceptDescriptor::try_from(vec![
+        ("a".to_string(), optional(the!("probe/a"))),
+        ("b".to_string(), optional(the!("probe/b"))),
+    ]);
+    assert!(
+        matches!(only_optional, Err(TypeError::EmptyConcept)),
+        "a concept of optional fields alone is refused: {only_optional:?}"
+    );
     let bindings = [Binding::Once, Binding::Again, Binding::Blank, Binding::Out];
     for (a, b) in [(false, false), (false, true), (true, false)] {
         for first in bindings {
