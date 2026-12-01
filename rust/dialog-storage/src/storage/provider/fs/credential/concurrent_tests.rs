@@ -41,6 +41,7 @@ type Torn = Vec<String>;
 /// own on `location`, until the writer has made its rounds.
 fn race<W, R>(location: StorageLocation, writer: W, reader: R) -> Torn
 where
+    // bare-send-ok: native-only, each closure moves to its own OS thread through thread::spawn
     W: Fn(FileSystem, usize) -> futures_util::future::BoxFuture<'static, ()> + Send + 'static,
     R: Fn(FileSystem) -> futures_util::future::BoxFuture<'static, Option<String>> + Send + 'static,
 {
