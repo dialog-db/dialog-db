@@ -75,6 +75,7 @@ use std::future::Future;
 use std::mem;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
+use dialog_corpus::{Changes, Statement};
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::attribute::query::only::AttributeQueryOnly;
 use dialog_query::error::EvaluationError;
@@ -292,6 +293,39 @@ impl Stack {
     }
 }
 
+impl<G, Q, I> FoldSubscription<G, Q, I>
+where
+    G: Application,
+    Q: Application,
+    I: FoldInput<Q::Conclusion>,
+{
+    /// This fold with `statement` laid over every evaluation of its
+    /// queries, at every level of a nested fold, as
+    /// [`Subscription::with`] lays one over a subscription: a deductive
+    /// rule laid so derives what any level reads, and is written nowhere.
+    /// Chainable. Laid after a poll, each query below evaluates afresh at
+    /// the next poll and answers the change the statement makes, which
+    /// the fold folds as it folds any other.
+    ///
+    /// A fold subscription is identified by its fold and what is laid
+    /// over it, as a [`Subscription`] is by its query and what is laid
+    /// ([`Subscription::identity`]): two fold subscriptions of one fold
+    /// with different statements laid are different standing queries.
+    pub fn with<S: Statement>(self, statement: S) -> Self {
+        let mut laid = Changes::new();
+        statement.assert(&mut laid);
+        self.laid_over(laid)
+    }
+
+    /// This fold with `laid` laid over its groups query and every level
+    /// of its inputs.
+    fn laid_over(mut self, laid: Changes) -> Self {
+        self.groups = self.groups.with(laid.clone());
+        self.inputs = self.inputs.lay(laid);
+        self
+    }
+}
+
 impl<G: Application, Q: Application, I> FoldSubscription<G, Q, I> {
     fn new(groups: Subscription<G>, inputs: I, fold: Fold<G, Q>) -> Self {
         let afresh = fold
@@ -401,6 +435,12 @@ pub trait FoldInput<C>: sealed::Sealed + ConditionalSend {
     fn rows_built(&self) -> usize {
         0
     }
+
+    /// This source with `laid` laid over every evaluation of it, at
+    /// every level below.
+    fn lay(self, laid: Changes) -> Self
+    where
+        Self: Sized;
 }
 
 impl<Q> FoldInput<Q::Conclusion> for Subscription<Q>
@@ -422,6 +462,10 @@ where
 
     fn maintenances(&self) -> usize {
         self.maintenances()
+    }
+
+    fn lay(self, laid: Changes) -> Self {
+        self.with(laid)
     }
 }
 
@@ -468,6 +512,10 @@ where
 
     fn rows_built(&self) -> usize {
         self.built()
+    }
+
+    fn lay(self, laid: Changes) -> Self {
+        self.laid_over(laid)
     }
 }
 
