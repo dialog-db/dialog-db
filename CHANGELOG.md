@@ -2305,7 +2305,11 @@ and names the rule.
 
 - A rule body in format 4 or 5 read strictly: one holding a key this
   release does not know is `Undecodable`. 0.5.0 wrote format 3, which
-  reads as it did, and `Branch::upgrade_rules` migrates it.
+  reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased
+  builds between 0.5.0 and #932 wrote, for a premise leaving an optional
+  field blank, a format 4 or 5 body that still binds the field: it is
+  refused as `Undecodable`, `upgrade_rules` reports it undecodable, and
+  its rule has to be installed again.
 - An entity holding whitespace or a control character: nothing stored is
   rewritten. A claim another writer stored with one, as its entity or as
   its entity value, is passed over by every read of this release, where

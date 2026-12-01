@@ -646,3 +646,103 @@ async fn it_upgrades_a_release_rule_binding_an_optional_field_on_a_filesystem_br
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     upgraded_scenario(&session, &peer).await
 }
+
+/// The body an unreleased build between 0.5.0 and #932 wrote for a rule
+/// whose premise left an optional field blank, in `format`: the field
+/// gone from the premise's concept, its blank's binding kept.
+fn interim_blank_body(format: u64) -> Result<Vec<u8>> {
+    #[derive(serde::Serialize)]
+    struct Envelope {
+        format: u64,
+        rule: Json,
+    }
+    Ok(serde_ipld_dagcbor::to_vec(&Envelope {
+        format,
+        rule: json!({
+            "deduce": { "with": { "~0": { "as": "text:", "the": "account.view/name" } } },
+            "when": [{
+                "assert": { "with": { "#0": { "as": "text:", "the": "account/name" } } },
+                "where": {
+                    "#0": { "?": { "name": "~0" } },
+                    "retired-at": { "?": {} },
+                    "this": { "?": { "name": "this" } }
+                }
+            }]
+        }),
+    })?)
+}
+
+/// A body in format 4 or 5 that binds a name its concept does not have,
+/// as unreleased builds between 0.5.0 and #932 wrote for a premise that
+/// left an optional field blank, is read strictly and is no rule here:
+/// it is judged undecodable, the binding named, derives nothing, and
+/// `upgrade_rules` reports it undecodable and leaves it. Its rule has to
+/// be installed again. Only the earlier formats, which 0.5.0 wrote, are
+/// read with such a binding taken as absent.
+async fn interim_blank_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    use crate::rules::error::{RuleError, judge};
+    for format in [4, 5] {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        seed(&branch, session).await?;
+        let body = interim_blank_body(format)?;
+        let entity = Entity::new()?;
+        let judged = judge(&entity, &body);
+        assert!(
+            matches!(
+                &judged,
+                Err(RuleError::Undecodable { reason }) if reason.contains("unknown field `retired-at`")
+            ),
+            "format {format}: judged undecodable, the binding named: {judged:?}"
+        );
+        let mut changes = Changes::new();
+        AttributeStatement {
+            the: Relation::from(source_attr()),
+            of: entity.clone(),
+            is: Value::Bytes(body),
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+        arrive(&branch, session, changes).await?;
+        branch.refresh(session).await?;
+        assert_eq!(
+            viewed(&repo, session).await?,
+            Vec::<Value>::new(),
+            "format {format}: the body derives nothing"
+        );
+        let upgraded = branch.upgrade_rules().perform(session).await?;
+        assert_eq!(
+            upgraded.undecodable,
+            vec![entity.clone()],
+            "format {format}: reported undecodable: {upgraded:?}"
+        );
+        assert!(
+            upgraded.reinstalled.is_empty() && upgraded.rewritten.is_empty(),
+            "format {format}: left as it is: {upgraded:?}"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_an_interim_body_binding_a_field_its_concept_lacks_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    interim_blank_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_refuses_an_interim_body_binding_a_field_its_concept_lacks_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_an_interim_body_binding_a_field_its_concept_lacks_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    interim_blank_scenario(&session, &peer).await
+}

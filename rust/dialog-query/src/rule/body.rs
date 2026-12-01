@@ -48,6 +48,21 @@
 //! rule whose constants exceed that is refused when it compiles (see
 //! [`TypeError::UnencodableConstant`](crate::error::TypeError::UnencodableConstant)),
 //! never when it is stored.
+//!
+//! How a body is read depends on its format, and the deserializers deep
+//! in a descriptor (a concept application, a proposition, a term) learn
+//! it from two thread-locals rather than from an argument serde cannot
+//! pass: `EARLIER`, set while a body in a format before 4 is read, and
+//! `IGNORED`, which collects the keys a strict read of a format 4 or 5
+//! body skipped. Each is set only around one synchronous decode, in
+//! [`decode_stamped`], and restored to what it held before when that
+//! decode returns, an error included. A decode holds no await, so
+//! neither is ever held across one, and a task that moves between
+//! threads finds them as they were. A panic inside the decode would
+//! unwind past the restore and leave the flag set on that thread, so a
+//! later decode there would read a body as the wrong format; serde and
+//! the descriptors' decoders return errors rather than panic, and no
+//! guard is kept.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
