@@ -196,8 +196,10 @@ pub enum Did {
     Retracted(ConceptStatement),
     /// A command issued.
     Issued(ConceptStatement),
-    /// What was installed, and the entity it is stored under: `None`
-    /// for a rule Dialog-DB gives no identity, which the commit refuses.
+    /// What was installed, and the entity it is stored under. Always
+    /// given: every rule that compiles has an identity since main's
+    /// "`this()` and `encode()` are total". The `Option` stays so a match
+    /// on it does not change.
     Installed(Installation, Option<Entity>),
     /// A write's premises read. Each match follows as the
     /// [`Asserted`](Did::Asserted) or [`Retracted`](Did::Retracted) it
@@ -323,11 +325,11 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
             }
             // A rule is kept on the branch, one that holds a struct too.
             Step::Deduce(rule) => {
-                did.push(Did::Installed(Installation::Deduction, rule.try_this()));
+                did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
                 transaction.assert((**rule).clone())
             }
             Step::Induce(rule) => {
-                did.push(Did::Installed(Installation::Induction, rule.try_this()));
+                did.push(Did::Installed(Installation::Induction, Some(rule.this())));
                 transaction.assert((**rule).clone())
             }
             Step::Transient(concept) => {

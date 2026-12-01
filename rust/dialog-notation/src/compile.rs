@@ -1036,11 +1036,10 @@ fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     };
     // What a rule says it is for is a fact about the rule, kept beside
     // it: Dialog-DB leaves a description out of what a rule is and out
-    // of what it stores of one. A rule with no entity has none to say
-    // it of.
+    // of what it stores of one.
     let kept = steps.iter().find_map(|step| match step {
-        Step::Deduce(rule) => rule.try_this(),
-        Step::Induce(rule) => rule.try_this(),
+        Step::Deduce(rule) => Some(rule.this()),
+        Step::Induce(rule) => Some(rule.this()),
         _ => None,
     });
     if let (Some(description), Some(entity)) = (&rule.description, kept) {
