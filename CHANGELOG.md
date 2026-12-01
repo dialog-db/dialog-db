@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### A comparison with a constant narrows a concept's scan whatever order the rule lists its premises in
+
+Fixes what [#924](https://github.com/dialog-db/dialog-db/pull/924)
+shipped.
+
+#924's narrowing took effect only when the rule's stored premise order
+happened to put the ranged concept first. With nothing bound, the ranged
+concept and the one beside it both cost a scan of a whole attribute, and
+the planner took whichever the canonical spelling listed first; that
+order follows the rule's whole encoding, its attribute names and its
+constants included. Listed second, the ranged concept was looked up once
+for each row of the other's whole scan, and its range was never read. A
+concept whose field takes a range that a comparison with a constant
+proves now costs a range scan, so it is planned first. The rows a query
+answers do not change.
+
+What this changes for you:
+
+- A window of 50 positions with constant bounds, over messages that
+  each hold a position and a body, reads 150 rows under every
+  namespace. Before, it read 150 or 1,024 rows over 512 messages, and
+  150 or 20,000 over 10,000, depending on the names of its attributes.
+- A rule that compares nothing with a constant plans as before.
+- The planner cannot see that a rule derives a concept, so a derived
+  field costs as narrowed though no range reaches its rows, as every
+  concept estimate already prices a scan a derived concept lacks; its
+  answers do not change.
+
+Why: whether a window paid for 50 rows or for its whole list should not
+follow the names of its attributes.
+
 ### A credential, site secret or certificate read while another opener saves it is absent or whole
 
 [#929](https://github.com/dialog-db/dialog-db/pull/929)
