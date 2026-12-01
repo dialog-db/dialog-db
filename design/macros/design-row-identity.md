@@ -391,3 +391,101 @@ is correct.
    lowering that derives the entity from (`?x`, `display`) and carries
    `?x` as a field. It is refused if the engine rejects that head or if
    a read by `thing:a` misses rows.
+
+## A query as a rule with a directive head (report only, 2026-12-01)
+
+The maintainer asked whether a query should take the shape of the head
+directives the notation already has, `(rule (assert (todo ?i title: ?t)) …)`,
+that is `(rule (query (todo ?i title: ?t)) …)`. Answered from the code at
+`d7f215eea`; nothing built.
+
+### The head directives today
+
+A rule's head is either bare or under one directive. From
+`primitive.rs` (`Head`), `expand.rs` (`HEAD_WORDS`, `DIRECTIVES`) and
+`src/prelude.clj`:
+
+| head | what it means | what it compiles to |
+|---|---|---|
+| bare, `(todo/open ?t)` | derives: the relation holds while the premises do, and every rule reads it | `Step::Deduce`, a stored deductive rule |
+| bare, of a command's relation | issues: the command holds for the next tick only | `Step::Transient` and `Step::Induce` (`Head::Hold`) |
+| `(assert …)` | writes: on a match the facts are written and stay until retracted | `Step::Induce`, a stored inductive rule (`Head::Assert`); of a command's relation, `Head::Hold` as above |
+| `(retract …)` | takes facts back on a match | `Step::Induce` (`Head::Retract`) |
+| `(report …)` | the row is part of this document's answer | `Step::Query`: one read selected directly, or a rule deriving the report's own relation, named by the rule's site, laid over that one read; never stored (`compile.rs`, `report`) |
+| `(syntax …)` | a rule about the notation: where its pattern matches, the form expands to the template | kept by the expander; `concept`, `select` and the command concept are such rules (`prelude.clj`) |
+| `(warning …)` | a rule about the notation that says something of a form without refusing it | kept by the expander; a diagnostic |
+
+`select` is prelude sugar for `(rule (report ?head) premise …)`
+(`prelude.clj`, the first two rules). So the shape the maintainer asks
+for exists, under the name `report`: an anonymous ask.
+
+### What separates `(query …)` from `(rule (report …))` today
+
+- **Naming.** A report is anonymous; its relation is named by the rule's
+  site and is read only by the ask that wrote it. A query is named, kept
+  in `Expander::queries` (now its union of definitions), and called by
+  other queries and asked by `select`.
+- **When it compiles.** A report compiles at once to one `Step::Query`. A
+  query compiles to nothing where it is defined. At each `select` it is
+  given the ask's constants, analyzed with every query it reaches, and
+  lowered into `report` rules of `query.row`, one per part (`reported`,
+  `expand/query.rs`). Those rules are laid over that read and stored
+  nowhere.
+- **Folds.** A report has none. A query collects, `(distinct ?x)`, and
+  `count`. The notation folds in memory or lowers to the engine's `Fold`
+  (`Selection::fold`, `select.rs`). A fold in a stored deductive rule is
+  refused (`ReduceInOpenRule`).
+- **Shapes and calls.** A query's `(is ?x {…})` and its calls of other
+  queries are put together in memory by `Selection::answer`, outside the
+  engine.
+- **Storage.** A query gives no step to `stage`: no stored form, no
+  identity, no upgrade (divergence 5).
+
+### What `(query (name …) body)` as a stored rule would take
+
+For the definition to be prelude sugar for a rule with a directive head,
+compiled once and stored as a rule is:
+
+1. **A named relation, called by name.** The head's relation is the
+   query's name, not the rule's site, so a call is a read of it. The
+   notation already reports several definitions under one part
+   (`parted`), so this is a change of naming, not of mechanism.
+2. **Compiled once, stored.** The lowering into `report` rules runs at
+   definition rather than at each ask, and the rules are staged as
+   `Step::Deduce`. That gives a stored form, identity and upgrade through
+   the general path. What an ask gives by value is then a binding of the
+   read, through the adornment (`ConceptRules::plan`), not a rewrite of
+   the tree. This is where reading 5 (inputs) has to land first.
+3. **What must stay special:**
+   - **A fold in the body.** The engine refuses one in a stored
+     deductive rule, for assertability (`ReduceInOpenRule`). A stored
+     query needs the engine to admit a fold in a rule whose relation is
+     derived-only. This is the contradiction recorded under reading 3.
+   - **Shapes and joins of calls.** These are evaluated in memory today.
+     A stored rule needs them in the engine: a record built from
+     bindings, and a call as a premise.
+   - **Inputs bound by the asker.** A head term no premise binds must be
+     accepted at compile and required at plan time.
+   - **Reading among terminal rules.** Acyclic today, refused by
+     `reach`. Under reading 4, quarantined as rules are.
+   - **Views.** The layer plan reads one definition of each query
+     (`Plan::of`), and a union is refused until it is laid out.
+
+### Which word
+
+`report` already means "the row is part of this document's answer". It
+is per document, anonymous, and read by nothing else. A query
+definition is a relation other definitions read. Reusing `report` for
+it would give one word two lifetimes: the ask's and the definition's.
+
+Recommendation, mine: no directive for a query definition at all.
+Under reading 3, a query is a rule whose relation cannot be asserted:
+no concept maps it to associations. That is a property of the relation,
+not of the rule's head. So `(query (todo/card ?t is: ?c) body)` would be
+sugar for `(rule (todo/card ?t is: ?c) body)` over a relation no concept
+declares, made derived-only by that absence. `report` stays the ask, as
+`select` writes it. This is an opinion; the maintainer decides. The
+evidence for it is that the table above already separates heads by what
+happens to their facts (held, written, taken back, answered, expanded),
+and a query's facts are held while the premises do: the bare head's
+row.
