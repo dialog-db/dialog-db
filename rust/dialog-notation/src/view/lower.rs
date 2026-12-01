@@ -217,22 +217,41 @@ pub fn level_query(
         // A rule reports its row as one record, `{c0 ?a c1 ?b …}`, each
         // `cN` its own variable for the column at N.
         Some(rule) => {
-            let record = rule
+            // Only the record of exactly the layer's columns, bound to
+            // the rule's own `c0`: any other shape, or two of them, is
+            // refused, never guessed at.
+            let mut wanted: Vec<Value> = (0..columns.len())
+                .map(|at| data::text(format!("c{at}")))
+                .collect();
+            wanted.sort_by_key(|key| format!("{key:?}"));
+            let records: Vec<&MapPattern> = rule
                 .analysis()
                 .premises()
-                .find_map(|premise| match premise {
+                .filter_map(|premise| match premise {
                     Premise::Assert(Proposition::Constraint(Constraint::Equality(Equality {
                         this: Pattern::Map(map),
-                        ..
-                    }))) if map
-                        .entries()
-                        .first()
-                        .is_some_and(|(key, _)| *key == data::text("c0")) =>
-                    {
-                        Some(map.clone())
+                        is: Pattern::Term(is),
+                    }))) if is.name() == Some("c0") => {
+                        let mut held: Vec<Value> =
+                            map.entries().iter().map(|(key, _)| key.clone()).collect();
+                        held.sort_by_key(|key| format!("{key:?}"));
+                        (held == wanted).then_some(map)
                     }
                     _ => None,
-                });
+                })
+                .collect();
+            let record = match records.as_slice() {
+                [one] => Some((*one).clone()),
+                [] if columns.is_empty() => None,
+                found => {
+                    return Err(Error::Refused(format!(
+                        "layer {layer} of the view {} reports its row as {} records of its \
+                         columns, where a level reads one",
+                        plan.name,
+                        found.len()
+                    )));
+                }
+            };
             let bound = (0..columns.len())
                 .map(|at| {
                     record.as_ref().and_then(|map| {
