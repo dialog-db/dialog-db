@@ -1605,3 +1605,89 @@ async fn it_names_a_level_subscription_by_its_fold_and_what_is_laid() -> anyhow:
     );
     Ok(())
 }
+
+/// The title hole of the card `card` under the notebook `notebook` in
+/// what `replica` holds.
+fn held_title(replica: &LevelReplica, notebook: &Entity, card: &Entity) -> anyhow::Result<Value> {
+    for (key, row) in replica.rows() {
+        if value_of(key, "notebook")? != Value::Entity(notebook.clone()) {
+            continue;
+        }
+        for (key, held) in &row.children {
+            if value_of(key, "t")? == Value::Entity(card.clone()) {
+                return held
+                    .holes
+                    .get("title")
+                    .cloned()
+                    .flatten()
+                    .ok_or_else(|| anyhow::anyhow!("a card with no title"));
+            }
+        }
+    }
+    anyhow::bail!("{card} is not held under {notebook}")
+}
+
+/// Two chains of one view polled one after the other, with a commit
+/// landing between the two polls: the round's stamp moves, so the round
+/// is not a frame; polling both again, the next round begins and ends at
+/// one stamp, and what both rounds broadcast, applied per chain in
+/// order, is the commit everywhere.
+#[dialog_common::test]
+async fn it_completes_a_frame_when_a_commit_lands_between_two_chains() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, work) = (entity("home")?, entity("work")?);
+    let one = entity("one")?;
+    let mut seed = Changes::new();
+    authored_seed(&mut seed, &home, &work)?;
+    commit(&branch, &operator, seed).await?;
+    let mut tags = branch.subscribe_levels(notebooks()?);
+    let mut bylines = branch.subscribe_levels(authored()?);
+    let mut tags_replica = mirror_of!(tags, &operator);
+    let mut bylines_replica = mirror_of!(bylines, &operator);
+
+    let before = tags.stamp();
+    let mut frame = Vec::new();
+    frame.push((0, tags.poll(&operator).await?));
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("todo/title")
+                .of(one.clone())
+                .is("One".to_string())
+                .retract(changes);
+            the!("todo/title")
+                .of(one.clone())
+                .is("Uno".to_string())
+                .assert(changes);
+        }),
+    )
+    .await?;
+    frame.push((1, bylines.poll(&operator).await?));
+    let after = tags.stamp();
+    assert_ne!(before, after, "a commit landed during the round");
+    assert!(
+        frame[0].1.is_none(),
+        "the first chain read before the commit"
+    );
+    assert!(frame[1].1.is_some(), "the second chain read after it");
+
+    let before = tags.stamp();
+    frame.push((0, tags.poll(&operator).await?));
+    frame.push((1, bylines.poll(&operator).await?));
+    assert_eq!(before, tags.stamp(), "the second round reads one state");
+    assert_eq!(bylines.stamp(), tags.stamp());
+
+    for (chain, broadcast) in frame {
+        if let Some(broadcast) = broadcast {
+            match chain {
+                0 => tags_replica.apply(broadcast)?,
+                _ => bylines_replica.apply(broadcast)?,
+            }
+        }
+    }
+    for replica in [&tags_replica, &bylines_replica] {
+        assert_eq!(held_title(replica, &home, &one)?, text("Uno"));
+    }
+    Ok(())
+}

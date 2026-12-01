@@ -29,6 +29,23 @@
 //! the projection of the level below more than once collects one child
 //! level, and its rows' children are that level's rows, once.
 //!
+//! # Frames
+//!
+//! A view is often several level subscriptions over one branch, one per
+//! chain, made the same way (all over the branch, or all over one
+//! stack), so they read through one stamp. Each poll reads what stands at its start, and nothing pins
+//! several subscriptions to one state, so a commit that lands while a
+//! caller polls them one after another is seen by some and not others.
+//! To hand back everything a commit changed across them as one frame,
+//! the caller takes [`LevelSubscription::stamp`] of one of them, polls
+//! every one, and takes the stamp again: unmoved, every poll read the
+//! one state it names, and the broadcasts of that round are a frame.
+//! Moved, it keeps those broadcasts and polls every subscription again,
+//! adding what each broadcasts, until a round begins and ends at one
+//! stamp; each chain's broadcasts in the frame apply in order. A
+//! level subscription's own levels read one state the same way, each
+//! poll polling them again while a level's stamp moves.
+//!
 //! # Changes
 //!
 //! A broadcast is a [`LevelSnapshot`] of every row, or a [`LevelBatch`] of
@@ -127,7 +144,7 @@ use dialog_query::types::Any;
 use dialog_query::{Conclusion, Fold, FoldConclusion, QueryHash, Term};
 use serde::Serialize;
 
-use super::super::laid_writes;
+use super::super::{ReadStamp, laid_writes};
 use super::{FoldInput, FoldSubscription, NestedFoldSubscription, Standing};
 use crate::{Branch, OpenStackEnv, Stack};
 
@@ -995,6 +1012,14 @@ where
             self.reseed = true;
         }
         self
+    }
+
+    /// Where everything this subscription reads stands now: what a
+    /// caller holding several level subscriptions of one view compares
+    /// around polling them all, to hand back their batches as one frame
+    /// (see the [module docs](self)).
+    pub fn stamp(&self) -> ReadStamp {
+        self.standing.groups.stamp()
     }
 
     /// The name of the subscription: the [`QueryHash`] of its nested

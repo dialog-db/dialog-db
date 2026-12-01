@@ -770,10 +770,14 @@ type EvaluationFuture<'a, T> =
 #[cfg(target_arch = "wasm32")]
 type EvaluationFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, EvaluationError>> + 'a>>;
 
-/// Where everything a subscription reads stands at one moment
-/// ([`Subscription::stamp`]).
+/// Where everything a subscription reads stands at one moment: the
+/// branch's head, its session overlay's sequence, and through a stack
+/// each memory layer's sequence and each durable layer's head. A poll
+/// reads what stands at its start, so polls that all begin while one
+/// stamp stands, with it still standing after the last, read one state
+/// (see [`LevelSubscription::stamp`]).
 #[derive(Clone, Debug, PartialEq)]
-struct Stamp {
+pub struct ReadStamp {
     revision: Option<Revision>,
     overlay: u64,
     memories: Vec<u64>,
@@ -972,8 +976,8 @@ where
     /// A poll pins what it reads at what it finds at its start, so two
     /// polls that begin at one stamp, with the stamp unmoved after both,
     /// read one state.
-    fn stamp(&self) -> Stamp {
-        Stamp {
+    fn stamp(&self) -> ReadStamp {
+        ReadStamp {
             revision: self.branch.revision(),
             overlay: self.branch.overlay().revision().sequence,
             memories: self.memory_sequences_now(),
