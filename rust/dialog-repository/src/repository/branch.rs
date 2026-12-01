@@ -128,6 +128,8 @@ mod head_type_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
+mod keyed_probe_tests;
+#[cfg(test)]
 mod pattern_rule_tests;
 #[cfg(all(
     test,
