@@ -1,0 +1,87 @@
+production files scanned: 751
+    5  Entity::new() (random did:key)
+         dialog-corpus/src/history/invariants.rs:67
+         dialog-corpus/src/history/invariants.rs:149
+         dialog-corpus/src/history/invariants.rs:220
+         dialog-repository/src/repository/branch/commit.rs:573
+         dialog-query/src/concept/descriptor.rs:703
+    1  Uri::unique() (random did:key)
+         dialog-capability/src/identity/entity.rs:133
+    5  Entity::from_blob (asset:)
+         dialog-corpus/src/blob_index.rs:327
+         dialog-corpus/src/model/asset.rs:87
+         dialog-repository/src/repository/branch/delegation.rs:296
+         dialog-repository/src/repository/branch/delegation.rs:398
+         dialog-query/src/resolver.rs:653
+    1  Entity::from_legacy_blob (blob:)
+         dialog-repository/src/repository/branch/delegation.rs:399
+    2  Entity::from_node (node:)
+         dialog-repository/src/repository/branch/metadata.rs:104
+         dialog-query/src/resolver.rs:647
+    4  hashed_uri(prefix, hash)
+         dialog-capability/src/identity/entity.rs:193
+         dialog-capability/src/identity/entity.rs:215
+         dialog-capability/src/history/version.rs:110
+         dialog-capability/src/history/version.rs:119
+   17  did:key literal
+         dialog-peer-iroh/src/site/address.rs:68
+         dialog-peer-iroh/src/site/address.rs:141
+         dialog-repository/src/schema.rs:78
+         dialog-credentials/src/es256/verifier.rs:35
+         dialog-credentials/src/ed25519/verifier.rs:40
+         dialog-credentials/src/ed25519/verifier.rs:123
+         dialog-did-web/src/document.rs:297
+         dialog-did-web/src/document.rs:371
+         dialog-did-web/src/resolver.rs:83
+         dialog-capability/src/identity/uri.rs:98
+         dialog-capability/src/history/version.rs:19
+         dialog-capability/src/history/principal.rs:53
+    1  blake3: literal
+         dialog-corpus/src/history/revision.rs:128
+    1  revision: literal
+         dialog-capability/src/history/version.rs:16
+
+scheme prefixes in format!(...) or "...".parse() in production code:
+   68  id:   e.g. dialog-perf/src/env.rs:291, dialog-perf/src/scenario/rule.rs:378, dialog-repository/src/repository/branch/transaction/invariants.rs:120, dialog-repository/src/repository/branch/transaction/invariants.rs:181
+   12  did:   e.g. dialog-peer-iroh/src/site/address.rs:68, dialog-perf/src/scenario/member.rs:165, dialog-repository/src/schema.rs:78, dialog-repository/src/repository/peer.rs:519
+   10  file:   e.g. dialog-repository/src/repository/peer.rs:573, dialog-repository/src/repository/peer.rs:576, dialog-repository/src/repository/peer.rs:577, dialog-repository/src/repository/peer.rs:578
+    9  doc:   e.g. dialog-repository/src/repository/branch/integration_tests/races.rs:322, dialog-repository/src/repository/branch/integration_tests/races.rs:322, dialog-repository/src/repository/branch/integration_tests/races.rs:581, dialog-repository/src/repository/branch/transaction/pick_migration.rs:227
+    8  rule:   e.g. dialog-repository/src/repository/branch/transaction/pick_migration.rs:541, dialog-repository/src/repository/branch/transaction/pick_migration.rs:542, dialog-repository/src/repository/branch/transaction/pick_migration.rs:543, dialog-repository/src/repository/branch/transaction/pick_migration.rs:689
+    6  identify:   e.g. dialog-repository/src/repository/branch/subscription.rs:1322, dialog-repository/src/repository/branch/subscription.rs:1418, dialog-repository/src/repository/branch/subscription.rs:1540, dialog-repository/src/repository/branch/subscription.rs:1605
+    6  ws:   e.g. dialog-remote-ucan/src/socket/client.rs:777, dialog-remote-ucan/src/socket/client.rs:812, dialog-remote-ucan/src/socket/client.rs:875, dialog-remote-ucan/src/socket/client.rs:926
+    4  origin:   e.g. dialog-corpus/src/inspect.rs:612, dialog-corpus/src/inspect.rs:649, dialog-corpus/src/inspect.rs:729, dialog-corpus/src/inspect.rs:754
+    4  user:   e.g. dialog-repository/src/repository/branch/read_amplification.rs:95, dialog-repository/src/repository/branch/read_amplification.rs:840, dialog-repository/src/repository/branch/read_amplification.rs:1447, dialog-baseline/src/se.rs:193
+    4  http:   e.g. wbg-pool/src/daemon.rs:247, wbg-pool/src/daemon/server.rs:194, wbg-pool/src/daemon/server.rs:225, dialog-remote-s3/src/s3/provider/archive.rs:97
+    4  bug:   e.g. dialog-soak/src/join.rs:145, dialog-soak/src/join.rs:480, dialog-soak/src/catchup.rs:117, dialog-soak/src/writer.rs:57
+    3  member:   e.g. dialog-soak/src/join.rs:167, dialog-soak/src/join.rs:202, dialog-soak/src/join.rs:272
+    2  record:   e.g. dialog-corpus/src/inspect.rs:517, dialog-corpus/src/model/value.rs:646
+    2  blob:   e.g. dialog-corpus/src/inspect.rs:658, dialog-corpus/src/inspect.rs:760
+    2  entity:   e.g. dialog-corpus/src/model/value.rs:640, dialog-baseline/src/lib.rs:86
+    2  triangle:   e.g. dialog-repository/src/repository/branch/read_amplification.rs:361, dialog-repository/src/repository/branch/read_amplification.rs:382
+    2  job:   e.g. dialog-repository/src/repository/branch/transaction/pick_migration.rs:258, dialog-repository/src/repository/branch/transaction/pick_migration.rs:330
+    2  post:   e.g. dialog-baseline/src/se.rs:184, dialog-baseline/src/se.rs:219
+    2  on:   e.g. dialog-query/src/rule/statement.rs:111, dialog-query/src/rule/statement.rs:158
+    2  query:   e.g. dialog-storage/src/storage/provider/indexeddb/certificate.rs:57, dialog-storage/src/storage/provider/indexeddb/certificate.rs:90
+    1  spill:   e.g. dialog-corpus/src/inspect.rs:545
+    1  value:   e.g. dialog-corpus/src/inspect.rs:636
+    1  bytes:   e.g. dialog-corpus/src/model/value.rs:639
+    1  boolean:   e.g. dialog-corpus/src/model/value.rs:641
+    1  string:   e.g. dialog-corpus/src/model/value.rs:642
+    1  uint:   e.g. dialog-corpus/src/model/value.rs:643
+    1  sint:   e.g. dialog-corpus/src/model/value.rs:644
+    1  float:   e.g. dialog-corpus/src/model/value.rs:645
+    1  attribute:   e.g. dialog-corpus/src/model/value.rs:647
+    1  composite:   e.g. dialog-corpus/src/model/value.rs:649
+    1  blake3:   e.g. dialog-corpus/src/history/revision.rs:128
+    1  model:   e.g. dialog-perf/src/runner.rs:50
+    1  dialog.registry:   e.g. dialog-repository/src/repository/branch/registry.rs:145
+    1  quarantine:   e.g. dialog-repository/src/repository/branch/session.rs:2292
+    1  cmd:   e.g. dialog-repository/src/repository/branch/transaction/migration.rs:551
+    1  undecodable:   e.g. dialog-repository/src/rules/error.rs:93
+    1  part:   e.g. dialog-query/src/formula/key.rs:35
+    1  the:   e.g. dialog-query/src/attribute/descriptor.rs:835
+    1  dialog.vault:   e.g. dialog-peer/src/peer/secret.rs:129
+    1  stderr:   e.g. dialog-chronicle/src/archive/concurrency.rs:114
+    1  delete:   e.g. dialog-storage/src/storage/provider/indexeddb/certificate.rs:133
+    1  write:   e.g. dialog-storage/src/storage/provider/indexeddb/certificate.rs:173
+    1  dialog-storage:   e.g. dialog-storage/src/storage/provider/fs/web.rs:1090

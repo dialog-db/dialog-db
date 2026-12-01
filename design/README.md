@@ -96,6 +96,12 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
 - [Writers on separate branches wait on one another in the file archive](file-writers.md):
   **Building.** One file, an extent per writer: processes on separate
   branches write without waiting on one another, as they do on main.
+- [Entities are URIs, which costs size, normalization, kind and parsing](entity-representation.md):
+  **Delimiting.** For the release after 0.6. The four complaints measured
+  apart: an entity's full URI in every key; `url::Url` rewriting; kinds
+  carried by schemes, random ids and hashes spelled as `did:key`; check
+  and parse costs. A draft problem statement and an undecided matrix of
+  six approaches.
 - [A commit that lost its branch's race replays even when nothing it read changed](replay-avoidance.md):
   **Describing.** Split out of file-writers: capturing what a transaction
   considered, so a replay is skipped when nothing it read overlaps.
