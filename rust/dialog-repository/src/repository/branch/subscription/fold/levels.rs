@@ -54,38 +54,57 @@
 //! rows a receiver holds are made from each level's own rows, never from
 //! a collection, so nothing out of date reaches it.
 //!
-//! # Generations and identity
+//! # Generations, lineages and identity
 //!
 //! A level subscription is named by the [`QueryHash`] of the nested fold
 //! it stands for: two subscriptions of one fold share the name. Its
 //! broadcasts are counted from 0, one per broadcast: the first poll's
 //! snapshot is generation 0, and a batch takes the receiver from the
-//! generation it names in `from` to `to`, one more. [`state`] gives the
-//! snapshot the subscription holds, at its current generation, for a
-//! receiver that joins or joins again: the next batch continues from it.
+//! generation it names in `from` to `to`, one more.
+//!
+//! Beside the generation each broadcast carries a [`Lineage`], a value
+//! that names one history of the rows. A snapshot the subscription
+//! broadcasts begins a lineage: [`Lineage::begin`] of its name and its
+//! rows. A batch names the lineage it continues, `from_lineage`, and the
+//! one it makes, `to_lineage`, [`Lineage::after`] the one it continues
+//! and its changes. The changes of one batch commute (each is of a row
+//! of its own), so a lineage hashes them in an order of their bytes, not
+//! the order they came in.
+//!
+//! [`state`] gives the rows the subscription holds at its current
+//! generation and lineage, for a receiver that joins or joins again: it
+//! continues the producer's lineage, it does not begin one, so the next
+//! batch applies to it.
+//!
+//! A [`LevelReplica`] is what a receiver holds. It applies a batch only
+//! where the batch continues the generation and the lineage it holds and
+//! the batch's changes make the lineage the batch names, and refuses it
+//! otherwise ([`LevelRefused`]), changing nothing. A lineage names a
+//! history of the rows, not a producer: two producers that begin with
+//! equal rows and broadcast equal batches are at one lineage, and a
+//! replica may take a batch from either; two that begin with equal rows
+//! and broadcast different batches are at two lineages from then on,
+//! though their generations are one.
 //!
 //! A poll that fails broadcasts nothing; the next poll that succeeds
 //! broadcasts a snapshot of what the subscription holds, at the next
-//! generation, in place of a batch, and a receiver replaces what it held
-//! with it.
+//! generation and beginning a lineage of its rows, in place of a batch,
+//! and a receiver replaces what it held with it.
 //!
-//! The counter is the subscription's, in memory: a producer that starts
-//! again starts again from 0, under the same name. So a receiver
-//! applies a batch only to a state it took from the same connection to
-//! the producer: whenever its connection reconnects, it joins again (takes
-//! [`state`]) before it applies a batch, and it never applies a batch
-//! received on one connection to a state received on another. A batch
-//! whose `from` is not the generation it holds it does not apply either:
-//! it joins again.
+//! The counter and the lineage are the subscription's, in memory: a
+//! producer that starts again starts again from 0, under the same name,
+//! beginning a lineage of the rows it then holds.
 //!
 //! [`state`]: LevelSubscription::state
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::{self, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::mem;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{self, AtomicUsize};
 
-use dialog_common::ConditionalSync;
+use dialog_common::{Blake3Hash, ConditionalSync};
 use dialog_query::corpus::Value;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
@@ -130,13 +149,13 @@ impl PartialEq for RowKey {
 impl Eq for RowKey {}
 
 impl PartialOrd for RowKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for RowKey {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> Ordering {
         self.bytes.cmp(&other.bytes)
     }
 }
@@ -201,7 +220,8 @@ impl LevelChange {
 }
 
 /// The changes of one broadcast: what takes a receiver holding
-/// generation `from` to generation `to`.
+/// generation `from` of lineage `from_lineage` to generation `to` of
+/// lineage `to_lineage`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelBatch {
     /// The name of the subscription: the hash of its nested fold, or
@@ -211,6 +231,11 @@ pub struct LevelBatch {
     pub from: u64,
     /// The generation they make, one more than `from`.
     pub to: u64,
+    /// The lineage of the rows the changes apply to.
+    pub from_lineage: Lineage,
+    /// The lineage they make: [`Lineage::after`] `from_lineage` and the
+    /// changes.
+    pub to_lineage: Lineage,
     /// The changes, each addressed by the keys of its parents.
     pub changes: Vec<LevelChange>,
 }
@@ -222,6 +247,9 @@ pub struct LevelSnapshot {
     pub query: Option<QueryHash>,
     /// The generation the rows are at.
     pub generation: u64,
+    /// The lineage the rows are at: the value the next batch names as
+    /// its `from_lineage`.
+    pub lineage: Lineage,
     /// The outermost level's rows, each with the rows below it, in the
     /// order of their keys.
     pub rows: Vec<LevelRow>,
@@ -235,6 +263,349 @@ pub enum LevelBroadcast {
     Full(LevelSnapshot),
     /// The changes since the generation before.
     Changes(LevelBatch),
+}
+
+/// The value that names one history of a level subscription's rows:
+/// the rows a lineage began with and every batch applied since, in
+/// order (see the [module docs](self)).
+///
+/// It names a history of the rows, not a producer: two subscriptions of
+/// one fold that begin with equal rows and broadcast equal batches are at
+/// one lineage, and a receiver may take a batch from either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Lineage([u8; 32]);
+
+/// Set before the bytes of the rows a lineage begins with.
+const SNAPSHOT: &[u8] = b"dialog/levels/snapshot\0";
+/// Set before the lineage a batch continues and the batch's bytes.
+const BATCH: &[u8] = b"dialog/levels/batch\0";
+
+impl Lineage {
+    /// The lineage that begins with `rows` of the subscription `query`.
+    pub fn begin(query: Option<&QueryHash>, rows: &[LevelRow]) -> Self {
+        let mut bytes = Vec::new();
+        match query {
+            Some(query) => {
+                bytes.push(1);
+                bytes.extend_from_slice(query.hash().as_bytes());
+            }
+            None => bytes.push(0),
+        }
+        put_rows(&mut bytes, rows);
+        Self(*Blake3Hash::hash_iter([SNAPSHOT, bytes.as_slice()].into_iter()).as_bytes())
+    }
+
+    /// The lineage `changes` make after this one. The changes of one
+    /// batch commute, so they are hashed in an order of their own bytes,
+    /// never the order they came in.
+    pub fn after(&self, changes: &[LevelChange]) -> Self {
+        let mut encoded: Vec<Vec<u8>> = changes.iter().map(change_bytes).collect();
+        encoded.sort_unstable();
+        let count = (encoded.len() as u64).to_be_bytes();
+        Self(
+            *Blake3Hash::hash_iter(
+                [BATCH, &self.0[..], &count[..]]
+                    .into_iter()
+                    .chain(encoded.iter().map(Vec::as_slice)),
+            )
+            .as_bytes(),
+        )
+    }
+
+    /// The value's bytes.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl Display for Lineage {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        for byte in &self.0[..8] {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// A value as its type and its bytes: two values of two types are two,
+/// even where they are one number, and a float is its bits.
+fn put_value(out: &mut Vec<u8>, value: &Option<Value>) {
+    match value {
+        Some(value) => {
+            out.push(1);
+            out.push(value.data_type() as u8);
+            put_bytes(out, &value.to_bytes());
+        }
+        None => out.push(0),
+    }
+}
+
+fn put_holes(out: &mut Vec<u8>, holes: &BTreeMap<String, Option<Value>>) {
+    out.extend_from_slice(&(holes.len() as u64).to_be_bytes());
+    for (hole, value) in holes {
+        put_bytes(out, hole.as_bytes());
+        put_value(out, value);
+    }
+}
+
+fn put_rows(out: &mut Vec<u8>, rows: &[LevelRow]) {
+    out.extend_from_slice(&(rows.len() as u64).to_be_bytes());
+    for row in rows {
+        put_bytes(out, &row.key.bytes);
+        put_holes(out, &row.holes);
+        put_rows(out, &row.children);
+    }
+}
+
+/// The bytes of one change: where it is (its parents and key), what it
+/// is, and what it carries.
+fn change_bytes(change: &LevelChange) -> Vec<u8> {
+    let mut out = Vec::new();
+    let (parents, key, kind) = match change {
+        LevelChange::Retracted { parents, key } => (parents, key, 0),
+        LevelChange::Changed { parents, key, .. } => (parents, key, 1),
+        LevelChange::Asserted { parents, row } => (parents, &row.key, 2),
+    };
+    out.extend_from_slice(&(parents.len() as u64).to_be_bytes());
+    for parent in parents {
+        put_bytes(&mut out, &parent.bytes);
+    }
+    put_bytes(&mut out, &key.bytes);
+    out.push(kind);
+    match change {
+        LevelChange::Retracted { .. } => {}
+        LevelChange::Changed { holes, .. } => put_holes(&mut out, holes),
+        LevelChange::Asserted { row, .. } => {
+            put_holes(&mut out, &row.holes);
+            put_rows(&mut out, &row.children);
+        }
+    }
+    out
+}
+
+/// Why a [`LevelReplica`] refused a batch. A refused batch changes
+/// nothing the replica holds; a receiver joins again (takes
+/// [`LevelSubscription::state`]) instead.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum LevelRefused {
+    /// The batch continues a generation or a lineage the replica does
+    /// not hold.
+    #[error(
+        "a batch from generation {from} of lineage {from_lineage}, \
+         on generation {generation} of lineage {lineage}"
+    )]
+    OtherHistory {
+        /// The generation the replica holds.
+        generation: u64,
+        /// The lineage the replica holds.
+        lineage: Lineage,
+        /// The generation the batch applies to.
+        from: u64,
+        /// The lineage the batch applies to.
+        from_lineage: Lineage,
+    },
+    /// The batch names a lineage, or a generation, its changes do not
+    /// make.
+    #[error("a batch naming lineage {named}, whose changes make {made}")]
+    Unverified {
+        /// The lineage the batch names.
+        named: Lineage,
+        /// The lineage its changes make.
+        made: Lineage,
+    },
+    /// A change does not place among the rows held: under a parent not
+    /// held, of a row not held, asserting a row held, or a second change
+    /// of one row.
+    #[error("a change that does not place: {reason}")]
+    Misplaced {
+        /// What did not place.
+        reason: String,
+    },
+}
+
+/// A row a [`LevelReplica`] holds: its holes, and the rows below it by
+/// key.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LevelNode {
+    /// Each hole of the row, by field.
+    pub holes: BTreeMap<String, Option<Value>>,
+    /// The rows below it, by key.
+    pub children: BTreeMap<RowKey, LevelNode>,
+}
+
+fn level_nodes(rows: &[LevelRow]) -> BTreeMap<RowKey, LevelNode> {
+    rows.iter()
+        .map(|row| {
+            (
+                row.key.clone(),
+                LevelNode {
+                    holes: row.holes.clone(),
+                    children: level_nodes(&row.children),
+                },
+            )
+        })
+        .collect()
+}
+
+/// What a receiver of a [`LevelSubscription`] holds: the rows of a
+/// snapshot, with every batch applied since, at a generation and a
+/// lineage. It applies a batch only where the batch continues what it
+/// holds, and refuses it otherwise, changing nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LevelReplica {
+    generation: u64,
+    lineage: Lineage,
+    rows: BTreeMap<RowKey, LevelNode>,
+}
+
+impl LevelReplica {
+    /// A replica of what `snapshot` holds, at its generation and lineage.
+    pub fn new(snapshot: &LevelSnapshot) -> Self {
+        Self {
+            generation: snapshot.generation,
+            lineage: snapshot.lineage,
+            rows: level_nodes(&snapshot.rows),
+        }
+    }
+
+    /// The generation held.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The lineage held.
+    pub fn lineage(&self) -> Lineage {
+        self.lineage
+    }
+
+    /// The outermost rows held, by key.
+    pub fn rows(&self) -> &BTreeMap<RowKey, LevelNode> {
+        &self.rows
+    }
+
+    /// Apply `broadcast`: a snapshot replaces what is held, and a batch
+    /// applies only where it continues the generation and the lineage
+    /// held, its changes make the lineage it names, and each of them
+    /// places. A batch refused changes nothing.
+    pub fn apply(&mut self, broadcast: LevelBroadcast) -> Result<(), LevelRefused> {
+        let batch = match broadcast {
+            LevelBroadcast::Full(snapshot) => {
+                *self = Self::new(&snapshot);
+                return Ok(());
+            }
+            LevelBroadcast::Changes(batch) => batch,
+        };
+        if batch.from != self.generation || batch.from_lineage != self.lineage {
+            return Err(LevelRefused::OtherHistory {
+                generation: self.generation,
+                lineage: self.lineage,
+                from: batch.from,
+                from_lineage: batch.from_lineage,
+            });
+        }
+        let made = batch.from_lineage.after(&batch.changes);
+        if made != batch.to_lineage || batch.from.checked_add(1) != Some(batch.to) {
+            return Err(LevelRefused::Unverified {
+                named: batch.to_lineage,
+                made,
+            });
+        }
+        self.check(&batch.changes)?;
+        for change in batch.changes {
+            self.place(change);
+        }
+        self.generation = batch.to;
+        self.lineage = batch.to_lineage;
+        Ok(())
+    }
+
+    fn under(&self, parents: &[RowKey]) -> Option<&BTreeMap<RowKey, LevelNode>> {
+        let mut rows = &self.rows;
+        for parent in parents {
+            rows = &rows.get(parent)?.children;
+        }
+        Some(rows)
+    }
+
+    fn under_mut(&mut self, parents: &[RowKey]) -> Option<&mut BTreeMap<RowKey, LevelNode>> {
+        let mut rows = &mut self.rows;
+        for parent in parents {
+            rows = &mut rows.get_mut(parent)?.children;
+        }
+        Some(rows)
+    }
+
+    /// Whether every change places among the rows held, each of one row
+    /// of its own. The changes of one batch commute (see the [module
+    /// docs](self)), so each is checked against the rows before the
+    /// batch, and none is applied until all are.
+    fn check(&self, changes: &[LevelChange]) -> Result<(), LevelRefused> {
+        let mut seen: HashSet<(&[RowKey], &RowKey)> = HashSet::new();
+        for change in changes {
+            let (parents, key) = match change {
+                LevelChange::Asserted { parents, row } => (parents, &row.key),
+                LevelChange::Retracted { parents, key }
+                | LevelChange::Changed { parents, key, .. } => (parents, key),
+            };
+            let misplaced = |reason: &str| LevelRefused::Misplaced {
+                reason: format!("{reason}: {key:?} under {parents:?}"),
+            };
+            if !seen.insert((parents.as_slice(), key)) {
+                return Err(misplaced("a second change of one row"));
+            }
+            let held = self
+                .under(parents)
+                .ok_or_else(|| misplaced("under a parent not held"))?;
+            match change {
+                LevelChange::Asserted { .. } if held.contains_key(key) => {
+                    return Err(misplaced("an assert of a row held"));
+                }
+                LevelChange::Retracted { .. } | LevelChange::Changed { .. }
+                    if !held.contains_key(key) =>
+                {
+                    return Err(misplaced("a change of a row not held"));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply one change that [`check`](Self::check) placed.
+    fn place(&mut self, change: LevelChange) {
+        match change {
+            LevelChange::Asserted { parents, row } => {
+                if let Some(held) = self.under_mut(&parents) {
+                    held.insert(
+                        row.key,
+                        LevelNode {
+                            holes: row.holes,
+                            children: level_nodes(&row.children),
+                        },
+                    );
+                }
+            }
+            LevelChange::Retracted { parents, key } => {
+                if let Some(held) = self.under_mut(&parents) {
+                    held.remove(&key);
+                }
+            }
+            LevelChange::Changed {
+                parents,
+                key,
+                holes,
+            } => {
+                if let Some(node) = self.under_mut(&parents).and_then(|held| held.get_mut(&key)) {
+                    node.holes.extend(holes);
+                }
+            }
+        }
+    }
 }
 
 /// A change of one level, with the bindings of the row of that level it
@@ -336,7 +707,7 @@ where
 
     fn count_built(&self) {
         if let Some(levels) = self.levels.as_deref() {
-            levels.built.fetch_add(1, Ordering::Relaxed);
+            levels.built.fetch_add(1, atomic::Ordering::Relaxed);
         }
     }
 
@@ -344,7 +715,7 @@ where
     pub(super) fn built(&self) -> usize {
         self.levels
             .as_deref()
-            .map_or(0, |levels| levels.built.load(Ordering::Relaxed))
+            .map_or(0, |levels| levels.built.load(atomic::Ordering::Relaxed))
             + self.inputs.rows_built()
     }
 
@@ -554,6 +925,7 @@ pub struct LevelSubscription<G: Application, Q: Standing> {
     standing: NestedFoldSubscription<G, Q>,
     query: Option<QueryHash>,
     generation: u64,
+    lineage: Option<Lineage>,
     started: bool,
     reseed: bool,
 }
@@ -571,6 +943,7 @@ where
             standing,
             query,
             generation: 0,
+            lineage: None,
             started: false,
             reseed: false,
         }
@@ -599,20 +972,32 @@ where
         &self.standing
     }
 
-    /// Every row the subscription holds, at its current generation: what
-    /// a receiver that joins, or joins again, takes before it applies a
-    /// batch. Nothing is evaluated.
+    /// Every row the subscription holds, at its current generation and
+    /// lineage: what a receiver that joins, or joins again, takes before
+    /// it applies a batch, so the next batch continues it. Nothing is
+    /// evaluated.
     pub fn state(&self) -> Result<LevelSnapshot, EvaluationError> {
+        let rows: Vec<LevelRow> = self
+            .standing
+            .level()?
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect();
+        let lineage = match self.lineage {
+            Some(lineage) => lineage,
+            None => Lineage::begin(self.query.as_ref(), &rows),
+        };
         Ok(LevelSnapshot {
             query: self.query.clone(),
             generation: self.generation,
-            rows: self
-                .standing
-                .level()?
-                .into_iter()
-                .map(|(_, row)| row)
-                .collect(),
+            lineage,
+            rows,
         })
+    }
+
+    /// The lineage of the last broadcast, or `None` before the first.
+    pub fn lineage(&self) -> Option<Lineage> {
+        self.lineage
     }
 
     /// Bring every level up to date and broadcast what changed: the
@@ -644,19 +1029,30 @@ where
             }
             self.started = true;
             self.reseed = false;
-            return self
-                .state()
-                .map(|snapshot| Some(LevelBroadcast::Full(snapshot)));
+            // A snapshot broadcast begins a lineage of its own rows.
+            self.lineage = None;
+            let snapshot = self.state()?;
+            self.lineage = Some(snapshot.lineage);
+            return Ok(Some(LevelBroadcast::Full(snapshot)));
         }
         if changes.is_empty() {
             return Ok(None);
         }
+        let Some(from_lineage) = self.lineage else {
+            return Err(EvaluationError::Planning {
+                message: "a level subscription broadcasts a batch after a snapshot".to_string(),
+            });
+        };
+        let to_lineage = from_lineage.after(&changes);
         let from = self.generation;
         self.generation += 1;
+        self.lineage = Some(to_lineage);
         Ok(Some(LevelBroadcast::Changes(LevelBatch {
             query: self.query.clone(),
             from,
             to: self.generation,
+            from_lineage,
+            to_lineage,
             changes,
         })))
     }

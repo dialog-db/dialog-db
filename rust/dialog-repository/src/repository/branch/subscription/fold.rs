@@ -891,8 +891,8 @@ where
 
 mod levels;
 pub use levels::{
-    LevelBatch, LevelBroadcast, LevelChange, LevelRow, LevelSnapshot, LevelSubscription, Lifted,
-    RowKey,
+    LevelBatch, LevelBroadcast, LevelChange, LevelNode, LevelRefused, LevelReplica, LevelRow,
+    LevelSnapshot, LevelSubscription, Lifted, Lineage, RowKey,
 };
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ use dialog_query::{
 };
 use dialog_storage::provider::storage::VolatileSpace;
 
-use super::{LevelBatch, LevelBroadcast, LevelChange, LevelRow, LevelSnapshot, RowKey};
+use super::{LevelBroadcast, LevelChange, LevelRefused, LevelReplica, LevelRow, Lineage, RowKey};
 
 type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
 
@@ -217,109 +217,6 @@ fn authored() -> anyhow::Result<Authored> {
     ))
 }
 
-/// What a receiver holds: each row by its key under its parent, with its
-/// holes and the rows below it, and the generation it holds.
-#[derive(Debug, Default, PartialEq)]
-struct Mirror {
-    generation: u64,
-    rows: Nodes,
-}
-
-type Nodes = BTreeMap<RowKey, Node>;
-
-#[derive(Debug, Default, PartialEq)]
-struct Node {
-    holes: BTreeMap<String, Option<Value>>,
-    children: Nodes,
-}
-
-fn nodes(rows: &[LevelRow]) -> Nodes {
-    rows.iter()
-        .map(|row| {
-            (
-                row.key.clone(),
-                Node {
-                    holes: row.holes.clone(),
-                    children: nodes(&row.children),
-                },
-            )
-        })
-        .collect()
-}
-
-impl Mirror {
-    fn of(snapshot: &LevelSnapshot) -> Self {
-        Self {
-            generation: snapshot.generation,
-            rows: nodes(&snapshot.rows),
-        }
-    }
-
-    /// The rows under `parents`, as far as the receiver holds them.
-    fn under(&mut self, parents: &[RowKey]) -> anyhow::Result<&mut Nodes> {
-        let mut rows = &mut self.rows;
-        for parent in parents {
-            rows = &mut rows
-                .get_mut(parent)
-                .ok_or_else(|| anyhow::anyhow!("a change under {parent:?}, which is not held"))?
-                .children;
-        }
-        Ok(rows)
-    }
-
-    /// Apply `broadcast`: a batch from the generation held, or a snapshot.
-    fn apply(&mut self, broadcast: LevelBroadcast) -> anyhow::Result<()> {
-        let batch = match broadcast {
-            LevelBroadcast::Full(snapshot) => {
-                *self = Self::of(&snapshot);
-                return Ok(());
-            }
-            LevelBroadcast::Changes(batch) => batch,
-        };
-        anyhow::ensure!(
-            batch.from == self.generation && batch.to == batch.from + 1,
-            "a batch from {} to {} on generation {}",
-            batch.from,
-            batch.to,
-            self.generation
-        );
-        for change in batch.changes {
-            match change {
-                LevelChange::Asserted { parents, row } => {
-                    let held = self.under(&parents)?;
-                    anyhow::ensure!(!held.contains_key(&row.key), "{:?} asserted twice", row.key);
-                    held.insert(
-                        row.key.clone(),
-                        Node {
-                            holes: row.holes.clone(),
-                            children: nodes(&row.children),
-                        },
-                    );
-                }
-                LevelChange::Retracted { parents, key } => {
-                    self.under(&parents)?
-                        .remove(&key)
-                        .ok_or_else(|| anyhow::anyhow!("{key:?} retracted, not held"))?;
-                }
-                LevelChange::Changed {
-                    parents,
-                    key,
-                    holes,
-                } => {
-                    let node = self
-                        .under(&parents)?
-                        .get_mut(&key)
-                        .ok_or_else(|| anyhow::anyhow!("{key:?} changed, not held"))?;
-                    anyhow::ensure!(!holes.is_empty(), "{key:?} changed no hole");
-                    node.holes.extend(holes);
-                }
-            }
-        }
-        self.generation = batch.to;
-        Ok(())
-    }
-}
-
 /// The value of the grouping field `field` in `key`.
 fn value_of(key: &RowKey, field: &str) -> anyhow::Result<Value> {
     key.values()
@@ -348,9 +245,9 @@ fn as_entity(value: Value) -> anyhow::Result<Entity> {
 /// card's bylines, where it has them, as `authors`, the list of
 /// `{id, name}` records in the order of their identity, as a select
 /// gives them.
-fn mirrored(mirror: &Mirror) -> anyhow::Result<Rendered> {
+fn mirrored(mirror: &LevelReplica) -> anyhow::Result<Rendered> {
     let mut rendered = BTreeMap::new();
-    for (key, notebook) in &mirror.rows {
+    for (key, notebook) in mirror.rows() {
         let mut cards = BTreeMap::new();
         for (key, card) in &notebook.children {
             let mut holes: Card = card
@@ -424,7 +321,7 @@ fn selected(rows: &[FoldConclusion]) -> anyhow::Result<Rendered> {
 macro_rules! mirror_of {
     ($subscription:expr, $operator:expr) => {
         match $subscription.poll($operator).await? {
-            Some(LevelBroadcast::Full(snapshot)) => Mirror::of(&snapshot),
+            Some(LevelBroadcast::Full(snapshot)) => LevelReplica::new(&snapshot),
             other => anyhow::bail!("a first broadcast that is no snapshot: {other:?}"),
         }
     };
@@ -1053,7 +950,7 @@ async fn it_advances_the_generation_by_one_per_batch() -> anyhow::Result<()> {
     .await?;
     let mut subscription = branch.subscribe_levels(notebooks()?);
     let mirror = mirror_of!(subscription, &operator);
-    assert_eq!(mirror.generation, 0);
+    assert_eq!(mirror.generation(), 0);
     for (n, tag) in ["one", "two", "three"].into_iter().enumerate() {
         commit(
             &branch,
@@ -1120,8 +1017,9 @@ async fn it_names_a_subscription_by_its_query() -> anyhow::Result<()> {
 }
 
 /// A consumer that joins, or joins again, takes the snapshot the
-/// subscription holds with its generation, and the next batch continues
-/// from it.
+/// subscription holds with its generation and its lineage, not a lineage
+/// of its own, and the next batch continues from it: the consumer that
+/// joined late and the one that held every batch end in one state.
 #[dialog_common::test]
 async fn it_continues_from_the_snapshot_a_consumer_joins_with() -> anyhow::Result<()> {
     let (operator, branch) = opened().await?;
@@ -1148,8 +1046,15 @@ async fn it_continues_from_the_snapshot_a_consumer_joins_with() -> anyhow::Resul
         .await?;
         early.apply(LevelBroadcast::Changes(batch_of!(subscription, &operator)))?;
     }
-    let mut late = Mirror::of(&subscription.state()?);
-    assert_eq!(late.generation, 2);
+    let joined = subscription.state()?;
+    assert_eq!(Some(joined.lineage), subscription.lineage());
+    assert_ne!(
+        joined.lineage,
+        Lineage::begin(joined.query.as_ref(), &joined.rows),
+        "a joiner continues the producer's lineage, it does not begin one"
+    );
+    let mut late = LevelReplica::new(&joined);
+    assert_eq!(late.generation(), 2);
     assert_eq!(late, early);
     commit(
         &branch,
@@ -1164,6 +1069,7 @@ async fn it_continues_from_the_snapshot_a_consumer_joins_with() -> anyhow::Resul
     .await?;
     let batch = batch_of!(subscription, &operator);
     assert_eq!(batch.from, 2);
+    assert_eq!(batch.from_lineage, late.lineage());
     early.apply(LevelBroadcast::Changes(batch.clone()))?;
     late.apply(LevelBroadcast::Changes(batch))?;
     assert_eq!(late, early);
@@ -1233,6 +1139,7 @@ async fn it_reseeds_after_a_failed_batch() -> anyhow::Result<()> {
     .await?;
     let mut subscription = branch.subscribe_levels(sized()?);
     let mut mirror = mirror_of!(subscription, &operator);
+    let first = mirror.lineage();
     let huge = u128::MAX;
     commit(
         &branch,
@@ -1259,6 +1166,10 @@ async fn it_reseeds_after_a_failed_batch() -> anyhow::Result<()> {
         anyhow::bail!("a snapshot after a failed poll, got {reseed:?}");
     };
     assert_eq!(snapshot.generation, 1);
+    assert_eq!(
+        snapshot.lineage, first,
+        "a reseed begins a lineage of its rows, which are the first rows again"
+    );
     mirror.apply(reseed)?;
     commit(
         &branch,
@@ -1270,11 +1181,278 @@ async fn it_reseeds_after_a_failed_batch() -> anyhow::Result<()> {
     assert_eq!((batch.from, batch.to), (1, 2));
     mirror.apply(LevelBroadcast::Changes(batch))?;
     let held = mirror
-        .rows
+        .rows()
         .values()
         .next()
         .and_then(|notebook| notebook.children.values().next())
         .and_then(|card| card.holes.get("size").cloned().flatten());
     assert_eq!(held, Some(Value::UnsignedInt(3)));
+    Ok(())
+}
+
+/// Tag `card` with `tag` on `branch`.
+async fn tagged(
+    branch: &Branch,
+    operator: &Operator,
+    card: &Entity,
+    tag: &str,
+) -> anyhow::Result<()> {
+    commit(
+        branch,
+        operator,
+        asserting(|changes| {
+            the!("todo/tag")
+                .of(card.clone())
+                .is(tag.to_string())
+                .assert(changes)
+        }),
+    )
+    .await
+}
+
+/// A lineage begins with the rows of a snapshot and the subscription's
+/// name: two subscriptions of one fold over equal rows begin at one
+/// lineage, over other rows or of another fold at another.
+#[dialog_common::test]
+async fn it_begins_a_lineage_from_the_rows_and_the_query() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+    )
+    .await?;
+    let mut first = branch.subscribe_levels(notebooks()?);
+    let mut second = branch.subscribe_levels(notebooks()?);
+    let mut other = branch.subscribe_levels(authored()?);
+    let (first, second, other) = (
+        mirror_of!(first, &operator),
+        mirror_of!(second, &operator),
+        mirror_of!(other, &operator),
+    );
+    assert_eq!(first.lineage(), second.lineage());
+    assert_ne!(first.lineage(), other.lineage(), "another fold");
+    tagged(&branch, &operator, &milk, "errand").await?;
+    let mut later = branch.subscribe_levels(notebooks()?);
+    let later = mirror_of!(later, &operator);
+    assert_ne!(first.lineage(), later.lineage(), "other rows");
+    Ok(())
+}
+
+/// A replica refuses a batch that does not continue the generation and
+/// the lineage it holds, one skipped or one applied twice, with
+/// `OtherHistory`, and holds what it held.
+#[dialog_common::test]
+async fn it_refuses_a_batch_from_a_lineage_it_does_not_hold() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(notebooks()?);
+    let mut replica = mirror_of!(subscription, &operator);
+    tagged(&branch, &operator, &milk, "one").await?;
+    let one = batch_of!(subscription, &operator);
+    tagged(&branch, &operator, &milk, "two").await?;
+    let two = batch_of!(subscription, &operator);
+
+    let held = replica.clone();
+    let skipped = replica.apply(LevelBroadcast::Changes(two.clone()));
+    assert!(
+        matches!(
+            skipped,
+            Err(LevelRefused::OtherHistory {
+                generation: 0,
+                from: 1,
+                ..
+            })
+        ),
+        "{skipped:?}"
+    );
+    assert_eq!(replica, held, "a refused batch changes nothing");
+
+    replica.apply(LevelBroadcast::Changes(one.clone()))?;
+    let held = replica.clone();
+    let again = replica.apply(LevelBroadcast::Changes(one));
+    assert!(
+        matches!(
+            again,
+            Err(LevelRefused::OtherHistory {
+                generation: 1,
+                from: 0,
+                ..
+            })
+        ),
+        "{again:?}"
+    );
+    assert_eq!(replica, held, "a refused batch changes nothing");
+    replica.apply(LevelBroadcast::Changes(two))?;
+    assert_eq!(replica.generation(), 2);
+    Ok(())
+}
+
+/// A replica refuses a batch whose changes do not make the lineage it
+/// names, with `Unverified`, and holds what it held.
+#[dialog_common::test]
+async fn it_refuses_a_batch_whose_changes_do_not_make_its_lineage() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(notebooks()?);
+    let mut replica = mirror_of!(subscription, &operator);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("todo/title")
+                .of(milk.clone())
+                .is("Buy milk".to_string())
+                .retract(changes);
+            the!("todo/title")
+                .of(milk.clone())
+                .is("Buy oat milk".to_string())
+                .assert(changes);
+        }),
+    )
+    .await?;
+    let batch = batch_of!(subscription, &operator);
+    let mut altered = batch.clone();
+    let Some(LevelChange::Changed { holes, .. }) = altered.changes.first_mut() else {
+        anyhow::bail!("a retitle is a changed hole: {:?}", batch.changes);
+    };
+    holes.insert("title".into(), Some(text("Buy rice")));
+    let held = replica.clone();
+    let refused = replica.apply(LevelBroadcast::Changes(altered));
+    assert!(
+        matches!(refused, Err(LevelRefused::Unverified { named, .. }) if named == batch.to_lineage),
+        "{refused:?}"
+    );
+    assert_eq!(replica, held, "a refused batch changes nothing");
+    replica.apply(LevelBroadcast::Changes(batch))?;
+    Ok(())
+}
+
+/// Two producers that begin with equal rows and then make different
+/// batches are at one generation and two lineages: a replica that holds
+/// the one's history, by every batch or by joining with its state,
+/// refuses the other's next batch with `OtherHistory`, though its
+/// generation is the one held, and takes its own producer's.
+#[dialog_common::test]
+async fn it_refuses_a_batch_of_another_history_at_the_same_generation() -> anyhow::Result<()> {
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    let mut producers = Vec::new();
+    for _ in 0..2 {
+        let (operator, branch) = opened().await?;
+        commit(
+            &branch,
+            &operator,
+            asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+        )
+        .await?;
+        let subscription = branch.subscribe_levels(notebooks()?);
+        producers.push((operator, branch, subscription));
+    }
+    let [
+        (ann_operator, ann_branch, ann),
+        (bob_operator, bob_branch, bob),
+    ] = &mut producers[..]
+    else {
+        anyhow::bail!("two producers");
+    };
+    let mut replica = mirror_of!(ann, &*ann_operator);
+    let theirs = mirror_of!(bob, &*bob_operator);
+    assert_eq!(
+        replica.lineage(),
+        theirs.lineage(),
+        "equal rows begin at one lineage"
+    );
+
+    tagged(ann_branch, ann_operator, &milk, "errand").await?;
+    replica.apply(LevelBroadcast::Changes(batch_of!(ann, &*ann_operator)))?;
+    tagged(bob_branch, bob_operator, &milk, "chore").await?;
+    let _ = batch_of!(bob, &*bob_operator);
+    let mut joined = LevelReplica::new(&ann.state()?);
+    assert_eq!(joined, replica);
+
+    for (branch, operator) in [
+        (&*ann_branch, &*ann_operator),
+        (&*bob_branch, &*bob_operator),
+    ] {
+        tagged(branch, operator, &milk, "weekly").await?;
+    }
+    let ours = batch_of!(ann, &*ann_operator);
+    let other = batch_of!(bob, &*bob_operator);
+    assert_eq!((other.from, other.to), (1, 2));
+    for held in [&mut replica, &mut joined] {
+        let before = held.clone();
+        let refused = held.apply(LevelBroadcast::Changes(other.clone()));
+        assert!(
+            matches!(
+                refused,
+                Err(LevelRefused::OtherHistory {
+                    generation: 1,
+                    from: 1,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(*held, before, "a refused batch changes nothing");
+        held.apply(LevelBroadcast::Changes(ours.clone()))?;
+    }
+    assert_eq!(replica, joined);
+    Ok(())
+}
+
+/// Two producers that begin with equal rows and make equal batches are
+/// at one lineage: a replica takes the batches of either.
+#[dialog_common::test]
+async fn it_takes_equal_batches_of_equal_histories_from_either_producer() -> anyhow::Result<()> {
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    let mut producers = Vec::new();
+    for _ in 0..2 {
+        let (operator, branch) = opened().await?;
+        commit(
+            &branch,
+            &operator,
+            asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+        )
+        .await?;
+        let subscription = branch.subscribe_levels(notebooks()?);
+        producers.push((operator, branch, subscription));
+    }
+    let [
+        (ann_operator, ann_branch, ann),
+        (bob_operator, bob_branch, bob),
+    ] = &mut producers[..]
+    else {
+        anyhow::bail!("two producers");
+    };
+    let mut replica = mirror_of!(ann, &*ann_operator);
+    let _ = mirror_of!(bob, &*bob_operator);
+    for (n, tag) in ["one", "two"].into_iter().enumerate() {
+        for (branch, operator) in [
+            (&*ann_branch, &*ann_operator),
+            (&*bob_branch, &*bob_operator),
+        ] {
+            tagged(branch, operator, &milk, tag).await?;
+        }
+        let ours = batch_of!(ann, &*ann_operator);
+        let theirs = batch_of!(bob, &*bob_operator);
+        assert_eq!(ours.to_lineage, theirs.to_lineage);
+        let taken = if n == 0 { theirs } else { ours };
+        replica.apply(LevelBroadcast::Changes(taken))?;
+    }
+    assert_eq!(replica.lineage(), bob.state()?.lineage);
+    assert_eq!(replica, LevelReplica::new(&bob.state()?));
     Ok(())
 }

@@ -6057,6 +6057,7 @@ mod invariants;
 
 mod fold;
 pub use fold::{
-    FoldInput, FoldSubscription, LevelBatch, LevelBroadcast, LevelChange, LevelRow, LevelSnapshot,
-    LevelSubscription, Lifted, NestedFoldSubscription, RowKey, Standing,
+    FoldInput, FoldSubscription, LevelBatch, LevelBroadcast, LevelChange, LevelNode, LevelRefused,
+    LevelReplica, LevelRow, LevelSnapshot, LevelSubscription, Lifted, Lineage,
+    NestedFoldSubscription, RowKey, Standing,
 };
