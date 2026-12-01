@@ -99,3 +99,8 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
 - [A commit that lost its branch's race replays even when nothing it read changed](replay-avoidance.md):
   **Describing.** Split out of file-writers: capturing what a transaction
   considered, so a replay is skipped when nothing it read overlaps.
+- [A window whose bounds a fact holds reads its whole list](window-bounds.md):
+  **Directing.** A range comes only from a constant in the rule, so a
+  window held as a fact reads every member at a first poll and more at
+  a scroll. A list is a keyed collection; where a scan's range comes
+  from, the rule's constants, an ask's or the incoming row's, is open.
