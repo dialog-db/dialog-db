@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A dictionary's entries are elected per key whatever derives them
 
+[#937](https://github.com/dialog-db/dialog-db/pull/937)
+
 A keyed collection holds one relation per key, and a stored read elects
 each cell on its own. Once any rule concluded into a keyed attribute
 under cardinality one, every entity kept one entry of it: the read
@@ -38,6 +40,7 @@ What this changes for you:
 
 Why: a derived entry must read as the same entry asserted does, and a
 dictionary's key is part of what its entry is.
+
 ### A read of an in-memory layer answers what a read of the tree answers
 
 [#934](https://github.com/dialog-db/dialog-db/pull/934); argued in
