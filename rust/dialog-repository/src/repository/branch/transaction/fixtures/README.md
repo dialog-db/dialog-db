@@ -452,3 +452,10 @@ let out = json!({
     },
 });
 ```
+
+`v0.5.0-optional-blank.json` is what the `v0.5.0` release stores for the
+same account with `retired-at` left blank by its author
+(`"retired-at": { "?": {} }` in the premise's `where`), as a deductive
+rule concluding `account.view/name` (`optional_left_blank`) and an
+inductive rule asserting `account.copy/name`
+(`optional_left_blank_induced`), captured the same way.
