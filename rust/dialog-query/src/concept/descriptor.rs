@@ -947,6 +947,16 @@ impl Application for ConceptQuery {
         Some(conclusion.source.clone())
     }
 
+    fn binds(&self) -> Option<Vec<&str>> {
+        let mut names = Vec::new();
+        for name in self.terms.leaves().filter_map(Term::name) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        Some(names)
+    }
+
     /// A restriction pins `this` to a constant, so the rows it realizes
     /// carry the restricted terms and a match with no binding for this
     /// query's `this` variable. Put both back: the row then reads, term
