@@ -25,7 +25,8 @@ use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::types::Any;
 use dialog_query::{
-    AttributeQuery, Conclusion as _, DeductiveRule, Fold, FoldConclusion, Parameters, Term, the,
+    AttributeQuery, Conclusion as _, DeductiveRule, Fold, FoldConclusion, MapPattern, Parameters,
+    Term, the,
 };
 
 use crate::Branch;
@@ -262,6 +263,136 @@ async fn it_folds_through_a_rule_laid_over_a_fold_subscription_on_a_filesystem_b
 
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     folds_through_a_laid_rule(&session, &peer).await
+}
+
+/// Each entity that holds a `twin/source`, with the record of its
+/// count of `twin/deduced` collected: two levels, the inner one
+/// [`counted`] projected, the outer one collecting it.
+fn nested() -> Result<Fold<AttributeQuery, Fold<AttributeQuery, ConceptQuery>>> {
+    let text = |s: &str| Value::String(s.into());
+    let records = counted()?.with_projection(
+        "record",
+        MapPattern::new([
+            (text("id"), Term::var("this").into()),
+            (text("count"), Term::var("count").into()),
+        ])?,
+    )?;
+    Ok(Fold::new(
+        AttributeQuery::new(
+            Term::from(the!("twin/source")),
+            Term::<Entity>::var("this"),
+            Term::<Any>::blank(),
+            Term::blank(),
+            None,
+        ),
+        records,
+        Reduce::new(
+            vec!["this".into()],
+            vec![ReduceEntry::new(
+                "records",
+                Aggregator::Distinct,
+                Term::var("record"),
+            )],
+        ),
+    ))
+}
+
+/// Each outer row's inner count, from the record it collects.
+fn nested_counts<'a>(
+    rows: impl IntoIterator<Item = &'a FoldConclusion>,
+) -> Result<BTreeMap<Entity, Value>> {
+    let text = |s: &str| Value::String(s.into());
+    let mut counts = BTreeMap::new();
+    for row in rows {
+        let Some(Value::Composite(records)) = row.get("records") else {
+            anyhow::bail!("an outer row collects its records: {row:?}");
+        };
+        for record in records.items() {
+            let Value::Composite(record) = record else {
+                anyhow::bail!("a record is a composite");
+            };
+            let count = record
+                .first(&text("count"))
+                .ok_or_else(|| anyhow::anyhow!("a record has a count"))?;
+            counts.insert(row.this().clone(), count);
+        }
+    }
+    Ok(counts)
+}
+
+/// A nested fold's subscription with the rule laid derives through it
+/// at its inner level, whose inputs only the rule concludes, and a
+/// commit of a fact the rule reads arrives as its delta; without the
+/// rule the inner level counts nothing derived.
+async fn nests_through_a_laid_rule<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let first = Entity::new()?;
+    source(&branch, session, &first, "hello").await?;
+    let overlay = branch.overlay().revision().sequence;
+
+    let mut laid = branch.subscribe_nested_fold(nested()?).with(copying()?);
+    let delta = laid.poll(session).await?.expect("the first poll evaluates");
+    assert_eq!(
+        nested_counts(&delta.asserted)?,
+        BTreeMap::from([(first.clone(), Value::UnsignedInt(1))])
+    );
+
+    let second = Entity::new()?;
+    source(&branch, session, &second, "world").await?;
+    let delta = laid
+        .poll(session)
+        .await?
+        .expect("a fact the rule reads landed");
+    assert_eq!(
+        nested_counts(&delta.asserted)?,
+        BTreeMap::from([(second.clone(), Value::UnsignedInt(1))])
+    );
+    assert_eq!(
+        branch.overlay().revision().sequence,
+        overlay,
+        "laying a rule over a nested fold writes nothing to the session overlay"
+    );
+
+    let mut plain = branch.subscribe_nested_fold(nested()?);
+    let delta = plain
+        .poll(session)
+        .await?
+        .expect("the first poll evaluates");
+    assert_eq!(
+        nested_counts(&delta.asserted)?,
+        BTreeMap::from([
+            (first, Value::UnsignedInt(0)),
+            (second, Value::UnsignedInt(0)),
+        ]),
+        "a nested fold without the rule counts nothing derived"
+    );
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_derives_through_a_rule_laid_over_a_nested_fold_at_its_inner_level_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    nests_through_a_laid_rule(&session, &peer).await
+}
+
+/// On the filesystem provider. Native only, as
+/// `it_derives_through_a_rule_laid_over_a_subscription_on_a_filesystem_branch`
+/// is; the web run of the volatile test pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_derives_through_a_rule_laid_over_a_nested_fold_at_its_inner_level_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    use crate::helpers::filesystem_session_with_peer;
+
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    nests_through_a_laid_rule(&session, &peer).await
 }
 
 /// A stack's subscription with the rule laid derives through it, and a
