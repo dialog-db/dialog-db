@@ -302,11 +302,16 @@ impl<'de> Deserialize<'de> for ConceptQuery {
         let mut terms = Parameters::new();
         for (name, Buffered(value)) in raw.terms {
             // A body in a format this release writes binds only the
-            // concept's own fields and its entity: a binding of any other
-            // is a key it does not know.
+            // concept's entity, its own fields and the variable layers its
+            // fields read (`in: ?at`, bound under `at`): a binding of any
+            // other is a key it does not know.
             if body::strict()
                 && name != "this"
-                && !raw.assert.with().keys().any(|field| field == name)
+                && !raw.assert.with().iter().any(|(field, descriptor)| {
+                    field == name
+                        || descriptor.descriptor().layer().and_then(Term::name)
+                            == Some(name.as_str())
+                })
             {
                 body::ignored(format!("where.{name}"));
             }
