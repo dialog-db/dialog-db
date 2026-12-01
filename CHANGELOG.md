@@ -14,6 +14,23 @@ says how to cut a release.
 
 ## Unreleased
 
+### A collection's key is a field of the concept's head
+
+A keyed collection's key is an ordinary labelled field of the concept's head, made the key by the variable in its line's attribute name: `(concept (notebook/blocks ?n key: ?k block: ?b) (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))`. The maintainer's decision of 2026-12-01; notes in `design/macros/design-row-identity.md`. A variant that tells rows of one entity apart is written as a key, so two rules for one entity under two keys are two rows, never crossed.
+
+What this changes for you:
+
+- The entry form in a concept's head, `block: {?k ?b}`, is refused; write `key: ?k block: ?b`. Reads, asserts and retracts name the key as a field: `(assert (notebook/blocks notebook:1 key: "N1" block: block:a))`.
+- A key is text, `"N1"` or `"tui"`. A keyword where a key goes, `key: :N1`, is refused naming the field; a keyword is an entity value.
+- New: `Error::Unkeyed(form, label)`, a write of a keyed concept that binds no key.
+- A concept's keyed lines share one key and are read together at it; two different keys in one concept stay refused. A line with no key is one value of the entity, beside each of its rows.
+- The whole of a keyed collection is collected by naming its read in a shape: `(is ?o {:blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))})` is a map of key to block, `{}` for none; `(distinct ?b (…))` is the set. Dialog-DB folds it. The old in-read `(notebook/blocks ?n block: (distinct ?blocks))` leaves the key out and is refused, pointing at the named read.
+- A head term, or the entity, that only a collecting read names is a parameter the ask gives: the query is defined, and asked without it is refused naming it.
+- A view's call whose constant its callee's head does not hold, `display: :gui` of a row defined for `:tui`, is refused as not laid out yet rather than laid out unfiltered.
+- The crate builds without its `repository` feature with no warnings.
+
+Why: the key is part of what a keyed collection's row is, and written as a field it is read, written, threaded and collected as every other field is.
+
 ### A query is the union of its definitions, and a view takes an ask's constants
 
 A query written twice under one name is two ways to derive its rows, as two rules of one head are: both are kept, in one document or across several, and an ask answers the union. Each definition is answered on its own and matched by its own head, so a constant in a head selects that definition's rows and the rows of two definitions are never crossed. The maintainer, 2026-12-01: "Constraints in heads should be allowed is so common in datalog we can't not support it". Notes: `design/macros/design-row-identity.md`.
