@@ -215,6 +215,15 @@ What this changes for you:
     percent-encoded as one component: `["/" ?p]` with `?p` the text
     `/evil.example/x` is `/%2Fevil.example%2Fx`, never another origin,
     and a `?` or `#` in a value starts no query or fragment.
+- **A view kept in a worker and drawn on a page**: with the `wire`
+  feature, `dialog_html::wire::WireHost` is an `HtmlHost` whose nodes are
+  numbers and whose operations are `WireOp`s (`Begin`, `Create`, `Set`,
+  `Place`, `Remove`), serializable with serde, for a page's applier to
+  apply as the contract in `dialog_html::wire` says. A stream begins with
+  its contract's version, `wire::VERSION`, which an applier refuses when
+  it keeps another; a `Remove` names every id under the node, for the
+  page to forget. The notation's `serde` feature derives serde for
+  `Posted` and `Given`.
 - **A view drawn once** is `Live::once(&plan, entity, env)`, its
   places and the first frame of its chains, given to
   `dialog_html::render(places, frame)`, which writes it as escaped HTML

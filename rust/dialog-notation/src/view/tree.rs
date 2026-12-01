@@ -36,6 +36,7 @@ pub type Address = Vec<(usize, Vec<Value>)>;
 
 /// What a field of an event's command is given.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Given {
     /// A value of the row.
     Value(Value),
@@ -47,6 +48,7 @@ pub enum Given {
 
 /// An event bound on an instance, its terms filled from the row.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Posted {
     /// The event's type.
     pub kind: String,

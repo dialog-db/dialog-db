@@ -11,13 +11,20 @@ license.workspace = true
 # checked template tree, with no repository.
 dialog-notation = { path = "../dialog-notation", default-features = false, features = ["markup"] }
 thiserror = { workspace = true }
+serde = { workspace = true, features = ["derive"], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
 web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "Node", "Text"] }
 
+[features]
+# A host that says its operations as serializable ops, for a page that
+# draws a view kept in a worker (`wire`).
+wire = ["dep:serde", "dialog-notation/serde"]
+
 [dev-dependencies]
+serde_json = { workspace = true }
 # The tests draw views a real branch keeps, through the notation's driver.
 dialog-notation = { path = "../dialog-notation", features = ["inspect"] }
 dialog-corpus = { workspace = true }

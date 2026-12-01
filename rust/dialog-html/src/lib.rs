@@ -50,9 +50,12 @@ mod string;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use browser::BrowserHost;
 pub use string::{StringHost, render};
+#[cfg(feature = "wire")]
+pub mod wire;
 
 /// The local payload of an HTML node. Children are edited separately.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum HtmlNode {
     /// A text node.
     Text(String),
@@ -289,6 +292,11 @@ impl<H: HtmlHost> HtmlMount<H> {
     /// The host after the applied edits.
     pub fn host(&self) -> &H {
         &self.host
+    }
+
+    /// The host, to take what it recorded: a wire host's ops.
+    pub fn host_mut(&mut self) -> &mut H {
+        &mut self.host
     }
 
     /// The repeat a row at `path` is of.
