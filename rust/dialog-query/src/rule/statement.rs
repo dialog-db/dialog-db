@@ -26,7 +26,7 @@ use crate::attribute::The;
 use crate::corpus::{Entity, Value};
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
-use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
+use dialog_corpus::{NameShape, Relation as CorpusRelation, Segment};
 
 /// The `dialog.rule/source` body attribute, validated at compile time.
 /// Shared by both rule kinds — hydration dispatches on the decoded
@@ -131,7 +131,7 @@ pub enum Reach {
     /// Every attribute of `domain` whose name has `shape`.
     Domain {
         /// The domain the attributes share.
-        domain: Symbol,
+        domain: Segment,
         /// Which half of the domain.
         shape: NameShape,
     },

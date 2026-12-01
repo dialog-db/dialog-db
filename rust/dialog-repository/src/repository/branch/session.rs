@@ -5950,8 +5950,8 @@ mod ordered_relation_tests {
     use crate::helpers::test_repo;
     use dialog_corpus::position::{Bias, Position, insert};
     use dialog_corpus::{
-        Directory, Entity, Fact, FactViewStream as _, Relation as CorpusRelation, Selector,
-        Sequence, Symbol, Value,
+        Directory, Entity, Fact, FactViewStream as _, Relation as CorpusRelation, Segment,
+        Selector, Sequence, Value,
     };
     use dialog_peer::helpers::test_session_with_peer;
     use dialog_query::AttributeStatement;
@@ -5969,7 +5969,7 @@ mod ordered_relation_tests {
 
     /// A membership fact: `[list  test.list/<position>  member]`.
     fn membership(list: &Entity, position: &Position, member: &Entity) -> AttributeStatement {
-        let domain = Symbol::from_str("test.list").expect("domain parses");
+        let domain = Segment::from_str("test.list").expect("domain parses");
         let attribute = CorpusRelation::compose(&domain, position.clone()).expect("attribute fits");
         AttributeStatement {
             the: Relation::from(attribute),
@@ -6016,8 +6016,8 @@ mod ordered_relation_tests {
         // A dictionary entry lives in the same domain: the disjoint
         // name shapes (symbols start lowercase, positions uppercase)
         // let one scan serve both.
-        let domain = Symbol::from_str("test.list")?;
-        let title = CorpusRelation::compose(&domain, Symbol::from_str("title")?)?;
+        let domain = Segment::from_str("test.list")?;
+        let title = CorpusRelation::compose(&domain, Segment::from_str("title")?)?;
         branch
             .transaction()
             .assert(AttributeStatement {
@@ -6058,7 +6058,7 @@ mod ordered_relation_tests {
         }
 
         assert_eq!(
-            fields.get(&Symbol::from_str("title")?),
+            fields.get(&Segment::from_str("title")?),
             Some(&Value::String("Groceries".into())),
             "the dictionary entry reads by name"
         );

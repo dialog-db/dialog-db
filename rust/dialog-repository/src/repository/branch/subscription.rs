@@ -1644,7 +1644,7 @@ mod tests {
     use dialog_common::Held;
     use dialog_common::{ConditionalSend, ConditionalSync, Holds};
     use dialog_corpus::{Changes, Entity, Selector, Value};
-    use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
+    use dialog_corpus::{NameShape, Relation as CorpusRelation, Segment};
     use dialog_effects::archive::{Get, Put};
     use dialog_effects::authority::AuthorityError;
     use dialog_effects::authority::Identify;
@@ -2456,7 +2456,7 @@ mod tests {
             "member".to_owned(),
             ConceptFieldDescriptor::required(AttributeDescriptor::over(
                 The::collection(
-                    Symbol::from_str("todo.list").expect("a valid domain"),
+                    Segment::from_str("todo.list").expect("a valid domain"),
                     Keyed::Sequence,
                 ),
                 "the list's members, in order",
@@ -2753,7 +2753,7 @@ mod tests {
             "field".to_owned(),
             ConceptFieldDescriptor::required(AttributeDescriptor::over(
                 The::collection(
-                    Symbol::from_str("todo.list").expect("a valid domain"),
+                    Segment::from_str("todo.list").expect("a valid domain"),
                     Keyed::Dictionary,
                 ),
                 "the list's named fields",
@@ -2822,7 +2822,7 @@ mod tests {
         let collection = |keyed: Keyed, description: &str| {
             ConceptFieldDescriptor::required(AttributeDescriptor::over(
                 The::collection(
-                    Symbol::from_str("todo.list").expect("a valid domain"),
+                    Segment::from_str("todo.list").expect("a valid domain"),
                     keyed,
                 ),
                 description,

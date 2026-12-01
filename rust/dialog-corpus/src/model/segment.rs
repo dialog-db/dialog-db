@@ -1,13 +1,13 @@
-//! [`Symbol`] is a constrained-character-set identifier, and [`Name`]
-//! is the name half of an attribute: either a [`Symbol`] or a
+//! [`Segment`] is a constrained-character-set identifier, and [`Name`]
+//! is the name half of an attribute: either a [`Segment`] or a
 //! fractional [`Position`].
 //!
 //! An attribute is a `domain/name` pair separated by a `/` byte. The
-//! domain half is always a [`Symbol`]; the name half is a [`Name`],
+//! domain half is always a [`Segment`]; the name half is a [`Name`],
 //! which admits two syntactically disjoint shapes discriminated by
 //! their first byte:
 //!
-//! - a [`Symbol`] — an ordinary named predicate — starts with a
+//! - a [`Segment`] — an ordinary named predicate — starts with a
 //!   lowercase letter, and
 //! - a [`Position`] — the sort key of an ordered relation's member
 //!   (see [`crate::position`]) — starts with an uppercase major.
@@ -27,7 +27,7 @@ use ::serde::{Deserialize, Serialize};
 use crate::position::Position;
 use crate::{DialogCorpusError, RELATION_LENGTH};
 
-/// Maximum length in bytes for a single [`Symbol`].
+/// Maximum length in bytes for a single [`Segment`].
 ///
 /// One byte less than the full attribute slot, reserving room for the
 /// delimiter when a symbol is joined with a name into an attribute.
@@ -50,9 +50,9 @@ pub const MAX_SYMBOL_LENGTH: usize = RELATION_LENGTH - 1;
 /// by its first byte alone (see [`Name`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 #[serde(into = "String", try_from = "String")]
-pub struct Symbol(String);
+pub struct Segment(String);
 
-impl Symbol {
+impl Segment {
     /// The string value of this symbol.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -96,44 +96,44 @@ impl Symbol {
     }
 }
 
-impl TryFrom<String> for Symbol {
+impl TryFrom<String> for Segment {
     type Error = DialogCorpusError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Symbol::validate(&value).map_err(|reason| {
+        Segment::validate(&value).map_err(|reason| {
             DialogCorpusError::InvalidRelation(format!("Invalid symbol \"{value}\": {reason}"))
         })?;
         Ok(Self(value))
     }
 }
 
-impl FromStr for Symbol {
+impl FromStr for Segment {
     type Err = DialogCorpusError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Symbol::try_from(s.to_owned())
+        Segment::try_from(s.to_owned())
     }
 }
 
-impl From<Symbol> for String {
-    fn from(value: Symbol) -> Self {
+impl From<Segment> for String {
+    fn from(value: Segment) -> Self {
         value.0
     }
 }
 
-impl From<&Symbol> for String {
-    fn from(value: &Symbol) -> Self {
+impl From<&Segment> for String {
+    fn from(value: &Segment) -> Self {
         value.0.clone()
     }
 }
 
-impl Display for Symbol {
+impl Display for Segment {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         write!(f, "{}", self.0)
     }
 }
 
-/// The name half of an attribute: a named predicate ([`Symbol`]) or
+/// The name half of an attribute: a named predicate ([`Segment`]) or
 /// an ordered-relation sort key ([`Position`]).
 ///
 /// The two shapes are syntactically disjoint by their first byte —
@@ -143,7 +143,7 @@ impl Display for Symbol {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Name {
     /// A named predicate.
-    Symbol(Symbol),
+    Symbol(Segment),
     /// A fractional position: the sort key of an ordered relation's
     /// member.
     Position(Position),
@@ -159,7 +159,7 @@ impl Name {
     }
 
     /// The symbol, when this name is a named predicate.
-    pub fn symbol(&self) -> Option<&Symbol> {
+    pub fn symbol(&self) -> Option<&Segment> {
         match self {
             Name::Symbol(symbol) => Some(symbol),
             Name::Position(_) => None,
@@ -180,7 +180,7 @@ impl TryFrom<&str> for Name {
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         match value.as_bytes().first() {
-            Some(first) if first.is_ascii_lowercase() => Symbol::from_str(value).map(Name::Symbol),
+            Some(first) if first.is_ascii_lowercase() => Segment::from_str(value).map(Name::Symbol),
             Some(first) if first.is_ascii_uppercase() => Position::try_from(value)
                 .map(Name::Position)
                 .map_err(|error| {
@@ -212,8 +212,8 @@ impl FromStr for Name {
     }
 }
 
-impl From<Symbol> for Name {
-    fn from(symbol: Symbol) -> Self {
+impl From<Segment> for Name {
+    fn from(symbol: Segment) -> Self {
         Name::Symbol(symbol)
     }
 }
@@ -241,7 +241,7 @@ impl Display for Name {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NameShape {
-    /// The name half is a [`Symbol`]: a named predicate.
+    /// The name half is a [`Segment`]: a named predicate.
     Symbol,
     /// The name half is a fractional [`Position`]: an
     /// ordered-relation member's sort key.
@@ -300,7 +300,7 @@ mod tests {
     #[dialog_common::test]
     fn it_parses_valid_symbols() {
         for valid in ["foo", "dialog.concept.with", "ingredient-name", "web3", "a"] {
-            let symbol: Symbol = valid.parse().expect(valid);
+            let symbol: Segment = valid.parse().expect(valid);
             assert_eq!(symbol.as_str(), valid);
         }
     }
@@ -310,22 +310,26 @@ mod tests {
         for invalid in [
             "", "foo/bar", "3foo", "-foo", ".foo", "foo-", "foo.", "Foo", "foo Bar", "foo_bar",
         ] {
-            assert!(invalid.parse::<Symbol>().is_err(), "{invalid:?}");
+            assert!(invalid.parse::<Segment>().is_err(), "{invalid:?}");
         }
     }
 
     #[dialog_common::test]
     fn it_enforces_symbol_length_budget() {
-        assert!("a".repeat(MAX_SYMBOL_LENGTH).parse::<Symbol>().is_ok());
-        assert!("a".repeat(MAX_SYMBOL_LENGTH + 1).parse::<Symbol>().is_err());
+        assert!("a".repeat(MAX_SYMBOL_LENGTH).parse::<Segment>().is_ok());
+        assert!(
+            "a".repeat(MAX_SYMBOL_LENGTH + 1)
+                .parse::<Segment>()
+                .is_err()
+        );
     }
 
     #[dialog_common::test]
     fn it_round_trips_symbol_through_serde() {
-        let symbol: Symbol = "person.name".parse().unwrap();
+        let symbol: Segment = "person.name".parse().unwrap();
         let json = serde_json::to_string(&symbol).unwrap();
         assert_eq!(json, "\"person.name\"");
-        let restored: Symbol = serde_json::from_str(&json).unwrap();
+        let restored: Segment = serde_json::from_str(&json).unwrap();
         assert_eq!(symbol, restored);
     }
 

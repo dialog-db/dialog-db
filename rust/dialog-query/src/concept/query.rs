@@ -2065,7 +2065,7 @@ mod tests {
         use crate::attribute::{AttributeDescriptor, Keyed, The};
         use crate::concept::descriptor::ConceptFieldDescriptor;
         use crate::{Cardinality, ConceptDescriptor, ConceptQuery, Term, Type};
-        use dialog_corpus::Symbol;
+        use dialog_corpus::Segment;
         use std::str::FromStr;
 
         fn ordered() -> ConceptDescriptor {
@@ -2073,7 +2073,7 @@ mod tests {
                 "member".to_owned(),
                 ConceptFieldDescriptor::required(AttributeDescriptor::over(
                     The::collection(
-                        Symbol::from_str("todo.list").expect("a valid domain"),
+                        Segment::from_str("todo.list").expect("a valid domain"),
                         Keyed::Sequence,
                     ),
                     "members",

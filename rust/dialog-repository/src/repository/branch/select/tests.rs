@@ -21,8 +21,8 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{Blake3Hash, ConditionalSync};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Exporter, Fact, Instruction, NameShape, Relation, Selector,
-    Symbol, Update as _, Value, encode_value_owned,
+    Changes, DialogCorpusError, Entity, Exporter, Fact, Instruction, NameShape, Relation, Segment,
+    Selector, Update as _, Value, encode_value_owned,
 };
 use dialog_credentials::Credential;
 use dialog_effects::archive::{Get, Put};
@@ -365,7 +365,7 @@ async fn it_selects_by_domain_and_name() -> Result<()> {
     )
     .await?;
 
-    let person: Symbol = "person".parse()?;
+    let person: Segment = "person".parse()?;
     let selected = select(&branch, Selector::new().with_domain(&person), &operator).await?;
     assert_eq!(selected.len(), 2, "two entries under the person domain");
     assert!(
@@ -375,7 +375,7 @@ async fn it_selects_by_domain_and_name() -> Result<()> {
 
     // A name filter alone applies across domains (here anchored by the
     // entity to keep the scan constrained).
-    let name: Symbol = "name".parse()?;
+    let name: Segment = "name".parse()?;
     let named = select(
         &branch,
         Selector::new().of(alice).with_name(name.clone()),
@@ -424,7 +424,7 @@ async fn it_selects_domain_halves_by_name_shape() -> Result<()> {
     .collect::<Result<Vec<_>>>()?;
     assert_all(&branch, data, &operator).await?;
 
-    let domain: Symbol = "todo.list".parse()?;
+    let domain: Segment = "todo.list".parse()?;
     let members = select(
         &branch,
         Selector::new()

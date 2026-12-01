@@ -33,8 +33,8 @@ pub use update::{
 mod relation;
 pub use relation::*;
 
-mod symbol;
-pub use symbol::*;
+mod segment;
+pub use segment::*;
 
 mod value;
 pub use value::*;
