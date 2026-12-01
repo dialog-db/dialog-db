@@ -137,15 +137,27 @@ const TUI: &str = r#"
 async fn it_answers_a_querys_head_constant_however_it_is_asked() -> Result<()> {
     let mut notebook = holding(&format!("{SMALL}{TUI}")).await?;
     assert_eq!(
-        report(&mut notebook, "(select (thing/label ?x is: ?l display: :tui))").await?,
+        report(
+            &mut notebook,
+            "(select (thing/label ?x is: ?l display: :tui))"
+        )
+        .await?,
         vec!["(thing/label thing:a display: :tui is: :small)"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (thing/label ?x is: ?l display: ?d))").await?,
+        report(
+            &mut notebook,
+            "(select (thing/label ?x is: ?l display: ?d))"
+        )
+        .await?,
         vec!["(thing/label thing:a display: :tui is: :small)"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (thing/label ?x is: ?l display: :gui))").await?,
+        report(
+            &mut notebook,
+            "(select (thing/label ?x is: ?l display: :gui))"
+        )
+        .await?,
         Vec::<String>::new()
     );
     assert_eq!(
@@ -215,11 +227,19 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        report(&mut notebook, "(select (window/page window: window:2 is: ?p))").await?,
+        report(
+            &mut notebook,
+            "(select (window/page window: window:2 is: ?p))"
+        )
+        .await?,
         vec!["(window/page is: 2 window: window:2)"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (window/page window: window:1 is: ?p))").await?,
+        report(
+            &mut notebook,
+            "(select (window/page window: window:1 is: ?p))"
+        )
+        .await?,
         vec!["(window/page is: 1 window: window:1)"]
     );
     Ok(())
@@ -268,11 +288,19 @@ async fn it_threads_a_head_constant_through_a_call() -> Result<()> {
         vec!["(thing/card thing:a display: :tui is: {:label :small})"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (thing/card ?x is: ?c display: :tui))").await?,
+        report(
+            &mut notebook,
+            "(select (thing/card ?x is: ?c display: :tui))"
+        )
+        .await?,
         vec!["(thing/card thing:a display: :tui is: {:label :small})"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (thing/card ?x is: ?c display: :gui))").await?,
+        report(
+            &mut notebook,
+            "(select (thing/card ?x is: ?c display: :gui))"
+        )
+        .await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -307,3 +335,100 @@ fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
     Ok(())
 }
 
+/// The two rules of (b), one entity: both conclude a label for
+/// `thing:a`, the terminal's `:small` and the browser's size, 3.
+fn one_entity() -> String {
+    format!(
+        "{SMALL}
+        (rule (thing/label ?x is: ?l display: :tui)
+          (thing/kind ?x is: ?l))
+        (rule (thing/label ?x is: ?l display: :gui)
+          (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one)
+          (< ?l : 10))"
+    )
+}
+
+/// (b), one entity: a row is the head's whole tuple, so the ask's
+/// constant selects one rule's row, not a field of the other's.
+#[dialog_common::test]
+async fn it_selects_one_of_two_rules_for_one_entity_by_a_constant() -> Result<()> {
+    let mut notebook = holding(&one_entity()).await?;
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (thing/label thing:a is: ?l display: :tui))"
+        )
+        .await?,
+        vec!["(thing/label thing:a display: :tui is: :small)"]
+    );
+    Ok(())
+}
+
+/// (b), one entity: a variable answers each rule's row once, never a
+/// field of one crossed with a field of the other.
+#[dialog_common::test]
+async fn it_answers_each_of_two_rules_for_one_entity_once() -> Result<()> {
+    let mut notebook = holding(&one_entity()).await?;
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (thing/label thing:a is: ?l display: ?d))"
+        )
+        .await?,
+        vec![
+            "(thing/label thing:a display: :gui is: 3)",
+            "(thing/label thing:a display: :tui is: :small)"
+        ]
+    );
+    Ok(())
+}
+
+/// (e) with a view: an ask's constant on a head label selects as it does
+/// for a query with no view (spike finding 4).
+#[dialog_common::test]
+async fn it_selects_a_views_rows_by_an_asks_constant_on_a_label() -> Result<()> {
+    let mut notebook = holding(
+        r#"
+        (assert (xyz.window/width of: window:1 is: 1 as: :integer cardinality: :one))
+        (assert (xyz.window/width of: window:2 is: 2 as: :integer cardinality: :one))
+        (query (window/shown window: ?w is: ?v)
+          (xyz.window/width of: ?w is: ?n as: :integer cardinality: :one)
+          (view ?v [:p ?n]))
+        "#,
+    )
+    .await?;
+    let two = report(
+        &mut notebook,
+        "(select (window/shown window: window:2 is: ?v))",
+    )
+    .await?;
+    let one = report(
+        &mut notebook,
+        "(select (window/shown window: window:1 is: ?v))",
+    )
+    .await?;
+    assert_ne!(two, one);
+    assert_eq!(two.len(), 1, "{two:?}");
+    assert!(two[0].contains('2') && !two[0].contains('1'), "{two:?}");
+    Ok(())
+}
+
+/// (e) with a view: a head parameter the body only compares is bound by
+/// the ask's constant (spike finding 2).
+#[dialog_common::test]
+async fn it_binds_a_views_compared_parameter_by_the_asks_constant() -> Result<()> {
+    let mut notebook = holding(
+        r#"
+        (query (thing/shown ?x below: ?limit is: ?v)
+          (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
+          (< ?n : ?limit)
+          (view ?v [:p ?n]))
+        "#,
+    )
+    .await?;
+    let ten = report(&mut notebook, "(select (thing/shown ?x below: 10 is: ?v))").await?;
+    let hundred = report(&mut notebook, "(select (thing/shown ?x below: 100 is: ?v))").await?;
+    assert_eq!(ten.len(), 1, "{ten:?}");
+    assert_eq!(hundred.len(), 2, "{hundred:?}");
+    Ok(())
+}
