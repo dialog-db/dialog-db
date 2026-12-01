@@ -14,6 +14,18 @@ says how to cut a release.
 
 ## Unreleased
 
+### A label is what edn calls a keyword; a parameter name names a part of a call
+
+The maintainer's vocabulary of 2026-12-01: `:done` is a label (an entity), the `state:` of a call is a parameter name, and the `:title` of `{:title "x"}` a field name. The notation's docs and messages say so, and its public names follow.
+
+What this changes for you:
+
+- Renamed, with no alias, so a caller fails to compile rather than mean something else: `Form::Keyword` is `Form::Label`, `Part::Labelled` is `Part::Named`, `Form::label()` is `Form::field_name()`, `Form::labelled()` is `Form::named()`, `Syntax::keyword()` is `Syntax::as_label()`, `Line.label` and `Key.label` are `parameter_name`, and `Slot::Term { label, .. }` is `Slot::Term { name, .. }`.
+- Messages say "parameter name" where they said "label", and "label" where they said "keyword". A test that matches a message's words may need the new ones.
+- Nothing a document writes or a replica stores changes.
+
+Why: one word for each thing, and the word edn readers know for `:x` is not the one the notation used for `k:`.
+
 ### A set is written as edn writes one, `#{1 2}`
 
 The maintainer's decision of 2026-12-01: "adopt set spelling from edn instead of our cute one". A set is `#{1 2}` and the empty set `#{}`, read and printed so by the reader, a tree's and a value's printer and the document printer. `#{` opens a set and nothing else does with a `#`.
