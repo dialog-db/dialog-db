@@ -335,24 +335,54 @@ fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
     Ok(())
 }
 
-/// The two rules of (b), one entity: both conclude a label for
-/// `thing:a`, the terminal's `:small` and the browser's size, 3.
-fn one_entity() -> String {
+/// Two definitions of `thing/label`, written as `word` (`rule` or
+/// `query`), both for `thing:a`: the terminal's label `:small` and the
+/// browser's, the size 3.
+fn one_entity(word: &str) -> String {
     format!(
         "{SMALL}
-        (rule (thing/label ?x is: ?l display: :tui)
+        ({word} (thing/label ?x is: ?l display: :tui)
           (thing/kind ?x is: ?l))
-        (rule (thing/label ?x is: ?l display: :gui)
+        ({word} (thing/label ?x is: ?l display: :gui)
           (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one)
           (< ?l : 10))"
     )
 }
 
-/// (b), one entity: a row is the head's whole tuple, so the ask's
-/// constant selects one rule's row, not a field of the other's.
+/// (b), one entity, rules: the crossing is the meaning of a concept, not
+/// a defect. A rule's head is a concept, and a concept is a set of
+/// independent attributes of one entity: `thing/label`'s `is:` and
+/// `display:` are two attributes of `thing:a`, each with two values, and
+/// a read of both joins them on the entity. Asserting the two rows as
+/// facts answers the same. `notes/attribute-heads.md`: "Cross products
+/// are the EAV model, not a bug ... a rule that wants `(group, role)` to
+/// stay paired derives a membership entity carrying both." A head whose
+/// row is its whole tuple is a query's (the two tests below).
 #[dialog_common::test]
-async fn it_selects_one_of_two_rules_for_one_entity_by_a_constant() -> Result<()> {
-    let mut notebook = holding(&one_entity()).await?;
+async fn it_crosses_two_rules_for_one_entity_as_a_concept_does() -> Result<()> {
+    let mut notebook = holding(&one_entity("rule")).await?;
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (thing/label thing:a is: ?l display: ?d))"
+        )
+        .await?,
+        vec![
+            "(thing/label thing:a display: :gui is: 3)",
+            "(thing/label thing:a display: :gui is: :small)",
+            "(thing/label thing:a display: :tui is: 3)",
+            "(thing/label thing:a display: :tui is: :small)"
+        ]
+    );
+    Ok(())
+}
+
+/// (b), one entity, queries: a query's head is no concept, nothing is
+/// asserted behind it, and its row is its whole head tuple. The ask's
+/// constant selects one definition's row, not a field of the other's.
+#[dialog_common::test]
+async fn it_selects_one_of_two_queries_for_one_entity_by_a_constant() -> Result<()> {
+    let mut notebook = holding(&one_entity("query")).await?;
     assert_eq!(
         report(
             &mut notebook,
@@ -364,11 +394,11 @@ async fn it_selects_one_of_two_rules_for_one_entity_by_a_constant() -> Result<()
     Ok(())
 }
 
-/// (b), one entity: a variable answers each rule's row once, never a
-/// field of one crossed with a field of the other.
+/// (b), one entity, queries: a variable answers each definition's row
+/// once, never a field of one crossed with a field of the other.
 #[dialog_common::test]
-async fn it_answers_each_of_two_rules_for_one_entity_once() -> Result<()> {
-    let mut notebook = holding(&one_entity()).await?;
+async fn it_answers_each_of_two_queries_for_one_entity_once() -> Result<()> {
+    let mut notebook = holding(&one_entity("query")).await?;
     assert_eq!(
         report(
             &mut notebook,
