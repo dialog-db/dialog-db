@@ -33,17 +33,6 @@
       [:tonk-notebook {:data-subject ?n
                        :data-notebook ?n
                        :title ?title
-                       :on/blockedit (block/edit subject: .currentTarget.dataset.subject
-                                                 source: .detail.source
-                                                 notebook: .detail.notebook)
-                       :on/place (block/place subject: .currentTarget.dataset.subject
-                                              notebook: .detail.notebook
-                                              key: .detail.key)
-                       :on/remove (block/remove subject: .currentTarget.dataset.subject
-                                                notebook: .detail.notebook
-                                                key: .detail.removed)
-                       :on/titlechange (notebook/retitle subject: .detail.notebook
-                                                         title: .detail.title)
                        :style "display: block;"}
         [:div {:class "notebook-data" :hidden true}
           [:div {:class "notebook-order"} ?order]
@@ -75,25 +64,31 @@
       [:notebook-save {:style "display: block;"}
         [:tonk-notebook {:draft true
                          :with [?branch "@" ?repo]
-                         :on/blockedit (block/edit subject: .currentTarget.dataset.subject
-                                                   source: .detail.source
-                                                   notebook: .detail.notebook)
-                         :on/place (block/place subject: .currentTarget.dataset.subject
-                                                notebook: .detail.notebook
-                                                key: .detail.key)
-                         :on/remove (block/remove subject: .currentTarget.dataset.subject
-                                                  notebook: .detail.notebook
-                                                  key: .detail.removed)
-                         :on/titlechange (notebook/retitle subject: .detail.notebook
-                                                           title: .detail.title)
                          :style "display: block;"}]]
       ?directory]))
 
 ; GAP: read from another branch and space, as above. YAML 463.
 
-; One notebook's page: the notebook's own markup, for the entity the
-; route names.
+; One notebook's page, for the entity the route names: the notebook's
+; own markup, with the branch and space the element reads, which only the
+; route binds. `notebook/ui` stands on its own for a notebook asked by its
+; entity.
+; GAP: a called view does not take what its caller's conditions bind, so
+; the page cannot give `notebook/ui` its route's branch and space: the
+; markup is written out here, as the index page writes its own.
 (query (notebook/page ?site is: ?page)
-  (notebook/route ?site entity: ?entity repo: ?repo branch: ?branch)
-  (notebook/ui ?entity is: (distinct ?ui))
-  (view ?page [:div {:class "notebook-space"} ?ui]))
+  (notebook/route ?site entity: ?n repo: ?repo branch: ?branch)
+  (notebook/named ?n title: ?title)
+  (notebook/order-item ?n is: (distinct ?order))
+  (notebook/block-row _ notebook: ?n is: (distinct ?rows))
+  (view ?page
+    [:div {:class "notebook-space"}
+      [:notebook-save {:style "display: block;"}
+        [:tonk-notebook {:data-subject ?n
+                         :data-notebook ?n
+                         :title ?title
+                         :with [?branch "@" ?repo]
+                         :style "display: block;"}
+          [:div {:class "notebook-data" :hidden true}
+            [:div {:class "notebook-order"} ?order]
+            [:div {:class "notebook-block-rows"} ?rows]]]]]))
