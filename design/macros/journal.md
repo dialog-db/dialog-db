@@ -2219,3 +2219,23 @@ The sketches of tonk's notebook and table, and the two to-do documents, stay as 
 - How the whole of a keyed collection is collected as a map of its keys, now that the key is a field of its own.
 - How a query answering an entry, `is: {?k ?s}`, is written.
 - Whether a keyword key (`:N1`) is read as its name.
+
+## 2026-12-01, Built: the key as a head field, and distinct over a named read
+
+**Asked.** The coordinator, of collecting a keyed collection as a map now that its key is a field of its own: neither a read whose gating depends on how its variables are used elsewhere, nor a new condition form. Instead, `distinct` names the read it collects from, so its scope is on the page.
+
+**Learned.**
+- No form had a "does not gate by usage" rule. A read collects because the `distinct` stands in it, so naming the read inside `distinct` is the consistent extension.
+- It lowers to the engine's `Fold` with no engine change. The fold already folds a collecting read's rows per group and builds a keyed item from a record.
+- Two concepts that once disagreed on whether `block:` was an entry now agree. A read with `...` through both is their union, not an ambiguity.
+- A cardinality-one dictionary's entries were elected per entity once any rule concluded into it, stored entries included. Fixed in the engine on `fix/derived-dictionary-election`, merged here.
+- Keys are text. A keyword threaded from a query head is compared at run time, where no notation conversion reaches.
+
+**Decided.**
+- `(distinct {?k ?b} (read …))` and `(distinct ?v (read …))` in a shape, built.
+- An asked head parameter, or the entity, that only a collecting read names is an input: allowed where the query is defined, required where it is asked.
+
+**Open.**
+- A view's call whose constant its callee's head does not hold is refused, not filtered.
+- A view of a query of several definitions is refused.
+- A collected call to another query is still put together in memory (gaps row 3).

@@ -47,10 +47,10 @@ It is named under its concept, as the design's derived attributes are (`list/cou
 > attribute name (`xyz.tonk.notebook/?k`) is what makes `key:` the key.
 > A concept's keyed lines share one key; an assert binds it; the entry
 > form `block: {?k ?b}` is removed. The record and the reasons are in
-> [design-row-identity.md](design-row-identity.md). Not yet built: the
-> code still reads the entry form, and this section states the decided
-> one. Open, and not settled by the decision: how the whole of a keyed
-> collection is collected as a map of its keys (below).
+> [design-row-identity.md](design-row-identity.md). Built 2026-12-01
+> (`tests/keyed.rs`). The whole of a keyed collection is collected by naming its read,
+> `(distinct {?k ?b} (read …))` (the coordinator's decision of the same
+> day, below).
 
 A field that holds many says so on its line. In a head it is one of them, and a keyed collection's key is a field of the head beside its value:
 
@@ -65,7 +65,7 @@ A field that holds many says so on its line. In a head it is one of them, and a 
 | | one at a time: a row for each, and no row for none | the whole: one row, and empty for none |
 |---|---|---|
 | many values | `(todo/tag ?t tag: ?g)` | `(todo/tag ?t tag: (distinct ?tags))`, a set: a map with no names |
-| a keyed collection | `(notebook/blocks ?n key: ?k block: ?b)` | open: `(notebook/blocks ?n block: (distinct ?blocks))` gave a map keyed by entry while the key stood in the entry; with the key a field of its own, a `distinct` over `block:` alone is a set of blocks, and how the map of keys is asked for is not decided |
+| a keyed collection | `(notebook/blocks ?n key: ?k block: ?b)` | `(distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))`, a map; `(distinct ?b (notebook/blocks ?n key: ?k block: ?b))`, the set of blocks |
 
 - `distinct` stands where an elector does. `(max ?s)` chooses one of a field's claims; `(distinct ?s)` takes every one.
 - Key and value are paired by the row: a row of a keyed concept is one (entity, key), and every keyed line of the concept is read at that key.
@@ -123,17 +123,20 @@ Written `(todo/chip ?t is: ?chip)`, one at a time, "Call mum" has no `li`.
 
 ## A notebook and its blocks
 
-> These examples are written in the entry form the 2026-12-01 decision
-> removes. Each reads a keyed collection whole as a map, or answers an
-> entry, `is: {?k ?s}`, collected as a map, and how either is spelled
-> with the key as a head field is the open question above. They stay as
-> written until it is answered.
+With the key a field of the head (2026-12-01), the whole of a keyed
+collection is collected by naming its read: `(distinct {?k ?b} (read …))`
+is the whole of what the read gives, each row giving the entry `{?k ?b}`,
+and `(distinct ?b (read …))` the set of what `?b` binds. The read is
+`distinct`'s own: what it shares with the query (`?n`) correlates and
+groups, what it first binds (`?k`, `?b`) is its own and used nowhere else.
+An empty source gives `{}`. Dialog-DB folds it, as a read that collects
+its own field. Built (`tests/within.rs`).
 
 ```clj
 (query (notebook/outline ?n is: ?outline)
   (notebook/named ?n title: ?title)
-  (notebook/blocks ?n block: (distinct ?blocks))
-  (is ?outline {:title ?title :blocks ?blocks}))
+  (is ?outline {:title ?title
+                :blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))}))
 ```
 
 | `?n` | `?outline` |
@@ -141,11 +144,11 @@ Written `(todo/chip ?t is: ?chip)`, one at a time, "Call mum" has no `li`.
 | Field notes | `{:title "Field notes" :blocks {"N1" block:a "N2" block:b}}` |
 | Untitled | `{:title "Untitled" :blocks {}}` |
 
-With each block's source, which is a join for each entry. The item is a query whose answer is an entry, and its whole is a map again:
+With each block's source, which is a join for each entry. An entry is also a value a query answers, `is: {?k ?s}`, and collecting such answers gives a map of their keys; the same collected from the read is `(distinct {?k ?b} (read …))`:
 
 ```clj
 (query (notebook/source ?n is: {?k ?s})
-  (notebook/blocks ?n block: {?k ?b})
+  (notebook/blocks ?n key: ?k block: ?b)
   (notebook/block ?b source: ?s))
 
 (query (notebook/outline ?n is: ?outline)
@@ -163,7 +166,7 @@ With each block's source, which is a join for each entry. The item is a query wh
 
 ```clj
 (query (notebook/order-item ?n is: {?k ?item})
-  (notebook/blocks ?n block: {?k ?b})
+  (notebook/blocks ?n key: ?k block: ?b)
   (view ?item [:span {:class "notebook-order__item" :data-block ?b :data-key ?k}]))
 
 (query (notebook/block-row ?b notebook: ?n is: ?row)

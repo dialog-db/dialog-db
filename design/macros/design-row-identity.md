@@ -1,8 +1,10 @@
 # A relation's key: head constants that discriminate
 
-Status: Decided 2026-12-01 (below). Building. The view substitution
-fix (205101f6b) and the query union (130767398) are built; the key as a
-head field is not yet.
+Status: Decided 2026-12-01 (below), and built: the view substitution
+(205101f6b), the query union (130767398), the key as a head field
+(54820361, `tests/keyed.rs`), the whole of a keyed collection collected by
+naming its read (c70f54de8, `tests/within.rs`), and the engine's election
+per key (`fix/derived-dictionary-election`, merged here before main).
 
 ## Decided, 2026-12-01: a collection's key is an ordinary head field
 
