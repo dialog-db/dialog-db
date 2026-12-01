@@ -49,7 +49,7 @@ A step toward the notation naming no branch (`design/macros/design-boundary.md`)
 
 What this changes for you:
 
-- New: `dialog_notation::store::Read<E>`, `read(query, rules, env)`, the rows of `query` with each of `rules` laid over that read alone.
+- New: `dialog_notation::store::Read<E>`, `read(query, rules, env)`, the rows of `query` with each of `rules` laid over that read alone. It returns a boxed future (`dialog_capability::Pending`), `Send` on native, so `stage` and `answer` can run inside a spawned task.
 - Removed: `Stage::query`. A transaction's read of what it stages is `Read::read` on the transaction. `stage` now asks `T: Stage + Read<E>`, which both transactions are.
 - What a document answers and writes does not change.
 
