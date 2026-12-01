@@ -1092,6 +1092,7 @@ a number happened to be read as; computing at the wider precision and
 letting a narrower reader truncate the result is what a stored float
 already gets.
 
+
 ### A query reports the rules it left out, as it runs
 
 [#889](https://github.com/dialog-db/dialog-db/pull/889)
@@ -2560,6 +2561,7 @@ dropping that scope.
   to run.
 - Nothing stored or synced changes.
 
+
 ### A stored rule that reads a collection entry with its key and value blank reads back
 
 [#835](https://github.com/dialog-db/dialog-db/pull/835), reported in
@@ -2587,6 +2589,7 @@ form of an entry, so a rule that compiled had a body nothing could read.
 - Nothing is rewritten and no rule's bytes or identity change: bodies an
   earlier release stored with `{}` already hold what this one reads.
   An earlier release cannot read such a body, as it could not before.
+
 
 ### A read that names a derived value no longer fails with an unbound variable
 
@@ -3119,6 +3122,7 @@ and names the rule.
   in its own cycle stays installed and is evaluated again once the cycle
   it closed is gone. Replicas on releases either side of this one can
   answer a query over such a cycle differently.
+
 
 ## 0.5.0 (2026-11-19)
 
