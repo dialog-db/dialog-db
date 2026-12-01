@@ -129,6 +129,17 @@ The design is `design/macros/paged-views-spike.md` (see
   512 and 10,000 rows, in the order of the window.
 - After S3 and the event-to-command rule, a scroll is an event, not a
   Rust handler.
+- **2026-12-01, closed:** the window is written and moved with
+  notation. `window`'s lines say `in: :session`
+  (`it_moves_a_window_kept_in_the_session_layer`). Through a branch
+  alone, such a write lands in the branch's own overlay, which `Live`
+  reads.
+- **Open:**
+  - `Live` over a stack (S3, after `feat/subscribe-with-rule`). The
+    test stays on `Stack::subscribe` until then.
+  - the scan narrowed by bounds in a fact (W1);
+  - the renderer drawing a row by the view the row names;
+  - an entity in two lists.
 
 ## Not scheduled: laziness
 

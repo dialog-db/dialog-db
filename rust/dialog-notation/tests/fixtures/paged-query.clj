@@ -12,12 +12,14 @@
 
 ; A window: which list, and the range of its keys shown, `from:`
 ; included, `to:` excluded. The renderer keeps it and moves it: it is
-; never concluded by a rule. Here it is a fact of the branch, standing
-; in for one of the session layer.
+; never concluded by a rule. It is the renderer's state, so it lives in
+; `session:`: written through a stack, in the stack's session layer;
+; written through a branch alone, in the branch's own overlay. Neither
+; is committed or synced.
 (concept (window ?w list: ?l from: ?lo to: ?hi)
-  (xyz.window/list of: ?w is: ?l as: :entity cardinality: :one)
-  (xyz.window/from of: ?w is: ?lo cardinality: :one)
-  (xyz.window/to of: ?w is: ?hi cardinality: :one))
+  (xyz.window/list of: ?w is: ?l as: :entity cardinality: :one in: :session)
+  (xyz.window/from of: ?w is: ?lo cardinality: :one in: :session)
+  (xyz.window/to of: ?w is: ?hi cardinality: :one in: :session))
 
 ; A row in the window: a place for the member, which says the member
 ; and the query that draws it. The renderer fills it.

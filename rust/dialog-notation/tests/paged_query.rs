@@ -11,7 +11,7 @@
 
 use anyhow::Result;
 use dialog_notation::live::{Live, Watched};
-use dialog_notation::{Analyzer, Patch, Plan, Step, compile, parse};
+use dialog_notation::{Analyzer, Patch, Plan, Step, check, compile, parse, stage};
 
 #[path = "support/session.rs"]
 mod session;
@@ -233,18 +233,19 @@ async fn it_refuses_bounds_that_are_only_compared() -> Result<()> {
     Ok(())
 }
 
-/// The window kept in the stack's `session:` layer, which never syncs:
-/// the renderer writes its bounds there, the layer of the page that
-/// reads `list/item` in the window is subscribed over the stack, and a
-/// move of the bounds there moves the rows it answers. The primary
-/// holds no window, and the crate's driver, which subscribes through
-/// the branch, sees none.
+/// The window kept in the stack's `session:` layer, which never syncs.
+/// The renderer writes its bounds with notation, through the stack: the
+/// `window` concept's lines say `in: :session`, so a write of a window
+/// lands there. The layer of the page that reads `list/item` in the
+/// window is subscribed over the stack, and a move of the bounds moves
+/// the rows it answers. The primary holds no window, and the crate's
+/// driver, which subscribes through the branch, sees none.
+///
+/// 2026-12-01: the subscription is `Stack::subscribe` over one layer of
+/// the plan. It moves to the live driver when that subscribes over a
+/// stack (notation boundary step S3, `design/views/plan.md`).
 #[dialog_common::test]
 async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
-    use dialog_corpus::Statement as _;
-    use dialog_query::the;
-    use dialog_repository::session_layer;
-
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, &format!("{PAGED}\n{LISTS}")).await?;
     let rows: String = ROWS
@@ -263,39 +264,25 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
     }
 
     let stack = notebook.branch.stack().perform(&notebook.operator).await?;
-    let list = entity("list:todos")?;
-    let session = session_layer;
-    let at = |from: &str, to: &str| {
-        let of = match &window {
-            dialog_corpus::Value::Entity(of) => Ok(of.clone()),
-            other => Err(anyhow::anyhow!("{other:?} is no entity")),
-        }?;
-        let list = match &list {
-            dialog_corpus::Value::Entity(list) => list.clone(),
-            other => return Err(anyhow::anyhow!("{other:?} is no entity")),
-        };
-        anyhow::Ok((
-            the!("xyz.window/list")
-                .of(of.clone())
-                .is(list)
-                .at(session()),
-            the!("xyz.window/from")
-                .of(of.clone())
-                .is(from.to_string())
-                .at(session()),
-            the!("xyz.window/to")
-                .of(of)
-                .is(to.to_string())
-                .at(session()),
-        ))
+    let mut analyzer = Analyzer::new()?;
+    // What the documents define, known to the analyzer that stages.
+    let defined = check(&mut analyzer, &format!("{PAGED}\n{LISTS}"));
+    anyhow::ensure!(defined.refusals().next().is_none(), "the documents check");
+    let before = notebook.branch.revision();
+    let mut staged = async |text: &str| -> Result<()> {
+        let checked = check(&mut analyzer, text);
+        if let Some(refused) = checked.refusals().next() {
+            anyhow::bail!("{text} was refused: {refused:?}");
+        }
+        let (transaction, _) = stage(stack.transaction(), &checked, &notebook.operator).await?;
+        transaction
+            .commit()
+            .publish()
+            .perform(&notebook.operator)
+            .await?;
+        Ok(())
     };
-    let (l, f, t) = at("b", "d")?;
-    stack
-        .assert(l)
-        .assert(f)
-        .assert(t)
-        .perform(&notebook.operator)
-        .await?;
+    staged(r#"(assert (window window:1 list: list:todos from: "b" to: "d"))"#).await?;
 
     let mut reader = stack.subscribe(query.select.clone());
     stack.settle(&notebook.operator).await?;
@@ -312,20 +299,19 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
     };
     assert_eq!(members(&reader.results()), ["todo:b", "todo:c"]);
 
-    let (_, from, to) = at("b", "d")?;
-    let (_, f, t) = at("c", "e")?;
-    stack
-        .assert(f)
-        .assert(t)
-        .retract(from)
-        .retract(to)
-        .perform(&notebook.operator)
-        .await?;
+    // The renderer moves the window: each bound is of cardinality one,
+    // so the new ones succeed the old.
+    staged(r#"(assert (window window:1 list: list:todos from: "c" to: "e"))"#).await?;
     stack.settle(&notebook.operator).await?;
     let moved = reader.poll();
     assert!(!moved.is_empty(), "the move is delivered");
     assert_eq!(members(&reader.results()), ["todo:c", "todo:d"]);
 
+    assert_eq!(
+        notebook.branch.revision(),
+        before,
+        "nothing of the window reaches the primary"
+    );
     let (primary, _) = notebook
         .submit("(select (window ?w list: ?l from: ?lo to: ?hi))")
         .await?;

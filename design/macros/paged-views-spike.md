@@ -67,13 +67,22 @@ What is pinned (`it_moves_a_window_kept_in_the_session_layer`, on a stack):
 Whether the test's window can move to `session:` as it is:
 
 - **The concept, yes.** `window`'s lines need no change to be read from `session:`. The test writes its attributes there and the same concept reads them.
-- **Writing it from the notation, no.** A line may say `in: :control` and no other layer (`primitive::LAYERS`). So a notation document cannot write the window into `session:`, and a rule or command cannot either. The handler writes it through the stack's Rust API, as the test does.
+- **Writing it from the notation, no** (as of 2026-11-26; closed 2026-12-01, see the status below). A line may say `in: :control` and no other layer (`primitive::LAYERS`). So a notation document cannot write the window into `session:`, and a rule or command cannot either. The handler writes it through the stack's Rust API, as the test does.
 - **Keeping the page live from it, not through the crate's driver.** The test subscribes one layer of the plan over the stack itself, laying that layer's rule on the branch overlay as `Live` does. It does not maintain the markup tree.
 
 The smallest additions:
 
 - `in: :session` on a line, so a concept can name the layer. `Statement::at` already does it for a write.
 - `Live` over a stack: the same laying and the same tree, with each layer subscribed by `Stack::subscribe` and polled after `Stack::settle`, in place of `Branch::subscribe`.
+
+**Status, 2026-12-01** (on `feat/tree-edits-by-path`):
+
+- **Closed: `in: :session` on a line.** `window`'s lines say `in: :session` (`tests/fixtures/paged-query.clj`). `it_moves_a_window_kept_in_the_session_layer` writes and moves the window with notation through the stack, with no Rust fact. The branch's revision does not move, and the primary's `(select (window …))` answers nothing.
+- **Found: a session write through a branch alone lands in the branch's overlay.** The branch-level tests write the same `in: :session` window with `notebook.submit`. It lands in the branch's own overlay (its sequence moves from 0 to 1, the revision does not), which `Live::watch` reads, so those tests still pass. A single-process renderer without a stack can keep its window that way. A window written through a stack is in the stack's `session:` layer, which `Live` does not see.
+- **Open: `Live` over a stack**, the notation boundary step S3. It waits on `feat/subscribe-with-rule`. The test keeps `Stack::subscribe` until then.
+- **Open: the scan narrowed by bounds held in a fact** (with the sapling worker; see `design/views/direction.md`, "Windowed views").
+- **Open: the renderer drawing a row by the view the row names.** The test still plays the renderer.
+- **Open: an entity in two lists.**
 
 ## What the engine needs for a limit, and what cannot work
 
