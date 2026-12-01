@@ -262,3 +262,23 @@ namespaces. Under a spelling that lists the body first, the same window
 would read about twice that (hypothesis: the body's whole scan plus a key
 lookup per message; not measured, since no namespace in P0's probe
 produced it for the fact rule).
+
+## Not built: estimates that know a concept is derived
+
+The planner cannot tell a stored concept from a derived one. A concept's
+rules are resolved at evaluation (`Provider<SelectRules>` in
+`ConceptQuery::evaluate`), after the body was planned by `plan_exact` or
+`plan`, which get no rule set. So every concept estimate, the
+unnarrowed 2,100 and the narrowed 1,100 alike, prices a scan that a
+derived concept does not have. The estimate fix adds no new kind of
+wrong cost; it inherits this one.
+
+What would make concept estimates true for derived concepts: resolve the
+rules of each concept premise of a body before planning it, and pass the
+planner the set of derived premises, costed by their rules' bodies or at
+least kept out of the narrowed estimate. Its price is a rule lookup per
+body premise per evaluation, which the perf gate would show, and a
+change to the planner's inputs. Decided against for the estimate fix
+(coordinator, 2026-12-01); the derived window's rows read are pinned
+under two namespaces and both sizes, so an order change that costs rows
+shows there.
