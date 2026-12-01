@@ -72,8 +72,9 @@ fn select((name, entity, labels): &(String, bool, Vec<String>)) -> String {
 }
 
 /// For each query of the notebook's and the table's views, every Dialog-DB
-/// query a select of its whole head needs answers, through its premises,
-/// what it answers through its rule or its select.
+/// query a select of its whole head needs, each layer's of a view's,
+/// answers through its premises what it answers through its rule or its
+/// select.
 #[dialog_common::test]
 async fn it_answers_each_fixture_query_through_its_premises() -> Result<()> {
     let mut compared = 0;
@@ -83,19 +84,26 @@ async fn it_answers_each_fixture_query_through_its_premises() -> Result<()> {
         (format!("{CORE}\n{TABLE}"), TABLE_VIEWS),
     ] {
         let mut notebook = Notebook::open().await?;
-        notebook
-            .submit(&format!("{definitions}\n{views}"))
-            .await?;
+        notebook.submit(&format!("{definitions}\n{views}")).await?;
         for head in heads(views) {
             let text = format!("{definitions}\n{views}\n{}", select(&head));
             let checked = dialog_notation::check(&mut Analyzer::new()?, &text);
-            let Some(selection) = checked.steps().iter().rev().find_map(|step| match step {
-                Step::Select(selection) => Some(selection.clone()),
-                _ => None,
-            }) else {
-                continue;
-            };
-            for query in &selection.queries {
+            // A select of a query is the Dialog-DB queries it needs; of a
+            // query whose answer is markup, the plan of its view, each
+            // layer's query compiled as a view maintains it.
+            let mut queries = Vec::new();
+            match checked.steps().last() {
+                Some(Step::Select(selection)) => queries.extend(selection.queries.iter().cloned()),
+                Some(Step::View(plan)) => {
+                    for layer in 0..plan.layers.len() {
+                        if let Ok(query) = plan.query(layer, None) {
+                            queries.push(query);
+                        }
+                    }
+                }
+                other => panic!("{}: {other:?}, {:?}", select(&head), checked.diagnostics()),
+            }
+            for query in &queries {
                 rows += premised::agree(&notebook.branch, query, &notebook.operator).await?;
                 compared += 1;
             }

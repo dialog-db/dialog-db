@@ -319,6 +319,18 @@ async fn it_answers_a_query_asking_read_through_its_premises() -> Result<()> {
     let mut rows = 0;
     for query in &selection.queries {
         assert!(query.asked_query().is_some(), "{query:?}");
+        // The author's variables, as the premises bind them: the cell is
+        // the row's entity, the place a variable of its own.
+        let (_, variables) = query.premised();
+        assert_eq!(
+            variables.get("c").map(String::as_str),
+            Some("this"),
+            "{variables:?}"
+        );
+        assert!(
+            variables.get("n").is_some_and(|bound| bound != "this"),
+            "{variables:?}"
+        );
         rows += premised::agree(&notebook.branch, query, &notebook.operator).await?;
     }
     assert_eq!(rows, 2, "a row for each of the cell's two forms");

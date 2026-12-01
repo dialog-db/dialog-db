@@ -364,6 +364,13 @@ pub struct Query {
     /// name for it, with the name it was written by: what is said of
     /// this query's reads is said in the author's terms.
     pub(crate) names: BTreeMap<String, String>,
+
+    /// The premises this query's rows come from, asked with no rule:
+    /// [`premised`](Self::premised).
+    premises: Vec<DialogPremise>,
+    /// Each variable of the form the query was compiled from, with the
+    /// variable the premises bind it as.
+    variables: BTreeMap<String, String>,
 }
 
 /// A query asked with no rule, as one asking a formula whose code is the
@@ -376,6 +383,8 @@ pub(crate) struct Asked {
     /// The first such formula it asks, to say where a form that cannot
     /// hold it is refused.
     pub(crate) formula: &'static str,
+    /// The premises the query is asked with.
+    premises: Vec<DialogPremise>,
 }
 
 /// Read by the repository driver alone (`apply`).
@@ -508,6 +517,54 @@ impl Query {
         self.asked.as_ref().map(|asked| asked.formula)
     }
 
+    /// The premises this query's rows come from, asked with no rule, and
+    /// the variable they bind each variable of the form it was compiled
+    /// from as (`t` as `this`, `title` as `c0`). What [`report`] made of
+    /// the form: the one read a direct select reads, or the rule's
+    /// `when`, the patterns its head binds, the formulas it asks and its
+    /// `unless` as negations. A view lowers onto these, never onto the
+    /// rule read back.
+    #[cfg(feature = "inspect")]
+    pub fn premised(&self) -> (Vec<DialogPremise>, BTreeMap<String, String>) {
+        (self.premises.clone(), self.variables.clone())
+    }
+
+    /// See the `inspect` build's `premised`.
+    #[cfg(not(feature = "inspect"))]
+    #[allow(dead_code)]
+    pub(crate) fn premised(&self) -> (Vec<DialogPremise>, BTreeMap<String, String>) {
+        (self.premises.clone(), self.variables.clone())
+    }
+
+    /// Each field's label, and its key's, with the variable of the
+    /// premises its value is: what a row of [`premised`](Self::premised)
+    /// is read by. A constant or a built struct is no column.
+    #[cfg(feature = "inspect")]
+    pub fn columns(&self) -> Vec<(String, String)> {
+        let column = |slot: &Slot| match slot {
+            Slot::Bound(name) | Slot::Field(_, name) => Some(name.clone()),
+            Slot::Is(_) | Slot::Built(_) => None,
+        };
+        self.fields
+            .iter()
+            .flat_map(|(label, key, slot)| {
+                let key = key
+                    .as_ref()
+                    .and_then(column)
+                    .map(|name| (format!("{label}/key"), name));
+                key.into_iter()
+                    .chain(column(slot).map(|name| (label.clone(), name)))
+            })
+            .collect()
+    }
+
+    /// The query asked in place of a rule, where it asks a formula whose
+    /// code is the notation's.
+    #[cfg(feature = "inspect")]
+    pub fn asked_query(&self) -> Option<&PremiseQuery> {
+        self.asked.as_ref().map(|asked| &asked.query)
+    }
+
     /// What `slot` is in a row of [`asked`](Self::asked): the entity the
     /// row carries, or the value of the variable the slot is bound to.
     #[cfg_attr(not(feature = "repository"), allow(dead_code))]
@@ -532,8 +589,23 @@ impl Query {
 
     /// The values of a row of [`asked`](Self::asked): each field's, from
     /// the variable its slot is bound to.
+    #[cfg(feature = "inspect")]
+    pub fn asked_values(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
+        self.asked_fields(row)
+    }
+
+    /// See the `inspect` build's `asked_values`.
+    #[cfg(not(feature = "inspect"))]
     #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     pub(crate) fn asked_values(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
+        self.asked_fields(row)
+    }
+
+    #[cfg_attr(
+        not(any(feature = "repository", feature = "inspect")),
+        allow(dead_code)
+    )]
+    fn asked_fields(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
         self.fields
             .iter()
             .map(|(label, _, slot)| Ok((label.clone(), Self::asked_value(row, slot)?)))
@@ -2578,6 +2650,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                 let mut select: ConceptQuery =
                     serde_json::from_value(select).map_err(|error| refused("the query", error))?;
                 scope.place(&mut select);
+                let premises = vec![DialogPremise::Assert(Proposition::Concept(select.clone()))];
                 return Ok(Step::Query(Box::new(Query {
                     rule: None,
                     select,
@@ -2587,6 +2660,8 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     derives: None,
                     asked: None,
                     names: BTreeMap::new(),
+                    premises,
+                    variables: scope.names,
                 })));
             }
         }
@@ -2770,6 +2845,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
     let select = json!({ "assert": selected, "where": terms });
     let select: ConceptQuery =
         serde_json::from_value(select).map_err(|error| refused("the query", error))?;
+    let variables = scope.names.clone();
     if !scope.asked.is_empty() {
         let asked = asked(scope, concept, patterns, read, &entity, &plain)?;
         return Ok(Step::Query(Box::new(Query {
@@ -2779,16 +2855,16 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             entity,
             fields: plain,
             derives: None,
+            premises: asked.premises.clone(),
             asked: Some(asked),
             names: BTreeMap::new(),
+            variables,
         })));
     }
+    let written = scope.rule("deduce", concept, None);
+    let premises = premises(written.clone(), patterns.clone(), Vec::new())?;
     Ok(Step::Query(Box::new(Query {
-        rule: Some(deductive(
-            scope.rule("deduce", concept, None),
-            patterns,
-            read,
-        )?),
+        rule: Some(deductive(written, patterns, read)?),
         select,
         domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
         entity,
@@ -2796,7 +2872,36 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         derives,
         asked: None,
         names: BTreeMap::new(),
+        premises,
+        variables,
     })))
+}
+
+/// The premises of the rule `written` asked with no rule: its `when`,
+/// then `patterns`, which tie each pattern to the variable in its place,
+/// then `asked`, the formulas whose code is the notation's, then its
+/// `unless` as negations.
+fn premises(
+    written: Json,
+    patterns: Vec<Proposition>,
+    asked: Vec<DialogPremise>,
+) -> Result<Vec<DialogPremise>, Error> {
+    let descriptor: DeductiveRuleDescriptor =
+        serde_json::from_value(written).map_err(|error| refused("the query", error))?;
+    let mut premises: Vec<DialogPremise> = descriptor
+        .when
+        .into_iter()
+        .chain(patterns)
+        .map(DialogPremise::Assert)
+        .collect();
+    premises.extend(asked);
+    premises.extend(
+        descriptor
+            .unless
+            .into_iter()
+            .map(|proposition| DialogPremise::Unless(Negation(proposition))),
+    );
+    Ok(premises)
 }
 
 /// The query of a report whose premises ask a formula whose code is the
@@ -2814,22 +2919,7 @@ fn asked(
 ) -> Result<Asked, Error> {
     let (names, asked): (Vec<&'static str>, Vec<DialogPremise>) =
         std::mem::take(&mut scope.asked).into_iter().unzip();
-    let descriptor: DeductiveRuleDescriptor =
-        serde_json::from_value(scope.rule("deduce", concept, None))
-            .map_err(|error| refused("the query", error))?;
-    let mut premises: Vec<DialogPremise> = descriptor
-        .when
-        .into_iter()
-        .chain(patterns)
-        .map(DialogPremise::Assert)
-        .collect();
-    premises.extend(asked);
-    premises.extend(
-        descriptor
-            .unless
-            .into_iter()
-            .map(|proposition| DialogPremise::Unless(Negation(proposition))),
-    );
+    let premises = premises(scope.rule("deduce", concept, None), patterns, asked)?;
     let mut selected: Vec<String> = Vec::new();
     for (_, key, slot) in slots {
         for slot in key.iter().chain([slot]) {
@@ -2842,7 +2932,7 @@ fn asked(
         }
     }
     let failed = |error| Error::Refused(format!("{}: {error}", read.domain));
-    let mut query = PremiseQuery::new(premises, selected).map_err(failed)?;
+    let mut query = PremiseQuery::new(premises.clone(), selected).map_err(failed)?;
     // A row carries an entity where the report's is a variable; a
     // constant one is the report's own.
     if matches!(entity, Slot::Bound(name) if name == "this") {
@@ -2851,6 +2941,7 @@ fn asked(
     Ok(Asked {
         query,
         formula: names[0],
+        premises,
     })
 }
 

@@ -45,19 +45,19 @@ pub async fn agree<S: Read<E>, E: Reader>(store: &S, query: &Query, env: &E) -> 
             .collect::<Result<_, _>>()?,
     };
 
-    let (premises, variables) = query.premised();
-    // Each column is a variable the premises bind, which the map says
-    // what the author wrote for, where the author wrote one.
+    let (premises, _) = query.premised();
     let mut selected: Vec<String> = Vec::new();
     for (_, variable) in &columns {
         if variable != "this" && !selected.contains(variable) {
             selected.push(variable.clone());
         }
     }
-    for written in variables.values() {
-        assert!(!written.is_empty(), "{variables:?}");
+    // A column that is the entity is read as the row's entity, which the
+    // premises bind as `this`.
+    let mut asked = PremiseQuery::new(premises, selected)?;
+    if columns.iter().any(|(_, variable)| variable == "this") {
+        asked = asked.this("this")?;
     }
-    let asked = PremiseQuery::new(premises, selected)?;
     let premised: BTreeSet<Row> = store
         .read(asked, &[], env)
         .await?
@@ -67,9 +67,13 @@ pub async fn agree<S: Read<E>, E: Reader>(store: &S, query: &Query, env: &E) -> 
             columns
                 .iter()
                 .filter_map(|(label, variable)| {
-                    found
-                        .get(variable)
-                        .map(|value| (label.clone(), format!("{value:?}")))
+                    let value = match variable.as_str() {
+                        "this" => found
+                            .entity()
+                            .map(|entity| dialog_query::Value::Entity(entity.clone())),
+                        variable => found.get(variable).cloned(),
+                    };
+                    value.map(|value| (label.clone(), format!("{value:?}")))
                 })
                 .collect()
         })
