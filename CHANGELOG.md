@@ -51,6 +51,48 @@ On an optional field a blank drops the field from the premise.
   under its identity here; before this fix that upgrade failed, refused
   as forged.
 
+### No entity can be built that this dialog would not read back
+
+[#890](https://github.com/dialog-db/dialog-db/pull/890)
+
+An entity this dialog stores is a URI in its canonical rendering, holding
+no whitespace or control character. A parse renders what it is given and
+refuses whitespace and controls. `Uri::stored_unchecked` adopted a string
+as it was, and the check of a stored string admitted whitespace, which a
+canonical rendering can still hold in an opaque path (`user:a b`): so a
+read could yield an entity a parse refuses, and a write of it stored a
+claim no read takes back as stored. Now one check decides what is
+stored, `Uri::check_stored`, and it refuses whitespace and controls. It
+returns a `Checked` proof, which only it makes, and `Uri::from_checked`
+adopts the string from that proof. `Uri::stored_unchecked` is gone.
+
+What this changes for you:
+
+- A stored claim whose entity, or whose entity value, holds whitespace
+  or a control character is a claim this replica cannot read, as an
+  uncanonical one already was. Every read passes it over: a scan, a
+  cardinality-one read and a lookup by value answer the other claims and
+  do not fail. Before, a read yielded the entity as stored.
+- `Uri::check_stored` returns `Result<Checked<'_>, IdentityError>`
+  instead of `Result<(), IdentityError>`, and refuses whitespace and
+  controls as `IdentityError::CorruptEntry`; so do `Uri::from_stored` and
+  `Entity::from_stored`.
+- `Uri::stored_unchecked` is removed. `Uri::from_checked` takes its place
+  for a string `Uri::check_stored` admitted.
+- A parse whose rendering a read would not adopt as stored is refused
+  with `IdentityError::InvalidUri`, by `Uri` and `Entity`'s `from_str`,
+  `TryFrom` and deserialization. `url` renders some inputs to a string
+  its own parse renders otherwise: `file://a/\H:#` renders
+  `file://a/H:#`. Before, such a parse succeeded and its entity was
+  written, and no read took it back.
+- No commit refuses an entity it is handed: the parse check above makes
+  every `Entity` one this dialog reads back, so the write checks
+  nothing.
+
+Why: what a read yields should be what a write may store, decided by one
+check that cannot be skipped, rather than a second check at every write
+for entities a read should never have built.
+
 ### A standing fold can keep records collected by another fold
 
 A fold can project its group and aggregate fields into one composite
@@ -2081,6 +2123,17 @@ and names the rule.
 
 ### Compatibility and migration
 
+- An entity holding whitespace or a control character: nothing stored is
+  rewritten. A claim another writer stored with one, as its entity or as
+  its entity value, is passed over by every read of this release, where
+  an older release read it as stored. This dialog never wrote one through
+  a parse, so a replica holds one only from such a writer, and keeps it:
+  a cardinality-one write evicts it only when it shares the written
+  claim's cell, which for an entity column it cannot, since no entity
+  names its key bytes. What this release writes, an older release reads.
+  An entity an older release wrote through a parse whose rendering does
+  not read back was already refused by its reads and stays so: this
+  release refuses the parse instead. Nothing for an embedder to run.
 - Every rule that compiles is stored: nothing stored is rewritten and no
   entity moves. No stored body held an attribute read before, a
   concept's own rule is never stored, and every other rule spells and
