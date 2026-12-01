@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A standing nested fold can report each change at the level it happened
 
+[#939](https://github.com/dialog-db/dialog-db/pull/939)
+
 `Branch::subscribe_levels` and `Stack::levels_subscription` keep a nested
 fold of any depth standing, as `subscribe_nested_fold` does, and report
 a change as rows of the level it is at: one tag of one card in a
@@ -104,6 +106,32 @@ Why: a premise query is how a view asks `notation/read` and
 `notation/analyze`, which no rule may hold, so a view over parsed text
 paid a whole evaluation on every commit that touched what it read, where
 the same body as a rule paid for the entities that changed.
+
+### A read of an in-memory layer answers what a read of the tree answers
+
+[#934](https://github.com/dialog-db/dialog-db/pull/934); argued in
+[research/commit-side-gaps.md](research/commit-side-gaps.md), section (c).
+
+The session overlay, a stack's memory layers and a transaction's staged
+writes returned every entry in a selector's key range, where a scan of a
+tree checks each entry against the selector. For a selector whose range
+holds entries it excludes, such as an exact entity and an exact value under
+an attribute prefix (one entry of a keyed collection), those entries reached
+the query. A rule probing `{ this: ?notebook, block: { ?key: ?this } }` with
+both bound answered once over committed facts and failed over the same
+facts in the overlay.
+
+What this changes for you:
+
+- That read, and any other whose range can hold entries the selector
+  excludes (a prefix or name shape beside an exact component, a value
+  after a free attribute), now answers over an in-memory layer as it does
+  over the tree. The keyed probe used to fail with `Cannot assign
+  variable` (`EvaluationError`). Reads with value bounds were checked
+  already (#924); they keep the check.
+
+Why: a query's answer must not depend on whether its facts are committed
+yet.
 
 ### An optional field a premise leaves blank, or binds to a variable used once, is left out of the rule
 
