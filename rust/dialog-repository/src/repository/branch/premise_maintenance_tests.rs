@@ -332,3 +332,91 @@ async fn it_evaluates_a_premise_query_with_no_entity_again_whole() -> Result<()>
     assert_eq!(values(&fresh), vec![text("Acme Corp")]);
     Ok(())
 }
+
+/// `twin/deduced` concluded from `twin/source`, laid over a subscription
+/// and stored nowhere.
+fn copying() -> Result<dialog_query::DeductiveRule> {
+    let field = |the: &str| json!({ "the": the, "cardinality": "many" });
+    let rule: dialog_query::rule::DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "value": field("twin/deduced") } },
+        "when": [{
+            "assert": { "with": { "value": field("twin/source") } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "value": { "?": { "name": "value" } }
+            }
+        }]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// Each entity's `twin/deduced`, read through the concept the laid rule
+/// concludes: a body whose one premise only that rule derives.
+fn through_the_laid_rule() -> Result<PremiseQuery> {
+    let predicate: dialog_query::concept::descriptor::ConceptDescriptor =
+        serde_json::from_value(json!({
+            "with": { "value": { "the": "twin/deduced", "cardinality": "many" } }
+        }))?;
+    let mut terms = dialog_query::Parameters::new();
+    terms.insert("this".into(), dialog_query::Term::var("this"));
+    terms.insert("value".into(), dialog_query::Term::var("value"));
+    let concept = dialog_query::ConceptQuery { predicate, terms };
+    Ok(PremiseQuery::new(
+        vec![Premise::Assert(Proposition::Concept(concept))],
+        ["value"],
+    )?
+    .this("this")?)
+}
+
+/// A premise query whose body reads a concept only a rule laid over the
+/// subscription concludes (#926) is maintained through that rule: a
+/// commit of a fact the rule reads reaches the row it derives, and the
+/// query is not evaluated again whole.
+#[dialog_common::test]
+async fn it_maintains_a_premise_query_through_a_rule_laid_over_it() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let (alice, bob) = (entity("id:alice"), entity("id:bob"));
+    branch
+        .transaction()
+        .assert(fact("twin/source", &alice, text("hello")))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let mut subscription = branch.subscribe(through_the_laid_rule()?).with(copying()?);
+    subscription.poll(&operator).await?.expect("the first poll");
+    let values = |rows: &[PremiseRow]| {
+        let mut values: Vec<(Entity, Value)> = rows
+            .iter()
+            .filter_map(|row| Some((row.entity()?.clone(), row.get("value")?.clone())))
+            .collect();
+        values.sort_by(|left, right| format!("{left:?}").cmp(&format!("{right:?}")));
+        values
+    };
+    assert_eq!(
+        values(subscription.results()),
+        vec![(alice.clone(), text("hello"))]
+    );
+
+    branch
+        .transaction()
+        .assert(fact("twin/source", &bob, text("world")))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    subscription.poll(&operator).await?;
+    assert_eq!(
+        values(subscription.results()),
+        vec![(alice, text("hello")), (bob, text("world"))],
+        "the row the laid rule derives for the new fact"
+    );
+    assert_eq!(
+        subscription.recomputes(),
+        1,
+        "maintained through the laid rule, not evaluated again whole"
+    );
+    Ok(())
+}
