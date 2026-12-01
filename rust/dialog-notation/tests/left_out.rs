@@ -1,0 +1,288 @@
+//! What a read left out, said to the document's caller
+//! (`design/macros/design-partial-writes.md`).
+//!
+//! The branch holds a rule this replica leaves out of every read that
+//! reaches it: two rules committed as any are, `xyz.test/p` from
+//! `xyz.test/base` unless `xyz.test/q`, and `xyz.test/q` from
+//! `xyz.test/p`, which program analysis sets aside as a cycle through
+//! negation when a read assembles them. A write whose read reaches it is
+//! applied with the rows its read gave, and reports the rule; an answer
+//! reports it once for its form; each is a warning at the form, never a
+//! refusal; and a read that reaches no such rule reports nothing.
+
+#![allow(deprecated)]
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_corpus::Entity;
+use dialog_notation::store::Read;
+use dialog_notation::{
+    Analyzer, Answer, ApplyError, Did, LeftOut, Segment, Severity, apply, check,
+};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_peer::{Peer, Session};
+use dialog_query::concept::descriptor::ConceptDescriptor;
+use dialog_query::concept::query::ConceptQuery;
+use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::{Parameters, Term, the};
+use dialog_repository::Branch;
+use dialog_storage::provider::storage::VolatileSpace;
+use serde_json::json;
+
+type Operator = Peer<VolatileSpace, Session>;
+
+/// A branch holding the pair of rules and `xyz.test/base` of
+/// `id:alice`, and the entity of the rule it leaves out.
+async fn seeded() -> Result<(Operator, Branch, Entity)> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let negating: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "p": { "the": "xyz.test/p", "as": "boolean:" } } },
+        "when": [{
+            "assert": { "with": { "base": { "the": "xyz.test/base", "as": "boolean:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "base": { "?": { "name": "p" } } }
+        }],
+        "unless": [{
+            "assert": { "with": { "q": { "the": "xyz.test/q", "as": "boolean:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "q": true }
+        }]
+    }))?;
+    let closing: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "q": { "the": "xyz.test/q", "as": "boolean:" } } },
+        "when": [{
+            "assert": { "with": { "p": { "the": "xyz.test/p", "as": "boolean:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "p": { "?": { "name": "q" } } }
+        }]
+    }))?;
+    let closing = closing.compile()?;
+    let left_out = closing.this();
+    for rule in [negating.compile()?, closing] {
+        branch
+            .transaction()
+            .assert(rule)
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+    }
+    branch
+        .transaction()
+        .assert(
+            the!("xyz.test/base")
+                .of("id:alice".parse::<Entity>()?)
+                .is(true),
+        )
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    branch.refresh(&session).await?;
+    Ok((session, branch, left_out))
+}
+
+/// Whether `left` is the rule `rule`, left out.
+fn is_rule(left: &LeftOut, rule: &Entity) -> bool {
+    matches!(left, LeftOut::Rule { rule: left, .. } if left == rule)
+}
+
+/// Every entity holding `xyz.out/seen` on `branch`.
+async fn seen(branch: &Branch, session: &Operator) -> Result<Vec<Entity>> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "seen": { "the": "xyz.out/seen", "as": "boolean:" } }
+    }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("seen".into(), Term::var("seen"));
+    let rows = branch
+        .read(ConceptQuery { predicate, terms }, &[], session)
+        .await?;
+    Ok(rows.rows.iter().map(|row| row.entity().clone()).collect())
+}
+
+/// What the write reads: `xyz.test/p`, which the left-out rule is
+/// reached from.
+const WRITE: &str =
+    "(assert (xyz.out/seen of: ?x is: true as: :boolean) (xyz.test/p of: ?x is: ?p as: :boolean))";
+
+/// T1. A write whose read reaches the left-out rule writes the
+/// statements the rest of its read gave, and reports the rule; the
+/// commit lands.
+#[dialog_common::test]
+async fn it_writes_what_its_read_gave_and_reports_the_rule_left_out() -> Result<()> {
+    let (session, branch, rule) = seeded().await?;
+    let checked = check(&mut Analyzer::new()?, WRITE);
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let applied = apply(&branch, &checked, &session).await?;
+    let did = &applied.report.forms[0].did;
+    assert!(
+        did.iter().any(|did| matches!(
+            did,
+            Did::LeftOut(left) if left.iter().any(|left| is_rule(left, &rule))
+        )),
+        "{did:?}"
+    );
+    let asserted = did
+        .iter()
+        .filter(|did| matches!(did, Did::Asserted(_)))
+        .count();
+    assert_eq!(asserted, 1, "the one row the read gave: {did:?}");
+    assert!(applied.revision.is_some());
+    assert_eq!(
+        seen(&branch, &session).await?,
+        vec!["id:alice".parse::<Entity>()?]
+    );
+    Ok(())
+}
+
+/// T2. A query, and a select over two reads of what reaches the rule,
+/// each report it once for their form.
+#[dialog_common::test]
+async fn it_reports_a_rule_left_out_once_for_the_form_that_asked() -> Result<()> {
+    let (session, branch, rule) = seeded().await?;
+    let text = r#"
+        (select (xyz.test/p of: ?x is: ?p as: :boolean))
+        (query (out/both ?x is: ?r)
+          (xyz.test/base of: ?x is: ?b as: :boolean)
+          (xyz.test/p of: ?x is: (distinct ?ps) as: :boolean)
+          (xyz.test/p of: ?x is: (distinct ?qs) as: :boolean)
+          (is ?r {:ps ?ps :qs ?qs}))
+        (select (out/both ?x is: ?r))
+    "#;
+    let checked = check(&mut Analyzer::new()?, text);
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let applied = apply(&branch, &checked, &session).await?;
+    for form in [0, 2] {
+        let answer = applied
+            .answers
+            .forms
+            .iter()
+            .find(|answer| answer.form == form)
+            .unwrap_or_else(|| panic!("form {form} answers"));
+        assert!(
+            matches!(&answer.answered, Ok(Answer::Rows(rows)) if !rows.is_empty()),
+            "form {form}: {:?}",
+            answer.answered
+        );
+        let reported = answer
+            .left_out
+            .iter()
+            .filter(|left| is_rule(left, &rule))
+            .count();
+        assert_eq!(reported, 1, "form {form}: {:?}", answer.left_out);
+    }
+    Ok(())
+}
+
+/// T3. What a read left out is a warning at its form, saying the
+/// relation the rule concludes as the author writes it; nothing is
+/// refused.
+#[dialog_common::test]
+async fn it_says_a_rule_left_out_as_a_warning_at_its_form() -> Result<()> {
+    let (session, branch, rule) = seeded().await?;
+    let checked = check(&mut Analyzer::new()?, WRITE);
+    let applied = apply(&branch, &checked, &session).await?;
+    let warnings: Vec<_> = applied
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .left_out
+                .as_ref()
+                .is_some_and(|left| is_rule(left, &rule))
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", applied.diagnostics);
+    let warning = warnings[0];
+    assert_eq!(warning.severity(), Severity::Warning);
+    assert!(warning.refusal.is_none());
+    assert!(
+        matches!(warning.path.first(), Some(Segment::Item(0))),
+        "{:?}",
+        warning.path
+    );
+    assert!(
+        warning.message.contains("`xyz.test/q`") && !warning.message.contains("on:"),
+        "{}",
+        warning.message
+    );
+    assert!(checked.refusals().next().is_none());
+    Ok(())
+}
+
+/// T4. A document with a refusal applies nothing, the write that reaches
+/// the left-out rule and the write beside it alike.
+#[dialog_common::test]
+async fn it_applies_nothing_of_a_refused_document_whatever_was_left_out() -> Result<()> {
+    let (session, branch, _) = seeded().await?;
+    let text = format!(
+        "{WRITE}\n(assert (xyz.out/seen of: id:bob is: true as: :boolean))\n(select (nowhere ?x))"
+    );
+    let checked = check(&mut Analyzer::new()?, &text);
+    assert!(
+        checked.refusals().next().is_some(),
+        "the last form is refused"
+    );
+    let applied = apply(&branch, &checked, &session).await;
+    assert!(
+        matches!(applied, Err(ApplyError::Refused(_))),
+        "{applied:?}"
+    );
+    assert!(seen(&branch, &session).await?.is_empty());
+    Ok(())
+}
+
+/// The query of `xyz.test/` `field` of every entity.
+fn of(field: &str) -> Result<ConceptQuery> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "value": { "the": format!("xyz.test/{field}"), "as": "boolean:" } }
+    }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("value".into(), Term::var("value"));
+    Ok(ConceptQuery { predicate, terms })
+}
+
+/// T5. A read that reaches the rule reports it, and one that reaches no
+/// rule left out reports nothing, on a branch, a stack and both
+/// transactions.
+#[dialog_common::test]
+async fn it_reports_what_each_store_left_out_and_nothing_else() -> Result<()> {
+    let (session, branch, rule) = seeded().await?;
+    let stack = branch.stack().perform(&session).await?;
+    let transaction = branch.transaction();
+    let staged = stack.transaction();
+
+    let reached = [
+        branch.read(of("p")?, &[], &session).await?.left_out,
+        stack.read(of("p")?, &[], &session).await?.left_out,
+        transaction.read(of("p")?, &[], &session).await?.left_out,
+        staged.read(of("p")?, &[], &session).await?.left_out,
+    ];
+    for left_out in &reached {
+        assert!(
+            left_out.iter().any(|left| is_rule(left, &rule)),
+            "{left_out:?}"
+        );
+    }
+    let unreached = [
+        branch.read(of("base")?, &[], &session).await?.left_out,
+        stack.read(of("base")?, &[], &session).await?.left_out,
+        transaction.read(of("base")?, &[], &session).await?.left_out,
+        staged.read(of("base")?, &[], &session).await?.left_out,
+    ];
+    for left_out in &unreached {
+        assert!(left_out.is_empty(), "{left_out:?}");
+    }
+    Ok(())
+}

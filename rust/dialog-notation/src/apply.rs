@@ -43,18 +43,18 @@ use dialog_effects::authority::Attest;
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::Publish;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use dialog_corpus::{Entity, Statement};
 use dialog_query::ConceptConclusion;
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::error::EvaluationError;
-use dialog_query::query::Output as _;
-use dialog_repository::{
-    Branch, CommitError, Revision, StackTransaction, Transaction, TransactionQuery, Transient,
-};
+use dialog_repository::{Branch, CommitError, Revision, StackTransaction, Transaction, Transient};
 
+use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
+use crate::store::{LeftOut, Read, Rows};
 use crate::view::tree::Rendered;
 use crate::written::Segment;
 use crate::{Checked, Diagnostic, Error, Step, Syntax};
@@ -126,10 +126,10 @@ mod sealed {
 }
 
 /// What a document is staged into: a transaction the caller builds, on a
-/// branch or through a stack, that reads back what is staged in it.
-/// Implemented for [`Transaction`] and [`StackTransaction`] on a branch,
-/// and for nothing else: a stage that cannot read what is staged in it
-/// could not read a write's premises.
+/// branch or through a stack. Implemented for [`Transaction`] and
+/// [`StackTransaction`] on a branch, and for nothing else. What is staged
+/// is read back through [`Read`], which both implement: a stage that
+/// cannot read what is staged in it could not read a write's premises.
 pub trait Stage: sealed::Sealed + Sized {
     /// `statement` asserted.
     fn assert<S: Statement>(self, statement: S) -> Self;
@@ -137,8 +137,6 @@ pub trait Stage: sealed::Sealed + Sized {
     fn retract<S: Statement>(self, statement: S) -> Self;
     /// `statement`, a command, issued: it holds for the commit.
     fn dispatch<S: Statement>(self, statement: S) -> Self;
-    /// A read of the branch with what is staged in it.
-    fn query(&self) -> TransactionQuery<'_>;
 }
 
 impl Stage for Transaction<&Branch> {
@@ -150,9 +148,6 @@ impl Stage for Transaction<&Branch> {
     }
     fn dispatch<S: Statement>(self, statement: S) -> Self {
         Transaction::dispatch(self, statement)
-    }
-    fn query(&self) -> TransactionQuery<'_> {
-        Transaction::<&Branch>::query(self)
     }
 }
 
@@ -166,9 +161,6 @@ impl Stage for StackTransaction<&Branch> {
     fn dispatch<S: Statement>(self, statement: S) -> Self {
         StackTransaction::dispatch(self, statement)
     }
-    fn query(&self) -> TransactionQuery<'_> {
-        StackTransaction::<&Branch>::query(self)
-    }
 }
 
 /// What [`stage`] staged of a document, form by form.
@@ -176,6 +168,9 @@ impl Stage for StackTransaction<&Branch> {
 pub struct DocumentReport {
     /// A report for each form read, in the order written.
     pub forms: Vec<FormReport>,
+    /// What is to be said of what the reads left out, a warning at each
+    /// form whose write read less than the store holds.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// What one form of a document did.
@@ -201,13 +196,18 @@ pub enum Did {
     Retracted(ConceptStatement),
     /// A command issued.
     Issued(ConceptStatement),
-    /// What was installed, and the entity it is stored under: `None`
-    /// for a rule Dialog-DB gives no identity, which the commit refuses.
+    /// What was installed, and the entity it is stored under. Always
+    /// given: every rule that compiles has an identity since main's
+    /// "`this()` and `encode()` are total". The `Option` stays so a match
+    /// on it does not change.
     Installed(Installation, Option<Entity>),
     /// A write's premises read. Each match follows as the
     /// [`Asserted`](Did::Asserted) or [`Retracted`](Did::Retracted) it
     /// made, so nothing follows when nothing matched.
     Read,
+    /// What the write's read left out: the write was applied with the
+    /// rows the read gave, which may be fewer than the store holds.
+    LeftOut(Vec<LeftOut>),
     /// A query, a select or a view, answered after the commit
     /// ([`answer`]).
     Asked,
@@ -242,7 +242,7 @@ pub enum Installation {
 /// is returned, with nothing more staged.
 ///
 /// [`check`]: crate::check
-pub async fn stage<T: Stage, E: Reader>(
+pub async fn stage<T: Stage + Read<E>, E: Reader>(
     mut transaction: T,
     checked: &Checked,
     env: &E,
@@ -276,21 +276,30 @@ pub async fn stage<T: Stage, E: Reader>(
             report.did.push(Did::Repeats(*earlier));
         }
     }
+    let mut left: Vec<Diagnostic> = Vec::new();
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
         let mut did = Vec::new();
         transaction = match step {
             Step::Write(write) => {
-                let mut query = transaction.query();
-                if let Some(rule) = &write.query.rule {
-                    query = query.with_rule(rule.clone());
-                }
-                let rows: Vec<ConceptConclusion> = query
-                    .select(write.query.select.clone())
-                    .perform(env)
-                    .try_vec()
+                let read: Rows<ConceptConclusion> = transaction
+                    .read(write.query.select.clone(), write.query.rule.as_slice(), env)
                     .await?;
                 did.push(Did::Read);
-                for row in &rows {
+                if !read.left_out.is_empty() {
+                    for left_out in &read.left_out {
+                        let diagnostic = Diagnostic::left_out(
+                            None,
+                            vec![Segment::Item(*at)],
+                            left_out.clone(),
+                            write.query.said(left_out),
+                        );
+                        if !left.contains(&diagnostic) {
+                            left.push(diagnostic);
+                        }
+                    }
+                    did.push(Did::LeftOut(read.left_out.clone()));
+                }
+                for row in &read.rows {
                     let statement = write.statement(row)?;
                     transaction = if write.retract {
                         did.push(Did::Retracted(statement.clone()));
@@ -316,11 +325,11 @@ pub async fn stage<T: Stage, E: Reader>(
             }
             // A rule is kept on the branch, one that holds a struct too.
             Step::Deduce(rule) => {
-                did.push(Did::Installed(Installation::Deduction, rule.try_this()));
+                did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
                 transaction.assert((**rule).clone())
             }
             Step::Induce(rule) => {
-                did.push(Did::Installed(Installation::Induction, rule.try_this()));
+                did.push(Did::Installed(Installation::Induction, Some(rule.this())));
                 transaction.assert((**rule).clone())
             }
             Step::Transient(concept) => {
@@ -339,7 +348,13 @@ pub async fn stage<T: Stage, E: Reader>(
             report.did.extend(did);
         }
     }
-    Ok((transaction, DocumentReport { forms }))
+    Ok((
+        transaction,
+        DocumentReport {
+            forms,
+            diagnostics: left,
+        },
+    ))
 }
 
 /// How many forms `checked` read: every form a step, a refusal, a repeat
@@ -375,6 +390,9 @@ fn read(checked: &Checked) -> usize {
 pub struct Answers {
     /// Each form that asks, in the order written.
     pub forms: Vec<FormAnswer>,
+    /// What is to be said of what the answers' reads left out, a warning
+    /// at each form that may answer fewer rows than the store holds.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// What one form that asks answers.
@@ -386,6 +404,9 @@ pub struct FormAnswer {
     /// Its answer, or why it has none: its own, whatever the other
     /// forms answer.
     pub answered: Result<Answer, LiveError>,
+    /// What its reads left out, each once: it may answer fewer rows than
+    /// the store holds.
+    pub left_out: Vec<LeftOut>,
 }
 
 /// What a form that asks answers.
@@ -406,19 +427,46 @@ pub async fn answer<E: Reader>(branch: &Branch, checked: &Checked, env: &E) -> A
     let live = Live::new(branch.clone());
     let mut answers = Answers::default();
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
-        let answered = match step {
-            Step::Query(query) => rows(branch, query, env).await.map(Answer::Rows),
-            Step::Select(selection) => live.select(selection, env).await.map(Answer::Rows),
-            Step::View(plan) => live
-                .rendered(plan, plan.given.as_ref(), env)
-                .await
-                .map(|rendered| Answer::Rendered(vec![rendered])),
+        let no_names = BTreeMap::new();
+        let (answered, left_out, names) = match step {
+            Step::Query(query) => match rows(branch, query, env).await {
+                Ok(read) => (Ok(Answer::Rows(read.rows)), read.left_out, &query.names),
+                Err(error) => (Err(error), Vec::new(), &query.names),
+            },
+            Step::Select(selection) => {
+                let names = selection
+                    .queries
+                    .first()
+                    .map_or(&no_names, |query| &query.names);
+                match live.selected(selection, env).await {
+                    Ok(read) => (Ok(Answer::Rows(read.rows)), read.left_out, names),
+                    Err(error) => (Err(error), Vec::new(), names),
+                }
+            }
+            Step::View(plan) => match live.rendered(plan, plan.given.as_ref(), env).await {
+                Ok((rendered, left_out)) => {
+                    (Ok(Answer::Rendered(vec![rendered])), left_out, &no_names)
+                }
+                Err(error) => (Err(error), Vec::new(), &no_names),
+            },
             _ => continue,
         };
+        for left in &left_out {
+            let diagnostic = Diagnostic::left_out(
+                None,
+                vec![Segment::Item(*at)],
+                left.clone(),
+                crate::compile::said(left, names),
+            );
+            if !answers.diagnostics.contains(&diagnostic) {
+                answers.diagnostics.push(diagnostic);
+            }
+        }
         // A form of several steps that ask is one entry: its answers
         // together, or its first error.
         match answers.forms.last_mut() {
             Some(last) if last.form == *at => {
+                gather(&mut last.left_out, left_out);
                 last.answered = match (
                     std::mem::replace(&mut last.answered, Ok(Answer::Rows(Vec::new()))),
                     answered,
@@ -438,44 +486,43 @@ pub async fn answer<E: Reader>(branch: &Branch, checked: &Checked, env: &E) -> A
             _ => answers.forms.push(FormAnswer {
                 form: *at,
                 answered,
+                left_out,
             }),
         }
     }
     answers
 }
 
-/// The rows `query` answers on `branch`, its own rule, when it has
+/// The rows `query` answers on `store`, its own rule, when it has
 /// several premises, laid over the branch for it alone.
-async fn rows<E: Reader>(
-    branch: &Branch,
+async fn rows<S: Read<E>, E: Reader>(
+    store: &S,
     query: &crate::Query,
     env: &E,
-) -> Result<Vec<Syntax>, LiveError> {
+) -> Result<Rows<Syntax>, LiveError> {
     if let Some(asked) = &query.asked {
-        let found: Vec<dialog_query::query::PremiseRow> = branch
-            .query()
-            .select(asked.query.clone())
-            .perform(env)
-            .try_vec()
-            .await?;
-        return Ok(found
-            .iter()
-            .map(|row| query.asked_row(row))
-            .collect::<Result<_, Error>>()?);
+        let found: Rows<dialog_query::query::PremiseRow> =
+            store.read(asked.query.clone(), &[], env).await?;
+        return Ok(Rows {
+            rows: found
+                .rows
+                .iter()
+                .map(|row| query.asked_row(row))
+                .collect::<Result<_, Error>>()?,
+            left_out: found.left_out,
+        });
     }
-    let mut layer = branch.query();
-    if let Some(rule) = &query.rule {
-        layer = layer.with(rule.clone());
-    }
-    let found: Vec<ConceptConclusion> = layer
-        .select(query.select.clone())
-        .perform(env)
-        .try_vec()
+    let found: Rows<ConceptConclusion> = store
+        .read(query.select.clone(), query.rule.as_slice(), env)
         .await?;
-    Ok(found
-        .iter()
-        .map(|row| query.row(row))
-        .collect::<Result<_, Error>>()?)
+    Ok(Rows {
+        rows: found
+            .rows
+            .iter()
+            .map(|row| query.row(row))
+            .collect::<Result<_, Error>>()?,
+        left_out: found.left_out,
+    })
 }
 
 /// Apply `checked`, what [`check`](crate::check) made of a document, to
@@ -511,10 +558,18 @@ pub async fn apply<E: Writer>(
     branch.refresh(env).await.map_err(CommitError::from)?;
     let revision = branch.revision();
     let answers = answer(branch, checked, env).await;
+    let report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let diagnostics = checked
+        .diagnostics
+        .iter()
+        .chain(&report.diagnostics)
+        .chain(&answers.diagnostics)
+        .cloned()
+        .collect();
     Ok(Applied {
         revision,
         answers,
-        diagnostics: checked.diagnostics.clone(),
-        report: report.into_inner().unwrap_or_else(PoisonError::into_inner),
+        diagnostics,
+        report,
     })
 }

@@ -75,11 +75,13 @@ use std::future::Future;
 use std::mem;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
+use dialog_query::attribute::query::all::AttributeQueryAll;
+use dialog_query::attribute::query::only::AttributeQueryOnly;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::Application;
 use dialog_query::reduce::{Reduce, ReduceEntry, Running};
 use dialog_query::selection::Match;
-use dialog_query::{Conclusion, Fold, FoldConclusion};
+use dialog_query::{ConceptQuery, Conclusion, DynamicAttributeQuery, Fold, FoldConclusion};
 
 use super::{Delta, Subscription};
 use crate::{Branch, OpenStackEnv, Stack};
@@ -145,8 +147,87 @@ pub struct FoldSubscription<G: Application, Q: Application, I = Subscription<Q>>
     evaluations: usize,
 }
 
-/// A standing fold whose input rows come from another standing fold.
-pub type NestedFoldSubscription<G, H, Q> = FoldSubscription<G, Fold<H, Q>, FoldSubscription<H, Q>>;
+/// A standing fold whose inputs are another fold, kept by a standing fold
+/// of their own, level by level to whatever depth the fold has: see
+/// [`Standing`].
+pub type NestedFoldSubscription<G, Q> = FoldSubscription<G, Q, <Q as Standing>::Standing>;
+
+/// A query a standing fold reads its input rows from, with what keeps
+/// them current: a plain query is kept by a [`Subscription`], and a
+/// [`Fold`] by a [`FoldSubscription`] over its own inputs, kept the same
+/// way. So a fold whose inputs are a fold whose inputs are a fold stands
+/// level by level from the one nested value, to any depth, and a change
+/// is folded again at each level in memory, never by evaluating a level
+/// again whole.
+///
+/// The levels are the fold's type, walked when it compiles: no level is
+/// boxed and nothing is dispatched at run time. A query type of another
+/// crate stands as a plain query does, kept by a [`Subscription`], by
+/// implementing this trait with `type Standing = Subscription<Self>`.
+pub trait Standing: Application + Sized {
+    /// What keeps this query's rows current under a standing fold.
+    type Standing: FoldInput<Self::Conclusion> + ConditionalSync;
+
+    /// Keep this query current over `branch`, as [`Branch::subscribe`]
+    /// reads it.
+    fn stand_over_branch(self, branch: &Branch) -> Self::Standing;
+
+    /// Keep this query current over `stack`, the stack's alone, as
+    /// [`Stack::subscription`] reads it.
+    fn stand_over_stack(self, stack: &Stack) -> Self::Standing;
+}
+
+/// A query that stands as itself, kept by a [`Subscription`].
+macro_rules! standing_query {
+    ($($query:ty),* $(,)?) => {
+        $(
+            impl Standing for $query {
+                type Standing = Subscription<Self>;
+
+                fn stand_over_branch(self, branch: &Branch) -> Subscription<Self> {
+                    branch.subscribe(self)
+                }
+
+                fn stand_over_stack(self, stack: &Stack) -> Subscription<Self> {
+                    stack.subscription(self)
+                }
+            }
+        )*
+    };
+}
+
+standing_query!(
+    DynamicAttributeQuery,
+    AttributeQueryAll,
+    AttributeQueryOnly,
+    ConceptQuery,
+);
+
+impl<G, Q> Standing for Fold<G, Q>
+where
+    G: Application + Clone + ConditionalSync,
+    G::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+    Q: Standing + Clone + ConditionalSync,
+    Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+{
+    type Standing = FoldSubscription<G, Q, Q::Standing>;
+
+    fn stand_over_branch(self, branch: &Branch) -> Self::Standing {
+        FoldSubscription::new(
+            branch.subscribe(self.groups().clone()),
+            self.inputs().clone().stand_over_branch(branch),
+            self,
+        )
+    }
+
+    fn stand_over_stack(self, stack: &Stack) -> Self::Standing {
+        FoldSubscription::new(
+            stack.subscription(self.groups().clone()),
+            self.inputs().clone().stand_over_stack(stack),
+            self,
+        )
+    }
+}
 
 impl Branch {
     /// Register a standing fold over this branch: a
@@ -166,17 +247,17 @@ impl Branch {
         )
     }
 
-    /// Register a fold over another fold. The input fold keeps its own
-    /// groups current and sends only their changes to the outer fold.
-    pub fn subscribe_nested_fold<G: Application, H: Application, Q: Application>(
-        &self,
-        fold: Fold<G, Fold<H, Q>>,
-    ) -> NestedFoldSubscription<G, H, Q> {
-        FoldSubscription::new(
-            self.subscribe(fold.groups().clone()),
-            self.subscribe_fold(fold.inputs().clone()),
-            fold,
-        )
+    /// Register a standing fold whose inputs are a fold, to any depth:
+    /// each level is a standing fold over the level below (see
+    /// [`Standing`]), which keeps its own groups current and sends only
+    /// their changes up.
+    pub fn subscribe_nested_fold<G, Q>(&self, fold: Fold<G, Q>) -> NestedFoldSubscription<G, Q>
+    where
+        G: Application,
+        Fold<G, Q>: Standing<Standing = NestedFoldSubscription<G, Q>>,
+        Q: Standing,
+    {
+        fold.stand_over_branch(self)
     }
 }
 
@@ -195,16 +276,15 @@ impl Stack {
         )
     }
 
-    /// Keep both levels of a nested fold current over this stack.
-    pub fn nested_fold_subscription<G: Application, H: Application, Q: Application>(
-        &self,
-        fold: Fold<G, Fold<H, Q>>,
-    ) -> NestedFoldSubscription<G, H, Q> {
-        FoldSubscription::new(
-            self.subscription(fold.groups().clone()),
-            self.fold_subscription(fold.inputs().clone()),
-            fold,
-        )
+    /// Keep every level of a nested fold current over this stack, to
+    /// any depth (see [`Standing`]).
+    pub fn nested_fold_subscription<G, Q>(&self, fold: Fold<G, Q>) -> NestedFoldSubscription<G, Q>
+    where
+        G: Application,
+        Fold<G, Q>: Standing<Standing = NestedFoldSubscription<G, Q>>,
+        Q: Standing,
+    {
+        fold.stand_over_stack(self)
     }
 }
 

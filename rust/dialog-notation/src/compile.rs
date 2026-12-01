@@ -361,6 +361,11 @@ pub struct Query {
     /// `select` is then the query of the relation a rule would have
     /// derived, and is not asked.
     pub(crate) asked: Option<Asked>,
+
+    /// Each derived relation the form it came of names, by Dialog-DB's
+    /// name for it, with the name it was written by: what is said of
+    /// this query's reads is said in the author's terms.
+    pub(crate) names: BTreeMap<String, String>,
 }
 
 /// A query asked with no rule, as one asking a formula whose code is the
@@ -375,7 +380,80 @@ pub(crate) struct Asked {
     pub(crate) formula: &'static str,
 }
 
+impl Query {
+    /// What a read of this query left out, said in the author's terms:
+    /// the relation the rule concludes by the name it was written with,
+    /// never its `on:` index.
+    pub(crate) fn said(&self, left_out: &crate::LeftOut) -> String {
+        said(left_out, &self.names)
+    }
+}
+
+/// What a read left out, said with `names`, the names its form wrote
+/// for the derived relations it holds.
+pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) -> String {
+    {
+        let said = match left_out {
+            crate::LeftOut::Rule {
+                concludes, reason, ..
+            } => {
+                let concludes = concludes.to_string();
+                let relation = concludes.strip_prefix("on:").unwrap_or(&concludes);
+                let relation = match relation.rsplit_once('/') {
+                    Some((domain, "_position")) => format!("the positions of `{domain}`"),
+                    Some((domain, "_symbol")) => format!("the names of `{domain}`"),
+                    _ => format!("`{relation}`"),
+                };
+                format!(
+                    "a rule concluding {relation} was left out of this read, so it may answer \
+                     fewer rows: {}",
+                    unindexed(reason)
+                )
+            }
+            crate::LeftOut::Other(said) => format!(
+                "this read left something out, so it may answer fewer rows: {}",
+                unindexed(said)
+            ),
+        };
+        crate::syntax::told_with(&said, names)
+    }
+}
+
+/// `text` with each `on:` index entity it names said as the relation it
+/// indexes: `on:xyz.todo/title` as `xyz.todo/title`. Only a word that
+/// begins with `on:` is one, so `reason:` stays as it is.
+fn unindexed(text: &str) -> String {
+    let mut said = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut at_word = true;
+    while let Some(c) = rest.chars().next() {
+        if at_word && rest.starts_with("on:") {
+            rest = &rest[3..];
+            at_word = false;
+            continue;
+        }
+        said.push(c);
+        at_word = c.is_whitespace() || "`([{,".contains(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    said
+}
+
 impl Step {
+    /// Give each query this step holds the names its form wrote.
+    fn name_reads(&mut self, names: &BTreeMap<String, String>) {
+        match self {
+            Step::Query(query) => query.names = names.clone(),
+            Step::Write(write) => write.query.names = names.clone(),
+            Step::Select(selection) => {
+                for query in &mut selection.queries {
+                    query.names = names.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The relations the step's rules derive, each with the whole of the
     /// site it is named after.
     pub(crate) fn derives(&self) -> Vec<(String, String)> {
@@ -696,7 +774,11 @@ pub fn compile(form: &Syntax) -> Result<Vec<Step>, Error> {
     if let Some(refused) = write_refusal(form) {
         return Err(refused.said(&told));
     }
-    compiled(form).map_err(|error| error.said(&told))
+    let mut steps = compiled(form).map_err(|error| error.said(&told))?;
+    for step in &mut steps {
+        step.name_reads(&names);
+    }
+    Ok(steps)
 }
 
 /// Why nothing may write what the primitive rule `form` writes, where it
@@ -960,11 +1042,10 @@ fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     };
     // What a rule says it is for is a fact about the rule, kept beside
     // it: Dialog-DB leaves a description out of what a rule is and out
-    // of what it stores of one. A rule with no entity has none to say
-    // it of.
+    // of what it stores of one.
     let kept = steps.iter().find_map(|step| match step {
-        Step::Deduce(rule) => rule.try_this(),
-        Step::Induce(rule) => rule.try_this(),
+        Step::Deduce(rule) => Some(rule.this()),
+        Step::Induce(rule) => Some(rule.this()),
         _ => None,
     });
     if let (Some(description), Some(entity)) = (&rule.description, kept) {
@@ -2461,6 +2542,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     fields,
                     derives: None,
                     asked: None,
+                    names: BTreeMap::new(),
                 })));
             }
         }
@@ -2654,6 +2736,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             fields: plain,
             derives: None,
             asked: Some(asked),
+            names: BTreeMap::new(),
         })));
     }
     Ok(Step::Query(Box::new(Query {
@@ -2668,6 +2751,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         fields: slots,
         derives,
         asked: None,
+        names: BTreeMap::new(),
     })))
 }
 

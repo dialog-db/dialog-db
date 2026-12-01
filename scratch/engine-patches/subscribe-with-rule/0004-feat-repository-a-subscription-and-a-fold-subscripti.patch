@@ -1,0 +1,119 @@
+From 70ae0fd48090e1d6324f04222e17e55873877c95 Mon Sep 17 00:00:00 2001
+From: "R. Daneel Olivaw" <rdaneel@gozala.io>
+Date: Mon, 30 Nov 2026 20:20:12 +0000
+Subject: [PATCH 4/5] feat(repository): a subscription and a fold subscription
+ take a rule laid over every evaluation
+
+---
+ .../src/repository/branch/subscription.rs     | 25 ++++++++++++++++---
+ .../repository/branch/subscription/fold.rs    | 14 +++++++++++
+ 2 files changed, 35 insertions(+), 4 deletions(-)
+
+diff --git a/rust/dialog-repository/src/repository/branch/subscription.rs b/rust/dialog-repository/src/repository/branch/subscription.rs
+index e582825e5..4c8d6afeb 100644
+--- a/rust/dialog-repository/src/repository/branch/subscription.rs
++++ b/rust/dialog-repository/src/repository/branch/subscription.rs
+@@ -84,7 +84,8 @@ use dialog_common::{ConditionalSync, Holds};
+ use dialog_corpus::selector::Constrained;
+ use dialog_corpus::tree::{fetch_spilled, selector_range};
+ use dialog_corpus::{
+-    AttributeKey, Entity, EntityKey, Fact, Key, Selector, Speculation, State, ValueKey,
++    AttributeKey, Changes, Entity, EntityKey, Fact, Key, Selector, Speculation, State, Statement,
++    ValueKey,
+ };
+ use dialog_effects::archive::prelude::ArchiveScope;
+ use dialog_effects::archive::{Get, Put};
+@@ -426,6 +427,9 @@ pub struct Subscription<Q: Application> {
+     maintenances: usize,
+     /// How many touched entities a maintained poll re-derives at once.
+     window: usize,
++    /// What [`with`](Self::with) laid over every evaluation: read beside
++    /// the branch as a query layer's changes are, and written nowhere.
++    laid: Changes,
+ }
+ 
+ impl Branch {
+@@ -485,8 +489,21 @@ impl<Q: Application> Subscription<Q> {
+             recomputes: 0,
+             maintenances: 0,
+             window: MAINTAIN_WINDOW,
++            laid: Changes::new(),
+         }
+     }
++
++    /// This subscription with `statement` laid over every evaluation of
++    /// it, as [`QueryLayer::with`] lays one over a query. A deductive
++    /// rule laid so is resolved by each poll and derives through what it
++    /// reads: a change to a fact it reads arrives as a delta, as a change
++    /// to a fact the query reads does. It is not committed and not
++    /// written to the session overlay, so no other subscription or query
++    /// sees it. Chainable; lay it before the first poll.
++    pub fn with<S: Statement>(mut self, statement: S) -> Self {
++        statement.assert(&mut self.laid);
++        self
++    }
+ }
+ 
+ /// Classify what `instants` of a session overlay changed within
+@@ -1226,7 +1243,7 @@ where
+                     .perform(env)
+                     .await
+                     .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
+-                let layer = QueryLayer::from(&self.branch);
++                let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
+                 let overlay = layer.overlay(&operator);
+                 self.demand
+                     .anchor_metadata(self.branch.metadata(&operator).branch.this);
+@@ -1409,7 +1426,7 @@ where
+                 .perform(env)
+                 .await
+                 .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
+-            let layer = QueryLayer::from(&self.branch);
++            let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
+             let overlay = layer.overlay(&operator);
+             demand.anchor_metadata(self.branch.metadata(&operator).branch.this);
+             // Named env lifetime: keeps the poll future Send-general
+@@ -1474,7 +1491,7 @@ where
+                 .perform(env)
+                 .await
+                 .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
+-            let layer = QueryLayer::from(&self.branch);
++            let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
+             let overlay = layer.overlay(&operator);
+             self.demand
+                 .anchor_metadata(self.branch.metadata(&operator).branch.this);
+diff --git a/rust/dialog-repository/src/repository/branch/subscription/fold.rs b/rust/dialog-repository/src/repository/branch/subscription/fold.rs
+index 51859cb0d..df46f1783 100644
+--- a/rust/dialog-repository/src/repository/branch/subscription/fold.rs
++++ b/rust/dialog-repository/src/repository/branch/subscription/fold.rs
+@@ -76,6 +76,7 @@ use std::mem;
+ use dialog_capability::{Fork, Provider};
+ use dialog_common::{ConditionalSync, Holds};
+ use dialog_corpus::tree::CorpusNode;
++use dialog_corpus::{Changes, Statement};
+ use dialog_effects::archive::Load as ArchiveLoad;
+ use dialog_effects::archive::{Get, Put};
+ use dialog_effects::authority::Identify;
+@@ -189,6 +190,19 @@ impl Stack {
+ }
+ 
+ impl<G: Application, Q: Application> FoldSubscription<G, Q> {
++    /// This fold with `statement` laid over every evaluation of both
++    /// its queries, as [`Subscription::with`] lays one over a
++    /// subscription: a deductive rule laid so derives what the fold
++    /// reads, and is written nowhere. Chainable; lay it before the
++    /// first poll.
++    pub fn with<S: Statement>(mut self, statement: S) -> Self {
++        let mut laid = Changes::new();
++        statement.assert(&mut laid);
++        self.groups = self.groups.with(laid.clone());
++        self.inputs = self.inputs.with(laid);
++        self
++    }
++
+     fn new(groups: Subscription<G>, inputs: Subscription<Q>, fold: Fold<G, Q>) -> Self {
+         let afresh = fold
+             .reduce()
+-- 
+2.43.0
+

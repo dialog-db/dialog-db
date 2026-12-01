@@ -935,10 +935,23 @@ impl Plan {
             return Err(malformed(tree));
         };
         let name = call.applies().ok_or_else(|| malformed(call))?.to_string();
-        let defined: BTreeMap<String, Defined> = queries
+        let read: Vec<(String, Defined)> = queries
             .iter()
             .map(Defined::read)
             .collect::<Result<_, _>>()?;
+        // A view's layers are planned from one definition of each query
+        // it reaches; the union of several is answered by a select, and
+        // not laid out yet. Refused, never one of them chosen.
+        let mut defined: BTreeMap<String, Defined> = BTreeMap::new();
+        for (query, definition) in read {
+            if defined.contains_key(&query) {
+                return Err(Error::Unsupported(format!(
+                    "the view {name} reaches the query {query}, which has more than one \
+                     definition: a view of a union of definitions is not laid out yet"
+                )));
+            }
+            defined.insert(query, definition);
+        }
         let entity = defined
             .get(&name)
             .and_then(|query| query.head.operand())
@@ -1457,16 +1470,19 @@ fn folding(
     Some(apply(SELECTED, vec![call.clone(), apply("query", kept)]))
 }
 
-/// The entity a layer's reads are about: the variable most of its reads
-/// are of, the first of those that tie.
+/// The entity a layer's reads are about: the variable or the entity
+/// most of its reads are of, the first of those that tie. An entity an
+/// ask put in for a variable is read as the variable was.
 fn about(premises: &[Syntax]) -> Option<Syntax> {
-    let mut counted: Vec<(String, usize)> = Vec::new();
+    let mut counted: Vec<(Syntax, usize)> = Vec::new();
     for premise in premises {
         if !premise.is_read() {
             continue;
         }
-        if let Some(Syntax::Variable(entity)) = items(premise).first() {
-            match counted.iter_mut().find(|(name, _)| name == entity) {
+        if let Some(entity @ (Syntax::Variable(_) | Syntax::Constant(Value::Entity(_)))) =
+            items(premise).first()
+        {
+            match counted.iter_mut().find(|(seen, _)| seen == entity) {
                 Some((_, count)) => *count += 1,
                 None => counted.push((entity.clone(), 1)),
             }
@@ -1476,7 +1492,7 @@ fn about(premises: &[Syntax]) -> Option<Syntax> {
     counted
         .into_iter()
         .find(|(_, count)| *count == most)
-        .map(|(name, _)| Syntax::Variable(name))
+        .map(|(entity, _)| entity)
 }
 
 /// `(report head)`.

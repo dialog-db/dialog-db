@@ -2220,7 +2220,7 @@ impl QueryEnv<'_> {
 fn rule_spellings(bundle: &ConceptRules) -> Vec<String> {
     let mut spellings: Vec<String> = bundle
         .rules()
-        .map(|rule| match rule.try_this() {
+        .map(|rule| match rule.compiled_identity() {
             Some(entity) => entity.to_string(),
             None => format!("implicit {}", rule.conclusion().this()),
         })
@@ -2592,7 +2592,7 @@ impl<'a> QueryEnv<'a> {
             .sources
             .first()
             .map(|source| source.as_view().rule_cache());
-        let identity = rule.try_this();
+        let identity = rule.compiled_identity();
         if let (Some(cache), Some(identity)) = (&cache, &identity)
             && let Some(head) = cache.head(identity, on)
         {
@@ -2631,6 +2631,14 @@ impl<'a> QueryEnv<'a> {
             }
             self.read_rules(&selector, manifest);
             if !source.overlay().scan(&selector).is_empty() {
+                return Ok(true);
+            }
+        }
+        // The memory layers of the stack read through, `session:` among
+        // them, which `resolve_rules` finds rules in as well.
+        for (_, memory) in self.memories() {
+            self.read_rules(&selector, manifest);
+            if !memory.scan(&selector).is_empty() {
                 return Ok(true);
             }
         }
@@ -2785,7 +2793,7 @@ impl<'a> QueryEnv<'a> {
                 };
                 sole = Some(candidate);
             }
-            deriving.extend(rules.iter().filter_map(DeductiveRule::try_this));
+            deriving.extend(rules.iter().filter_map(DeductiveRule::compiled_identity));
         }
         // Nothing derived: the descriptor's own implicit rule, whose
         // plans it memoizes, is the selecting rule.
@@ -2802,7 +2810,7 @@ impl<'a> QueryEnv<'a> {
             let mut derived_key: Vec<Entity> = derived.iter().cloned().collect();
             derived_key.sort();
             let sole = sole.flatten();
-            let sole_key = sole.as_ref().and_then(|(rule, _)| rule.try_this());
+            let sole_key = sole.as_ref().and_then(|(rule, _)| rule.compiled_identity());
             let selecting = match cache
                 .as_ref()
                 .and_then(|cache| cache.selecting(descriptor, &derived_key, &sole_key))
@@ -4200,7 +4208,7 @@ mod rule_tests {
         );
 
         let rule = employee_from_person();
-        let entity = rule.try_this().expect("a compiled rule has an identity");
+        let entity = rule.this();
         assert!(
             their_branch
                 .rule_cache()

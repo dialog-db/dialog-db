@@ -1,0 +1,59 @@
+//! What the notation reads and stages through: the traits it asks of
+//! the store it is given, so that nothing else in it names a branch.
+//!
+//! - [`Read`]: the rows of a query as the store stands, with rules laid
+//!   over that read alone, and what the read left out ([`Rows`]). A
+//!   branch, a stack and a transaction are each read alike, a
+//!   transaction with what it stages.
+//!
+//! The env a read is performed with is the caller's, and what it must
+//! provide is the implementation's to say: the notation names no effect.
+//! Resolution is not a trait of its own: what the analyzer needs of the
+//! definitions in force is a read, through
+//! [`Facts`](dialog_query::supplied::Facts).
+//!
+//! The implementations for the repository's branch, stack and
+//! transactions are in this module's `repository` for now; they move to
+//! `dialog-repository` once it may depend on the notation
+//! (`design/macros/design-boundary.md`).
+
+use dialog_capability::Pending;
+use dialog_common::ConditionalSend;
+use dialog_query::DeductiveRule;
+use dialog_query::error::EvaluationError;
+use dialog_query::query::Application;
+
+mod repository;
+
+pub use crate::diagnostic::LeftOut;
+
+/// What a read gave: its rows, and what its derivation reached and left
+/// out, so the rows may be fewer than the store would give with it.
+#[derive(Clone, Debug)]
+pub struct Rows<T> {
+    /// The rows, as the read gave them.
+    pub rows: Vec<T>,
+    /// What the read left out, each once.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A store the notation reads from: the rows of a query as it stands.
+pub trait Read<E> {
+    /// The rows `query` answers, each rule of `rules` laid over this read
+    /// alone: resolved by it, and not written to the store. And what the
+    /// read left out, which nothing drops: a caller that reads only the
+    /// rows says so by not reading `left_out`.
+    ///
+    /// The future is boxed, `Send` on native: an embedder awaits it inside
+    /// a future it spawns, and a future returned as `impl Future` with a
+    /// lifetime is not `Send` for every lifetime there (rust-lang/rust#100013).
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend;
+}

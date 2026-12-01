@@ -1469,8 +1469,9 @@ pub struct Expander {
     /// How many rules about syntax have been kept, ever: what tells a
     /// pass over a document that it declared something.
     declared: usize,
-    /// The queries defined, each as it was written, by name.
-    queries: BTreeMap<String, Syntax>,
+    /// The queries defined, by name: each definition as it was written,
+    /// in the order they came. A query is the union of its definitions.
+    queries: BTreeMap<String, Vec<Syntax>>,
     /// The concepts that hold a collection, each by its signature, with
     /// the label of the field that is one entry of it, `block: {?k ?b}`.
     entries: BTreeMap<Signature, String>,
@@ -1925,6 +1926,7 @@ impl Expander {
                 path: vec![Segment::Item(at)],
                 span: None,
                 refusal: None,
+                left_out: None,
             };
             if !said.contains(&diagnostic) {
                 said.push(diagnostic);
@@ -2921,6 +2923,7 @@ impl Expander {
                         path,
                         span: None,
                         refusal: None,
+                        left_out: None,
                     };
                     if !diagnostics.contains(&diagnostic) {
                         diagnostics.push(diagnostic);
@@ -5115,7 +5118,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 27] = [
+        let files: [(&str, &str); 29] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5133,6 +5136,8 @@ mod tests {
             ("pattern.rs", include_str!("pattern.rs")),
             ("print.rs", include_str!("print.rs")),
             ("select.rs", include_str!("select.rs")),
+            ("store.rs", include_str!("store.rs")),
+            ("store/repository.rs", include_str!("store/repository.rs")),
             ("supplied.rs", include_str!("supplied.rs")),
             ("syntax.rs", include_str!("syntax.rs")),
             ("view.rs", include_str!("view.rs")),

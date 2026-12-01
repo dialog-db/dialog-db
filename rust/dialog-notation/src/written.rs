@@ -65,6 +65,29 @@ impl Comment {
     }
 }
 
+/// What `comments`, the lines of comment about a node, say as its
+/// description: kept as written, as rustdoc keeps a `///` comment (the
+/// maintainer, 2026-11-30). Each comment line gives one line: its marker,
+/// the `;` that begin it, and at most one space after them are taken off,
+/// and the rest is kept exactly, further indentation included, so an
+/// indented code block or a nested list survives. The lines are joined by
+/// line breaks; an empty comment line is an empty line. Empty lines
+/// before the first line said and after the last are dropped. The text is
+/// Markdown where it is shown. None when nothing is said.
+pub fn description<'c>(comments: impl IntoIterator<Item = &'c Comment>) -> Option<String> {
+    let lines: Vec<&str> = comments
+        .into_iter()
+        .map(|comment| {
+            let text = comment.text.trim_start_matches(';');
+            text.strip_prefix(' ').unwrap_or(text)
+        })
+        .collect();
+    let said = |line: &&str| !line.trim().is_empty();
+    let first = lines.iter().position(said)?;
+    let last = lines.iter().rposition(said)?;
+    Some(lines[first..=last].join("\n"))
+}
+
 /// One segment of the way from a node to a node inside it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Segment {

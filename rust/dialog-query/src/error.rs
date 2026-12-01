@@ -462,6 +462,43 @@ pub enum TypeError {
         field: String,
     },
 
+    /// A fold's projection binds a field the fold already binds, a
+    /// grouping field or an aggregate's.
+    #[error("A fold's projection binds \"{field}\", which the fold already binds")]
+    ProjectionField {
+        /// The field the projection would bind.
+        field: String,
+    },
+
+    /// A fold's projection names a variable a folded row does not bind:
+    /// one that is neither a grouping field nor an aggregate's, or a
+    /// blank, so the projection could never be built.
+    #[error("A fold's projection \"{field}\" names {variable}, which the fold never binds")]
+    ProjectionVariable {
+        /// The field the projection would bind.
+        field: String,
+        /// The variable, or `_` for a blank.
+        variable: String,
+    },
+
+    /// A fold's projection names the field of an aggregate that is
+    /// absent over a group with no inputs (`min`, `max`, `avg`, `last`,
+    /// `top`), so a group with none would have no projection and drop out
+    /// of whatever collects it.
+    #[error(
+        "A fold's projection \"{field}\" names \"{aggregate}\", a {aggregator} that a group \
+         with no inputs has no value for; use an aggregate with an identity, such as \
+         count or distinct"
+    )]
+    ProjectionWithoutIdentity {
+        /// The field the projection would bind.
+        field: String,
+        /// The aggregate field the pattern names.
+        aggregate: String,
+        /// Its fold.
+        aggregator: Aggregator,
+    },
+
     /// A body premise binds a variable with the same name as a
     /// *reduced* head field: the fold defines that field, so the
     /// body binding is a second definition for it. Always authored
@@ -830,19 +867,6 @@ pub enum EvaluationError {
         concept: String,
         /// The aggregated concept inside the same cycle.
         aggregated: String,
-    },
-
-    /// A rule with no content address: its body uses a premise the
-    /// formal notation cannot express, such as a raw attribute scan, so
-    /// it can be neither stored nor set aside by the program analysis.
-    /// Every installed rule is written in the formal notation.
-    #[error(
-        "A rule concluding {concept} has no content address: write its body in the formal \
-         notation to install it"
-    )]
-    RuleWithoutIdentity {
-        /// The concept the rule concludes.
-        concept: String,
     },
 
     /// A dependency cycle reads itself through an absence test (a

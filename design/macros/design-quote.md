@@ -34,3 +34,11 @@ A backtick builds the form from the row: `` `(todo ~?t title: "x") `` is the for
 ## What the reader needs
 
 The reader reads `'` alone (`form.rs`). A backtick, `~` and `~@` are not tokens today, and are taken by nothing else in the notation, so adding them collides with nothing written.
+
+## From #911, not built here
+
+Ported 2026-11-30 from `origin/feat/notation-query-pipeline` at `dbfe4d922` (#911), documents only. #911 changed two lines of this note:
+
+- For "Not built; this note is what building it has to settle": "Apostrophe quoting is implemented. Syntax-quote with interpolation remains open." The poc built the same quote change (`65fcb2c93`), so this holds here too.
+- For the "What takes it" bullet: "`syntax/analyze` accepts a form or an ordered list of forms. A query can read a saved form and analyze it directly. A host can prepare a saved analyzed value with `check_analyzed` and run it through the regular driver." Not here: the poc has no `syntax/analyze` and no `check_analyzed`. Superseded in part by "Proposed, 2026-11-30: three typed names" in `design-pipeline.md`.
+
