@@ -1,7 +1,15 @@
 # Audit: where a view is not a rule or a query, 2026-12-01
 
-Held to the principle at the top of [plan](plan.md). Everything below
-was read at `de9443f` and probed by a scratch test, since deleted.
+Held to the principle at the top of [plan](plan.md), and to the
+maintainer's sharpening of it, 2026-12-01: "Query is also a just a rule
+but just a terminal one". So the comparison is not view against query
+against rule. There is one thing, a rule, and one property, terminal,
+which only widens what its body may use (a fold, `distinct`). For each
+difference below, the question is whether it follows from terminal or
+is only history.
+
+Everything below was read at `de9443f` and probed by a scratch test,
+since deleted.
 
 Each item gets one verdict:
 - **unused**: the general mechanism already does this, and the view
@@ -143,3 +151,99 @@ Each item gets one verdict:
 
 Steps 1 and 2 are the notation's. Step 3 is the engine's and gates
 `display:`. Steps 4 and 5 are already planned elsewhere.
+
+## Terminal or history
+
+The general fix belongs to the notation worker: head constants, several
+definitions per name, and query and rule through the same code. Against
+it, the items above sort like this.
+
+- **Follows from terminal:**
+  - item 2's nested markup: a fold is a terminal rule's;
+  - item 3's per-level fold, which a terminal rule's fold needs to be
+    maintained incrementally.
+- **History:**
+  - items 1 and 4, the one-definition rule and the skipped constant
+    substitution;
+  - item 5, the notation keeping queries in analyzer memory;
+  - item 6's `Step::View`, `Watched` and `view-source` paths;
+  - (c)'s `Drawn`, `Resolver`, `Open`/`Close`/`Unresolved` and `names`.
+- **View-specific after the general fix:** only building markup as a
+  value (the `view` formula below), and what a renderer does with it:
+  `Places`, the mount, the appliers, and the renderer's accept or refuse
+  policy.
+
+## The maintainer's proposal: `view` takes `display:`, 2026-12-01
+
+His words: "If we define view so it also takes display parameter that
+would make forgetting difficult and cause compile errors when
+forgotten". So `view` is an ordinary formula with `display:` as a term
+it requires, `(view ?row [:line ?title] display: ?d)`. A definition
+that carries no display fails to compile by the general rule for a
+formula's required terms, not by a view-specific check.
+
+**What `view` is today: a form the expander treats specially, not a
+formula.**
+- In a query's body, the `Some("view")` arm of `body`
+  (`expand/query.rs`) takes it apart, keeps it as `Body::view`, and
+  reads the template with `view::template`.
+- At top level it is refused, and in a rule's body it is refused as
+  `Error::Unknown` (probe).
+- It never reaches the engine: `Plan` reads it from the analyzed tree.
+
+**Formulas today.**
+- A notation formula is compiled by name in `compile.rs`
+  (`fn formula`): `+`, `-`, `*`, `/`, the comparisons, `id`,
+  `position`, `value`.
+- The engine's formulas are structs deriving `Formula`
+  (`dialog-query/src/formula/`). Every field that is not `#[output]` is
+  a required cell.
+- Leaving one out is the engine's general error: "Formula {formula}
+  application omits required cell" (`dialog-query/src/error.rs`). So
+  is binding one to an unbound variable ("passes unbound variable …
+  into required cell").
+- A tuple in a premise already compiles to a pattern bound to a fresh
+  variable (`Term::Struct`, `shape` in `compile.rs`), so a formula's
+  cell can take `[:line ?title]` built from bound variables.
+
+**What it would take to be a plain formula:**
+1. An engine formula, say `View { of, display, #[output] is }`, that
+   gives `is` as the composite `of` built from its bound parts, with
+   `display` a required cell.
+2. A `"view"` arm in the notation's `fn formula`, beside `+` and
+   `position`.
+3. The expander's special arm removed, so `(view …)` is read like any
+   formula, in a rule or a query alike.
+4. Nested markup collects with `distinct`, a fold: allowed only in a
+   terminal rule. That is the one place terminal matters.
+
+**How `display:` behaves:**
+- **A leaf for one display**, `(query (todo/row ?t is: ?row display:
+  :tui) … (view ?row [:line ?title] display: :tui))`. The cell is a
+  constant, so it compiles.
+- **A parent that threads**, `(query (todo/list ?l is: ?p display: ?d)
+  (todo/row ?t is: (distinct ?rows) display: ?d) (view ?p [:ol ?rows]
+  display: ?d))`. `?d` is bound in two ways:
+  - by the ask's constant, which needs item 4's substitution;
+  - by the child's head constant, where a child definition matches,
+    which needs item 1's several definitions and the engine's tuple
+    keying (probe).
+
+  If neither binds it, compiling fails by the general rule: an unbound
+  variable passed into a required cell.
+- **An ask from a renderer**, `(select (todo/list list:1 is: ?p
+  display: :tui))`. A constant, substituted down the parent's
+  definition (item 4).
+
+**Where the renderer's policy applies.** It is keyed by the value of
+the `display` cell:
+- **When the cell is a constant in the definition:** at check, under
+  the policy for that value.
+- **When it is threaded:** at plan, once the ask's constant reaches it,
+  under the asking renderer's policy.
+
+**Open, as before:**
+- A replica reading synced definitions checks them under its own
+  policies before it plans them.
+- A build with no `ui` policy, given a definition whose `display` is
+  the constant `:ui`, either skips it or refuses the document.
