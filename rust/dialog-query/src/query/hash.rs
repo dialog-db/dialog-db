@@ -44,6 +44,9 @@ pub struct QueryHash(Blake3Hash);
 const CBOR: &[u8] = b"dag-cbor\0";
 /// Set before a JSON encoding.
 const JSON: &[u8] = b"json\0";
+/// Set before a query's identity and the identity of what is laid over
+/// it, so a query with statements laid never hashes like one without.
+const LAID: &[u8] = b"laid\0";
 
 impl QueryHash {
     /// The identity of `query`, or `None` when it has neither a
@@ -70,6 +73,24 @@ impl QueryHash {
     /// The hash.
     pub fn hash(&self) -> &Blake3Hash {
         &self.0
+    }
+
+    /// The identity of this query with `laid` laid over every
+    /// evaluation of it (a rule asserted beside the branch, written
+    /// nowhere): the hash of this identity and of `laid`'s canonical
+    /// encoding, encoded as a query is. Two standing queries of one
+    /// query with different statements laid answer differently, so they
+    /// are named apart. `None` when `laid` has no encoding to hash.
+    pub fn laid<S: Serialize + ?Sized>(&self, laid: &S) -> Option<Self> {
+        let laid = Self::of(laid)?;
+        Some(Self(Blake3Hash::hash_iter(
+            [
+                LAID,
+                self.0.as_bytes().as_slice(),
+                laid.0.as_bytes().as_slice(),
+            ]
+            .into_iter(),
+        )))
     }
 }
 

@@ -91,16 +91,17 @@ use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
-use dialog_query::Conclusion;
 use dialog_query::concept::query::affected::{Elected, affected_entities, elected_attributes};
 use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output as _, Restriction};
 use dialog_query::source::SelectRules;
+use dialog_query::{Conclusion, QueryHash};
 use dialog_search_tree::{Change, KeyRanges};
 use dialog_storage::Blake3Hash;
 use futures_util::stream;
 use futures_util::{StreamExt as _, TryStreamExt as _};
+use serde::Serialize;
 
 use super::session::{Composite, QueryEnv, QueryLayer};
 use crate::repository::archive::erased;
@@ -430,6 +431,9 @@ pub struct Subscription<Q: Application> {
     /// What [`with`](Self::with) laid over every evaluation: read beside
     /// the branch as a query layer's changes are, and written nowhere.
     laid: Changes,
+    /// Whether something was laid after an evaluation: what is retained
+    /// was evaluated without it, so the next poll evaluates afresh.
+    relaid: bool,
 }
 
 impl Branch {
@@ -490,6 +494,7 @@ impl<Q: Application> Subscription<Q> {
             maintenances: 0,
             window: MAINTAIN_WINDOW,
             laid: Changes::new(),
+            relaid: false,
         }
     }
 
@@ -499,10 +504,37 @@ impl<Q: Application> Subscription<Q> {
     /// reads: a change to a fact it reads arrives as a delta, as a change
     /// to a fact the query reads does. It is not committed and not
     /// written to the session overlay, so no other subscription or query
-    /// sees it. Chainable; lay it before the first poll.
+    /// sees it. Chainable. Laid after a poll, it makes the next poll
+    /// evaluate afresh, not maintain what was kept without it, and
+    /// answer the change between the two: what the statement adds and
+    /// takes away. What is laid is part of the subscription's
+    /// [`identity`](Self::identity).
     pub fn with<S: Statement>(mut self, statement: S) -> Self {
         statement.assert(&mut self.laid);
+        if self.initialized {
+            self.relaid = true;
+            // The retained fixpoint was reached without what is laid.
+            self.fixpoint = Arc::new(Mutex::new(None));
+        }
         self
+    }
+
+    /// What identifies this subscription: its query's [`QueryHash`]
+    /// with nothing laid, as the shared [`Stack::subscribe`] names it,
+    /// and with statements laid, [`QueryHash::laid`] of them. Two
+    /// subscriptions of one query with different statements laid answer
+    /// differently, and are named apart. `None` when the query, or what
+    /// is laid, has no encoding to hash.
+    pub fn identity(&self) -> Option<QueryHash>
+    where
+        Q: Serialize,
+    {
+        let query = QueryHash::of(&self.query)?;
+        if self.laid.is_empty() {
+            Some(query)
+        } else {
+            query.laid(&self.laid)
+        }
     }
 }
 
@@ -837,7 +869,7 @@ where
         let sequence = self.branch.overlay().revision().sequence;
         let sequences = self.memory_sequences_now();
         let durables = self.durable_heads_now();
-        if self.initialized {
+        if self.initialized && !self.relaid {
             let head_moved = current != self.revision;
             let overlay_moved = sequence != self.overlay_sequence;
             let memories_moved = sequences != self.memory_sequences;
@@ -906,6 +938,7 @@ where
         self.memory_sequences = sequences;
         self.durable_heads = durables;
         self.initialized = true;
+        self.relaid = false;
         Ok(Some(delta))
     }
 

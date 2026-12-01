@@ -31,12 +31,19 @@ arrives as a delta.
 What this changes for you:
 
 - New: `Subscription::with(statement)` and `FoldSubscription::with(statement)`,
-  chainable, laid before the first poll. On a `NestedFoldSubscription`
+  chainable. Laid after a poll, the next poll evaluates afresh rather
+  than maintain what was kept without it, and answers what the statement
+  adds and takes away. On a `NestedFoldSubscription`
   it is laid over every level, so a rule laid once derives what any
   level reads. What is laid is read beside the branch on every
   evaluation, as a query layer's changes are; it is not committed, not
   written to the session overlay, and a subscription or a query that
   does not lay it does not see it.
+- A subscription is identified by its query and what is laid over it:
+  `Subscription::identity()` is the query's `QueryHash` with nothing laid,
+  as the shared stack subscription names it, and `QueryHash::laid` of the
+  statements with some laid. Two subscriptions of one query with
+  different rules laid are named apart.
 - `Delta` is defined in `dialog_query::query` and re-exported from
   `dialog_repository` at the path it had, so code naming
   `dialog_repository::Delta` is unchanged.

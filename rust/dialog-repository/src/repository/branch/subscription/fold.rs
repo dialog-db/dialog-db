@@ -299,7 +299,14 @@ where
     /// queries, at every level of a nested fold, as
     /// [`Subscription::with`] lays one over a subscription: a deductive
     /// rule laid so derives what any level reads, and is written nowhere.
-    /// Chainable; lay it before the first poll.
+    /// Chainable. Laid after a poll, each query below evaluates afresh at
+    /// the next poll and answers the change the statement makes, which
+    /// the fold folds as it folds any other.
+    ///
+    /// A fold subscription is identified by its fold and what is laid
+    /// over it, as a [`Subscription`] is by its query and what is laid
+    /// ([`Subscription::identity`]): two fold subscriptions of one fold
+    /// with different statements laid are different standing queries.
     pub fn with<S: Statement>(self, statement: S) -> Self {
         let mut laid = Changes::new();
         statement.assert(&mut laid);
