@@ -91,6 +91,16 @@ pub enum LowerError {
         /// The view.
         view: String,
     },
+    /// A view that shows a count, which is kept by a fold of its own and
+    /// is no level yet.
+    #[error("the view {view} shows a count, which is no level of a fold yet")]
+    Counted {
+        /// The view.
+        view: String,
+    },
+    /// What a chain holds did not take a broadcast of its own producer.
+    #[error("a chain's rows did not take its own broadcast: {0}")]
+    Held(String),
     /// A level's projection was refused by Dialog-DB.
     #[error(transparent)]
     Fold(#[from] TypeError),
@@ -285,6 +295,20 @@ pub fn level_query(
             }),
         )));
         selected.push(column(name));
+    }
+    // The entity given is a column no premise binds, as it is a constant
+    // in them: a level groups by it all the same.
+    if let Some(value) = entity
+        && !plan.entity.is_empty()
+        && plan.layers[layer].row.contains(&plan.entity)
+    {
+        premises.push(Premise::Assert(Proposition::Constraint(
+            Constraint::Equality(Equality {
+                this: Pattern::Term(Term::var(column(&plan.entity))),
+                is: Pattern::Term(Term::Constant(value.clone())),
+            }),
+        )));
+        selected.push(column(&plan.entity));
     }
     PremiseQuery::new(premises, selected).map_err(|error| {
         Error::Refused(format!("layer {layer} of the view {}: {error}", plan.name))

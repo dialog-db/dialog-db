@@ -1,7 +1,7 @@
-//! The temporary adapter: a view kept from its layers, said as the mount
-//! layer's frames. What a receiver holds after each frame is what a
-//! receiver given only the snapshot holds, and a mount applies every
-//! frame the adapter says.
+//! A view kept by the engine's level subscriptions, one of each chain's
+//! nested fold, said as the mount layer's frames. What a receiver holds
+//! after each frame is what a receiver given only the snapshot holds,
+//! and a mount applies every frame the engine says.
 
 use anyhow::Result;
 use dialog_notation::live::{Live, Watched};
@@ -86,7 +86,7 @@ impl Receiver {
     /// given only the snapshot holds the same rows.
     async fn step(&mut self, watched: &mut Watched, notebook: &Notebook) -> Result<String> {
         watched.poll(&notebook.operator).await?;
-        let frame = watched.frame()?;
+        let frame = watched.frame(&notebook.operator).await?;
         self.log.apply(&self.mount.apply(frame)?)?;
         let mut fresh = Receiver::new(watched)?;
         fresh.log.apply(&fresh.mount.apply(watched.snapshot()?)?)?;

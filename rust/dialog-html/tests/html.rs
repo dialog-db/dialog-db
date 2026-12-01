@@ -182,7 +182,9 @@ impl Drawing {
 
     async fn step(&mut self, notebook: &Notebook) -> Result<Vec<Edit>> {
         self.watched.poll(&notebook.operator).await?;
-        let edits = self.mount.apply(self.watched.frame()?)?;
+        let edits = self
+            .mount
+            .apply(self.watched.frame(&notebook.operator).await?)?;
         self.html.apply(&edits).map_err(anyhow::Error::msg)?;
         Ok(edits)
     }

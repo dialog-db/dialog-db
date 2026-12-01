@@ -5194,7 +5194,7 @@ mod tests {
             ("supplied.rs", include_str!("supplied.rs")),
             ("syntax.rs", include_str!("syntax.rs")),
             ("view.rs", include_str!("view.rs")),
-            ("view/levels.rs", include_str!("view/levels.rs")),
+            ("view/leveled.rs", include_str!("view/leveled.rs")),
             ("view/lower.rs", include_str!("view/lower.rs")),
             ("view/markup.rs", include_str!("view/markup.rs")),
             ("view/mount.rs", include_str!("view/mount.rs")),

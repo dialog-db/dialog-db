@@ -182,8 +182,14 @@ pub enum LevelChange {
 }
 
 /// The changes one chain broadcasts: what takes a receiver holding
-/// generation `from` of it to generation `to`. `lineage` is the
-/// producer's value, carried through untouched.
+/// generation `from` of lineage `from_lineage` to generation `to` of
+/// lineage `lineage`. The lineages are the producer's values: the mount
+/// refuses a batch whose `from_lineage` is not the one it holds of the
+/// chain, as `LevelReplica` refuses one of another history, and keeps
+/// `lineage`. It does not check that `lineage` is what the changes make
+/// of `from_lineage` (`LevelRefused::Unverified`): that takes the
+/// engine's hash, and the mount builds without the engine. A receiver in
+/// another process than its producer checks it with a `LevelReplica`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelBatch {
     /// The chain.
@@ -192,7 +198,10 @@ pub struct LevelBatch {
     pub from: u64,
     /// The generation they make.
     pub to: u64,
-    /// The producer's lineage value.
+    /// The producer's lineage value the changes apply to, where it says
+    /// one.
+    pub from_lineage: Option<Vec<u8>>,
+    /// The producer's lineage value they make.
     pub lineage: Option<Vec<u8>>,
     /// The changes.
     pub changes: Vec<LevelChange>,
@@ -281,6 +290,13 @@ pub enum MountError {
         held: Option<u64>,
         /// The generation the batch applies to.
         from: u64,
+    },
+    /// A batch continues another lineage than the one held of its chain:
+    /// another history of its rows.
+    #[error("a batch of {chain} continues another history of its rows than the one held")]
+    Lineage {
+        /// The chain.
+        chain: ChainId,
     },
     /// No row is held at the path.
     #[error("no row is held at {0:?}")]
@@ -470,13 +486,19 @@ impl Mount {
             match broadcast {
                 Broadcast::Batch(batch) => {
                     let chain = self.chain(&batch.chain)?;
-                    let generation = held.get(chain).cloned().flatten().map(|(at, _)| at);
+                    let at = held.get(chain).cloned().flatten();
+                    let generation = at.as_ref().map(|(at, _)| *at);
                     if generation != Some(batch.from) {
                         return Err(MountError::Generation {
                             chain: batch.chain,
                             held: generation,
                             from: batch.from,
                         });
+                    }
+                    if let (Some(from), Some((_, Some(lineage)))) = (&batch.from_lineage, &at)
+                        && from != lineage
+                    {
+                        return Err(MountError::Lineage { chain: batch.chain });
                     }
                     for change in batch.changes {
                         self.plain(chain, change, &mut plain)?;

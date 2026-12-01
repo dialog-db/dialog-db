@@ -58,6 +58,7 @@ fn batch(chain: &str, from: u64, changes: Vec<LevelChange>) -> Broadcast {
         chain: chain.into(),
         from,
         to: from + 1,
+        from_lineage: None,
         lineage: Some(vec![from as u8 + 1]),
         changes,
     })
@@ -455,6 +456,44 @@ fn it_refuses_a_batch_from_another_generation() -> Result<()> {
     log.apply(&edits)?;
     assert_eq!(log.render(), "work {name: Work}\n");
     assert_eq!(mount.generation("notebooks"), Some(0));
+    Ok(())
+}
+
+/// A batch that continues another lineage than the one held of its chain
+/// is another history of the chain's rows: refused, nothing applied, and
+/// the generation and lineage held unchanged. One that continues it
+/// applies.
+#[dialog_common::test]
+fn it_refuses_a_batch_of_another_lineage() -> Result<()> {
+    let (mut mount, mut log) = mounted()?;
+    log.apply(&mount.apply(vec![batch("notebooks", 3, vec![])])?)?;
+    let held = mount.lineage("notebooks").map(<[u8]>::to_vec);
+    assert!(held.is_some(), "the mount holds a lineage");
+    let before = log.render();
+    let refused = mount.apply(vec![Broadcast::Batch(LevelBatch {
+        chain: "notebooks".into(),
+        from: 4,
+        to: 5,
+        from_lineage: Some(vec![0xEE]),
+        lineage: Some(vec![0xEF]),
+        changes: vec![retracted(&["home"], "card")],
+    })]);
+    assert!(
+        matches!(&refused, Err(MountError::Lineage { chain }) if chain == "notebooks"),
+        "{refused:?}"
+    );
+    assert_eq!(mount.generation("notebooks"), Some(4));
+    assert_eq!(mount.lineage("notebooks").map(<[u8]>::to_vec), held);
+    log.apply(&mount.apply(vec![Broadcast::Batch(LevelBatch {
+        chain: "notebooks".into(),
+        from: 4,
+        to: 5,
+        from_lineage: held,
+        lineage: Some(vec![0xEF]),
+        changes: vec![],
+    })])?)?;
+    assert_eq!(log.render(), before);
+    assert_eq!(mount.generation("notebooks"), Some(5));
     Ok(())
 }
 

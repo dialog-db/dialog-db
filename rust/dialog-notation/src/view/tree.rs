@@ -897,49 +897,6 @@ impl Maintainer {
     }
 }
 
-/// What the producer of a view's per-level changes reads of the tree,
-/// for the temporary adapter in [`levels`](super::levels).
-#[cfg(feature = "repository")]
-impl Maintainer {
-    /// The instances of `element` in the tree under the instance `chain`
-    /// of the place `from` above it, or every instance where `from` is
-    /// none, in the order of their keys.
-    pub(crate) fn instances(&self, from: Option<(usize, &Chain)>, element: usize) -> Vec<Chain> {
-        let line = &self.lineage[element];
-        let (start, mut found) = match from {
-            None => (0, vec![Vec::new()]),
-            Some((above, chain)) => match line.iter().position(|at| *at == above) {
-                Some(depth) => (depth + 1, vec![chain.clone()]),
-                None => return Vec::new(),
-            },
-        };
-        for at in &line[start..] {
-            found = found
-                .iter()
-                .flat_map(|chain| self.under(*at, chain))
-                .collect();
-        }
-        found.retain(|chain| self.mounted(element, chain));
-        found
-    }
-
-    /// Every value the instance `chain` of `element` can show: its row's,
-    /// those of the instances above it, and the counts it
-    /// shows.
-    pub(crate) fn values(&self, element: usize, chain: &Chain) -> BTreeMap<String, Value> {
-        self.environment(element, chain, None)
-    }
-}
-
-/// The values of an instance's own key.
-#[cfg(feature = "repository")]
-pub(crate) fn key_values(chain: &Chain) -> Vec<Value> {
-    chain
-        .last()
-        .map(|key| key.iter().map(|datum| datum.0.clone()).collect())
-        .unwrap_or_default()
-}
-
 /// The tree of a view rendered afresh from every row of every layer, the
 /// rows of layer `n` at `rows[n]`.
 pub fn render(plan: &Plan, entity: Option<&Value>, rows: &[Vec<Row>]) -> Rendered {

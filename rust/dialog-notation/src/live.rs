@@ -57,7 +57,7 @@ use dialog_search_tree::nodes;
 use crate::select::Selection;
 use crate::store::{LeftOut, Read as _, Rows};
 use crate::syntax::Syntax;
-use crate::view::levels::Levels;
+use crate::view::leveled::Leveled;
 use crate::view::mount::{Chain, Frame};
 use crate::view::plan::{FoldedCount, Plan};
 use crate::view::tree::{Change, Counts, Maintainer, Patch, Rendered, Row};
@@ -123,6 +123,9 @@ pub enum LiveError {
     /// A view's chains could not be placed in its markup.
     #[error(transparent)]
     Place(#[from] crate::view::places::PlaceError),
+    /// A view could not be lowered to the engine's nested folds.
+    #[error(transparent)]
+    Lower(#[from] crate::view::lower::LowerError),
 }
 
 /// A branch the notation's selections and views are kept on.
@@ -597,7 +600,8 @@ impl Live {
             entity,
             layers,
             polled: false,
-            levels: None,
+            branch: self.branch.clone(),
+            leveled: None,
             _lease: lease,
         })
     }
@@ -826,9 +830,11 @@ pub struct Watched {
     /// here, and the next gives it.
     taken: Vec<Taken>,
     polled: bool,
-    /// The per-level changes said of it, once [`Watched::frame`] is
-    /// asked for.
-    levels: Option<Levels>,
+    /// The branch it is kept on.
+    branch: Branch,
+    /// The engine's level subscriptions of its chains, once its chains or
+    /// a frame are asked for.
+    leveled: Option<Leveled>,
     /// The rules it holds on the overlay.
     _lease: Lease,
 }
@@ -876,36 +882,30 @@ impl Watched {
     /// The view's chains, as [`Mount::new`](crate::view::mount::Mount::new)
     /// takes them.
     pub fn chains(&mut self) -> Result<&[Chain], LiveError> {
-        Ok(self.levels()?.chains())
+        Ok(self.leveled()?.chains())
     }
 
-    /// The view's per-level changes since the last frame, as the polls so
-    /// far leave it: every chain's snapshot the first time, then a batch
-    /// for each chain that changed. Poll first. Produced by the temporary
-    /// adapter in [`levels`](crate::view::levels), until the engine
-    /// produces them.
-    pub fn frame(&mut self) -> Result<Frame, LiveError> {
-        self.levels()?;
-        let maintainer = &self.maintainer;
-        Ok(self
-            .levels
-            .as_mut()
-            .map(|levels| levels.frame(maintainer))
-            .unwrap_or_default())
+    /// The view's per-level changes since the last frame, as one frame:
+    /// every chain's snapshot the first time, then a batch of each chain
+    /// that changed. Kept by the engine's level subscriptions, one of
+    /// each chain's nested fold ([`leveled`](crate::view::leveled)),
+    /// apart from what [`poll`](Self::poll) keeps for the patches.
+    pub async fn frame<E: Reader>(&mut self, env: &E) -> Result<Frame, LiveError> {
+        self.leveled()?.poll(env).await
     }
 
-    /// Every chain as the last frame said it, each a snapshot: what a
+    /// Every chain as the engine holds it, each a snapshot: what a
     /// receiver that holds nothing, or is out of date, is sent.
     pub fn snapshot(&mut self) -> Result<Frame, LiveError> {
-        Ok(self.levels()?.snapshot())
+        self.leveled()?.snapshot()
     }
 
-    fn levels(&mut self) -> Result<&mut Levels, LiveError> {
-        let levels = match self.levels.take() {
-            Some(levels) => levels,
-            None => Levels::new(&self.plan)?,
+    fn leveled(&mut self) -> Result<&mut Leveled, LiveError> {
+        let leveled = match self.leveled.take() {
+            Some(leveled) => leveled,
+            None => Leveled::new(&self.branch, &self.plan, self.entity.as_ref())?,
         };
-        Ok(self.levels.insert(levels))
+        Ok(self.leveled.insert(leveled))
     }
 
     /// For each layer with a query, how many times its subscription
