@@ -1,7 +1,99 @@
 # A relation's key: head constants that discriminate
 
-Status: Directing. Nothing is built beyond the view substitution fix
-(205101f6b). The decision is the maintainer's.
+Status: Decided 2026-12-01 (below). Building. The view substitution
+fix (205101f6b) and the query union (130767398) are built; the key as a
+head field is not yet.
+
+## Decided, 2026-12-01: a collection's key is an ordinary head field
+
+The maintainer, 2026-12-01, of his own proposal: "OK I love it lets do
+it and call it a decision". His proposal:
+
+```
+(concept (notebook/blocks ?n key: ?k block: ?b)
+  (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
+```
+
+"that would give us more uniformity and allow"
+
+```
+(notebook/blocks note:book key: :N1 block: block:1)
+```
+
+The decision: a collection's key is an ordinary labelled head field. The
+variable in a line's attribute name (`/?k`) is what makes that field the
+key; nothing else declares it. A relation whose identity is wider than
+its entity is a concept whose discriminating field is its key, and a
+plain Datalog head works for rules:
+
+```
+(concept (display ?i variant: ?d markup: ?m)
+  (xyz.display/?d of: ?i is: ?m cardinality: :one by: :name))
+(rule (display ?i variant: :tui markup: ?m) ...)
+(rule (display ?i variant: :ui markup: ?m) ...)
+```
+
+Agreed with it, the same day:
+
+1. A concept's keyed lines share one key variable. Several keyed lines
+   are then joined on (entity, key), which is lossless; "a concept holds
+   one collection" becomes "a concept's keyed lines share one key". Two
+   different key variables in one concept stay refused, with the
+   present reason: they would give a row for every pair of entries.
+2. A line with no key in the same concept is one value per entity,
+   repeated on each of its rows. Allowed.
+3. An assert binds the key; one that does not is refused with a typed
+   error naming the key field.
+4. One spelling. The entry form, `block: {?k ?b}`, is removed, not kept
+   beside the flat one. The notation is unreleased, so the spelling owes
+   no compatibility. The stored form of a keyed attribute does not
+   change, so the 0.5.0 migration is not affected.
+5. A plain, unkeyed field keeps its present meaning: an independent
+   attribute of the entity, so two rules giving one entity two values
+   there give both values, crossed with the entity's other fields.
+   Writing the variant as a key is how a discrimination is said. A
+   diagnostic pointing a rule at the keyed form is welcome, not
+   required.
+
+It supersedes the declared-key candidates (A) and (B) below and the
+entry spelling the probe used. Both stay below as the record.
+
+What it settles, against the readings below:
+
+- Reading 2's key is the collection's key, and it is written where a
+  field is written. Nothing is derived: `this` stays the entity, and the
+  key is part of the attribute (`xyz.display/tui`), so the attribute
+  heads decompose losslessly by construction (`rule/deductive/head.rs`
+  unchanged).
+- The `class: :small` against `display: :tui` question is answered by
+  the concept: `class:` is an unkeyed field, `variant:` a key.
+
+Facts established for building it:
+
+- What a key may be. A key is the name half of the attribute
+  (`dialog-corpus`, `Name`, `model/symbol.rs`). `by: :name` takes a
+  symbol, which begins with a lowercase letter and passes
+  `Symbol::validate`. `by: :position` takes a fractional position, which
+  begins with an uppercase letter (`N1`). Anything else is refused
+  ("Name must start with a letter ...").
+- How a key is written today. A key the notation reads from a line is
+  text: a constant key becomes `Value::String` (`declare.rs`,
+  `Key::term`), and the notebook writes `"N1"`. A keyword, `:N1` or
+  `:tui`, is an entity value in the notation (`N1:`, `syntax.rs`), not
+  text. So the proposal's `key: :N1` and `variant: :tui` need the
+  notation to read a keyword in a key field as its name. That is a
+  hypothesis to settle by a test before building: either a keyword key
+  is read as its name, or a key is written as text.
+- `Key.label` already exists (`declare.rs`): a line's key records the
+  head label whose term is the key variable. Tonk's command concepts are
+  written `key: ?k` and use it. The flat form extends that path. What
+  refuses the flat form for a stored collection today is the check
+  pinned by `query.rs`'s "The key and the value as two fields of the
+  head is refused" (its reason says "one entry").
+- The cardinality-one election of derived entries (the probe below,
+  row 5) is being confirmed in dialog-query as a bug on main. It gates
+  this decision for rules: two rules concluding two keys of one entity
+  must leave both entries.
 
 ## Frame
 
@@ -96,6 +188,10 @@ It would be measured on the perf scenarios before a build is accepted.
 
 ### How a key is declared or inferred
 
+> Superseded 2026-12-01 by the decision above: the key is a head field
+> made a key by the variable in its line's attribute name. (A) and (B)
+> are kept as the record.
+
 This is where reading 2 needs more than it says. "Where a head constant
 must discriminate, that field is part of the key" cannot be inferred
 from a constant being there:
@@ -157,6 +253,12 @@ breaking, which the standing decision says to raise.
   is where the head's entity comes from.
 
 ## The variant as a collection key (probe, 2026-12-01)
+
+> Superseded in spelling 2026-12-01: the probe wrote the entry form
+> `show: {?k ?v}`, which the decision removes for `variant: ?k
+> markup: ?v`. Its findings stand: rows 2 and 5 (derived entries of a
+> cardinality-one dictionary elected per entity) are about the engine,
+> not the spelling.
 
 The maintainer asked why a separate key is needed when an attribute
 already identifies things, and pointed at a dictionary: the variant as
