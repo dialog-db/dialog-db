@@ -545,6 +545,26 @@ fn every_fixture_body_decodes_to_the_rule_it_did() {
                 rule("rule:AavaF8XYBBkopyeoALVrNzvsp3dtkH7JKKMwbkkxuhez")
             ),
             ("main-f8f2655 text-into-integer".to_string(), None),
+            (
+                "v0.5.0-optional optional_bound_again".to_string(),
+                rule("rule:73sYkf7LYWTPtUAsdzLjJjM6UTCuipd8K4KfYq1kku2c")
+            ),
+            (
+                "v0.5.0-optional optional_bound_once".to_string(),
+                rule("rule:9iq69NRVwX7kePq6Rp9HCGKk8VnpT6CK7hrLwGFXayT2")
+            ),
+            (
+                "v0.5.0-optional optional_bound_once_induced".to_string(),
+                rule("rule:CKPqivJ51ZrKh2mhAnxnsudbgMuf1Vhh29BgonsiKvF6")
+            ),
+            (
+                "v0.5.0-optional-blank optional_left_blank".to_string(),
+                rule("rule:9iq69NRVwX7kePq6Rp9HCGKk8VnpT6CK7hrLwGFXayT2")
+            ),
+            (
+                "v0.5.0-optional-blank optional_left_blank_induced".to_string(),
+                rule("rule:CKPqivJ51ZrKh2mhAnxnsudbgMuf1Vhh29BgonsiKvF6")
+            ),
         ],
         "every fixture body decodes to the rule it did"
     );

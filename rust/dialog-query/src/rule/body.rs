@@ -51,6 +51,7 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_ipld_dagcbor::de::Deserializer;
 use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -285,7 +286,7 @@ pub(crate) fn from_value<T: DeserializeOwned>(
 /// anywhere in it this release does not know refuses it, named.
 fn read_strictly<T: DeserializeOwned>(format: u64, bytes: &[u8]) -> Result<T, String> {
     let outer = IGNORED.with(|ignored| ignored.replace(Some(Vec::new())));
-    let mut deserializer = serde_ipld_dagcbor::de::Deserializer::from_slice(bytes);
+    let mut deserializer = Deserializer::from_slice(bytes);
     let decoded = serde_ignored::deserialize(&mut deserializer, |path| ignored(path.to_string()))
         .and_then(|body: Enveloped<T>| deserializer.end().map(|()| body.rule));
     let keys = IGNORED
