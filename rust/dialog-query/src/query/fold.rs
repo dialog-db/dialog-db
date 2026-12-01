@@ -183,6 +183,40 @@ impl<G, Q> Fold<G, Q> {
         Ok(self)
     }
 
+    /// The field [`with_projection`](Self::with_projection) binds in each
+    /// folded row, when the fold projects.
+    pub fn projection_field(&self) -> Option<&str> {
+        self.projection
+            .as_deref()
+            .and_then(|(field, _)| field.name())
+    }
+
+    /// The key of `row` among the rows that share the grouping fields
+    /// `outer` with it: its other grouping fields' values, and the bytes
+    /// [`key`](Self::key) writes for them. A card's key under its
+    /// notebook, with `outer` the notebook's grouping fields, is the
+    /// card's own: the same card under two notebooks has one.
+    pub fn row_key(
+        &self,
+        row: &Match,
+        outer: &[String],
+    ) -> Result<(Vec<u8>, Vec<(String, Option<Value>)>), EvaluationError> {
+        let mut values = Vec::new();
+        for name in &self.reduce.groups {
+            if outer.contains(name) {
+                continue;
+            }
+            let value = match row.lookup(&Term::<Any>::var(name.as_str()))? {
+                Binding::Present(value) => Some(value),
+                Binding::Absent => None,
+            };
+            values.push((name.clone(), value));
+        }
+        let components: Vec<Option<Value>> =
+            values.iter().map(|(_, value)| value.clone()).collect();
+        Ok((group_key(&components), values))
+    }
+
     /// What it folds with.
     pub fn reduce(&self) -> &Reduce {
         &self.reduce
@@ -257,6 +291,33 @@ impl<G, Q> Fold<G, Q> {
             }
         }
         Ok(())
+    }
+}
+
+/// Written as its groups query, its inputs query, its reduction and its
+/// projection: what a [`QueryHash`](crate::QueryHash) of a nested fold
+/// hashes, level by level.
+impl<G: serde::Serialize, Q: serde::Serialize> serde::Serialize for Fold<G, Q> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        #[derive(serde::Serialize)]
+        struct Projection<'a> {
+            field: Option<&'a str>,
+            pattern: &'a Pattern,
+        }
+        let projection = self
+            .projection
+            .as_deref()
+            .map(|(field, pattern)| Projection {
+                field: field.name(),
+                pattern,
+            });
+        let mut fold = serializer.serialize_struct("Fold", 4)?;
+        fold.serialize_field("groups", &self.groups)?;
+        fold.serialize_field("inputs", &self.inputs)?;
+        fold.serialize_field("reduce", &self.reduce)?;
+        fold.serialize_field("projection", &projection)?;
+        fold.end()
     }
 }
 

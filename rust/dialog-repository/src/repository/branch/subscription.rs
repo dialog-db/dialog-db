@@ -6056,4 +6056,7 @@ mod tests {
 mod invariants;
 
 mod fold;
-pub use fold::{FoldInput, FoldSubscription, NestedFoldSubscription};
+pub use fold::{
+    FoldInput, FoldSubscription, LevelBatch, LevelBroadcast, LevelChange, LevelRow, LevelSnapshot,
+    LevelSubscription, Lifted, NestedFoldSubscription, RowKey, Standing,
+};

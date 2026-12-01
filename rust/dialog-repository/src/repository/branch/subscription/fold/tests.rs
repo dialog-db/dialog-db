@@ -12,14 +12,14 @@ use crate::{Branch, LayerDeclaration, LayerType};
 use dialog_corpus::{Changes, Composite, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::attribute::Relation;
+use dialog_query::query::PremiseQuery;
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
 use dialog_query::types::Any;
-use dialog_query::query::PremiseQuery;
-use dialog_query::{Premise, Proposition};
 use dialog_query::{
     AttributeQuery, ConceptQuery, Conclusion, Fold, FoldConclusion, MapPattern, Output as _,
     Parameters, Term, the,
 };
+use dialog_query::{Premise, Proposition};
 use dialog_storage::provider::storage::VolatileSpace;
 
 type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;

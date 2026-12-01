@@ -1,0 +1,1214 @@
+//! A standing nested fold reporting each change at the level it happened:
+//! a receiver that holds the first snapshot and applies every batch holds
+//! what a select gives, and a change below a large record is one change,
+//! not the record again.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use std::collections::BTreeMap;
+
+use crate::Branch;
+use crate::helpers::test_repo;
+use dialog_corpus::{Changes, Composite, Entity, Statement as _, Value};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_query::error::EvaluationError;
+use dialog_query::query::PremiseQuery;
+use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
+use dialog_query::types::Any;
+use dialog_query::{
+    AttributeQuery, ConceptQuery, Conclusion as _, Fold, FoldConclusion, MapPattern, Output as _,
+    Parameters, Premise, Proposition, Term, the,
+};
+use dialog_storage::provider::storage::VolatileSpace;
+
+use super::{LevelBatch, LevelBroadcast, LevelChange, LevelRow, LevelSnapshot, RowKey};
+
+type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
+
+async fn opened() -> anyhow::Result<(Operator, Branch)> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    Ok((operator, branch))
+}
+
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+
+fn entity(name: &str) -> anyhow::Result<Entity> {
+    Ok(format!("id:{name}").parse()?)
+}
+
+/// A concept query of `with` on `?t`, each field bound to the variable
+/// `names` gives it.
+fn concept(with: serde_json::Value, names: &[(&str, &str)]) -> anyhow::Result<ConceptQuery> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("t"));
+    for (field, variable) in names {
+        terms.insert((*field).into(), Term::var(*variable));
+    }
+    Ok(ConceptQuery {
+        predicate: serde_json::from_value(serde_json::json!({ "with": with }))?,
+        terms,
+    })
+}
+
+/// The notebooks with a title, as a groups query.
+fn titled_notebooks() -> AttributeQuery {
+    AttributeQuery::new(
+        Term::from(the!("notebook/title")),
+        Term::<Entity>::var("notebook"),
+        Term::<Any>::blank(),
+        Term::blank(),
+        None,
+    )
+}
+
+/// The cards of a notebook: each to-do in each notebook it is in, its
+/// title (`min` of the title its groups query binds) and its distinct
+/// tags, projected as `{id, title, tags}`.
+fn cards() -> anyhow::Result<Fold<ConceptQuery, ConceptQuery>> {
+    let card = concept(
+        serde_json::json!({
+            "notebook": { "the": "todo/notebook", "as": "entity:", "cardinality": "many" },
+            "title": { "the": "todo/title", "as": "text:" }
+        }),
+        &[("notebook", "notebook"), ("title", "todo-title")],
+    )?;
+    let tagged = concept(
+        serde_json::json!({
+            "notebook": { "the": "todo/notebook", "as": "entity:", "cardinality": "many" },
+            "tag": { "the": "todo/tag", "as": "text:", "cardinality": "many" }
+        }),
+        &[("notebook", "notebook"), ("tag", "tag")],
+    )?;
+    Ok(Fold::new(
+        card,
+        tagged,
+        Reduce::new(
+            vec!["t".into(), "notebook".into()],
+            vec![
+                ReduceEntry::new("title", Aggregator::Min, Term::var("todo-title")),
+                ReduceEntry::new("tags", Aggregator::Distinct, Term::var("tag")),
+            ],
+        ),
+    )
+    .with_projection(
+        "card",
+        MapPattern::new([
+            (text("id"), Term::var("t").into()),
+            (text("title"), Term::var("title").into()),
+            (text("tags"), Term::var("tags").into()),
+        ])?,
+    )?)
+}
+
+type Notebooks = Fold<AttributeQuery, Fold<ConceptQuery, ConceptQuery>>;
+
+/// Each notebook with its cards: two levels, the outer one collecting.
+fn notebooks() -> anyhow::Result<Notebooks> {
+    Ok(Fold::new(
+        titled_notebooks(),
+        cards()?,
+        Reduce::new(
+            vec!["notebook".into()],
+            vec![ReduceEntry::new(
+                "cards",
+                Aggregator::Distinct,
+                Term::var("card"),
+            )],
+        ),
+    ))
+}
+
+/// Each author of each card in each notebook the card is in, with the
+/// author's name: a row for each pairing, joining the card to another
+/// entity, its author.
+fn authorship() -> anyhow::Result<PremiseQuery> {
+    let card = concept(
+        serde_json::json!({
+            "notebook": { "the": "todo/notebook", "as": "entity:", "cardinality": "many" },
+            "author": { "the": "todo/author", "as": "entity:", "cardinality": "many" }
+        }),
+        &[("notebook", "notebook"), ("author", "author")],
+    )?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("author"));
+    terms.insert("name".into(), Term::var("author-name"));
+    let author = ConceptQuery {
+        predicate: serde_json::from_value(serde_json::json!({
+            "with": { "name": { "the": "author/name", "as": "text:" } }
+        }))?,
+        terms,
+    };
+    Ok(PremiseQuery::new(
+        vec![
+            Premise::Assert(Proposition::Concept(card)),
+            Premise::Assert(Proposition::Concept(author)),
+        ],
+        ["t", "notebook", "author", "author-name"],
+    )?
+    .this("t")?)
+}
+
+type Authored = Fold<AttributeQuery, Fold<ConceptQuery, Fold<PremiseQuery, PremiseQuery>>>;
+
+/// Each notebook, its cards, each card's title and its bylines, each
+/// byline its author's name: three levels, a repeat under a repeat.
+fn authored() -> anyhow::Result<Authored> {
+    let bylines = Fold::new(
+        authorship()?,
+        authorship()?,
+        Reduce::new(
+            vec!["t".into(), "notebook".into(), "author".into()],
+            vec![ReduceEntry::new(
+                "name",
+                Aggregator::Min,
+                Term::var("author-name"),
+            )],
+        ),
+    )
+    .with_projection(
+        "byline",
+        MapPattern::new([
+            (text("id"), Term::var("author").into()),
+            (text("name"), Term::var("name").into()),
+        ])?,
+    )?;
+    let card = concept(
+        serde_json::json!({
+            "notebook": { "the": "todo/notebook", "as": "entity:", "cardinality": "many" },
+            "title": { "the": "todo/title", "as": "text:" }
+        }),
+        &[("notebook", "notebook"), ("title", "todo-title")],
+    )?;
+    let cards = Fold::new(
+        card,
+        bylines,
+        Reduce::new(
+            vec!["t".into(), "notebook".into()],
+            vec![
+                ReduceEntry::new("title", Aggregator::Min, Term::var("todo-title")),
+                ReduceEntry::new("authors", Aggregator::Distinct, Term::var("byline")),
+            ],
+        ),
+    )
+    .with_projection(
+        "card",
+        MapPattern::new([
+            (text("id"), Term::var("t").into()),
+            (text("title"), Term::var("title").into()),
+            (text("authors"), Term::var("authors").into()),
+        ])?,
+    )?;
+    Ok(Fold::new(
+        titled_notebooks(),
+        cards,
+        Reduce::new(
+            vec!["notebook".into()],
+            vec![ReduceEntry::new(
+                "cards",
+                Aggregator::Distinct,
+                Term::var("card"),
+            )],
+        ),
+    ))
+}
+
+/// What a receiver holds: each row by its key under its parent, with its
+/// holes and the rows below it, and the generation it holds.
+#[derive(Debug, Default, PartialEq)]
+struct Mirror {
+    generation: u64,
+    rows: Nodes,
+}
+
+type Nodes = BTreeMap<RowKey, Node>;
+
+#[derive(Debug, Default, PartialEq)]
+struct Node {
+    holes: BTreeMap<String, Option<Value>>,
+    children: Nodes,
+}
+
+fn nodes(rows: &[LevelRow]) -> Nodes {
+    rows.iter()
+        .map(|row| {
+            (
+                row.key.clone(),
+                Node {
+                    holes: row.holes.clone(),
+                    children: nodes(&row.children),
+                },
+            )
+        })
+        .collect()
+}
+
+impl Mirror {
+    fn of(snapshot: &LevelSnapshot) -> Self {
+        Self {
+            generation: snapshot.generation,
+            rows: nodes(&snapshot.rows),
+        }
+    }
+
+    /// The rows under `parents`, as far as the receiver holds them.
+    fn under(&mut self, parents: &[RowKey]) -> anyhow::Result<&mut Nodes> {
+        let mut rows = &mut self.rows;
+        for parent in parents {
+            rows = &mut rows
+                .get_mut(parent)
+                .ok_or_else(|| anyhow::anyhow!("a change under {parent:?}, which is not held"))?
+                .children;
+        }
+        Ok(rows)
+    }
+
+    /// Apply `broadcast`: a batch from the generation held, or a snapshot.
+    fn apply(&mut self, broadcast: LevelBroadcast) -> anyhow::Result<()> {
+        let batch = match broadcast {
+            LevelBroadcast::Full(snapshot) => {
+                *self = Self::of(&snapshot);
+                return Ok(());
+            }
+            LevelBroadcast::Changes(batch) => batch,
+        };
+        anyhow::ensure!(
+            batch.from == self.generation && batch.to == batch.from + 1,
+            "a batch from {} to {} on generation {}",
+            batch.from,
+            batch.to,
+            self.generation
+        );
+        for change in batch.changes {
+            match change {
+                LevelChange::Asserted { parents, row } => {
+                    let held = self.under(&parents)?;
+                    anyhow::ensure!(!held.contains_key(&row.key), "{:?} asserted twice", row.key);
+                    held.insert(
+                        row.key.clone(),
+                        Node {
+                            holes: row.holes.clone(),
+                            children: nodes(&row.children),
+                        },
+                    );
+                }
+                LevelChange::Retracted { parents, key } => {
+                    self.under(&parents)?
+                        .remove(&key)
+                        .ok_or_else(|| anyhow::anyhow!("{key:?} retracted, not held"))?;
+                }
+                LevelChange::Changed {
+                    parents,
+                    key,
+                    holes,
+                } => {
+                    let node = self
+                        .under(&parents)?
+                        .get_mut(&key)
+                        .ok_or_else(|| anyhow::anyhow!("{key:?} changed, not held"))?;
+                    anyhow::ensure!(!holes.is_empty(), "{key:?} changed no hole");
+                    node.holes.extend(holes);
+                }
+            }
+        }
+        self.generation = batch.to;
+        Ok(())
+    }
+}
+
+/// The value of the grouping field `field` in `key`.
+fn value_of(key: &RowKey, field: &str) -> anyhow::Result<Value> {
+    key.values()
+        .iter()
+        .find(|(name, _)| name == field)
+        .and_then(|(_, value)| value.clone())
+        .ok_or_else(|| anyhow::anyhow!("{key:?} has no {field}"))
+}
+
+/// Each card and each of its holes but its collections, flattened from
+/// a record or a mirror node.
+type Card = BTreeMap<String, Value>;
+
+/// Notebooks by entity, each its cards by entity, each card its holes:
+/// what a receiver renders.
+type Rendered = BTreeMap<Entity, BTreeMap<Entity, Card>>;
+
+fn as_entity(value: Value) -> anyhow::Result<Entity> {
+    match value {
+        Value::Entity(entity) => Ok(entity),
+        other => anyhow::bail!("not an entity: {other:?}"),
+    }
+}
+
+/// What a mirror of [`notebooks`] or [`authored`] holds, rendered: a
+/// card's bylines, where it has them, as `authors`, the list of
+/// `{id, name}` records in the order of their identity, as a select
+/// gives them.
+fn mirrored(mirror: &Mirror) -> anyhow::Result<Rendered> {
+    let mut rendered = BTreeMap::new();
+    for (key, notebook) in &mirror.rows {
+        let mut cards = BTreeMap::new();
+        for (key, card) in &notebook.children {
+            let mut holes: Card = card
+                .holes
+                .iter()
+                .filter_map(|(name, value)| Some((name.clone(), value.clone()?)))
+                .collect();
+            if !card.children.is_empty() || !holes.contains_key("tags") {
+                let mut bylines = Vec::new();
+                for (key, byline) in &card.children {
+                    let name = byline
+                        .holes
+                        .get("name")
+                        .cloned()
+                        .flatten()
+                        .ok_or_else(|| anyhow::anyhow!("a byline with no name"))?;
+                    bylines.push(Value::Composite(Composite::map([
+                        (text("id"), value_of(key, "author")?),
+                        (text("name"), name),
+                    ])?));
+                }
+                bylines.sort_by_key(Value::identity_key);
+                holes.insert(
+                    "authors".into(),
+                    Value::Composite(Composite::list(bylines)?),
+                );
+            }
+            cards.insert(as_entity(value_of(key, "t")?)?, holes);
+        }
+        rendered.insert(as_entity(value_of(key, "notebook")?)?, cards);
+    }
+    Ok(rendered)
+}
+
+/// What a select of [`notebooks`] or [`authored`] gives, rendered as
+/// [`mirrored`] renders a mirror.
+fn selected(rows: &[FoldConclusion]) -> anyhow::Result<Rendered> {
+    let mut rendered = BTreeMap::new();
+    for row in rows {
+        let Some(Value::Composite(items)) = row.get("cards") else {
+            anyhow::bail!("a notebook with no cards collection");
+        };
+        let mut cards = BTreeMap::new();
+        for item in items.items() {
+            let Value::Composite(card) = item else {
+                anyhow::bail!("a card is a record");
+            };
+            let mut holes = Card::new();
+            let mut id = None;
+            for (name, value) in card.entries() {
+                let Value::String(name) = name else {
+                    anyhow::bail!("a card's field is named by text");
+                };
+                if name == "id" {
+                    id = Some(as_entity(value)?);
+                } else {
+                    holes.insert(name.to_string(), value);
+                }
+            }
+            cards.insert(
+                id.ok_or_else(|| anyhow::anyhow!("a card with no id"))?,
+                holes,
+            );
+        }
+        rendered.insert(row.this().clone(), cards);
+    }
+    Ok(rendered)
+}
+
+/// The first broadcast of `subscription`, a snapshot, as a mirror.
+macro_rules! mirror_of {
+    ($subscription:expr, $operator:expr) => {
+        match $subscription.poll($operator).await? {
+            Some(LevelBroadcast::Full(snapshot)) => Mirror::of(&snapshot),
+            other => anyhow::bail!("a first broadcast that is no snapshot: {other:?}"),
+        }
+    };
+}
+
+/// The one batch `subscription` broadcasts for a commit.
+macro_rules! batch_of {
+    ($subscription:expr, $operator:expr) => {
+        match $subscription.poll($operator).await? {
+            Some(LevelBroadcast::Changes(batch)) => batch,
+            other => anyhow::bail!("expected a batch of changes, got {other:?}"),
+        }
+    };
+}
+
+async fn commit(branch: &Branch, operator: &Operator, changes: Changes) -> anyhow::Result<()> {
+    branch
+        .transaction()
+        .assert(changes)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    Ok(())
+}
+
+fn asserting(statements: impl FnOnce(&mut Changes)) -> Changes {
+    let mut changes = Changes::new();
+    statements(&mut changes);
+    changes
+}
+
+/// `notebook` titled, and each of `cards` in it, titled `title` and
+/// tagged `tags`.
+fn notebook_with(changes: &mut Changes, notebook: &Entity, cards: &[(&Entity, &str, &[&str])]) {
+    the!("notebook/title")
+        .of(notebook.clone())
+        .is("Notebook".to_string())
+        .assert(changes);
+    for (card, title, tags) in cards {
+        the!("todo/notebook")
+            .of((*card).clone())
+            .is(notebook.clone())
+            .assert(changes);
+        the!("todo/title")
+            .of((*card).clone())
+            .is(title.to_string())
+            .assert(changes);
+        for tag in *tags {
+            the!("todo/tag")
+                .of((*card).clone())
+                .is(tag.to_string())
+                .assert(changes);
+        }
+    }
+}
+
+/// The key of the card `card` under a notebook.
+fn card_key(row: &LevelRow) -> anyhow::Result<Entity> {
+    as_entity(value_of(&row.key, "t")?)
+}
+
+/// One tag added to one of 512 cards in a notebook is one change, at the
+/// card's level: the card's `tags` hole with its new value. The notebook
+/// is neither reported again nor folded again, and no level is evaluated
+/// again whole.
+#[dialog_common::test]
+async fn it_reports_one_tag_as_one_change_in_a_large_notebook() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let work = entity("work")?;
+    let cards: Vec<Entity> = (0..512)
+        .map(|n| entity(&format!("card-{n:03}")))
+        .collect::<anyhow::Result<_>>()?;
+    let titles: Vec<String> = (0..512).map(|n| format!("Card {n}")).collect();
+    let rows: Vec<(&Entity, &str, &[&str])> = cards
+        .iter()
+        .zip(&titles)
+        .map(|(card, title)| (card, title.as_str(), &["todo"][..]))
+        .collect();
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &work, &rows)),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(notebooks()?);
+    let mut mirror = mirror_of!(subscription, &operator);
+    let recomputes = subscription.standing().recomputes();
+    let outer = subscription.standing().refolds();
+    let inner = subscription.standing().inputs().refolds();
+
+    let card = &cards[17];
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("todo/tag")
+                .of(card.clone())
+                .is("urgent".to_string())
+                .assert(changes)
+        }),
+    )
+    .await?;
+    let batch = batch_of!(subscription, &operator);
+    let [
+        LevelChange::Changed {
+            parents,
+            key,
+            holes,
+        },
+    ] = batch.changes.as_slice()
+    else {
+        anyhow::bail!("one change, got {:?}", batch.changes);
+    };
+    assert_eq!(parents.len(), 1);
+    assert_eq!(as_entity(value_of(&parents[0], "notebook")?)?, work);
+    assert_eq!(as_entity(value_of(key, "t")?)?, *card);
+    assert_eq!(
+        holes,
+        &BTreeMap::from([(
+            "tags".to_string(),
+            Some(Value::Composite(Composite::list([
+                text("todo"),
+                text("urgent")
+            ])?))
+        )])
+    );
+    assert_eq!(
+        subscription.standing().recomputes(),
+        recomputes,
+        "no level evaluated again"
+    );
+    assert_eq!(
+        subscription.standing().refolds(),
+        outer,
+        "the notebook not folded again"
+    );
+    assert_eq!(
+        subscription.standing().inputs().refolds(),
+        inner + 1,
+        "the one card folded again"
+    );
+
+    mirror.apply(LevelBroadcast::Changes(batch))?;
+    let selected_rows = branch
+        .query()
+        .select(notebooks()?)
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    assert_eq!(mirrored(&mirror)?, selected(&selected_rows)?);
+    Ok(())
+}
+
+/// A card moved from one notebook to another in one commit is a retract
+/// under the one and an assert under the other, in one batch and with
+/// the same key: what the mount layer makes a move of.
+#[dialog_common::test]
+async fn it_reports_a_move_between_notebooks_as_a_retract_and_an_assert_in_one_batch()
+-> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, work, milk) = (entity("home")?, entity("work")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            notebook_with(changes, &home, &[(&milk, "Buy milk", &["errand"])]);
+            notebook_with(changes, &work, &[]);
+        }),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(notebooks()?);
+    let mut mirror = mirror_of!(subscription, &operator);
+
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("todo/notebook")
+                .of(milk.clone())
+                .is(home.clone())
+                .retract(changes);
+            the!("todo/notebook")
+                .of(milk.clone())
+                .is(work.clone())
+                .assert(changes);
+        }),
+    )
+    .await?;
+    let batch = batch_of!(subscription, &operator);
+    let mut retracted = Vec::new();
+    let mut asserted = Vec::new();
+    for change in &batch.changes {
+        match change {
+            LevelChange::Retracted { parents, key } => {
+                retracted.push((parents.clone(), key.clone()))
+            }
+            LevelChange::Asserted { parents, row } => asserted.push((parents.clone(), row.clone())),
+            LevelChange::Changed { .. } => {
+                anyhow::bail!("a move is no change of holes: {change:?}")
+            }
+        }
+    }
+    let [(from, key)] = retracted.as_slice() else {
+        anyhow::bail!("one retract, got {retracted:?}");
+    };
+    let [(to, row)] = asserted.as_slice() else {
+        anyhow::bail!("one assert, got {asserted:?}");
+    };
+    assert_eq!(as_entity(value_of(&from[0], "notebook")?)?, home);
+    assert_eq!(as_entity(value_of(&to[0], "notebook")?)?, work);
+    assert_eq!(key, &row.key, "one key under both parents");
+    assert_eq!(card_key(row)?, milk);
+
+    mirror.apply(LevelBroadcast::Changes(batch))?;
+    let selected_rows = branch
+        .query()
+        .select(notebooks()?)
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    assert_eq!(mirrored(&mirror)?, selected(&selected_rows)?);
+    Ok(())
+}
+
+/// A retitle changes a hole of the card, not its key: it is one
+/// `Changed` with the `title` hole, not a retract of one row and an
+/// assert of another, which would make a renderer rebuild the card.
+#[dialog_common::test]
+async fn it_reports_a_retitle_as_one_changed_hole_not_a_new_row() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(notebooks()?);
+    let mut mirror = mirror_of!(subscription, &operator);
+
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("todo/title")
+                .of(milk.clone())
+                .is("Buy milk".to_string())
+                .retract(changes);
+            the!("todo/title")
+                .of(milk.clone())
+                .is("Buy oat milk".to_string())
+                .assert(changes);
+        }),
+    )
+    .await?;
+    let batch = batch_of!(subscription, &operator);
+    let [LevelChange::Changed { key, holes, .. }] = batch.changes.as_slice() else {
+        anyhow::bail!("one change of holes, got {:?}", batch.changes);
+    };
+    assert_eq!(as_entity(value_of(key, "t")?)?, milk);
+    assert_eq!(
+        holes,
+        &BTreeMap::from([("title".to_string(), Some(text("Buy oat milk")))])
+    );
+    mirror.apply(LevelBroadcast::Changes(batch))?;
+    let selected_rows = branch
+        .query()
+        .select(notebooks()?)
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    assert_eq!(mirrored(&mirror)?, selected(&selected_rows)?);
+    Ok(())
+}
+
+/// A card in two notebooks retitled is one `Changed` of its `title` under
+/// each notebook, with one key.
+#[dialog_common::test]
+async fn it_reports_a_retitle_of_a_shared_card_under_each_parent() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, work, shared) = (entity("home")?, entity("work")?, entity("shared")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            notebook_with(changes, &home, &[(&shared, "Plan", &["both"])]);
+            notebook_with(changes, &work, &[(&shared, "Plan", &[])]);
+        }),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(notebooks()?);
+    let mut mirror = mirror_of!(subscription, &operator);
+
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("todo/title")
+                .of(shared.clone())
+                .is("Plan".to_string())
+                .retract(changes);
+            the!("todo/title")
+                .of(shared.clone())
+                .is("Plan it".to_string())
+                .assert(changes);
+        }),
+    )
+    .await?;
+    let batch = batch_of!(subscription, &operator);
+    let mut under = BTreeMap::new();
+    for change in &batch.changes {
+        let LevelChange::Changed {
+            parents,
+            key,
+            holes,
+        } = change
+        else {
+            anyhow::bail!("only changes of holes, got {change:?}");
+        };
+        assert_eq!(as_entity(value_of(key, "t")?)?, shared);
+        assert_eq!(
+            holes,
+            &BTreeMap::from([("title".to_string(), Some(text("Plan it")))])
+        );
+        under.insert(as_entity(value_of(&parents[0], "notebook")?)?, key.clone());
+    }
+    assert_eq!(under.keys().cloned().collect::<Vec<_>>(), vec![home, work]);
+    mirror.apply(LevelBroadcast::Changes(batch))?;
+    let selected_rows = branch
+        .query()
+        .select(notebooks()?)
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    assert_eq!(mirrored(&mirror)?, selected(&selected_rows)?);
+    Ok(())
+}
+
+/// The seed of [`authored`]: card one in home with Ann and Bob, card
+/// shared in home and work with Ann, card three in work with no author.
+fn authored_seed(changes: &mut Changes, home: &Entity, work: &Entity) -> anyhow::Result<()> {
+    let (one, shared, three) = (entity("one")?, entity("shared")?, entity("three")?);
+    let (ann, bob) = (entity("ann")?, entity("bob")?);
+    notebook_with(
+        changes,
+        home,
+        &[(&one, "One", &[]), (&shared, "Shared", &[])],
+    );
+    notebook_with(
+        changes,
+        work,
+        &[(&shared, "Shared", &[]), (&three, "Three", &[])],
+    );
+    for (card, author) in [(&one, &ann), (&one, &bob), (&shared, &ann)] {
+        the!("todo/author")
+            .of(card.clone())
+            .is(author.clone())
+            .assert(changes);
+    }
+    for (author, name) in [(&ann, "Ann"), (&bob, "Bob")] {
+        the!("author/name")
+            .of(author.clone())
+            .is(name.to_string())
+            .assert(changes);
+    }
+    Ok(())
+}
+
+/// An author on two cards renamed is one `Changed` of the byline's `name`
+/// under each card under each notebook it is in: under (home, one),
+/// (home, shared) and (work, shared).
+#[dialog_common::test]
+async fn it_reports_a_rename_of_a_shared_author_under_each_card() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, work, ann) = (entity("home")?, entity("work")?, entity("ann")?);
+    let mut seed = Changes::new();
+    authored_seed(&mut seed, &home, &work)?;
+    commit(&branch, &operator, seed).await?;
+    let mut subscription = branch.subscribe_levels(authored()?);
+    let mut mirror = mirror_of!(subscription, &operator);
+
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("author/name")
+                .of(ann.clone())
+                .is("Ann".to_string())
+                .retract(changes);
+            the!("author/name")
+                .of(ann.clone())
+                .is("Anne".to_string())
+                .assert(changes);
+        }),
+    )
+    .await?;
+    let batch = batch_of!(subscription, &operator);
+    let mut paths = Vec::new();
+    for change in &batch.changes {
+        let LevelChange::Changed {
+            parents,
+            key,
+            holes,
+        } = change
+        else {
+            anyhow::bail!("only changes of holes, got {change:?}");
+        };
+        assert_eq!(as_entity(value_of(key, "author")?)?, ann);
+        assert_eq!(
+            holes,
+            &BTreeMap::from([("name".to_string(), Some(text("Anne")))])
+        );
+        let [notebook, card] = parents.as_slice() else {
+            anyhow::bail!("a byline under a notebook and a card, got {parents:?}");
+        };
+        paths.push((
+            as_entity(value_of(notebook, "notebook")?)?,
+            as_entity(value_of(card, "t")?)?,
+        ));
+    }
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![
+            (home.clone(), entity("one")?),
+            (home, entity("shared")?),
+            (work, entity("shared")?),
+        ]
+    );
+    mirror.apply(LevelBroadcast::Changes(batch))?;
+    let selected_rows = branch
+        .query()
+        .select(authored()?)
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    assert_eq!(mirrored(&mirror)?, selected(&selected_rows)?);
+    Ok(())
+}
+
+/// A repeat nested under a repeat, authors per card per notebook, kept
+/// by per-level changes: a receiver that holds the first snapshot and
+/// applies each batch holds what a select gives after each of an author
+/// added, a shared author renamed, a card moved between notebooks in one
+/// commit, an author taken away and a card taken out of one of its two
+/// notebooks, and no commit evaluates a level again whole.
+#[dialog_common::test]
+async fn it_reports_a_repeat_nested_under_a_repeat() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, work) = (entity("home")?, entity("work")?);
+    let (one, shared, three) = (entity("one")?, entity("shared")?, entity("three")?);
+    let (ann, bob) = (entity("ann")?, entity("bob")?);
+    let mut seed = Changes::new();
+    authored_seed(&mut seed, &home, &work)?;
+    commit(&branch, &operator, seed).await?;
+    let mut subscription = branch.subscribe_levels(authored()?);
+    let mut mirror = mirror_of!(subscription, &operator);
+    let levels = |subscription: &super::LevelSubscription<
+        AttributeQuery,
+        Fold<ConceptQuery, Fold<PremiseQuery, PremiseQuery>>,
+    >| {
+        (
+            subscription.standing().recomputes(),
+            subscription.standing().inputs().recomputes(),
+            subscription.standing().inputs().inputs().recomputes(),
+        )
+    };
+    let first = levels(&subscription);
+
+    let steps: Vec<(&str, Changes)> = vec![
+        (
+            "an author added",
+            asserting(|changes| {
+                the!("todo/author")
+                    .of(three.clone())
+                    .is(bob.clone())
+                    .assert(changes)
+            }),
+        ),
+        (
+            "a shared author renamed",
+            asserting(|changes| {
+                the!("author/name")
+                    .of(ann.clone())
+                    .is("Ann".to_string())
+                    .retract(changes);
+                the!("author/name")
+                    .of(ann.clone())
+                    .is("Anne".to_string())
+                    .assert(changes);
+            }),
+        ),
+        (
+            "a card moved",
+            asserting(|changes| {
+                the!("todo/notebook")
+                    .of(one.clone())
+                    .is(home.clone())
+                    .retract(changes);
+                the!("todo/notebook")
+                    .of(one.clone())
+                    .is(work.clone())
+                    .assert(changes);
+            }),
+        ),
+        (
+            "an author taken away",
+            asserting(|changes| {
+                the!("todo/author")
+                    .of(one.clone())
+                    .is(bob.clone())
+                    .retract(changes)
+            }),
+        ),
+        (
+            "a shared card taken out of one notebook",
+            asserting(|changes| {
+                the!("todo/notebook")
+                    .of(shared.clone())
+                    .is(home.clone())
+                    .retract(changes)
+            }),
+        ),
+    ];
+    for (step, changes) in steps {
+        commit(&branch, &operator, changes).await?;
+        let broadcast = subscription
+            .poll(&operator)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("{step}: nothing broadcast"))?;
+        mirror.apply(broadcast)?;
+        let selected_rows = branch
+            .query()
+            .select(authored()?)
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(mirrored(&mirror)?, selected(&selected_rows)?, "{step}");
+        assert_eq!(
+            levels(&subscription),
+            first,
+            "{step}: no level evaluated again"
+        );
+    }
+    Ok(())
+}
+
+/// The first broadcast is a snapshot at generation 0, and each later one
+/// is a batch from the generation before it to the one after.
+#[dialog_common::test]
+async fn it_advances_the_generation_by_one_per_batch() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(notebooks()?);
+    let mirror = mirror_of!(subscription, &operator);
+    assert_eq!(mirror.generation, 0);
+    for (n, tag) in ["one", "two", "three"].into_iter().enumerate() {
+        commit(
+            &branch,
+            &operator,
+            asserting(|changes| {
+                the!("todo/tag")
+                    .of(milk.clone())
+                    .is(tag.to_string())
+                    .assert(changes)
+            }),
+        )
+        .await?;
+        let batch = batch_of!(subscription, &operator);
+        assert_eq!((batch.from, batch.to), (n as u64, n as u64 + 1));
+    }
+    assert!(
+        subscription.poll(&operator).await?.is_none(),
+        "nothing moved"
+    );
+    assert_eq!(subscription.state()?.generation, 3);
+    Ok(())
+}
+
+/// A subscription is named by the hash of the nested fold it stands for:
+/// two subscriptions of one fold share the name, one of another fold has
+/// another, and every snapshot and batch carries it.
+#[dialog_common::test]
+async fn it_names_a_subscription_by_its_query() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+    )
+    .await?;
+    let mut first = branch.subscribe_levels(notebooks()?);
+    let second = branch.subscribe_levels(notebooks()?);
+    let other = branch.subscribe_levels(authored()?);
+    assert!(
+        first.query().is_some(),
+        "a nested fold of attribute and concept queries is named"
+    );
+    assert_eq!(first.query(), second.query());
+    assert_ne!(first.query(), other.query());
+    let Some(LevelBroadcast::Full(snapshot)) = first.poll(&operator).await? else {
+        anyhow::bail!("a first snapshot");
+    };
+    assert_eq!(snapshot.query.as_ref(), first.query());
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("todo/tag")
+                .of(milk.clone())
+                .is("errand".to_string())
+                .assert(changes)
+        }),
+    )
+    .await?;
+    let batch = batch_of!(first, &operator);
+    assert_eq!(batch.query.as_ref(), first.query());
+    Ok(())
+}
+
+/// A consumer that joins, or joins again, takes the snapshot the
+/// subscription holds with its generation, and the next batch continues
+/// from it.
+#[dialog_common::test]
+async fn it_continues_from_the_snapshot_a_consumer_joins_with() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(notebooks()?);
+    let mut early = mirror_of!(subscription, &operator);
+    for tag in ["one", "two"] {
+        commit(
+            &branch,
+            &operator,
+            asserting(|changes| {
+                the!("todo/tag")
+                    .of(milk.clone())
+                    .is(tag.to_string())
+                    .assert(changes)
+            }),
+        )
+        .await?;
+        early.apply(LevelBroadcast::Changes(batch_of!(subscription, &operator)))?;
+    }
+    let mut late = Mirror::of(&subscription.state()?);
+    assert_eq!(late.generation, 2);
+    assert_eq!(late, early);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("todo/tag")
+                .of(milk.clone())
+                .is("three".to_string())
+                .assert(changes)
+        }),
+    )
+    .await?;
+    let batch = batch_of!(subscription, &operator);
+    assert_eq!(batch.from, 2);
+    early.apply(LevelBroadcast::Changes(batch.clone()))?;
+    late.apply(LevelBroadcast::Changes(batch))?;
+    assert_eq!(late, early);
+    Ok(())
+}
+
+/// Each to-do's size summed per notebook card: an integer `sum`, which
+/// fails a fold whose sizes overflow.
+fn sized() -> anyhow::Result<Fold<AttributeQuery, Fold<ConceptQuery, ConceptQuery>>> {
+    let card = concept(
+        serde_json::json!({
+            "notebook": { "the": "todo/notebook", "as": "entity:", "cardinality": "many" }
+        }),
+        &[("notebook", "notebook")],
+    )?;
+    let sizes = concept(
+        serde_json::json!({
+            "notebook": { "the": "todo/notebook", "as": "entity:", "cardinality": "many" },
+            "size": { "the": "todo/size", "as": "natural:", "cardinality": "many" }
+        }),
+        &[("notebook", "notebook"), ("size", "size")],
+    )?;
+    let cards = Fold::new(
+        card,
+        sizes,
+        Reduce::new(
+            vec!["t".into(), "notebook".into()],
+            vec![ReduceEntry::new("size", Aggregator::Sum, Term::var("size"))],
+        ),
+    )
+    .with_projection(
+        "card",
+        MapPattern::new([
+            (text("id"), Term::var("t").into()),
+            (text("size"), Term::var("size").into()),
+        ])?,
+    )?;
+    Ok(Fold::new(
+        titled_notebooks(),
+        cards,
+        Reduce::new(
+            vec!["notebook".into()],
+            vec![ReduceEntry::new(
+                "cards",
+                Aggregator::Distinct,
+                Term::var("card"),
+            )],
+        ),
+    ))
+}
+
+/// A poll that fails is not a broadcast. The next poll that succeeds
+/// reseeds: it broadcasts the full snapshot the subscription holds, at
+/// the next generation, and a later poll is a batch from it again.
+#[dialog_common::test]
+async fn it_reseeds_after_a_failed_batch() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            notebook_with(changes, &home, &[(&milk, "Buy milk", &[])]);
+            the!("todo/size").of(milk.clone()).is(1u128).assert(changes);
+        }),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(sized()?);
+    let mut mirror = mirror_of!(subscription, &operator);
+    let huge = u128::MAX;
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| the!("todo/size").of(milk.clone()).is(huge).assert(changes)),
+    )
+    .await?;
+    let failed = subscription.poll(&operator).await;
+    assert!(
+        matches!(&failed, Err(EvaluationError::Reduce { field, .. }) if field == "size"),
+        "{failed:?}"
+    );
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| the!("todo/size").of(milk.clone()).is(huge).retract(changes)),
+    )
+    .await?;
+    let reseed = subscription
+        .poll(&operator)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("a reseed"))?;
+    let LevelBroadcast::Full(snapshot) = &reseed else {
+        anyhow::bail!("a snapshot after a failed poll, got {reseed:?}");
+    };
+    assert_eq!(snapshot.generation, 1);
+    mirror.apply(reseed)?;
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| the!("todo/size").of(milk.clone()).is(2u128).assert(changes)),
+    )
+    .await?;
+    let batch = batch_of!(subscription, &operator);
+    assert_eq!((batch.from, batch.to), (1, 2));
+    mirror.apply(LevelBroadcast::Changes(batch))?;
+    let held = mirror
+        .rows
+        .values()
+        .next()
+        .and_then(|notebook| notebook.children.values().next())
+        .and_then(|card| card.holes.get("size").cloned().flatten());
+    assert_eq!(held, Some(Value::UnsignedInt(3)));
+    Ok(())
+}

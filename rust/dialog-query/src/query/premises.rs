@@ -12,9 +12,12 @@ use crate::environment::Environment;
 use crate::error::{EvaluationError, TypeError};
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
+use crate::proposition::Proposition;
 use crate::selection::{self, Match};
 use crate::term::Term;
 use crate::types::Any;
+use serde::ser::SerializeStruct as _;
+use serde::{Serialize, Serializer};
 
 use super::Application;
 
@@ -44,6 +47,7 @@ const UNKEYED: &str = "premises:";
 /// read changes: it is never restricted to one entity.
 #[derive(Clone, Debug)]
 pub struct PremiseQuery {
+    premises: Arc<[Premise]>,
     plan: Arc<Conjunction>,
     this: Option<String>,
     select: Vec<String>,
@@ -56,8 +60,10 @@ impl PremiseQuery {
         select: impl IntoIterator<Item = impl Into<String>>,
     ) -> Result<Self, TypeError> {
         let select: Vec<String> = select.into_iter().map(Into::into).collect();
+        let written: Arc<[Premise]> = premises.clone().into();
         let plan = Planner::from(premises).plan(&Environment::new())?;
         let query = Self {
+            premises: written,
             plan: Arc::new(plan),
             this: None,
             select,
@@ -84,6 +90,35 @@ impl PremiseQuery {
 
     fn binds(&self, variable: &str) -> bool {
         self.plan.binds.contains(variable)
+    }
+}
+
+/// Written as its premises, each an `assert` or an `unless` of the
+/// proposition a rule's body writes there, with the variables it
+/// selects and its `this`: what a [`QueryHash`](crate::QueryHash) of it
+/// hashes. Two spellings of one query (other variable names, or the
+/// premises in another order) are written, and hashed, apart.
+impl Serialize for PremiseQuery {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "lowercase")]
+        enum Written<'a> {
+            Assert(&'a Proposition),
+            Unless(&'a Proposition),
+        }
+        let when: Vec<Written<'_>> = self
+            .premises
+            .iter()
+            .map(|premise| match premise {
+                Premise::Assert(proposition) => Written::Assert(proposition),
+                Premise::Unless(negation) => Written::Unless(&negation.0),
+            })
+            .collect();
+        let mut query = serializer.serialize_struct("PremiseQuery", 3)?;
+        query.serialize_field("when", &when)?;
+        query.serialize_field("select", &self.select)?;
+        query.serialize_field("this", &self.this)?;
+        query.end()
     }
 }
 

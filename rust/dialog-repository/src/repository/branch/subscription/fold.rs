@@ -145,6 +145,9 @@ pub struct FoldSubscription<G: Application, Q: Application, I = Subscription<Q>>
     afresh: bool,
     /// Fresh evaluations of the whole fold so far.
     evaluations: usize,
+    /// What a [`LevelSubscription`] keeps of this level, when one stands
+    /// over it; `None` otherwise, and then nothing of it is computed.
+    levels: Option<Box<levels::Levelling>>,
 }
 
 /// A standing fold whose inputs are another fold, kept by a standing fold
@@ -313,6 +316,7 @@ impl<G: Application, Q: Application, I> FoldSubscription<G, Q, I> {
             steps: 0,
             afresh,
             evaluations: 0,
+            levels: None,
         }
     }
 
@@ -372,6 +376,27 @@ pub trait FoldInput<C>: sealed::Sealed + ConditionalSend {
 
     /// Incremental maintenances performed by this source.
     fn maintenances(&self) -> usize;
+
+    /// The field this source's rows project, when it is a fold level.
+    fn projection(&self) -> Option<&str> {
+        None
+    }
+
+    /// Keep this source as a level of a [`LevelSubscription`] (see
+    /// [`levels`]): `outer` are the grouping fields of the level above,
+    /// and `read_whole` whether that level reads this one's projection
+    /// otherwise than through a collecting `distinct`.
+    fn enter_levels(&mut self, _outer: &[String], _read_whole: bool) {}
+
+    /// The changes this source's last poll made, as a level.
+    fn take_lifted(&mut self) -> Vec<Lifted> {
+        Vec::new()
+    }
+
+    /// Every row this source holds as a level, with its bindings.
+    fn level_rows(&self) -> Result<Vec<(Match, LevelRow)>, EvaluationError> {
+        Ok(Vec::new())
+    }
 }
 
 impl<Q> FoldInput<Q::Conclusion> for Subscription<Q>
@@ -419,6 +444,22 @@ where
 
     fn maintenances(&self) -> usize {
         self.maintenances()
+    }
+
+    fn projection(&self) -> Option<&str> {
+        self.fold.projection_field()
+    }
+
+    fn enter_levels(&mut self, outer: &[String], read_whole: bool) {
+        self.enter(outer, read_whole);
+    }
+
+    fn take_lifted(&mut self) -> Vec<Lifted> {
+        self.take_levelled()
+    }
+
+    fn level_rows(&self) -> Result<Vec<(Match, LevelRow)>, EvaluationError> {
+        self.level()
     }
 }
 
@@ -578,10 +619,19 @@ where
         env: &'a Env,
     ) -> Result<Option<Delta<FoldConclusion>>, EvaluationError> {
         let mut reported = false;
+        // The changes the level below made, when this is a level.
+        let mut below = Vec::new();
         for _ in 0..ROUNDS {
             let stamp = self.groups.stamp();
             if let Some(delta) = self.groups.poll(env).await? {
                 reported = true;
+                if let Some(levels) = self.levels.as_mut() {
+                    for conclusion in delta.asserted.iter().chain(&delta.retracted) {
+                        if let Some(row) = self.groups.query.bindings(conclusion) {
+                            levels.regrouped.insert(self.fold.key(&row)?);
+                        }
+                    }
+                }
                 let (fold, groups) = (&self.fold, &self.groups);
                 apply(
                     &mut self.held,
@@ -592,7 +642,11 @@ where
                     delta,
                 )?;
             }
-            if let Some(delta) = self.inputs.poll_input(env).await? {
+            let polled = self.inputs.poll_input(env).await?;
+            if self.levels.is_some() {
+                below.extend(self.inputs.take_lifted());
+            }
+            if let Some(delta) = polled {
                 reported = true;
                 let fold = &self.fold;
                 apply(
@@ -612,7 +666,33 @@ where
             return Ok(None);
         }
         if self.afresh {
-            return self.evaluate_afresh(env).await.map(Some);
+            let delta = self.evaluate_afresh(env).await?;
+            if self.levels.is_some() {
+                let mut moved: HashMap<Vec<u8>, (Option<FoldConclusion>, Option<FoldConclusion>)> =
+                    HashMap::new();
+                for (side, rows) in [(false, &delta.retracted), (true, &delta.asserted)] {
+                    for row in rows {
+                        let bindings =
+                            self.fold
+                                .bindings(row)
+                                .ok_or_else(|| EvaluationError::Planning {
+                                    message: "a folded row gives its bindings".to_string(),
+                                })?;
+                        let slot = moved.entry(self.fold.key(&bindings)?).or_default();
+                        if side {
+                            slot.1 = Some(row.clone());
+                        } else {
+                            slot.0 = Some(row.clone());
+                        }
+                    }
+                }
+                let moved = moved
+                    .into_iter()
+                    .map(|(key, (before, after))| (key, before, after))
+                    .collect();
+                self.record_levels(moved, below)?;
+            }
+            return Ok(Some(delta));
         }
 
         // Every fallible step runs before what was reported changes, so
@@ -625,6 +705,22 @@ where
         let (mut refolds, mut steps) = (0, 0);
         let reduce = self.fold.reduce();
         for key in &self.pending {
+            // A level that only collects the level below, or reads its
+            // group row, leaves a group whose own rows did not move
+            // unfolded: its holes did not change (see [`levels`]).
+            if self.initialized
+                && self
+                    .levels
+                    .as_deref()
+                    .is_some_and(|levels| levels.skips && !levels.regrouped.contains(key))
+                && self.folded.contains_key(key)
+                && self.held.contains_key(key)
+            {
+                self.journal.remove(key);
+                self.running.remove(key);
+                now.push(None);
+                continue;
+            }
             let journal = self.journal.remove(key).unwrap_or_default();
             let row = match self.held.get(key) {
                 Some(groups) => {
@@ -688,7 +784,7 @@ where
                     None
                 }
             };
-            now.push(row);
+            now.push(Some(row));
         }
         self.refolds += refolds;
         self.steps += steps;
@@ -697,7 +793,15 @@ where
             asserted: Vec::new(),
             retracted: Vec::new(),
         };
+        let levelled = self.levels.is_some();
+        let mut moved = Vec::new();
         for (key, row) in mem::take(&mut self.pending).into_iter().zip(now) {
+            // A group left unfolded (see above).
+            let Some(row) = row else {
+                continue;
+            };
+            let after = if levelled { row.clone() } else { None };
+            let kept = levelled.then(|| key.clone());
             let before = match row {
                 Some(row) => {
                     if self.folded.get(&key) == Some(&row) {
@@ -708,11 +812,15 @@ where
                 }
                 None => self.folded.remove(&key),
             };
+            if let Some(key) = kept {
+                moved.push((key, before.clone(), after));
+            }
             if let Some(before) = before {
                 delta.retracted.push(before);
             }
         }
         self.initialized = true;
+        self.record_levels(moved, below)?;
         Ok(Some(delta))
     }
 
@@ -766,6 +874,12 @@ where
         Ok(delta)
     }
 }
+
+mod levels;
+pub use levels::{
+    LevelBatch, LevelBroadcast, LevelChange, LevelRow, LevelSnapshot, LevelSubscription, Lifted,
+    RowKey,
+};
 
 #[cfg(test)]
 mod tests;
