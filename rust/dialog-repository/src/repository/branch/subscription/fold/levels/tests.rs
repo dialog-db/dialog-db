@@ -1522,3 +1522,86 @@ async fn it_keeps_sibling_repeats_as_separate_subscriptions() -> anyhow::Result<
     );
     Ok(())
 }
+
+/// A rule that derives `twin/deduced` from `twin/source`: nothing a
+/// notebook of cards reads.
+fn unrelated_rule() -> anyhow::Result<dialog_query::DeductiveRule> {
+    let field = |the: &str| serde_json::json!({ "the": the, "cardinality": "many" });
+    let rule: dialog_query::rule::DeductiveRuleDescriptor =
+        serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "value": field("twin/deduced") } },
+            "when": [{
+                "assert": { "with": { "value": field("twin/source") } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            }]
+        }))?;
+    Ok(rule.compile()?)
+}
+
+/// What is laid over a level subscription is part of its name: two level
+/// subscriptions of one fold, one with a rule laid that changes none of
+/// its rows, are named apart and begin different lineages over equal
+/// rows, so a batch of the one does not apply to a replica of the other.
+/// A rule laid after the first poll makes the next broadcast a snapshot
+/// that begins a lineage under the new name.
+#[dialog_common::test]
+async fn it_names_a_level_subscription_by_its_fold_and_what_is_laid() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+    )
+    .await?;
+    let mut bare = branch.subscribe_levels(notebooks()?);
+    let mut laid = branch
+        .subscribe_levels(notebooks()?)
+        .with(unrelated_rule()?);
+    assert_ne!(bare.query(), laid.query());
+    let mut changes = Changes::new();
+    dialog_corpus::Statement::assert(unrelated_rule()?, &mut changes);
+    let writes = super::super::super::laid_writes(&changes)
+        .ok_or_else(|| anyhow::anyhow!("a rule's writes encode"))?;
+    assert_eq!(
+        laid.query().cloned(),
+        bare.query()
+            .map(|query| query.laid(writes.iter().map(Vec::as_slice))),
+        "a level subscription is named by its fold's hash and what is laid"
+    );
+    let bare_replica = mirror_of!(bare, &operator);
+    let mut laid_replica = mirror_of!(laid, &operator);
+    assert_eq!(
+        bare_replica.rows(),
+        laid_replica.rows(),
+        "the rule changes no row"
+    );
+    assert_ne!(bare_replica.lineage(), laid_replica.lineage());
+
+    tagged(&branch, &operator, &milk, "errand").await?;
+    let theirs = batch_of!(bare, &operator);
+    let refused = laid_replica.apply(LevelBroadcast::Changes(theirs));
+    assert!(
+        matches!(refused, Err(LevelRefused::OtherHistory { .. })),
+        "{refused:?}"
+    );
+
+    let named = bare.query().cloned();
+    let before = bare.lineage();
+    let mut relaid = bare.with(unrelated_rule()?);
+    assert_ne!(relaid.query().cloned(), named);
+    let Some(LevelBroadcast::Full(snapshot)) = relaid.poll(&operator).await? else {
+        anyhow::bail!("a rule laid after a poll reseeds");
+    };
+    assert_eq!(snapshot.query.as_ref(), relaid.query());
+    assert_ne!(Some(snapshot.lineage), before);
+    assert_eq!(
+        snapshot.lineage,
+        Lineage::begin(relaid.query(), &snapshot.rows),
+        "the snapshot begins a lineage under the new name"
+    );
+    Ok(())
+}
