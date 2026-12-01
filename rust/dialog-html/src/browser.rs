@@ -134,11 +134,11 @@ impl<F> BrowserHost<F> {
     /// typed into an input, its `value` attribute no longer drives what
     /// it shows, nor `checked` whether it is ticked: the property does.
     /// So a `value` the view writes sets the property of an input or a
-    /// text area too, and a `checked` it writes or drops sets an input's,
-    /// unless the control has the focus: what someone is typing or
+    /// text area too, and a `checked` it writes ticks an input, unless the
+    /// control has the focus: what someone is typing or
     /// ticking now is theirs until they leave it, and the attribute keeps
     /// the view's value meanwhile.
-    fn live(&self, element: &Element, attributes: &[(String, String)], had_checked: bool) {
+    fn live(&self, element: &Element, attributes: &[(String, String)]) {
         let focused = self
             .document
             .active_element()
@@ -157,8 +157,8 @@ impl<F> BrowserHost<F> {
             {
                 input.set_value(value);
             }
-            if checked || had_checked {
-                input.set_checked(checked);
+            if checked {
+                input.set_checked(true);
             }
         } else if let Some(area) = element.dyn_ref::<HtmlTextAreaElement>()
             && let Some(value) = value
@@ -201,22 +201,16 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>> HtmlHost for Brow
                 if !element.local_name().eq_ignore_ascii_case(&tag) {
                     return Err(HtmlError::Host("change an element's tag".into()));
                 }
-                let had_checked = element.has_attribute("checked");
-                for key in element
-                    .get_attribute_names()
-                    .iter()
-                    .filter_map(|key| key.as_string())
-                {
-                    if !attributes.iter().any(|(name, _)| name == &key) {
-                        element.remove_attribute(&key).map_err(dom)?;
-                    }
-                }
+                // Only what the view writes is set. An attribute the
+                // element or the page set on itself is theirs, and stays:
+                // the view's attributes are the template's, the same names
+                // at every Set, so none of its own is ever to be removed.
                 for (key, value) in &attributes {
                     if element.get_attribute(key).as_deref() != Some(value.as_str()) {
                         element.set_attribute(key, value).map_err(dom)?;
                     }
                 }
-                self.live(element, &attributes, had_checked);
+                self.live(element, &attributes);
                 (self.events)(element, events)
             }
         }

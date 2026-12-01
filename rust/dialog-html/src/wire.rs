@@ -20,9 +20,11 @@
 //!   attribute set with `setAttribute`, never written as markup, and each
 //!   of its `events` attached as below.
 //! - **`Set { id, node }`**: give the node `id` new content: a text its
-//!   text; an element its attributes, those it no longer has removed,
-//!   and its events, the listeners it had taken off first. Its tag never
-//!   changes, and its children are not touched.
+//!   text; an element each of its attributes, set, and its events, the
+//!   listeners it had taken off first. It lists the attribute names its
+//!   `Create` did; remove no attribute, since one not listed was set by
+//!   the element or the page and is theirs. Its tag never changes, and its
+//!   children are not touched.
 //! - **`Place { id, parent, before }`**: put the node `id` under
 //!   `parent`, or under the mount root where it is `None`, before the
 //!   node `before`, or last where it is `None`. A node already placed is

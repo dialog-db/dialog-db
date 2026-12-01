@@ -125,6 +125,10 @@ pub trait HtmlHost {
     /// Create a detached node.
     fn create(&mut self, value: HtmlNode) -> Result<Self::Node, HtmlError>;
     /// Change local content without replacing the node or its children.
+    /// `value` lists the same attribute names as the node's `create`, a
+    /// template's names being fixed: set each, and remove none, since
+    /// an attribute not listed was set by the element or the page and is
+    /// theirs.
     fn set(&mut self, node: &Self::Node, value: HtmlNode) -> Result<(), HtmlError>;
     /// Insert or move a handle. A missing parent denotes the mount root.
     fn place(
