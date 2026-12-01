@@ -1,5 +1,17 @@
 # Plan: views
 
+> **The principle, 2026-12-01.** The maintainer: "views should be
+> fucking rules or queries and saved as everything else, why are you
+> trying to make everything non standard bypassing general
+> architecture". A view is an ordinary rule or query. It is defined,
+> stored, synced, identified, upgraded and evaluated the way every other
+> rule or query is. Nothing about views gets its own mechanism where the
+> general one can be made to do the job. Where the general mechanism
+> cannot do it today, that is a gap in the general mechanism to name and
+> close, not a licence for a view-only path. Every decision below is
+> held to this; [audit](audit.md) lists where the code departs
+> from it.
+
 Ordered steps, each one reviewable change. **[engine]** goes against
 main; **[mount]** goes in the notation's view module; **[applier]** is
 per target. No step is built yet.
