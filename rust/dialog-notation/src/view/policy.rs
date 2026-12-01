@@ -14,7 +14,7 @@
 //!
 //! The notation holds no policy of its own, and a template is read only
 //! under one: a display no renderer gave a policy for is refused as
-//! [`Error::Unchecked`](crate::Error::Unchecked), never accepted, so no
+//! [`Error::Unchecked`](crate::Error), never accepted, so no
 //! template is ever read unchecked, whatever its display. A plan says
 //! which displays it was read under (`Plan::displays`), so a renderer
 //! refuses one read under another's policy. The HTML renderer's policy

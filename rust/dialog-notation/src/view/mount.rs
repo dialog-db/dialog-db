@@ -26,7 +26,7 @@
 //! [`TextLog`] is an applier that keeps the rows as text, for tests.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 
@@ -322,6 +322,9 @@ pub struct Mount {
     parents: Vec<Option<usize>>,
     held: Vec<Option<(u64, Option<Vec<u8>>)>>,
     rows: BTreeMap<Path, Holes>,
+    /// How many rows are held at each place, a depth and a key: what a
+    /// move asks of the rows held, kept as they come and go.
+    standing: HashMap<(usize, RowKey), usize>,
 }
 
 /// The paths at or under `path`, in order.
@@ -395,6 +398,7 @@ impl Mount {
             chains,
             parents,
             rows: BTreeMap::new(),
+            standing: HashMap::new(),
         })
     }
 
@@ -530,10 +534,12 @@ impl Mount {
                                 && path.last().is_some_and(|step| step.chain == chain)
                         })
                         .collect();
+                    let mut tops: BTreeSet<Path> = plain.retracted.iter().cloned().collect();
                     for (path, holes) in &was {
                         match now.get(*path) {
                             None => {
-                                if !plain.retracted.iter().any(|top| path.starts_with(top)) {
+                                if !under(&tops, path) {
+                                    tops.insert((*path).clone());
                                     plain.retracted.push((*path).clone());
                                 }
                             }
@@ -605,70 +611,101 @@ impl Mount {
     }
 
     /// Bring the rows held in line with `plain`, and say how, as edits.
+    /// The frame is checked against the rows held before any is touched,
+    /// so a frame refused changes nothing, and then applied in place: the
+    /// cost is the size of the frame, not of what is held.
     fn edit(&mut self, plain: Plain) -> Result<Vec<Edit>, MountError> {
         let Plain {
             retracted,
             asserted,
             sets,
         } = plain;
-        let mut rows = self.rows.clone();
-        let mut gone: BTreeMap<Path, Holes> = BTreeMap::new();
+        // The topmost rows the frame retracts. A sibling chain retracts
+        // its rows under a row its parent chain retracts in the same
+        // frame, as their subscriptions each report it: the first retract
+        // takes both.
+        let mut tops: BTreeSet<Path> = BTreeSet::new();
         for path in &retracted {
-            // A sibling chain retracts its rows under a row its parent
-            // chain retracts in the same frame, as their subscriptions
-            // each report it: the first retract took both.
-            if gone.contains_key(path) {
+            if under(&tops, path) {
                 continue;
             }
-            if !rows.contains_key(path) {
+            if !self.rows.contains_key(path) {
                 return Err(MountError::Missing(path.clone()));
             }
-            let under: Vec<Path> = subtree(&rows, path).map(|(held, _)| held.clone()).collect();
+            tops.insert(path.clone());
+        }
+        let stands = |path: &[Step]| {
+            (self.rows.contains_key(path) && !under(&tops, path)) || asserted.contains_key(path)
+        };
+        for path in asserted.keys() {
+            let (_, parent) = path
+                .split_last()
+                .ok_or_else(|| MountError::Missing(Vec::new()))?;
+            if !parent.is_empty() && !stands(parent) {
+                return Err(MountError::Missing(parent.to_vec()));
+            }
+            if self.rows.contains_key(path) && !under(&tops, path) {
+                return Err(MountError::Duplicate(path.clone()));
+            }
+        }
+        for (path, _) in &sets {
+            if !stands(path) {
+                return Err(MountError::Missing(path.clone()));
+            }
+        }
+
+        // Checked: apply it.
+        let mut gone: BTreeMap<Path, Holes> = BTreeMap::new();
+        for top in &tops {
+            let under: Vec<Path> = subtree(&self.rows, top)
+                .map(|(held, _)| held.clone())
+                .collect();
             for held in under {
-                if let Some(holes) = rows.remove(&held) {
+                if let Some(holes) = self.rows.remove(&held) {
+                    self.unplace(&held);
                     gone.insert(held, holes);
                 }
             }
         }
         for (path, holes) in &asserted {
-            let (_, parent) = path
-                .split_last()
-                .ok_or_else(|| MountError::Missing(Vec::new()))?;
-            if !parent.is_empty() && !rows.contains_key(parent) {
-                return Err(MountError::Missing(parent.to_vec()));
-            }
-            if rows.insert(path.clone(), holes.clone()).is_some() {
-                return Err(MountError::Duplicate(path.clone()));
-            }
+            self.rows.insert(path.clone(), holes.clone());
+            self.place(path);
         }
         for (path, holes) in &sets {
-            rows.get_mut(path)
-                .ok_or_else(|| MountError::Missing(path.clone()))?
-                .extend(holes.clone());
+            if let Some(held) = self.rows.get_mut(path) {
+                held.extend(holes.clone());
+            }
         }
+        let rows = &self.rows;
 
         // A move: one retract and one assert of a key at one depth, of
         // any chains, and the key at no other place at that depth once
         // the frame holds. A row asserted inside a new parent moves too.
+        // Only a place a retract left is looked at.
         let at = |path: &Path| path.last().map(|step| (path.len(), step.key.clone()));
+        let mut left: HashMap<(usize, RowKey), Vec<&Path>> = HashMap::new();
+        for from in &retracted {
+            if let Some(place) = at(from) {
+                left.entry(place).or_default().push(from);
+            }
+        }
+        let mut arrived: HashMap<(usize, RowKey), usize> = HashMap::new();
+        if !left.is_empty() {
+            for to in asserted.keys() {
+                if let Some(place) = at(to).filter(|place| left.contains_key(place)) {
+                    *arrived.entry(place).or_default() += 1;
+                }
+            }
+        }
         let mut moves: BTreeMap<Path, Path> = BTreeMap::new();
         for to in asserted.keys() {
             let Some(place) = at(to) else { continue };
-            let left: Vec<&Path> = retracted
-                .iter()
-                .filter(|from| at(from).as_ref() == Some(&place))
-                .collect();
-            let arrived = asserted
-                .keys()
-                .filter(|other| at(other).as_ref() == Some(&place))
-                .count();
-            let standing = rows
-                .keys()
-                .filter(|held| at(held).as_ref() == Some(&place))
-                .count();
-            if let [from] = left.as_slice()
-                && arrived == 1
-                && standing == 1
+            let Some(from) = left.get(&place) else {
+                continue;
+            };
+            if let [from] = from.as_slice()
+                && arrived.get(&place) == Some(&1)
+                && self.standing.get(&place) == Some(&1)
                 && *from != to
             {
                 moves.insert(to.clone(), (*from).clone());
@@ -677,30 +714,30 @@ impl Mount {
         let carried: BTreeSet<&Path> = moves.values().collect();
 
         let mut edits = Vec::new();
-        let mut removed: Vec<&Path> = Vec::new();
+        let mut removed: BTreeSet<Path> = BTreeSet::new();
         // A row removed that holds a row moved out of it goes after the
         // move, so the moved row is there to move.
         let mut late: Vec<Edit> = Vec::new();
         for path in &retracted {
             // A row under one already removed went with it.
-            let under = removed.iter().any(|top| path.starts_with(top));
-            if !carried.contains(path) && !under {
+            if !carried.contains(path) && !under(&removed, path) {
                 let holds_moved = carried
-                    .iter()
-                    .any(|from| from.starts_with(path) && *from != path);
+                    .range::<Path, _>(path.clone()..)
+                    .take_while(|from| from.starts_with(path))
+                    .any(|from| *from != path);
                 let remove = Edit::Remove { path: path.clone() };
                 match holds_moved && !asserted.contains_key(path) {
                     true => late.push(remove),
                     false => edits.push(remove),
                 }
-                removed.push(path);
+                removed.insert(path.clone());
             }
         }
         // Parents before children, siblings in key order: each insert's
         // parent and sibling are in place before it.
-        let mut moved: Vec<&Path> = Vec::new();
+        let mut moved: BTreeSet<Path> = BTreeSet::new();
         for (path, holes) in &asserted {
-            if moved.iter().any(|dest| path.starts_with(dest)) {
+            if under(&moved, path) {
                 continue;
             }
             match moves.get(path) {
@@ -708,14 +745,14 @@ impl Mount {
                     edits.push(Edit::Move {
                         from: from.clone(),
                         to: path.clone(),
-                        after: before(&rows, path),
+                        after: before(rows, path),
                     });
-                    carry(&rows, &gone, from, path, &mut edits);
-                    moved.push(path);
+                    carry(rows, &gone, from, path, &mut edits);
+                    moved.insert(path.clone());
                 }
                 None => edits.push(Edit::Insert {
                     path: path.clone(),
-                    after: before(&rows, path),
+                    after: before(rows, path),
                     holes: holes.clone(),
                 }),
             }
@@ -724,9 +761,37 @@ impl Mount {
         for (path, holes) in sets {
             edits.push(Edit::Set { path, holes });
         }
-        self.rows = rows;
         Ok(edits)
     }
+
+    /// Count a row held at its place, its depth and key.
+    fn place(&mut self, path: &[Step]) {
+        if let Some(step) = path.last() {
+            *self
+                .standing
+                .entry((path.len(), step.key.clone()))
+                .or_default() += 1;
+        }
+    }
+
+    /// Count a row no longer held at its place.
+    fn unplace(&mut self, path: &[Step]) {
+        if let Some(step) = path.last() {
+            let place = (path.len(), step.key.clone());
+            if let Some(count) = self.standing.get_mut(&place) {
+                *count -= 1;
+                if *count == 0 {
+                    self.standing.remove(&place);
+                }
+            }
+        }
+    }
+}
+
+/// Whether `path` is one of `tops` or under one: each of its prefixes
+/// looked up, not each top scanned.
+fn under(tops: &BTreeSet<Path>, path: &[Step]) -> bool {
+    !tops.is_empty() && (1..=path.len()).any(|length| tops.contains(&path[..length]))
 }
 
 /// Edit what a move carried from `from` into what `to` holds now.

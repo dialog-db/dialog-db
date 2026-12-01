@@ -286,6 +286,41 @@ async fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
     Ok(())
 }
 
+/// A view watched through frames alone, never polled for patches: the
+/// first frame is every chain's snapshot, a commit after it is a batch,
+/// and a receiver given only the snapshot holds the same rows.
+#[dialog_common::test]
+async fn it_frames_a_view_never_polled_for_patches() -> Result<()> {
+    let mut notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    let first = watched.frame(&notebook.operator).await?;
+    receiver.log.apply(&receiver.mount.apply(first)?)?;
+    assert_eq!(
+        receiver.log.render(),
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Bo {name: Bo}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+    )
+    .await?;
+    let batch = watched.frame(&notebook.operator).await?;
+    receiver.log.apply(&receiver.mount.apply(batch)?)?;
+    let mut fresh = Receiver::new(&mut watched)?;
+    fresh.log.apply(&fresh.mount.apply(watched.snapshot()?)?)?;
+    assert_eq!(fresh.log.render(), receiver.log.render());
+    assert_eq!(
+        receiver.log.render(),
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n"
+    );
+    Ok(())
+}
+
 /// The paged list: the window moved, the rows it leaves go and the rows
 /// it reaches come, each a row of the list's one chain.
 #[dialog_common::test]

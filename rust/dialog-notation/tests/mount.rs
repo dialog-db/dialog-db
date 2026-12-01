@@ -818,3 +818,85 @@ fn it_keys_rows_as_the_engine_does_and_orders_them_by_value() -> Result<()> {
     assert_eq!(log.render(), "a {}\naa {}\nz {}\n");
     Ok(())
 }
+
+/// What a frame costs the mount, printed: the first snapshot of one row
+/// holding `cards` rows, then one hole set and one row inserted. A
+/// measurement, not a check: run it with
+/// `cargo test --release -p dialog-notation --test mount -- --ignored --nocapture`.
+/// It reads the clock, so it runs on native alone; on wasm the mount's
+/// tests above check the same frames for what they do, not how long.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore]
+fn it_measures_a_first_frame_and_a_one_row_edit() -> Result<()> {
+    use std::time::Instant;
+    let key = |n: usize| RowKey::new([("k", Some(Value::String(format!("{n:06}"))))]);
+    let holes = |n: usize| -> Holes {
+        [("title".to_string(), Some(Value::String(format!("t{n}"))))]
+            .into_iter()
+            .collect()
+    };
+    for cards in [512, 10_000] {
+        let mut mount = Mount::new(vec![Chain {
+            id: "c".into(),
+            parent: None,
+            shared: 0,
+        }])?;
+        let root = LevelRow {
+            key: RowKey::new([("n", Some(Value::String("nb".into())))]),
+            holes: Holes::new(),
+            children: (0..cards)
+                .map(|n| LevelRow {
+                    key: key(n),
+                    holes: holes(n),
+                    children: Vec::new(),
+                })
+                .collect(),
+        };
+        let parents = vec![root.key.clone()];
+        let started = Instant::now();
+        mount.apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: "c".into(),
+            generation: 0,
+            lineage: None,
+            rows: vec![root],
+        })])?;
+        let first = started.elapsed();
+        let mut sets = Vec::new();
+        for round in 0..5 {
+            let started = Instant::now();
+            mount.apply(vec![Broadcast::Batch(LevelBatch {
+                chain: "c".into(),
+                from: round,
+                to: round + 1,
+                from_lineage: None,
+                lineage: None,
+                changes: vec![LevelChange::Changed {
+                    parents: parents.clone(),
+                    key: key(round as usize * 7),
+                    holes: holes(round as usize),
+                }],
+            })])?;
+            sets.push(started.elapsed());
+        }
+        let started = Instant::now();
+        mount.apply(vec![Broadcast::Batch(LevelBatch {
+            chain: "c".into(),
+            from: 5,
+            to: 6,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Asserted {
+                parents: parents.clone(),
+                row: LevelRow {
+                    key: key(cards + 1),
+                    holes: holes(1),
+                    children: Vec::new(),
+                },
+            }],
+        })])?;
+        let insert = started.elapsed();
+        println!("{cards} rows: first frame {first:?}, one set {sets:?}, one insert {insert:?}");
+    }
+    Ok(())
+}
