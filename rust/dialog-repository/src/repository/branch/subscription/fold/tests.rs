@@ -880,6 +880,9 @@ fn concept(with: serde_json::Value) -> anyhow::Result<ConceptQuery> {
     })
 }
 
+/// Notebooks of cards of bylines: three levels.
+type AuthoredNotebooks = Fold<AttributeQuery, Fold<ConceptQuery, Fold<PremiseQuery, PremiseQuery>>>;
+
 /// Each notebook with the cards in it, each card with its title and the
 /// authors of the card, each author with its name: a repeat (authors)
 /// nested under a repeat (cards) under the subject (a notebook). Three
@@ -887,8 +890,7 @@ fn concept(with: serde_json::Value) -> anyhow::Result<ConceptQuery> {
 /// Each level's grouping fields are its row's key, and a scalar of the
 /// row is `min` of a variable its groups query binds: a card's title, a
 /// byline's name.
-fn authored_notebooks()
--> anyhow::Result<Fold<AttributeQuery, Fold<ConceptQuery, Fold<PremiseQuery, PremiseQuery>>>> {
+fn authored_notebooks() -> anyhow::Result<AuthoredNotebooks> {
     let text = |s: &str| Value::String(s.into());
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("t"));

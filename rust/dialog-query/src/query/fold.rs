@@ -74,6 +74,10 @@ impl Conclusion for FoldConclusion {
     }
 }
 
+/// Each grouping field of a row and its value, absent where the row
+/// binds it to no value, in the order the fold groups by them.
+pub type GroupValues = Vec<(String, Option<Value>)>;
+
 /// A query that folds the rows of `inputs`, grouped by the rows of
 /// `groups`.
 #[derive(Clone, Debug)]
@@ -200,7 +204,7 @@ impl<G, Q> Fold<G, Q> {
         &self,
         row: &Match,
         outer: &[String],
-    ) -> Result<(Vec<u8>, Vec<(String, Option<Value>)>), EvaluationError> {
+    ) -> Result<(Vec<u8>, GroupValues), EvaluationError> {
         let mut values = Vec::new();
         for name in &self.reduce.groups {
             if outer.contains(name) {
