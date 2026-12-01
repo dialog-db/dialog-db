@@ -3,7 +3,7 @@
 //! [`print()`] writes each token of a tree where the mapping says it was,
 //! in the order the mapping says the parts were written. A node the
 //! mapping does not know is written the one way a printer writes it:
-//! the parts with no label, then the labelled parts by label, a space
+//! the parts with no parameter name, then the named parts by parameter name, a space
 //! between tokens.
 
 use crate::Syntax;
@@ -114,7 +114,7 @@ impl Printer<'_> {
 
     /// A node, with the comments above it that stand after `label`, the
     /// place of its label: the ones before it are written with the
-    /// label.
+    /// parameter name.
     fn part(&mut self, tree: &Syntax, path: &mut Path, key: bool, label: Option<Point>) {
         let note = self.written.note(path);
         let span = note.map(|note| note.span);
@@ -260,8 +260,8 @@ impl Printer<'_> {
         }
     }
 
-    /// A label, after the comments of the part under it that stand
-    /// above the label. The part writes the rest of them.
+    /// A parameter name, after the comments of the part under it that stand
+    /// above the parameter name. The part writes the rest of them.
     fn labelled(&mut self, label: &str, at: Option<Point>, path: &Path) {
         if let (Some(at), Some(note)) = (at, self.written.note(path)) {
             for comment in note.comments.iter().filter(|comment| comment.at < at) {

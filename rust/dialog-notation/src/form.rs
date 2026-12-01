@@ -1,9 +1,14 @@
 //! Forms: the notation as data.
 //!
 //! A form is an atom or an application. An application has a head and
-//! parts; a part is bare or labelled, `label: part`. Reading a form
-//! gives it no meaning: `(todo ?t text: "x")` is a head named `todo`, a
-//! variable and a labelled text, nothing more.
+//! parts; a part is bare or named, `name: part`, by its parameter name.
+//! Reading a form gives it no meaning: `(todo ?t text: "x")` is a head
+//! named `todo`, a variable and a named text, nothing more.
+//!
+//! The words the notation uses: a label, `:done`, is what edn calls a
+//! keyword, and is an entity; a parameter name, `state:`, names a part of a
+//! call; a field name, the `:title` of `{:title "x"}`, names a key of a
+//! struct or a record.
 
 use std::fmt::{self, Display, Formatter};
 
@@ -20,7 +25,7 @@ pub enum Form {
     Variable(String),
     /// `_`.
     Blank,
-    /// `:name`, held without its `:`. A keyword is the entity `name:`.
+    /// `:name`, held without its `:`. A label is the entity `name:`.
     Keyword(String),
     /// `"text"`.
     Text(String),
@@ -37,9 +42,9 @@ pub enum Form {
 /// One part of an application.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Part {
-    /// A part with no label.
+    /// A part with no parameter name.
     Bare(Form),
-    /// `label: part`. The label `:` alone is the empty label.
+    /// `label: part`. The parameter name `:` alone is the empty parameter name.
     Labelled(String, Form),
 }
 
@@ -84,9 +89,9 @@ impl Form {
         Form::Application(Box::new(head), parts)
     }
 
-    /// The label a map's key is written as, where it can be one: the
+    /// The field name a map's key is written as, where it can be one: the
     /// name of a symbol that is not an entity or an operator. In a map
-    /// it is spelled as a keyword, `:author`.
+    /// it is spelled as a label, `:author`.
     pub fn label(&self) -> Option<&str> {
         match (self, self.kind()) {
             // `...` is a key like any other, and never written as a
@@ -107,11 +112,11 @@ impl Form {
             .unwrap_or_default()
     }
 
-    /// The part labelled `of:`, where no part is written without a
+    /// The part named `of:`, where no part is written without a
     /// label: the primary, spelled out.
     pub(crate) fn of(&self) -> Option<&Form> {
         // `...` and what follows it are the parts not named, and no
-        // part with no label of their own.
+        // part with no parameter name of their own.
         let mut bare = self
             .parts()
             .iter()
@@ -166,7 +171,7 @@ impl Form {
             .is_some_and(|(head, _)| head.kind() == Some(Kind::Domain))
     }
 
-    /// Whether this applies a formula: its head is a keyword or an
+    /// Whether this applies a formula: its head is a label or an
     /// operator.
     pub fn is_formula(&self) -> bool {
         self.as_application().is_some_and(|(head, _)| {
@@ -174,10 +179,10 @@ impl Form {
         })
     }
 
-    /// The parts of an application that stand without a label. The
-    /// part with no label may also be written
-    /// `of:`, anywhere, so where none stands without a label the part
-    /// labelled `of:` is the one.
+    /// The parts of an application that stand without a parameter name. The
+    /// part with no parameter name may also be written
+    /// `of:`, anywhere, so where none stands without a parameter name the part
+    /// named `of:` is the one.
     pub fn bare(&self) -> Vec<&Form> {
         if let Some(primary) = self.of() {
             return vec![primary];
@@ -191,7 +196,7 @@ impl Form {
             .collect()
     }
 
-    /// The labelled parts of an application, in the order written,
+    /// The named parts of an application, in the order written,
     /// without an `of:` that is its primary.
     pub fn labelled(&self) -> Vec<(&str, &Form)> {
         let primary = self.of().is_some();
@@ -246,8 +251,8 @@ pub(crate) struct Mark {
     /// A mark a form inside: an application's head and then its parts,
     /// a vector's items, a map's keys and values in turn.
     pub parts: Vec<Mark>,
-    /// For an application, a part at a time: where its label is and the
-    /// comments above the label, when it has one.
+    /// For an application, a part at a time: where its parameter name is and the
+    /// comments above the parameter name, when it has one.
     pub labels: Vec<Option<(Point, Vec<Comment>)>>,
     /// The form was not written: the `_` a struct's last key has for
     /// its value when the struct ends on the key.
@@ -357,7 +362,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                     text: raw.trim_end().to_string(),
                     at: start,
                 };
-                // A token that opens a form or labels a part ends no
+                // A token that opens a form or parameter names a part ends no
                 // form, so a comment after it is about what is below.
                 match tokens.last_mut() {
                     Some(Token {
@@ -484,17 +489,17 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
     )
 }
 
-/// What a struct's key spelled as a label, `list:`, or as a bare name,
+/// What a struct's key spelled as a parameter name, `list:`, or as a bare name,
 /// `list`, is refused with: the spelling to write.
 fn former_key(name: &str) -> Error {
     Error::Read(format!(
-        "a struct's key is written as a keyword, `:{name}`, and not `{name}:` or `{name}`: \
+        "a struct's key is written as a label, `:{name}`, and not `{name}:` or `{name}`: \
          `{{:of ?t :{name} ?x}}`"
     ))
 }
 
 /// Whether a token is a label: it ends with `:` and is not all colons
-/// past the first, so `text:` and `:` are labels and `::` is not.
+/// past the first, so `text:` and `:` are parameter names and `::` is not.
 fn label(token: &str) -> Option<&str> {
     let name = token.strip_suffix(':')?;
     (!token.starts_with('"') && !name.ends_with(':')).then_some(name)
@@ -537,7 +542,7 @@ fn is_number(token: &str) -> bool {
 }
 
 fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), Misread> {
-    // Where the text ends and a form was to come: after a label, or as
+    // Where the text ends and a form was to come: after a parameter name, or as
     // what is applied.
     let token = tokens.get(*at).ok_or_else(|| {
         (
@@ -589,10 +594,10 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                 if next.text == "}" {
                     break;
                 }
-                // A struct's key is a name spelled as a keyword,
-                // `{:of ?t :list ?l}`: a call's labels are its keys, and
+                // A struct's key is a name spelled as a label,
+                // `{:of ?t :list ?l}`: a call's parameter names are its keys, and
                 // `(todo ?t list: ?l)` is sugar for that struct.
-                // The empty label, `:` alone, was a set's spelling, a map
+                // The empty name, `:` alone, was a set's spelling, a map
                 // with no names; a set is written `#{"errand" "home"}`.
                 let named = match (label(&next.text), next.text.strip_prefix(':')) {
                     (Some(name), _) if !name.is_empty() => {
@@ -702,7 +707,7 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
             close(&mut mark, at);
             Form::application(head, parts)
         }
-        // A set, `#{1 2}`: a map whose keys are each the empty label,
+        // A set, `#{1 2}`: a map whose keys are each the empty name,
         // and the empty set `#{}` one of a blank member, told apart from
         // the empty map `{}`. A blank is no member of a set otherwise.
         "#{" => {
@@ -876,7 +881,7 @@ mod tests {
         assert_eq!(Form::symbol("xyz.todo/text").kind(), Some(Kind::Attribute));
     }
 
-    /// One call, two ways to write it: the part with no label is `of:`.
+    /// One call, two ways to write it: the part with no parameter name is `of:`.
     #[test]
     fn it_reads_the_primary_with_or_without_its_label() {
         let bare = &read("(todo ?t state: :open)").unwrap()[0];
@@ -888,14 +893,14 @@ mod tests {
                 vec![("state", &Form::Keyword("open".into()))]
             );
         }
-        // Beside a part with no label, `of:` is a label like any other.
+        // Beside a part with no parameter name, `of:` is a parameter name like any other.
         let twice = &read("(fam.parent ?a of: ?b)").unwrap()[0];
         assert_eq!(twice.bare(), vec![&Form::Variable("a".into())]);
         assert_eq!(twice.labelled().len(), 1);
     }
 
     /// A struct is a value like 5: written as the one part with no
-    /// label it is that part, and its entries are not the labelled
+    /// parameter name it is that part, and its entries are not the named
     /// parts of what it is passed to.
     #[test]
     fn it_reads_a_struct_as_the_part_it_is() {
@@ -908,7 +913,7 @@ mod tests {
         assert_ne!(form, &read("(expand note: ?n)").unwrap()[0]);
     }
 
-    /// A struct's key that is a name is spelled as a keyword, and is the
+    /// A struct's key that is a name is spelled as a label, and is the
     /// name: `{:of ?t :list ?l}` is what `(todo ?t list: ?l)` is sugar
     /// for. Any other key is the form it is.
     #[test]
@@ -926,7 +931,7 @@ mod tests {
     }
 
     /// The spelling a struct's key had, `list:`, and a bare name, are
-    /// refused with the spelling to write, and so is a keyword with no
+    /// refused with the spelling to write, and so is a label with no
     /// name.
     #[test]
     fn it_refuses_a_structs_key_spelled_as_a_label() {
@@ -938,7 +943,7 @@ mod tests {
         ] {
             assert!(
                 matches!(read(text), Err(Error::Read(why))
-                    if why.contains(&format!("is written as a keyword, `:{name}`"))),
+                    if why.contains(&format!("is written as a label, `:{name}`"))),
                 "{text}: {:?}",
                 read(text)
             );
@@ -992,7 +997,7 @@ mod tests {
     }
 
     /// A set is written as edn writes one, `#{1 2}`, and read as a map
-    /// with no names: each key is the empty label. It prints back as it
+    /// with no names: each key is the empty name. It prints back as it
     /// was written.
     #[test]
     fn it_reads_a_set_written_with_a_hash() {

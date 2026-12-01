@@ -50,13 +50,13 @@ use crate::{Error, Syntax};
 
 pub use dialog_query::supplied::{ANALYZE, READ};
 
-/// The keyword a formula of `name` is kept by in an analyzed tree, a
+/// The label a formula of `name` is kept by in an analyzed tree, a
 /// name an entity's scheme may be: `notation.read`.
 pub(crate) fn keyword(name: &str) -> String {
     name.replace('/', ".")
 }
 
-/// The declared formula a keyword of an analyzed tree names, where it
+/// The declared formula a label of an analyzed tree names, where it
 /// names one whose code is the notation's.
 pub(crate) fn named(keyword: &str) -> Option<&'static str> {
     [READ, ANALYZE]
@@ -188,8 +188,8 @@ fn row(at: usize, severity: Severity, code: &str, message: String, path: &[Segme
 }
 
 /// A path as data: a list, each segment a natural for a part with no
-/// label, its label and `:` for a labelled part, `operator`, `key N` or
-/// `value N`. A label always ends in `:`, so none is read as another.
+/// parameter name, its parameter name and `:` for a named part, `operator`, `key N` or
+/// `value N`. A parameter name always ends in `:`, so none is read as another.
 fn way(path: &[Segment]) -> Value {
     let segments = path.iter().map(|segment| match segment {
         Segment::Item(at) => natural(*at),

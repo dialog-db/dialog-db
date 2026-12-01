@@ -31,7 +31,7 @@ fn it_compiles_a_derived_attribute_made_long_ago() -> Result<()> {
     Ok(())
 }
 
-/// `tree` with the label `from:` written `to:` wherever it stands, as
+/// `tree` with the parameter name `from:` written `to:` wherever it stands, as
 /// a caller that builds trees may write it and no reader would.
 fn relabelled(tree: dialog_notation::Syntax, from: &str, to: &str) -> dialog_notation::Syntax {
     use dialog_notation::{Parameters, Syntax};
@@ -164,7 +164,7 @@ fn it_compiles_a_derived_attribute_built_by_hand_only_where_one_is_derived() -> 
     Ok(())
 }
 
-/// `tree` with the relation `from` written `to` and the label `old:`
+/// `tree` with the relation `from` written `to` and the parameter name `old:`
 /// written `new:` where it applies it.
 fn relabelled_relation(
     tree: dialog_notation::Syntax,
@@ -269,7 +269,7 @@ fn it_compiles_no_write_a_document_is_refused() -> Result<()> {
             compiled.map(|steps| steps.len())
         );
     }
-    // A field of the record, written by its label from another head,
+    // A field of the record, written by its parameter name from another head,
     // is refused too.
     for word in [None, Some("assert")] {
         let tree = ruled(word, "xyz.out", "syntax.meta/description");
@@ -287,7 +287,7 @@ fn it_compiles_no_write_a_document_is_refused() -> Result<()> {
 /// form is refused as `Reserved`. A head into the record
 /// of descriptions or into the notation's namespace, `this:` in a head,
 /// a hash of the notation's, a malformed derived attribute, an assert, a
-/// retract and a command into a derived attribute, and a label that
+/// retract and a command into a derived attribute, and a parameter name that
 /// names another domain's attribute or the notation's.
 #[test]
 fn it_refuses_in_check_forms_every_forgery_compile_refuses() -> Result<()> {
@@ -421,8 +421,8 @@ fn it_holds_a_tree_built_by_hand_to_what_a_document_may_name() -> Result<()> {
 }
 
 /// A pin of a split that is meant: a hand-built head may write a field
-/// labelled by another domain's attribute, `xyz.b/c:`, which writes that
-/// attribute of the entity, because the primitive forms read a label with a `/`
+/// named by another domain's attribute, `xyz.b/c:`, which writes that
+/// attribute of the entity, because the primitive forms read a parameter name with a `/`
 /// as the attribute it names, the form the analyzer joins the reads of
 /// one entity under `unless` into. A document may not write one: it
 /// reads and writes each domain by itself, and is refused saying so.

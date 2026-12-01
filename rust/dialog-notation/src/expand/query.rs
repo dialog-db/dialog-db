@@ -31,9 +31,9 @@ use super::{Expander, apply, items};
 /// Where in a condition its `(distinct ?x)` stands.
 #[derive(Clone, Debug)]
 enum Place {
-    /// The part with no label at this index: the entity.
+    /// The part with no parameter name at this index: the entity.
     Item(usize),
-    /// A labelled part.
+    /// A named part.
     Term(String),
     /// None of the read's parts: the read is collected whole, each of its
     /// rows giving this item, `(distinct {?k ?b} (read …))`.
@@ -762,7 +762,7 @@ impl Expander {
         // What the call gives by value is put into the query it asks,
         // so its reads are of that and not of every answer: one card is
         // not every card. A query whose answer is markup is asked the
-        // same way: its head's labels are its parameters too.
+        // same way: its head's parameter names are its parameters too.
         // Each definition is given what the call gives by its own head.
         let written = self.queries.get(&name).cloned();
         if let Some(trees) = &written {
@@ -1029,7 +1029,7 @@ impl Expander {
             Some(entity @ (Syntax::Variable(_) | Syntax::Constant(_))) => entity.clone(),
             _ => Syntax::Variable(crate::view::CALLED.into()),
         };
-        // The concept the call's labels fit, `is:` aside, which is the
+        // The concept the call's parameter names fit, `is:` aside, which is the
         // query's own.
         let labels: BTreeSet<String> = operand
             .terms
@@ -1038,7 +1038,7 @@ impl Expander {
             .cloned()
             .collect();
         // A view's source is one concept: two the call fits are refused.
-        // Every field of it is read, so it fits by the labels it names.
+        // Every field of it is read, so it fits by the parameter names it names.
         let declared = match self.fitting(&concept, &labels, true).as_slice() {
             [] => None,
             [one] => Some((*one).clone()),
@@ -1052,7 +1052,7 @@ impl Expander {
         for label in &fields {
             let term = match operand.terms.get(label) {
                 Some(term) if label != "is" => term.clone(),
-                // A field is `[source]` and its label.
+                // A field is `[source]` and its parameter name.
                 _ => Syntax::Variable(format!("[source]{label}")),
             };
             terms.insert(label.clone(), term);

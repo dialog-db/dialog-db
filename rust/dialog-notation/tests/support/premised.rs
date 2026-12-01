@@ -10,7 +10,7 @@ use dialog_notation::live::Reader;
 use dialog_notation::store::Read;
 use dialog_query::query::PremiseQuery;
 
-/// One row, each column's label beside its value.
+/// One row, each column's parameter name beside its value.
 type Row = Vec<(String, String)>;
 
 /// The rows `query` answers on `store`, and the rows the premises

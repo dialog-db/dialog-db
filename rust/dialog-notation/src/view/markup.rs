@@ -227,7 +227,7 @@ fn node(tree: &Syntax) -> Result<Node, Error> {
             for (key, value) in map {
                 let Syntax::Reference(name) = key else {
                     return Err(refused(format!(
-                        "{key} as an attribute of [:{} …]: an attribute's name is a keyword",
+                        "{key} as an attribute of [:{} …]: an attribute's name is a label",
                         element.tag
                     )));
                 };
@@ -657,7 +657,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     };
     if !operand.items.is_empty() {
         return Err(refused(format!(
-            ":on/{kind} {value}: the command an event posts takes its fields by label"
+            ":on/{kind} {value}: the command an event posts takes its fields by parameter name"
         )));
     }
     let fields = operand
@@ -707,7 +707,7 @@ mod safety {
     /// An attribute's name is one a page can set: a letter or `_`, then
     /// letters, digits, `-`, `_` and `.`, and at most one `/` between two
     /// such parts, its namespace. One that is not is refused, naming it.
-    /// (One with a `:` is an entity to the reader, and no keyword at all.)
+    /// (One with a `:` is an entity to the reader, and no label at all.)
     #[test]
     fn it_refuses_an_attribute_name_a_page_cannot_set() {
         for name in ["a//b", "a/", "a/b/c", "-a", "a@b"] {

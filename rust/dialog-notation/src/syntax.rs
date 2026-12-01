@@ -7,7 +7,7 @@
 //! # fn main() -> Result<(), dialog_notation::Error> {
 //! use dialog_notation::{Syntax, read};
 //!
-//! // The notation as parsed: a head, a part with no label, a labelled part.
+//! // The notation as parsed: a head, a part with no parameter name, a named part.
 //! let form = &read("(todo ?t state: :open)")?[0];
 //!
 //! // The syntax tree: an application of an operator to parameters.
@@ -26,7 +26,7 @@
 //! # }
 //! ```
 //!
-//! A [`Form`] keeps what was written: the order of labelled parts, a
+//! A [`Form`] keeps what was written: the order of named parts, a
 //! number's digits, which bracket. A [`Syntax`] keeps what was said. The
 //! reader can change and the tree does not.
 //!
@@ -42,10 +42,10 @@
 //! any other, most often a [`Syntax::Reference`]; `todo` is a name until
 //! it is resolved.
 //!
-//! The parts of an application written with no label stay in the order
+//! The parts of an application written with no parameter name stay in the order
 //! written, as [`Parameters::items`], so `A` and `A B`
-//! have one shape. `of:` is the label of the part with no label: where
-//! no part is written without one, the part labelled `of:` is the
+//! have one shape. `of:` is the parameter name of the part with no label: where
+//! no part is written without one, the part named `of:` is the
 //! first item, and `(todo ?t state: :open)` and
 //! `(todo state: :open of: ?t)` are one tree.
 
@@ -102,7 +102,7 @@ pub const DERIVED_LENGTH: usize = DERIVED.len() + 1 + (DERIVED_BYTES * 8).div_ce
 /// reference of the list of the two, in lowercase base 32. A list of two
 /// texts is one value for one pair, so no other concept and attribute
 /// make it, whatever either holds, dots included; and it is one length,
-/// 37 bytes, so a label has 26 of the 64 the engine allows a relation.
+/// 37 bytes, so a parameter name has 26 of the 64 the engine allows a relation.
 /// A function of the two alone: the same in every process, and nothing
 /// is kept.
 pub fn derived(concept: &str, name: &str) -> Result<String, Error> {
@@ -124,7 +124,7 @@ pub fn derived_read(concept: &str, field: &str) -> String {
 /// writes it holds, split at its last `/`: `dialog.n.c/nb/blocks/count`
 /// is `nb/blocks` and `count`. None where the name is no such one: the
 /// concept a name a document may declare ([`declares`]), the field a
-/// label of one, neither empty.
+/// parameter name of one, neither empty.
 pub fn derived_parts(name: &str) -> Option<(&str, &str)> {
     let (concept, field) = name.strip_prefix(DERIVED_READ)?.rsplit_once('/')?;
     let label =
@@ -188,7 +188,7 @@ pub fn told(text: &str) -> String {
 
 /// `text` as an author is told it, in one pass: each derived attribute's
 /// domain `names` holds written as the name it was made of,
-/// `list/count-open` for its `/is` and `list/count status:` for a label;
+/// `list/count-open` for its `/is` and `list/count status:` for a parameter name;
 /// a derived attribute as the analyzer names it, `dialog.n.c/list/label`,
 /// as `list/label`; each variable the notation tagged as the author wrote
 /// it, `?t[0]` and `?[q1]t` as `?t`, and one it made for none of theirs,
@@ -330,14 +330,14 @@ fn hashed(concept: &str, name: &str) -> Result<String, Error> {
 /// |---|---|---|
 /// | `x[3]`, a variable at a site | a variable and the site's number | the suffix is `[`, digits, `]`; the last `[` of the name is the suffix's, as digits hold none, so the name splits into one variable and one number |
 /// | `[q1]x`, a variable of a view's layer | the layer's number and a variable | the prefix ends at the first `]`, as digits hold none |
-/// | `[collect-0]`, `[collect-0-key]`, `[collect-0-value]` | a number | no label or name of a document is in them |
-/// | `[once-0]`, a value a write with premises computes | a number | no label or name of a document is in it |
-/// | `[source]label`, `[source-key]` | a label, or nothing | a field's has `]` after `[source` and the key's has `-`, and `[source]` before a label is a fixed prefix |
+/// | `[collect-0]`, `[collect-0-key]`, `[collect-0-value]` | a number | no parameter name or name of a document is in them |
+/// | `[once-0]`, a value a write with premises computes | a number | no parameter name or name of a document is in it |
+/// | `[source]label`, `[source-key]` | a parameter name, or nothing | a field's has `]` after `[source` and the key's has `-`, and `[source]` before a parameter name is a fixed prefix |
 /// | `[view-of]`, `[query-row]`, `[groups]`, `[inputs]` | nothing | constants, each spelled apart from the others and from the prefixes above |
 /// | `dialog.n.report.q12` | a site's number | digits only |
 /// | `c0`, `c1`, `row`, fields of a report | a column's number | the fields of the notation's own relations, never a document's |
 /// | `dialog.n.c.<hash>` | a concept's name and an attribute's, as written | 128 bits of the reference of the list of the two: one value for one pair, so a collision is a hash's, not a spelling's |
-/// | `<label>/key`, an entry's key in a rule's head | a field's label | a head with a field named so beside the entry is refused |
+/// | `<label>/key`, an entry's key in a rule's head | a field's parameter name | a head with a field named so beside the entry is refused |
 pub fn unwritten(name: &str) -> bool {
     name.contains('[')
 }
@@ -644,9 +644,9 @@ pub enum Syntax {
 /// What an operator is applied to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parameters {
-    /// The parts written with no label, in the order written.
+    /// The parts written with no parameter name, in the order written.
     pub items: Vec<Syntax>,
-    /// The labelled parts. The order they were written in is not kept.
+    /// The named parts. The order they were written in is not kept.
     pub terms: BTreeMap<String, Syntax>,
 }
 
@@ -683,12 +683,12 @@ pub(crate) fn number(text: &str) -> Result<Value, Error> {
 
 /// The entity a word with a `:` is. One that is no entity is refused in
 /// the author's terms: a word with a `:` is read as an entity and as
-/// nothing else, so a keyword or a name holds none.
+/// nothing else, so a label or a name holds none.
 pub(crate) fn entity(uri: &str) -> Result<Value, Error> {
     Entity::from_str(uri).map(Value::Entity).map_err(|_| {
         Error::Refused(format!(
             "`{uri}` holds a `:`, so it is read as an entity, and it is none: an entity is a \
-             word, a `:` and what it names, `todo:1`, `list:home`; a keyword, a label or a name \
+             word, a `:` and what it names, `todo:1`, `list:home`; a label, a parameter name or a name \
              holds no `:`"
         ))
     })
@@ -714,8 +714,8 @@ fn run<'a>(
 
 /// The node a form is. Where the form has a mark, what the node leaves
 /// out of it is noted in `written` under `path`. `key` says the form is
-/// the key of a struct's entry, which is spelled as a label where it
-/// can be.
+/// the key of a struct's entry, which is spelled as a field name, `:name`,
+/// where it can be.
 pub(crate) fn tree(
     form: &Form,
     mark: Option<&Mark>,
@@ -801,11 +801,11 @@ fn made<'a>(
         }
         Form::Application(head, parts) => {
             let mut operand = Parameters::default();
-            // Whether `of:` has been written: a second is a label twice.
+            // Whether `of:` has been written: a second is a parameter name twice.
             let mut of_said = false;
             let mut bare: Vec<(&Form, Option<&Mark>)> = Vec::new();
             let mut order = Vec::new();
-            // `of:` is the part with no label, written with one.
+            // `of:` is the part with no parameter name, written with one.
             let primary = form.of().is_some();
             for (at, part) in parts.iter().enumerate() {
                 let part_mark = inside(at + 1);
@@ -815,7 +815,7 @@ fn made<'a>(
                 match part {
                     Part::Bare(part) => {
                         // Where `of:` is written out it is the first
-                        // item, and a part with no label beside it,
+                        // item, and a part with no parameter name beside it,
                         // `...`, comes after it.
                         order.push(Slot::Item {
                             at: bare.len() + usize::from(primary),
@@ -831,7 +831,7 @@ fn made<'a>(
                             Segment::Term(label.clone())
                         });
                         let term = tree(part, part_mark, false, path, written);
-                        // A comment above a label is about the part
+                        // A comment above a parameter name is about the part
                         // under it.
                         if let (Some((at, comments)), Some(noted)) =
                             (label_mark, written.notes.get_mut(path.as_slice()))
@@ -936,7 +936,7 @@ impl Syntax {
     /// | node | fields |
     /// |---|---|
     /// | `:application` | `operator`, a node; `operand`, a `:parameters` |
-    /// | `:parameters` | `items`, a list of nodes; `terms`, a map from label to node |
+    /// | `:parameters` | `items`, a list of nodes; `terms`, a map from parameter name to node |
     /// | `:variable` | `name`, text |
     /// | `:blank` | |
     /// | `:constant` | `value` |
@@ -1041,7 +1041,7 @@ impl Syntax {
         }
     }
 
-    /// The keyword this is, without its `:`. A keyword is the entity
+    /// The label this is, without its `:`. A label is the entity
     /// `name:`.
     pub fn keyword(&self) -> Option<&str> {
         match self {
@@ -1064,7 +1064,7 @@ impl Syntax {
         })
     }
 
-    /// Whether this applies a formula: its operator is a keyword or an
+    /// Whether this applies a formula: its operator is a label or an
     /// operator.
     pub fn is_formula(&self) -> bool {
         match self {
@@ -1077,7 +1077,7 @@ impl Syntax {
     }
 
     /// The names of the variables in the tree, in the order they occur:
-    /// the parts with no label first, then the labelled parts by label.
+    /// the parts with no parameter name first, then the named parts by parameter name.
     pub fn variables(&self, into: &mut Vec<String>) {
         match self {
             Syntax::Variable(name) => into.push(name.clone()),
@@ -1129,7 +1129,7 @@ impl Syntax {
 
     /// What names the tree: the reference of the value it is kept as.
     /// Two forms that say one thing have one reference, whatever order
-    /// their labels were written in, and no layout has a part in it.
+    /// their parameter names were written in, and no layout has a part in it.
     pub fn reference(&self) -> Result<Reference, Error> {
         Ok(self.value()?.reference())
     }
@@ -1204,8 +1204,8 @@ impl Syntax {
     }
 
     /// How a printer spells this node when nothing says how it was
-    /// written. The key of a struct's entry is spelled as a label where
-    /// it can be.
+    /// written. The key of a struct's entry is spelled as a field name, `:name`,
+    /// where it can be.
     pub fn spelled(&self, key: bool) -> String {
         match (key, self.form()) {
             (true, form) if form.label().is_some() => {
@@ -1215,8 +1215,8 @@ impl Syntax {
         }
     }
 
-    /// The notation that says this. The parts with no label come first,
-    /// then the labelled parts by label.
+    /// The notation that says this. The parts with no parameter name come first,
+    /// then the named parts by parameter name.
     pub fn form(&self) -> Form {
         match self {
             Syntax::Application(operator, operand) => {
@@ -1454,13 +1454,13 @@ pub struct Signature {
     pub name: String,
     /// What is named: `concept` for a concept.
     pub subject: String,
-    /// The labels it is applied with.
+    /// The parameter names it is applied with.
     pub parameters: BTreeSet<String>,
 }
 
 impl Signature {
     /// The signature an application is written with: the name applied
-    /// and the labels written. `None` where the operator is not a name.
+    /// and the parameter names written. `None` where the operator is not a name.
     pub fn of(application: &Syntax, subject: &str) -> Option<Self> {
         match application {
             Syntax::Application(operator, operand) => match &**operator {
@@ -1476,8 +1476,8 @@ impl Signature {
     }
 
     /// Whether an application written with `written` may be an
-    /// application of this: the same name and kind, and no label this
-    /// does not have. A read may leave labels out.
+    /// application of this: the same name and kind, and no parameter name this
+    /// does not have. A read may leave parameter names out.
     pub fn takes(&self, written: &Signature) -> bool {
         self.name == written.name
             && self.subject == written.subject
@@ -1581,7 +1581,7 @@ mod tests {
     }
 
     /// A text is told in one pass: each derived attribute named as it is
-    /// written, under its label or as its value, and each tagged variable
+    /// written, under its parameter name or as its value, and each tagged variable
     /// untagged, wherever they stand and however many there are.
     #[test]
     fn it_tells_a_text_in_the_authors_terms_in_one_pass() {
@@ -1624,7 +1624,7 @@ mod tests {
     }
 
     /// The maintainer's example, node for node, but for where the part
-    /// with no label is kept: among the items, where several such parts
+    /// with no parameter name is kept: among the items, where several such parts
     /// have a place, and not under `of` among the terms.
     #[test]
     fn it_makes_the_tree_of_an_application() -> Result<(), Error> {
@@ -1708,7 +1708,7 @@ mod tests {
         Ok(())
     }
 
-    /// One call written two ways is one tree. One part with no label or
+    /// One call written two ways is one tree. One part with no parameter name or
     /// several, the shape is one.
     #[test]
     fn it_reads_of_as_the_part_with_no_label() -> Result<(), Error> {
@@ -1717,7 +1717,7 @@ mod tests {
         assert_eq!(bare, labelled);
         assert_eq!(bare.reference()?, labelled.reference()?);
         assert_eq!(labelled.to_string(), "(todo ?t state: :open)");
-        // Beside a part with no label, `of:` is a label like any other.
+        // Beside a part with no parameter name, `of:` is a parameter name like any other.
         let Syntax::Application(_, operand) = one("(fam.parent ?a of: ?b)") else {
             panic!("an application");
         };
@@ -1734,7 +1734,7 @@ mod tests {
         Ok(())
     }
 
-    /// A struct is a value like 5: as the one part with no label it is
+    /// A struct is a value like 5: as the one part with no parameter name it is
     /// an item, and what it holds are its entries and not the terms of
     /// what it is passed to.
     #[test]
@@ -1837,8 +1837,8 @@ mod tests {
         );
     }
 
-    /// A label twice is refused, `of:` as any other: it would otherwise
-    /// be read as two parts with no label.
+    /// A parameter name twice is refused, `of:` as any other: it would otherwise
+    /// be read as two parts with no parameter name.
     #[test]
     fn it_refuses_a_label_twice() {
         assert_eq!(
@@ -1869,7 +1869,7 @@ mod tests {
             vec!["author", "title"]
         );
         assert_ne!(todo.entity()?, task.entity()?);
-        // The order the labels were written in does not make another.
+        // The order the parameter names were written in does not make another.
         assert_eq!(
             todo.entity()?,
             signature("(todo author: ?a of: ?t title: ?x)").entity()?
@@ -1882,7 +1882,7 @@ mod tests {
                 .entity()?
         );
 
-        // A read may leave a label out; no application may add one.
+        // A read may leave a parameter name out; no application may add one.
         assert!(todo.takes(&signature("(todo ?t title: ?x)")));
         assert!(todo.takes(&signature("(todo ?t)")));
         assert!(!todo.takes(&signature("(todo ?t name: ?x)")));
@@ -2020,7 +2020,7 @@ mod tests {
     /// Read, print and read again is the trees first read, whichever
     /// printer prints them, for every form the reader takes: numbers at
     /// their limits and written with an exponent, `-0`, texts with what
-    /// a text escapes, keywords, names, and forms nested and empty. A
+    /// a text escapes, labels, names, and forms nested and empty. A
     /// whole number too large for 64 bits is refused, not read as a
     /// float.
     #[test]

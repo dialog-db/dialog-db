@@ -323,7 +323,7 @@ impl Error {
             Error::Unknown(a) => Error::Unknown(say(&a)),
             Error::Ambiguous(a, b) => Error::Ambiguous(say(&a), say(&b)),
             Error::Refused(a) => Error::Refused(say(&a)),
-            // The label is the head's, as written.
+            // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
             // A reserved name is what the document or the tree wrote,
@@ -372,7 +372,7 @@ pub enum Error {
     #[error("{0}")]
     Refused(String),
     /// A write of a keyed concept that binds no key: the form, and the
-    /// label of the head field that holds the key.
+    /// parameter name of the head field that holds the key.
     #[error("{0} writes no key: a keyed collection is written at its key, `{1}:`")]
     Unkeyed(String, String),
     /// A primitive form has no counterpart in Dialog-DB yet.

@@ -80,7 +80,7 @@ pub const DISTINCT: &str = "distinct";
 /// A row: what each variable was bound to.
 pub type Row = BTreeMap<String, Syntax>;
 
-/// Whether a tree is a set: a map whose every key is the empty label.
+/// Whether a tree is a set: a map whose every key is the empty name.
 pub fn is_set(tree: &Syntax) -> bool {
     match tree {
         Syntax::Map(entries) => {
@@ -980,7 +980,7 @@ impl Evaluation<'_> {
 }
 
 /// Entries put in order, each once: a map by its keys, and a set, whose
-/// keys are all the empty label, by its members. Of two entries under
+/// keys are all the empty parameter name, by its members. Of two entries under
 /// one key the first is kept.
 fn gathered(mut entries: Vec<(Syntax, Syntax)>) -> Vec<(Syntax, Syntax)> {
     entries.sort_by(|(a, x), (b, y)| order(a, b).then_with(|| order(x, y)));

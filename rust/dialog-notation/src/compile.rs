@@ -12,7 +12,7 @@
 //! | a bare head with premises, a field of it a fold, `(count ?t)` | nothing yet: Dialog-DB refuses a fold in a rule that derives |
 //! | `(assert A)`, `(retract A)` with premises | an [`InductiveRule`] |
 //! | `(assert A)` of claims on the control layer, with premises | an [`InductiveRule`] over a concept marked to hold one round |
-//! | `(:id domain label: term …)` | the entity `entity/derive` makes of the domain, the labels and each value in turn |
+//! | `(:id domain label: term …)` | the entity `entity/derive` makes of the domain, the parameter names and each value in turn |
 //! | `(report A)` with one read as its premise | a [`ConceptQuery`] |
 //! | `(report A)` with any other premises | a [`DeductiveRule`] deriving the report, and a [`ConceptQuery`] of it |
 //! | `(report A)` whose premises ask `notation/read` | a [`PremiseQuery`] of them, and no rule: a rule cannot hold it ([`crate::supplied`]) |
@@ -345,7 +345,7 @@ pub struct Query {
     /// it was written by.
     domain: String,
     entity: Slot,
-    /// Each field's label, what its key is where it is an entry of a
+    /// Each field's parameter name, what its key is where it is an entry of a
     /// collection, and its value.
     fields: Vec<(String, Option<Slot>, Slot)>,
     /// The relation the rule derives and the whole of the site it is
@@ -493,9 +493,9 @@ impl Step {
 }
 
 impl Query {
-    /// A match, as each field the query reports, by its label, and the
+    /// A match, as each field the query reports, by its parameter name, and the
     /// value it was bound to. A field that is an entry of a collection
-    /// is said under its label, not its key.
+    /// is said under its parameter name, not its key.
     pub fn values(&self, conclusion: &ConceptConclusion) -> Result<BTreeMap<String, Value>, Error> {
         let value = |slot: &Slot| match slot {
             Slot::Is(Syntax::Constant(value)) => Ok(value.clone()),
@@ -551,7 +551,7 @@ impl Query {
         (self.premises.clone(), self.variables.clone(), entity)
     }
 
-    /// Each field's label, and its key's, with the variable of the
+    /// Each field's parameter name, and its key's, with the variable of the
     /// premises its value is: what a row of [`premised`](Self::premised)
     /// is read by. A constant or a built struct is no column.
     #[cfg(feature = "inspect")]
@@ -637,7 +637,7 @@ impl Query {
         })
     }
 
-    /// The variable the select binds a field to, by the field's label,
+    /// The variable the select binds a field to, by the field's parameter name,
     /// where the field is what a variable was bound to.
     pub fn bound(&self, label: &str) -> Option<&str> {
         self.fields.iter().find_map(|(field, _, slot)| match slot {
@@ -646,7 +646,7 @@ impl Query {
         })
     }
 
-    /// The label of the field that is the entity a row is reported
+    /// The parameter name of the field that is the entity a row is reported
     /// under, where one is.
     pub fn about(&self) -> Option<&str> {
         let Slot::Bound(entity) = &self.entity else {
@@ -769,7 +769,7 @@ pub(crate) fn written(value: &Value) -> Syntax {
                 .entries()
                 .map(|(key, value)| {
                     let key = match key {
-                        // A key that reads as a name is the label it was
+                        // A key that reads as a name is the parameter name it was
                         // written as; any other text is text.
                         Value::String(key) if label(&key) => Syntax::Reference(key),
                         other => written(&other),
@@ -876,7 +876,7 @@ pub fn compile(form: &Syntax) -> Result<Vec<Step>, Error> {
 /// it is given, however it was built. A hash of the notation's, a
 /// malformed derived attribute, a write into the notation's namespace or
 /// into its record of descriptions, `syntax.meta`, a field `this:`, and a
-/// field labelled by an attribute that is none of a domain's.
+/// field named by an attribute that is none of a domain's.
 pub(crate) fn write_refusal(form: &Syntax) -> Option<Error> {
     writes_reserved(form).map(|refused| refused.unwrap_or_else(|error| error))
 }
@@ -974,7 +974,7 @@ fn writes_reserved(form: &Syntax) -> Option<Result<Error, Error>> {
         ))));
     }
     // A field is written as an attribute of the head's domain, or, where
-    // its label holds a `/`, as the attribute the label names: that must
+    // its parameter name holds a `/`, as the attribute the parameter name names: that must
     // be an attribute of a domain, and none of the notation's.
     read.fields.iter().find_map(|field| {
         if !field.label.contains('/') {
@@ -1196,7 +1196,7 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
 
 /// What `(:id domain label: term …)` is derived from before any of its
 /// values, and the values in the order they are taken: the domain and
-/// the labels make the seed, and the labels are sorted, so the entity
+/// the parameter names make the seed, and the parameter names are sorted, so the entity
 /// does not depend on the order the parts were written in.
 fn seed(formula: &Formula) -> Result<(Entity, Vec<&Term>), Error> {
     let Some(Term::Symbol(domain)) = &formula.subject else {
@@ -1212,7 +1212,7 @@ fn seed(formula: &Formula) -> Result<(Entity, Vec<&Term>), Error> {
     parts.sort_by_key(|(label, _)| *label);
     if parts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return Err(Error::Refused(format!(
-            "(:id {domain} …) names a label twice"
+            "(:id {domain} …) names a parameter name twice"
         )));
     }
     let labels: Vec<&str> = parts.iter().map(|(label, _)| *label).collect();
@@ -1240,7 +1240,7 @@ fn id(formula: &Formula) -> Result<Option<Entity>, Error> {
 }
 
 /// The pattern a struct or a list is, a list written `[a b]`, and a
-/// quoted form, `'(todo ?t)`, the form as data. A key is text: a label
+/// quoted form, `'(todo ?t)`, the form as data. A key is text: a field name
 /// as it is written, or text itself.
 /// `name` says what a variable goes by where the pattern stands, and
 /// what a blank, given no name, is there.
@@ -1259,7 +1259,7 @@ fn shape(
             Syntax::Constant(Value::String(text)) => Ok(text.clone()),
             Syntax::Reference(label) => Ok(label.clone()),
             other => Err(Error::Refused(format!(
-                "{other} is not a key: a key is a label or text"
+                "{other} is not a key: a key is a field name or text"
             ))),
         }
     }
@@ -2015,7 +2015,7 @@ impl Scope {
                     ..formula.clone()
                 };
                 if inner.labelled.is_empty() {
-                    return Err(missing("label to identify by"));
+                    return Err(missing("parameter name to identify by"));
                 }
                 self.id(&inner, Some(&is))?;
                 self.when
@@ -2094,7 +2094,7 @@ impl Scope {
         }
         if formula.subject.is_some() {
             return Err(Error::Refused(format!(
-                "({name} …) has a part without a label, and every part of it has one: `text:`"
+                "({name} …) has a part without a parameter name, and every part of it has one: `text:`"
             )));
         }
         let mut cells = Cells::new();
@@ -2440,7 +2440,7 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
         }
         dialog_query::error::TypeError::RequiredBindings { required } => {
             // A variable is named with its `?`, and a field of the
-            // head by its label.
+            // head by its parameter name.
             let mut named: Vec<String> = required
                 .iter()
                 .filter(|name| !crate::syntax::unwritten(name))
@@ -3086,7 +3086,7 @@ mod tests {
             panic!("one assertion");
         };
         assert_eq!(statement.this.to_string(), "todo:1");
-        // A tree keeps no order of labels, so the fields come by label.
+        // A tree keeps no order of parameter names, so the fields come by parameter name.
         assert_eq!(statement.with[0].is, Value::UnsignedInt(3));
         assert_eq!(
             statement.with[0].cardinality,

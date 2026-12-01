@@ -16,7 +16,7 @@ pub enum Binding {
     One(Syntax),
     /// The trees a repeated part took, in order.
     Many(Vec<Syntax>),
-    /// The labelled parts a `... ?rest` took. The parts with no label
+    /// The named parts a `... ?rest` took. The parts with no parameter name
     /// it took are [`Binding::Many`] under its name, and these are kept
     /// beside them, under a key of their own.
     Row(BTreeMap<String, Syntax>),
@@ -27,8 +27,8 @@ pub enum Binding {
 /// matched and a template filled.
 pub const REST: &str = "...";
 
-/// What the labelled parts a `... ?name` took are kept under: a key no
-/// variable has, since the name holds the parts with no label.
+/// What the named parts a `... ?name` took are kept under: a key no
+/// variable has, since the name holds the parts with no parameter name.
 pub(crate) fn row_key(name: &str) -> String {
     format!("{REST}{name}")
 }
@@ -133,11 +133,11 @@ fn run(given: &[Syntax], wanted: &[Syntax], mut bindings: Bindings) -> Option<Bi
 ///
 /// - A variable takes any one tree, and the same tree wherever it
 ///   recurs. `_` takes anything.
-/// - Parts with no label match in order and in number; `... p` takes
+/// - Parts with no parameter name match in order and in number; `... p` takes
 ///   any number of them, each matching `p`, and `...` alone is `... _`.
-/// - A labelled part the tree leaves out leaves its variables unbound.
-///   The labelled parts are one record with the part that has no
-///   label, so `... ?rest` takes the labelled parts the pattern does
+/// - A named part the tree leaves out leaves its variables unbound.
+///   The named parts are one record with the part that has no
+///   parameter name, so `... ?rest` takes the named parts the pattern does
 ///   not name as well, and `... _` lets them be. Without either the
 ///   tree may have none.
 pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bindings> {
@@ -179,7 +179,7 @@ pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bi
             let bindings = matches(operator, wanted, bindings)?;
             let mut bindings = run(&operand.items, &named.items, bindings)?;
             // A part a tree leaves out matches a part of variables under
-            // its label, which binds nothing; a part that says a literal is
+            // its parameter name, which binds nothing; a part that says a literal is
             // what has to be there.
             for (label, pattern) in &named.terms {
                 match operand.terms.get(label) {
@@ -276,8 +276,8 @@ fn fill_run(templates: &[Syntax], bindings: &Bindings, fresh: &str) -> Result<Ve
 /// `fresh`, so no two expansions share it and it cannot capture a
 /// variable of the tree being expanded.
 ///
-/// A label the template writes and a `... ?rest` also brings is refused:
-/// a tree says a label once.
+/// A parameter name the template writes and a `... ?rest` also brings is refused:
+/// a tree says a parameter name once.
 pub fn fill(template: &Syntax, bindings: &Bindings, fresh: &str) -> Result<Syntax, Error> {
     Ok(match template {
         Syntax::Variable(name) => match bindings.get(name) {
@@ -476,7 +476,7 @@ mod tests {
         }
     }
 
-    /// What does not come back: a labelled part the call left out. The
+    /// What does not come back: a named part the call left out. The
     /// template names it with a variable of its own, and run backwards
     /// that variable stands where nothing was written.
     #[test]
@@ -517,9 +517,9 @@ mod tests {
         ));
     }
 
-    /// A labelled part of a pattern that is not a variable has to be
+    /// A named part of a pattern that is not a variable has to be
     /// there and be what it says: `(f ?x state: :done)` does not match
-    /// `(f a)`. A variable under a label may be left out.
+    /// `(f a)`. A variable under a parameter name may be left out.
     #[test]
     fn it_matches_a_labelled_literal_only_where_it_is_written() {
         let pattern = one("(f ?x state: :done)");

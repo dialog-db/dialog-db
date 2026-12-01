@@ -79,7 +79,7 @@ struct Definition {
     when: Vec<Syntax>,
     unless: Vec<Syntax>,
     /// What the rule defines, where it defines a concept: a name
-    /// applied with labels, standing for reads and nothing else.
+    /// applied with parameter names, standing for reads and nothing else.
     signature: Option<Signature>,
     /// The command whose entity this definition reads, where it is the
     /// one a command's declaration adds for `of:` in a premise.
@@ -127,7 +127,7 @@ pub(crate) const DEEPEST: usize = 2 * crate::form::DEPTH;
 const GROWTH: usize = 16;
 const SPARE: usize = 1024;
 
-/// The label no field may have: what every query and rule calls the
+/// The parameter name no field may have: what every query and rule calls the
 /// entity.
 pub const THIS: &str = "this";
 
@@ -162,7 +162,7 @@ pub(crate) fn reserved(tree: &Syntax) -> Option<(&Syntax, String)> {
                 return Some((part, format!("{THIS}:")));
             }
             Syntax::Application(operator, operand) => {
-                // A label is a name like any other: one under the
+                // A parameter name is a name like any other: one under the
                 // namespace would conclude or read what the notation keeps.
                 if let Some(label) = operand.terms.keys().find(|label| reserved_name(label)) {
                     return Some((part, format!("{label}:")));
@@ -239,7 +239,7 @@ fn concepts_in_order(pending: &mut Vec<usize>, trees: &[Syntax]) {
     pending.splice(at..at, placed);
 }
 
-/// The first application in `tree` as written that applies, or labels
+/// The first application in `tree` as written that applies, or parameter names
 /// a part with, what is no name, [`syntax::Named::Malformed`], and the
 /// name. A reference that stands as a value, a symbol `/todo` or a set's
 /// empty key, names nothing applied. What is quoted is not a form.
@@ -255,7 +255,7 @@ fn malformed(tree: &Syntax) -> Option<(&Syntax, String)> {
                 {
                     return Some((part, name.clone()));
                 }
-                // The empty label, `:`, is the label of what has none.
+                // The empty parameter name, `:`, is the parameter name of what has none.
                 if let Some(label) = operand
                     .terms
                     .keys()
@@ -307,8 +307,8 @@ fn collected_as_before(tree: &Syntax) -> Option<&Syntax> {
     None
 }
 
-/// The first read of a domain in `tree` as written with a label that
-/// makes an attribute longer than Dialog-DB keeps, the label and the
+/// The first read of a domain in `tree` as written with a parameter name that
+/// makes an attribute longer than Dialog-DB keeps, the parameter name and the
 /// attribute: `(xyz.t ?x label: …)` reads `xyz.t/label`. What is quoted
 /// is not a form.
 fn overlong(tree: &Syntax) -> Option<(&Syntax, String, String)> {
@@ -339,8 +339,8 @@ fn overlong(tree: &Syntax) -> Option<(&Syntax, String, String)> {
     None
 }
 
-/// The first application in `tree` as written with a label that holds a
-/// `/`, and the label. Only the notation writes one, where it joins the
+/// The first application in `tree` as written with a parameter name that holds a
+/// `/`, and the parameter name. Only the notation writes one, where it joins the
 /// reads of one entity under `unless` into one read: a document that
 /// writes one names another domain's attribute where its own field
 /// stands. What is quoted is not a form.
@@ -389,7 +389,7 @@ fn former(tree: &Syntax) -> Result<(), Error> {
 /// The words whose parts are syntax, never walked into.
 const DIRECTIVES: [&str; 3] = ["expand", "syntax", "warning"];
 
-/// `name` applied to `items`, with no labelled part.
+/// `name` applied to `items`, with no named part.
 fn apply(name: &str, items: Vec<Syntax>) -> Syntax {
     Syntax::Application(
         Box::new(Syntax::Reference(name.to_string())),
@@ -617,7 +617,7 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
         }
         _ => {
             return Err(Error::Refused(format!(
-                "{tree} needs its entity, under `of:` or with no label, and nothing else without a \
+                "{tree} needs its entity, under `of:` or with no parameter name, and nothing else without a \
                  label: it is read as an attribute, since no concept is declared under its name"
             )));
         }
@@ -728,8 +728,8 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
 ///
 /// Its two terms unlabeled are the entity and the value, under `is:`:
 /// sugar for `of:` and `is:`, `(list/open of: ?l is: ?n)`, which reads
-/// the same. With labels, it is the fields they name,
-/// `(list/count ?l status: ?s count: ?n)`. A label has what the 64 bytes
+/// the same. With parameter names, it is the fields they name,
+/// `(list/count ?l status: ?s count: ?n)`. A parameter name has what the 64 bytes
 /// of a relation leave beside the domain.
 fn derived(
     tree: &Syntax,
@@ -745,7 +745,7 @@ fn derived(
             BTreeMap::from([("is".into(), value.clone())]),
         ),
         ([entity], false) if !operand.terms.contains_key("of") => (entity.clone(), operand.terms),
-        // `of:` is the entity written by its label.
+        // `of:` is the entity written by its parameter name.
         ([], false) if operand.terms.contains_key("of") => {
             let mut terms = operand.terms;
             let entity = terms.remove("of").unwrap_or(Syntax::Blank);
@@ -754,7 +754,7 @@ fn derived(
         _ => {
             return Err(Error::Refused(format!(
                 "{tree} needs its entity and a value, or its entity, unlabeled or under `of:`, \
-                 and labelled fields: it is read as an attribute in the domain of the concept \
+                 and named fields: it is read as an attribute in the domain of the concept \
                  `{concept}`, since no concept is declared under its name"
             )));
         }
@@ -791,7 +791,7 @@ fn derived(
             .ok_or_else(|| {
                 Error::Refused(format!(
                     "{tree} gives `as:` {kind}, and a type is one of {}, the cases of a listed \
-                     type, `[:open :done]`, or a map of a label to its type, `{{:status :text}}`",
+                     type, `[:open :done]`, or a map of a field name to its type, `{{:status :text}}`",
                     types()
                 ))
             })
@@ -820,7 +820,7 @@ fn derived(
             if !terms.contains_key("is") {
                 return Err(Error::Refused(format!(
                     "{tree} gives `as:` and no `is:`: `as:` is the type of the value under \
-                     `is:`; type a labelled field by its label, `as: {{:status {kind}}}`"
+                     `is:`; type a field by its field name, `as: {{:status {kind}}}`"
                 )));
             }
             typing.insert("is".into(), kind);
@@ -864,8 +864,8 @@ fn derived(
     let room = 64 - syntax::DERIVED_LENGTH - 1;
     if let Some(label) = terms.keys().find(|label| label.len() > room) {
         return Err(Error::Refused(format!(
-            "{tree} derives `{concept}/{name}` with the label `{label}:`, of {} bytes: a derived \
-             attribute's label has {room}",
+            "{tree} derives `{concept}/{name}` with the parameter name `{label}:`, of {} bytes: a derived \
+             attribute's parameter name has {room}",
             label.len()
         )));
     }
@@ -952,7 +952,7 @@ fn lines(template: Syntax) -> Result<Syntax, Error> {
 
 /// Whether `part` is written as a line of a concept or a command, not a
 /// read: by a word only a line says, `as:`, `in:`, `cardinality:` or
-/// `by:`. (`of:` is read as the part with no label, so it says nothing a
+/// `by:`. (`of:` is read as the part with no parameter name, so it says nothing a
 /// read does not.)
 fn is_line(part: &Syntax) -> bool {
     part.operand().is_some_and(|operand| {
@@ -1156,7 +1156,7 @@ impl<'a> Peeled<'a> {
     }
 }
 
-/// The parts with no label of an application, or none.
+/// The parts with no parameter name of an application, or none.
 fn items(tree: &Syntax) -> &[Syntax] {
     tree.operand().map_or(&[], |operand| &operand.items)
 }
@@ -1166,7 +1166,7 @@ fn controlled(term: &Syntax) -> bool {
     matches!(term, Syntax::Application(operator, _) if operator.keyword() == Some(CONTROL))
 }
 
-/// Whether a read is of claims on the control layer: every labelled
+/// Whether a read is of claims on the control layer: every named
 /// part of it `(:control …)`.
 fn on_control(tree: &Syntax) -> bool {
     tree.is_read()
@@ -1178,7 +1178,7 @@ fn on_control(tree: &Syntax) -> bool {
 /// The parts of a primitive rule.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Clauses {
-    /// What the rule says about itself: its labelled parts.
+    /// What the rule says about itself: its named parts.
     pub said: BTreeMap<String, Syntax>,
     /// Its head: the first part.
     pub head: Option<Syntax>,
@@ -1238,7 +1238,7 @@ fn members(tree: Syntax) -> Vec<Syntax> {
     }
 }
 
-/// The label of the head field of `pattern` that holds the key of the
+/// The parameter name of the head field of `pattern` that holds the key of the
 /// keyed lines `template` reads, `(:entry … key: ?k)`, where there is one.
 fn keyed_by(pattern: &Syntax, template: &Syntax) -> Option<String> {
     let key = members(template.clone()).into_iter().find_map(|line| {
@@ -1317,12 +1317,12 @@ fn left(pattern: &Syntax, said: &Syntax, bindings: &Bindings) -> usize {
 }
 
 /// Whether `tree` is written as a form may be, and otherwise the part
-/// that is not and why. The reader gives labels and `...` no meaning,
+/// that is not and why. The reader gives parameter names and `...` no meaning,
 /// so what they may not say is said here.
 ///
-/// A form with a label written is one record, and its one part with no
-/// label is the record's `of:`. So beside labels a second part with no
-/// label is refused, and so is `of:` beside a part with none. A view
+/// A form with a parameter name written is one record, and its one part with no
+/// parameter name is the record's `of:`. So beside parameter names a second part with no
+/// parameter name is refused, and so is `of:` beside a part with none. A view
 /// called in a template names its concept and its view first, and those
 /// two are not counted. `...` and
 /// what follows it are the parts not named, and no part of their own.
@@ -1346,7 +1346,7 @@ fn valid(tree: &Syntax) -> Result<(), Box<(Syntax, Error)>> {
                 .try_for_each(valid)?;
             // A view called in a template names its concept and its view
             // first, `(view todo :item list: ?l)`: after those two, a part
-            // with no label is the entity it is called for, as `of:` is.
+            // with no parameter name is the entity it is called for, as `of:` is.
             let called = usize::from(tree.applies() == Some("view")) * 2;
             let named = operand
                 .items
@@ -1356,13 +1356,13 @@ fn valid(tree: &Syntax) -> Result<(), Box<(Syntax, Error)>> {
                 .saturating_sub(called);
             if !operand.terms.is_empty() && named > 1 {
                 return refuse(format!(
-                    "{tree} has {named} parts with no label beside its labelled parts: the \
-                     labelled parts are one record, and its one part with no label is its `of:`"
+                    "{tree} has {named} parts with no parameter name beside its named parts: the \
+                     named parts are one record, and its one part with no parameter name is its `of:`"
                 ));
             }
             if named > 0 && operand.terms.contains_key("of") {
                 return refuse(format!(
-                    "{tree} says `of:` twice: the part with no label is its `of:`"
+                    "{tree} says `of:` twice: the part with no parameter name is its `of:`"
                 ));
             }
             Ok(())
@@ -1482,7 +1482,7 @@ pub struct Expander {
     /// reading it as an attribute: `todo/add`.
     concepts: BTreeSet<String>,
     /// The commands declared, each by its signature, with the domain
-    /// its claims are in. Two concepts of one name and other labels are
+    /// its claims are in. Two concepts of one name and other parameter names are
     /// two signatures, so neither displaces the other.
     commands: BTreeMap<Signature, String>,
     /// How many rules about syntax have been kept, ever: what tells a
@@ -1492,7 +1492,7 @@ pub struct Expander {
     /// in the order they came. A query is the union of its definitions.
     queries: BTreeMap<String, Vec<Syntax>>,
     /// The concepts whose lines are keyed, each by its signature, with
-    /// the label of the head field that holds the key, `key:` of
+    /// the parameter name of the head field that holds the key, `key:` of
     /// `(nb/blocks ?n key: ?k block: ?b)`.
     keys: BTreeMap<Signature, String>,
     /// Whether the queries being analyzed are being asked, the ask's
@@ -1527,8 +1527,8 @@ pub struct Expander {
     /// is: one refused is forgotten, as it installed nothing.
     derived_uses: BTreeMap<String, Vec<(usize, usize, String)>>,
     /// Each derived attribute a rule concludes, `list/label`, with each
-    /// conclusion: the document, the form in it, and the labels its head
-    /// writes. What a read of a label no conclusion writes is warned of
+    /// conclusion: the document, the form in it, and the parameter names its head
+    /// writes. What a read of a parameter name no conclusion writes is warned of
     /// by. A conclusion is kept only while its form is.
     derived_concluded: BTreeMap<String, Vec<(usize, usize, BTreeSet<String>)>>,
     /// The documents checked so far, this one among them.
@@ -1611,9 +1611,9 @@ impl Expander {
     }
 
     /// The concepts declared under `name` that a use written with
-    /// `labels` fits: each has every label written, and, unless the use
+    /// `labels` fits: each has every parameter name written, and, unless the use
     /// ends with `...`, no other. Two concepts of one
-    /// name and other labels are told apart by what a use writes, never
+    /// name and other parameter names are told apart by what a use writes, never
     /// by the order they were declared in.
     fn fitting(&self, name: &str, labels: &BTreeSet<String>, dotted: bool) -> Vec<&Signature> {
         let written = Signature {
@@ -1870,7 +1870,7 @@ impl Expander {
 
     /// Record what each rule of `primitive` concludes of a derived
     /// attribute, and give each read of one its premises make: the form
-    /// it came of, the derived attribute, and the labels it reads.
+    /// it came of, the derived attribute, and the parameter names it reads.
     fn conclusions(&mut self, primitive: &[Syntax]) -> Vec<(usize, String, BTreeSet<String>)> {
         let derived = |tree: &Syntax| -> Option<(String, BTreeSet<String>)> {
             let name = tree.applies()?.strip_prefix(syntax::DERIVED_READ)?;
@@ -1913,7 +1913,7 @@ impl Expander {
         reads
     }
 
-    /// A warning of each of `reads` that names a label no conclusion of
+    /// A warning of each of `reads` that names a parameter name no conclusion of
     /// its derived attribute this expander knows writes, when it knows
     /// one: a rule it does not know, one on the branch, may conclude it,
     /// so it is never refused, and with none known nothing is said.
@@ -2011,7 +2011,7 @@ impl Expander {
         if let Some((part, label, attribute)) = overlong(tree) {
             let part = part.clone();
             let message = format!(
-                "{part} has the label `{label}:`, and `{label}:` makes the attribute \
+                "{part} has the parameter name `{label}:`, and `{label}:` makes the attribute \
                  `{attribute}`, which is {} bytes, and an attribute is at most {}",
                 attribute.len(),
                 syntax::RELATION_LENGTH
@@ -2030,8 +2030,8 @@ impl Expander {
             }
             let (domain, field) = label.rsplit_once('/').unwrap_or((&label, ""));
             let message = format!(
-                "{part} has the label `{label}:`, which names an attribute of another domain: a \
-                 label is a field of the read's own domain, so read `{domain}` by itself, \
+                "{part} has the parameter name `{label}:`, which names an attribute of another domain: a \
+                 parameter name is a field of the read's own domain, so read `{domain}` by itself, \
                  `({domain} … {field}: …)`"
             );
             return self.about(&part, |_| Err(Error::Refused(message)));
@@ -2754,7 +2754,7 @@ impl Expander {
     ///
     /// - Answers that differ only in the names of their own variables
     ///   are one answer.
-    /// - A write takes the definition whose signature is the labels
+    /// - A write takes the definition whose signature is the parameter names
     ///   written, since a write says every field. None or several such
     ///   is refused.
     /// - A read takes each in turn, the rule expanded once for each.
@@ -2788,7 +2788,7 @@ impl Expander {
         // pattern that leaves a part to its `...` gives way to one that
         // names it. `(?concept ... ?fields)` and
         // `(?concept ?subject ... ?fields)` both match a call with a
-        // part that has no label, and the second is the one meant.
+        // part that has no parameter name, and the second is the one meant.
         // A part a read leaves out matches anything, so a trailing
         // `...` adds nothing to one and is taken off.
         let (said, dotted) = open(tree);
@@ -3084,7 +3084,7 @@ impl Expander {
                 ));
             }
             // `(notation/read text: ?s at: ?n …)` and `notation/analyze`,
-            // whose code is the notation's, kept by a keyword a `/` cannot
+            // whose code is the notation's, kept by a label a `/` cannot
             // be in: `notation.read`.
             if let Some(name) = word
                 .as_deref()
@@ -3138,7 +3138,7 @@ impl Expander {
             }
             // An attribute named under a declared concept is one a rule
             // concludes about that concept's entities: `list/count-open`.
-            // The concept is all before the last `/`, as a field's label
+            // The concept is all before the last `/`, as a field's parameter name
             // holds none: `nb/blocks/count` is `count` of `nb/blocks`.
             // The tree names it by what was written, and Dialog-DB's name
             // for it is made where it is compiled.
@@ -3269,7 +3269,7 @@ impl Expander {
         };
         if operand.terms.is_empty() || operand.terms.contains_key("is") {
             return Err(Error::Refused(format!(
-                "{premise} identifies its entity by labels and values, and says no `is:`: \
+                "{premise} identifies its entity by parameter names and values, and says no `is:`: \
                  `(id ?t list: ?l text: ?x)`"
             )));
         }
@@ -3846,7 +3846,7 @@ mod tests {
         }
         assert!(matches!(
             expanded("", "(rule (assert (xyz.note ?n text: ?x)) (xyz.draft ?d text: ?x) (id ?n))"),
-            Err(Error::Refused(why)) if why.contains("by labels and values")
+            Err(Error::Refused(why)) if why.contains("by parameter names and values")
         ));
     }
 
@@ -4396,7 +4396,7 @@ mod tests {
     }
 
     /// A line's `in:` is the layer its value is on: `:control` a
-    /// command's, any other keyword a layer a stack declares, a variable
+    /// command's, any other label a layer a stack declares, a variable
     /// the layer a read binds.
     #[test]
     fn it_reads_a_line_on_any_layer() {
@@ -4435,8 +4435,8 @@ mod tests {
         ));
     }
 
-    /// Two definitions under one name and other labels stand side by
-    /// side, and the labels an application writes say which it is.
+    /// Two definitions under one name and other parameter names stand side by
+    /// side, and the parameter names an application writes say which it is.
     #[test]
     fn it_resolves_a_name_by_the_labels_written() {
         let note = "(concept (todo ?t title: ?x) (xyz.note ?t title: ?x))";
@@ -4456,7 +4456,7 @@ mod tests {
     fn it_replaces_a_definition_by_a_later_one_of_the_same_signature() {
         let task = "(concept (todo ?t list: ?l text: ?x state: ?s)
                       (abc.task ?t list: ?l text: ?x state: ?s))";
-        // The order the labels are written in is not another signature.
+        // The order the parameter names are written in is not another signature.
         let reordered = "(concept (todo ?t state: ?s text: ?x list: ?l)
                            (abc.task ?t list: ?l text: ?x state: ?s))";
         for later in [task, reordered] {
@@ -4472,7 +4472,7 @@ mod tests {
     /// of what is written is taken, and a part left to `...` is left
     /// whether `...` names it or not: `...` and `... ?r` rank the same. A
     /// tie of rules about syntax that are no concepts is refused at a
-    /// premise, as it is elsewhere; concepts whose labels fit are each
+    /// premise, as it is elsewhere; concepts whose parameter names fit are each
     /// read, as the design has it.
     #[test]
     fn it_takes_the_rule_that_names_the_most_however_the_rest_is_written() {
@@ -4512,7 +4512,7 @@ mod tests {
         );
     }
 
-    /// Where the labels written fit several definitions, a read is of
+    /// Where the parameter names written fit several definitions, a read is of
     /// every one of them: the rule is expanded once a definition, and a
     /// form that recurs in it is the same definition's each time.
     #[test]
@@ -4522,7 +4522,7 @@ mod tests {
         let rules = expanded(both, "(select (todo ?t title: ?x ...))").unwrap();
         assert_eq!(rules.len(), 2, "{rules:?}");
         for (rule, domain) in rules.iter().zip(["xyz.todo", "xyz.note"]) {
-            // The labels come in their own order, so the field the
+            // The parameter names come in their own order, so the field the
             // query left out stands before or after the one it named.
             assert!(
                 rule.starts_with(&format!("(rule (report ({domain} ?t "))
@@ -4531,7 +4531,7 @@ mod tests {
             );
             assert!(rule.contains(&format!(")) ({domain} ?t ")), "{rule}");
         }
-        // A write says every field, so the labels written are one
+        // A write says every field, so the parameter names written are one
         // definition's signature.
         assert_eq!(
             expanded(both, r#"(assert (todo todo:1 title: "x" pinned: true))"#).unwrap(),
@@ -4574,7 +4574,7 @@ mod tests {
             read("(xyz.list/task of: ?l is: ?i as: :entity cardinality: :many)"),
             "(xyz.list ?l task: (:many (:entity ?i)))"
         );
-        // The entity with no label, as any primary may be written.
+        // The entity with no parameter name, as any primary may be written.
         assert_eq!(
             read("(xyz.todo/title ?i is: ?t as: :text cardinality: :one)"),
             "(xyz.todo ?i title: (:one (:text ?t)))"
@@ -4623,7 +4623,7 @@ mod tests {
     }
 
     /// What a line does not say as a line is refused, each with what
-    /// it is: a layer is a keyword or a variable.
+    /// it is: a layer is a label or a variable.
     #[test]
     fn it_refuses_a_line_that_is_not_one() {
         let refused = |line: &str, why: &str| {
@@ -4635,14 +4635,17 @@ mod tests {
         };
         refused("(xyz.todo/title of: ?i)", "says no value");
         refused("(xyz.todo/title ?i ?t ?u)", "needs its entity");
-        // Beside a type, the two terms are labelled.
+        // Beside a type, the two terms are named.
         refused(
             "(xyz.todo/title ?i ?t as: :text)",
-            "has 2 parts with no label",
+            "has 2 parts with no parameter name",
         );
         refused("(xyz.todo/title is: ?t)", "needs its entity");
-        // Two parts with no label are refused where the text is read.
-        refused("(xyz.todo/title ?i ?j is: ?t)", "has 2 parts with no label");
+        // Two parts with no parameter name are refused where the text is read.
+        refused(
+            "(xyz.todo/title ?i ?j is: ?t)",
+            "has 2 parts with no parameter name",
+        );
         refused("(xyz.todo/title of: ?i is: ?t as: :words)", "is not a type");
         refused("(xyz.todo/title of: ?i is: ?t as: [])", "is not a type");
         refused(
@@ -4748,7 +4751,7 @@ mod tests {
             assert!(!read.is_empty());
             assert_eq!(read, expanded("", labelled).unwrap(), "{unlabeled}");
         }
-        // A line of a concept says its cardinality, a labelled part, so
+        // A line of a concept says its cardinality, a named part, so
         // there it is written with `of:` and `is:`: the two unlabeled
         // terms are refused, saying what to write.
         let unlabeled = expanded(
@@ -4796,7 +4799,7 @@ mod tests {
     /// An attribute named under a declared concept is in that concept's
     /// domain: a relation of its own, concluded and read under the one
     /// name. Unlabeled it is the entity and a value under `is:`; with
-    /// labels, the fields they name. A concept's own name, `todo/add`
+    /// parameter names, the fields they name. A concept's own name, `todo/add`
     /// declared, is the concept and not an attribute of `todo`.
     #[test]
     fn it_reads_a_derived_attribute_in_its_concepts_domain() {
@@ -4829,7 +4832,7 @@ mod tests {
                 "(rule (report ({open} list:home is: ?n)) ({open} list:home is: ?n))"
             )]
         );
-        // With labels, it concludes the fields they name.
+        // With parameter names, it concludes the fields they name.
         let labelled = expanded(
             lists,
             "(rule (list/count ?l status: ?s count: (count ?t))
@@ -4890,7 +4893,7 @@ mod tests {
     }
 
     /// Two definitions of one concept, which call its field by other
-    /// names. An application that writes no label is the same read
+    /// names. An application that writes no parameter name is the same read
     /// through either, so nothing is chosen and the rule is one.
     #[test]
     fn it_reads_one_concept_once_however_many_names_its_fields_have() {
@@ -5208,7 +5211,7 @@ mod tests {
     /// the notation defines: every word the sources apply as a form,
     /// `applies() == Some("…")` and its kin, every word of the primitive forms'
     /// tables and every macro the prelude defines is in it, and every
-    /// word in it is one of those. A match on a keyword, `:command` or
+    /// word in it is one of those. A match on a label, `:command` or
     /// `:float`, is not on what is applied, and is not read. It reads the
     /// crate's sources outside their tests, embedded when it is built, so
     /// it runs wherever its binary does, an archive or wasm, and fails
@@ -5352,9 +5355,9 @@ mod tests {
 
     /// A rule about syntax a document writes whose template is a read
     /// is a concept under the signature its pattern is written with, so
-    /// a concept of the same name and other labels stands beside it, in
-    /// either order and across documents, and a use's labels say which
-    /// it is. Under the same labels the later replaces the earlier.
+    /// a concept of the same name and other parameter names stands beside it, in
+    /// either order and across documents, and a use's parameter names say which
+    /// it is. Under the same parameter names the later replaces the earlier.
     #[test]
     fn it_keeps_a_macro_and_a_concept_of_one_name_beside_each_other() {
         let made = "(rule (syntax (xyz.t ?x name: ?n)) (expand (m ?x ?n)))";

@@ -106,8 +106,8 @@ async fn it_derives_a_domain_through_a_line() -> Result<()> {
     Ok(())
 }
 
-/// `as:` types a derived attribute's labelled fields by name, a map of
-/// label to type, where a keyword types the value under `is:`.
+/// `as:` types a derived attribute's named fields by name, a map of
+/// parameter name to type, where a label types the value under `is:`.
 #[dialog_common::test]
 async fn it_types_a_derived_attributes_labelled_fields() -> Result<()> {
     let mut notebook = Notebook::open().await?;

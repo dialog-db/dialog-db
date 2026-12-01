@@ -394,7 +394,7 @@ async fn the_card_through_its_changes(how: How) -> Result<Vec<Vec<Patch>>> {
     )
     .await?;
     let added = card_of.step(&notebook).await?;
-    // A keyword's value is the entity of its name: `:open` is `open:`.
+    // A label's value is the entity of its name: `:open` is `open:`.
     assert_eq!(
         added,
         [Patch::Insert {
@@ -1379,7 +1379,7 @@ async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
 }
 
 /// The source of a query not found names each field of the concept,
-/// whatever the fields are labelled: a field labelled `key` beside the
+/// whatever the fields are labelled: a field named `key` beside the
 /// field that holds a collection's key is shown with its own value.
 #[dialog_common::test]
 async fn it_shows_a_field_labelled_key_beside_a_collections_key_apart() -> Result<()> {

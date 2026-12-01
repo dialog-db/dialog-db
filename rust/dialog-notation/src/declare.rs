@@ -43,7 +43,7 @@ pub struct Concept {
     pub command: bool,
     /// The variable its head names the entity by, for a concept.
     pub entity: Option<String>,
-    /// Its head's fields, by label, each with its variable.
+    /// Its head's fields, by parameter name, each with its variable.
     pub fields: Vec<(String, Syntax)>,
     /// Its lines, in the order written.
     pub lines: Vec<Line>,
@@ -61,7 +61,7 @@ pub struct Line {
     pub of: Syntax,
     /// What it is: `is:`.
     pub is: Syntax,
-    /// `as:`, as written: a type's keyword, or a variant's cases.
+    /// `as:`, as written: a type's label, or a variant's cases.
     pub kind: Option<Syntax>,
     /// The attribute's cardinality, `one` or `many`, as Dialog-DB reads
     /// it. A line of a concept or a command always writes
@@ -70,14 +70,14 @@ pub struct Line {
     /// and is `many`, since such a read takes every claim.
     /// None only where the line does not compile.
     pub cardinality: Option<String>,
-    /// `in:`, the layer: a keyword's name, `control` for `:control`, or
+    /// `in:`, the layer: a label's name, `control` for `:control`, or
     /// a variable as written, `?layer`.
     pub layer: Option<String>,
     /// The key, where the line is over a collection.
     pub key: Option<Key>,
     /// What the comment right above the line says.
     pub description: Option<String>,
-    /// The label the concept's head gives the line's value, `title` for
+    /// The parameter name the concept's head gives the line's value, `title` for
     /// `(todo ?t title: ?x)` over `(xyz.todo/title of: ?t is: ?x)`: the
     /// name a field goes by. None where the value is no head field.
     pub label: Option<String>,
@@ -93,7 +93,7 @@ pub struct Key {
     pub term: Syntax,
     /// What a key is, `by:`: `name` or `position`.
     pub by: String,
-    /// The label of the head field that holds the key, `key:` of
+    /// The parameter name of the head field that holds the key, `key:` of
     /// `(notebook/blocks ?n key: ?k block: ?b)`: the field whose variable
     /// stands in the line's attribute name. `None` where the key is a
     /// constant of the line itself.
@@ -247,7 +247,7 @@ pub(crate) fn concept(
         }
         lines.extend(these);
     }
-    // The label the head gives each line's value and key: each a field of
+    // The parameter name the head gives each line's value and key: each a field of
     // the head, the key the one whose variable the line's name holds.
     let labelled = |term: &Syntax| {
         head_operand.terms.iter().find_map(|(label, field)| {
@@ -258,7 +258,7 @@ pub(crate) fn concept(
                 },
                 _ => field,
             };
-            // A field an elector chooses is labelled as the value it
+            // A field an elector chooses is named as the value it
             // chooses from.
             let value = crate::expand::elected(value).map_or(value, |(_, inner)| inner);
             (value == term && matches!(term, Syntax::Variable(_))).then(|| label.clone())

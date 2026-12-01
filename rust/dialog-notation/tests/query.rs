@@ -230,8 +230,8 @@ async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
     Ok(())
 }
 
-/// Two concepts of one name and other labels stand side by side, and a
-/// use finds the one its labels fit, whichever is declared first: a
+/// Two concepts of one name and other parameter names stand side by side, and a
+/// use finds the one its parameter names fit, whichever is declared first: a
 /// collection of entries under one, a plain field under the other. No
 /// refusal names a variable the compiler made.
 #[dialog_common::test]
@@ -713,7 +713,7 @@ async fn it_folds_a_collected_entry_keeping_its_key_beside_its_value() -> Result
 }
 
 /// Items whose tags are read through two definitions of `item/tag`, one
-/// of the tag attribute and one of the label attribute.
+/// of the tag attribute and one of the parameter name attribute.
 const LABELLED: &str = r#"
     (concept (item ?t title: ?title)
       (xyz.item/title of: ?t is: ?title as: :text cardinality: :one))
