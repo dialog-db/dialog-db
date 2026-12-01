@@ -13,7 +13,7 @@
 //! its layers (a fresh instance every time), so the per-instance plan
 //! map on `ConceptRules` is cold on each query. A shared [`PlanCache`]
 //! — keyed on the rule's content-addressed identity
-//! ([`DeductiveRule::try_this`]), which is stable across re-assembly —
+//! ([`DeductiveRule::compiled_identity`]), which is stable across re-assembly —
 //! carries the planned [`Conjunction`] across queries, so the expensive
 //! part (planning) is paid once per `(rule, adornment)`.
 //!
@@ -29,7 +29,7 @@
 //!
 //! # Why content addressing makes this correct
 //!
-//! The key is `(rule.try_this(), adornment)`. `try_this()` is a content
+//! The key is `(rule.compiled_identity(), adornment)`, a content
 //! hash of the rule body, so a cached [`Conjunction`] is *never* stale:
 //! a different rule body is a different key. Entries are only ever
 //! evicted to bound memory, never for correctness — eviction just
@@ -141,7 +141,7 @@ impl PlanCache {
     ///
     /// A rule with no content-addressed identity (the implicit rule, or
     /// any rule built from raw attribute queries — see
-    /// [`DeductiveRule::try_this`]) is planned directly and never cached:
+    /// [`DeductiveRule::compiled_identity`]) is planned directly and never cached:
     /// such a rule has no stable key, and it is cheap to plan anyway.
     pub(crate) fn get_or_plan<F>(
         &self,
@@ -152,7 +152,7 @@ impl PlanCache {
     where
         F: FnOnce() -> Conjunction,
     {
-        let Some(identity) = rule.try_this() else {
+        let Some(identity) = rule.compiled_identity() else {
             return plan();
         };
         let key = (identity, rule.spelling(), adornment);

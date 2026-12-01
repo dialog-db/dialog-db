@@ -214,7 +214,9 @@ pub struct AnalyzedRule {
     pub authored: Option<Arc<Authored>>,
     /// The rule's canonical spelling (see
     /// [`canonical`](crate::rule::canonical)), which its identity
-    /// hashes; `None` for a body the notation cannot express.
+    /// hashes, when it was taken as the rule compiled: a rule its writer
+    /// compiles. `None` for a rule the engine writes for itself, which takes
+    /// its spelling on first ask (`DeductiveRule::canonical_spelling`).
     pub canonical: Option<Arc<Identity>>,
 }
 
