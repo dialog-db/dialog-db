@@ -209,14 +209,13 @@ async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
     Ok(())
 }
 
-/// The bounds cannot be the query's own parameters, given by the one who
-/// asks: a parameter that is only compared is bound by no premise, and
-/// the rule a layer compiles to concludes it.
+/// The bounds are the query's own parameters, given by the one who asks
+/// (spike finding 2, refused until 2026-12-01): a head label the body
+/// only compares is bound by the ask's constant, as any query's is.
 #[dialog_common::test]
-async fn it_refuses_bounds_that_are_only_compared() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, PAGED).await?;
-    let refused = notebook
+async fn it_takes_bounds_as_the_querys_own_parameters() -> Result<()> {
+    let mut notebook = opened().await?;
+    let (span, diagnostics) = notebook
         .submit(
             r#"(query (list/span ?l from: ?lo to: ?hi is: ?span)
                  (list/item ?r list: ?l key: ?k view: ?v)
@@ -225,11 +224,11 @@ async fn it_refuses_bounds_that_are_only_compared() -> Result<()> {
                  (view ?span [:li ?k]))
                (select (list/span list:todos from: "b" to: "d" is: ?s))"#,
         )
-        .await;
-    assert!(
-        matches!(&refused, Err(error) if format!("{error:#}").contains("do not bind what its head concludes under ?lo")),
-        "{refused:?}"
-    );
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    let mut span = span;
+    span.sort();
+    assert_eq!(span, [r#"[:li "b"]"#, r#"[:li "c"]"#]);
     Ok(())
 }
 
@@ -287,13 +286,15 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
     let mut reader = stack.subscribe(query.select.clone());
     stack.settle(&notebook.operator).await?;
     reader.poll();
+    // A row is reported under the window, its values together, the
+    // member among them.
     let members = |results: &[_]| {
         ["todo:a", "todo:b", "todo:c", "todo:d"]
             .into_iter()
             .filter(|member| {
                 results
                     .iter()
-                    .any(|row| format!("{row:?}").contains(&format!("this: Held({member})")))
+                    .any(|row| format!("{row:?}").contains(&format!("Entity({member})")))
             })
             .collect::<Vec<_>>()
     };

@@ -549,10 +549,12 @@ async fn it_reads_the_union_of_a_called_querys_definitions() -> Result<()> {
     Ok(())
 }
 
-/// (d), a view: a view whose query has two definitions is refused as
-/// not laid out yet, never answered by one of them.
+/// (d), a view: a view whose query has two definitions is laid out from
+/// the one whose head answers the ask, and an ask that leaves the choice
+/// open is refused naming the term that would choose: a place holds one
+/// template (`tests/display.rs` has the rest).
 #[dialog_common::test]
-async fn it_refuses_a_view_of_a_query_of_two_definitions() -> Result<()> {
+async fn it_lays_out_a_view_of_two_definitions_from_the_one_the_ask_answers() -> Result<()> {
     let mut notebook = holding(
         r#"
         (query (thing/shown ?x is: ?v display: :tui)
@@ -564,12 +566,20 @@ async fn it_refuses_a_view_of_a_query_of_two_definitions() -> Result<()> {
         "#,
     )
     .await?;
-    let refused = notebook
+    let shown = notebook
         .submit("(select (thing/shown ?x is: ?v display: :tui))")
+        .await?
+        .0;
+    assert!(
+        !shown.is_empty() && shown.iter().all(|row| row.starts_with("[:p ")),
+        "{shown:?}"
+    );
+    let refused = notebook
+        .submit("(select (thing/shown ?x is: ?v))")
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
-        matches!(&refused, Err(Ok(Error::Unsupported(why))) if why.contains("more than one definition")),
+        matches!(&refused, Err(Ok(Error::Ambiguous(_, why))) if why.contains("display:")),
         "{refused:?}"
     );
     Ok(())
