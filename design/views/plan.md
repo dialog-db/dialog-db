@@ -145,8 +145,20 @@ per target. No step is built yet.
   view is written per facet, `ui` for HTML and `tui` for a terminal;
   within a facet, the notation and the mount layer carry its tags and
   attributes and check them against no list, and that facet's renderer
-  gives them meaning. How the notation says a facet is one decision,
-  open: [facets](facets.md). Today
+  gives them meaning. How the notation says a facet: decided late on
+  2026-12-01, option B ([facets](facets.md)).
+- **Order after the adapter, 2026-12-01 (late):**
+  - facets, option B: a `facet:` term on `view` and a template per
+    facet; `Plan::of(tree, facet)`; `select` and `watch` take a facet; a
+    collected query that lacks the facet is refused at check time;
+  - the policy move: the HTML lists leave `view/markup.rs` for the `ui`
+    renderer, behind a policy trait the template reader consults
+    wherever it reads a template;
+  - listing a concept's views by facet waits on definitions as facts.
+
+  Facet names are open, and there is no fallback between facets.
+  Whether a `view` with no facet is `ui` is proposed and waits on the
+  maintainer. Today
   the template reader does refuse against fixed sets (`ELEMENTS`,
   `SCRIPTED`, `URLS` in `view/markup.rs`), and the checker and the plan
   read through it ([claims](claims.md)). Moving those refusals out is

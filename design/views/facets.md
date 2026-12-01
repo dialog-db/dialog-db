@@ -132,3 +132,93 @@ describe the facet's template that is mounted.
   as tags are?
 - **The default.** What is the facet of a view written without one?
 - **Fallback.** May a `tui` renderer fall back to `ui`?
+
+## Decided, 2026-12-01 (late)
+
+The maintainer, relayed:
+
+- "I imagined views as queries and you could have many named ones
+  consequently you could have ones named tui or something like that
+  which is not exactly tonk shaped but close. Point is you discover what
+  views exist for which concept allowing us to list them etc.. I am ok
+  with option B to unblock tui although I don't actually know what
+  option B is here."
+- On the safety rules: "I would imagine renderrer chooses what to accept
+  and what to reject".
+
+So:
+
+- **Option B goes ahead, to unblock `tui`:**
+  - a `facet:` term on `view`, with one view per facet in a query;
+  - `Plan::of(tree, facet)`, and `select` and `watch` take a facet;
+  - collecting a query takes the same facet's template;
+  - a view tree that collects a query with no template for that facet
+    is refused at check time.
+- **Facet names are open.** `ui` and `tui` are two of them; the
+  notation keeps no list.
+- **No fallback** from one facet to another.
+- **A view written with no `facet:`.** The rule is proposed here, for
+  the maintainer to confirm: it is the facet `ui`. Every view written
+  so far, the tonk port's included, is HTML, and tonk's own default
+  facet is `ui`. So nothing written changes meaning. The other
+  candidate is to refuse a `view` with no facet, which makes every
+  view written so far fail.
+- **The safety rules leave the notation.** Each renderer decides what
+  it accepts. This is how it is built, so that no template is ever read
+  unchecked:
+  - The notation, behind `markup`, holds a small policy trait with no
+    HTML in it. The template reader consults the policy of the
+    template's facet wherever a template is read: check and plan. An
+    author is still refused while writing, and a reading replica still
+    refuses an unsafe synced view before it mounts.
+  - The `ui` policy is exactly today's rules (`ELEMENTS`, `RESERVED`,
+    `SCRIPTED`, `safe`, `URLS`, `SCHEMES`, `srcset`). It moves beside
+    the HTML applier, with its five tests.
+  - A facet with no policy supplied accepts any name. The exception is
+    `ui`: reading a `ui` template with no policy supplied is a typed
+    error, not acceptance.
+  - The shape checks (`settable`, the `:on/` syntax) stay in the
+    notation.
+
+## What B does not answer: listing a concept's views
+
+The maintainer's point is discovery: which views exist, for which
+concept, with which facets, so they can be listed. B says where a facet
+is written. It does not make the answer queryable.
+
+**How it is answered.** A query over the stored definitions, of the
+shape `(view-of ?query concept: ?c facet: ?f)`. Its rows are each query
+that has a view, the concept it answers over, and each facet it has a
+template for. A renderer, or a tool, lists the views of `todo` under
+`tui` by asking it.
+
+**What it needs from definitions as facts, on the notation side:**
+
+1. **Definitions are facts on the branch.** Decided in
+   `design/macros/design-boundary.md` (step 4, "Definitions written as
+   facts"), and not built: the analyzer holds definitions in memory,
+   and the driver writes none (gaps row 58,
+   `design/macros/design-pipeline.md`). The plan it cites,
+   `definitions-plan.md`, is not in this repository.
+2. **A query's views are stored as data, not only as its text:** for
+   each `(view ?x template facet: f)`, the facet, kept beside the
+   query's definition. Without it, listing means re-analyzing every
+   stored query.
+3. **The concept a view answers over.** Today a query names no concept.
+   Its entity is read through its conditions:
+   `(todo ?t title: ?title)` reads `?t` as a `todo`. Listing "views of
+   `todo`" needs that concept recorded at definition time. Two ways:
+   - inferred: the concept of the first condition that reads the head's
+     entity;
+   - written by the author.
+
+   The inferred concept is ambiguous for a query whose entity is read
+   through two concepts, and for a query of no entity
+   (`notebook/directory`). Which way is open.
+
+**Missing today:** all three. Until (1) exists, a listing can only be
+answered by an analyzer over the documents it was given, which does not
+follow the branch (`design-pipeline.md`, "What a real
+`notation/analyze` needs"). B is built so that it adds (2)'s data to the
+analyzed definition: the facets of a query's views are known after
+analysis, ready to be written once definitions are facts.
