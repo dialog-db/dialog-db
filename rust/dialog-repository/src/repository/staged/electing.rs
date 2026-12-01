@@ -116,6 +116,39 @@ mod tests {
         (the.parse().expect("attribute"), of.parse().expect("entity"))
     }
 
+    /// A read bounded below an attribute finds the cells whose attribute
+    /// sorts below the bound, and not the cell at it.
+    #[dialog_common::test]
+    fn it_finds_the_cells_below_an_attribute() {
+        let mut cells = ElectingCells::default();
+        for (the, of) in [
+            cell("person/age", "id:a"),
+            cell("person/name", "id:a"),
+            cell("person/role", "id:a"),
+            cell("person/age", "id:b"),
+        ] {
+            assert!(cells.insert(&the, &of));
+        }
+        let within = |selector: Selector<Constrained>| {
+            let mut found = cells.within(&selector);
+            found.sort();
+            found
+        };
+        let (_, of) = cell("person/age", "id:a");
+        assert_eq!(
+            within(Selector::new().of(of).the_less_than("person/role")),
+            vec![cell("person/age", "id:a"), cell("person/name", "id:a")]
+        );
+        assert_eq!(
+            within(
+                Selector::new()
+                    .the_starting_with("person/")
+                    .the_less_than("person/name")
+            ),
+            vec![cell("person/age", "id:a"), cell("person/age", "id:b")]
+        );
+    }
+
     /// A read bounded on the attribute, its prefix, its name or its
     /// shape, on the entity or its prefix, or on nothing, finds the
     /// cells within its bounds; a bound on the value finds them all.

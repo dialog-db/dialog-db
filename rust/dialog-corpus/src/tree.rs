@@ -2356,6 +2356,9 @@ mod range_tests {
 }
 
 #[cfg(test)]
+mod attribute_below_tests;
+
+#[cfg(test)]
 mod number_band_tests;
 
 #[cfg(test)]

@@ -1163,6 +1163,59 @@ mod tests {
         line.scan(&selector).into_iter().map(|f| f.is).collect()
     }
 
+    /// An in-memory line reads a bound below an attribute as a tree does:
+    /// under one entity, the facts whose attribute sorts below the bound,
+    /// without the one at it; with no entity, the attribute index below it.
+    #[dialog_common::test]
+    fn it_scans_below_an_attribute_as_a_tree_does() -> anyhow::Result<()> {
+        let line = Ephemeral::new();
+        for (of, the_, is) in [
+            ("id:a", "chat.channel/name", "general"),
+            ("id:a", "chat.channel.log/n1", "one"),
+            ("id:a", "chat.channel.log/n2", "two"),
+            ("id:a", "chat.channel.log/n3", "three"),
+            ("id:a", "chat.channel.zone/n2", "zone"),
+            ("id:b", "chat.channel.log/n2", "other"),
+        ] {
+            line.assert(claim(of, the_, is))?;
+        }
+        let read = |selector: Selector<Constrained>| -> Vec<String> {
+            line.scan(&selector)
+                .into_iter()
+                .map(|fact| format!("{} {}", fact.of, fact.the))
+                .collect()
+        };
+        let of =
+            || -> anyhow::Result<Selector<Constrained>> { Ok(Selector::new().of("id:a".parse()?)) };
+        assert_eq!(
+            read(
+                of()?
+                    .with_domain(&"chat.channel.log".parse()?)
+                    .the_less_than("chat.channel.log/n3")
+            ),
+            vec!["id:a chat.channel.log/n1", "id:a chat.channel.log/n2"]
+        );
+        assert_eq!(
+            read(of()?.the_less_than("chat.channel.log/n2")),
+            vec!["id:a chat.channel.log/n1"]
+        );
+        let mut indexed = read(
+            Selector::new()
+                .the_starting_with("chat.channel.log/")
+                .the_less_than("chat.channel.log/n3"),
+        );
+        indexed.sort();
+        assert_eq!(
+            indexed,
+            vec![
+                "id:a chat.channel.log/n1",
+                "id:a chat.channel.log/n2",
+                "id:b chat.channel.log/n2"
+            ]
+        );
+        Ok(())
+    }
+
     #[dialog_common::test]
     fn it_asserts_idempotently_and_succeeds_per_cell() {
         let line = Ephemeral::new();
