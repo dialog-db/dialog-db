@@ -788,3 +788,58 @@ async fn it_fails_a_query_whose_reader_leaves_an_output_out() -> Result<()> {
     );
     Ok(())
 }
+
+/// A premise query gives the bindings each of its rows was realized
+/// from, so a standing fold can fold over it: each selected variable
+/// bound to its value, one the row binds to no value (an optional field
+/// the entity has no claim of) bound absent, and the `this` variable to
+/// the row's entity. It says it binds exactly those.
+#[dialog_common::test]
+async fn it_gives_the_bindings_of_a_premise_row() -> Result<()> {
+    use dialog_query::Application as _;
+    use dialog_query::selection::Binding;
+    use dialog_query::types::Any;
+
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let a: Entity = "id:a".parse()?;
+    write(&branch, &session, the!("note/text"), &a, "hello").await?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    terms.insert("tag".into(), Term::var("tag"));
+    let note = Premise::Assert(Proposition::Concept(ConceptQuery {
+        predicate: serde_json::from_value(serde_json::json!({
+            "with": {
+                "text": { "the": "note/text", "as": "text:" },
+                "tag": { "the": "note/tag", "as": "text:", "optional": true }
+            }
+        }))?,
+        terms,
+    }));
+    let query = PremiseQuery::new(vec![note], ["text", "tag"])?.this("this")?;
+    assert_eq!(query.binds(), Some(vec!["text", "tag", "this"]));
+    let rows = branch
+        .query()
+        .select(query.clone())
+        .perform(&session)
+        .try_vec()
+        .await?;
+    let [row] = rows.as_slice() else {
+        anyhow::bail!("one row, got {rows:?}");
+    };
+    let bindings = query
+        .bindings(row)
+        .ok_or_else(|| anyhow::anyhow!("a premise row gives its bindings"))?;
+    assert_eq!(
+        bindings.lookup(&Term::<Any>::var("text"))?,
+        Binding::Present(text("hello"))
+    );
+    assert_eq!(bindings.lookup(&Term::<Any>::var("tag"))?, Binding::Absent);
+    assert_eq!(
+        bindings.lookup(&Term::<Any>::var("this"))?,
+        Binding::Present(Value::Entity(a))
+    );
+    Ok(())
+}
