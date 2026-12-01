@@ -59,6 +59,72 @@ through browser URL rules lowercased some and refused others.
   does not see facts about, or holding, such labels that this release
   wrote.
 
+### A rule body in format 4 or 5 holding a key this release does not know is undecodable
+
+[#936](https://github.com/dialog-db/dialog-db/pull/936), fixes [#918](https://github.com/dialog-db/dialog-db/issues/918)
+
+A stored rule body was read by decoders that skip a key they do not
+know, so a body holding one ran as the rule without the key, under the
+same entity: a key a later release or another implementation gave a
+meaning was dropped, and the rule answered something else with nothing
+said. A body in a format this release writes, 4 or 5, is now read
+strictly. A key anywhere in it that this release does not know refuses
+it as `Undecodable`, the key named: beside the rule, in its head, in a
+head field, in a premise, in a concept premise's concept or field, in a
+binding of a field the concept does not have, or in a term. A body in
+an earlier format is read as the release that wrote it read it.
+
+What this changes for you:
+
+- `DeductiveRule::read`, `InductiveRule::read` and every path that
+  reads a stored body (a branch's rules, a commit's judgment, the rule
+  cache) refuse a format 4 or 5 body holding an unknown key with
+  `BodyError::Undecodable`, whose reason names the key, the format and
+  the path to the key. Such a body is inert where it is read, answered
+  under `dialog.rule/error`, and refused at commit.
+- A format 3 or earlier body reads as it did: a key in a struct is
+  dropped, and a binding of a name its concept does not have is read
+  as absent, as #932 reads it.
+- A rule written through the notation or the API is not affected: only
+  stored bodies are read strictly.
+- New dependency: `serde_ignored`, which reports the keys a decode
+  skipped.
+
+Why: a body whose meaning this release cannot read in full should not
+run as another rule. The format number guards a change a writer stamps;
+this guards one it did not.
+
+### A comparison with a constant narrows a concept's scan whatever order the rule lists its premises in
+
+Fixes what [#924](https://github.com/dialog-db/dialog-db/pull/924)
+shipped.
+
+#924's narrowing took effect only when the rule's stored premise order
+happened to put the ranged concept first. With nothing bound, the ranged
+concept and the one beside it both cost a scan of a whole attribute, and
+the planner took whichever the canonical spelling listed first; that
+order follows the rule's whole encoding, its attribute names and its
+constants included. Listed second, the ranged concept was looked up once
+for each row of the other's whole scan, and its range was never read. A
+concept whose field takes a range that a comparison with a constant
+proves now costs a range scan, so it is planned first. The rows a query
+answers do not change.
+
+What this changes for you:
+
+- A window of 50 positions with constant bounds, over messages that
+  each hold a position and a body, reads 150 rows under every
+  namespace. Before, it read 150 or 1,024 rows over 512 messages, and
+  150 or 20,000 over 10,000, depending on the names of its attributes.
+- A rule that compares nothing with a constant plans as before.
+- The planner cannot see that a rule derives a concept, so a derived
+  field costs as narrowed though no range reaches its rows, as every
+  concept estimate already prices a scan a derived concept lacks; its
+  answers do not change.
+
+Why: whether a window paid for 50 rows or for its whole list should not
+follow the names of its attributes.
+
 ### A credential, site secret or certificate read while another opener saves it is absent or whole
 
 [#929](https://github.com/dialog-db/dialog-db/pull/929)
@@ -2496,6 +2562,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A rule body in format 4 or 5 read strictly: one holding a key this
+  release does not know is `Undecodable`. 0.5.0 wrote format 3, which
+  reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased
+  builds between 0.5.0 and #932 wrote, for a premise leaving an optional
+  field blank, a format 4 or 5 body that still binds the field: it is
+  refused as `Undecodable`, `upgrade_rules` reports it undecodable, and
+  its rule has to be installed again.
 - A credential, site secret or certificate save on the filesystem:
   nothing stored is rewritten and the layout is unchanged. Each file
   holds the same bytes as before; only how it gets there changes. A save

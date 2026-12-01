@@ -11,6 +11,7 @@ pub use crate::formula::query::FormulaQuery;
 use crate::optional::OptionalAttributeQuery;
 pub use crate::premise::{Negation, Premise};
 pub use crate::resolver::ResolverQuery;
+use crate::rule::body;
 use crate::term::buffer;
 pub use crate::{Environment, Parameters, Schema};
 use serde::de;
@@ -179,7 +180,7 @@ impl<'de> Deserialize<'de> for Proposition {
             // An object naming a relation → an attribute read.
             serde_json::Value::Object(head) if head.contains_key("the") => {
                 let spelling: attribute::Spelling =
-                    serde_json::from_value(raw).map_err(de::Error::custom)?;
+                    body::from_value(raw).map_err(de::Error::custom)?;
                 Ok(match spelling.read() {
                     attribute::Read::Scan(query) => Proposition::Attribute(Box::new(query)),
                     attribute::Read::Optional(query) => {
@@ -189,7 +190,7 @@ impl<'de> Deserialize<'de> for Proposition {
             }
             // Object → concept query
             serde_json::Value::Object(_) => {
-                let cq: ConceptQuery = serde_json::from_value(raw).map_err(de::Error::custom)?;
+                let cq: ConceptQuery = body::from_value(raw).map_err(de::Error::custom)?;
                 Ok(Proposition::Concept(cq))
             }
             // String → Constraint, resolver, or formula. Constraint
@@ -197,13 +198,12 @@ impl<'de> Deserialize<'de> for Proposition {
             // FormulaQuery is the catchall fallback for any other
             // formula name.
             serde_json::Value::String(_) => {
-                if let Ok(constraint) = serde_json::from_value::<Constraint>(raw.clone()) {
+                if let Ok(constraint) = body::from_value::<Constraint>(raw.clone()) {
                     Ok(Proposition::Constraint(constraint))
-                } else if let Ok(pq) = serde_json::from_value::<ResolverQuery>(raw.clone()) {
+                } else if let Ok(pq) = body::from_value::<ResolverQuery>(raw.clone()) {
                     Ok(Proposition::Resolver(Box::new(pq)))
                 } else {
-                    let fq: FormulaQuery =
-                        serde_json::from_value(raw).map_err(de::Error::custom)?;
+                    let fq: FormulaQuery = body::from_value(raw).map_err(de::Error::custom)?;
                     Ok(Proposition::Formula(fq))
                 }
             }

@@ -24,7 +24,7 @@ use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan};
 use crate::rule::body;
 use crate::rule::deductive::DeductiveRule;
-use crate::schema::CONCEPT_OVERHEAD;
+use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
 use crate::source::SelectRules;
@@ -302,11 +302,17 @@ impl<'de> Deserialize<'de> for ConceptQuery {
         let raw = ConceptQueryIn::deserialize(deserializer)?;
         let mut terms = Parameters::new();
         for (name, Buffered(value)) in raw.terms {
-            // A body an earlier release wrote may bind a name its concept
-            // does not have (see `body::reading_earlier`): it reads nothing,
-            // and is read as absent. An author's premise is refused for one.
-            if body::reading_earlier() && !raw.assert.binds(&name) {
-                continue;
+            // A binding of a name its concept does not have (not its entity,
+            // a field, a field's key or a layer a field reads): a body an
+            // earlier release wrote may hold one, which reads nothing and is
+            // read as absent (see `body::reading_earlier`); in a body in a
+            // format this release writes it is a key it does not know. An
+            // author's premise is refused for one as it compiles.
+            if !raw.assert.binds(&name) {
+                if body::reading_earlier() {
+                    continue;
+                }
+                body::unknown(|| format!("where.{name}"));
             }
             let collection = raw.assert.collections().any(|(field, _)| field == name);
             // An entry object carries `the`/`is` and no `?`, and is
@@ -320,9 +326,9 @@ impl<'de> Deserialize<'de> for ConceptQuery {
                             && (map.contains_key("the") || map.contains_key("is")))
                 });
             let bound: Bound = if entry {
-                serde_json::from_value(value).map_err(D::Error::custom)?
+                body::from_value(value).map_err(D::Error::custom)?
             } else {
-                Bound::Term(serde_json::from_value(value).map_err(D::Error::custom)?)
+                Bound::Term(body::from_value(value).map_err(D::Error::custom)?)
             };
             match bound {
                 Bound::Entry { the, is } => {
@@ -1386,16 +1392,7 @@ impl ConceptQuery {
             let Some(term) = self.terms.get(name) else {
                 continue;
             };
-            if first.contains(term)
-                || field.is_optional()
-                || !term.name().is_some_and(|name| proved.contains(name))
-                || !pushes_interval(term)
-            {
-                continue;
-            }
-            if !matches!(field.pick(), None | Some(Selective::Last))
-                || matches!(field.the(), The::Collection { .. })
-            {
+            if first.contains(term) || !takes_bound(field, term, proved) {
                 continue;
             }
             if let Some(kind) = term.kind() {
@@ -1403,6 +1400,43 @@ impl ConceptQuery {
             }
         }
         bounds
+    }
+
+    /// The estimate of this concept read with its entity and every field
+    /// free, when one of its fields takes a range that a comparison of the
+    /// surrounding rule proved, as [`bounds`](Self::bounds) admits it at
+    /// evaluation: that field's scan reads the range, and each other field
+    /// is looked up for each entity it finds. Without it, the concept costs
+    /// as a scan of a whole attribute, the same as a concept of the same
+    /// shape that nothing narrows, and the planner would order the two by
+    /// the order the rule lists them in.
+    ///
+    /// `None` when the entity or a field is bound, where
+    /// [`estimate`](Self::estimate) leads with what is bound, and when no
+    /// field takes a range. The planner cannot see that a rule derives a
+    /// concept, so a derived field is costed as narrowed though no range
+    /// reaches its rows; its answers are the same.
+    pub(crate) fn narrowed_estimate(
+        &self,
+        env: &Environment,
+        proved: &Environment,
+    ) -> Option<usize> {
+        let bound = |name: &str| self.terms.get(name).is_some_and(|term| term.is_bound(env));
+        if bound("this") || self.predicate.with().iter().any(|(name, _)| bound(name)) {
+            return None;
+        }
+        let (lead, _) = self.predicate.with().iter().find(|(name, field)| {
+            self.terms
+                .get(name)
+                .is_some_and(|term| takes_bound(field, term, proved))
+        })?;
+        let mut total = CONCEPT_OVERHEAD + RANGE_SCAN_COST;
+        for (name, field) in self.predicate.with().iter() {
+            if name != lead {
+                total += field.estimate(true, false);
+            }
+        }
+        Some(total)
     }
 
     /// This query over the concept narrowed to the fields it binds:
@@ -1622,6 +1656,17 @@ where
         }
     }
     Ok(true)
+}
+
+/// Whether the scan of `field`, read through `term`, can take a range that a
+/// comparison proved about `term`'s variable: see
+/// [`ConceptQuery::bounds`] for why each condition holds.
+fn takes_bound(field: &ConceptFieldDescriptor, term: &Term<Any>, proved: &Environment) -> bool {
+    !field.is_optional()
+        && term.name().is_some_and(|name| proved.contains(name))
+        && pushes_interval(term)
+        && matches!(field.pick(), None | Some(Selective::Last))
+        && !matches!(field.the(), The::Collection { .. })
 }
 
 /// The row for `candidate` merged into the caller's `input`, citing the

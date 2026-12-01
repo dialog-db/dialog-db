@@ -487,3 +487,85 @@ fn it_reads_no_stored_concept_application_as_an_attribute_read() {
     assert!(objects > 0, "the fixtures hold concept applications");
     eprintln!("assert objects {objects}, formats {formats:?}");
 }
+
+/// Every fixture body decodes to the rule it decoded to before rule
+/// bodies in the current formats were read strictly: the same entity,
+/// pinned here as read before that change, so the same premises. The two
+/// that are no rule here are refused as they were.
+#[dialog_common::test]
+fn every_fixture_body_decodes_to_the_rule_it_did() {
+    let read: Vec<(String, Option<String>)> = fixture_bodies()
+        .into_iter()
+        .map(|(case, stored)| {
+            let body = as_upgrade_reads(stored);
+            let identity = match DeductiveRule::decode(&body) {
+                Ok(rule) => Some(rule.this().to_string()),
+                Err(_) => InductiveRule::decode(&body)
+                    .ok()
+                    .map(|rule| rule.this().to_string()),
+            };
+            (case, identity)
+        })
+        .collect();
+    let rule = |entity: &str| Some(entity.to_string());
+    assert_eq!(
+        read,
+        vec![
+            (
+                "v0.4.0 flag_from_ranked_state".to_string(),
+                rule("rule:94JUaiAcpDzSkJortocXGZLoA2CkM7ApPYbFbjiDJvgh")
+            ),
+            ("v0.4.0 reach_from_contact".to_string(), None),
+            (
+                "v0.4.0 salary_from_bonus".to_string(),
+                rule("rule:AQgwySYGS7aLmPTjKiBc1Cm4r6aWH6KpKWSuu1aXtoQR")
+            ),
+            (
+                "v0.4.0 state_from_raw".to_string(),
+                rule("rule:heupL2xhfmd2HWURnY7iVr857QeCPfQKGv6Uiu4ExMi")
+            ),
+            (
+                "v0.4.0 tag_from_label".to_string(),
+                rule("rule:5XfxwhrdmyJ9HPAYbiHNbNUq12GzdWf62FrMonRwHbnP")
+            ),
+            (
+                "v0.4.0 tagger".to_string(),
+                rule("rule:FcEXWigaQW2Wq7nbDPX2SqbbifXN3sC9gCn2kMSoqojk")
+            ),
+            (
+                "v0.4.0 top_from_salary".to_string(),
+                rule("rule:3VuykST6nuqM4XAGtTT1sJrYzkYwwiWVsPGNDt19BcQC")
+            ),
+            (
+                "main-120fba8 salary_from_bonus".to_string(),
+                rule("rule:AQgwySYGS7aLmPTjKiBc1Cm4r6aWH6KpKWSuu1aXtoQR")
+            ),
+            (
+                "main-120fba8 tagger".to_string(),
+                rule("rule:AavaF8XYBBkopyeoALVrNzvsp3dtkH7JKKMwbkkxuhez")
+            ),
+            ("main-f8f2655 text-into-integer".to_string(), None),
+            (
+                "v0.5.0-optional optional_bound_again".to_string(),
+                rule("rule:73sYkf7LYWTPtUAsdzLjJjM6UTCuipd8K4KfYq1kku2c")
+            ),
+            (
+                "v0.5.0-optional optional_bound_once".to_string(),
+                rule("rule:9iq69NRVwX7kePq6Rp9HCGKk8VnpT6CK7hrLwGFXayT2")
+            ),
+            (
+                "v0.5.0-optional optional_bound_once_induced".to_string(),
+                rule("rule:CKPqivJ51ZrKh2mhAnxnsudbgMuf1Vhh29BgonsiKvF6")
+            ),
+            (
+                "v0.5.0-optional-blank optional_left_blank".to_string(),
+                rule("rule:9iq69NRVwX7kePq6Rp9HCGKk8VnpT6CK7hrLwGFXayT2")
+            ),
+            (
+                "v0.5.0-optional-blank optional_left_blank_induced".to_string(),
+                rule("rule:CKPqivJ51ZrKh2mhAnxnsudbgMuf1Vhh29BgonsiKvF6")
+            ),
+        ],
+        "every fixture body decodes to the rule it did"
+    );
+}
