@@ -63,12 +63,24 @@ pub struct PremiseQuery {
     types: Arc<TypeEnv>,
     this: Option<String>,
     select: Vec<String>,
-    /// The entity a [restriction](Application::restrict) pins `this` to.
-    pinned: Option<Entity>,
+    /// What a [restriction](Application::restrict) pins: `this` bound to
+    /// one entity, with the plan made for it bound.
+    pinned: Option<Pinned>,
     /// The premises planned with `this` bound: planned by the first
     /// restriction and shared by every other, since each binds the same
     /// variable. `None` inside when they cannot be planned so.
     scoped: Arc<OnceLock<Option<Arc<Conjunction>>>>,
+}
+
+/// A [`PremiseQuery`] restricted to one entity: its `this` variable, the
+/// entity it is bound to, and the premises planned with it bound. The
+/// plan is held with the pin, so a pinned query always runs the plan made
+/// for it.
+#[derive(Clone, Debug)]
+struct Pinned {
+    this: Term<Any>,
+    entity: Entity,
+    plan: Arc<Conjunction>,
 }
 
 impl PremiseQuery {
@@ -113,6 +125,7 @@ impl PremiseQuery {
             return Err(TypeError::UnselectedVariable { variable });
         }
         self.this = Some(variable);
+        self.pinned = None;
         self.scoped = Arc::new(OnceLock::new());
         Ok(self)
     }
@@ -214,16 +227,12 @@ impl Application for PremiseQuery {
         // A restriction seeds every row with `this` bound to its entity and
         // runs the plan made for it bound; the rows are then the
         // unrestricted query's rows about that entity.
-        let pinned = match (&self.this, &self.pinned) {
-            (Some(this), Some(entity)) => Some((
-                Term::<Any>::var(this.as_str()),
-                Value::Entity(entity.clone()),
-            )),
-            _ => None,
-        };
-        let plan = match (&pinned, self.scoped.get()) {
-            (Some(_), Some(Some(scoped))) => scoped.clone(),
-            _ => self.plan.clone(),
+        let (plan, pinned) = match &self.pinned {
+            Some(pinned) => (
+                pinned.plan.clone(),
+                Some((pinned.this.clone(), Value::Entity(pinned.entity.clone()))),
+            ),
+            None => (self.plan.clone(), None),
         };
         let seeded = selection.map(move |row| {
             let mut row = row?;
@@ -245,7 +254,7 @@ impl Application for PremiseQuery {
             return Restriction::Unsupported;
         }
         if let Some(pinned) = &self.pinned {
-            return if pinned == entity {
+            return if &pinned.entity == entity {
                 Restriction::Scoped(self.clone())
             } else {
                 Restriction::Unaffected
@@ -259,11 +268,15 @@ impl Application for PremiseQuery {
                 .ok()
                 .map(Arc::new)
         });
-        if scoped.is_none() {
+        let Some(plan) = scoped.clone() else {
             return Restriction::Unsupported;
-        }
+        };
         let mut restricted = self.clone();
-        restricted.pinned = Some(entity.clone());
+        restricted.pinned = Some(Pinned {
+            this: Term::<Any>::var(this),
+            entity: entity.clone(),
+            plan,
+        });
         Restriction::Scoped(restricted)
     }
 

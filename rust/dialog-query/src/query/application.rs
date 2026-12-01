@@ -87,16 +87,30 @@ impl<'a> Body<'a> {
     /// that entity's rows alone, as for an entity-local rule
     /// ([`AnalyzedRule::is_entity_local`](crate::rule::analyzer::AnalyzedRule::is_entity_local)).
     pub fn is_entity_local(&self) -> bool {
-        let of_head = |term: &Term<Entity>| matches!(term, Term::Variable { name: Some(name), .. } if &**name == self.head);
-        self.premises.iter().all(|premise| match premise {
-            Premise::Assert(Proposition::Attribute(query)) => of_head(query.of()),
-            Premise::Assert(Proposition::OptionalAttribute(query)) => of_head(query.of()),
-            Premise::Assert(Proposition::Constraint(_)) => true,
-            Premise::Assert(Proposition::Formula(_)) => true,
-            Premise::Unless(Negation(Proposition::Attribute(query))) => of_head(query.of()),
-            Premise::Unless(Negation(Proposition::Constraint(_))) => true,
-            _ => false,
-        })
+        self.premises
+            .iter()
+            .all(|premise| about_head(premise, self.head))
+    }
+}
+
+/// Whether `premise` is about the entity the variable `head` binds: an
+/// attribute of it, read, read if present or negated, or a constraint or
+/// formula over what such premises bind. The one test of "about the
+/// head" a body's and a rule's locality are read by
+/// ([`Body::is_entity_local`],
+/// [`AnalyzedRule::is_entity_local`](crate::rule::analyzer::AnalyzedRule::is_entity_local),
+/// and the discovery's widening, which also admits a concept applied to
+/// the head).
+pub(crate) fn about_head(premise: &Premise, head: &str) -> bool {
+    let of_head = |term: &Term<Entity>| matches!(term, Term::Variable { name: Some(name), .. } if &**name == head);
+    match premise {
+        Premise::Assert(Proposition::Attribute(query)) => of_head(query.of()),
+        Premise::Assert(Proposition::OptionalAttribute(query)) => of_head(query.of()),
+        Premise::Assert(Proposition::Constraint(_)) => true,
+        Premise::Assert(Proposition::Formula(_)) => true,
+        Premise::Unless(Negation(Proposition::Attribute(query))) => of_head(query.of()),
+        Premise::Unless(Negation(Proposition::Constraint(_))) => true,
+        _ => false,
     }
 }
 

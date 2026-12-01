@@ -36,6 +36,7 @@ use crate::formula::FormulaQuery;
 use crate::planner::categorize;
 use crate::premise::Negation;
 use crate::proposition::Proposition;
+use crate::query::about_head;
 use crate::reduce::{ReduceEntry, ReduceSpec};
 use crate::resolver::ResolverQuery;
 use crate::rule::RuleKind;
@@ -44,7 +45,7 @@ use crate::rule::types::TypeEnv;
 use crate::supplied::{ANALYZE, READ};
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
-use crate::{Entity, Environment, Premise, Term};
+use crate::{Entity, Environment, Premise};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -288,21 +289,11 @@ impl AnalyzedRule {
     /// premises: its folds read the whole relation, so one entity's
     /// fact change moves its entire group's row.
     pub fn is_entity_local(&self) -> bool {
-        fn of_is_this(term: &Term<Entity>) -> bool {
-            matches!(term, Term::Variable { name: Some(name), .. } if &**name == "this")
-        }
-        if !self.reduce.is_empty() {
-            return false;
-        }
-        self.premises.iter().all(|premise| match premise {
-            Premise::Assert(Proposition::Attribute(query)) => of_is_this(query.of()),
-            Premise::Assert(Proposition::OptionalAttribute(query)) => of_is_this(query.of()),
-            Premise::Assert(Proposition::Constraint(_)) => true,
-            Premise::Assert(Proposition::Formula(_)) => true,
-            Premise::Unless(Negation(Proposition::Attribute(query))) => of_is_this(query.of()),
-            Premise::Unless(Negation(Proposition::Constraint(_))) => true,
-            _ => false,
-        })
+        self.reduce.is_empty()
+            && self
+                .premises
+                .iter()
+                .all(|premise| about_head(premise, "this"))
     }
 }
 
