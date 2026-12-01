@@ -18,6 +18,15 @@ the frame budget, is measured: a single-fact change to a 1,000-row view
 reaches its delta in 36 µs to 984 µs median depending on where the facts
 are held, and under 3.1 ms at p99; the three costs that dominate are the
 durable commit, the durable poll's tree diff, and the per-poll machinery.
+Part 4, the reassessment's three measurements
+([measurements.md](measurements.md)), all fail their bars: a fan-out of
+1,000 heads takes 76 to 87 ms (70 to 90 µs per head); 200 open
+subscriptions take 34 to 196 ms a durable round, 94 to 99% of it the
+unaffected ones; a one-row window move at 10,000 messages takes 202 ms
+durable; a 1,000-node outline edit is a 62 to 69 ms rebuild when DRed
+declines, and DRed's continuation is about N^2.8 (4.5 s at 100 nodes).
+Next: the maintainer orders the list; the commit hand-off moves up beside
+the bound.
 
 ## Datasets
 
@@ -285,6 +294,71 @@ against the frame: the three measurements `dbsp-reassessment.md` named.
 
 **Decision.** Not decided; the bars decide.
 
+## 2026-12-01: Fan-out, measured
+
+**Question.** Does one fact moving N heads cost linearly in N, and where
+does it leave the frame?
+
+**Method.** `ivm_measurements fanout`, 200 timed changes after 20 warm-up,
+three runs per provider, volatile and filesystem interleaved. Harness
+`9e1fae9`.
+
+**Results.** Join: rows read `6N + 3` exactly, about 550 allocations and
+70 to 90 µs per head; N = 1,000 is 76 to 87 ms p50, 106 to 121 ms p99.
+`sum` flat at 53 µs on `session:`; `distinct` linear, 1.9 ms at 1,000.
+Retained 2.5 to 5.3 MB per join subscription. Tables in
+[measurements.md](measurements.md#1-fan-out).
+
+**Decision.** Failure by the bar (session p99 over 16.6 ms at N = 1,000):
+rows-not-heads enters the list. The frame holds about 150 to 200 heads.
+
+Commits: `b609924`.
+
+## 2026-12-01: Open subscriptions, measured
+
+**Question.** With K subscriptions open and a change that moves one, what
+does a poll round cost, and what share is the K-1 unaffected?
+
+**Method.** `ivm_measurements subscriptions`, three mixes (disjoint,
+shared hot attribute, nested folds), K = 10, 50, 200, same runs as above.
+
+**Results.** Durable K = 200 round p50: 34, 71 and 196 ms; unaffected
+share 94 to 99% from K = 50, and the unaffected read 0 rows. `session:`
+fits the frame at K = 200, but a shared hot attribute makes all K-1
+unaffected evaluate (36 µs each). Retained 38, 65 and 272 KB per
+subscription.
+
+**Decision.** Failure by both bars: the commit hand-off moves up.
+
+Commits: `3a07e52`.
+
+## 2026-12-01: Window move and outline, measured
+
+**Question.** What does one move of a fact-bound window cost against a
+constant window re-subscribed, and an insert or delete on a 1,000-node
+outline, with DRed continuing and declining?
+
+**Method.** `ivm_measurements window` (5 warm-up) and `outline`
+(`IVM_OUTLINE=outline-declining`), 200 timed steps, three runs per
+provider. The continued outline at 1,000 nodes did not finish one edit in
+over 10 minutes, so it was measured at 25, 50 and 100 nodes
+(`IVM_NODES`, 200, 20 and 5 steps), with one callgrind profile at 40
+nodes, and the declining outline again at 100 nodes for comparison.
+
+**Results.** Joined move at 10,000: 80,214 rows, 202 to 218 ms durable,
+393 ms `session:`; its first poll reads 20,002. Constant window
+re-subscribed: 2 rows per message, 52 ms at 10,000. Declining outline at
+1,000: 62 to 69 ms per edit, 3,000 rows, the cost of a first poll.
+Continued outline: 89 ms, 0.6 s, 4.5 s at 25, 50, 100 nodes, 2.5N rows,
+allocations 1.0 M, 6.7 M, 49.6 M (about N^2.8); 99% in
+`fixpoint::retract`, 31% re-planning. Declining at 100 nodes: 6 to 7 ms.
+
+**Decision.** Failure on both bars. The bound stays first and covers
+constant bounds too; DRed's continuation cost comes before multi-position
+DRed.
+
+Commits: see the push after this entry.
+
 ## How to reproduce
 
 ```
@@ -297,4 +371,9 @@ cargo run -p dialog-perf --release -- sweep --out-dir <dir>
 cargo run --release -p dialog-perf --example frame_budget -- 200 20 100 1000 10000
 valgrind --tool=callgrind --collect-atstart=no --toggle-collect='frame_budget::measured' \
   target/release/examples/frame_budget profile join session-layer 1000 50
+# the three measurements (fanout, subscriptions, window, outline), per provider
+cargo run --release -p dialog-perf --example ivm_measurements -- fanout 200 20 volatile
+IVM_OUTLINE=outline-declining cargo run --release -p dialog-perf --example ivm_measurements -- outline 200 20 filesystem
+IVM_OUTLINE=outline IVM_NODES=25 cargo run --release -p dialog-perf --example ivm_measurements -- outline 200 5 volatile
+python3 ../research/ivm-audit/results/2026-12-01-measurements/aggregate.py window
 ```

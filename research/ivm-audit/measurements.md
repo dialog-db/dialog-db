@@ -11,6 +11,52 @@ The bar the maintainer set: one user action reaches its change within a
 60 FPS frame (16.6 ms) end to end, and a view, which is several standing
 subscriptions, is cheap per open subscription.
 
+## Summary
+
+Measured on 2026-12-01, `origin/main` at `ba3883f` merged in. One 4-core
+Intel Xeon at 2.10 GHz in a shared cloud container: wall times are
+indicative, and the verdicts lean on the counts (rows read, allocations,
+evaluations), which were identical across three runs and both providers.
+All three measurements fail the bars written before measuring.
+
+What clears the 16.6 ms frame, at p99:
+
+- a fan-out of up to about 100 heads on `session:` (11 ms at 100);
+- a fold with a running value (`sum`) at any N measured (0.1 ms on
+  `session:`, 2 ms poll durable), and `distinct` up to N = 1,000 (3 ms on `session:`, 4.5 ms poll durable);
+- K = 200 open subscriptions on `session:` (0.8 ms disjoint, 2.8 ms
+  nested folds, 11 to 13 ms when they share a hot attribute);
+- nothing in the window or outline measurements above 512 messages or
+  25 nodes.
+
+What does not, and by how much (p50 unless noted):
+
+- **Fan-out:** 70 to 90 µs and 6 rows read per moved head, linear. 1,000
+  heads take 76 to 87 ms (106 to 121 ms p99), 5 to 7 frames. The frame
+  holds about 150 to 200 heads.
+- **Open subscriptions, durable:** each unaffected subscription reads 0
+  rows yet costs 118 to 976 µs for its own tree diff; 94 to 99% of a
+  round from K = 50. K = 200 takes 34 ms (disjoint), 71 ms (shared
+  attribute), 196 ms (nested folds): 2 to 12 frames. On `session:` a
+  shared hot attribute makes all K-1 unaffected subscriptions evaluate.
+- **Window:** a one-row move of `window-joined` at 10,000 messages takes
+  202 to 218 ms durable and 393 ms on `session:` (12 to 24 frames). It
+  reads 80,214 rows, 4 times what the same subscription's first poll
+  reads, so maintaining it costs more than re-evaluating it. The
+  constant-bound window also reads the whole list (2 rows per message,
+  52 ms at 10,000): the bound is not in the scan even when constant.
+- **Outline (1,000-node linked list):** with a second rule that makes DRed
+  decline, every edit is a rebuild at the cost of a first poll, 62 to
+  69 ms (4 frames). Without it, DRed continues the fixpoint at about
+  N^2.8: 89 to 110 ms at 25 nodes, 0.6 s at 50, 4.5 s at 100; 1,000 nodes is
+  unmeasured (over 10 minutes for one edit). Declining is 700× faster than
+  continuing at 100 nodes.
+
+For the reassessment's order: the commit hand-off (item 2) moves up to
+share first place with the bound, rows-not-heads enters, and DRed's
+continuation path, not multi-position DRed, is the recursive gap. See
+[Implications](#implications-for-the-reassessments-ordered-list).
+
 ## Hypotheses and bars, written before measuring
 
 ### 1. Fan-out
@@ -244,10 +290,11 @@ What the counts say:
   they are not evaluated. Yet each costs 118 to 169 µs (disjoint), 211 to
   355 µs (shared attribute) and 435 to 976 µs (nested fold, three inner
   subscriptions each), about 1,300 to 1,900 allocations apiece, and the
-  unaffected share of a round is 94 to 99% from K = 50. The per-subscription
-  cost grows with K here because the tree grows with K (each subscription
-  brings its own 20 rows); the frame budget's 1.6 to 1.8 M instructions
-  per cover-scoped diff is the same cost.
+  unaffected share of a round is 94 to 99% from K = 50. The
+  per-subscription cost grows with K, probably because the tree grows with
+  K (each subscription brings its own 20 rows); that is an inference, not
+  measured apart. The frame budget's 1.6 to 1.8 M instructions per
+  cover-scoped diff is likely the same cost, also not checked here.
 - **`session:`: cheap, except where the instants are matched by
   attribute.** An unaffected disjoint subscription costs 2.1 to 2.3 µs,
   a nested fold 7 to 8 µs. But in the shared-attribute mix every one of
@@ -269,3 +316,226 @@ commit each subscription diffing the tree is too expensive at 50 open
 subscriptions; a commit has to be handed to subscriptions (or diffed
 once per commit and shared), and on `session:` a change has to be
 matched against each cover by key, not by attribute.
+
+### 3. Window move and outline
+
+Two deviations from the reassessment's wording, both from the task as
+given: the smallest window is 512 messages (the perf scenario's size), not
+1,000; and the outline is a linked list of 1,000 nodes (depth 1,000), not a
+tree of depth about 10. The list is the deepest recursion a 1,000-node
+outline can have, so it is the worst case for the fixpoint, not a typical
+one. "Before and after the bound is pushed into the scan" is not measured:
+this task changes no engine code, so only "before" (main) exists.
+
+**Window: a 50-row window moved by one row (`window-joined`), against a
+constant-bound window re-subscribed.** The joined case keeps one
+subscription and moves its bounds, which are facts; "first poll" is that
+subscription's first evaluation. The constant case opens a new
+subscription over a rule with the bounds written in and polls it once per
+step (alternating `start` and `start + 1`), so its poll is a first poll.
+
+| shape | place | provider | messages | write p50 µs | poll p50 µs | poll p99 µs | total p99 µs | first poll µs | rows read | first poll rows | allocs | retained bytes |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| joined | durable | volatile | 512 | 721 | 15,455 (14,252–16,662) | 22,615 (17,433–23,906) | 23,334 | 5,830 | 4,310 | 1,026 | 85,463 | 224,561 |
+| joined | durable | volatile | 10,000 | 740 | 202,183 (194,542–218,310) | 279,121 (270,746–310,170) | 281,396 | 52,805 | 80,214 | 20,002 | 1,036,027 | 224,865 |
+| joined | durable | volatile | 30,000 | 676 | 607,679 (586,816–706,872) | 693,639 (692,392–928,619) | 694,550 | 151,878 | 240,214 | 60,002 | 3,042,949 | 225,269 |
+| joined | durable | filesystem | 512 | 2,752 | 16,008 (14,975–18,524) | 29,545 (22,474–29,665) | 33,189 | 6,677 | 4,310 | 1,026 | 85,460 | 224,561 |
+| joined | durable | filesystem | 10,000 | 3,580 | 217,756 (199,806–225,067) | 323,781 (246,966–390,462) | 327,710 | 61,366 | 80,214 | 20,002 | 1,036,027 | 224,865 |
+| joined | durable | filesystem | 30,000 | 3,181 | 622,317 (585,442–643,800) | 772,183 (692,043–840,904) | 775,585 | 188,986 | 240,214 | 60,002 | 3,042,946 | 225,269 |
+| joined | session | volatile | 512 | 24 | 21,803 (20,946–23,692) | 32,982 (30,387–40,740) | 33,021 | 6,650 | 4,310 | 1,026 | 194,907 | 370,795 |
+| joined | session | volatile | 10,000 | 38 | 393,267 (385,785–440,454) | 498,507 (474,354–580,939) | 498,544 | 101,388 | 80,214 | 20,002 | 3,193,074 | 3,194,347 |
+| joined | session | volatile | 30,000 | 33 | 1,264,138 (1,239,852–1,492,293) | 1,465,364 (1,449,355–1,860,695) | 1,465,400 | 318,365 | 240,214 | 60,002 | 9,513,148 | 8,292,203 |
+| joined | session | filesystem | 10,000 | 38 | 396,785 (376,474–400,474) | 481,800 (455,071–526,586) | 481,854 | 98,170 | 80,214 | 20,002 | 3,193,074 | 3,194,347 |
+| constant, re-subscribed | durable | volatile | 512 | | 2,801 (2,735–3,152) | 4,951 (4,598–5,367) | 4,951 | | 1,024 | | 16,794 | 96,279 |
+| constant, re-subscribed | durable | volatile | 10,000 | | 52,167 (51,961–54,143) | 75,529 (73,723–83,451) | 75,529 | | 20,000 | | 310,992 | 96,343 |
+| constant, re-subscribed | durable | volatile | 30,000 | | 153,961 (153,149–180,275) | 225,730 (197,768–246,107) | 225,730 | | 60,000 | | 931,118 | 96,403 |
+| constant, re-subscribed | durable | filesystem | 10,000 | | 52,533 (51,383–57,955) | 77,951 (74,875–100,137) | 77,951 | | 20,000 | | 310,992 | 96,343 |
+| constant, re-subscribed | session | volatile | 512 | | 4,641 (4,607–5,330) | 6,747 (6,736–9,186) | 6,747 | | 1,024 | | 44,329 | 260,092 |
+| constant, re-subscribed | session | volatile | 10,000 | | 109,273 (108,651–120,190) | 164,014 (151,024–169,949) | 164,014 | | 20,000 | | 850,818 | 3,083,506 |
+| constant, re-subscribed | session | volatile | 30,000 | | 367,663 (349,594–431,063) | 482,716 (413,626–583,957) | 482,716 | | 60,000 | | 2,550,820 | 8,181,220 |
+
+200 timed steps per run (5 warm-up), three runs per provider. The other
+filesystem rows are in the raw files and track volatile within 10% on the
+poll, with identical counts. Every joined step was a maintenance (0
+recomputes) and moved 2 rows (one out of the window, one in); every
+constant step returned the 50 rows of the window.
+
+What the counts say:
+
+- **Both shapes read the whole list on main.** The constant window reads
+  exactly 2 rows per message (1,024 at 512, 20,000 at 10,000, 60,000 at
+  30,000), not about its 50 rows as the hypothesis said. The bound is not
+  pushed into the scan even when it is a constant, so this is not only a
+  gap of the fact-held bound.
+- **Maintaining the joined window costs four first polls.** A one-row move
+  reads `8N + 214` rows (80,214 at 10,000, matching
+  `perf/baseline/window-joined.json` at 30,000), while the same
+  subscription's first poll reads `2N + 2` (20,002), and takes 4 times the
+  first poll's time. Re-evaluating the joined window from scratch on each
+  move would be cheaper than maintaining it; re-subscribing the constant
+  window is cheaper again by a further factor of 1 to 2.
+- **`session:` is slower than durable here, by about 2×,** with the same
+  rows read and 3× the allocations (3.19 M against 1.04 M at 10,000). Not
+  traced; the `session:` path reads the same rows through more layers.
+- **Retained bytes on `session:` grow with the list**, about 280 to 320
+  bytes per message for both shapes (3.1 MB at 10,000, 8.2 MB at 30,000),
+  while durable stays flat at 225 KB (joined) and 96 KB (constant). What
+  holds it is not traced. The constant case's figure is of a subscription
+  dropped after one poll, so it is what one open window costs, not a
+  leak across steps.
+
+**Verdict: failure**, by the bar written before. The joined move at
+10,000 is 202 to 218 ms p50 durable and 393 to 397 ms on `session:`,
+12 to 24 frames. Only 512 messages comes near: 15 to 16 ms p50 durable and
+22 ms on `session:`, over the frame at p99 on every place. The constant
+window re-subscribed misses the frame from 10,000 on as well (52 ms p50).
+The hypothesis had the joined time right in kind and the constant window
+wrong.
+
+**Outline: 1,000 nodes linked by `outline/next`, recursive
+`outline/position`; insert a node in the middle, then delete it.** Two
+rule sets. "Continued" is the position rule alone, which DRed maintains
+by continuing the fixpoint. "Declining" adds a second rule deriving the
+same `outline/position` from two `outline/next` steps; a deletion then
+matches two base premises, DRed declines, and the fixpoint is rebuilt.
+Every step moves `N + 1` rows of the delta (positions after the edit
+point, retracted and asserted, and the inserted node).
+
+| rules | place | provider | nodes | change | poll p50 µs | poll p99 µs | total p99 µs | first poll µs | rows read | first poll rows | allocs | retained bytes |
+|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| declining | durable | volatile | 1,000 | insert | 63,124 (62,836–63,326) | 103,183 (89,237–114,715) | 104,041 | 55,603 | 3,003 | 2,997 | 570,961 | 2,703,585 |
+| declining | durable | volatile | 1,000 | delete | 63,069 (62,934–63,619) | 103,105 (87,466–105,310) | 104,216 | 55,603 | 3,000 | 2,997 | 570,507 | 2,703,585 |
+| declining | durable | filesystem | 1,000 | insert | 69,387 (68,236–75,006) | 110,055 (108,682–112,557) | 117,549 | 63,562 | 3,003 | 2,997 | 570,961 | 2,703,585 |
+| declining | durable | filesystem | 1,000 | delete | 69,204 (68,551–76,261) | 106,918 (104,078–109,893) | 114,176 | 63,562 | 3,000 | 2,997 | 570,507 | 2,703,585 |
+| declining | session | volatile | 1,000 | insert | 61,986 (59,972–62,263) | 91,510 (80,705–104,889) | 91,556 | 60,776 | 3,000 | 2,997 | 567,134 | 2,596,551 |
+| declining | session | volatile | 1,000 | delete | 61,863 (60,293–62,130) | 91,471 (81,605–108,301) | 91,518 | 60,776 | 2,997 | 2,997 | 566,760 | 2,596,551 |
+| declining | session | filesystem | 1,000 | insert | 65,227 (63,219–66,734) | 100,534 (95,892–110,442) | 100,572 | 64,045 | 3,000 | 2,997 | 567,134 | 2,596,551 |
+| declining | session | filesystem | 1,000 | delete | 65,467 (63,367–67,598) | 101,627 (100,924–102,248) | 101,678 | 64,045 | 2,997 | 2,997 | 566,760 | 2,596,551 |
+| continued | durable | volatile | 1,000 | either | unmeasured | | | | | | | |
+| continued | durable | volatile | 25 | insert | 91,543 | 126,272 | | 1,692 | 65 | 25 | 1,031,956 | 96,879 |
+| continued | durable | volatile | 25 | delete | 88,661 | 121,445 | | 1,692 | 62 | 25 | 989,965 | 96,879 |
+| continued | durable | volatile | 50 | insert | 688,747 | 863,600 | | 4,945 | 127 | 50 | 6,748,274 | 184,410 |
+| continued | durable | volatile | 100 | insert | 4,553,460 | 4,679,140 | | 4,520 | 252 | 100 | 49,567,053 | 363,942 |
+| continued | session | volatile | 25 | insert | 97,758 | 147,176 | | 1,572 | 65 | 25 | 1,023,997 | 94,095 |
+| continued | session | volatile | 50 | insert | 644,330 | 972,186 | | 2,014 | 127 | 50 | 6,768,323 | 178,976 |
+| continued | session | volatile | 100 | insert | 4,477,789 | 4,769,886 | | 4,529 | 252 | 100 | 49,646,078 | 353,208 |
+| continued | durable | filesystem | 100 | insert | 4,804,914 | 5,202,585 | | 5,088 | 252 | 100 | 49,567,053 | 363,942 |
+
+The declining rows: 200 timed steps, 20 warm-up, three runs per provider.
+The continued rows are one run each: 200 steps at 25 nodes, 20 at 50, 5 at
+100 (the run time allows no more), so their p99 at 50 and 100 is close to
+a maximum. Deletes and the other filesystem rows are in
+`outline-continued_n*.tsv`; they match within 10%, with identical counts.
+
+What the counts say:
+
+- **The declined delete is a rebuild, and it costs a first poll.** Rows
+  read per edit (2,997 to 3,003) equal the first poll's (2,997), and so
+  does the time (62 to 69 ms against 56 to 64 ms). It is linear in nodes.
+- **The continued fixpoint reads little and does a great deal.** It reads
+  `2.5N` rows per edit (65, 127, 252), about what it moves, as the
+  hypothesis said, but allocations grow by 6.5× and then 7.3× per doubling
+  of N (1.0 M, 6.7 M, 49.6 M), and time by 7× per doubling: about N^2.8.
+  Extrapolated to 1,000 nodes, about 630 times the 100-node cost, tens of
+  minutes per edit. A first try at 1,000 ran for over 10 minutes without
+  finishing one edit, so the 1,000-node row is unmeasured.
+- **Where it goes** (callgrind, one edit pair at 40 nodes, inclusive
+  instructions in
+  [`callgrind-outline-continued-n40.txt`](results/2026-12-01-measurements/callgrind-outline-continued-n40.txt)):
+  99% in `fixpoint::retract`, 87% in `collect_rule_rows`, 32% in
+  `Premise::feasible`, 31% in `Planner::plan`, and 33% in malloc and
+  free. Read from
+  the code: the cascade advances one level of the chain per round, each
+  round checks every suspect row for another derivation by enumerating
+  the rule's rows, and each check plans the rule again. On a chain, levels
+  times suspects times rows is cubic.
+- **The continued path is slower than the declined one everywhere it was
+  measured:** at 100 nodes the declining rules rebuild in 6.0 to 7.1 ms
+  p50 with 58 K allocations and 297 to 303 rows read
+  (`outline-declining_n100_*.tsv`, 200 steps, one run per provider); the
+  continued ones take 4.5 to 5.0 s with 49.6 M allocations. Declining is
+  the fast path, by about 700×.
+- **Retained bytes:** about 2.6 to 2.7 KB per node (declining, 1,000 nodes)
+  and 3.6 to 3.9 KB per node (continued, 25 to 100 nodes).
+
+**Verdict: failure** on both bars. Insert and delete are over the frame on
+every place and provider: 62 to 69 ms p50 with the declining rules, and
+88 ms already at 25 nodes with the continued rules. The declined delete
+is over 16.6 ms p50 (62 to 69 ms), so multi-position DRed is not the
+whole fix: declining is the cheaper of the two paths, and a rebuild costs
+four frames at 1,000 nodes.
+
+## Bytes retained per subscription
+
+What one more open subscription holds, measured as the heap freed when it
+is dropped after its measured polls (a counting global allocator). The
+figures were identical in every run and on both providers, so the
+measure is deterministic. It does not count caches shared with the
+branch, which outlive the subscription, and it does not attribute the
+bytes to structures; read it as a per-shape order of magnitude.
+
+| shape | size | retained per subscription |
+|---|---|---:|
+| join, fan-out | N + 1,000 rows | 2.5 to 5.3 MB (about 2.5 KB per row) |
+| fold, fan-out | group of N, 1,000 others | 3.7 to 6.9 MB |
+| concept query, open subscriptions | 20 rows | 38 KB |
+| shared-attribute query | 20 rows | 65 KB |
+| nested fold | 20 cards | 272 to 275 KB |
+| window joined, durable | 50 of 512 to 30,000 | 225 KB, flat |
+| window joined, `session:` | 50 of 512 to 30,000 | 0.37 to 8.3 MB, grows with the list |
+| window constant, durable | 50 rows | 96 KB |
+| outline, declining | 1,000 nodes | 2.6 to 2.7 MB |
+| outline, continued | 25 to 100 nodes | 94 to 364 KB |
+
+## Not measured
+
+- The callgrind split between discovery and re-derivation for the
+  fan-out, which the reassessment asked for. Counts were taken instead
+  (rows read `6N + 3`, about 550 allocations per head).
+- The continued outline at 1,000 nodes (above), and any outline shaped as
+  a tree of depth about 10.
+- The window after the bound is pushed into the scan (needs an engine
+  change).
+- Rows read for folds and nested folds: `FoldSubscription` and
+  `NestedFoldSubscription` have no `counting`.
+
+## Implications for the reassessment's ordered list
+
+The reassessment (section 5) orders: (1) the fact-held bound; (2) the
+commit hand-off and the prepared environment; then rows-not-heads and
+multi-position DRed only if these measurements put them over budget. What
+the numbers say about each, with the decision left to the maintainer:
+
+1. **The bound stays first, and is wider than the fact-held bound.** The
+   constant window reads the whole list too (2 rows per message), so the
+   fix is the bound reaching the scan in general, with the fact-held case
+   on top. The joined window also maintains at 4 times its own first
+   poll; until the bound is in the scan, re-evaluating it would be the
+   cheaper path. Neither change alone was measured.
+2. **The commit hand-off moves up beside it.** Its own condition (K = 50
+   unaffected share over 90%) is met in every durable mix, and at
+   K = 200 it costs 2 to 12 frames with nothing to report. It scales with
+   the number of open views on every commit, where the bound scales with
+   the data under one view; a screen with 50 views pays it on every
+   write. Item 2 also needs a `session:` part the list does not have:
+   matching a change against a cover by key, not by attribute (inferred
+   from the counts, not read in the code).
+3. **Rows-not-heads enters the list.** Its condition (N = 1,000 over 4 ms
+   p99 on `session:`) is met by a factor of 26 to 29. The frame holds
+   about 150 to 200 heads. Whether rows derivation fits the planner's
+   evaluation, evidence (b) toward DBSP, is not measured.
+4. **The recursive item is DRed's continuation, before multi-position
+   DRed.** The reassessment's evidence (c) was "DRed declines on the
+   deletions tonk views make". On a linked outline the decline is the
+   cheap case: the continued fixpoint is about N^2.8 and spends its time
+   enumerating and re-planning, so making DRed decline less would make
+   outlines slower, not faster. The order this suggests: fix the
+   continuation's cost (or decline whenever the cascade is deep), then
+   weigh multi-position DRed against a rebuild, which at 62 to 69 ms for
+   1,000 nodes is itself over the frame. Trees of depth about 10, the
+   shape the reassessment named, are unmeasured and may behave better.
+
+Does item 2 move up? Yes, by its own bar: to joint first with the bound.
+They address different growth (views open, against rows under a view),
+and no shape here clears the frame with only one of them fixed: the
+window misses on `session:`, where there is no tree diff to hand off.

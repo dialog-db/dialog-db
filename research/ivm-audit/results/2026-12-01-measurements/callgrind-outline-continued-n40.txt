@@ -1,0 +1,60 @@
+--------------------------------------------------------------------------------
+Profile data file '/tmp/claude-0/-home-user-dialog-db/05d7b109-13ff-5473-b370-e8b66255d05f/scratchpad/callgrind.out.6428' (creator: callgrind-3.22.0)
+--------------------------------------------------------------------------------
+I1 cache: 
+D1 cache: 
+LL cache: 
+Timerange: Basic block 0 - 782667459
+Trigger: Program termination
+Profiled target:  /home/user/dialog-db/target/release/examples/ivm_measurements outline 1 0 volatile (PID 6428, part 1)
+Events recorded:  Ir
+Events shown:     Ir
+Event sort order: Ir
+Thresholds:       99
+Include dirs:     
+User annotated:   
+Auto-annotation:  on
+
+--------------------------------------------------------------------------------
+Ir                     
+--------------------------------------------------------------------------------
+4,460,965,904 (100.0%)  PROGRAM TOTALS
+
+--------------------------------------------------------------------------------
+Ir                      file:function
+--------------------------------------------------------------------------------
+4,460,965,904 (100.0%)  ???:0x000000000001f530 [/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2]
+4,460,350,454 (99.99%)  ???:(below main) [/home/user/dialog-db/target/release/examples/ivm_measurements]
+4,460,350,442 (99.99%)  ./csu/../csu/libc-start.c:__libc_start_main@@GLIBC_2.34 [/usr/lib/x86_64-linux-gnu/libc.so.6]
+4,460,350,259 (99.99%)  ./csu/../sysdeps/nptl/libc_start_call_main.h:(below main) [/usr/lib/x86_64-linux-gnu/libc.so.6]
+4,460,346,752 (99.99%)  ???:main [/home/user/dialog-db/target/release/examples/ivm_measurements]
+4,460,346,741 (99.99%)  ???:std::rt::lang_start_internal [/home/user/dialog-db/target/release/examples/ivm_measurements]
+4,460,234,584 (99.98%)  ???:std::rt::lang_start::<core::result::Result<(), anyhow::Error>>::{closure#0} [/home/user/dialog-db/target/release/examples/ivm_measurements]
+4,460,234,574 (99.98%)  ???:std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> core::result::Result<(), anyhow::Error>, core::result::Result<(), anyhow::Error>> [/home/user/dialog-db/target/release/examples/ivm_
+4,460,234,570 (99.98%)  ???:ivm_measurements::main [/home/user/dialog-db/target/release/examples/ivm_measurements]
+4,460,217,225 (99.98%)  ???:ivm_measurements::main::{closure#2} [/home/user/dialog-db/target/release/examples/ivm_measurements]
+4,460,215,661 (99.98%)  ???:<core::pin::Pin<alloc::boxed::Box<ivm_measurements::volatile::measure::{closure#0}>> as core::future::future::Future>::poll [/home/user/dialog-db/target/release/examples/ivm_measurements]
+4,438,495,356 (99.50%)  ???:<async_stream::async_stream::AsyncStream<core::result::Result<dialog_query::selection::match::Match, dialog_query::error::EvaluationError>, <dialog_query::concept::query::ConceptQuery>::evalua
+4,419,501,663 (99.07%)  ???:<dialog_repository::repository::fetch::Driven<core::pin::Pin<alloc::boxed::Box<async_stream::async_stream::AsyncStream<core::result::Result<dialog_query::concept::descriptor::ConceptConclusion
+4,417,464,492 (99.02%)  ???:<dialog_query::concept::query::ConceptQuery>::evaluate_unsorted::<dialog_repository::repository::branch::session::QueryEnv>::{closure#0} [/home/user/dialog-db/target/release/examples/ivm_measu
+4,415,297,794 (98.98%)  ???:ivm_measurements::volatile::poll::{closure#0} [/home/user/dialog-db/target/release/examples/ivm_measurements]
+4,415,238,446 (98.97%)  ???:<dialog_repository::repository::branch::subscription::Subscription<dialog_query::concept::query::ConceptQuery>>::poll::<dialog_peer::peer::Peer<dialog_storage::storage::provider::space::Space<
+4,413,261,110 (98.93%)  ???:<dialog_repository::repository::fetch::Driven<core::pin::Pin<alloc::boxed::Box<async_stream::async_stream::AsyncStream<core::result::Result<dialog_query::concept::descriptor::ConceptConclusion
+4,405,612,774 (98.76%)  ???:<dialog_repository::repository::branch::subscription::Subscription<dialog_query::concept::query::ConceptQuery>>::maintain::<dialog_peer::peer::Peer<dialog_storage::storage::provider::space::Sp
+4,404,073,943 (98.72%)  ???:<dialog_repository::repository::branch::subscription::Subscription<dialog_query::concept::query::ConceptQuery>>::evaluate_with_continuation::<dialog_peer::peer::Peer<dialog_storage::storage::p
+4,402,239,521 (98.68%)  ???:dialog_query::concept::query::fixpoint::retract::<dialog_repository::repository::branch::session::QueryEnv>::{closure#0} [/home/user/dialog-db/target/release/examples/ivm_measurements]
+3,870,058,722 (86.75%)  ???:dialog_query::concept::query::fixpoint::collect_rule_rows::<dialog_repository::repository::branch::session::QueryEnv>::{closure#0} [/home/user/dialog-db/target/release/examples/ivm_measurement
+3,752,589,521 (84.12%)  ???:dialog_query::concept::query::fixpoint::join_rest::<dialog_repository::repository::branch::session::QueryEnv>::{closure#0} [/home/user/dialog-db/target/release/examples/ivm_measurements]
+1,523,689,937 (34.16%)  ???:dialog_query::concept::query::fixpoint::evaluate_stage::<dialog_repository::repository::branch::session::QueryEnv>::{closure#0} [/home/user/dialog-db/target/release/examples/ivm_measurements]
+1,446,422,852 (32.42%)  ???:<dialog_query::premise::Premise>::feasible [/home/user/dialog-db/target/release/examples/ivm_measurements]
+1,385,949,941 (31.07%)  ???:<dialog_query::planner::Planner>::plan [/home/user/dialog-db/target/release/examples/ivm_measurements]
+1,023,205,125 (22.94%)  ???:<futures_util::stream::try_stream::try_collect::TryCollect<core::pin::Pin<alloc::boxed::Box<dyn dialog_query::selection::Selection<Item = core::result::Result<dialog_query::selection::match::M
+  923,214,779 (20.70%)  ???:<async_stream::async_stream::AsyncStream<core::result::Result<dialog_query::selection::match::Match, dialog_query::error::EvaluationError>, <dialog_query::concept::query::ConceptQuery>::evalua
+  813,019,197 (18.23%)  ???:<core::pin::Pin<alloc::boxed::Box<dyn dialog_query::stream::SendStream<dialog_query::selection::match::Match, Ok = dialog_query::selection::match::Match, Error = dialog_query::error::Evaluatio
+  775,260,644 (17.38%)  ./malloc/./malloc/malloc.c:malloc [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  694,294,371 (15.56%)  ./malloc/./malloc/malloc.c:free [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  660,931,358 (14.82%)  ???:<async_stream::async_stream::AsyncStream<core::result::Result<dialog_query::selection::match::Match, dialog_query::error::EvaluationError>, <dialog_query::formula::query::FormulaQuery>::evalua
+  639,650,231 (14.34%)  ???:<dialog_query::formula::query::FormulaQuery>::expand_with [/home/user/dialog-db/target/release/examples/ivm_measurements]
+  556,223,163 (12.47%)  ???:<dialog_query::proposition::Proposition>::schema [/home/user/dialog-db/target/release/examples/ivm_measurements]
+  495,567,336 (11.11%)  ./malloc/./malloc/malloc.c:_int_malloc [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  487,587,773 (10.93%)  ./malloc/./malloc/malloc.c:_int_free [/usr/lib/x86_64-linux-gnu/libc.so.6]

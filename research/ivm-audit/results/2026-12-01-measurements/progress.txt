@@ -11,3 +11,17 @@ done subscriptions 2 filesystem 07:28:11
 done subscriptions 3 volatile 07:29:41
 done subscriptions 3 filesystem 07:31:28
 done window 1 volatile 07:45:47
+done window 1 filesystem 07:58:18
+done window 2 volatile 08:10:15
+done window 2 filesystem 08:21:52
+done window 3 volatile 08:33:58
+done window 3 filesystem 08:47:10
+done outline 1 volatile 08:48:11
+done outline 1 filesystem 08:49:19
+done outline 2 volatile 08:50:17
+done outline 2 filesystem 08:51:21
+done outline 3 volatile 08:52:19
+done outline 3 filesystem 08:53:22
+done continued volatile 08:57:31
+done continued filesystem 09:01:57
+ALLDONE

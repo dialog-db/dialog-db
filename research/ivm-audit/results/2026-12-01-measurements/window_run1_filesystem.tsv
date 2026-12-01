@@ -1,0 +1,13 @@
+measurement	shape	provider	place	param	change	runs	write_p50_us	write_p99_us	poll_p50_us	poll_p99_us	total_p50_us	total_p99_us	unaffected_p50_us	unaffected_p99_us	rows_p50	rows_max	unaffected_rows_max	unaffected_evaluated_p50	allocs_p50	moved_p50	recomputes	maintenances	refolds	retained_bytes	first_poll_us	first_rows
+window	joined	filesystem	durable	512	move-one-row	200	3006	6071	18524	29545	21428	33189	0	0	4310	4310	0	0	85460	2	0	200	0	224561	7417	1026
+window	constant-resubscribed	filesystem	durable	512	subscribe-and-poll	200	0	0	3148	4456	3148	4456	0	0	1024	1024	0	0	16794	50	200	0	0	96279	0	na
+window	joined	filesystem	durable	10000	move-one-row	200	3611	8049	225067	323781	229081	327710	0	0	80214	80214	0	0	1036027	2	0	200	0	224865	61366	20002
+window	constant-resubscribed	filesystem	durable	10000	subscribe-and-poll	200	0	0	57955	100137	57955	100137	0	0	20000	20000	0	0	310992	50	200	0	0	96343	0	na
+window	joined	filesystem	durable	30000	move-one-row	200	3181	17820	622317	772183	625458	775585	0	0	240214	240214	0	0	3042946	2	0	200	0	225269	188986	60002
+window	constant-resubscribed	filesystem	durable	30000	subscribe-and-poll	200	0	0	160361	200353	160361	200353	0	0	60000	60000	0	0	931118	50	200	0	0	96403	0	na
+window	joined	filesystem	session	512	move-one-row	200	21	44	22137	32916	22158	32949	0	0	4310	4310	0	0	194907	2	0	200	0	370795	6619	1026
+window	constant-resubscribed	filesystem	session	512	subscribe-and-poll	200	0	0	4834	5458	4834	5458	0	0	1024	1024	0	0	44329	50	200	0	0	260092	0	na
+window	joined	filesystem	session	10000	move-one-row	200	38	75	400474	526586	400513	526640	0	0	80214	80214	0	0	3193074	2	0	200	0	3194347	98180	20002
+window	constant-resubscribed	filesystem	session	10000	subscribe-and-poll	200	0	0	107088	141673	107088	141673	0	0	20000	20000	0	0	850818	50	200	0	0	3083506	0	na
+window	joined	filesystem	session	30000	move-one-row	200	32	64	1240344	1461716	1240418	1461763	0	0	240214	240214	0	0	9513148	2	0	200	0	8292203	306701	60002
+window	constant-resubscribed	filesystem	session	30000	subscribe-and-poll	200	0	0	360390	461954	360390	461954	0	0	60000	60000	0	0	2550820	50	200	0	0	8181220	0	na

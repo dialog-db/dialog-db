@@ -1,0 +1,5 @@
+measurement	shape	provider	place	param	change	runs	write_p50_us	write_p99_us	poll_p50_us	poll_p99_us	total_p50_us	total_p99_us	unaffected_p50_us	unaffected_p99_us	rows_p50	rows_max	unaffected_rows_max	unaffected_evaluated_p50	allocs_p50	moved_p50	recomputes	maintenances	refolds	retained_bytes	first_poll_us	first_rows
+outline	outline-declining	volatile	durable	1000	insert-middle	200	868	1682	62836	89237	63702	90353	0	0	3003	3003	0	0	570961	1001	0	200	0	2703585	55603	2997
+outline	outline-declining	volatile	durable	1000	delete-middle	200	874	1861	63069	87466	64086	88517	0	0	3000	3000	0	0	570507	1001	0	200	0	2703585	55603	2997
+outline	outline-declining	volatile	session	1000	insert-middle	200	40	71	62263	91510	62301	91556	0	0	3000	3000	0	0	567134	1001	0	200	0	2596551	57689	2997
+outline	outline-declining	volatile	session	1000	delete-middle	200	38	67	61863	91471	61907	91518	0	0	2997	2997	0	0	566760	1001	0	200	0	2596551	57689	2997

@@ -49,8 +49,9 @@ runs, in the journal's "Where things stand"; they change together.
 - [Incremental view maintenance audit](ivm-audit.md): **Exploring.** Which
   standing queries a subscription maintains from the change and which it
   evaluates again whole, by query shape, pinned by probe tests; then the
-  first gap closed (a premise query) and the engine-side cost of a change
-  against a 16 ms frame.
+  first gap closed (a premise query), the engine-side cost of a change
+  against a 16 ms frame, and fan-out, many open views, a window and an
+  outline measured against it.
 - [Graph queries](graph-queries.md): **Proposed.** A concept's entity field
   names the concept it points to, so a concept describes a graph, a query
   returns it and a subscription follows changes anywhere in it.
