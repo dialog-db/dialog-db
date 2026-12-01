@@ -215,9 +215,9 @@ pub(crate) fn decode_stamped<T: DeserializeOwned>(stamp: Stamp<'_>) -> Result<T,
             ));
         }
         Some(format) if format >= TERMS_FORMAT => return read_strictly(format, bytes),
-        Some(_) => earlier(|| {
-            serde_ipld_dagcbor::from_slice::<Enveloped<T>>(bytes).map(|body| body.rule)
-        }),
+        Some(_) => {
+            earlier(|| serde_ipld_dagcbor::from_slice::<Enveloped<T>>(bytes).map(|body| body.rule))
+        }
     }
     .map_err(|error| format!("dag-cbor decode failed: {error}"))
 }
