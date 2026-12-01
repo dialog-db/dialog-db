@@ -267,7 +267,7 @@ fn key(value: &Value) -> String {
 /// tag, or an author with its name).
 #[derive(Clone, PartialEq)]
 struct Card {
-    title: String,
+    holes: BTreeMap<String, String>,
     children: BTreeMap<String, Option<String>>,
 }
 
@@ -284,10 +284,13 @@ fn cards_of(record: &FoldConclusion) -> Result<BTreeMap<String, Card>> {
         let id = card
             .first(&text("id"))
             .ok_or_else(|| anyhow::anyhow!("a card with no id"))?;
-        let title = card
-            .first(&text("title"))
-            .map(|title| key(&title))
-            .unwrap_or_default();
+        let mut holes = BTreeMap::new();
+        for (name, value) in card.entries() {
+            let name = key(&name);
+            if !matches!(name.as_str(), "id" | "tags" | "authors") {
+                holes.insert(name, key(&value));
+            }
+        }
         let mut children = BTreeMap::new();
         if let Some(Value::Composite(tags)) = card.first(&text("tags")) {
             for tag in tags.items() {
@@ -306,7 +309,7 @@ fn cards_of(record: &FoldConclusion) -> Result<BTreeMap<String, Card>> {
                 children.insert(format!("author:{}", key(&author)), name);
             }
         }
-        held.insert(key(&id), Card { title, children });
+        held.insert(key(&id), Card { holes, children });
     }
     Ok(held)
 }
@@ -320,7 +323,7 @@ fn named(name: &Option<String>) -> BTreeMap<String, String> {
 fn inserted(edits: &mut Vec<Edit>, path: Vec<String>, card: &Card) {
     edits.push(Edit::Insert {
         path: path.clone(),
-        holes: BTreeMap::from([("title".into(), card.title.clone())]),
+        holes: card.holes.clone(),
     });
     for (child, name) in &card.children {
         let mut at = path.clone();
@@ -334,12 +337,14 @@ fn inserted(edits: &mut Vec<Edit>, path: Vec<String>, card: &Card) {
 
 /// The edits between a card's old and new state under `path`.
 fn changed(edits: &mut Vec<Edit>, path: &[String], was: &Card, now: &Card) {
-    if now.title != was.title {
-        edits.push(Edit::Set {
-            path: path.to_vec(),
-            hole: "title".into(),
-            value: now.title.clone(),
-        });
+    for (hole, value) in &now.holes {
+        if was.holes.get(hole) != Some(value) {
+            edits.push(Edit::Set {
+                path: path.to_vec(),
+                hole: hole.clone(),
+                value: value.clone(),
+            });
+        }
     }
     for (child, name) in &now.children {
         let mut at = path.to_vec();
@@ -444,11 +449,11 @@ enum View {
 }
 
 impl View {
-    fn over(env: &Env, authored: bool) -> Result<Self> {
-        Ok(if authored {
-            View::Authored(env.branch.subscribe_nested_fold(authored_fold()?))
-        } else {
-            View::Tagged(env.branch.subscribe_nested_fold(tagged()?))
+    fn over(env: &Env, kind: Kind) -> Result<Self> {
+        Ok(match kind {
+            Kind::Authored => View::Authored(env.branch.subscribe_nested_fold(authored_fold()?)),
+            Kind::Tagged => View::Tagged(env.branch.subscribe_nested_fold(tagged()?)),
+            Kind::Listed => View::Tagged(env.branch.subscribe_nested_fold(listed()?)),
         })
     }
 
@@ -514,8 +519,16 @@ fn with_rules(seed: Changes) -> Result<Changes> {
 
 /// A scenario: what is written before the view stands, and each step's
 /// commit after it.
+/// Which view a scenario stands.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Tagged,
+    Authored,
+    Listed,
+}
+
 struct Scenario {
-    authored: bool,
+    kind: Kind,
     seed: Changes,
     steps: Vec<(String, Changes)>,
     /// Whether the measured step is the first render, not a commit.
@@ -601,7 +614,7 @@ fn authored() -> Result<Scenario> {
         ),
     ];
     Ok(Scenario {
-        authored: true,
+        kind: Kind::Authored,
         seed,
         steps,
         first_render: false,
@@ -638,11 +651,149 @@ fn large(first_render: bool) -> Result<Scenario> {
         )]
     };
     Ok(Scenario {
-        authored: false,
+        kind: Kind::Tagged,
         seed,
         steps,
         first_render,
     })
+}
+
+/// A flat list of `size` rows, each with a label and a position, under
+/// one list; the operations tonk's own timing runs on a notebook of
+/// blocks, one step each.
+fn list(size: usize, operation: &str) -> Result<Scenario> {
+    let all = entity("list")?;
+    let rows: Vec<Entity> = (0..=size)
+        .map(|n| entity(&format!("row-{n:04}")))
+        .collect::<Result<_>>()?;
+    let row = |changes: &mut Changes, n: usize| {
+        the!("row/list")
+            .of(rows[n].clone())
+            .is(all.clone())
+            .assert(changes);
+        the!("row/label")
+            .of(rows[n].clone())
+            .is(format!("Row {n}"))
+            .assert(changes);
+        the!("row/position")
+            .of(rows[n].clone())
+            .is(n as u64)
+            .assert(changes);
+    };
+    let seed = changes(|changes| {
+        the!("list/title")
+            .of(all.clone())
+            .is("List".to_string())
+            .assert(changes);
+        for n in 0..size {
+            row(changes, n);
+        }
+    });
+    let target = rows[size / 3].clone();
+    let step = match operation {
+        "render" => None,
+        "edit" => Some(changes(|changes| {
+            the!("row/label")
+                .of(target.clone())
+                .is(format!("Row {}", size / 3))
+                .retract(changes);
+            the!("row/label")
+                .of(target.clone())
+                .is("Edited".to_string())
+                .assert(changes);
+        })),
+        "add" => Some(changes(|changes| row(changes, size))),
+        "move" => Some(changes(|changes| {
+            the!("row/position")
+                .of(target.clone())
+                .is((size / 3) as u64)
+                .retract(changes);
+            the!("row/position")
+                .of(target.clone())
+                .is((size - 1) as u64 * 2 + 1)
+                .assert(changes);
+        })),
+        "remove" => Some(changes(|changes| {
+            the!("row/list")
+                .of(target.clone())
+                .is(all.clone())
+                .retract(changes);
+            the!("row/label")
+                .of(target.clone())
+                .is(format!("Row {}", size / 3))
+                .retract(changes);
+            the!("row/position")
+                .of(target.clone())
+                .is((size / 3) as u64)
+                .retract(changes);
+        })),
+        other => bail!("no list operation {other}"),
+    };
+    Ok(Scenario {
+        kind: Kind::Listed,
+        seed,
+        steps: step
+            .map(|step| vec![(operation.to_string(), step)])
+            .unwrap_or_default(),
+        first_render: operation == "render",
+    })
+}
+
+/// The rows of the list, each with its label and position, carried by
+/// `min` of what the rows' groups query binds: two levels, the outer one
+/// collecting.
+fn listed() -> Result<Fold<AttributeQuery, Fold<ConceptQuery, ConceptQuery>>> {
+    let rows = || {
+        concept(
+            json!({
+                "notebook": { "the": "row/list", "as": "entity:" },
+                "label": { "the": "row/label", "as": "text:" },
+                "position": { "the": "row/position", "as": "natural:" }
+            }),
+            &[
+                ("notebook", "notebook"),
+                ("label", "row-label"),
+                ("position", "row-position"),
+            ],
+        )
+    };
+    let cards = Fold::new(
+        rows()?,
+        rows()?,
+        Reduce::new(
+            vec!["t".into(), "notebook".into()],
+            vec![
+                ReduceEntry::new("title", Aggregator::Min, Term::var("row-label")),
+                ReduceEntry::new("position", Aggregator::Min, Term::var("row-position")),
+            ],
+        ),
+    )
+    .with_projection(
+        "card",
+        MapPattern::new([
+            (text("id"), Term::var("t").into()),
+            (text("title"), Term::var("title").into()),
+            (text("position"), Term::var("position").into()),
+        ])?,
+    )?;
+    Ok(Fold::new(
+        AttributeQuery::new(
+            Term::from(the!("list/title")),
+            Term::<Entity>::var("notebook"),
+            Term::<Any>::blank(),
+            Term::blank(),
+            None,
+        ),
+        cards,
+        Reduce::new(
+            vec!["notebook".into()],
+            vec![ReduceEntry::new(
+                "cards",
+                Aggregator::Distinct,
+                Term::var("card"),
+            )],
+        ),
+    ))
 }
 
 fn scenario(name: &str) -> Result<Scenario> {
@@ -650,7 +801,15 @@ fn scenario(name: &str) -> Result<Scenario> {
         "authored" => authored(),
         "tag" => large(false),
         "render" => large(true),
-        other => bail!("no scenario {other}"),
+        other => {
+            let Some((size, operation)) = other
+                .strip_prefix("list")
+                .and_then(|rest| rest.split_once('-'))
+            else {
+                bail!("no scenario {other}");
+            };
+            list(size.parse()?, operation)
+        }
     }
 }
 
@@ -686,7 +845,7 @@ fn run(
 ) -> Result<Vec<[Duration; 3]>> {
     let env = runtime.block_on(Env::open())?;
     runtime.block_on(env.commit(scenario.seed))?;
-    let mut view = View::over(&env, scenario.authored)?;
+    let mut view = View::over(&env, scenario.kind)?;
     let mut times = Vec::new();
     if scenario.first_render {
         let started = Instant::now();

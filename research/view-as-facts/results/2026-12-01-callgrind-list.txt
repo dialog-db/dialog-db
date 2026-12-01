@@ -1,0 +1,56 @@
+nf list512-render poll instructions=104351408 outside_allocator=72090554 outside_libc=60130498 allocations {"alloc.bytes": 22313766, "alloc.calls": 125999, "free.calls": 92628, "realloc.calls": 25359,
+nf list512-render edits instructions=15801154 outside_allocator=11454885 outside_libc=10549047 allocations {"alloc.bytes": 1321906, "alloc.calls": 20059, "free.calls": 15966, "realloc.calls": 3086, "r
+nf list512-edit commit instructions=1805451 outside_allocator=1230072 outside_libc=977140 allocations {"alloc.bytes": 2809823, "alloc.calls": 947, "free.calls": 881, "realloc.calls": 158, "realloc.fro
+nf list512-edit poll instructions=16681243 outside_allocator=11241586 outside_libc=8126805 allocations {"alloc.bytes": 1672029, "alloc.calls": 17123, "free.calls": 17054, "realloc.calls": 5275, "reall
+nf list512-edit edits instructions=28372568 outside_allocator=22715694 outside_libc=20909173 allocations {"alloc.bytes": 1077818, "alloc.calls": 23736, "free.calls": 23739, "realloc.calls": 6144, "rea
+nf list512-add commit instructions=1692935 outside_allocator=1077526 outside_libc=837146 allocations {"alloc.bytes": 2835888, "alloc.calls": 1135, "free.calls": 1025, "realloc.calls": 162, "realloc.fr
+nf list512-add poll instructions=17827003 outside_allocator=12040764 outside_libc=8567686 allocations {"alloc.bytes": 1874637, "alloc.calls": 17331, "free.calls": 17195, "realloc.calls": 5279, "reallo
+nf list512-add edits instructions=28116384 outside_allocator=22732194 outside_libc=20934679 allocations {"alloc.bytes": 1078699, "alloc.calls": 23767, "free.calls": 23767, "realloc.calls": 6150, "real
+nf list512-move commit instructions=1832992 outside_allocator=1245556 outside_libc=990864 allocations {"alloc.bytes": 2815678, "alloc.calls": 1025, "free.calls": 922, "realloc.calls": 158, "realloc.fr
+nf list512-move poll instructions=16633951 outside_allocator=11192723 outside_libc=8124493 allocations {"alloc.bytes": 1672346, "alloc.calls": 17198, "free.calls": 17129, "realloc.calls": 5269, "reall
+nf list512-move edits instructions=28339791 outside_allocator=22685922 outside_libc=20904444 allocations {"alloc.bytes": 1076217, "alloc.calls": 23734, "free.calls": 23737, "realloc.calls": 6144, "rea
+nf list512-remove commit instructions=2011114 outside_allocator=1353964 outside_libc=1040253 allocations {"alloc.bytes": 2878956, "alloc.calls": 1181, "free.calls": 1073, "realloc.calls": 194, "reallo
+nf list512-remove poll instructions=16933285 outside_allocator=11536823 outside_libc=8428667 allocations {"alloc.bytes": 1622324, "alloc.calls": 17016, "free.calls": 17027, "realloc.calls": 5234, "rea
+nf list512-remove edits instructions=28316954 outside_allocator=22664660 outside_libc=20883920 allocations {"alloc.bytes": 1076844, "alloc.calls": 23719, "free.calls": 23724, "realloc.calls": 6138, "r
+nf list50-render poll instructions=11412761 outside_allocator=7786794 outside_libc=6589766 allocations {"alloc.bytes": 2697555, "alloc.calls": 13966, "free.calls": 10546, "realloc.calls": 2592, "reall
+nf list50-render edits instructions=1321299 outside_allocator=914020 outside_libc=853944 allocations {"alloc.bytes": 128026, "alloc.calls": 1964, "free.calls": 1567, "realloc.calls": 308, "realloc.fro
+nf list50-edit commit instructions=1232021 outside_allocator=930321 outside_libc=729867 allocations {"alloc.bytes": 2762591, "alloc.calls": 789, "free.calls": 761, "realloc.calls": 84, "realloc.from.b
+nf list50-edit poll instructions=2590880 outside_allocator=1698172 outside_libc=1272166 allocations {"alloc.bytes": 668468, "alloc.calls": 3157, "free.calls": 3086, "realloc.calls": 581, "realloc.from
+nf list50-edit edits instructions=2298858 outside_allocator=1792738 outside_libc=1673412 allocations {"alloc.bytes": 106107, "alloc.calls": 2330, "free.calls": 2333, "realloc.calls": 600, "realloc.fro
+nf list50-add commit instructions=1323738 outside_allocator=1017123 outside_libc=779397 allocations {"alloc.bytes": 2799165, "alloc.calls": 839, "free.calls": 819, "realloc.calls": 93, "realloc.from.b
+nf list50-add poll instructions=2668530 outside_allocator=1790084 outside_libc=1333749 allocations {"alloc.bytes": 658212, "alloc.calls": 3150, "free.calls": 3014, "realloc.calls": 573, "realloc.from.
+nf list50-add edits instructions=2322122 outside_allocator=1809197 outside_libc=1690484 allocations {"alloc.bytes": 108598, "alloc.calls": 2363, "free.calls": 2363, "realloc.calls": 606, "realloc.from
+nf list50-move commit instructions=1219530 outside_allocator=930267 outside_libc=730074 allocations {"alloc.bytes": 2762318, "alloc.calls": 763, "free.calls": 733, "realloc.calls": 84, "realloc.from.b
+nf list50-move poll instructions=2634849 outside_allocator=1749146 outside_libc=1314167 allocations {"alloc.bytes": 664661, "alloc.calls": 3149, "free.calls": 3078, "realloc.calls": 573, "realloc.from
+nf list50-move edits instructions=2296344 outside_allocator=1790653 outside_libc=1673339 allocations {"alloc.bytes": 106119, "alloc.calls": 2330, "free.calls": 2333, "realloc.calls": 600, "realloc.fro
+nf list50-remove commit instructions=1358177 outside_allocator=1033021 outside_libc=774244 allocations {"alloc.bytes": 2824668, "alloc.calls": 916, "free.calls": 883, "realloc.calls": 93, "realloc.fro
+nf list50-remove poll instructions=2476050 outside_allocator=1597135 outside_libc=1185115 allocations {"alloc.bytes": 612230, "alloc.calls": 2936, "free.calls": 2945, "realloc.calls": 532, "realloc.fr
+nf list50-remove edits instructions=2276926 outside_allocator=1772479 outside_libc=1656630 allocations {"alloc.bytes": 106747, "alloc.calls": 2315, "free.calls": 2320, "realloc.calls": 594, "realloc.f
+levels list512-render poll instructions=131952058 outside_allocator=85014748 outside_libc=70432752 allocations {"alloc.bytes": 27367219, "alloc.calls": 173247, "free.calls": 136291, "realloc.calls": 3
+levels list512-render edits instructions=3361872 outside_allocator=1235232 outside_libc=1058210 allocations {"alloc.bytes": 465842, "alloc.calls": 5636, "free.calls": 5128, "realloc.calls": 1031, "rea
+levels list512-edit commit instructions=1883391 outside_allocator=1231373 outside_libc=977206 allocations {"alloc.bytes": 2809823, "alloc.calls": 947, "free.calls": 881, "realloc.calls": 158, "realloc
+levels list512-edit poll instructions=2006952 outside_allocator=1384775 outside_libc=1089476 allocations {"alloc.bytes": 688924, "alloc.calls": 2880, "free.calls": 2809, "realloc.calls": 135, "realloc
+levels list512-edit edits instructions=3583 outside_allocator=1628 outside_libc=1542 allocations {"alloc.bytes": 432, "alloc.calls": 9, "free.calls": 14, "realloc.calls": 0, "realloc.from.bytes": 0} 
+levels list512-add commit instructions=1745702 outside_allocator=1078982 outside_libc=837077 allocations {"alloc.bytes": 2835468, "alloc.calls": 1133, "free.calls": 1025, "realloc.calls": 162, "reallo
+levels list512-add poll instructions=2562056 outside_allocator=1912286 outside_libc=1449588 allocations {"alloc.bytes": 758960, "alloc.calls": 3030, "free.calls": 2891, "realloc.calls": 122, "realloc.
+levels list512-add edits instructions=5638 outside_allocator=2970 outside_libc=2698 allocations {"alloc.bytes": 1135, "alloc.calls": 13, "free.calls": 16, "realloc.calls": 1, "realloc.from.bytes": 11}
+levels list512-move commit instructions=1679973 outside_allocator=1246781 outside_libc=990944 allocations {"alloc.bytes": 2815678, "alloc.calls": 1025, "free.calls": 922, "realloc.calls": 158, "reallo
+levels list512-move poll instructions=2038438 outside_allocator=1381408 outside_libc=1090759 allocations {"alloc.bytes": 689423, "alloc.calls": 2956, "free.calls": 2886, "realloc.calls": 129, "realloc
+levels list512-move edits instructions=4245 outside_allocator=2201 outside_libc=2072 allocations {"alloc.bytes": 451, "alloc.calls": 9, "free.calls": 13, "realloc.calls": 1, "realloc.from.bytes": 11} 
+levels list512-remove commit instructions=2075121 outside_allocator=1355277 outside_libc=1040263 allocations {"alloc.bytes": 2878956, "alloc.calls": 1181, "free.calls": 1073, "realloc.calls": 194, "re
+levels list512-remove poll instructions=2446906 outside_allocator=1845834 outside_libc=1455590 allocations {"alloc.bytes": 635997, "alloc.calls": 2764, "free.calls": 2774, "realloc.calls": 100, "reall
+levels list512-remove edits instructions=3978 outside_allocator=1970 outside_libc=1914 allocations {"alloc.bytes": 613, "alloc.calls": 9, "free.calls": 15, "realloc.calls": 0, "realloc.from.bytes": 0}
+levels list50-render poll instructions=14092625 outside_allocator=8938159 outside_libc=7569113 allocations {"alloc.bytes": 3200480, "alloc.calls": 18630, "free.calls": 14859, "realloc.calls": 3516, "r
+levels list50-render edits instructions=307618 outside_allocator=120963 outside_libc=104136 allocations {"alloc.bytes": 42880, "alloc.calls": 553, "free.calls": 507, "realloc.calls": 104, "realloc.fro
+levels list50-edit commit instructions=1229944 outside_allocator=930381 outside_libc=729863 allocations {"alloc.bytes": 2762591, "alloc.calls": 789, "free.calls": 761, "realloc.calls": 84, "realloc.fr
+levels list50-edit poll instructions=1393420 outside_allocator=955365 outside_libc=695144 allocations {"alloc.bytes": 582042, "alloc.calls": 1816, "free.calls": 1743, "realloc.calls": 123, "realloc.fr
+levels list50-edit edits instructions=3520 outside_allocator=1628 outside_libc=1542 allocations {"alloc.bytes": 432, "alloc.calls": 9, "free.calls": 14, "realloc.calls": 0, "realloc.from.bytes": 0} 
+levels list50-add commit instructions=1328878 outside_allocator=1016287 outside_libc=779040 allocations {"alloc.bytes": 2799165, "alloc.calls": 839, "free.calls": 819, "realloc.calls": 93, "realloc.fr
+levels list50-add poll instructions=1431341 outside_allocator=1020499 outside_libc=736509 allocations {"alloc.bytes": 566276, "alloc.calls": 1749, "free.calls": 1610, "realloc.calls": 102, "realloc.fr
+levels list50-add edits instructions=5732 outside_allocator=2966 outside_libc=2694 allocations {"alloc.bytes": 1134, "alloc.calls": 13, "free.calls": 16, "realloc.calls": 1, "realloc.from.bytes": 11} 
+levels list50-move commit instructions=1223354 outside_allocator=929981 outside_libc=729893 allocations {"alloc.bytes": 2761898, "alloc.calls": 761, "free.calls": 733, "realloc.calls": 84, "realloc.fr
+levels list50-move poll instructions=1435960 outside_allocator=1004588 outside_libc=737319 allocations {"alloc.bytes": 578235, "alloc.calls": 1808, "free.calls": 1736, "realloc.calls": 115, "realloc.f
+levels list50-move edits instructions=4114 outside_allocator=2196 outside_libc=2064 allocations {"alloc.bytes": 451, "alloc.calls": 9, "free.calls": 13, "realloc.calls": 1, "realloc.from.bytes": 11} 
+levels list50-remove commit instructions=1355253 outside_allocator=1032222 outside_libc=773975 allocations {"alloc.bytes": 2824668, "alloc.calls": 916, "free.calls": 883, "realloc.calls": 93, "realloc
+levels list50-remove poll instructions=1279867 outside_allocator=873372 outside_libc=619106 allocations {"alloc.bytes": 522107, "alloc.calls": 1584, "free.calls": 1592, "realloc.calls": 79, "realloc.f
+levels list50-remove edits instructions=3978 outside_allocator=1970 outside_libc=1914 allocations {"alloc.bytes": 613, "alloc.calls": 9, "free.calls": 15, "realloc.calls": 0, "realloc.from.bytes": 0} 

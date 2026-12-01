@@ -334,3 +334,82 @@ Today that rule is evaluated whole. A delta plan that seeds the rule
 with the changed facts (semi-naive evaluation) would make its poll
 O(change). That is the IVM audit's subject (research/ivm-audit), not
 this one's.
+
+## Follow-up: the per-level nested fold
+
+Asked after the spike closed: does the held per-level branch
+(`feat/nested-fold-levels`, `c0d5c7bee`), whose collection levels are
+not folded again, remove the nested fold's O(view) outer refold and
+record diff, and how does it compare with #909 on a single change? Same
+harness (`harness/per_level_view_bench.rs`), same machine discipline,
+the same edits as the other models on every step (diffed). Five more
+operations, tonk's, on a flat list of rows (a label and a position
+each, under one list) at 512 and at 50 rows.
+
+### Wall time, end to end
+
+Microseconds, median of 7 runs per round, three rounds interleaved
+across the models, release, nothing else running. Raw output in
+`results/2026-12-01-wall-per-level.txt`.
+
+| scenario | per-level | nested fold | facts | #909 projection |
+|---|---|---|---|---|
+| one tag in 512 cards | **1,090** (commit 581, poll 502, edits 7) | 4,553 (451 / 1,874 / 2,228) | 5,288 | poll 401–475 |
+| first render, 512 cards | 14,765 (poll 14,223, edits 542) | **12,062** (10,722 / 1,340) | 39,502 | |
+| three-level view, five commits | 7,012 | 7,042 | 19,689 | |
+| list of 512: edit a row | **1,123** | 4,722 | | |
+| list of 512: add a row | **1,199** | 4,566 | | |
+| list of 512: move a row | **1,313** | 4,541 | | |
+| list of 512: remove a row | **1,197** | 4,352 | | |
+| list of 512: first render | 18,208 | **15,757** | | |
+| list of 50: edit a row | **945** | 1,203 | | |
+| list of 50: add a row | **995** | 1,214 | | |
+| list of 50: move a row | **1,083** | 1,322 | | |
+| list of 50: remove a row | **944** | 1,265 | | |
+| list of 50: first render | 2,125 | **1,864** | | |
+
+### Instructions, end to end
+
+| scenario | per-level | nested fold |
+|---|---|---|
+| one tag in 512 cards | 3.6M | 44.8M |
+| first render, 512 cards | 123.4M | 105.6M |
+| three-level view, five commits | 30.5M | 31.6M |
+| list of 512, one row (edit, add, move, remove) | 3.7M–4.5M | 46.8M–47.6M |
+| list of 512, first render | 135.3M | 120.2M |
+| list of 50, one row | 2.6M–2.8M | 6.1M–6.3M |
+| list of 50, first render | 14.4M | 12.7M |
+
+### What the work scales with
+
+- **A single change, per-level: O(change), on a floor.** The commit is
+  about 0.55 ms whatever the size (the engine's, the same in every
+  model). The poll grows from about 0.42 ms at 50 rows to about 0.60 ms
+  at 512, and its edits take microseconds. The outer level is not folded
+  again (its refold count stays at the first poll's). On one tag its
+  poll (0.50 ms) is within about 20% of #909's projection (0.40 to
+  0.47 ms).
+- **A single change, nested fold: O(view).** It folds the whole
+  notebook or list again and re-asserts its record, and the renderer
+  diffs the record: about 2 ms each at 512, against 0.5 and 0.2 ms at
+  50.
+- **First render, both: O(view).** The per-level one is 15 to 22%
+  slower than the nested fold. Of its 132.7M instructions on the
+  512-row list, `FoldSubscription::children` is 14.2M and
+  `FoldSubscription::record_levels` 10.0M. The first poll builds an
+  `Asserted` change for every row, then drops those changes and builds
+  the snapshot again through `LevelSubscription::state`. So the first
+  render builds its rows twice. That double build is the cause of the
+  gap; it was not tuned here.
+- **The three-level view: even.** In both, the premise queries of the
+  innermost level are evaluated again whole on every commit, which
+  dominates.
+
+### Against the frame and the bar
+
+- At 60 frames a second (16.7 ms), a single-row change costs about 1.1
+  to 1.3 ms per-level at 512 rows. The first render of 512 rows takes
+  18.2 ms per-level and 15.8 ms nested.
+- The bar for the first version is tonk's own speed on dialog 0.5,
+  which another session is measuring; these numbers are for setting
+  against it.

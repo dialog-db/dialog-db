@@ -1,0 +1,216 @@
+round 1 levels tag
+step 0: commit 597 us, poll 509 us, edits 7 us (median of 7)
+round 1 nf tag
+step 0: commit 480 us, poll 2067 us, edits 2376 us (median of 7)
+round 1 vaf tag
+step 0: commit 690 us, poll 4748 us, edits 5 us (median of 7)
+round 1 levels render
+step 0: commit 0 us, poll 14661 us, edits 554 us (median of 7)
+round 1 nf render
+step 0: commit 0 us, poll 10722 us, edits 1344 us (median of 7)
+round 1 vaf render
+step 0: commit 0 us, poll 39712 us, edits 1361 us (median of 7)
+round 1 levels authored
+step 0: commit 470 us, poll 817 us, edits 4 us (median of 7)
+step 1: commit 444 us, poll 873 us, edits 5 us (median of 7)
+step 2: commit 476 us, poll 1103 us, edits 4 us (median of 7)
+step 3: commit 450 us, poll 887 us, edits 3 us (median of 7)
+step 4: commit 470 us, poll 1008 us, edits 3 us (median of 7)
+round 1 nf authored
+step 0: commit 417 us, poll 761 us, edits 17 us (median of 7)
+step 1: commit 430 us, poll 845 us, edits 28 us (median of 7)
+step 2: commit 398 us, poll 961 us, edits 31 us (median of 7)
+step 3: commit 421 us, poll 835 us, edits 22 us (median of 7)
+step 4: commit 416 us, poll 883 us, edits 11 us (median of 7)
+round 1 vaf authored
+step 0: commit 479 us, poll 1697 us, edits 5 us (median of 7)
+step 1: commit 513 us, poll 3330 us, edits 12 us (median of 7)
+step 2: commit 570 us, poll 4940 us, edits 17 us (median of 7)
+step 3: commit 512 us, poll 2042 us, edits 3 us (median of 7)
+step 4: commit 569 us, poll 3104 us, edits 8 us (median of 7)
+round 1 levels list512-render
+step 0: commit 0 us, poll 17876 us, edits 360 us (median of 7)
+round 1 nf list512-render
+step 0: commit 0 us, poll 14472 us, edits 1322 us (median of 7)
+round 1 levels list512-edit
+step 0: commit 618 us, poll 627 us, edits 4 us (median of 7)
+round 1 nf list512-edit
+step 0: commit 649 us, poll 2760 us, edits 2377 us (median of 7)
+round 1 levels list512-add
+step 0: commit 578 us, poll 678 us, edits 6 us (median of 7)
+round 1 nf list512-add
+step 0: commit 517 us, poll 2036 us, edits 2034 us (median of 7)
+round 1 levels list512-move
+step 0: commit 609 us, poll 665 us, edits 5 us (median of 7)
+round 1 nf list512-move
+step 0: commit 489 us, poll 1902 us, edits 2092 us (median of 7)
+round 1 levels list512-remove
+step 0: commit 638 us, poll 617 us, edits 4 us (median of 7)
+round 1 nf list512-remove
+step 0: commit 412 us, poll 1670 us, edits 1786 us (median of 7)
+round 1 levels list50-render
+step 0: commit 0 us, poll 2091 us, edits 34 us (median of 7)
+round 1 nf list50-render
+step 0: commit 0 us, poll 1761 us, edits 118 us (median of 7)
+round 1 levels list50-edit
+step 0: commit 475 us, poll 419 us, edits 3 us (median of 7)
+round 1 nf list50-edit
+step 0: commit 495 us, poll 525 us, edits 170 us (median of 7)
+round 1 levels list50-add
+step 0: commit 539 us, poll 451 us, edits 5 us (median of 7)
+round 1 nf list50-add
+step 0: commit 525 us, poll 497 us, edits 168 us (median of 7)
+round 1 levels list50-move
+step 0: commit 509 us, poll 454 us, edits 3 us (median of 7)
+round 1 nf list50-move
+step 0: commit 544 us, poll 589 us, edits 189 us (median of 7)
+round 1 levels list50-remove
+step 0: commit 518 us, poll 363 us, edits 3 us (median of 7)
+round 1 nf list50-remove
+step 0: commit 549 us, poll 529 us, edits 187 us (median of 7)
+round 1 909
+512 cards, 16 single-tag changes, median poll: edits 401.349µs, nested fold 1.674623ms
+round 2 levels tag
+step 0: commit 518 us, poll 460 us, edits 6 us (median of 7)
+round 2 nf tag
+step 0: commit 451 us, poll 1874 us, edits 2228 us (median of 7)
+round 2 vaf tag
+step 0: commit 738 us, poll 4593 us, edits 5 us (median of 7)
+round 2 levels render
+step 0: commit 0 us, poll 14223 us, edits 542 us (median of 7)
+round 2 nf render
+step 0: commit 0 us, poll 10921 us, edits 1340 us (median of 7)
+round 2 vaf render
+step 0: commit 0 us, poll 38141 us, edits 1343 us (median of 7)
+round 2 levels authored
+step 0: commit 455 us, poll 727 us, edits 3 us (median of 7)
+step 1: commit 442 us, poll 769 us, edits 5 us (median of 7)
+step 2: commit 418 us, poll 952 us, edits 4 us (median of 7)
+step 3: commit 443 us, poll 731 us, edits 3 us (median of 7)
+step 4: commit 477 us, poll 859 us, edits 3 us (median of 7)
+round 2 nf authored
+step 0: commit 489 us, poll 791 us, edits 19 us (median of 7)
+step 1: commit 464 us, poll 912 us, edits 32 us (median of 7)
+step 2: commit 500 us, poll 1048 us, edits 34 us (median of 7)
+step 3: commit 481 us, poll 929 us, edits 24 us (median of 7)
+step 4: commit 450 us, poll 999 us, edits 13 us (median of 7)
+round 2 vaf authored
+step 0: commit 594 us, poll 1883 us, edits 5 us (median of 7)
+step 1: commit 558 us, poll 3747 us, edits 13 us (median of 7)
+step 2: commit 651 us, poll 5522 us, edits 19 us (median of 7)
+step 3: commit 600 us, poll 2265 us, edits 3 us (median of 7)
+step 4: commit 635 us, poll 3432 us, edits 8 us (median of 7)
+round 2 levels list512-render
+step 0: commit 0 us, poll 17809 us, edits 373 us (median of 7)
+round 2 nf list512-render
+step 0: commit 0 us, poll 13682 us, edits 1254 us (median of 7)
+round 2 levels list512-edit
+step 0: commit 539 us, poll 581 us, edits 3 us (median of 7)
+round 2 nf list512-edit
+step 0: commit 546 us, poll 1856 us, edits 2085 us (median of 7)
+round 2 levels list512-add
+step 0: commit 561 us, poll 588 us, edits 5 us (median of 7)
+round 2 nf list512-add
+step 0: commit 473 us, poll 2013 us, edits 2013 us (median of 7)
+round 2 levels list512-move
+step 0: commit 656 us, poll 652 us, edits 5 us (median of 7)
+round 2 nf list512-move
+step 0: commit 532 us, poll 1921 us, edits 2014 us (median of 7)
+round 2 levels list512-remove
+step 0: commit 608 us, poll 569 us, edits 4 us (median of 7)
+round 2 nf list512-remove
+step 0: commit 492 us, poll 1937 us, edits 2043 us (median of 7)
+round 2 levels list50-render
+step 0: commit 0 us, poll 2122 us, edits 35 us (median of 7)
+round 2 nf list50-render
+step 0: commit 0 us, poll 1736 us, edits 113 us (median of 7)
+round 2 levels list50-edit
+step 0: commit 523 us, poll 446 us, edits 3 us (median of 7)
+round 2 nf list50-edit
+step 0: commit 485 us, poll 545 us, edits 165 us (median of 7)
+round 2 levels list50-add
+step 0: commit 665 us, poll 522 us, edits 5 us (median of 7)
+round 2 nf list50-add
+step 0: commit 505 us, poll 581 us, edits 182 us (median of 7)
+round 2 levels list50-move
+step 0: commit 553 us, poll 558 us, edits 4 us (median of 7)
+round 2 nf list50-move
+step 0: commit 517 us, poll 629 us, edits 188 us (median of 7)
+round 2 levels list50-remove
+step 0: commit 536 us, poll 405 us, edits 3 us (median of 7)
+round 2 nf list50-remove
+step 0: commit 653 us, poll 644 us, edits 222 us (median of 7)
+round 2 909
+512 cards, 16 single-tag changes, median poll: edits 407.828µs, nested fold 1.51109ms
+round 3 levels tag
+step 0: commit 581 us, poll 502 us, edits 7 us (median of 7)
+round 3 nf tag
+step 0: commit 443 us, poll 1807 us, edits 1950 us (median of 7)
+round 3 vaf tag
+step 0: commit 532 us, poll 4223 us, edits 4 us (median of 7)
+round 3 levels render
+step 0: commit 0 us, poll 11676 us, edits 499 us (median of 7)
+round 3 nf render
+step 0: commit 0 us, poll 8907 us, edits 1106 us (median of 7)
+round 3 vaf render
+step 0: commit 0 us, poll 37665 us, edits 1417 us (median of 7)
+round 3 levels authored
+step 0: commit 510 us, poll 960 us, edits 5 us (median of 7)
+step 1: commit 545 us, poll 902 us, edits 5 us (median of 7)
+step 2: commit 506 us, poll 1091 us, edits 4 us (median of 7)
+step 3: commit 554 us, poll 1083 us, edits 4 us (median of 7)
+step 4: commit 524 us, poll 1226 us, edits 3 us (median of 7)
+round 3 nf authored
+step 0: commit 456 us, poll 838 us, edits 19 us (median of 7)
+step 1: commit 505 us, poll 917 us, edits 31 us (median of 7)
+step 2: commit 445 us, poll 1101 us, edits 34 us (median of 7)
+step 3: commit 493 us, poll 904 us, edits 24 us (median of 7)
+step 4: commit 485 us, poll 971 us, edits 12 us (median of 7)
+round 3 vaf authored
+step 0: commit 563 us, poll 1903 us, edits 5 us (median of 7)
+step 1: commit 536 us, poll 3833 us, edits 13 us (median of 7)
+step 2: commit 582 us, poll 5468 us, edits 19 us (median of 7)
+step 3: commit 593 us, poll 2212 us, edits 4 us (median of 7)
+step 4: commit 625 us, poll 3494 us, edits 9 us (median of 7)
+round 3 levels list512-render
+step 0: commit 0 us, poll 17835 us, edits 381 us (median of 7)
+round 3 nf list512-render
+step 0: commit 0 us, poll 14713 us, edits 1285 us (median of 7)
+round 3 levels list512-edit
+step 0: commit 513 us, poll 575 us, edits 3 us (median of 7)
+round 3 nf list512-edit
+step 0: commit 541 us, poll 1982 us, edits 2194 us (median of 7)
+round 3 levels list512-add
+step 0: commit 535 us, poll 633 us, edits 5 us (median of 7)
+round 3 nf list512-add
+step 0: commit 527 us, poll 2042 us, edits 2009 us (median of 7)
+round 3 levels list512-move
+step 0: commit 665 us, poll 617 us, edits 4 us (median of 7)
+round 3 nf list512-move
+step 0: commit 528 us, poll 1947 us, edits 2130 us (median of 7)
+round 3 levels list512-remove
+step 0: commit 620 us, poll 573 us, edits 4 us (median of 7)
+round 3 nf list512-remove
+step 0: commit 496 us, poll 1856 us, edits 2004 us (median of 7)
+round 3 levels list50-render
+step 0: commit 0 us, poll 2060 us, edits 34 us (median of 7)
+round 3 nf list50-render
+step 0: commit 0 us, poll 1746 us, edits 125 us (median of 7)
+round 3 levels list50-edit
+step 0: commit 544 us, poll 405 us, edits 2 us (median of 7)
+round 3 nf list50-edit
+step 0: commit 501 us, poll 538 us, edits 172 us (median of 7)
+round 3 levels list50-add
+step 0: commit 518 us, poll 437 us, edits 4 us (median of 7)
+round 3 nf list50-add
+step 0: commit 479 us, poll 541 us, edits 168 us (median of 7)
+round 3 levels list50-move
+step 0: commit 645 us, poll 526 us, edits 5 us (median of 7)
+round 3 nf list50-move
+step 0: commit 540 us, poll 593 us, edits 192 us (median of 7)
+round 3 levels list50-remove
+step 0: commit 544 us, poll 466 us, edits 3 us (median of 7)
+round 3 nf list50-remove
+step 0: commit 490 us, poll 481 us, edits 161 us (median of 7)
+round 3 909
+512 cards, 16 single-tag changes, median poll: edits 474.881µs, nested fold 1.740339ms

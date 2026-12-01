@@ -1,0 +1,8 @@
+tag commit instructions=1579072 outside_allocator=939459 outside_libc=778903 allocations {"alloc.bytes": 2747228, "alloc.calls": 990, "free.calls": 884, "realloc.calls": 118, "realloc.from.bytes": 18810} 
+tag poll instructions=2000144 outside_allocator=1525768 outside_libc=1187191 allocations {"alloc.bytes": 604850, "alloc.calls": 2310, "free.calls": 2246, "realloc.calls": 128, "realloc.from.bytes": 67398} 
+tag edits instructions=10394 outside_allocator=5751 outside_libc=5406 allocations {"alloc.bytes": 723, "alloc.calls": 20, "free.calls": 24, "realloc.calls": 2, "realloc.from.bytes": 56} 
+render poll instructions=118167233 outside_allocator=72008389 outside_libc=59415774 allocations {"alloc.bytes": 22952892, "alloc.calls": 175382, "free.calls": 138866, "realloc.calls": 36042, "realloc.from.bytes": 2177053} 
+render edits instructions=5273807 outside_allocator=2454512 outside_libc=2212232 allocations {"alloc.bytes": 780670, "alloc.calls": 10253, "free.calls": 6160, "realloc.calls": 1032, "realloc.from.bytes": 110304} 
+authored commit instructions=6449819 outside_allocator=5066419 outside_libc=3988137 allocations {"alloc.bytes": 2755765, "alloc.calls": 671, "free.calls": 660, "realloc.calls": 90, "realloc.from.bytes": 18208} allocations {"alloc.
+authored poll instructions=24003279 outside_allocator=14475008 outside_libc=9818709 allocations {"alloc.bytes": 1553662, "alloc.calls": 4542, "free.calls": 4405, "realloc.calls": 270, "realloc.from.bytes": 195036} allocations {"al
+authored edits instructions=40360 outside_allocator=17549 outside_libc=16533 allocations {"alloc.bytes": 1177, "alloc.calls": 14, "free.calls": 20, "realloc.calls": 0, "realloc.from.bytes": 0} allocations {"alloc.bytes": 944, "all
