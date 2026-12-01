@@ -10,6 +10,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::rule::body::{self, BodyError, FORMAT, TERMS_FORMAT};
 use crate::rule::deductive::DeductiveRule;
+use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
 use serde_json::{Value, json};
 
 /// A rule whose body has every place a key can be: its head, a head
@@ -161,7 +162,7 @@ fn a_current_body_binding_a_variable_layer_reads_back() {
     let head = json!({
         "with": { "seen": { "the": "log/seen", "as": "Entity", "in": "session:state" } }
     });
-    let deductive: crate::rule::deductive::descriptor::DeductiveRuleDescriptor =
+    let deductive: DeductiveRuleDescriptor =
         serde_json::from_value(json!({ "deduce": head, "when": [premise] })).expect("a rule");
     let deductive = deductive.compile().expect("the rule compiles");
     let read = DeductiveRule::read(&deductive.encode());
