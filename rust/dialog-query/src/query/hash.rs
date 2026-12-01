@@ -75,22 +75,24 @@ impl QueryHash {
         &self.0
     }
 
-    /// The identity of this query with `laid` laid over every
+    /// The identity of this query with statements laid over every
     /// evaluation of it (a rule asserted beside the branch, written
-    /// nowhere): the hash of this identity and of `laid`'s canonical
-    /// encoding, encoded as a query is. Two standing queries of one
-    /// query with different statements laid answer differently, so they
-    /// are named apart. `None` when `laid` has no encoding to hash.
-    pub fn laid<S: Serialize + ?Sized>(&self, laid: &S) -> Option<Self> {
-        let laid = Self::of(laid)?;
-        Some(Self(Blake3Hash::hash_iter(
-            [
-                LAID,
-                self.0.as_bytes().as_slice(),
-                laid.0.as_bytes().as_slice(),
-            ]
-            .into_iter(),
-        )))
+    /// nowhere), given as `laid`, the canonical encoding of each write
+    /// they make, each once and in one order (sorted): the hash of this
+    /// identity and of those encodings. Two standing queries of one query
+    /// with different statements laid answer differently, so they are
+    /// named apart; what is laid is a set, so the caller sorts and
+    /// deduplicates its writes, and the order they were laid in does not
+    /// name them apart.
+    pub fn laid<'a>(&self, laid: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(LAID);
+        hasher.update(self.0.as_bytes());
+        for write in laid {
+            hasher.update(&(write.len() as u64).to_be_bytes());
+            hasher.update(write);
+        }
+        Self(Blake3Hash::from(*hasher.finalize().as_bytes()))
     }
 }
 
