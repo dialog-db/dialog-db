@@ -68,6 +68,18 @@ What it settles, against the readings below:
 - The `class: :small` against `display: :tui` question is answered by
   the concept: `class:` is an unkeyed field, `variant:` a key.
 
+Keys are text, everywhere (agreed 2026-12-01; the spelling is put to
+the maintainer as one question). `(notebook/blocks notebook:1 key: "N1"
+block: block:1)`, `(display ?i variant: "tui" markup: ?m)`. A keyword
+there is refused naming the field, with no conversion: a keyword is an
+entity value, and a variable carrying one from a query's head is
+compared with a stored key at run time, where no conversion of the
+notation reaches. This bites only where a variant is stored as the key
+of a keyed concept. A query head's `display: :tui` is an ordinary
+entity-valued head field, needs no key at all, and stays a keyword; it
+becomes text only where it is threaded into a key, `(display ?i
+variant: ?d …)` asked with `display: "tui"`.
+
 Facts established for building it:
 
 - What a key may be. A key is the name half of the attribute
