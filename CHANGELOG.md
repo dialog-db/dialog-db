@@ -14,6 +14,22 @@ says how to cut a release.
 
 ## Unreleased
 
+### A query is the union of its definitions, and a view takes an ask's constants
+
+A query written twice under one name is two ways to derive its rows, as two rules of one head are: both are kept, in one document or across several, and an ask answers the union. Each definition is answered on its own and matched by its own head, so a constant in a head selects that definition's rows and the rows of two definitions are never crossed. The maintainer, 2026-12-01: "Constraints in heads should be allowed is so common in datalog we can't not support it". Notes: `design/macros/design-row-identity.md`.
+
+What this changes for you:
+
+- A second `(query ...)` of one name is no longer refused as `Error::Twice` in one document, and no longer replaces the first across documents. Both stand, and a `select` answers both. A definition written again exactly as it was counts once.
+- Two definitions whose heads both agree with an ask answer both, each row once. Neither is chosen, and nothing is said about it.
+- A query and a concept of one name are still refused naming both.
+- A query with a `(view ...)` is asked as any query is: an ask's constant on a head label selects (it was dropped, so two windows asked apart answered alike), and a head label the body only compares is bound by the ask (it was refused).
+- An ask's constant on a field the body builds, `(is ?d :tui)`, is checked against what was built; it was put into the body, and `(is :tui :tui)` was refused.
+- New refusal, `Error::Unsupported`: a view reaching a query of more than one definition. Its layers are planned from one definition of each query, and a union of them is not laid out yet.
+- Not yet: two rules (not queries) of one head for one entity still cross where a head constant should tell their rows apart (`head_constants.rs`, the two rule tests, failing). Which fields identify a rule's row is a decision pending with the maintainer.
+
+Why: in Datalog a query is a rule, and several rules of one head are a union; a head constant is how one definition is told from another.
+
 ### A description keeps its comment lines as written, the marker and one space taken off
 
 What the comment lines right above a form say is its description, kept as rustdoc keeps a `///` comment. Each line's `;` marker and at most one space after it are taken off, and the rest is kept exactly, further indentation included, so a bulleted list or an indented code block survives. The lines are joined by line breaks, an empty comment line is an empty line, and empty lines at the ends of the block are dropped. The text is Markdown where it is shown. The maintainer's decision of 2026-11-30.
