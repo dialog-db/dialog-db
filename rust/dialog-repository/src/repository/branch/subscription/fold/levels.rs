@@ -83,6 +83,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::mem;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dialog_common::ConditionalSync;
 use dialog_query::corpus::Value;
@@ -261,6 +262,9 @@ pub(super) struct Levelling {
     pub(super) regrouped: BTreeSet<Vec<u8>>,
     /// The changes of the last poll, not yet taken by the level above.
     lifted: Vec<Lifted>,
+    /// Rows this level has built so far, for a snapshot or an assert: the
+    /// measure of a first render's work.
+    built: AtomicUsize,
 }
 
 fn unbound() -> EvaluationError {
@@ -330,6 +334,20 @@ where
             .unwrap_or_default()
     }
 
+    fn count_built(&self) {
+        if let Some(levels) = self.levels.as_deref() {
+            levels.built.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Rows this level and the levels below it have built so far.
+    pub(super) fn built(&self) -> usize {
+        self.levels
+            .as_deref()
+            .map_or(0, |levels| levels.built.load(Ordering::Relaxed))
+            + self.inputs.rows_built()
+    }
+
     fn outer(&self) -> &[String] {
         self.levels.as_deref().map_or(&[], |levels| &levels.outer)
     }
@@ -381,6 +399,7 @@ where
         let mut rows = Vec::with_capacity(self.folded.len());
         for (key, record) in &self.folded {
             let bindings = self.fold.bindings(record).ok_or_else(unbound)?;
+            self.count_built();
             let row = LevelRow {
                 key: self.row_key(&bindings)?,
                 holes: self.holes(record),
@@ -394,13 +413,25 @@ where
 
     /// Note what one poll changed at this level, from each group it
     /// folded again (its key, its record before and after), and place
-    /// the changes the level below reported under the rows here.
+    /// the changes the level below reported under the rows here. On this
+    /// level's `first` poll there is nothing to note.
     pub(super) fn record_levels(
         &mut self,
         moved: Vec<(Vec<u8>, Option<FoldConclusion>, Option<FoldConclusion>)>,
         below: Vec<Lifted>,
+        first: bool,
     ) -> Result<(), EvaluationError> {
         if self.levels.is_none() {
+            return Ok(());
+        }
+        // A first poll is answered by the snapshot, which the level
+        // subscription builds from every level's rows: a change of this
+        // level, or of a level below, built here would be built only to
+        // be dropped.
+        if first {
+            if let Some(levels) = self.levels.as_mut() {
+                levels.regrouped.clear();
+            }
             return Ok(());
         }
         let mut changes = Vec::new();
@@ -420,6 +451,7 @@ where
                 .as_mut()
                 .and_then(|children| children.remove(key))
                 .unwrap_or_default();
+            this.count_built();
             Ok(Lifted {
                 change: LevelChange::Asserted {
                     parents: Vec::new(),
@@ -553,6 +585,13 @@ where
     /// The generation of the last broadcast.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// How many rows every level has built so far, for snapshots and for
+    /// asserts: a first render builds each row once, and a change of a
+    /// hole builds none.
+    pub fn rows_built(&self) -> usize {
+        self.standing.built()
     }
 
     /// The standing fold the subscription keeps, for its counts.

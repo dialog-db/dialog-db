@@ -487,6 +487,64 @@ fn card_key(row: &LevelRow) -> anyhow::Result<Entity> {
     as_entity(value_of(&row.key, "t")?)
 }
 
+/// The first poll builds each row of the snapshot once: a notebook of 64
+/// cards is 65 rows, not the rows of a batch of asserts dropped for the
+/// snapshot and the snapshot's rows again. A later change of one card's
+/// tags builds no row, since it is a change of a hole.
+#[dialog_common::test]
+async fn it_builds_each_row_once_on_the_first_render() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let work = entity("work")?;
+    let cards: Vec<Entity> = (0..64)
+        .map(|n| entity(&format!("card-{n:02}")))
+        .collect::<anyhow::Result<_>>()?;
+    let titles: Vec<String> = (0..64).map(|n| format!("Card {n}")).collect();
+    let rows: Vec<(&Entity, &str, &[&str])> = cards
+        .iter()
+        .zip(&titles)
+        .map(|(card, title)| (card, title.as_str(), &["todo"][..]))
+        .collect();
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &work, &rows)),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(notebooks()?);
+    let mirror = mirror_of!(subscription, &operator);
+    assert_eq!(
+        mirror
+            .rows
+            .values()
+            .map(|notebook| notebook.children.len())
+            .sum::<usize>(),
+        64
+    );
+    assert_eq!(subscription.rows_built(), 65, "each row built once");
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| {
+            the!("todo/tag")
+                .of(cards[7].clone())
+                .is("urgent".to_string())
+                .assert(changes)
+        }),
+    )
+    .await?;
+    let batch = batch_of!(subscription, &operator);
+    assert!(matches!(
+        batch.changes.as_slice(),
+        [LevelChange::Changed { .. }]
+    ));
+    assert_eq!(
+        subscription.rows_built(),
+        65,
+        "a changed hole builds no row"
+    );
+    Ok(())
+}
+
 /// One tag added to one of 512 cards in a notebook is one change, at the
 /// card's level: the card's `tags` hole with its new value. The notebook
 /// is neither reported again nor folded again, and no level is evaluated

@@ -397,6 +397,10 @@ pub trait FoldInput<C>: sealed::Sealed + ConditionalSend {
     fn level_rows(&self) -> Result<Vec<(Match, LevelRow)>, EvaluationError> {
         Ok(Vec::new())
     }
+    /// Rows this source and the levels below it have built as levels.
+    fn rows_built(&self) -> usize {
+        0
+    }
 }
 
 impl<Q> FoldInput<Q::Conclusion> for Subscription<Q>
@@ -460,6 +464,10 @@ where
 
     fn level_rows(&self) -> Result<Vec<(Match, LevelRow)>, EvaluationError> {
         self.level()
+    }
+
+    fn rows_built(&self) -> usize {
+        self.built()
     }
 }
 
@@ -666,8 +674,9 @@ where
             return Ok(None);
         }
         if self.afresh {
+            let first = !self.initialized;
             let delta = self.evaluate_afresh(env).await?;
-            if self.levels.is_some() {
+            if self.levels.is_some() && !first {
                 let mut moved: HashMap<Vec<u8>, (Option<FoldConclusion>, Option<FoldConclusion>)> =
                     HashMap::new();
                 for (side, rows) in [(false, &delta.retracted), (true, &delta.asserted)] {
@@ -690,7 +699,9 @@ where
                     .into_iter()
                     .map(|(key, (before, after))| (key, before, after))
                     .collect();
-                self.record_levels(moved, below)?;
+                self.record_levels(moved, below, false)?;
+            } else {
+                self.record_levels(Vec::new(), below, first)?;
             }
             return Ok(Some(delta));
         }
@@ -793,7 +804,10 @@ where
             asserted: Vec::new(),
             retracted: Vec::new(),
         };
-        let levelled = self.levels.is_some();
+        // A first poll's rows go out as the snapshot, so it notes no
+        // change of a group (see [`levels`]).
+        let first = !self.initialized;
+        let levelled = self.levels.is_some() && !first;
         let mut moved = Vec::new();
         for (key, row) in mem::take(&mut self.pending).into_iter().zip(now) {
             // A group left unfolded (see above).
@@ -820,7 +834,7 @@ where
             }
         }
         self.initialized = true;
-        self.record_levels(moved, below)?;
+        self.record_levels(moved, below, first)?;
         Ok(Some(delta))
     }
 
