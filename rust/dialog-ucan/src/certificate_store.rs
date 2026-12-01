@@ -550,7 +550,7 @@ mod tests {
         let dir = store
             .certificate()
             .and_then(|root| root.resolve(audience.did().as_ref()))
-            .and_then(|dir| dir.resolve(&subject.did().to_string()))
+            .and_then(|dir| dir.resolve(subject.did().as_ref()))
             .unwrap();
         let names = dir.list().await.unwrap();
         assert_eq!(names.len(), 1, "one certificate file: {names:?}");
