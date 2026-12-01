@@ -567,6 +567,26 @@ async fn it_pins_the_rows_a_window_reads_over_a_keyed_collection() -> Result<()>
     .await
 }
 
+/// A window with constant bounds over the entries of a keyed collection
+/// reads a window's worth: no more rows than the same window over a field
+/// (three a row), and as many over 10,000 entries as over 512. The entries
+/// of one list sit side by side in the entity index in key order, so a
+/// comparison of the key with a constant ranges over them.
+#[dialog_common::test]
+async fn it_reads_a_window_s_worth_of_a_keyed_collection_under_constant_bounds() -> Result<()> {
+    let small = window(MODEL, Shape::Keyed, Held::Constant, 512).await?;
+    let large = window(MODEL, Shape::Keyed, Held::Constant, 10_000).await?;
+    let within = 3 * WIDTH as usize;
+    assert!(
+        small.first <= within && large.first <= within,
+        "rows read by a constant window of {WIDTH}: {} over 512, {} over 10,000",
+        small.first,
+        large.first
+    );
+    assert_eq!(small.first, large.first, "rows read do not grow with the list");
+    Ok(())
+}
+
 /// A window over the entries of a collection that an inductive rule writes,
 /// one for each message, keyed by the key the message holds. The entries are
 /// stored, so the window reads them as it reads a collection the app writes:
