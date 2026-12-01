@@ -54,6 +54,9 @@ Each item gets one verdict:
      the entity. That is an engine change (see the probe).
 2. **"A rule cannot conclude markup."** Verdict: **unused** for flat
    markup, **needs** for nested.
+   - Paged spike finding 5 ("A rule cannot conclude markup") was wrong
+     as written. The probe's rule concludes `[:li "Buy milk"]`. Only the
+     `(view …)` form inside a rule, and a fold, are refused.
    - Flat markup is a value a rule head builds, as the probe shows.
    - Markup that collects rows, `[:ul ?items]` with `(distinct ?items)`,
      needs a fold. A fold is refused in a deductive rule
@@ -104,7 +107,8 @@ Each item gets one verdict:
      notation. Verdict: **renderer**, the policy move.
    - **A query not found, shown as its source** (`view-source`,
      `CALLED`). Verdict: **view-only**, kept only as a diagnostic aid.
-     It should be a diagnostic, not markup.
+     It should be a diagnostic, not markup. This branch's to fix, after
+     `HtmlMount` and its input test.
    - **`:on/` events bound to commands in a template.** Verdict:
      **unused**. Option (a), events on `view:` and a rule to `control:`,
      already moves dispatch to rules (`stack.rs` tests). The template's

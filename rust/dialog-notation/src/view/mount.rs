@@ -647,11 +647,21 @@ impl Mount {
 
         let mut edits = Vec::new();
         let mut removed: Vec<&Path> = Vec::new();
+        // A row removed that holds a row moved out of it goes after the
+        // move, so the moved row is there to move.
+        let mut late: Vec<Edit> = Vec::new();
         for path in &retracted {
             // A row under one already removed went with it.
             let under = removed.iter().any(|top| path.starts_with(top));
             if !carried.contains(path) && !under {
-                edits.push(Edit::Remove { path: path.clone() });
+                let holds_moved = carried
+                    .iter()
+                    .any(|from| from.starts_with(path) && *from != path);
+                let remove = Edit::Remove { path: path.clone() };
+                match holds_moved && !asserted.contains_key(path) {
+                    true => late.push(remove),
+                    false => edits.push(remove),
+                }
                 removed.push(path);
             }
         }
@@ -679,6 +689,7 @@ impl Mount {
                 }),
             }
         }
+        edits.extend(late);
         for (path, holes) in sets {
             edits.push(Edit::Set { path, holes });
         }

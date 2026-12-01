@@ -196,8 +196,25 @@ per target. No step is built yet.
   - **Facets and the policy move, on hold, 2026-12-01 (night).** The
     maintainer: "I'm not sure I love your facet example either". The
     built commit `2bf5be0` is reverted; see [facets](facets.md).
-  - Next: (c) a row drawn by the view it names, needed under any facet
-    design, then the DOM applier's input test.
+  - **(c) is superseded, 2026-12-01.** A row drawn by the view it
+    names is a join the engine evaluates, not a second subscription
+    that notation code opens. `de9443f` (`Drawn`, `Resolver`,
+    `Broadcast::Open`/`Close`/`Unresolved`, `ViewError`,
+    `Edit::Unresolved`, `Mount::opened`, `names`) is reverted. The
+    reason is in the [audit](audit.md). Its one renderer-side fix stays:
+    a row moved out of a row removed in the same frame moves before
+    that row goes
+    (`it_moves_a_row_out_of_a_parent_removed_in_the_same_frame`).
+  - **Ownership, 2026-12-01.** The notation worker
+    (`feat/notation-poc`) owns the general mechanism: views take the
+    ordinary constant substitution, several definitions per name as a
+    union, and a query as a terminal rule. This branch takes them by
+    merging that branch, and does not edit `expand/query.rs`,
+    `select.rs` or `compile.rs` for them.
+  - Next, renderer-side: `HtmlMount` onto `mount::Edit` and `Places`,
+    then the acceptance test that moves an input without losing its
+    value or selection. After that, a missing query shown as markup
+    (`view-source`) becomes a diagnostic.
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
   `ec7232214`, not pushed yet): a nested fold is one chain, with at most

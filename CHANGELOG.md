@@ -32,6 +32,8 @@ What this changes for you:
   `Mount::new` takes. It also gives each `(ChainId, level)`'s `Repeat`:
   its slot in the enclosing row, the markup of one row, and where each
   `Hole` lands. A plan it cannot place is a `PlaceError`.
+- A row moved out of a row removed in the same frame is moved before
+  that row is removed.
 - `Watched::frame` says a watched view's changes as such frames, after
   each `Watched::poll`. `Watched::snapshot` says every chain whole, for
   a receiver that holds nothing, and `Watched::chains` gives what
