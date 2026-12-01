@@ -130,9 +130,13 @@ mod head_type_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
+mod keyed_probe_tests;
+#[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]
 mod pattern_rule_tests;
+#[cfg(test)]
+mod premise_maintenance_tests;
 #[cfg(all(
     test,
     any(feature = "integration-tests", feature = "web-integration-tests")
@@ -146,6 +150,8 @@ mod segment_tests;
 mod storable_rule_tests;
 #[cfg(test)]
 mod stratum_succession_tests;
+#[cfg(test)]
+mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;
 #[cfg(test)]

@@ -311,6 +311,127 @@ fn assert_round_trips(name: &str, this: Entity, stored: &[u8], decoded: (Entity,
         decoded.1, stored,
         "{name}: and spells again to the bytes it was stored as"
     );
+    let body: Value = serde_ipld_dagcbor::from_slice(stored).expect("a body");
+    let mut strays = Vec::new();
+    stray_bindings(&body, &mut strays);
+    assert!(
+        strays.is_empty(),
+        "{name}: a premise binds only its concept's entity, fields and layers, not {strays:?}"
+    );
+}
+
+/// The names each concept application in `node`, at any depth, binds
+/// beside its entity, its concept's fields and the variable layers those
+/// fields read.
+fn stray_bindings(node: &Value, strays: &mut Vec<String>) {
+    match node {
+        Value::Object(map) => {
+            if let (Some(Value::Object(with)), Some(Value::Object(bound))) = (
+                map.get("assert").and_then(|assert| assert.get("with")),
+                map.get("where"),
+            ) {
+                let layer = |field: &Value| field["in"]["?"]["name"].as_str().map(String::from);
+                let known: Vec<String> = with
+                    .keys()
+                    .cloned()
+                    .chain(with.values().filter_map(layer))
+                    .chain(["this".to_string()])
+                    .collect();
+                strays.extend(bound.keys().filter(|key| !known.contains(key)).cloned());
+            }
+            map.values().for_each(|value| stray_bindings(value, strays));
+        }
+        Value::Array(list) => list.iter().for_each(|value| stray_bindings(value, strays)),
+        _ => {}
+    }
+}
+
+/// An optional field a premise binds to a blank is read by no one, and
+/// is not part of the rule: two rules that differ only in what they name
+/// that field are one rule, and a body binds no field its concept lacks.
+#[dialog_common::test]
+fn a_premise_field_left_blank_does_not_distinguish_a_rule() {
+    let named = |field: &str| {
+        compile(json!({
+            "deduce": { "with": { "name": { "the": "probe.view/name", "as": "text:" } } },
+            "when": [{
+                "assert": { "with": {
+                    "name": { "the": "probe/name", "as": "text:" },
+                    field: { "the": "probe/retired-at", "as": "text:", "optional": true }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "name": { "?": { "name": "name" } },
+                    field: { "?": {} }
+                }
+            }]
+        }))
+    };
+    let (retired, gone) = (named("retired-at"), named("gone"));
+    assert_eq!(
+        retired.this(),
+        gone.this(),
+        "the field's name is not the rule's"
+    );
+    let decoded = DeductiveRule::decode(&retired.encode()).expect("the body decodes");
+    assert_round_trips(
+        "optional left blank",
+        retired.this(),
+        &retired.encode(),
+        (decoded.this(), decoded.encode()),
+    );
+}
+
+/// A premise binding an optional field to a variable nothing else reads,
+/// to a blank, or not at all reads the same rows: binding an optional
+/// field means present or absent (decided 2026-12-01). So the three are
+/// one rule, under one identity, the rule that does not read the field.
+#[dialog_common::test]
+fn an_optional_field_bound_once_left_blank_or_left_out_is_one_rule() {
+    let spelled = |term: Option<Value>| {
+        let mut bound = json!({
+            "this": { "?": { "name": "this" } },
+            "name": { "?": { "name": "name" } }
+        });
+        if let Some(term) = term {
+            bound["retired-at"] = term;
+        }
+        compile(json!({
+            "deduce": { "with": { "name": { "the": "probe.view/name", "as": "text:" } } },
+            "when": [{
+                "assert": { "with": {
+                    "name": { "the": "probe/name", "as": "text:" },
+                    "retired-at": { "the": "probe/retired-at", "as": "text:", "optional": true }
+                } },
+                "where": bound
+            }]
+        }))
+    };
+    let out = spelled(None);
+    let without = compile(json!({
+        "deduce": { "with": { "name": { "the": "probe.view/name", "as": "text:" } } },
+        "when": [{
+            "assert": { "with": { "name": { "the": "probe/name", "as": "text:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "name": { "?": { "name": "name" } } }
+        }]
+    }));
+    assert_eq!(
+        out.this(),
+        without.this(),
+        "left out, the rule does not read the field"
+    );
+    for (how, term) in [
+        ("bound once", json!({ "?": { "name": "retired" } })),
+        ("left blank", json!({ "?": {} })),
+    ] {
+        let rule = spelled(Some(term));
+        assert_eq!(
+            rule.this(),
+            out.this(),
+            "{how}: one rule with the field left out"
+        );
+        assert_eq!(rule.encode(), out.encode(), "{how}: one body");
+    }
 }
 
 /// A premise that binds one of its concept's optional fields to a
@@ -413,7 +534,8 @@ fn concept_body(fields: [(&str, bool, Binding); 2], unless: bool) -> Vec<Premise
 /// a blank or not at all, asserted or under `unless`, is stored as the
 /// rule it is: as a deductive rule, and as an inductive rule asserting
 /// and retracting its head. Under `unless` a variable nothing else binds
-/// is refused, whatever field it binds, as every rule kind refuses it. A
+/// is refused on a required field, as every rule kind refuses it; on an
+/// optional field it is the field left out, as a blank there is. A
 /// concept of two optional fields is no concept, so no rule applies one.
 #[dialog_common::test]
 fn every_rule_applying_a_concept_of_optional_fields_is_stored_as_the_rule_it_is() {
@@ -446,7 +568,8 @@ fn every_rule_applying_a_concept_of_optional_fields_is_stored_as_the_rule_it_is(
                         if unless { ", under unless" } else { "" }
                     );
                     let body = || concept_body(fields, unless);
-                    let once = matches!(first, Binding::Once) || matches!(second, Binding::Once);
+                    let once = (!a && matches!(first, Binding::Once))
+                        || (!b && matches!(second, Binding::Once));
                     if unless && once {
                         let refused = [
                             ("deduce", DeductiveRule::new(probe(), body()).err()),

@@ -49,7 +49,7 @@ use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
     Cardinality, Cause, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
     KeyViewConstruct, Relation, Selector, SortKey, Standing, Statement, Update, fact_index_keys,
-    sort_key,
+    selector_admits_key, sort_key,
 };
 use dialog_search_tree::Manifest;
 use parking_lot::RwLock;
@@ -336,8 +336,21 @@ impl Facts {
             return Vec::new();
         }
         let range = window.range(&self.manifest);
-        self.map
-            .range(range.start(), range.end())
+        // Bounds that cross hold no key, and a map refuses such a range.
+        if range.start() > range.end() {
+            return Vec::new();
+        }
+        let rows = self.map.range(range.start(), range.end());
+        if range_is_exact(window.selector) {
+            return rows.map(|(_, fact)| fact.clone()).collect();
+        }
+        // The range holds entries the selector excludes (an exact value
+        // after an attribute prefix, an entity after a value, bounds on a
+        // value, whose range spans every attribute since the value leads
+        // the key of the value index): each entry takes the check that a
+        // scan of a tree gives it.
+        let selector = window.selector.clone().for_manifest(&self.manifest);
+        rows.filter(|(key, _)| selector_admits_key(&selector, key.as_ref(), &self.manifest))
             .map(|(_, fact)| fact.clone())
             .collect()
     }
@@ -466,6 +479,40 @@ impl<'s> Window<'s> {
         } else {
             selector_range(self.selector, manifest)
         }
+    }
+}
+
+/// Whether every entry inside `selector`'s range matches it, so a read
+/// can take the range as it is. True only for the shapes whose range is a
+/// run of exact leading components of the index it reads: an entity, with
+/// its attribute and value or its attribute alone; an attribute alone, or
+/// a domain prefix alone; a value with its attribute or alone; nothing at
+/// all (a read of a whole layer). Any other prefix, name, name shape or
+/// value bound, and an exact component behind a free one (a value behind
+/// an entity whose attribute is free), leave entries in the range the
+/// selector excludes.
+fn range_is_exact(selector: &Selector<Constrained>) -> bool {
+    let narrowed = selector.entity_prefix().is_some()
+        || selector.attribute_name().is_some()
+        || selector.name_shape().is_some()
+        || selector.value_prefix().is_some()
+        || selector.value_lower().is_some()
+        || selector.value_upper().is_some();
+    if narrowed {
+        return false;
+    }
+    if selector.attribute_prefix().is_some() {
+        return selector.entity().is_none()
+            && selector.attribute().is_none()
+            && selector.value().is_none();
+    }
+    match (selector.entity(), selector.attribute(), selector.value()) {
+        (Some(_), Some(_), _)
+        | (Some(_), None, None)
+        | (None, Some(_), _)
+        | (None, None, Some(_))
+        | (None, None, None) => true,
+        (Some(_), None, Some(_)) => false,
     }
 }
 
@@ -1809,5 +1856,73 @@ mod tests {
         line.retract(claim("id:other", "dialog.concept/transient", "x"))
             .unwrap();
         assert!(line.rules().is_some(), "a tombstone over a rule fact names");
+    }
+
+    /// A store holding `facts`.
+    fn holding(facts: &[Fact]) -> Facts {
+        let mut held = Facts::default();
+        for fact in facts {
+            held.insert(fact.clone());
+        }
+        held
+    }
+
+    /// An exact entity and an exact value with the attribute free: the
+    /// entity's range holds its other attributes' entries between the
+    /// value's bounds, and the scan answers only the entry the selector
+    /// admits.
+    #[dialog_common::test]
+    fn it_checks_a_value_behind_a_free_attribute_entry_by_entry() {
+        let held = holding(&[
+            fact("id:a", "doc/a", "x"),
+            fact("id:a", "doc/b", "y"),
+            fact("id:a", "doc/c", "x"),
+            fact("id:b", "doc/a", "x"),
+        ]);
+        let selector = Selector::new()
+            .of("id:a".parse().expect("entity"))
+            .is(Value::String("x".into()));
+        assert!(!range_is_exact(&selector), "the attribute stands between");
+        let mut answered: Vec<(String, String)> = held
+            .scan(&selector)
+            .into_iter()
+            .map(|fact| (fact.of.to_string(), fact.the.to_string()))
+            .collect();
+        answered.sort();
+        assert_eq!(
+            answered,
+            vec![
+                ("id:a".to_string(), "doc/a".to_string()),
+                ("id:a".to_string(), "doc/c".to_string()),
+            ],
+            "the entity's entry of another value is not answered"
+        );
+    }
+
+    /// A value bound reads the value index, whose range spans every
+    /// attribute: an entry of another attribute inside the bounds is
+    /// not answered.
+    #[dialog_common::test]
+    fn it_checks_a_value_bound_entry_by_entry() {
+        let held = holding(&[
+            fact("id:a", "doc/a", "m"),
+            fact("id:b", "doc/b", "m"),
+            fact("id:c", "doc/a", "z"),
+        ]);
+        let selector = Selector::new()
+            .the("doc/a".parse().expect("attribute"))
+            .is_at_least(Value::String("k".into()))
+            .is_at_most(Value::String("p".into()));
+        assert!(!range_is_exact(&selector), "a bound is no exact component");
+        let answered: Vec<(String, String)> = held
+            .scan(&selector)
+            .into_iter()
+            .map(|fact| (fact.of.to_string(), fact.the.to_string()))
+            .collect();
+        assert_eq!(
+            answered,
+            vec![("id:a".to_string(), "doc/a".to_string())],
+            "the other attribute's entry inside the bounds is not answered"
+        );
     }
 }

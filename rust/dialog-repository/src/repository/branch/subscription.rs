@@ -84,22 +84,26 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{fetch_spilled, selector_range};
 use dialog_corpus::{
-    AttributeKey, Entity, EntityKey, Fact, Key, Selector, Speculation, State, ValueKey,
+    AttributeKey, Changes, Entity, EntityKey, Fact, Key, Selector, Speculation, State, Statement,
+    ValueKey,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
-use dialog_query::Conclusion;
-use dialog_query::concept::query::affected::{Elected, affected_entities, elected_attributes};
+use dialog_query::concept::query::affected::{
+    Elected, affected_by_body, affected_entities, elected_attributes, elected_attributes_of_body,
+};
 use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output as _, Restriction};
 use dialog_query::source::SelectRules;
+use dialog_query::{Conclusion, QueryHash};
 use dialog_search_tree::{Change, KeyRanges};
 use dialog_storage::Blake3Hash;
 use futures_util::stream;
 use futures_util::{StreamExt as _, TryStreamExt as _};
+use serde::Serialize;
 
 use super::session::{Composite, QueryEnv, QueryLayer};
 use crate::repository::archive::erased;
@@ -211,6 +215,11 @@ type Ranges = KeyRanges<Key>;
 /// in place; were one still held, the set would be copied first and the
 /// snapshot left as it was taken.
 fn record_range(ranges: &Mutex<Arc<Ranges>>, range: RangeInclusive<Key>) {
+    // A scan of bounds that cross, such as `>= 10` and `< 1`, reads no key,
+    // so no change of a key can change what it read.
+    if range.start() > range.end() {
+        return;
+    }
     let mut ranges = ranges.lock().expect("demand lock");
     if ranges.contains_range(&range) {
         return;
@@ -262,6 +271,15 @@ impl Demand {
         manifest: &dialog_search_tree::Manifest,
     ) {
         self.keyed_under(manifest);
+        // A tree with a band for each number type scans some selectors without
+        // their bounds, and the cover must hold what the scan reads.
+        let fitted;
+        let selector = if manifest.value_encoding == dialog_corpus::NUMBER_BAND {
+            selector
+        } else {
+            fitted = selector.clone().for_manifest(manifest);
+            &fitted
+        };
         record_range(&self.all, selector_range(selector, manifest));
         let metadata = self.metadata.lock().expect("demand metadata lock");
         if selects_head(selector, &metadata) {
@@ -377,21 +395,10 @@ impl Demand {
     }
 }
 
-/// The change to a subscription's result set between two polls.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Delta<T> {
-    /// Rows in the new result that were not in the previous one.
-    pub asserted: Vec<T>,
-    /// Rows of the previous result that are gone from the new one.
-    pub retracted: Vec<T>,
-}
-
-impl<T> Delta<T> {
-    /// Whether the result set did not change.
-    pub fn is_empty(&self) -> bool {
-        self.asserted.is_empty() && self.retracted.is_empty()
-    }
-}
+/// The change to a subscription's result set between two polls, kept
+/// in dialog-query so that what reads a subscription need not name this
+/// crate. Re-exported here, at the path it had.
+pub use dialog_query::query::Delta;
 
 /// A standing query over a branch. Created by
 /// [`Branch::subscribe`]; driven by [`poll`](Subscription::poll).
@@ -437,6 +444,12 @@ pub struct Subscription<Q: Application> {
     maintenances: usize,
     /// How many touched entities a maintained poll re-derives at once.
     window: usize,
+    /// What [`with`](Self::with) laid over every evaluation: read beside
+    /// the branch as a query layer's changes are, and written nowhere.
+    laid: Changes,
+    /// Whether something was laid after an evaluation: what is retained
+    /// was evaluated without it, so the next poll evaluates afresh.
+    relaid: bool,
 }
 
 impl Branch {
@@ -496,8 +509,73 @@ impl<Q: Application> Subscription<Q> {
             recomputes: 0,
             maintenances: 0,
             window: MAINTAIN_WINDOW,
+            laid: Changes::new(),
+            relaid: false,
         }
     }
+
+    /// This subscription with `statement` laid over every evaluation of
+    /// it, as [`QueryLayer::with`] lays one over a query. A deductive
+    /// rule laid so is resolved by each poll and derives through what it
+    /// reads: a change to a fact it reads arrives as a delta, as a change
+    /// to a fact the query reads does. It is not committed and not
+    /// written to the session overlay, so no other subscription or query
+    /// sees it. Chainable. Laid after a poll, it makes the next poll
+    /// evaluate afresh, not maintain what was kept without it, and
+    /// answer the change between the two: what the statement adds and
+    /// takes away. What is laid is part of the subscription's
+    /// [`identity`](Self::identity).
+    pub fn with<S: Statement>(mut self, statement: S) -> Self {
+        statement.assert(&mut self.laid);
+        if self.initialized {
+            self.relaid = true;
+            // The retained fixpoint was reached without what is laid.
+            self.fixpoint = Arc::new(Mutex::new(None));
+        }
+        self
+    }
+
+    /// What identifies this subscription: its query's [`QueryHash`]
+    /// with nothing laid, as the shared [`Stack::subscribe`] names it,
+    /// and with statements laid, [`QueryHash::laid`] of the writes they
+    /// make, each once and in one order, so the order they were laid in
+    /// does not name it apart. Two
+    /// subscriptions of one query with different statements laid answer
+    /// differently, and are named apart. `None` when the query, or what
+    /// is laid, has no encoding to hash.
+    pub fn identity(&self) -> Option<QueryHash>
+    where
+        Q: Serialize,
+    {
+        let query = QueryHash::of(&self.query)?;
+        if self.laid.is_empty() {
+            return Some(query);
+        }
+        let writes = laid_writes(&self.laid)?;
+        Some(query.laid(writes.iter().map(Vec::as_slice)))
+    }
+}
+
+/// Each write `laid` makes, in its canonical (DAG-CBOR) encoding, each
+/// once and sorted: what [`QueryHash::laid`] names a subscription by, so
+/// statements laid in any order, or one laid twice, name it alike. A
+/// batch keeps the claims of one entity's attribute in the order they
+/// were made, which is no part of what is laid. `None` when a write has
+/// no such encoding.
+pub(crate) fn laid_writes(laid: &Changes) -> Option<Vec<Vec<u8>>> {
+    let mut writes = Vec::new();
+    for (entity, relation, change) in laid.iter() {
+        writes.push(serde_ipld_dagcbor::to_vec(&(None::<&Entity>, entity, relation, change)).ok()?);
+    }
+    for (layer, entity, relation, change) in laid.iter_in() {
+        writes.push(serde_ipld_dagcbor::to_vec(&(Some(layer), entity, relation, change)).ok()?);
+    }
+    for asset in laid.assets() {
+        writes.push(serde_ipld_dagcbor::to_vec(&("asset", asset)).ok()?);
+    }
+    writes.sort_unstable();
+    writes.dedup();
+    Some(writes)
 }
 
 /// Classify what `instants` of a session overlay changed within
@@ -831,7 +909,7 @@ where
         let sequence = self.branch.overlay().revision().sequence;
         let sequences = self.memory_sequences_now();
         let durables = self.durable_heads_now();
-        if self.initialized {
+        if self.initialized && !self.relaid {
             let head_moved = current != self.revision;
             let overlay_moved = sequence != self.overlay_sequence;
             let memories_moved = sequences != self.memory_sequences;
@@ -900,6 +978,7 @@ where
         self.memory_sequences = sequences;
         self.durable_heads = durables;
         self.initialized = true;
+        self.relaid = false;
         Ok(Some(delta))
     }
 
@@ -1237,7 +1316,7 @@ where
                     .perform(env)
                     .await
                     .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-                let layer = QueryLayer::from(&self.branch);
+                let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
                 let overlay = layer.overlay(&operator);
                 self.demand
                     .anchor_metadata(self.branch.metadata(&operator).branch.this);
@@ -1317,6 +1396,41 @@ where
                     )
                 };
                 match affected_entities(concept, asserted, retracted, &query_env, || {
+                    before.get_or_init(view).as_ref()
+                })
+                .await?
+                {
+                    Some(entities) => entities,
+                    None => return Ok(None),
+                }
+            } else if let Some(body) = self.query.body() {
+                // A body asked with no rule (a premise query): its heads
+                // are found over its premises as a rule's are over the
+                // rule's, against the same two states, with the cells of
+                // what it reads as single-valued widened the same way.
+                let operator = Identify
+                    .perform(env)
+                    .await
+                    .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
+                let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
+                let overlay = layer.overlay(&operator);
+                self.demand
+                    .anchor_metadata(self.branch.metadata(&operator).branch.this);
+                // Named env lifetime, as for a concept above.
+                let query_env: QueryEnv<'a> =
+                    QueryEnv::over(self.composite(), overlay.clone(), env)
+                        .with_demand(self.demand.clone());
+                let elected = elected_attributes_of_body(body, &query_env).await?;
+                let (asserted, retracted) =
+                    widened(&query_env, asserted, retracted, &elected).await?;
+                let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
+                let view = || {
+                    Some(
+                        QueryEnv::over(self.before()?, overlay.clone(), env)
+                            .with_demand(self.demand.clone()),
+                    )
+                };
+                match affected_by_body(body, &asserted, &retracted, &query_env, || {
                     before.get_or_init(view).as_ref()
                 })
                 .await?
@@ -1420,7 +1534,7 @@ where
                 .perform(env)
                 .await
                 .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-            let layer = QueryLayer::from(&self.branch);
+            let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
             let overlay = layer.overlay(&operator);
             demand.anchor_metadata(self.branch.metadata(&operator).branch.this);
             // Named env lifetime: keeps the poll future Send-general
@@ -1485,7 +1599,7 @@ where
                 .perform(env)
                 .await
                 .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-            let layer = QueryLayer::from(&self.branch);
+            let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
             let overlay = layer.overlay(&operator);
             self.demand
                 .anchor_metadata(self.branch.metadata(&operator).branch.this);
