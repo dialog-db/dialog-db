@@ -103,6 +103,60 @@ O(N²) to build a notebook. Option 1 halves an insert and removes moves and
 removes; it does not remove the quadratic. That takes magic-set
 (goal-directed) evaluation of the recursive component, or option 3.
 
+## What stays O(N) per insert, and what would remove it
+
+After (a) and (c), an insert by command still reads the whole recursive
+relation once: 131 rows at 128 blocks, 515 at 512 (the test's own
+numbers, on the fix branch). So building a notebook of N blocks reads
+O(N²) rows in all. This is a documented gap, not a fix in this round.
+Three things would each have to change, and they are worth sizing
+separately because the obvious one, goal-directed evaluation, does not
+remove it.
+
+1. **Goal-directed (magic-set) evaluation** of the component, with the
+   caller's `this` bound (`fixpoint.rs` module docs: "Goal-directed
+   (magic-set) filtering of the component's answer space is future work").
+   It narrows the fixpoint to the facts that can reach the goal. For a
+   block's position along a linked list, those are the links from the
+   head to the block: O(position), which is O(N) for an append at the end.
+   It helps a reader asking about the first blocks of a long list, and a
+   relation with many independent components (many notebooks), where it
+   cuts the work to one notebook. It does not make an append to one long
+   list sublinear. Size: a rewrite of the component's rules per adornment
+   (magic predicates and their seeding), and a plan cache keyed by the
+   rewritten rules. Large.
+2. **A fixpoint retained across commits.** A subscription already keeps
+   one: `Continuation` (`fixpoint.rs`) holds the answer table and
+   continues it with a poll's additions (`extend`, semi-naive) and
+   deletions (`retract`, DRed), rebuilding where either declines. The
+   commit side has nothing like it: each induction round derives the
+   relation from nothing. Keeping a table per recursive concept that
+   inductive rules read, keyed by the branch head it was derived at, and
+   continuing it from each round's writes, is item 5 of
+   `research/ivm-audit/dbsp-reassessment.md` (on
+   `origin/research/dbsp-reassessment`: "for recursion, return the
+   table's delta, run DRed per matched position, and continue a retained
+   fixpoint under a reading rule") applied to commits. With it an insert
+   reads its delta: one new link, one new row. Its costs: the table's
+   memory per relation per line (O(N) rows, held between commits); its
+   invalidation when a rule of the component, or the line's head by any
+   other path (a pull, a merge), moves; and the rebuilds DRed declines
+   into (a deletion two base premises of one rule match, or one under
+   negation, per the audit). Large, and the precondition for (a)
+   option 3.
+3. **An indexed join against the table.** Even with the table retained,
+   a reader joins each of its input rows against the table by a nested
+   loop (`ConceptQuery::evaluate_unsorted`: `for answer in table.iter()`
+   per input, after `table.to_vec()` copies it). That reads no rows from
+   the store, so it does not show in rows read, but it is O(N) CPU and
+   an O(N) copy per evaluation. The table would need an index on the
+   columns a caller binds (`this` here). Moderate, and pointless without
+   item 2.
+
+So rows read per insert become O(1) only with item 2, and CPU per insert
+becomes O(1) only with items 2 and 3. Item 1 is the wrong tool for tonk's
+shape.
+
 ## (b) The planner reads a recursive concept first, unbound
 
 **Cause.** `ConceptQuery::estimate` (`dialog-query/src/concept/query.rs`)

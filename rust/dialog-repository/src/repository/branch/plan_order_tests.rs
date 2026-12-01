@@ -215,7 +215,9 @@ async fn it_reads_the_empty_concept_before_the_recursive_one_on_a_volatile_branc
 #[dialog_common::test]
 async fn it_reads_the_empty_concept_before_the_recursive_one_on_a_filesystem_branch() -> Result<()>
 {
+    use crate::helpers::filesystem_session_with_peer;
+
     let root = tempfile::tempdir()?;
-    let (session, peer) = crate::helpers::filesystem_session_with_peer(root.path()).await?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     scenario(&session, &peer, "filesystem").await
 }

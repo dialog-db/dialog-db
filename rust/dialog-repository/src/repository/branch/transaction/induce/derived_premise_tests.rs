@@ -28,7 +28,7 @@ use crate::helpers::test_repo;
 use crate::rules::Transient;
 use crate::{Branch, Repository};
 use anyhow::Result;
-use dialog_corpus::Selector;
+use dialog_corpus::{Selector, Value};
 use dialog_credentials::Credential;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -204,7 +204,7 @@ async fn costs<S: PeerSpace>(
     let next: Vec<_> = next.into_iter().map(|fact| fact.is).collect();
     assert_eq!(
         next,
-        vec![dialog_corpus::Value::Entity(block(size + 1)?)],
+        vec![Value::Entity(block(size + 1)?)],
         "the insert links the new block after the one the command names"
     );
     Ok((moved, inserted))
@@ -265,7 +265,9 @@ async fn it_reads_no_more_for_a_move_in_a_larger_notebook_on_a_volatile_branch()
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_reads_no_more_for_a_move_in_a_larger_notebook_on_a_filesystem_branch() -> Result<()> {
+    use crate::helpers::filesystem_session_with_peer;
+
     let root = tempfile::tempdir()?;
-    let (session, peer) = crate::helpers::filesystem_session_with_peer(root.path()).await?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     scenario(&session, &peer, "filesystem").await
 }
