@@ -40,6 +40,46 @@ What this changes for you:
 Why: a query's answer must not depend on whether its facts are committed
 yet.
 
+### An optional field a premise leaves blank, or binds to a variable used once, is left out of the rule
+
+[#932](https://github.com/dialog-db/dialog-db/pull/932), fixes [#922](https://github.com/dialog-db/dialog-db/issues/922)
+
+A premise that left an optional field blank read the concept without
+the field, but kept the field's binding under its authored name. The
+stored body bound a field its concept did not have, and the name was
+hashed into the rule's identity, so two rules that differed only in
+what they called that field were two rules. A premise now drops the
+binding with the field. And since binding an optional field means
+present or absent, a variable nothing else reads binds nothing there:
+such a field is left out as a blank is.
+
+What this changes for you:
+
+- A premise binding an optional field to a variable used once, to a
+  blank, or not at all is one rule, under one identity: the rule that
+  does not read the field. Such rules move to that identity.
+- A stored body binds only its concept's entity, its fields and the
+  variable layers they read. A body an earlier release stored with
+  another binding is read without it.
+- New: `TypeError::UnknownField`. A premise an author writes that binds
+  a name its concept does not have (a misspelled field) is refused with
+  it, where it compiled before with the binding carried and reading
+  nothing. One whose misspelled variable the head reads is refused as
+  before, with `TypeError::UnboundVariable`.
+- Under `unless`, an optional field bound to a variable used once
+  compiles, as a blank there does, and tests what the concept without
+  the field tests: its required fields. On a required field it is still
+  refused (`TypeError::RequiredBindings`).
+
+Why: a field name, or a name nothing reads, should not make another
+rule.
+
+#### Compatibility and migration
+
+- 0.5.0 stored such rules with the field's binding, under entities this
+  release does not give them. `Branch::upgrade_rules` reinstalls each
+  as the rule with the field left out, under its identity here.
+
 ### A comparison with a constant narrows the scan of a concept's field
 
 [#924](https://github.com/dialog-db/dialog-db/pull/924)
