@@ -267,15 +267,24 @@ fn compile_rule_as<T: Compile>(
     // A concept premise reads the fields it names and the required
     // ones: an optional field it leaves out decides nothing, and
     // selecting it could put the concept on a cycle with the rules
-    // deriving that field (see `ConceptQuery::narrowed`).
+    // deriving that field (see `ConceptQuery::narrowed`). An optional
+    // field bound to a variable the rule reads nowhere else is one it
+    // leaves out: the variable binds nothing, and a blank there is how
+    // the rule's identity spells it (`canonical::once_used`).
+    let once = canonical::once_used(
+        &conclusion,
+        &premises,
+        &reduce,
+        &deductive::rename::variables(&premises),
+    );
     let premises: Vec<Premise> = premises
         .into_iter()
         .map(|premise| match premise {
             Premise::Assert(Proposition::Concept(query)) => {
-                Premise::Assert(Proposition::Concept(query.narrowed()))
+                Premise::Assert(Proposition::Concept(query.narrowed_by(&once)))
             }
             Premise::Unless(Negation(Proposition::Concept(query))) => {
-                Premise::Unless(Negation(Proposition::Concept(query.narrowed())))
+                Premise::Unless(Negation(Proposition::Concept(query.narrowed_by(&once))))
             }
             other => other,
         })

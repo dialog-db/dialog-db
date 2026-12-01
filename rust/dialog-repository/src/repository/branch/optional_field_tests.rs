@@ -577,7 +577,7 @@ fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does()
         (
             "optional_bound_once",
             bound_once()?.this(),
-            "rule:9o1281MJXNKyyuPDcv7AvvaDGiE2RmSPpdedha2PtTPH",
+            "rule:9iq69NRVwX7kePq6Rp9HCGKk8VnpT6CK7hrLwGFXayT2",
         ),
         (
             "optional_bound_again",
@@ -587,7 +587,7 @@ fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does()
         (
             "optional_bound_once_induced",
             bound_once_induced()?.this(),
-            "rule:9yunJ7Kosmz1W7fUW9froidnXbjQ5L7avqKDK3HYE9cn",
+            "rule:CKPqivJ51ZrKh2mhAnxnsudbgMuf1Vhh29BgonsiKvF6",
         ),
     ];
     assert_eq!(

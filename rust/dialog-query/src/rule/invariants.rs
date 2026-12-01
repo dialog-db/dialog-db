@@ -534,7 +534,8 @@ fn concept_body(fields: [(&str, bool, Binding); 2], unless: bool) -> Vec<Premise
 /// a blank or not at all, asserted or under `unless`, is stored as the
 /// rule it is: as a deductive rule, and as an inductive rule asserting
 /// and retracting its head. Under `unless` a variable nothing else binds
-/// is refused, whatever field it binds, as every rule kind refuses it. A
+/// is refused on a required field, as every rule kind refuses it; on an
+/// optional field it is the field left out, as a blank there is. A
 /// concept of two optional fields is no concept, so no rule applies one.
 #[dialog_common::test]
 fn every_rule_applying_a_concept_of_optional_fields_is_stored_as_the_rule_it_is() {
@@ -567,7 +568,8 @@ fn every_rule_applying_a_concept_of_optional_fields_is_stored_as_the_rule_it_is(
                         if unless { ", under unless" } else { "" }
                     );
                     let body = || concept_body(fields, unless);
-                    let once = matches!(first, Binding::Once) || matches!(second, Binding::Once);
+                    let once = (!a && matches!(first, Binding::Once))
+                        || (!b && matches!(second, Binding::Once));
                     if unless && once {
                         let refused = [
                             ("deduce", DeductiveRule::new(probe(), body()).err()),

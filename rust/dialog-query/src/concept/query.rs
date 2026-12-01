@@ -38,7 +38,7 @@ use dialog_capability::Provider;
 use dialog_corpus::encode_value_owned;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::future;
 use std::mem;
@@ -1324,21 +1324,58 @@ impl ConceptQuery {
     /// the concept on a cycle with those rules through a read the
     /// caller never asked for. Required fields stay: an entity
     /// without one is not an instance. An attribute concept is left
-    /// as it is.
+    /// as it is. A dropped field's binding goes with it, so the query
+    /// binds only fields its concept has.
     pub fn narrowed(self) -> Self {
+        self.narrowed_by(&BTreeSet::new())
+    }
+
+    /// [`Self::narrowed`], with an optional field bound to a variable in
+    /// `once` dropped too: a variable the rule reads nowhere else binds
+    /// nothing, and an optional field bound to it reads present or
+    /// absent, so it decides no more than a blank there does.
+    pub(crate) fn narrowed_by(mut self, once: &BTreeSet<String>) -> Self {
+        // A binding of a name the concept does not have (not its entity,
+        // a field, a field's key or a layer a field reads) reads nothing:
+        // a body an earlier release stored keeps the binding of a field
+        // its narrowing dropped.
+        let known: BTreeSet<String> = self
+            .predicate
+            .operands()
+            .chain(
+                self.predicate
+                    .with()
+                    .iter()
+                    .filter_map(|(_, field)| field.descriptor().layer().and_then(Term::name))
+                    .map(String::from),
+            )
+            .collect();
+        let strays: Vec<String> = self
+            .terms
+            .keys()
+            .filter(|name| !known.contains(*name))
+            .cloned()
+            .collect();
+        for name in &strays {
+            self.terms.remove(name);
+        }
         if self.predicate.attribute_field().is_some() {
             return self;
         }
         let unbound = |name: &str| match self.terms.get(name) {
             None | Some(Term::Variable { name: None, .. }) => true,
+            Some(Term::Variable {
+                name: Some(variable),
+                ..
+            }) => once.contains(&**variable),
             Some(_) => false,
         };
-        let dropped: Vec<&str> = self
+        let dropped: Vec<String> = self
             .predicate
             .with()
             .iter()
             .filter(|(name, field)| field.is_optional() && unbound(name))
-            .map(|(name, _)| name)
+            .map(|(name, _)| name.to_string())
             .collect();
         if dropped.is_empty() {
             return self;
@@ -1347,14 +1384,19 @@ impl ConceptQuery {
             .predicate
             .with()
             .iter()
-            .filter(|(name, _)| !dropped.contains(name))
+            .filter(|(name, _)| !dropped.iter().any(|field| field == name))
             .map(|(name, field)| (name.to_string(), field.clone()))
             .collect();
         match ConceptDescriptor::try_from(kept) {
-            Ok(predicate) => ConceptQuery {
-                predicate,
-                terms: self.terms,
-            },
+            Ok(predicate) => {
+                for field in &dropped {
+                    self.terms.remove(field);
+                }
+                ConceptQuery {
+                    predicate,
+                    terms: self.terms,
+                }
+            }
             Err(_) => self,
         }
     }
