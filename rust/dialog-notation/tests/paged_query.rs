@@ -372,28 +372,42 @@ async fn it_pages_a_list_keyed_under_the_list() -> Result<()> {
     write(&mut notebook, KEYED).await?;
     write(
         &mut notebook,
-        r#"(assert (todo todo:a title: "a"))
-           (assert (todo todo:b title: "b"))
-           (assert (todo todo:c title: "c"))
-           (assert (todo todo:d title: "d"))
-           (assert (window window:1 list: list:todos from: "b" to: "d"))
-           (assert (window window:3 list: list:starred from: "a" to: "z"))"#,
+        &format!(
+            r#"(assert (todo todo:a title: "a"))
+               (assert (todo todo:b title: "b"))
+               (assert (todo todo:c title: "c"))
+               (assert (todo todo:d title: "d"))
+               (assert (window window:1 list: list:todos from: {} to: {}))
+               (assert (window window:3 list: list:starred from: {} to: {}))"#,
+            key("b"),
+            key("d"),
+            key("a"),
+            key("z"),
+        ),
     )
     .await?;
     assert_eq!(
         page(&mut notebook, "window:1").await?,
-        concat!(
-            r#"[:ol {:data-list "list:todos"} "#,
-            r#"[:list-row {:subject "todo:b" :data-key "b" :data-view "todo/row"}] "#,
-            r#"[:list-row {:subject "todo:c" :data-key "c" :data-view "todo/row"}]]"#
+        format!(
+            r#"[:ol {{:data-list "list:todos"}} [:list-row {{:subject "todo:b" :data-key {} :data-view "todo/row"}}] [:list-row {{:subject "todo:c" :data-key {} :data-view "todo/row"}}]]"#,
+            key("b"),
+            key("c"),
         )
     );
     assert_eq!(
         page(&mut notebook, "window:3").await?,
-        concat!(
-            r#"[:ol {:data-list "list:starred"} "#,
-            r#"[:list-row {:subject "todo:c" :data-key "c" :data-view "todo/star"}]]"#
+        format!(
+            r#"[:ol {{:data-list "list:starred"}} [:list-row {{:subject "todo:c" :data-key {} :data-view "todo/star"}}]]"#,
+            key("c"),
         )
     );
     Ok(())
+}
+
+/// A key as the notation writes it: text today. The maintainer is
+/// reconsidering whether a key is text or a name; a respelling is this
+/// one edit, and the rules above that key a list by a title, which is
+/// text, then say how a title becomes a key.
+fn key(name: &str) -> String {
+    format!("{name:?}")
 }
