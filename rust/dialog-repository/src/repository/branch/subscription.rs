@@ -6053,6 +6053,8 @@ mod tests {
 }
 
 #[cfg(test)]
+mod audit_tests;
+#[cfg(test)]
 mod invariants;
 
 mod fold;
