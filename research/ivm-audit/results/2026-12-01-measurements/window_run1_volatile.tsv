@@ -1,0 +1,13 @@
+measurement	shape	provider	place	param	change	runs	write_p50_us	write_p99_us	poll_p50_us	poll_p99_us	total_p50_us	total_p99_us	unaffected_p50_us	unaffected_p99_us	rows_p50	rows_max	unaffected_rows_max	unaffected_evaluated_p50	allocs_p50	moved_p50	recomputes	maintenances	refolds	retained_bytes	first_poll_us	first_rows
+window	joined	volatile	durable	512	move-one-row	200	807	2867	16662	23906	17576	24974	0	0	4310	4310	0	0	85463	2	0	200	0	224561	4682	1026
+window	constant-resubscribed	volatile	durable	512	subscribe-and-poll	200	0	0	3152	4598	3152	4598	0	0	1024	1024	0	0	16794	50	200	0	0	96279	0	na
+window	joined	volatile	durable	10000	move-one-row	200	797	2006	218310	310170	219155	311248	0	0	80214	80214	0	0	1036027	2	0	200	0	224865	57344	20002
+window	constant-resubscribed	volatile	durable	10000	subscribe-and-poll	200	0	0	54143	75529	54143	75529	0	0	20000	20000	0	0	310992	50	200	0	0	96343	0	na
+window	joined	volatile	durable	30000	move-one-row	200	759	2807	706872	928619	707876	929950	0	0	240214	240214	0	0	3042949	2	0	200	0	225269	151878	60002
+window	constant-resubscribed	volatile	durable	30000	subscribe-and-poll	200	0	0	180275	246107	180275	246107	0	0	60000	60000	0	0	931118	50	200	0	0	96403	0	na
+window	joined	volatile	session	512	move-one-row	200	27	58	23692	32982	23720	33021	0	0	4310	4310	0	0	194907	2	0	200	0	370795	8864	1026
+window	constant-resubscribed	volatile	session	512	subscribe-and-poll	200	0	0	5330	9186	5330	9186	0	0	1024	1024	0	0	44329	50	200	0	0	260092	0	na
+window	joined	volatile	session	10000	move-one-row	200	44	82	440454	580939	440497	581003	0	0	80214	80214	0	0	3193074	2	0	200	0	3194347	118078	20002
+window	constant-resubscribed	volatile	session	10000	subscribe-and-poll	200	0	0	120190	169949	120190	169949	0	0	20000	20000	0	0	850818	50	200	0	0	3083506	0	na
+window	joined	volatile	session	30000	move-one-row	200	36	89	1492293	1860695	1492328	1860783	0	0	240214	240214	0	0	9513148	2	0	200	0	8292203	343491	60002
+window	constant-resubscribed	volatile	session	30000	subscribe-and-poll	200	0	0	431063	583957	431063	583957	0	0	60000	60000	0	0	2550820	50	200	0	0	8181220	0	na
