@@ -8,10 +8,12 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeMap;
 
-use crate::Branch;
 use crate::helpers::test_repo;
+use crate::{Branch, Stack, session_layer};
 use dialog_corpus::{Changes, Composite, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
+use dialog_query::attribute::Relation as AttributeRelation;
+use dialog_query::attribute::statement::AttributeStatement;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::PremiseQuery;
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
@@ -468,9 +470,9 @@ async fn it_reports_one_tag_as_one_change_in_a_large_notebook() -> anyhow::Resul
     .await?;
     let mut subscription = branch.subscribe_levels(notebooks()?);
     let mut mirror = mirror_of!(subscription, &operator);
-    let recomputes = subscription.standing().recomputes();
-    let outer = subscription.standing().refolds();
-    let inner = subscription.standing().inputs().refolds();
+    let [outer, inner] = subscription.counts()[..] else {
+        anyhow::bail!("two levels");
+    };
 
     let card = &cards[17];
     commit(
@@ -508,19 +510,20 @@ async fn it_reports_one_tag_as_one_change_in_a_large_notebook() -> anyhow::Resul
             ])?))
         )])
     );
+    let [now_outer, now_inner] = subscription.counts()[..] else {
+        anyhow::bail!("two levels");
+    };
     assert_eq!(
-        subscription.standing().recomputes(),
-        recomputes,
+        now_outer.recomputes, outer.recomputes,
         "no level evaluated again"
     );
     assert_eq!(
-        subscription.standing().refolds(),
-        outer,
+        now_outer.refolds, outer.refolds,
         "the notebook not folded again"
     );
     assert_eq!(
-        subscription.standing().inputs().refolds(),
-        inner + 1,
+        now_inner.refolds,
+        inner.refolds + 1,
         "the one card folded again"
     );
 
@@ -843,11 +846,11 @@ async fn it_reports_a_repeat_nested_under_a_repeat() -> anyhow::Result<()> {
         AttributeQuery,
         Fold<ConceptQuery, Fold<PremiseQuery, PremiseQuery>>,
     >| {
-        (
-            subscription.standing().recomputes(),
-            subscription.standing().inputs().recomputes(),
-            subscription.standing().inputs().inputs().recomputes(),
-        )
+        subscription
+            .counts()
+            .iter()
+            .map(|level| level.recomputes)
+            .collect::<Vec<_>>()
     };
     let first = levels(&subscription);
 

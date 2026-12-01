@@ -48,6 +48,10 @@ What this changes for you:
   (`OtherHistory`, `Unverified` or `Misplaced`), changing nothing. Two
   producers that begin with equal rows and make equal batches are at one
   lineage, and a replica takes a batch from either.
+- `LevelSubscription::counts()` gives each level's refolds and recomputes
+  (`LevelCounts`), outermost first. The standing fold itself is not
+  handed out: a level that leaves a group unfolded holds a record whose
+  collections are out of date.
 - `LevelSubscription::with(statement)` lays a statement over every
   level, as `FoldSubscription::with` does. What is laid is part of the
   subscription's name (`QueryHash::laid` of the fold's hash and the

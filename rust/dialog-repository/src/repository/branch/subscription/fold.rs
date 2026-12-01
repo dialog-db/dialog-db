@@ -436,6 +436,10 @@ pub trait FoldInput<C>: sealed::Sealed + ConditionalSend {
         0
     }
 
+    /// The counts of this source and every fold level below it,
+    /// outermost first: none for a plain query.
+    fn level_counts(&self, _counts: &mut Vec<LevelCounts>) {}
+
     /// This source with `laid` laid over every evaluation of it, at
     /// every level below.
     fn lay(self, laid: Changes) -> Self
@@ -512,6 +516,14 @@ where
 
     fn rows_built(&self) -> usize {
         self.built()
+    }
+
+    fn level_counts(&self, counts: &mut Vec<LevelCounts>) {
+        counts.push(LevelCounts {
+            refolds: self.refolds(),
+            recomputes: self.recomputes(),
+        });
+        self.inputs.level_counts(counts);
     }
 
     fn lay(self, laid: Changes) -> Self {
@@ -939,8 +951,8 @@ where
 
 mod levels;
 pub use levels::{
-    LevelBatch, LevelBroadcast, LevelChange, LevelNode, LevelRefused, LevelReplica, LevelRow,
-    LevelSnapshot, LevelSubscription, Lifted, Lineage, RowKey,
+    LevelBatch, LevelBroadcast, LevelChange, LevelCounts, LevelNode, LevelRefused, LevelReplica,
+    LevelRow, LevelSnapshot, LevelSubscription, Lifted, Lineage, RowKey,
 };
 
 #[cfg(test)]

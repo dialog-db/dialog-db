@@ -643,6 +643,18 @@ impl LevelReplica {
     }
 }
 
+/// What one level of a [`LevelSubscription`] has done so far
+/// ([`LevelSubscription::counts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LevelCounts {
+    /// Groups this level has folded so far: every group on the first
+    /// poll, and on each later one the groups it folded again.
+    pub refolds: usize,
+    /// Whole evaluations of this level's queries and of every level
+    /// below it, as [`FoldSubscription::recomputes`] counts them.
+    pub recomputes: usize,
+}
+
 /// A change of one level, with the bindings of the row of that level it
 /// is of or below, for the level above to place it.
 #[doc(hidden)]
@@ -1041,9 +1053,14 @@ where
         self.standing.built()
     }
 
-    /// The standing fold the subscription keeps, for its counts.
-    pub fn standing(&self) -> &NestedFoldSubscription<G, Q> {
-        &self.standing
+    /// What each level of the standing fold has done so far, outermost
+    /// first. Only counts: a level that leaves a group unfolded holds a
+    /// record whose collections are out of date (see the [module
+    /// docs](self)), so the standing fold's own rows are not handed out.
+    pub fn counts(&self) -> Vec<LevelCounts> {
+        let mut counts = Vec::new();
+        self.standing.level_counts(&mut counts);
+        counts
     }
 
     /// Every row the subscription holds, at its current generation and
