@@ -272,6 +272,19 @@ index plus a pushed bound closes without a circuit.
 of each delta. Not final until fan-out, many-views and window/recursion
 are measured (section 5 there).
 
+## 2026-12-01: The reassessment's three measurements, bars set
+
+**Question.** Fan-out, many open subscriptions, and a window or outline
+against the frame: the three measurements `dbsp-reassessment.md` named.
+
+**Method.** Hypotheses and success and failure bars written in
+[measurements.md](measurements.md) before any run, on
+`research/ivm-measurements` with `origin/main` at `ba3883f` merged in.
+
+**Results.** None yet.
+
+**Decision.** Not decided; the bars decide.
+
 ## How to reproduce
 
 ```
