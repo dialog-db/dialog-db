@@ -2183,3 +2183,9 @@ The sketches of tonk's notebook and table, and the two to-do documents, stay as 
 
 **Built,** as new commits, `fd85437a4` not rewritten. Tests first, `tests/descriptions.rs` restated to the new rule, with a bulleted list and an indented code block kept byte for byte, a line written with two spaces after the marker keeping one, and a rewrapped comment giving another description and the same concept identity. One of the nine passed before the change, empty lines at the ends dropped, as both rules do. Then the change in `written::description`, and `check.rs`'s `it_gives_a_rule_the_comment_above_it_as_its_description` given back its text joined by line breaks.
 
+## 2026-12-01, Decided: compatibility owed is the 0.5.0 rules' migration alone
+
+**Asked.** Nothing; relayed by the coordinating session as a standing decision.
+
+**Decided.** By the maintainer: "next update will be 0.6 and it will need to migrate rules. Any other compatibility can be left out." What is owed is that rules 0.5.0 stored migrate once to 0.6 (`Branch::upgrade_rules`, and tonk's migration of a space). Not owed: compatibility with unreleased intermediate formats, with older readers, or identities kept stable across the bump. What `design-pipeline.md` says of older releases reading a rule (the answers of 2026-11-30, (a) and (c)) stays as a record of how the engine behaves, not as something to engineer for; a format question goes to the coordinating session only where the 0.5.0 migration would break or lose something.
+
