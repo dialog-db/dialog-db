@@ -17,6 +17,7 @@ pub use rules::{ConceptRules, Exact, Installed};
 use std::fmt;
 
 use crate::attribute::The;
+use crate::attribute::query::all::pushes_interval;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::pattern::{self, Pattern};
@@ -25,7 +26,7 @@ use crate::rule::body;
 use crate::rule::deductive::DeductiveRule;
 use crate::schema::CONCEPT_OVERHEAD;
 use crate::selection::{Selection, Standing};
-use crate::selective::Ranking;
+use crate::selective::{Ranking, Selective};
 use crate::source::SelectRules;
 use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
@@ -574,10 +575,25 @@ impl ConceptQuery {
         // generic over the stream handed the next level a type that held
         // this level's, and the compiler unrolled the recursion forty
         // levels deep (a 50 KB type term) in a workload's binary.
+        self.evaluate_proved(selection, env, None)
+    }
+
+    /// [`evaluate_application`](Self::evaluate_application), as a step of a
+    /// rule whose comparisons with a constant filter the variables in `proved`.
+    /// See [`bounds`](Self::bounds).
+    pub(crate) fn evaluate_proved<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        proved: Option<Arc<Environment>>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
         if !self.terms.has_shapes() {
             return self
                 .conformed()
-                .evaluate_erased(Box::pin(selection), env, false);
+                .evaluate_erased(Box::pin(selection), env, false, proved);
         }
         // A parameter that is a map or a list of terms: the concept is
         // read with a variable standing for the whole value in its place.
@@ -601,7 +617,7 @@ impl ConceptQuery {
             terms,
         }
         .conformed()
-        .evaluate_erased(built, env, true)
+        .evaluate_erased(built, env, true, proved)
     }
 
     /// Evaluates the application. Where its terms hold a map or a list,
@@ -614,6 +630,7 @@ impl ConceptQuery {
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
         apart: bool,
+        proved: Option<Arc<Environment>>,
     ) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
@@ -690,6 +707,7 @@ impl ConceptQuery {
                 rules,
                 Box::pin(stream::iter([Ok(first)]).chain(selection)),
                 env,
+                proved,
             ));
             if sort {
                 let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
@@ -759,6 +777,7 @@ impl ConceptQuery {
         rules: ConceptRules,
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
+        proved: Option<Arc<Environment>>,
     ) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
@@ -880,7 +899,20 @@ impl ConceptQuery {
             }
 
             let elect = app.election(&rules);
-            let plan = rules.plan(&app.seeds(elect.is_some()), &first);
+            let seeds = app.seeds(elect.is_some());
+            let bounds = match &proved {
+                Some(proved) if elect.is_none() && !widen => app.bounds(&first, proved),
+                _ => Vec::new(),
+            };
+            let plan = if bounds.is_empty() {
+                rules.plan(&seeds, &first)
+            } else {
+                let mut ranged = Environment::new();
+                for (field, _) in &bounds {
+                    ranged.add(field.clone());
+                }
+                Arc::new(rules.plan_ranged(&seeds, &first, &ranged).bounded(&bounds))
+            };
             let rows = stream::iter([Ok(first)]).chain(selection);
 
             if reduced.is_empty() {
@@ -1328,6 +1360,54 @@ impl ConceptQuery {
             return None;
         }
         Some(Election::of(field))
+    }
+
+    /// The fields whose scans can take a bound that this call proved, with
+    /// the kind that carries it, given the first row of the call.
+    ///
+    /// The surrounding rule proved an interval about a variable, and states
+    /// it on the term it passes here. `proved` names the variables that a
+    /// comparison of that rule filters. An interval on any other term is a
+    /// caller's statement of a type, and no comparison would keep the answer
+    /// exact. A scan can read by that range when the range cannot change
+    /// which rows the concept gives within it:
+    ///
+    /// - A required field that declares no pick, or `last`. A read under
+    ///   cardinality one checks the winner of the cell for each row it
+    ///   finds, and a read under cardinality many gives each claim. A pick
+    ///   that elects by value (`max`, `min`, `top`) reads every claim of a
+    ///   cell to choose one, so a range would change what it chooses.
+    /// - A field of one stored relation. A collection reads a key as well.
+    /// - An optional field stays out, because a scan that finds nothing there
+    ///   yields an `Absent` row where a value does exist.
+    ///
+    /// A field that a rule derives has no scan to take the bound, and a kind
+    /// that rounds or narrows a number takes none
+    /// ([`pushes_interval`](crate::attribute::query::all::pushes_interval)).
+    /// The comparison still filters each row, as it does for every field here.
+    fn bounds(&self, first: &Match, proved: &Environment) -> Vec<(String, Kind)> {
+        let mut bounds = Vec::new();
+        for (name, field) in self.predicate.with().iter() {
+            let Some(term) = self.terms.get(name) else {
+                continue;
+            };
+            if first.contains(term)
+                || field.is_optional()
+                || !term.name().is_some_and(|name| proved.contains(name))
+                || !pushes_interval(term)
+            {
+                continue;
+            }
+            if !matches!(field.pick(), None | Some(Selective::Last))
+                || matches!(field.the(), The::Collection { .. })
+            {
+                continue;
+            }
+            if let Some(kind) = term.kind() {
+                bounds.push((name.to_string(), kind));
+            }
+        }
+        bounds
     }
 
     /// This query over the concept narrowed to the fields it binds:
