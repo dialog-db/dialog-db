@@ -346,7 +346,9 @@ impl Facts {
         }
         // The range holds entries the selector excludes (an exact value
         // after an attribute prefix, an entity after a value, bounds on a
-        // value): each entry takes the check that a scan of a tree gives it.
+        // value, whose range spans every attribute since the value leads
+        // the key of the value index): each entry takes the check that a
+        // scan of a tree gives it.
         let selector = window.selector.clone().for_manifest(&self.manifest);
         rows.filter(|(key, _)| selector_admits_key(&selector, key.as_ref(), &self.manifest))
             .map(|(_, fact)| fact.clone())
