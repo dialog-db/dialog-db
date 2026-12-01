@@ -28,7 +28,6 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{ConceptConclusion, ConceptQuery, DeductiveRule, Relation, the};
-use futures_util::TryStreamExt as _;
 
 use crate::Branch;
 #[cfg(not(target_arch = "wasm32"))]
