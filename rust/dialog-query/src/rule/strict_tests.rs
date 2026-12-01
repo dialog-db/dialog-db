@@ -82,10 +82,10 @@ fn a_current_body_with_a_key_this_release_does_not_know_is_undecodable() {
 }
 
 /// In an earlier format, the same keys are read as the release that
-/// wrote the body read them. A key in a struct is ignored, and the rule
-/// is the rule without it. A binding of a field the concept does not
-/// have is kept, as it was: the premise binds one more operand, and the
-/// rule is another rule, under another entity.
+/// wrote the body read them, and the rule is the rule without the key. A
+/// key in a struct is ignored. A binding of a name the concept does not
+/// have reads nothing, and is read as absent (#932): an earlier release
+/// kept one when it dropped an optional field its premise left blank.
 #[dialog_common::test]
 fn an_earlier_body_with_a_key_this_release_does_not_know_reads_as_it_did() {
     let plain = DeductiveRule::read(&body::encode_as(3, &rule()).expect("a body"))
@@ -94,19 +94,11 @@ fn an_earlier_body_with_a_key_this_release_does_not_know_reads_as_it_did() {
         let stored = body::encode_as(3, &spelled).expect("a body");
         let read = DeductiveRule::read(&stored)
             .unwrap_or_else(|error| panic!("format 3, {place}: still decodes: {error}"));
-        if place == "a concept premise's bindings" {
-            assert_ne!(
-                read.this(),
-                plain.this(),
-                "format 3, {place}: the binding is kept, as it was"
-            );
-        } else {
-            assert_eq!(
-                read.this(),
-                plain.this(),
-                "format 3, {place}: the rule without the key"
-            );
-        }
+        assert_eq!(
+            read.this(),
+            plain.this(),
+            "format 3, {place}: the rule without the key"
+        );
     }
 }
 
