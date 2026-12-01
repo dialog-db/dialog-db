@@ -949,29 +949,10 @@ impl Expander {
                     .filter_map(|tree| items(tree).first())
                     .any(|head| at(head, &collect.place).is_some_and(entry))
             } else {
-                match (&collect.place, collect.condition.applies()) {
-                    (Place::Term(label), Some(concept)) => {
-                        let labels: BTreeSet<String> = collect
-                            .condition
-                            .operand()
-                            .map(|operand| operand.terms.keys().cloned().collect())
-                            .unwrap_or_default();
-                        // A read through several concepts is read
-                        // through each, so they agree on whether the
-                        // field is an entry, or the read is refused.
-                        let dotted = open(&collect.condition).1;
-                        let fitting = self.fitting(concept, &labels, dotted);
-                        let mut keyed = fitting
-                            .iter()
-                            .map(|signature| self.entries.get(*signature) == Some(label));
-                        let first = keyed.next().unwrap_or(false);
-                        if keyed.any(|other| other != first) {
-                            return Err(Self::ambiguous(collect.condition.to_string(), &fitting));
-                        }
-                        first
-                    }
-                    _ => false,
-                }
+                // A concept's field is a value: its key, where it has
+                // one, is a field of its own, and an entry is collected by
+                // naming the read, `(distinct {?k ?b} (read …))`.
+                false
             };
             let item = if keyed {
                 Syntax::Map(vec![(
@@ -1067,25 +1048,12 @@ impl Expander {
             .as_ref()
             .map(|signature| signature.parameters.iter().cloned().collect())
             .unwrap_or_default();
-        let entry = declared
-            .as_ref()
-            .and_then(|signature| self.entries.get(signature))
-            .cloned();
         let mut terms = BTreeMap::new();
         for label in &fields {
             let term = match operand.terms.get(label) {
                 Some(term) if label != "is" => term.clone(),
-                _ => {
-                    // A field is `[source]` and its label, the entry's
-                    // key `[source-key]`: the one has `]` where the
-                    // other has `-`, so no label names the key.
-                    let value = Syntax::Variable(format!("[source]{label}"));
-                    if entry.as_ref() == Some(label) {
-                        Syntax::Map(vec![(Syntax::Variable("[source-key]".into()), value)])
-                    } else {
-                        value
-                    }
-                }
+                // A field is `[source]` and its label.
+                _ => Syntax::Variable(format!("[source]{label}")),
             };
             terms.insert(label.clone(), term);
         }

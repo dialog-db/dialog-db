@@ -803,8 +803,8 @@ mod tests {
                 "(list-kind list)",
                 "(rule (xyz.out ?t v: ?x) (list/count ?t ?x))",
             ],
-            // Two concepts of one name and other labels: an entry field
-            // under one, a plain field under the other.
+            // Two concepts of one name and other labels: a keyed
+            // collection under one, a plain field under the other.
             vec![
                 "(concept (notebook/blocks ?n key: ?k block: ?b) \
                  (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))",

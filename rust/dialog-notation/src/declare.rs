@@ -89,13 +89,14 @@ pub struct Line {
 /// The key of a line over a collection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Key {
-    /// The key: a variable, or the name of one entry.
+    /// The key: a variable, or the name of one cell, `"N1"`.
     pub term: Syntax,
     /// What a key is, `by:`: `name` or `position`.
     pub by: String,
-    /// The label the concept's head gives the key, where it is a head
-    /// field. A key in an entry, `block: {?k ?b}`, has none: the entry
-    /// is the line's label.
+    /// The label of the head field that holds the key, `key:` of
+    /// `(notebook/blocks ?n key: ?k block: ?b)`: the field whose variable
+    /// stands in the line's attribute name. `None` where the key is a
+    /// constant of the line itself.
     pub label: Option<String>,
 }
 
@@ -246,9 +247,8 @@ pub(crate) fn concept(
         }
         lines.extend(these);
     }
-    // The label the head gives each line's value and key.
-    // A collection's field is one entry, `block: {?k ?b}`: its label is
-    // the value's, and the key has none of its own.
+    // The label the head gives each line's value and key: each a field of
+    // the head, the key the one whose variable the line's name holds.
     let labelled = |term: &Syntax| {
         head_operand.terms.iter().find_map(|(label, field)| {
             let value = match field {

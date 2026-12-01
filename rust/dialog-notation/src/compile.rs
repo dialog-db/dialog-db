@@ -2336,8 +2336,8 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
             let field = read.fields.iter().find(|field| {
                 field.label == variable || field.attribute.ends_with(&format!("/{variable}"))
             });
-            // The key of an entry, `block/key`, is named by what was
-            // written in its place, `?k` of `block: {?k ?b}`.
+            // The key of a line's cell, `block/key`, is named by what was
+            // written for it, `?k` of `key: ?k`.
             let key = read.fields.iter().find_map(|field| match &field.key {
                 Some((term, _)) if format!("{}/key", field.label) == variable => Some(term),
                 _ => None,

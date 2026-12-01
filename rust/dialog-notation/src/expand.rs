@@ -1491,9 +1491,6 @@ pub struct Expander {
     /// The queries defined, by name: each definition as it was written,
     /// in the order they came. A query is the union of its definitions.
     queries: BTreeMap<String, Vec<Syntax>>,
-    /// The concepts that hold a collection, each by its signature, with
-    /// the label of the field that is one entry of it, `block: {?k ?b}`.
-    entries: BTreeMap<Signature, String>,
     /// The concepts whose lines are keyed, each by its signature, with
     /// the label of the head field that holds the key, `key:` of
     /// `(nb/blocks ?n key: ?k block: ?b)`.
@@ -2407,19 +2404,6 @@ impl Expander {
             self.defining
                 .entry(format!("concept {}", declared.name))
                 .or_insert(self.tree);
-            // The field that is one entry of a collection, `block: {?k ?b}`.
-            let entry = pattern.operand().and_then(|operand| {
-                operand.terms.iter().find_map(|(label, term)| match term {
-                    Syntax::Map(pair) if matches!(pair.as_slice(), [(Syntax::Variable(_), _)]) => {
-                        Some(label.clone())
-                    }
-                    _ => None,
-                })
-            });
-            match entry {
-                Some(label) => self.entries.insert(declared.clone(), label),
-                None => self.entries.remove(declared),
-            };
             // The head field that holds the key of its keyed lines.
             let keyed = match &answer {
                 Answer::Syntax(template) => keyed_by(&pattern, template),
