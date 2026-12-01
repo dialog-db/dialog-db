@@ -542,11 +542,18 @@ mod tests {
     /// A certificate read while another opener of the same store saves it
     /// again is listed exactly once: re-saving a delegation already held
     /// neither takes its certificate away from a concurrent reader, even
-    /// for a moment, nor lists the copy being saved beside it. Two stores open one directory, on two threads, as two
-    /// processes of one profile would; the window a non-atomic save leaves
-    /// is a race, so the writer saves many times and the reader lists
-    /// until it is done. Native only: on wasm the store is IndexedDB,
-    /// whose transactions a reader never sees half-applied.
+    /// for a moment, nor lists the copy being saved beside it. Two stores
+    /// open one directory, on two threads, as two processes of one profile
+    /// would; the window a non-atomic save leaves is a race, so the writer
+    /// saves many times and the reader lists until it is done.
+    ///
+    /// Native only, as the race needs two threads over one directory. On
+    /// wasm the store is IndexedDB, where a save is one `put` in a
+    /// `readwrite` transaction that no reader sees half-applied; there
+    /// `it_saves_and_lists_certificates` and
+    /// `it_persists_certificates_across_opens` in this module pin a save
+    /// and a list with one reader. No test covers a concurrent reader on
+    /// the web.
     #[cfg(not(target_arch = "wasm32"))]
     #[dialog_common::test]
     async fn a_certificate_saved_again_is_listed_throughout() {

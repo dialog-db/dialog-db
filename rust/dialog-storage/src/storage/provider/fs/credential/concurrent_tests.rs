@@ -7,6 +7,15 @@
 //! profile would, and run on two threads. The window a non-atomic save
 //! leaves is a race, so each case runs many rounds and fails on the first
 //! read that is neither absent nor one of the values written.
+//!
+//! Native only, as the race needs two threads over one directory. On wasm
+//! both web spaces keep credentials and site secrets in IndexedDB, where a
+//! save is one `put` in a `readwrite` transaction that no reader sees
+//! half-applied. There `indexeddb::credential::tests`
+//! `it_saves_and_loads_credential` pins a credential's save and load, and
+//! `it_retracts_a_stored_site_secret` a site secret's save and retract,
+//! each with one reader. No test there loads a saved site secret, and none
+//! covers a concurrent reader on the web.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

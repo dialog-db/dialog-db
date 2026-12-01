@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A credential, site secret or certificate read while another opener saves it is absent or whole
 
+[#929](https://github.com/dialog-db/dialog-db/pull/929)
+
 On the filesystem, a key credential, a site secret and a delegation's
 certificate were saved with a plain write: the file was created, or
 truncated, then written. A second opener of the same directory reading
