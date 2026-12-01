@@ -28,7 +28,7 @@ use crate::helpers::test_repo;
 use crate::rules::Transient;
 use crate::{Branch, Repository};
 use anyhow::Result;
-use dialog_corpus::Selector;
+use dialog_corpus::{Selector, Value};
 use dialog_credentials::Credential;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -127,7 +127,7 @@ async fn costs<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     size: usize,
-) -> Result<(Cost, Cost)> {
+) -> Result<Costs> {
     let repository: Repository<Credential> = test_repo(session, peer).await;
     let branch: Branch = repository.branch("main").open().perform(session).await?;
     let notebook: dialog_corpus::Entity = "notebook:1".parse()?;
@@ -204,10 +204,37 @@ async fn costs<S: PeerSpace>(
     let next: Vec<_> = next.into_iter().map(|fact| fact.is).collect();
     assert_eq!(
         next,
-        vec![dialog_corpus::Value::Entity(block(size + 1)?)],
+        vec![Value::Entity(block(size + 1)?)],
         "the insert links the new block after the one the command names"
     );
-    Ok((moved, inserted))
+
+    // A remove: the inserted block leaves the list, as a plain retraction.
+    branch
+        .transaction()
+        .retract(
+            dialog_query::the!("doc.block/next")
+                .of(block(size)?)
+                .is(block(size + 1)?),
+        )
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    let removed = taken();
+    Ok(Costs {
+        moved,
+        inserted,
+        removed,
+    })
+}
+
+/// What a move, an insert and a remove commit cost.
+#[derive(Debug, Clone, Copy)]
+struct Costs {
+    moved: Cost,
+    inserted: Cost,
+    removed: Cost,
 }
 
 /// The two sizes every scenario is measured at.
@@ -220,31 +247,39 @@ async fn scenario<S: PeerSpace>(
 ) -> Result<()> {
     let mut measured = Vec::new();
     for size in SIZES {
-        let (moved, inserted) = costs(session, peer, size).await?;
-        println!("{storage} size {size}: move {moved:?}, insert {inserted:?}");
-        measured.push((moved, inserted));
+        let costs = costs(session, peer, size).await?;
+        println!("{storage} size {size}: {costs:?}");
+        measured.push(costs);
     }
-    let [(small_move, small_insert), (large_move, large_insert)] = measured[..] else {
+    let [small, large] = measured[..] else {
         unreachable!("two sizes measured");
     };
-    assert_eq!(
-        large_move.rows, small_move.rows,
-        "a move writes no command, so the insert rule cannot conclude; what the \
-         commit reads must not grow with the notebook ({storage}: {small_move:?} at \
-         {}, {large_move:?} at {})",
-        SIZES[0], SIZES[1]
-    );
+    // A move and a remove write no command, so the insert rule cannot
+    // conclude: what they read must not grow with the notebook.
+    for (what, small, large) in [
+        ("move", small.moved, large.moved),
+        ("remove", small.removed, large.removed),
+    ] {
+        assert_eq!(
+            large.rows, small.rows,
+            "a {what} must not read more for a larger notebook ({storage}: \
+             {small:?} at {}, {large:?} at {})",
+            SIZES[0], SIZES[1]
+        );
+    }
     // The insert's first round evaluates the recursive relation once
     // (the fixpoint is not goal-directed); its second round, where the
     // rule's own write is the stimulus and the command is gone, must
     // add nothing that grows. So an insert grows by the relation's
-    // growth once, the move's cost staying flat.
-    let relation_growth = 2 * (SIZES[1] - SIZES[0]);
+    // growth once: one row per block.
+    let relation_growth = SIZES[1] - SIZES[0];
     assert!(
-        large_insert.rows - small_insert.rows <= relation_growth,
+        large.inserted.rows - small.inserted.rows <= relation_growth,
         "an insert evaluates the recursive relation at most once ({storage}: \
-         {small_insert:?} at {}, {large_insert:?} at {})",
+         {:?} at {}, {:?} at {})",
+        small.inserted,
         SIZES[0],
+        large.inserted,
         SIZES[1]
     );
     Ok(())
@@ -265,7 +300,9 @@ async fn it_reads_no_more_for_a_move_in_a_larger_notebook_on_a_volatile_branch()
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_reads_no_more_for_a_move_in_a_larger_notebook_on_a_filesystem_branch() -> Result<()> {
+    use crate::helpers::filesystem_session_with_peer;
+
     let root = tempfile::tempdir()?;
-    let (session, peer) = crate::helpers::filesystem_session_with_peer(root.path()).await?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     scenario(&session, &peer, "filesystem").await
 }
