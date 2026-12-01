@@ -14,6 +14,17 @@ says how to cut a release.
 
 ## Unreleased
 
+### A key that is not text is refused, in a rule and at commit
+
+A rule that binds a keyed collection's key to a value of no text type, an integer from a line `as: :integer`, concluded nothing and said nothing; an assert of one was already refused. Such a rule is now refused when it is defined, where its premises give the key's type, and a key a fact gives as a value of no text type at commit, where the rule left its type open, fails the commit.
+
+What this changes for you:
+
+- A deducing rule, `(rule (list/item ?l key: ?at item: ?i) (list/indexed ?l at: ?at item: ?i))` with `at` an integer, and the same head under `assert`, are refused as `Error::Refused`, naming `?at`, the collection and the type. Dialog-DB refuses it as `TypeError::HeadField` on the key's operand, `item/key`.
+- An inductive rule whose key's type is open fails the commit that binds it to a number, `CommitError::Induction`, naming the head field and the value; nothing of that commit is written. It was skipped.
+
+Why: a key is the name half of the attribute an entry is written under, and a number names none; a rule that can conclude nothing is a mistake to say, not to keep silently.
+
 ### A collection's key is a field of the concept's head
 
 A keyed collection's key is an ordinary labelled field of the concept's head, made the key by the variable in its line's attribute name: `(concept (notebook/blocks ?n key: ?k block: ?b) (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))`. The maintainer's decision of 2026-12-01; notes in `design/macros/design-row-identity.md`. A variant that tells rows of one entity apart is written as a key, so two rules for one entity under two keys are two rows, never crossed.
@@ -329,7 +340,9 @@ names and cells the engine's.
 ### A rule concluding a keyed entry binds its key as it binds its fields
 
 [#773](https://github.com/dialog-db/dialog-db/pull/773). A rule whose head
-writes an entry of a keyed collection, `(notebook ?n block: {?k ?b})`, or
+writes an entry of a keyed collection, `(notebook/blocks ?n key: ?k block: ?b)`
+over a line `(xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one
+by: :position)`, or
 a value in a layer a variable names, `in: ?l`, bound the key's operand,
 `block/key`, or the layer's, `v/in`, with an equality premise,
 `(== ?block/key ?k)`. It now names the variable after the operand, as a
