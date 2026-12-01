@@ -134,7 +134,7 @@ What this changes for you:
 - A query and a concept of one name are still refused naming both.
 - A query with a `(view ...)` is asked as any query is: an ask's constant on a head label selects (it was dropped, so two windows asked apart answered alike), and a head label the body only compares is bound by the ask (it was refused).
 - An ask's constant on a field the body builds, `(is ?d :tui)`, is checked against what was built; it was put into the body, and `(is :tui :tui)` was refused.
-- New refusal, `Error::Unsupported`: a view reaching a query of more than one definition. Its layers are planned from one definition of each query, and a union of them is not laid out yet.
+- A view reaching a query of more than one definition is laid out from the one definition whose head answers its call: the ask for the root, the caller's call for a view collected. A head's constant answers an equal constant and no other. Where the call leaves such a term free, a variable, `_` or no term at all, the choice is open, and since a place holds one template it is refused as `Error::Ambiguous`, naming the term that would choose (`display:`). A call no definition answers is `Error::Unknown`, naming what was asked.
 - Not yet: two rules (not queries) of one head for one entity still cross where a head constant should tell their rows apart (`head_constants.rs`, the two rule tests, failing). Which fields identify a rule's row is a decision pending with the maintainer.
 
 Why: in Datalog a query is a rule, and several rules of one head are a union; a head constant is how one definition is told from another.

@@ -349,6 +349,8 @@ enum From {
 /// A query, as its analyzed tree says it.
 #[derive(Clone, Debug)]
 struct Defined {
+    /// The definition as analysis gave it.
+    tree: Syntax,
     head: Syntax,
     required: Vec<Syntax>,
     calls: Vec<Syntax>,
@@ -364,6 +366,7 @@ impl Defined {
         };
         let name = head.applies().ok_or_else(|| malformed(head))?.to_string();
         let mut defined = Defined {
+            tree: tree.clone(),
             head: head.clone(),
             required: Vec::new(),
             calls: Vec::new(),
@@ -496,31 +499,109 @@ struct Counted {
 }
 
 /// A query's template, each query it collects into it put in its place.
+/// The definition of `name`, of those in `defined`, whose head answers
+/// `call`: the ask for the root, the caller's call for a view collected.
+/// A head's constant answers a call's equal constant and no other; a
+/// call that leaves a term free there, a variable or `_`, leaves the
+/// choice open. A place holds one template, so exactly one definition
+/// must answer: none is the call unknown, several the call ambiguous,
+/// naming the terms of the heads that would have chosen.
+fn chosen<'a>(
+    defined: &'a BTreeMap<String, Vec<Defined>>,
+    name: &str,
+    call: &Syntax,
+) -> Result<&'a Defined, Error> {
+    let definitions = defined
+        .get(name)
+        .ok_or_else(|| Error::Unknown(name.to_string()))?;
+    if let [one] = definitions.as_slice() {
+        return Ok(one);
+    }
+    let wanted = call.operand().cloned().unwrap_or_default();
+    let mut open: BTreeSet<String> = BTreeSet::new();
+    let answering: Vec<&Defined> = definitions
+        .iter()
+        .filter(|definition| {
+            let head = definition.head.operand().cloned().unwrap_or_default();
+            let pairs = wanted
+                .items
+                .iter()
+                .zip(&head.items)
+                .map(|(term, own)| (String::new(), term, own))
+                .chain(wanted.terms.iter().filter_map(|(label, term)| {
+                    head.terms
+                        .get(label)
+                        .map(|own| (format!("{label}:"), term, own))
+                }));
+            let mut answers = true;
+            // A head's constant under a label the call does not give is
+            // left open by it.
+            for (label, own) in &head.terms {
+                if matches!(own, Syntax::Constant(_)) && !wanted.terms.contains_key(label) {
+                    open.insert(format!("`{label}:`"));
+                }
+            }
+            for (label, term, own) in pairs {
+                match (own, term) {
+                    (Syntax::Constant(own), Syntax::Constant(term)) if own != term => {
+                        answers = false;
+                    }
+                    (Syntax::Constant(_), Syntax::Constant(_)) => {}
+                    (Syntax::Constant(_), _) => {
+                        open.insert(match label.is_empty() {
+                            true => "the entity".to_string(),
+                            false => format!("`{label}`"),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            answers
+        })
+        .collect();
+    match answering.as_slice() {
+        [one] => Ok(one),
+        [] => Err(Error::Unknown(call.to_string())),
+        several => Err(Error::Ambiguous(
+            call.to_string(),
+            format!(
+                "{} definitions of {name} answer it, and a place holds one template: {}",
+                several.len(),
+                match open.is_empty() {
+                    true => "their heads overlap".to_string(),
+                    false => format!(
+                        "{} would choose one, and the call gives it no value",
+                        open.into_iter().collect::<Vec<_>>().join(", ")
+                    ),
+                }
+            ),
+        )),
+    }
+}
+
 struct Builder<'a> {
-    defined: &'a BTreeMap<String, Defined>,
+    defined: &'a BTreeMap<String, Vec<Defined>>,
     specs: Vec<Spec>,
     counted: Vec<Counted>,
     sources: Vec<(Vec<usize>, Source)>,
     fresh: usize,
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
     /// The template of the query `name`, its variables named apart by
     /// `prefix` but for those `given`, standing at `path`: its layer, and
     /// those of what it collects, are noted.
+    #[allow(clippy::too_many_arguments)]
     fn instantiate(
         &mut self,
         name: &str,
+        defined: &'a Defined,
         prefix: &str,
         given: &BTreeMap<String, Syntax>,
         path: Vec<usize>,
         above: &BTreeSet<String>,
         root: bool,
     ) -> Result<Node, Error> {
-        let defined = self
-            .defined
-            .get(name)
-            .ok_or_else(|| Error::Unknown(name.to_string()))?;
         let Some((_, template)) = &defined.view else {
             return Err(Error::Refused(format!(
                 "the query {name} is collected into markup, and its answer is not markup: it \
@@ -696,10 +777,7 @@ impl Builder<'_> {
         bound: &BTreeSet<String>,
     ) -> Result<Node, Error> {
         let name = call.applies().ok_or_else(|| malformed(call))?.to_string();
-        let defined = self
-            .defined
-            .get(&name)
-            .ok_or_else(|| Error::Unknown(name.clone()))?;
+        let defined = chosen(self.defined, &name, call)?;
         let (Some(head), Some(wanted)) = (defined.head.operand(), call.operand()) else {
             return Err(malformed(call));
         };
@@ -725,7 +803,7 @@ impl Builder<'_> {
         }
         self.fresh += 1;
         let prefix = format!("[q{}]", self.fresh);
-        self.instantiate(&name, &prefix, &given, path, bound, false)
+        self.instantiate(&name, defined, &prefix, &given, path, bound, false)
     }
 
     /// A query no document defines, shown as its source.
@@ -939,22 +1017,16 @@ impl Plan {
             .iter()
             .map(Defined::read)
             .collect::<Result<_, _>>()?;
-        // A view's layers are planned from one definition of each query
-        // it reaches; the union of several is answered by a select, and
-        // not laid out yet. Refused, never one of them chosen.
-        let mut defined: BTreeMap<String, Defined> = BTreeMap::new();
+        // Every definition of each query it reaches, by name: a place is
+        // laid out from the one whose head answers its call.
+        let mut defined: BTreeMap<String, Vec<Defined>> = BTreeMap::new();
         for (query, definition) in read {
-            if defined.contains_key(&query) {
-                return Err(Error::Unsupported(format!(
-                    "the view {name} reaches the query {query}, which has more than one \
-                     definition: a view of a union of definitions is not laid out yet"
-                )));
-            }
-            defined.insert(query, definition);
+            defined.entry(query).or_default().push(definition);
         }
-        let entity = defined
-            .get(&name)
-            .and_then(|query| query.head.operand())
+        let own = chosen(&defined, &name, call)?;
+        let entity = own
+            .head
+            .operand()
             .and_then(|operand| operand.items.first())
             .map(|entity| match entity {
                 Syntax::Variable(variable) => variable.clone(),
@@ -970,6 +1042,7 @@ impl Plan {
         };
         let template = builder.instantiate(
             &name,
+            own,
             "",
             &BTreeMap::new(),
             Vec::new(),
@@ -1050,7 +1123,7 @@ impl Plan {
             Some(Syntax::Constant(value)) => Some(value.clone()),
             _ => None,
         };
-        let folding = folding(call, &name, queries, &defined, &elements, &counts);
+        let folding = folding(call, own, &elements, &counts);
         let mut plan = Plan {
             folding,
             given,
@@ -1417,15 +1490,7 @@ impl Plan {
 /// what its own markup counts: its conditions every answer needs, and each
 /// read collected that a count of [`Plan::counts`] counts. `None` where
 /// there is none.
-fn folding(
-    call: &Syntax,
-    name: &str,
-    queries: &[Syntax],
-    defined: &BTreeMap<String, Defined>,
-    elements: &[Place],
-    counts: &[Count],
-) -> Option<Syntax> {
-    let own = defined.get(name)?;
+fn folding(call: &Syntax, own: &Defined, elements: &[Place], counts: &[Count]) -> Option<Syntax> {
     let wholes: BTreeSet<&String> = counts
         .iter()
         .filter(|count| elements[count.host].layer == 0)
@@ -1439,10 +1504,7 @@ fn folding(
     if wholes.is_empty() {
         return None;
     }
-    let query = queries
-        .iter()
-        .find(|query| items(query).first().and_then(Syntax::applies) == Some(name))?;
-    let [head, parts @ ..] = items(query) else {
+    let [head, parts @ ..] = items(&own.tree) else {
         return None;
     };
     let mut kept = vec![head.clone()];

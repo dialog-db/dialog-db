@@ -251,8 +251,32 @@ per target. No step is built yet.
       fullscreen, pointer capture, running animations, inner scroll
       positions, a `contenteditable` selection) is listed, untested, on
       `BrowserHost`.
+  - **A view of a union of definitions, 2026-12-01.** `feat/notation-poc`
+    is merged at `d7f215e`: a query is the union of its definitions,
+    and a view takes an ask's constants.
+    - `Plan::of` lays a place out from the definition whose head answers
+      its call (`chosen` in `view/plan.rs`): the ask for the root, the
+      caller's call for a view collected.
+    - A call that leaves the choice open is `Error::Ambiguous`, naming
+      the term (`display:`). One that nothing answers is
+      `Error::Unknown`.
+    - Tests: `rust/dialog-notation/tests/display.rs`, the maintainer's
+      shape, a definition per display:
+      - each display drawn from one name;
+      - a row asked alone;
+      - an ask with no `display:` refused naming it;
+      - a display nothing answers.
+
+    Not yet, and not this branch's:
+    - **Threading `display: ?d` through a parent.** It is refused where
+      the parent is defined: a read that collects binds nothing, and the
+      ask's constant on a head parameter does not count
+      (`expand/query.rs`, the notation worker's).
+    - **His terminal row's `line`.** It is refused by the HTML lists,
+      which every template is read under until the policy is keyed by
+      `display:`. The tests use `tui-line`.
   - Next: a missing query shown as markup (`view-source`) becomes a
-    diagnostic, after `feat/notation-poc` is merged.
+    diagnostic.
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
   `ec7232214`, not pushed yet): a nested fold is one chain, with at most
