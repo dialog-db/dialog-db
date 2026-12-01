@@ -1015,6 +1015,14 @@ fn cards_of_row(row: &FoldConclusion) -> anyhow::Result<Vec<Value>> {
 /// author added, a shared author renamed, a card moved between notebooks
 /// in one commit, and an author taken away, and no commit evaluates any
 /// of the three levels again whole.
+///
+/// This test fails until a premise query restricted by its `this` is
+/// discovered over its body: the bylines' `PremiseQuery` is evaluated
+/// again whole on each commit, so the recompute counts exceed what the
+/// test pins. It is not skipped; the work that closes it is on
+/// `research/ivm-audit`, in `premise-query.md` (a `PremiseQuery`
+/// restricted by its `this` and discovered over its body), and the test
+/// must pass once that lands.
 #[dialog_common::test]
 async fn it_reports_a_repeat_nested_under_a_repeat() -> anyhow::Result<()> {
     let (operator, branch) = opened().await?;
