@@ -25,7 +25,9 @@ use dialog_query::{
 };
 use dialog_storage::provider::storage::VolatileSpace;
 
-use super::{LevelBroadcast, LevelChange, LevelRefused, LevelReplica, LevelRow, Lineage, RowKey};
+use super::{
+    LevelBatch, LevelBroadcast, LevelChange, LevelRefused, LevelReplica, LevelRow, Lineage, RowKey,
+};
 
 type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
 
@@ -1683,6 +1685,318 @@ async fn it_completes_a_frame_when_a_commit_lands_between_two_chains() -> anyhow
     }
     for replica in [&tags_replica, &bylines_replica] {
         assert_eq!(held_title(replica, &home, &one)?, text("Uno"));
+    }
+    Ok(())
+}
+
+/// A batch from what `replica` holds to the lineage `changes` make: it
+/// passes the lineage check, so a refusal is for placing alone.
+fn continuing(replica: &LevelReplica, changes: Vec<LevelChange>) -> LevelBatch {
+    let from_lineage = replica.lineage();
+    LevelBatch {
+        query: None,
+        from: replica.generation(),
+        to: replica.generation() + 1,
+        to_lineage: from_lineage.after(&changes),
+        from_lineage,
+        changes,
+    }
+}
+
+/// A key no row has.
+fn unheld() -> RowKey {
+    RowKey {
+        bytes: vec![0xff],
+        values: Vec::new(),
+    }
+}
+
+/// A batch that continues what a replica holds but does not place is
+/// refused with `Misplaced`, and the replica holds what it held, for each
+/// reason: a change under a parent not held, a change or a retract of a
+/// row not held, an assert of a row held, and a second change of one row.
+/// A batch built the same way that places is taken.
+#[dialog_common::test]
+async fn it_refuses_a_batch_that_does_not_place() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+    )
+    .await?;
+    let mut subscription = branch.subscribe_levels(notebooks()?);
+    let replica = mirror_of!(subscription, &operator);
+    let (notebook, row) = replica
+        .rows()
+        .iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("a notebook"))?;
+    let card = row
+        .children
+        .keys()
+        .next()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("a card"))?;
+    let notebook = notebook.clone();
+    let retitled = |title: &str| BTreeMap::from([("title".to_string(), Some(text(title)))]);
+    let cases: Vec<(&str, Vec<LevelChange>)> = vec![
+        (
+            "under a parent not held",
+            vec![LevelChange::Changed {
+                parents: vec![unheld()],
+                key: card.clone(),
+                holes: retitled("Buy oat milk"),
+            }],
+        ),
+        (
+            "a change of a row not held",
+            vec![LevelChange::Changed {
+                parents: vec![notebook.clone()],
+                key: unheld(),
+                holes: retitled("Buy oat milk"),
+            }],
+        ),
+        (
+            "a retract of a row not held",
+            vec![LevelChange::Retracted {
+                parents: vec![notebook.clone()],
+                key: unheld(),
+            }],
+        ),
+        (
+            "an assert of a row held",
+            vec![LevelChange::Asserted {
+                parents: vec![notebook.clone()],
+                row: LevelRow {
+                    key: card.clone(),
+                    holes: BTreeMap::new(),
+                    children: Vec::new(),
+                },
+            }],
+        ),
+        (
+            "a second change of one row",
+            vec![
+                LevelChange::Changed {
+                    parents: vec![notebook.clone()],
+                    key: card.clone(),
+                    holes: retitled("Buy oat milk"),
+                },
+                LevelChange::Changed {
+                    parents: vec![notebook.clone()],
+                    key: card.clone(),
+                    holes: retitled("Buy rice milk"),
+                },
+            ],
+        ),
+    ];
+    for (reason, changes) in cases {
+        let mut held = replica.clone();
+        let refused = held.apply(LevelBroadcast::Changes(continuing(&replica, changes)));
+        assert!(
+            matches!(refused, Err(LevelRefused::Misplaced { .. })),
+            "{reason}: {refused:?}"
+        );
+        assert_eq!(held, replica, "{reason}: a refused batch changes nothing");
+    }
+
+    let mut taken = replica.clone();
+    taken.apply(LevelBroadcast::Changes(continuing(
+        &replica,
+        vec![LevelChange::Changed {
+            parents: vec![notebook],
+            key: card,
+            holes: retitled("Buy oat milk"),
+        }],
+    )))?;
+    assert_eq!(taken.generation(), replica.generation() + 1);
+    Ok(())
+}
+
+/// A level subscription through a stack reads the stack's layers: a tag
+/// written into its `session:` layer arrives as a batch, and the mirror
+/// equals the stack's own select.
+#[dialog_common::test]
+async fn it_reports_a_change_in_a_stack_session_layer() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, milk) = (entity("home")?, entity("milk")?);
+    commit(
+        &branch,
+        &operator,
+        asserting(|changes| notebook_with(changes, &home, &[(&milk, "Buy milk", &[])])),
+    )
+    .await?;
+    let stack: Stack = branch.stack().perform(&operator).await?;
+    let mut subscription = stack.levels_subscription(notebooks()?);
+    let mut mirror = mirror_of!(subscription, &operator);
+
+    let tag = AttributeStatement {
+        the: AttributeRelation::from(
+            "todo/tag"
+                .parse::<dialog_corpus::Relation>()
+                .map_err(|error| anyhow::anyhow!("{error}"))?,
+        ),
+        of: milk.clone(),
+        is: text("errand"),
+        cause: None,
+        cardinality: None,
+    };
+    stack
+        .transaction()
+        .assert(tag.at(session_layer()))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
+    let batch = batch_of!(subscription, &operator);
+    assert!(
+        matches!(&batch.changes[..], [LevelChange::Changed { .. }]),
+        "one changed card: {:?}",
+        batch.changes
+    );
+    mirror.apply(LevelBroadcast::Changes(batch))?;
+    let rows = stack
+        .query()
+        .select(notebooks()?)
+        .perform(&operator)
+        .try_vec()
+        .await?;
+    assert_eq!(mirrored(&mirror)?, selected(&rows)?);
+    Ok(())
+}
+
+/// The bylines of the card `card` under the notebook `notebook` that
+/// `replica` holds, by author.
+fn held_bylines(
+    replica: &LevelReplica,
+    notebook: &Entity,
+    card: &Entity,
+) -> anyhow::Result<Vec<Entity>> {
+    for (key, row) in replica.rows() {
+        if value_of(key, "notebook")? != Value::Entity(notebook.clone()) {
+            continue;
+        }
+        for (key, held) in &row.children {
+            if value_of(key, "t")? == Value::Entity(card.clone()) {
+                return held
+                    .children
+                    .keys()
+                    .map(|byline| as_entity(value_of(byline, "author")?))
+                    .collect();
+            }
+        }
+    }
+    anyhow::bail!("{card} is not held under {notebook}")
+}
+
+/// A card level that skips a group whose bylines moved, and folds it
+/// later when its own rows move, reports the right change each time: an
+/// author added to a card is a byline asserted and nothing of the card;
+/// that card retitled after is the one `Changed` of its title, with its
+/// bylines intact. Then the other order on a card in two notebooks,
+/// whose retitle is one `Changed` under each. After each, the mirror
+/// equals a select.
+#[dialog_common::test]
+async fn it_folds_a_skipped_group_again_when_its_own_rows_move() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let (home, work) = (entity("home")?, entity("work")?);
+    let (shared, three, ann, bob) = (
+        entity("shared")?,
+        entity("three")?,
+        entity("ann")?,
+        entity("bob")?,
+    );
+    let mut seed = Changes::new();
+    authored_seed(&mut seed, &home, &work)?;
+    commit(&branch, &operator, seed).await?;
+    let mut subscription = branch.subscribe_levels(authored()?);
+    let mut mirror = mirror_of!(subscription, &operator);
+    let retitle = |card: &Entity, from: &str, to: &str| {
+        asserting(|changes| {
+            the!("todo/title")
+                .of(card.clone())
+                .is(from.to_string())
+                .retract(changes);
+            the!("todo/title")
+                .of(card.clone())
+                .is(to.to_string())
+                .assert(changes);
+        })
+    };
+    let authoring = |card: &Entity, author: &Entity| {
+        asserting(|changes| {
+            the!("todo/author")
+                .of(card.clone())
+                .is(author.clone())
+                .assert(changes)
+        })
+    };
+    let is_title = |change: &LevelChange, card: &Entity, title: &str| {
+        matches!(change, LevelChange::Changed { key, holes, .. }
+            if value_of(key, "t").ok() == Some(Value::Entity(card.clone()))
+                && holes == &BTreeMap::from([("title".to_string(), Some(text(title)))]))
+    };
+
+    let steps: Vec<(&str, Changes)> = vec![
+        ("an author added to three", authoring(&three, &bob)),
+        ("three retitled", retitle(&three, "Three", "Trois")),
+        ("shared retitled", retitle(&shared, "Shared", "Common")),
+        ("an author added to shared", authoring(&shared, &bob)),
+    ];
+    for (n, (step, changes)) in steps.into_iter().enumerate() {
+        commit(&branch, &operator, changes).await?;
+        let batch = batch_of!(subscription, &operator);
+        match n {
+            0 => assert!(
+                batch
+                    .changes
+                    .iter()
+                    .all(|change| matches!(change, LevelChange::Asserted { parents, .. } if parents.len() == 2)),
+                "{step}: a byline asserted, nothing of the card: {:?}",
+                batch.changes
+            ),
+            1 => assert!(
+                matches!(&batch.changes[..], [change] if is_title(change, &three, "Trois")),
+                "{step}: the one changed title: {:?}",
+                batch.changes
+            ),
+            2 => assert!(
+                batch.changes.len() == 2
+                    && batch
+                        .changes
+                        .iter()
+                        .all(|change| is_title(change, &shared, "Common")),
+                "{step}: one changed title under each notebook: {:?}",
+                batch.changes
+            ),
+            _ => assert!(
+                batch
+                    .changes
+                    .iter()
+                    .all(|change| matches!(change, LevelChange::Asserted { parents, .. } if parents.len() == 2)),
+                "{step}: a byline asserted, nothing of the card: {:?}",
+                batch.changes
+            ),
+        }
+        mirror.apply(LevelBroadcast::Changes(batch))?;
+        let rows = branch
+            .query()
+            .select(authored()?)
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(mirrored(&mirror)?, selected(&rows)?, "{step}");
+    }
+    assert_eq!(held_bylines(&mirror, &work, &three)?, vec![bob.clone()]);
+    let mut expected = vec![ann, bob];
+    expected.sort();
+    for notebook in [&home, &work] {
+        let mut on_shared = held_bylines(&mirror, notebook, &shared)?;
+        on_shared.sort();
+        assert_eq!(on_shared, expected, "shared's bylines under {notebook}");
     }
     Ok(())
 }
