@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### An optional field a premise leaves blank, or binds to a variable used once, is left out of the rule
 
-Fixes [#922](https://github.com/dialog-db/dialog-db/issues/922)
+[#932](https://github.com/dialog-db/dialog-db/pull/932), fixes [#922](https://github.com/dialog-db/dialog-db/issues/922)
 
 A premise that left an optional field blank read the concept without
 the field, but kept the field's binding under its authored name. The
@@ -47,6 +47,46 @@ rule.
 - 0.5.0 stored such rules with the field's binding, under entities this
   release does not give them. `Branch::upgrade_rules` reinstalls each
   as the rule with the field left out, under its identity here.
+
+### A subscription takes a rule laid over it, as a query does
+
+A rule laid over one query (`branch.query().with(rule)`) is resolved by
+that query and stored nowhere, but a subscription had no such form: a
+standing query whose rule was not committed had to lay it on the
+branch's session overlay, where every other read of the branch saw it
+and whoever laid it had to count its holders to take it off. A
+subscription now takes the rule itself: `branch.subscribe(query)
+.with(rule)`, `branch.subscribe_fold(fold).with(rule)` and the stack's
+`subscription` and `fold_subscription` alike, and a nested fold's
+subscription at every level. Each poll resolves the rule as a query
+resolves one laid over it, and a change to a fact the rule reads
+arrives as a delta.
+
+What this changes for you:
+
+- New: `Subscription::with(statement)` and `FoldSubscription::with(statement)`,
+  chainable. Laid after a poll, the next poll evaluates afresh rather
+  than maintain what was kept without it, and answers what the statement
+  adds and takes away. On a `NestedFoldSubscription`
+  it is laid over every level, so a rule laid once derives what any
+  level reads. What is laid is read beside the branch on every
+  evaluation, as a query layer's changes are; it is not committed, not
+  written to the session overlay, and a subscription or a query that
+  does not lay it does not see it.
+- A subscription is identified by its query and what is laid over it:
+  `Subscription::identity()` is the query's `QueryHash` with nothing laid,
+  as the shared stack subscription names it, and `QueryHash::laid` of the
+  statements with some laid. Two subscriptions of one query with
+  different rules laid are named apart.
+- `Delta` is defined in `dialog_query::query` and re-exported from
+  `dialog_repository` at the path it had, so code naming
+  `dialog_repository::Delta` is unchanged.
+- The shared stack subscription, `Stack::subscribe`, which hands one
+  evaluation to every reader of the same query, takes no rule: readers
+  share it by the query's identity alone.
+
+Why: what a standing query needs of a rule is the query's, as it is for a
+one-shot query; laying it on the shared overlay made it everyone's.
 
 ### A rule binding an optional field to a variable used once is stored as the rule it is
 
