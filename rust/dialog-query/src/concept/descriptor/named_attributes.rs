@@ -163,7 +163,7 @@ impl TryFrom<FieldWire> for ConceptFieldDescriptor {
 
     fn try_from(wire: FieldWire) -> Result<Self, Self::Error> {
         for key in wire.unknown.keys() {
-            body::ignored(key.clone());
+            body::unknown(|| key.clone());
         }
         let cardinality = wire
             .cardinality

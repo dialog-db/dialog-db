@@ -312,9 +312,7 @@ impl<'de> Deserialize<'de> for ConceptQuery {
                 if body::reading_earlier() {
                     continue;
                 }
-                if body::strict() {
-                    body::ignored(format!("where.{name}"));
-                }
+                body::unknown(|| format!("where.{name}"));
             }
             let collection = raw.assert.collections().any(|(field, _)| field == name);
             // An entry object carries `the`/`is` and no `?`, and is

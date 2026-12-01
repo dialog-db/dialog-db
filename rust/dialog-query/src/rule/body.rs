@@ -53,8 +53,11 @@
 //! in a descriptor (a concept application, a proposition, a term) learn
 //! it from two thread-locals rather than from an argument serde cannot
 //! pass: `EARLIER`, set while a body in a format before 4 is read, and
-//! `IGNORED`, which collects the keys a strict read of a format 4 or 5
-//! body skipped. Each is set only around one synchronous decode, in
+//! `STRICT`, set while a format 4 or 5 body is read strictly. A strict
+//! read watches first (see [`watch`]): it notes that a key it does not
+//! know was skipped, and allocates nothing for it. Only a body that
+//! skipped one is read again, through `serde_ignored`, to name it.
+//! Each is set only around one synchronous decode, in
 //! [`decode_stamped`], and restored to what it held before when that
 //! decode ends, by a guard that restores it when dropped: when the
 //! decode returns, an error included, and when a panic unwinds out of
@@ -69,6 +72,8 @@ use serde_ipld_dagcbor::de::Deserializer;
 use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
+
+mod watch;
 
 /// The latest rule body format this release reads and writes: the one
 /// a rule that holds a pattern is written in.
@@ -270,56 +275,125 @@ pub(crate) fn reading_earlier() -> bool {
     EARLIER.with(Cell::get)
 }
 
+/// How a body in a format this release writes is being read.
+enum Strict {
+    /// No such body is being read.
+    Off,
+    /// The first read: a key skipped is noted, not named, and nothing is
+    /// allocated for it.
+    Watching {
+        /// Whether a key this release does not know was skipped.
+        skipped: bool,
+    },
+    /// The second read, of a body the first saw skip a key: each key
+    /// skipped is named by its path.
+    Naming(Vec<String>),
+}
+
 thread_local! {
-    /// The keys a decode ignored while a body in a format this release
-    /// writes is read: `Some` only during such a read.
-    static IGNORED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// How a body in a format this release writes is being read.
+    static STRICT: RefCell<Strict> = const { RefCell::new(Strict::Off) };
 }
 
 /// Whether a body in a format this release writes is being read: one
 /// that holds only the keys this release knows.
 pub(crate) fn strict() -> bool {
-    IGNORED.with(|ignored| ignored.borrow().is_some())
+    STRICT.with(|strict| !matches!(*strict.borrow(), Strict::Off))
 }
 
-/// Note a key a strict read's decode ignored, at `path`.
-pub(crate) fn ignored(path: String) {
-    IGNORED.with(|ignored| {
-        if let Some(paths) = ignored.borrow_mut().as_mut() {
-            paths.push(path);
+/// Note a key a strict read does not know, at the path `path` spells,
+/// which is spelled only when the key is to be named.
+pub(crate) fn unknown(path: impl FnOnce() -> String) {
+    STRICT.with(|strict| match &mut *strict.borrow_mut() {
+        Strict::Off => {}
+        Strict::Watching { skipped } => *skipped = true,
+        Strict::Naming(paths) => paths.push(path()),
+    });
+}
+
+/// Note that a watched decode skipped a key (see [`watch`]).
+fn skipped() {
+    unknown(String::new);
+}
+
+/// Whether the read watching for skipped keys has seen one, and what to
+/// set it back to: a decode tried and given up for another notes
+/// nothing.
+fn seen() -> bool {
+    STRICT.with(|strict| matches!(*strict.borrow(), Strict::Watching { skipped: true }))
+}
+
+fn unsee(seen: bool) {
+    STRICT.with(|strict| {
+        if let Strict::Watching { skipped } = &mut *strict.borrow_mut() {
+            *skipped = seen;
         }
     });
 }
 
 /// `T` from `value`, as `serde_json::from_value` reads it. During a
-/// strict read, the keys it ignores are noted, and only when it
-/// succeeds: a decode tried and given up for another reads nothing into
-/// the body.
+/// strict read, the keys it skips are noted, and only when it succeeds:
+/// a decode tried and given up for another notes nothing.
 pub(crate) fn from_value<T: DeserializeOwned>(
     value: serde_json::Value,
 ) -> Result<T, serde_json::Error> {
-    if !strict() {
-        return serde_json::from_value(value);
+    enum Mode {
+        Off,
+        Watching,
+        Naming,
     }
-    let mut keys = Vec::new();
-    let decoded = serde_ignored::deserialize(value, |path| keys.push(path.to_string()))?;
-    keys.into_iter().for_each(ignored);
-    Ok(decoded)
+    let mode = STRICT.with(|strict| match *strict.borrow() {
+        Strict::Off => Mode::Off,
+        Strict::Watching { .. } => Mode::Watching,
+        Strict::Naming(_) => Mode::Naming,
+    });
+    match mode {
+        Mode::Off => serde_json::from_value(value),
+        Mode::Watching => {
+            let before = seen();
+            let decoded = T::deserialize(watch::Watch(value));
+            if decoded.is_err() {
+                unsee(before);
+            }
+            decoded
+        }
+        Mode::Naming => {
+            let mut keys = Vec::new();
+            let decoded = serde_ignored::deserialize(value, |path| keys.push(path.to_string()))?;
+            for key in keys {
+                unknown(|| key);
+            }
+            Ok(decoded)
+        }
+    }
 }
 
 /// A body in `format`, one this release writes, read strictly: a key
-/// anywhere in it this release does not know refuses it, named.
+/// anywhere in it this release does not know refuses it, named. The
+/// first read only watches for one, allocating nothing for it; a body
+/// that holds one is read again to name it.
 fn read_strictly<T: DeserializeOwned>(format: u64, bytes: &[u8]) -> Result<T, String> {
-    let outer = IGNORED.with(|ignored| ignored.replace(Some(Vec::new())));
+    let outer = STRICT.with(|strict| strict.replace(Strict::Watching { skipped: false }));
     let _restore = Restore(Some(move || {
-        IGNORED.with(|ignored| ignored.replace(outer));
+        STRICT.with(|strict| strict.replace(outer));
     }));
     let mut deserializer = Deserializer::from_slice(bytes);
-    let decoded = serde_ignored::deserialize(&mut deserializer, |path| ignored(path.to_string()))
-        .and_then(|body: Enveloped<T>| deserializer.end().map(|()| body.rule));
-    let keys = IGNORED
-        .with(|ignored| ignored.borrow_mut().take())
-        .unwrap_or_default();
+    let decoded = Enveloped::<T>::deserialize(watch::Watch(&mut deserializer))
+        .and_then(|body| deserializer.end().map(|()| body.rule));
+    if !seen() {
+        return decoded.map_err(|error| format!("dag-cbor decode failed: {error}"));
+    }
+    STRICT.with(|strict| strict.replace(Strict::Naming(Vec::new())));
+    let mut deserializer = Deserializer::from_slice(bytes);
+    let decoded = serde_ignored::deserialize(&mut deserializer, |path| {
+        let path = path.to_string();
+        unknown(|| path);
+    })
+    .and_then(|body: Enveloped<T>| deserializer.end().map(|()| body.rule));
+    let keys = STRICT.with(|strict| match strict.replace(Strict::Off) {
+        Strict::Naming(keys) => keys,
+        _ => Vec::new(),
+    });
     let rule = decoded.map_err(|error| format!("dag-cbor decode failed: {error}"))?;
     match keys.first() {
         Some(path) => {

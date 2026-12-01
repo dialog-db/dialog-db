@@ -777,7 +777,7 @@ impl<T: Typed> Term<T> {
                 // A variable is its `?` alone: a key beside it is one a
                 // body in a format this release writes does not hold.
                 for key in map.keys() {
-                    body::ignored(key.clone());
+                    body::unknown(|| key.clone());
                 }
                 Ok(Term::Variable {
                     name: var.name.map(Arc::from),
