@@ -703,11 +703,16 @@ async fn it_threads_an_asked_head_parameter_through_a_views_collecting_read() ->
         tui[0].contains("Milk") && tui[0].contains("Bread"),
         "{tui:?}"
     );
-    let gui = report(
-        &mut notebook,
-        "(select (todo/list list:1 is: ?page display: :gui))",
-    )
-    .await?;
-    assert!(gui.iter().all(|page| !page.contains("Milk")), "{gui:?}");
+    // Asked with `:gui`, the call's constant differs from the row's head
+    // constant, and a view's layer does not filter by it yet: refused,
+    // never laid out with the `:tui` rows.
+    let gui = notebook
+        .submit("(select (todo/list list:1 is: ?page display: :gui))")
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&gui, Err(Ok(Error::Unsupported(why))) if why.contains("display:")),
+        "{gui:?}"
+    );
     Ok(())
 }

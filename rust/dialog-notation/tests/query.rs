@@ -921,27 +921,30 @@ async fn it_answers_an_index_once_whatever_there_is() -> Result<()> {
     Ok(())
 }
 
-/// A query of an entity whose body only collects is refused: nothing
-/// says which entities it answers for. Nothing of it is kept.
+/// A query of an entity whose body only collects answers of the entity
+/// an ask gives, and only then: asked of no entity, nothing says which
+/// entities it answers for, and it is refused. The entity is a parameter
+/// like any head term (2026-12-01, a head term the ask supplies is
+/// bound).
 #[dialog_common::test]
 async fn it_refuses_a_query_of_an_entity_that_only_collects() -> Result<()> {
     let mut notebook = todos().await?;
-    let error = refused(
-        &mut notebook,
-        "(query (todo/bag ?t is: ?tags)
-           (todo/tag ?t tag: (distinct ?tags)))",
-    )
-    .await;
+    notebook
+        .submit(
+            "(query (todo/bag ?t is: ?tags)
+               (todo/tag ?t tag: (distinct ?tags)))",
+        )
+        .await?;
+    let error = refused(&mut notebook, "(select (todo/bag ?t is: ?tags))").await;
     assert!(
         matches!(&error, Error::Refused(why) if why.contains("only collects")),
         "{error:?}"
     );
-    // Nothing of it is kept: asked, `todo/bag` is read as an attribute
-    // derived under the concept `todo`, which no rule derives.
-    assert!(
-        report(&mut notebook, "(select (todo/bag ?t is: ?tags))")
+    assert_eq!(
+        report(&mut notebook, "(select (todo/bag todo:1 is: ?tags))")
             .await?
-            .is_empty()
+            .len(),
+        1
     );
     Ok(())
 }
