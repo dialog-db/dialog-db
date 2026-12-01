@@ -1,5 +1,5 @@
 //! A view's per-level changes, kept by the engine: one level
-//! subscription of each chain's nested fold ([`lower`](super::lower)),
+//! subscription of each chain's nested fold ([`super::lower`]),
 //! said as the mount layer's frames.
 //!
 //! A frame is everything one state of the branch changed, across the

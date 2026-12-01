@@ -973,6 +973,9 @@ impl Watched {
     }
 
     /// Poll every layer and give the patches what came and went makes.
+    /// A patch's attribute values are filled unencoded: never write one
+    /// into a DOM URL attribute (see [`Rendered`]); a
+    /// page is drawn from [`frame`](Self::frame) by `dialog_html`.
     /// The first poll gives first what stands with no row, each root
     /// inserted.
     ///

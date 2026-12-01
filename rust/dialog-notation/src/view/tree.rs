@@ -63,7 +63,9 @@ pub enum Content {
     Element {
         /// Its tag.
         tag: String,
-        /// Its attributes, in the order written, each as text.
+        /// Its attributes, in the order written, each as text, filled
+        /// unencoded: never write one into a DOM URL attribute (see
+        /// [`Rendered`]).
         attributes: Vec<(String, String)>,
         /// Its events, in the order written.
         events: Vec<Posted>,
@@ -92,6 +94,11 @@ pub struct Shown {
 }
 
 /// A view's tree: the instances of its root.
+///
+/// Its attribute values are filled unencoded, each the template's pieces
+/// joined with a row's values as text: never write one into a DOM URL
+/// attribute, where a value could change the origin. Draw a page with
+/// `dialog_html::HtmlMount` over `Watched::frame`, which encodes it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rendered {
     /// The root's instances, in the order of their keys.
@@ -917,6 +924,7 @@ pub fn render(plan: &Plan, entity: Option<&Value>, rows: &[Vec<Row>]) -> Rendere
 impl Rendered {
     /// The tree written as Hiccup, its roots one after another: what a
     /// renderer would make of it, attributes as text and events left out.
+    /// Attribute values are filled unencoded (see [`Rendered`]).
     pub fn hiccup(&self) -> String {
         fn write(shown: &Shown) -> String {
             let Content::Element {
