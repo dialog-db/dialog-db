@@ -588,8 +588,8 @@ fn every_row_checked_accepts_reads_as_to_owned_reads_it() {
 }
 
 /// `Uri::check_stored` accepts exactly what `Entity::from_stored`
-/// accepts, so `CheckedRow::entity`, which adopts a checked string
-/// unchecked, builds only entities the eager read builds. Over a table
+/// accepts, so a row the deferred read checks is one whose entity
+/// `CheckedRow::entity` materializes, as the eager read would. Over a table
 /// of URI shapes, the provable fast path's and the parser's alike.
 #[dialog_common::test]
 fn check_stored_accepts_what_from_stored_accepts() {
