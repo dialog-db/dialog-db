@@ -2876,9 +2876,37 @@ impl Expander {
                     Some(open) => format!("{open} ...)"),
                     None => format!("{shown} ..."),
                 };
+                // A read that collects a keyed concept's value and leaves
+                // its key out collects the values alone; key and value are
+                // collected together by naming the read.
+                let keyed = found
+                    .iter()
+                    .filter_map(|(_, signature)| signature.as_ref())
+                    .find_map(|signature| {
+                        self.keys
+                            .get(signature)
+                            .filter(|key| !written.contains(*key))
+                            .map(|key| (signature, key))
+                    });
+                let collects = said.operand().is_some_and(|operand| {
+                    // Written `(distinct ?x)`; by the time a query's read is
+                    // expanded, the variable the lowering collects into.
+                    operand.terms.values().any(|term| {
+                        term.applies() == Some(query::DISTINCT_WORD)
+                            || matches!(term, Syntax::Variable(name) if name.starts_with("[collect-"))
+                    })
+                });
+                let hint = match keyed {
+                    Some((signature, key)) if collects => format!(
+                        "; to collect its key with its value, name the read: `(distinct {{?k ?v}} \
+                         ({} … {key}: ?k …))`",
+                        signature.name
+                    ),
+                    _ => String::new(),
+                };
                 return Err(Error::Refused(format!(
                     "{shown} leaves out {untold}: a read that says some of a concept's fields \
-                     ends with `...`, `{dots}`"
+                     ends with `...`, `{dots}`{hint}"
                 )));
             }
         }

@@ -35,7 +35,13 @@ enum Place {
     Item(usize),
     /// A labelled part.
     Term(String),
+    /// None of the read's parts: the read is collected whole, each of its
+    /// rows giving this item, `(distinct {?k ?b} (read …))`.
+    Within(Syntax),
 }
+
+/// The word a read's term collects with, `(distinct ?x)`.
+pub(super) const DISTINCT_WORD: &str = DISTINCT;
 
 /// A condition that collects.
 #[derive(Clone, Debug)]
@@ -112,6 +118,7 @@ fn replaced(tree: &Syntax, place: &Place, by: Syntax) -> Syntax {
         Place::Term(label) => {
             operand.terms.insert(label.clone(), by);
         }
+        Place::Within(_) => return tree.clone(),
     }
     Syntax::Application(operator.clone(), operand)
 }
@@ -122,6 +129,7 @@ fn at<'a>(tree: &'a Syntax, place: &Place) -> Option<&'a Syntax> {
     match place {
         Place::Item(at) => operand.items.get(*at),
         Place::Term(label) => operand.terms.get(label),
+        Place::Within(_) => None,
     }
 }
 
@@ -362,8 +370,9 @@ impl Expander {
                         "{condition}: `is` says what a variable is, `(is ?card {{:title ?title}})`"
                     )));
                 }
-                functions(shape)?;
-                body.shapes.push((target.clone(), shape.clone()));
+                let shape = self.within(shape, body)?;
+                functions(&shape)?;
+                body.shapes.push((target.clone(), shape));
                 return Ok(());
             }
             Some("view") => {
@@ -453,6 +462,104 @@ impl Expander {
         Ok(())
     }
 
+    /// `shape` with each `(distinct ITEM READ)` in it put in by a variable
+    /// of its own, the whole of what the read gives as ITEM, and the read
+    /// kept as a collect of `body`. The read is the distinct's own, so its
+    /// scope is on the page: a variable bound outside it correlates, one
+    /// first bound in it is its own (checked in `safe`).
+    fn within(&mut self, shape: &Syntax, body: &mut Body) -> Result<Syntax, Error> {
+        if shape.applies() == Some(DISTINCT) {
+            let operand = shape.operand().cloned().unwrap_or_default();
+            match operand.items.as_slice() {
+                [item, read] if operand.terms.is_empty() => {
+                    let pair = matches!(item, Syntax::Variable(_))
+                        || matches!(item, Syntax::Map(entries)
+                            if matches!(entries.as_slice(),
+                                [(Syntax::Variable(_), Syntax::Variable(_))]));
+                    if !pair {
+                        return Err(Error::Refused(format!(
+                            "{shape}: distinct collects a variable or one entry of two, \
+                             `(distinct {{?k ?b}} (notebook/blocks ?n key: ?k block: ?b))`"
+                        )));
+                    }
+                    let Some(called) = read.applies() else {
+                        return Err(Error::Refused(format!(
+                            "{shape}: what distinct collects from is one read, `(notebook/blocks \
+                             ?n key: ?k block: ?b)`"
+                        )));
+                    };
+                    if read.is_formula() || matches!(called, "is" | "view" | "unless") {
+                        return Err(Error::Refused(format!(
+                            "{shape}: what distinct collects from is one read, `(notebook/blocks \
+                             ?n key: ?k block: ?b)`"
+                        )));
+                    }
+                    if self.queries.contains_key(called) {
+                        return Err(Error::Unsupported(format!(
+                            "{shape} collects from the query {called}: a query is collected by \
+                             its answer, `({called} … is: (distinct ?x))`"
+                        )));
+                    }
+                    let mut wanted = Vec::new();
+                    item.variables(&mut wanted);
+                    let mut read_names = Vec::new();
+                    read.variables(&mut read_names);
+                    if let Some(free) = wanted.iter().find(|name| !read_names.contains(name)) {
+                        return Err(Error::Refused(format!(
+                            "{shape}: ?{free} is collected and the read does not bind it"
+                        )));
+                    }
+                    let target = format!("[within-{}]", body.collects.len());
+                    body.collects.push(Collecting {
+                        target: target.clone(),
+                        condition: read.clone(),
+                        place: Place::Within(item.clone()),
+                        call: false,
+                    });
+                    return Ok(Syntax::Variable(target));
+                }
+                [_] if operand.terms.is_empty() => {
+                    return Err(Error::Refused(format!(
+                        "{shape}: in a shape, distinct names the read it collects from, \
+                         `(distinct ?b (notebook/blocks ?n key: ?k block: ?b))`; a read's own \
+                         field collects with `(notebook/blocks ?n block: (distinct ?b) …)`"
+                    )));
+                }
+                _ => {
+                    return Err(Error::Refused(format!(
+                        "{shape}: distinct collects from one read: `(distinct {{?k ?b}} \
+                         (notebook/blocks ?n key: ?k block: ?b))`"
+                    )));
+                }
+            }
+        }
+        Ok(match shape {
+            Syntax::Application(operator, operand) => {
+                let mut operand = operand.clone();
+                for item in &mut operand.items {
+                    *item = self.within(item, body)?;
+                }
+                for term in operand.terms.values_mut() {
+                    *term = self.within(term, body)?;
+                }
+                Syntax::Application(operator.clone(), operand)
+            }
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), self.within(value, body)?)))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(
+                items
+                    .iter()
+                    .map(|item| self.within(item, body))
+                    .collect::<Result<_, Error>>()?,
+            ),
+            other => other.clone(),
+        })
+    }
+
     /// The safety of a query: what every answer is bound by.
     fn safe(&self, head: &Syntax, body: &Body) -> Result<(), Error> {
         let mut bound: Vec<String> = variables(
@@ -489,9 +596,41 @@ impl Expander {
         // `collected_inputs`).
         let inputs = inputs(head);
         let mut given = bound.clone();
-        for collect in &body.collects {
+        for (at, collect) in body.collects.iter().enumerate() {
             let mut held = Vec::new();
             replaced(&collect.condition, &collect.place, Syntax::Blank).variables(&mut held);
+            // A read distinct collects from in a shape: what it first binds
+            // is its own, and used nowhere else.
+            if let Place::Within(_) = &collect.place {
+                let mut outside = Vec::new();
+                head.variables(&mut outside);
+                for condition in body.required.iter().chain(&body.calls) {
+                    condition.variables(&mut outside);
+                }
+                for (other, each) in body.collects.iter().enumerate() {
+                    if other != at {
+                        each.condition.variables(&mut outside);
+                    }
+                }
+                for (_, shape) in &body.shapes {
+                    shape.variables(&mut outside);
+                }
+                if let Some((_, template)) = &body.view {
+                    template.variables(&mut outside);
+                }
+                if let Some(local) = held
+                    .iter()
+                    .find(|name| !bound.contains(name) && outside.contains(name))
+                {
+                    return Err(Error::Refused(format!(
+                        "?{local} is first bound in {}, which distinct collects from, and is that \
+                         read's own: it is used outside it",
+                        collect.condition
+                    )));
+                }
+                given.push(collect.target.clone());
+                continue;
+            }
             if let Some(free) = held
                 .iter()
                 .find(|name| !bound.contains(name) && !inputs.contains(name))
@@ -741,7 +880,51 @@ impl Expander {
         for call in &body.calls {
             parts.push(apply("call", vec![call.clone()]));
         }
+        let outer: Vec<String> = {
+            let mut outer = variables(
+                body.required
+                    .iter()
+                    .filter(|condition| condition.applies() != Some("unless")),
+            );
+            outer.extend(variables(&body.calls));
+            outer
+        };
         for (index, collect) in body.collects.iter().enumerate() {
+            // A read distinct collects from in a shape: its rows, grouped
+            // by what it shares with the rest, each giving the item.
+            if let Place::Within(item) = &collect.place {
+                let mut read = Vec::new();
+                collect.condition.variables(&mut read);
+                let mut columns: Vec<String> = read
+                    .iter()
+                    .filter(|name| outer.contains(name))
+                    .cloned()
+                    .collect();
+                columns.dedup();
+                let mut wanted = Vec::new();
+                item.variables(&mut wanted);
+                for name in wanted {
+                    if !columns.contains(&name) {
+                        columns.push(name);
+                    }
+                }
+                let rules = self.about(&collect.condition, |this| {
+                    this.reported(&columns, std::slice::from_ref(&collect.condition))
+                })?;
+                let mut rows = vec![Syntax::Tuple(
+                    columns.iter().cloned().map(Syntax::Variable).collect(),
+                )];
+                rows.extend(rules);
+                parts.push(apply(
+                    COLLECT,
+                    vec![
+                        Syntax::Variable(collect.target.clone()),
+                        item.clone(),
+                        apply("rows", rows),
+                    ],
+                ));
+                continue;
+            }
             if self.missing(collect, &body) {
                 let source = self.about(&collect.condition, |this| this.source(collect))?;
                 parts.push(apply(
