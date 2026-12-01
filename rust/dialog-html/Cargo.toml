@@ -10,6 +10,7 @@ license.workspace = true
 # What a renderer takes of the notation: the mount, the places and the
 # checked template tree, with no repository.
 dialog-notation = { path = "../dialog-notation", default-features = false, features = ["markup"] }
+thiserror = { workspace = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { workspace = true }

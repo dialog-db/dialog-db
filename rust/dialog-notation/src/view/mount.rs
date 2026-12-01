@@ -9,9 +9,10 @@
 //! levels: a [`Chain`] names the chain it hangs from and how many of its
 //! leading levels are that chain's (`design/views/plan.md`).
 //!
-//! The engine's nested fold is to produce the changes (`plan.md`, step
-//! 1); until then an adapter over the view's layers does. Nothing here
-//! knows which.
+//! The engine's level subscriptions produce the changes, one of each
+//! chain's nested fold ([`leveled`](super::leveled), with the
+//! `repository` feature). Nothing here depends on the engine: a receiver
+//! in another process applies the same frames.
 //!
 //! The mount holds the rows a receiver holds and their holes, and each
 //! chain's generation and lineage value. Its unit of application is a

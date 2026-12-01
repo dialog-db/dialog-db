@@ -1,7 +1,7 @@
 use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::{Document, Element, HtmlElement, HtmlInputElement, HtmlTextAreaElement, Node};
 
-use super::{HtmlHost, HtmlNode, Posted};
+use super::{HtmlError, HtmlHost, HtmlNode, Posted};
 
 /// Mounts trusted notation view edits into a real browser element.
 /// The supplied callback reconciles notation event bindings with the
@@ -38,13 +38,13 @@ pub struct BrowserHost<F> {
 
 impl<F> BrowserHost<F> {
     /// Use an empty element as the mount point.
-    pub fn new(root: Element, events: F) -> Result<Self, String> {
+    pub fn new(root: Element, events: F) -> Result<Self, HtmlError> {
         if root.has_child_nodes() {
-            return Err("the HTML mount root must be empty".into());
+            return Err(HtmlError::Host("mount on a root that is not empty".into()));
         }
         let document = root
             .owner_document()
-            .ok_or("the mount root has no document")?;
+            .ok_or_else(|| HtmlError::Host("mount on a root with no document".into()))?;
         Ok(Self {
             root,
             document,
@@ -109,7 +109,7 @@ fn doing(document: &Document, node: &Node) -> Option<Doing> {
 
 /// Give back what taking a node out cost: its focus, and the selection
 /// of its text field.
-fn restore(doing: Doing) -> Result<(), String> {
+fn restore(doing: Doing) -> Result<(), HtmlError> {
     doing.focused.focus().map_err(dom)?;
     if let Some((start, end, direction)) = doing.selection {
         if let Some(input) = doing.focused.dyn_ref::<HtmlInputElement>() {
@@ -124,14 +124,55 @@ fn restore(doing: Doing) -> Result<(), String> {
     Ok(())
 }
 
-fn dom(error: JsValue) -> String {
-    error.as_string().unwrap_or_else(|| format!("{error:?}"))
+fn dom(error: JsValue) -> HtmlError {
+    HtmlError::Dom(error.as_string().unwrap_or_else(|| format!("{error:?}")))
 }
 
-impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), String>> HtmlHost for BrowserHost<F> {
+impl<F> BrowserHost<F> {
+    /// What a person sees of a form control follows the view, as its
+    /// attribute does, but for the control they are in. Once someone has
+    /// typed into an input, its `value` attribute no longer drives what
+    /// it shows, nor `checked` whether it is ticked: the property does.
+    /// So a `value` the view writes sets the property of an input or a
+    /// text area too, and a `checked` it writes or drops sets an input's,
+    /// unless the control has the focus: what someone is typing or
+    /// ticking now is theirs until they leave it, and the attribute keeps
+    /// the view's value meanwhile.
+    fn live(&self, element: &Element, attributes: &[(String, String)], had_checked: bool) {
+        let focused = self
+            .document
+            .active_element()
+            .is_some_and(|active| active.is_same_node(Some(element)));
+        if focused {
+            return;
+        }
+        let value = attributes
+            .iter()
+            .find(|(name, _)| name == "value")
+            .map(|(_, value)| value.as_str());
+        let checked = attributes.iter().any(|(name, _)| name == "checked");
+        if let Some(input) = element.dyn_ref::<HtmlInputElement>() {
+            if let Some(value) = value
+                && input.value() != value
+            {
+                input.set_value(value);
+            }
+            if checked || had_checked {
+                input.set_checked(checked);
+            }
+        } else if let Some(area) = element.dyn_ref::<HtmlTextAreaElement>()
+            && let Some(value) = value
+            && area.value() != value
+        {
+            area.set_value(value);
+        }
+    }
+}
+
+impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>> HtmlHost for BrowserHost<F> {
     type Node = Node;
 
-    fn create(&mut self, value: HtmlNode) -> Result<Node, String> {
+    fn create(&mut self, value: HtmlNode) -> Result<Node, HtmlError> {
         let node = match &value {
             HtmlNode::Text(text) => return Ok(self.document.create_text_node(text).into()),
             HtmlNode::Element { tag, .. } => {
@@ -142,13 +183,13 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), String>> HtmlHost for Browser
         Ok(node)
     }
 
-    fn set(&mut self, node: &Node, value: HtmlNode) -> Result<(), String> {
+    fn set(&mut self, node: &Node, value: HtmlNode) -> Result<(), HtmlError> {
         match value {
             HtmlNode::Text(text) if node.node_type() == Node::TEXT_NODE => {
                 node.set_node_value(Some(&text));
                 Ok(())
             }
-            HtmlNode::Text(_) => Err("an HTML element cannot become text".into()),
+            HtmlNode::Text(_) => Err(HtmlError::Host("make an element text".into())),
             HtmlNode::Element {
                 tag,
                 attributes,
@@ -156,10 +197,11 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), String>> HtmlHost for Browser
             } => {
                 let element = node
                     .dyn_ref::<Element>()
-                    .ok_or("expected an HTML element")?;
+                    .ok_or_else(|| HtmlError::Host("set an element's content on text".into()))?;
                 if !element.local_name().eq_ignore_ascii_case(&tag) {
-                    return Err("an HTML edit cannot change an element's tag".into());
+                    return Err(HtmlError::Host("change an element's tag".into()));
                 }
+                let had_checked = element.has_attribute("checked");
                 for key in element
                     .get_attribute_names()
                     .iter()
@@ -169,11 +211,12 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), String>> HtmlHost for Browser
                         element.remove_attribute(&key).map_err(dom)?;
                     }
                 }
-                for (key, value) in attributes {
-                    if element.get_attribute(&key).as_deref() != Some(&value) {
-                        element.set_attribute(&key, &value).map_err(dom)?;
+                for (key, value) in &attributes {
+                    if element.get_attribute(key).as_deref() != Some(value.as_str()) {
+                        element.set_attribute(key, value).map_err(dom)?;
                     }
                 }
+                self.live(element, &attributes, had_checked);
                 (self.events)(element, events)
             }
         }
@@ -184,7 +227,7 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), String>> HtmlHost for Browser
         node: &Node,
         parent: Option<&Node>,
         before: Option<&Node>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HtmlError> {
         let parent = parent.unwrap_or(self.root.as_ref());
         let moving = node.parent_node().is_some();
         if moving && self.move_in_place && node.is_connected() == parent.is_connected() {
@@ -210,9 +253,9 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), String>> HtmlHost for Browser
         }
     }
 
-    fn remove(&mut self, node: &Node) -> Result<(), String> {
+    fn remove(&mut self, node: &Node) -> Result<(), HtmlError> {
         node.parent_node()
-            .ok_or("the removed HTML node has no parent")?
+            .ok_or_else(|| HtmlError::Host("remove a node with no parent".into()))?
             .remove_child(node)
             .map(|_| ())
             .map_err(dom)

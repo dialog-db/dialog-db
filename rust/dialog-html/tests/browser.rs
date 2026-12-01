@@ -193,3 +193,112 @@ fn moved(move_before: bool, focus: bool) -> Result<(), JsValue> {
     root.remove();
     Ok(())
 }
+
+/// Notebooks whose card is an input holding its title as its value.
+const VALUED: &str = r#"
+    (concept (notebook ?n name: ?name)
+      (xyz.notebook/name of: ?n is: ?name as: :text cardinality: :one))
+    (concept (card ?c notebook: ?n title: ?title)
+      (xyz.card/notebook of: ?c is: ?n as: :entity cardinality: :one)
+      (xyz.card/title of: ?c is: ?title as: :text cardinality: :one))
+    (query (card/item ?c notebook: ?n is: ?item)
+      (card ?c notebook: ?n title: ?title)
+      (view ?item [:li [:input {:value ?title}]]))
+    (query (notebook/cards ?n is: ?view)
+      (notebook ?n name: ?name)
+      (card/item _ notebook: ?n is: (distinct ?items))
+      (view ?view [:section [:h2 ?name] [:ul ?items]]))
+    (select (notebook/cards ?n is: ?view))"#;
+
+/// A `value` the view sets reaches what an input shows, after someone
+/// typed into it, unless they are in it: then what they type stays, and
+/// the attribute takes the view's value.
+#[wasm_bindgen_test]
+fn it_sets_an_inputs_value_unless_someone_is_typing_in_it() -> Result<(), JsValue> {
+    let analysis = Analyzer::new()
+        .map_err(failed)?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(VALUED).map_err(failed)?);
+    let mut plan = None;
+    for tree in &analysis.analyzed {
+        if let [Step::View(found)] = compile_with(tree, &dialog_html::policies())
+            .map_err(failed)?
+            .as_slice()
+        {
+            plan = Some((**found).clone());
+        }
+    }
+    let places = Places::of(&plan.ok_or("a view")?).map_err(failed)?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let section = places.get(&chain, 0).ok_or("the section")?.clone();
+    let card = places.get(&chain, 1).ok_or("the card")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![row(
+                &section,
+                "home",
+                "Home",
+                vec![row(&card, "milk", "Buy milk", vec![])],
+            )],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let input: HtmlInputElement = root
+        .query_selector("input")?
+        .ok_or("the card's input")?
+        .dyn_into()?;
+    assert_eq!(input.value(), "Buy milk");
+
+    let mut generation = 0;
+    let mut retitle = |mount: &mut Mount, html: &mut HtmlMount<_>, title: &str| {
+        let holes: Holes = card
+            .holes
+            .iter()
+            .map(|hole| (hole.field.clone(), Some(Value::String(title.into()))))
+            .collect();
+        let edits = mount
+            .apply(vec![Broadcast::Batch(LevelBatch {
+                chain: chain.clone(),
+                from: generation,
+                to: generation + 1,
+                from_lineage: None,
+                lineage: None,
+                changes: vec![LevelChange::Changed {
+                    parents: vec![key("home")],
+                    key: key("milk"),
+                    holes,
+                }],
+            })])
+            .map_err(failed)?;
+        generation += 1;
+        html.apply(&edits).map_err(failed)
+    };
+
+    // Typed into and left: the view's next value is what it shows.
+    input.set_value("typed");
+    retitle(&mut mount, &mut html, "Buy oat milk")?;
+    assert_eq!(input.value(), "Buy oat milk");
+
+    // Typed into and still in it: what is typed stays.
+    input.focus()?;
+    input.set_value("mine");
+    retitle(&mut mount, &mut html, "Buy bread")?;
+    assert_eq!(input.value(), "mine");
+    assert_eq!(input.get_attribute("value").as_deref(), Some("Buy bread"));
+    root.remove();
+    Ok(())
+}
