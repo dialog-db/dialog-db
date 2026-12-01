@@ -1088,6 +1088,8 @@ impl<Key, Value> SearchResult<Key, Value> {
 mod walker_novelty_tests {
     #![allow(unexpected_cfgs)]
 
+    use std::ops::Bound;
+
     use crate::helpers::Blocks;
     use anyhow::Result;
     use dialog_common::Blake3Hash;
@@ -1328,6 +1330,201 @@ mod walker_novelty_tests {
         }
         Ok(())
     }
+
+    /// A range of keys, by its two bounds.
+    type Range = (Bound<[u8; 4]>, Bound<[u8; 4]>);
+
+    /// The entries of `range` in `tree`, read forward, or in reverse.
+    async fn scanned(
+        tree: &Tree,
+        storage: &Store,
+        range: Range,
+        reverse: bool,
+    ) -> Result<Vec<([u8; 4], Vec<u8>)>> {
+        let mut entries = Vec::new();
+        if reverse {
+            let stream = tree.stream_range_reverse(range, storage);
+            futures_util::pin_mut!(stream);
+            while let Some(entry) = stream.next().await {
+                let entry = entry?;
+                entries.push((entry.key, entry.value));
+            }
+        } else {
+            let stream = tree.stream_range(range, storage);
+            futures_util::pin_mut!(stream);
+            while let Some(entry) = stream.next().await {
+                let entry = entry?;
+                entries.push((entry.key, entry.value));
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Each pair of bounds over `[low, high]`: inclusive, exclusive, and
+    /// open, on each side.
+    fn bounds(low: u32, high: u32) -> Vec<Range> {
+        let sides = |key: u32| {
+            [
+                Bound::Included(key.to_be_bytes()),
+                Bound::Excluded(key.to_be_bytes()),
+                Bound::Unbounded,
+            ]
+        };
+        sides(low)
+            .into_iter()
+            .flat_map(|start| sides(high).into_iter().map(move |end| (start, end)))
+            .collect()
+    }
+
+    /// A tree of about `spread / 2` keys drawn from `0..spread` with small
+    /// segments, so it is several levels deep, and the same tree with
+    /// inserts and deletes buffered on the links of more than one level.
+    async fn trees(seed: u64, spread: u32, storage: &mut Store) -> Result<(Tree, Tree, u32)> {
+        let mut rng = 0xD1B54A32D192ED03u64 ^ seed;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 32) as u32
+        };
+        let base_keys: Vec<u32> = (0..spread / 2).map(|_| next() % spread).collect();
+        let manifest = crate::Manifest {
+            max_segment: 512,
+            frame_ceiling_factor: 0,
+            ..crate::Manifest::default()
+        };
+        let mut edit = Tree::empty_with_manifest(crate::helpers::test_subject(), manifest).edit();
+        for key in &base_keys {
+            edit = edit
+                .insert(key.to_be_bytes(), key.to_be_bytes().to_vec(), &*storage)
+                .await?;
+        }
+        let mut delta = Delta::zero();
+        let base = edit.persist(&mut delta)?;
+        settle(&mut delta, storage).await?;
+        let base = Tree::at(crate::helpers::test_subject(), base.root().clone());
+
+        let mut buffered = HitchhikerTree::open(&base).with_op_buf_size(8);
+        for _ in 0..400 {
+            let insert = !next().is_multiple_of(3);
+            let key = next() % spread;
+            buffered = if insert {
+                buffered
+                    .insert(key.to_be_bytes(), vec![seed as u8], &*storage)
+                    .await?
+            } else {
+                buffered.delete(key.to_be_bytes(), &*storage).await?
+            };
+        }
+        let mut delta = Delta::zero();
+        let buffered_root = buffered.persist(&mut delta)?;
+        settle(&mut delta, storage).await?;
+        let buffered = Tree::at(crate::helpers::test_subject(), buffered_root);
+
+        let stored = base_keys
+            .get((next() as usize) % base_keys.len())
+            .copied()
+            .unwrap_or_default();
+        Ok((base, buffered, stored))
+    }
+
+    /// A reverse scan of a range yields the entries of a forward scan of the
+    /// same range, in reverse order. The sweep covers random layouts, with
+    /// ops buffered on the links at each level and with none, and each kind
+    /// of bound on each side, including bounds on stored keys, bounds
+    /// between them, and ranges that hold nothing. The forward scan runs
+    /// first, so the reverse scan reads leaves already touched: their
+    /// memoized keys.
+    #[dialog_common::test]
+    async fn it_scans_in_reverse_as_a_reversed_forward_scan() -> Result<()> {
+        const SPREAD: u32 = 4000;
+        for seed in 0..40u64 {
+            let mut storage: Store = Blocks::new();
+            let (base, buffered, stored) = trees(seed, SPREAD, &mut storage).await?;
+            for tree in [&base, &buffered] {
+                for (low, high) in [
+                    (0u32, SPREAD),
+                    (SPREAD / 8, SPREAD / 3),
+                    (SPREAD - 3000, SPREAD),
+                    (77, 78),
+                    (stored, stored),
+                    (stored, stored + 300),
+                    (2000, 1000),
+                ] {
+                    for range in bounds(low, high) {
+                        let mut forward = scanned(tree, &storage, range, false).await?;
+                        forward.reverse();
+                        let reverse = scanned(tree, &storage, range, true).await?;
+                        assert_eq!(
+                            reverse, forward,
+                            "seed {seed}: the reverse scan of {range:?} must be the forward \
+                             scan reversed"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A reverse scan of leaves no read has touched (the first touch of a
+    /// leaf decodes its keys for that scan alone and keeps nothing) yields
+    /// what a forward scan yields, reversed, and so does the reverse scan
+    /// after it, which reads the decode each leaf keeps from its second
+    /// touch on.
+    #[dialog_common::test]
+    async fn it_scans_cold_leaves_in_reverse_as_warm_ones() -> Result<()> {
+        const SPREAD: u32 = 4000;
+        for seed in 0..10u64 {
+            for buffered in [false, true] {
+                let mut storage: Store = Blocks::new();
+                let (base, with_ops, _) = trees(seed, SPREAD, &mut storage).await?;
+                let tree = if buffered { &with_ops } else { &base };
+                let all = (Bound::Unbounded, Bound::Unbounded);
+                let cold = scanned(tree, &storage, all, true).await?;
+                let warm = scanned(tree, &storage, all, true).await?;
+                let mut forward = scanned(tree, &storage, all, false).await?;
+                forward.reverse();
+                assert!(!forward.is_empty(), "seed {seed}: the tree holds entries");
+                assert_eq!(
+                    cold, forward,
+                    "seed {seed}, buffered {buffered}: a cold reverse scan"
+                );
+                assert_eq!(
+                    warm, forward,
+                    "seed {seed}, buffered {buffered}: a warm reverse scan"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A tree with no stored root, and a stored tree with no entries, give
+    /// a reverse scan nothing.
+    #[dialog_common::test]
+    async fn it_scans_an_empty_tree_in_reverse() -> Result<()> {
+        let mut storage: Store = Blocks::new();
+        let unstored = Tree::empty_in(crate::helpers::test_subject());
+        let range = (Bound::Unbounded, Bound::Unbounded);
+        assert!(scanned(&unstored, &storage, range, true).await?.is_empty());
+
+        let key = 7u32.to_be_bytes();
+        let mut delta = Delta::zero();
+        let held = unstored
+            .edit()
+            .insert(key, vec![1], &storage)
+            .await?
+            .persist(&mut delta)?;
+        settle(&mut delta, &mut storage).await?;
+        let emptied = held
+            .edit()
+            .delete(&key, &storage)
+            .await?
+            .persist(&mut delta)?;
+        settle(&mut delta, &mut storage).await?;
+        assert!(scanned(&emptied, &storage, range, true).await?.is_empty());
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1552,6 +1749,54 @@ mod prefetch_tests {
         let leaf = load(&storage, path.last().expect("a read")).await?;
         assert!(matches!(leaf.body(), NodeBody::Segment(_)));
 
+        Ok(())
+    }
+
+    /// A reverse scan that stops after a few entries reads the descent to
+    /// the last leaf and nothing beside it: it reads no sibling ahead, so a
+    /// read of the greatest keys costs one path of the tree.
+    #[dialog_common::test]
+    async fn it_reads_one_path_for_the_greatest_entries() -> Result<()> {
+        use futures_util::StreamExt as _;
+
+        let mut storage = ObservingBlocks::new();
+        let tree = built_tree(&mut storage).await?;
+        let backend = storage.clone();
+
+        let scan_tree = Tree::at(crate::helpers::test_subject(), tree.root().clone());
+        backend.reset();
+        let entries: Vec<_> = scan_tree
+            .stream_range_reverse(.., &storage)
+            .take(10)
+            .try_collect()
+            .await?;
+        let keys: Vec<u32> = entries
+            .iter()
+            .map(|entry| u32::from_be_bytes(entry.key))
+            .collect();
+        assert_eq!(keys, ((ENTRIES - 10)..ENTRIES).rev().collect::<Vec<_>>());
+
+        let path = backend.read_log();
+        assert!(path.len() > 1, "the tree has at least one index level");
+        assert_eq!(path.first(), Some(tree.root()));
+        for step in path.windows(2) {
+            let node = load(&storage, &step[0]).await?;
+            match node.body() {
+                NodeBody::Index(index) => assert_eq!(
+                    index.hash_at(index.len() - 1)?,
+                    &step[1],
+                    "each read is the last child of the read before it"
+                ),
+                NodeBody::Segment(_) => {
+                    anyhow::bail!("a segment cannot hold a further read")
+                }
+            }
+        }
+        let last = path
+            .last()
+            .ok_or_else(|| anyhow::anyhow!("the scan read nothing"))?;
+        let leaf = load(&storage, last).await?;
+        assert!(matches!(leaf.body(), NodeBody::Segment(_)));
         Ok(())
     }
 
