@@ -2023,6 +2023,89 @@ mod tests {
     /// a text escapes, labels, names, and forms nested and empty. A
     /// whole number too large for 64 bits is refused, not read as a
     /// float.
+    /// A call written as one struct, `(todo {:of ?t :state :done})`, is the
+    /// call `(todo ?t state: :done)`: one tree, one stored value, and the
+    /// document printer writes the call. Its `:of` is the entity and every
+    /// other field name a parameter name.
+    #[test]
+    fn it_reads_a_call_written_as_a_struct_as_the_call() -> Result<(), Error> {
+        for (structured, called) in [
+            ("(todo {:of ?t :state :done})", "(todo ?t state: :done)"),
+            ("(todo {:state :done :of ?t})", "(todo ?t state: :done)"),
+            (
+                "(xyz.todo/title {:of todo:1 :is \"Milk\"})",
+                "(xyz.todo/title todo:1 is: \"Milk\")",
+            ),
+            (
+                "(dialog/position {:of ?b :after ?a})",
+                "(dialog/position ?b after: ?a)",
+            ),
+            ("(f {:this ?t})", "(f this: ?t)"),
+        ] {
+            let (trees, written) = crate::parse_written(structured)?;
+            assert_eq!(trees, crate::parse(called)?, "{structured}");
+            assert_eq!(
+                trees[0].value()?,
+                crate::parse(called)?[0].value()?,
+                "{structured}"
+            );
+            assert_eq!(crate::print(&trees, &written).trim_end(), called);
+            assert_eq!(trees[0].to_string(), called);
+        }
+        Ok(())
+    }
+
+    /// Only a call whose one part is a struct of field names is read as
+    /// the call: a struct beside another part, or a map whose keys are not
+    /// all field names, stays the part it is.
+    #[test]
+    fn it_reads_a_struct_beside_other_parts_as_a_part() -> Result<(), Error> {
+        for (text, items) in [
+            ("(f ?t {:k 1})", 2),
+            ("(distinct {?k ?v})", 1),
+            ("(f {\"N1\" 1})", 1),
+            ("(f #{1 2})", 1),
+            ("(f {:of ?t ... ?rest})", 1),
+        ] {
+            let tree = &crate::parse(text)?[0];
+            let Syntax::Application(_, operand) = tree else {
+                panic!("{text} is a call");
+            };
+            assert_eq!(operand.items.len(), items, "{text}");
+            assert!(operand.terms.is_empty(), "{text}");
+        }
+        Ok(())
+    }
+
+    /// A field name a struct says twice is refused as a call that says a
+    /// parameter name twice.
+    #[test]
+    fn it_refuses_a_struct_call_that_names_a_part_twice() {
+        for text in ["(f {:a 1 :a 2})", "(f {:of ?t :of ?u})"] {
+            assert!(
+                matches!(crate::parse(text), Err(Error::Refused(why)) if why.contains("twice")),
+                "{text}: {:?}",
+                crate::parse(text)
+            );
+        }
+    }
+
+    /// A refusal inside a call written as a struct is said where it is
+    /// written in the struct.
+    #[test]
+    fn it_says_where_a_struct_call_is_refused_as_written() {
+        let text = "(todo {:of ?t :state :http})";
+        let parsed = crate::parse_document(text);
+        let span = parsed
+            .diagnostics
+            .iter()
+            .find_map(|diagnostic| diagnostic.span)
+            .expect("the refusal says where");
+        let at = text.find(":http").expect("written") as u32;
+        assert_eq!((span.start.line, span.start.column), (0, at));
+        assert_eq!(span.end.column, at + ":http".len() as u32);
+    }
+
     #[test]
     fn it_prints_a_set_as_it_is_read() -> Result<(), Error> {
         for text in [
