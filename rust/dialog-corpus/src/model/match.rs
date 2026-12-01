@@ -149,6 +149,16 @@ pub fn match_selector_and_key_ref(
         }
     }
 
+    // The bound below an attribute compares the key's raw attribute
+    // bytes, the order every index keys them in. The key range ends at the
+    // bound itself, so this is what drops the attribute at the bound, and
+    // what filters a range where the attribute does not lead.
+    if let Some(bound) = selector.attribute_below()
+        && key.attribute.as_ref() >= bound.as_bytes()
+    {
+        return SelectorMatch::Excluded;
+    }
+
     if let Some(name) = selector.attribute_name() {
         let segment = key.attribute.as_ref();
         let name_half = match segment.iter().position(|&byte| byte == b'/') {

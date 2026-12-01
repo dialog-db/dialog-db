@@ -487,8 +487,9 @@ impl<'s> Window<'s> {
 /// run of exact leading components of the index it reads: an entity, with
 /// its attribute and value or its attribute alone; an attribute alone, or
 /// a domain prefix alone; a value with its attribute or alone; nothing at
-/// all (a read of a whole layer). Any other prefix, name, name shape or
-/// value bound, and an exact component behind a free one (a value behind
+/// all (a read of a whole layer). Any other prefix, name, name shape,
+/// value bound or bound below an attribute (whose range ends at the
+/// bound, which it excludes), and an exact component behind a free one (a value behind
 /// an entity whose attribute is free), leave entries in the range the
 /// selector excludes.
 fn range_is_exact(selector: &Selector<Constrained>) -> bool {
@@ -497,7 +498,8 @@ fn range_is_exact(selector: &Selector<Constrained>) -> bool {
         || selector.name_shape().is_some()
         || selector.value_prefix().is_some()
         || selector.value_lower().is_some()
-        || selector.value_upper().is_some();
+        || selector.value_upper().is_some()
+        || selector.attribute_below().is_some();
     if narrowed {
         return false;
     }

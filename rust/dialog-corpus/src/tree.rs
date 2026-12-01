@@ -423,6 +423,9 @@ fn apply_prefix_bounds<K: KeyViewMut>(
 ) -> (K, K) {
     let mut start = start;
     let mut end = end;
+    // The upper edge a prefix gives the attribute segment, for the bound
+    // below an attribute to tighten.
+    let mut upper_edge: Option<Vec<u8>> = None;
     if selector.attribute().is_none()
         && let Some(prefix) = selector.attribute_prefix()
     {
@@ -449,6 +452,22 @@ fn apply_prefix_bounds<K: KeyViewMut>(
         };
         start = start.set_attribute(AttributeKeyPart(&lo));
         end = end.set_attribute(AttributeKeyPart(&hi));
+        upper_edge = Some(hi);
+    }
+    // A bound below an attribute ends the attribute segment at the bound,
+    // when it is tighter than a prefix's edge. The components after the
+    // attribute keep the max filler of `end`, so the edge reaches every
+    // entity and value keyed under the bound's attribute, and the
+    // per-entry re-check drops them: the range stays a superset. An exact
+    // attribute is already in the keys, so it skips this, and the re-check
+    // applies the bound to it.
+    if selector.attribute().is_none()
+        && let Some(bound) = selector.attribute_below()
+        && upper_edge
+            .as_deref()
+            .is_none_or(|edge| edge > bound.as_bytes())
+    {
+        end = end.set_attribute(AttributeKeyPart(bound.as_bytes()));
     }
     if selector.entity().is_none()
         && let Some(prefix) = selector.entity_prefix()
@@ -1375,7 +1394,8 @@ pub fn selector_range(
         || (selector.entity_prefix().is_some()
             && selector.value().is_none()
             && selector.attribute().is_none()
-            && selector.attribute_prefix().is_none());
+            && selector.attribute_prefix().is_none()
+            && selector.attribute_below().is_none());
     if !by_entity
         && (selector.value().is_some()
             || selector.value_prefix().is_some()
@@ -1390,7 +1410,9 @@ pub fn selector_range(
         );
         start.into_key()..=end.into_key()
     } else if !by_entity
-        && (selector.attribute().is_some() || selector.attribute_prefix().is_some())
+        && (selector.attribute().is_some()
+            || selector.attribute_prefix().is_some()
+            || selector.attribute_below().is_some())
     {
         let (start, end) = apply_prefix_bounds(
             AttributeKey(exact_bound(ATTRIBUTE_KEY_TAG, false)),
