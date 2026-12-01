@@ -131,9 +131,14 @@ The design is `design/macros/paged-views-spike.md` (see
   Rust handler.
 - **2026-12-01, closed:** the window is written and moved with
   notation. `window`'s lines say `in: :session`
-  (`it_moves_a_window_kept_in_the_session_layer`). Through a branch
-  alone, such a write lands in the branch's own overlay, which `Live`
-  reads.
+  (`it_moves_a_window_kept_in_the_session_layer`).
+- **2026-12-01, decided by the maintainer:** a write `in: :session`
+  through a bare branch, with no stack, lands in that branch's own
+  overlay. This is intended, not refused. The overlay's sequence moves,
+  the revision does not, the primary (`in: :memory`) holds nothing, and
+  `Live` shows it. Pinned by
+  `it_writes_into_session_through_a_bare_branch_on_a_volatile_branch`
+  and `…_on_a_filesystem_branch` in `rust/dialog-notation/tests/layers.rs`.
 - **Open:**
   - `Live` over a stack (S3, after `feat/subscribe-with-rule`). The
     test stays on `Stack::subscribe` until then.
