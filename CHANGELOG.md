@@ -612,6 +612,46 @@ Why: #858 ranks `max` and `min` over a listed type by the listing and
 deprecates `top`; the notation does not keep a spelling the engine is
 taking away.
 
+### A subscription takes a rule laid over it, as a query does
+
+A rule laid over one query (`branch.query().with(rule)`) is resolved by
+that query and stored nowhere, but a subscription had no such form: a
+standing query whose rule was not committed had to lay it on the
+branch's session overlay, where every other read of the branch saw it
+and whoever laid it had to count its holders to take it off. A
+subscription now takes the rule itself: `branch.subscribe(query)
+.with(rule)`, `branch.subscribe_fold(fold).with(rule)` and the stack's
+`subscription` and `fold_subscription` alike, and a nested fold's
+subscription at every level. Each poll resolves the rule as a query
+resolves one laid over it, and a change to a fact the rule reads
+arrives as a delta.
+
+What this changes for you:
+
+- New: `Subscription::with(statement)` and `FoldSubscription::with(statement)`,
+  chainable. Laid after a poll, the next poll evaluates afresh rather
+  than maintain what was kept without it, and answers what the statement
+  adds and takes away. On a `NestedFoldSubscription`
+  it is laid over every level, so a rule laid once derives what any
+  level reads. What is laid is read beside the branch on every
+  evaluation, as a query layer's changes are; it is not committed, not
+  written to the session overlay, and a subscription or a query that
+  does not lay it does not see it.
+- A subscription is identified by its query and what is laid over it:
+  `Subscription::identity()` is the query's `QueryHash` with nothing laid,
+  as the shared stack subscription names it, and `QueryHash::laid` of the
+  statements with some laid. Two subscriptions of one query with
+  different rules laid are named apart.
+- `Delta` is defined in `dialog_query::query` and re-exported from
+  `dialog_repository` at the path it had, so code naming
+  `dialog_repository::Delta` is unchanged.
+- The shared stack subscription, `Stack::subscribe`, which hands one
+  evaluation to every reader of the same query, takes no rule: readers
+  share it by the query's identity alone.
+
+Why: what a standing query needs of a rule is the query's, as it is for a
+one-shot query; laying it on the shared overlay made it everyone's.
+
 ### A rule binding an optional field to a variable used once is stored as the rule it is
 
 [#921](https://github.com/dialog-db/dialog-db/pull/921)
@@ -1051,7 +1091,6 @@ Why: a rule that passes analysis must not drop a row because of the type
 a number happened to be read as; computing at the wider precision and
 letting a narrower reader truncate the result is what a stored float
 already gets.
-
 
 ### A query reports the rules it left out, as it runs
 
@@ -2521,7 +2560,6 @@ dropping that scope.
   to run.
 - Nothing stored or synced changes.
 
-
 ### A stored rule that reads a collection entry with its key and value blank reads back
 
 [#835](https://github.com/dialog-db/dialog-db/pull/835), reported in
@@ -2549,7 +2587,6 @@ form of an entry, so a rule that compiled had a body nothing could read.
 - Nothing is rewritten and no rule's bytes or identity change: bodies an
   earlier release stored with `{}` already hold what this one reads.
   An earlier release cannot read such a body, as it could not before.
-
 
 ### A read that names a derived value no longer fails with an unbound variable
 
@@ -3082,7 +3119,6 @@ and names the rule.
   in its own cycle stays installed and is evaluated again once the cycle
   it closed is gone. Replicas on releases either side of this one can
   answer a query over such a cycle differently.
-
 
 ## 0.5.0 (2026-11-19)
 
