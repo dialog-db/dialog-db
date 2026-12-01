@@ -58,7 +58,7 @@ impl Provider<Save<Credential>> for FileSystem {
             .await
             .map_err(|e| CredentialError::Storage(e.to_string()))?;
 
-        handle.write(export.as_bytes()).await?;
+        handle.write_atomic(export.as_bytes()).await?;
         Ok(())
     }
 }
@@ -85,7 +85,7 @@ impl Provider<Load<Secret>> for FileSystem {
 impl Provider<Save<Secret>> for FileSystem {
     async fn execute(&self, input: Capability<Save<Secret>>) -> Result<(), CredentialError> {
         let handle = self.credential_site(input.address().as_str())?;
-        handle.write(input.secret().as_bytes()).await?;
+        handle.write_atomic(input.secret().as_bytes()).await?;
         Ok(())
     }
 }
@@ -98,6 +98,9 @@ impl Provider<Retract<Secret>> for FileSystem {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod concurrent_tests;
 
 #[cfg(test)]
 mod tests {

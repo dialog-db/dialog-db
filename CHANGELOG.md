@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A commit no command reaches does not evaluate a command's rule
 
-Pull request to come; argued in
+[#943](https://github.com/dialog-db/dialog-db/pull/943), argued in
 [research/commit-side-gaps.md](research/commit-side-gaps.md), section (a).
 
 An inductive rule is evaluated whole, not seeded, in a round where a
@@ -41,6 +41,74 @@ What this changes for you:
 
 Why: a structural commit in an app keeping a recursive relation over its
 documents read the whole relation for nothing.
+
+### A comparison with a constant narrows a concept's scan whatever order the rule lists its premises in
+
+Fixes what [#924](https://github.com/dialog-db/dialog-db/pull/924)
+shipped.
+
+#924's narrowing took effect only when the rule's stored premise order
+happened to put the ranged concept first. With nothing bound, the ranged
+concept and the one beside it both cost a scan of a whole attribute, and
+the planner took whichever the canonical spelling listed first; that
+order follows the rule's whole encoding, its attribute names and its
+constants included. Listed second, the ranged concept was looked up once
+for each row of the other's whole scan, and its range was never read. A
+concept whose field takes a range that a comparison with a constant
+proves now costs a range scan, so it is planned first. The rows a query
+answers do not change.
+
+What this changes for you:
+
+- A window of 50 positions with constant bounds, over messages that
+  each hold a position and a body, reads 150 rows under every
+  namespace. Before, it read 150 or 1,024 rows over 512 messages, and
+  150 or 20,000 over 10,000, depending on the names of its attributes.
+- A rule that compares nothing with a constant plans as before.
+- The planner cannot see that a rule derives a concept, so a derived
+  field costs as narrowed though no range reaches its rows, as every
+  concept estimate already prices a scan a derived concept lacks; its
+  answers do not change.
+
+Why: whether a window paid for 50 rows or for its whole list should not
+follow the names of its attributes.
+
+### A credential, site secret or certificate read while another opener saves it is absent or whole
+
+[#929](https://github.com/dialog-db/dialog-db/pull/929)
+
+On the filesystem, a key credential, a site secret and a delegation's
+certificate were saved with a plain write: the file was created, or
+truncated, then written. A second opener of the same directory reading
+it in between found the file empty. A credential then failed to load
+with `unrecognized credential format: length=0`, a site secret loaded as
+zero bytes, and a certificate already held vanished from a listing while
+the same delegation was saved again. Each is now staged beside its file
+and renamed into place, as archive blocks and memory cells already were.
+A certificate file that already holds its certificate whole is left as
+it is when its delegation is saved again. An atomic rename was not
+enough for a listing: btrfs gives a name renamed over a new directory
+index, so a listing running meanwhile can miss it (ext4 rewrites the
+entry in place).
+
+What this changes for you:
+
+- Loading a credential or a site secret while another process saves it
+  finds it absent, the old value or the new one. It no longer fails as
+  corrupted or reads as empty.
+- Listing or exporting certificates while a delegation the store
+  already holds is saved again lists each certificate once. A
+  certificate saved for the first time is absent until its save lands,
+  and a listing running during that save may or may not include it;
+  every other certificate lists. A save's staging file, named `*.tmp`,
+  is not read as a certificate.
+- A `Prove` racing the first save of the delegation it needs may not
+  find it, as if it ran before the save; one after `save` returns does.
+  A re-save of a delegation already held never hides it from a `Prove`.
+
+Why: two processes open one profile directory (tonk's tests did, in
+parallel), and a save that a reader can see half done fails that reader
+for no reason it can act on.
 
 ### A standing nested fold can report each change at the level it happened
 
@@ -2442,6 +2510,14 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A credential, site secret or certificate save on the filesystem:
+  nothing stored is rewritten and the layout is unchanged. Each file
+  holds the same bytes as before; only how it gets there changes. A save
+  that dies before its rename can leave a `*.tmp` file beside the
+  credential or certificate, which every read ignores. A certificate
+  file an older release left partial is rewritten whole by the next save
+  of its delegation. An older release reads what this one writes, and
+  the other way round. Nothing for an embedder to run.
 - An entity holding whitespace or a control character: nothing stored is
   rewritten. A claim another writer stored with one, as its entity or as
   its entity value, is passed over by every read of this release, where
