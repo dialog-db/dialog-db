@@ -1398,7 +1398,7 @@ where
                     .perform(env)
                     .await
                     .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-                let layer = QueryLayer::from(&self.branch);
+                let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
                 let overlay = layer.overlay(&operator);
                 self.demand
                     .anchor_metadata(self.branch.metadata(&operator).branch.this);
