@@ -248,7 +248,7 @@ fn local(element: &Element, holes: &Holes) -> HtmlNode {
                 fields: event
                     .fields
                     .iter()
-                    .map(|(label, input)| {
+                    .map(|(name, input)| {
                         let given = match input {
                             Input::Variable(field) => match holes.get(field).cloned().flatten() {
                                 Some(value) => Given::Value(value),
@@ -257,7 +257,7 @@ fn local(element: &Element, holes: &Holes) -> HtmlNode {
                             Input::Value(value) => Given::Written(value.to_string()),
                             Input::Path(steps) => Given::Path(steps.clone()),
                         };
-                        (label.clone(), given)
+                        (name.clone(), given)
                     })
                     .collect(),
             })

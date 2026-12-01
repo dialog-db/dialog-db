@@ -84,7 +84,7 @@ pub enum Input {
     Path(Vec<String>),
 }
 
-fn keyword(node: &Syntax) -> Option<&str> {
+fn label(node: &Syntax) -> Option<&str> {
     node.as_label()
 }
 
@@ -183,7 +183,7 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                     "`[]` in a template: an element is `[:tag …]`".into(),
                 ));
             };
-            let tag = keyword(head)
+            let tag = label(head)
                 .ok_or_else(|| {
                     refused(format!(
                         "{tree} in a template: an element starts with its tag, `[:li …]`"

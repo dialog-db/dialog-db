@@ -484,7 +484,7 @@ fn chosen<'a>(
                         .map(|own| (format!("{label}:"), term, own))
                 }));
             let mut answers = true;
-            // A head's constant under a label the call does not give is
+            // A head's constant under a parameter name the call does not give is
             // left open by it.
             for (label, own) in &head.terms {
                 if matches!(own, Syntax::Constant(_)) && !wanted.terms.contains_key(label) {
