@@ -61,6 +61,12 @@ futures-util = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros", "rt"] }
 wasm-bindgen-test = { workspace = true }
 
+# The HTML applier's browser test drives a page's DOM.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "Node", "Window"] }
+
 # The filesystem provider the layer tests also run on is the native one.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 dialog-capability = { workspace = true }

@@ -225,9 +225,19 @@ per target. No step is built yet.
     - a view drawn and kept;
     - two repeats in their slots before a static element;
     - a card moved between notebooks, with nothing created.
-  - Next: the browser acceptance test that moves an input without losing
-    its value or selection. Then a missing query shown as markup
-    (`view-source`) becomes a diagnostic.
+  - **The input moved keeps what was typed, done 2026-12-01.**
+    `rust/dialog-notation/tests/browser.rs`, `run_in_browser`, drives
+    `BrowserHost` in a page.
+    - A card holding an `<input>`, typed into, with a selection and
+      focus, is moved to another notebook by one frame.
+    - It is the same element under the other section, with its value,
+      its selection (2 to 6) and its focus.
+    - The focus is checked where the page has `moveBefore`. The local
+      run, headless Chromium through `wbg-pool`, has it, and the check
+      ran.
+    - CI's `test:web` runs it with the other wasm tests.
+  - Next: a missing query shown as markup (`view-source`) becomes a
+    diagnostic.
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
   `ec7232214`, not pushed yet): a nested fold is one chain, with at most
