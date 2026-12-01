@@ -54,6 +54,43 @@ What this changes for you:
 Why: what a standing query needs of a rule is the query's, as it is for a
 one-shot query; laying it on the shared overlay made it everyone's.
 
+### A rule binding an optional field to a variable used once is stored as the rule it is
+
+[#921](https://github.com/dialog-db/dialog-db/pull/921)
+
+#893 spelled a body variable used once as a blank in a rule's identity,
+and the body stores that spelling. A concept premise drops an optional
+field it binds to a blank, so a premise binding an optional field to a
+variable nothing else reads was stored as a body that decoded to another
+rule: the rule without the field, under another identity. A commit
+refused such a rule as forged (#903), and `Branch::upgrade_rules`
+refused to reinstall one an earlier release stored. Such a variable now
+keeps its name in the identity and the body, as it did before #893, so
+the body decodes to the rule it was stored as.
+
+What this changes for you:
+
+- A rule whose premise binds an optional field to a variable used once
+  can be asserted in a transaction again, and `upgrade_rules`
+  reinstalls the 0.5.0 bodies of such rules instead of failing.
+- Such a rule has the identity it had before #893, and moves from the
+  one #893 gave it. A variable used once on a required field, or on no
+  field of a concept, is still a blank.
+- What such a premise means is unchanged, and is now decided: binding an
+  optional field to a variable means present or absent, as in 0.5.0.
+  A rule says presence with a required field or an attribute premise.
+
+Why: a stored body must decode to the rule stored under its identity,
+and #893 is correct only where a blank means what the variable meant.
+On an optional field a blank drops the field from the premise.
+
+#### Compatibility and migration
+
+- 0.5.0 stored such a rule with the variable named, under an entity
+  this release does not give it. `Branch::upgrade_rules` reinstalls it
+  under its identity here; before this fix that upgrade failed, refused
+  as forged.
+
 ### No entity can be built that this dialog would not read back
 
 [#890](https://github.com/dialog-db/dialog-db/pull/890)
