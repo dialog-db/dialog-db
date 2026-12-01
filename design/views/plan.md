@@ -181,8 +181,11 @@ per target. No step is built yet.
   The mount now takes a row retracted by both its parent chain and its
   sibling chain in one frame, as two subscriptions report it, and says
   one remove (`it_takes_a_row_its_parent_chain_and_its_own_both_retract_in_one_frame`).
-  - Next: facets (B) with the policy move, then (c) a row drawn by the
-    view it names, then the DOM applier's input test.
+  - **Facets and the policy move, on hold, 2026-12-01 (night).** The
+    maintainer: "I'm not sure I love your facet example either". The
+    built commit `2bf5be0` is reverted; see [facets](facets.md).
+  - Next: (c) a row drawn by the view it names, needed under any facet
+    design, then the DOM applier's input test.
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
   `ec7232214`, not pushed yet): a nested fold is one chain, with at most

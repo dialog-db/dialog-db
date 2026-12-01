@@ -222,3 +222,44 @@ follow the branch (`design-pipeline.md`, "What a real
 `notation/analyze` needs"). B is built so that it adds (2)'s data to the
 analyzed definition: the facets of a query's views are known after
 analysis, ready to be written once definitions are facts.
+
+## Corrected, then on hold, 2026-12-01 (night)
+
+The maintainer saw B's example, two `view` lines in one query:
+
+> "Ok I imagined b I guess but also that those would be defined as
+> separate queries not as one. That specific rule seems to me would
+> return nothing because ?row can't unify there at all"
+
+He is right on the semantics. Two `(view ?row …)` lines that bind one
+`?row` to two values are a conjunction that cannot hold. Reading them
+as alternatives, picked by facet, would make `view` the only place in
+the notation where lines of a body are alternatives. The "several views
+per query" part of B is withdrawn. The revision relayed:
+
+- A view stays a query with exactly one `(view ?x template)`, and a
+  second `view` in a query stays refused.
+- Facets are separate named queries, each with its own conditions.
+  Shared conditions go in a query or a concept both read.
+
+Then the whole facet-term design was put on hold:
+
+> "I'm not sure I love your facet example either"
+
+A candidate being considered:
+- the renderer's facet is an ordinary fact in `session:`;
+- a view name may have several clauses, each guarded by a premise on
+  that fact;
+- so alternatives are a disjunction of clauses, not a tag on `view`.
+
+The commit that built B and the policy move, `2bf5be0`, was pushed
+before the correction and the hold reached this session. It is
+reverted by the commit after it. The code stays in history, and
+reverting the revert brings it back if a part of it is wanted.
+
+**The policy move is held with it.** The `ui` template reader still
+refuses against the fixed lists in `view/markup.rs`.
+
+**Under any facet design, a row that names its view must resolve to a
+view.** That resolution is kept behind one function (the work on (c)),
+so a facet rule can slot in there.
