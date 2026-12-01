@@ -46,6 +46,10 @@ runs, in the journal's "Where things stand"; they change together.
 
 ## Topics
 
+- [Commit-side gaps](commit-side-gaps.md): **Exploring.** Three engine
+  behaviours make a commit read in proportion to the data: an inductive
+  rule over a derived premise fired whole, a recursive concept planned
+  first and unbound, and a keyed probe scanning its entity's collection.
 - [Graph queries](graph-queries.md): **Proposed.** A concept's entity field
   names the concept it points to, so a concept describes a graph, a query
   returns it and a subscription follows changes anywhere in it.
