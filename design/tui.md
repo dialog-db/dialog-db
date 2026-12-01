@@ -60,11 +60,17 @@ Each line is decided in [views](views.md) or its
 
 ## Terminal decisions
 
-- **One view, two readings.** This implementation tries shared checked
-  Hiccup. The notation exposes that tree through its repository-free `markup`
-  feature. `dialog-tui::semantic` gives standard elements their terminal
-  reading for block flow, inline flow, lists, paragraphs, headings, tables,
-  inputs and emphasis.
+- **One view, and each renderer reads it.** The maintainer, 2026-12-01: "I
+  imagined than no static set of elements and attributes would be predefined
+  but rather rendererr will decide how to interpret them". So a view is
+  written once, and its tags and attributes are data: the notation and the
+  mount layer carry them and check them against no list. The notation exposes
+  the checked tree through its repository-free `markup` feature.
+  `dialog-tui::semantic` gives the elements it knows a terminal reading (block
+  flow, inline flow, lists, paragraphs, headings, tables, inputs, emphasis).
+  An element it gives no reading to is laid out as a column of its children,
+  so nothing a view says is dropped; whether that is the rule for every
+  renderer is open, below.
 - **Layout.** An elm-ui-shaped algebra (`row`, `column`, `el`, text and
   paragraph; `shrink`, `fill` and fixed lengths; padding and spacing but no
   margin) lowers to Taffy at one CSS pixel per terminal cell. Text is measured
@@ -83,6 +89,9 @@ Dialog notation supplies the template and mount edits.
 
 ## What is open
 
+- **A tag or attribute a renderer gives no reading to.** `dialog-tui` shows
+  its children; the alternatives are to show nothing or to refuse the view.
+  Not put to the maintainer yet.
 - **Input.** How keys and the mouse become `view:` events, and what holds
   focus and the text cursor. The DOM applier's acceptance is "move an
   input without losing its value or selection"; a terminal's equivalent
