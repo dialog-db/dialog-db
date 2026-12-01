@@ -689,6 +689,7 @@ mod tests {
             Error::Unknown(_) => "unknown",
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",
+            Error::Unkeyed(..) => "unkeyed",
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
             Error::Clash(..) => "clash",
