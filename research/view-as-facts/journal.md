@@ -2,11 +2,11 @@
 
 ## Where things stand
 
-**Exploring.** Nothing is measured yet. The topic's file sets the bars,
-moved to end to end before any measurement (see the last entry). Built:
-the node rules for both scenarios, as spike tests, with `entity/derive`
-borrowed from `feat/notation-poc`. Next: correctness and the deltas,
-then the end-to-end harness for all three models.
+**Exploring.** Correct, kept incrementally, and the deltas are the size
+of the change (one tag in 512 cards: 1 row; a rename of an author on 3
+bylines: 3 + 3). Cost, end to end, is not measured yet. Next: the
+end-to-end harness for the facts model, #909's projection and the nested
+fold, then the js-framework-benchmark operations.
 
 ## Datasets
 
@@ -89,3 +89,44 @@ so it should be blazing fast not just acceptable".
   fine-grained framework's single-row update named, with its causes.
 
 **Decision.** The bars are moved before measuring.
+
+## 2026-12-01 — The node facts are correct, kept incrementally, and their deltas are the size of the change
+
+**Question.** Do node facts derived by deductive rules hold what a fresh
+evaluation gives after each commit? What does each subscription's delta
+hold, and does any commit evaluate a query again whole?
+
+**Method.** `view_facts_tests.rs`, on c4c9c1dee with `entity/derive`
+borrowed. Three deductive rules derive card nodes (the entity derived
+from the card and its notebook, with its parent notebook, its card and
+its title), card tags (one row per tag, on the card node) and byline
+nodes (the entity derived from the card node and the author, with its
+parent card node, its author and the author's name). Each is read by an
+ordinary `Branch::subscribe` of a concept query. After every commit, each
+subscription's rows are compared with a select of the same query, by
+entity and field values. Debug, test profile, one run (these are counts,
+not timings).
+
+**Results.** All rows equal a select after every commit of both
+scenarios. Rows in each delta, as asserted + retracted, and whole
+evaluations:
+
+| commit | card nodes | card tags | byline nodes | evaluated again |
+|---|---|---|---|---|
+| first poll (3-level) | 4 + 0 | 0 + 0 | 4 + 0 | each once |
+| Bob added to three | 0 | 0 | 1 + 0 | 0 |
+| Ann renamed Anne | 0 | 0 | 3 + 3 | 0 |
+| one moved home to work | 1 + 1 | 0 | 2 + 2 | 0 |
+| Bob taken from one | 0 | 0 | 0 + 1 | 0 |
+| shared taken out of home | 0 + 1 | 0 | 0 + 1 | 0 |
+| first poll (512 cards) | 512 + 0 | 512 + 0 | 0 | each once |
+| one tag on card 17 | 0 | 1 + 0 | 0 | 0 |
+
+**Decision.** Three of the bars hold: correct, a delta in the size of the
+change, and no whole evaluation per commit. That includes the byline
+rule, which joins a card to another entity's name and concludes for a
+derived entity. I had expected that rule to defeat per-entity
+maintenance; it does not. The cost bar, end to end against #909's
+projection and the nested fold, is not measured yet.
+
+Commits: `c4c9c1dee`, and the test as committed with this entry.
