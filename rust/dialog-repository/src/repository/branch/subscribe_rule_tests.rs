@@ -26,7 +26,7 @@ use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::types::Any;
 use dialog_query::{
     AttributeQuery, Conclusion as _, DeductiveRule, Fold, FoldConclusion, MapPattern, Parameters,
-    Term, the,
+    QueryHash, Term, the,
 };
 
 use crate::Branch;
@@ -430,5 +430,136 @@ async fn it_derives_through_a_rule_laid_over_a_stack_subscription() -> Result<()
         delta.asserted.is_empty(),
         "a stack subscription without the rule derives nothing"
     );
+    Ok(())
+}
+
+/// A rule laid after a subscription has polled is not maintained from
+/// what was kept without it: the next poll answers exactly the rows the
+/// rule adds, and a later commit is maintained with the rule.
+#[dialog_common::test]
+async fn it_answers_what_a_rule_laid_after_a_poll_adds() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let first = Entity::new()?;
+    source(&branch, &session, &first, "hello").await?;
+
+    let mut subscription = branch.subscribe(deduced()?);
+    let delta = subscription
+        .poll(&session)
+        .await?
+        .expect("the first poll evaluates");
+    assert!(
+        delta.asserted.is_empty(),
+        "nothing derived without the rule"
+    );
+
+    let mut subscription = subscription.with(copying()?);
+    let delta = subscription
+        .poll(&session)
+        .await?
+        .expect("laying a rule changes the answer");
+    assert_eq!(entities(&delta.asserted), vec![first.clone()]);
+    assert!(delta.retracted.is_empty(), "{:?}", delta.retracted);
+
+    let second = Entity::new()?;
+    source(&branch, &session, &second, "world").await?;
+    let delta = subscription
+        .poll(&session)
+        .await?
+        .expect("a fact the rule reads landed");
+    assert_eq!(entities(&delta.asserted), vec![second]);
+    assert!(delta.retracted.is_empty(), "{:?}", delta.retracted);
+    Ok(())
+}
+
+/// The same for a fold subscription: a rule laid after a poll moves each
+/// group's count from what it was without the rule to what it is with it.
+#[dialog_common::test]
+async fn it_answers_what_a_rule_laid_over_a_fold_after_a_poll_changes() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let first = Entity::new()?;
+    source(&branch, &session, &first, "hello").await?;
+
+    let mut fold = branch.subscribe_fold(counted()?);
+    let delta = fold
+        .poll(&session)
+        .await?
+        .expect("the first poll evaluates");
+    assert_eq!(
+        counts(&delta.asserted),
+        BTreeMap::from([(first.clone(), Value::UnsignedInt(0))])
+    );
+
+    let mut fold = fold.with(copying()?);
+    let delta = fold
+        .poll(&session)
+        .await?
+        .expect("laying a rule changes the count");
+    assert_eq!(
+        counts(&delta.retracted),
+        BTreeMap::from([(first.clone(), Value::UnsignedInt(0))])
+    );
+    assert_eq!(
+        counts(&delta.asserted),
+        BTreeMap::from([(first, Value::UnsignedInt(1))])
+    );
+    Ok(())
+}
+
+/// The same through every level of a nested fold: a rule laid after a
+/// poll moves the inner level's count, and the outer record with it.
+#[dialog_common::test]
+async fn it_answers_what_a_rule_laid_over_a_nested_fold_after_a_poll_changes() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let first = Entity::new()?;
+    source(&branch, &session, &first, "hello").await?;
+
+    let mut nested_fold = branch.subscribe_nested_fold(nested()?);
+    let delta = nested_fold
+        .poll(&session)
+        .await?
+        .expect("the first poll evaluates");
+    assert_eq!(
+        nested_counts(&delta.asserted)?,
+        BTreeMap::from([(first.clone(), Value::UnsignedInt(0))])
+    );
+
+    let mut nested_fold = nested_fold.with(copying()?);
+    let delta = nested_fold
+        .poll(&session)
+        .await?
+        .expect("laying a rule changes the inner count");
+    assert_eq!(
+        nested_counts(&delta.retracted)?,
+        BTreeMap::from([(first.clone(), Value::UnsignedInt(0))])
+    );
+    assert_eq!(
+        nested_counts(&delta.asserted)?,
+        BTreeMap::from([(first, Value::UnsignedInt(1))])
+    );
+    Ok(())
+}
+
+/// A subscription is identified by its query and what is laid over it:
+/// with nothing laid, by its query's hash, as the shared stack
+/// subscription names it; with a rule laid, by another identity, the
+/// same for the same rule laid.
+#[dialog_common::test]
+async fn it_identifies_a_subscription_by_its_query_and_what_is_laid() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let bare = branch.subscribe(deduced()?);
+    let laid = branch.subscribe(deduced()?).with(copying()?);
+    let again = branch.subscribe(deduced()?).with(copying()?);
+    assert!(bare.identity().is_some());
+    assert_eq!(bare.identity(), QueryHash::of(&deduced()?));
+    assert_ne!(bare.identity(), laid.identity());
+    assert_eq!(laid.identity(), again.identity());
     Ok(())
 }
