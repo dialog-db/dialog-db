@@ -15,8 +15,11 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::Output as _;
 use dialog_query::attribute::Relation;
 use dialog_query::attribute::statement::AttributeStatement;
+use dialog_query::concept::descriptor::ConceptDescriptor;
+use dialog_query::negation::Negation;
 use dialog_query::query::{PremiseQuery, PremiseRow};
-use dialog_query::{Premise, Proposition};
+use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Premise, Proposition, Term};
 use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -335,9 +338,9 @@ async fn it_evaluates_a_premise_query_with_no_entity_again_whole() -> Result<()>
 
 /// `twin/deduced` concluded from `twin/source`, laid over a subscription
 /// and stored nowhere.
-fn copying() -> Result<dialog_query::DeductiveRule> {
+fn copying() -> Result<DeductiveRule> {
     let field = |the: &str| json!({ "the": the, "cardinality": "many" });
-    let rule: dialog_query::rule::DeductiveRuleDescriptor = serde_json::from_value(json!({
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": { "value": field("twin/deduced") } },
         "when": [{
             "assert": { "with": { "value": field("twin/source") } },
@@ -353,14 +356,13 @@ fn copying() -> Result<dialog_query::DeductiveRule> {
 /// Each entity's `twin/deduced`, read through the concept the laid rule
 /// concludes: a body whose one premise only that rule derives.
 fn through_the_laid_rule() -> Result<PremiseQuery> {
-    let predicate: dialog_query::concept::descriptor::ConceptDescriptor =
-        serde_json::from_value(json!({
-            "with": { "value": { "the": "twin/deduced", "cardinality": "many" } }
-        }))?;
-    let mut terms = dialog_query::Parameters::new();
-    terms.insert("this".into(), dialog_query::Term::var("this"));
-    terms.insert("value".into(), dialog_query::Term::var("value"));
-    let concept = dialog_query::ConceptQuery { predicate, terms };
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "value": { "the": "twin/deduced", "cardinality": "many" } }
+    }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("value".into(), Term::var("value"));
+    let concept = ConceptQuery { predicate, terms };
     Ok(PremiseQuery::new(
         vec![Premise::Assert(Proposition::Concept(concept))],
         ["value"],
@@ -432,7 +434,7 @@ fn open_employers() -> Result<PremiseQuery> {
         vec![
             read("person/employer", "entity:", "this", "company")?,
             read("company/name", "text:", "company", "employer")?,
-            Premise::Unless(dialog_query::negation::Negation(closed.conformed())),
+            Premise::Unless(Negation(closed.conformed())),
         ],
         ["employer"],
     )?
