@@ -124,8 +124,8 @@ async fn it_reads_back_a_set_or_a_map_it_answers() -> Result<()> {
         .submit(
             "(query (notebook/outline ?n is: ?outline)
                (notebook/named ?n title: ?title)
-               (notebook/blocks ?n block: (distinct ?blocks))
-               (is ?outline {:title ?title :blocks ?blocks}))",
+               (is ?outline {:title ?title
+                             :blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))}))",
         )
         .await?;
     answers.extend(
@@ -244,15 +244,15 @@ async fn it_finds_the_concept_of_one_name_its_labels_fit_in_any_order() -> Resul
        (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one))
      (query (notebook/outline ?n is: ?outline)
        (notebook/named ?n title: ?title)
-       (notebook/blocks ?n block: (distinct ?blocks))
-       (is ?outline {:title ?title :blocks ?blocks}))";
+       (is ?outline {:title ?title
+                     :blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))}))";
     let mut answers = Vec::new();
     for (first, second) in [(entries, notes), (notes, entries)] {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
                 "{first}\n{second}\n{query}
-                 (assert (notebook/blocks notebook:1 block: {{\"N1\" block:a}}))
+                 (assert (notebook/blocks notebook:1 key: \"N1\" block: block:a))
                  (assert (notebook/blocks notebook:1 note: \"hello\"))
                  (assert (notebook/named notebook:1 title: \"Field notes\"))"
             ))
@@ -283,18 +283,26 @@ async fn it_finds_the_concept_of_one_name_its_labels_fit_in_any_order() -> Resul
         .submit(&format!("{entries} {both} {query}"))
         .await?;
     let mut notebook = Notebook::open().await?;
-    let ambiguous = notebook
+    // A read with `...` fits every concept whose fields include its own,
+    // and is read through each: the block of the keyed concept and of the
+    // one with a note are one union. With the key a field of its own the
+    // two agree on what `block:` is, so nothing is ambiguous.
+    let loose = "(concept (notebook/named ?n title: ?title)
+       (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one))
+     (query (notebook/outline ?n is: ?outline)
+       (notebook/named ?n title: ?title)
+       (is ?outline {:title ?title
+                     :blocks (distinct ?b (notebook/blocks ?n block: ?b ...))}))";
+    notebook
         .submit(&format!(
-            "{entries} {both} {}",
-            query.replace("(distinct ?blocks))", "(distinct ?blocks) ...)")
+            "{entries} {both} {loose}
+             (assert (notebook/blocks notebook:1 key: \"N1\" block: block:a))
+             (assert (notebook/named notebook:1 title: \"Field notes\"))"
         ))
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&ambiguous, Err(Ok(Error::Ambiguous(form, both)))
-            if form.contains("(distinct ?blocks)") && !form.contains("?[")
-                && both.contains("block: note:")),
-        "{ambiguous:?}"
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (notebook/outline ?n is: ?outline))").await?,
+        vec![r#"(notebook/outline notebook:1 is: {:title "Field notes" :blocks {: block:a}})"#]
     );
     assert_eq!(
         answers[0],
@@ -335,8 +343,8 @@ fn it_asks_dialog_db_to_fold_a_collected_read() -> Result<()> {
     );
     let outline = "(query (notebook/outline ?n is: ?outline)
            (notebook/named ?n title: ?title)
-           (notebook/blocks ?n block: (distinct ?blocks))
-           (is ?outline {:title ?title :blocks ?blocks}))
+           (is ?outline {:title ?title
+                         :blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))}))
          (select (notebook/outline ?n is: ?outline))";
     assert_eq!(folds(&format!("{NOTEBOOK}{outline}"))?, 1);
     Ok(())
@@ -602,8 +610,8 @@ async fn it_collects_a_keyed_collection_as_a_map() -> Result<()> {
         .submit(
             "(query (notebook/outline ?n is: ?outline)
                (notebook/named ?n title: ?title)
-               (notebook/blocks ?n block: (distinct ?blocks))
-               (is ?outline {:title ?title :blocks ?blocks}))",
+               (is ?outline {:title ?title
+                             :blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))}))",
         )
         .await?;
     assert_eq!(
@@ -619,7 +627,7 @@ async fn it_collects_a_keyed_collection_as_a_map() -> Result<()> {
 /// The outline: a notebook's title and the whole of its blocks, a map.
 const OUTLINE: &str = "(query (notebook/outline ?n is: ?outline)
        (notebook/named ?n title: ?title)
-       (notebook/blocks ?n block: (distinct ?blocks))
+       (is ?blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b)))
        (is ?outline {:title ?title :blocks ?blocks :count (count ?blocks)}))";
 
 /// The answers of a selection, its rows asked once and its folds kept
