@@ -240,7 +240,7 @@ pub use apply::{
     answer, apply, stage,
 };
 pub use check::{Checked, check, check_forms};
-pub use compile::{Query, Step, Write, compile};
+pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
@@ -278,8 +278,8 @@ pub fn name_sites_with(length: usize) {
 /// For tests only: laying a rule on the overlay on this thread fails at
 /// its write after `writes` more have been made, as a failing overlay
 /// would; `None` lets every write through. Only with the `inspect`
-/// feature.
-#[cfg(feature = "inspect")]
+/// feature, and the `repository` one the live driver is built with.
+#[cfg(all(feature = "inspect", feature = "repository"))]
 pub fn fail_laying_after(writes: Option<usize>) {
     live::FAIL_LAYING.with(|held| held.set(writes));
 }

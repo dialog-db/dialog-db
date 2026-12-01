@@ -373,6 +373,11 @@ pub struct Query {
     variables: BTreeMap<String, String>,
 }
 
+/// What [`Query::premised`] gives: the premises a query's rows come from,
+/// the variable they bind each of the form's variables as, and the
+/// variable the entity is.
+pub type Premised = (Vec<DialogPremise>, BTreeMap<String, String>, Option<String>);
+
 /// A query asked with no rule, as one asking a formula whose code is the
 /// notation's is.
 #[derive(Debug, Clone)]
@@ -523,17 +528,27 @@ impl Query {
     /// the form: the one read a direct select reads, or the rule's
     /// `when`, the patterns its head binds, the formulas it asks and its
     /// `unless` as negations. A view lowers onto these, never onto the
-    /// rule read back.
+    /// rule read back. Third, the variable of the premises the entity a
+    /// row is about is, to ask them with as `this`; `None` where the
+    /// query's entity is a constant.
     #[cfg(feature = "inspect")]
-    pub fn premised(&self) -> (Vec<DialogPremise>, BTreeMap<String, String>) {
-        (self.premises.clone(), self.variables.clone())
+    pub fn premised(&self) -> Premised {
+        self.premised_by()
     }
 
     /// See the `inspect` build's `premised`.
     #[cfg(not(feature = "inspect"))]
     #[allow(dead_code)]
-    pub(crate) fn premised(&self) -> (Vec<DialogPremise>, BTreeMap<String, String>) {
-        (self.premises.clone(), self.variables.clone())
+    pub(crate) fn premised(&self) -> Premised {
+        self.premised_by()
+    }
+
+    fn premised_by(&self) -> Premised {
+        let entity = match &self.entity {
+            Slot::Bound(name) => Some(name.clone()),
+            Slot::Is(_) | Slot::Built(_) | Slot::Field(..) => None,
+        };
+        (self.premises.clone(), self.variables.clone(), entity)
     }
 
     /// Each field's label, and its key's, with the variable of the
