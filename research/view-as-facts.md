@@ -312,6 +312,20 @@ variant:
   layer: not tried.
 - Sibling order: the rules carry no slot.
 
+### A finding for the IVM audit: `recomputes` does not measure work
+
+`Subscription::maintain` (rust/dialog-repository/src/repository/branch/subscription.rs)
+evaluates a deductive rule that concludes for a derived entity in full
+on every commit that touches what it reads, through
+`Subscription::evaluate`, and counts that as a maintenance, not a
+recompute. On one tag in 512 cards it is 91% of the poll (31.3M of 34.3M
+instructions): the rule body runs for all 512 cards (`entity/derive`
+called 2,563 times) to find the one row that changed. The subscription's
+`recomputes()` stays where it was, so a test that asserts recomputes do
+not grow passes while the work is the size of the data. Any claim of
+incremental maintenance resting on `recomputes` alone needs the work
+measured too.
+
 ### What would change the answer
 
 Not tuning, and outside this spike: the facts model is only as fast as
