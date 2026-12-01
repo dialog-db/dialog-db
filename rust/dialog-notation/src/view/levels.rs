@@ -23,27 +23,17 @@
 
 use std::collections::BTreeMap;
 
+use super::lower::{Level, lines};
 use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
-use super::places::{PlaceError, Places};
+use super::places::PlaceError;
 use super::plan::Plan;
 use super::tree::{Chain as Instance, Maintainer, key_values};
 
 /// A chain's rows, each by its key path from the root; only the rows of
 /// the levels it owns.
 type Rows = BTreeMap<Vec<RowKey>, Holes>;
-
-/// A level of a chain's line: its place, the fields its rows are keyed
-/// by, and where its holes are read.
-#[derive(Clone, Debug)]
-struct Level {
-    place: usize,
-    key: Vec<String>,
-    /// Each hole: its field, the place of the element it lands in, and
-    /// how many places below the row's own that element stands.
-    holes: Vec<(String, usize, usize)>,
-}
 
 /// The per-level changes of one view, said from its maintainer.
 #[derive(Clone, Debug)]
@@ -59,50 +49,12 @@ pub struct Levels {
 impl Levels {
     /// The levels of a view's plan.
     pub fn new(plan: &Plan) -> Result<Self, PlaceError> {
-        let places = Places::of(plan)?;
-        let chains = places.chains().to_vec();
-        let mut lines: Vec<Vec<Level>> = Vec::new();
-        for chain in &chains {
-            let mut line: Vec<Level> = match &chain.parent {
-                None => Vec::new(),
-                Some(parent) => chains
-                    .iter()
-                    .position(|other| &other.id == parent)
-                    .and_then(|at| lines.get(at))
-                    .map(|line| line[..chain.shared.min(line.len())].to_vec())
-                    .unwrap_or_default(),
-            };
-            let mut depth = chain.shared;
-            while let Some(repeat) = places.get(&chain.id, depth) {
-                let place = &plan.elements[repeat.place];
-                let holes = repeat
-                    .holes
-                    .iter()
-                    .map(|hole| {
-                        let mut path = place.path.clone();
-                        path.extend(&hole.element);
-                        let at = plan
-                            .elements
-                            .iter()
-                            .position(|other| other.path == path)
-                            .ok_or(PlaceError::Unplaced {
-                                place: repeat.place,
-                                path,
-                            })?;
-                        Ok((hole.field.clone(), at, hole.element.len()))
-                    })
-                    .collect::<Result<_, PlaceError>>()?;
-                line.push(Level {
-                    place: repeat.place,
-                    key: place.key.clone(),
-                    holes,
-                });
-                depth += 1;
-            }
-            lines.push(line);
-        }
+        let (chains, lines): (Vec<Chain>, Vec<Vec<Level>>) = lines(plan)?
+            .into_iter()
+            .map(|line| (line.chain, line.levels))
+            .unzip();
         Ok(Self {
-            held: vec![None; chains.len()],
+            held: vec![None; lines.len()],
             chains,
             lines,
         })
@@ -193,11 +145,11 @@ impl Levels {
             ));
             if depth >= shared {
                 let mut holes = Holes::new();
-                for (field, at, below) in &level.holes {
+                for hole in &level.holes {
                     let mut chain = instance.clone();
-                    chain.extend(std::iter::repeat_n(Vec::new(), *below));
-                    let value = maintainer.values(*at, &chain).remove(field);
-                    holes.insert(field.clone(), value);
+                    chain.extend(std::iter::repeat_n(Vec::new(), hole.below));
+                    let value = maintainer.values(hole.place, &chain).remove(&hole.field);
+                    holes.insert(hole.field.clone(), value);
                 }
                 rows.insert(keys.clone(), holes);
             }

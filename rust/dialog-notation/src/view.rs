@@ -46,6 +46,8 @@
 
 #[cfg(feature = "repository")]
 pub mod levels;
+#[cfg(feature = "repository")]
+pub mod lower;
 mod markup;
 pub mod mount;
 #[cfg(feature = "markup")]

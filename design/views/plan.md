@@ -357,6 +357,32 @@ per target. No step is built yet.
   incremental maintenance (the maintainer's requirement). It replaces
   the adapter's source. Do not merge `feat/nested-fold-levels` at
   `c0d5c7b`: it is stale, and the engine worker will push a new head.
+  - **The engine API is on `main`, 2026-12-01** (`f19b9e4`, #939:
+    `Branch::subscribe_levels`, `LevelReplica`, lineages, `stamp()`).
+    It reaches this branch through `feat/notation-poc`.
+  - **A view is kept at most 4 levels deep: temporary slack.** A nested
+    fold's depth is its type (`Fold<A, Fold<B, …>>`), and a view's depth
+    is known only once its document is read.
+    - `view::lower::nest` builds one of four concrete fold types and
+      refuses a deeper chain with `LowerError::Deep { view, depth, cap }`.
+      The coordinator decided this as option (a).
+    - Pinned by `it_nests_a_line_as_deep_as_the_cap` and
+      `it_refuses_a_line_deeper_than_the_cap`, in
+      `rust/dialog-notation/tests/lower.rs`.
+    - **It goes when the engine has a level type whose depth is set at
+      run time** (option (b), the engine worker's to size). `nest` is the
+      one function to replace.
+  - **Done without the engine API:**
+    - `view::lower::lines`, the mapping from places to levels, moved out
+      of the adapter;
+    - each level's `Reduce` and projection: grouped by its own keys and
+      those of every place above, each other hole the `min` in the
+      group, the level below collected `distinct`;
+    - the depth dispatch.
+  - **Waiting:** each level's rows as a `PremiseQuery` binding its columns
+    (a layer's query reports one record, which a fold cannot group by),
+    which needs the query builder in `compile.rs` split out. Then the
+    driver over `subscribe_levels`.
 
 ## First version: windowed views
 
