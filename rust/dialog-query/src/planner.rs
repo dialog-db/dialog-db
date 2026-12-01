@@ -569,6 +569,7 @@ mod plan_ordering {
     use crate::formula::Formula;
     use crate::formula::string::Length;
     use crate::optional::OptionalAttributeQuery;
+    use crate::rule::DeductiveRuleDescriptor;
     use crate::the;
     use crate::{
         AttributeDescriptor, Cardinality, ConceptDescriptor, Parameters, Proposition, Term, Type,
@@ -979,15 +980,14 @@ mod plan_ordering {
                 "assert": "<", "where": { "of": { "?": { "name": "key" } }, "with": 306 }
             }));
         }
-        let rule: crate::rule::DeductiveRuleDescriptor =
-            serde_json::from_value(serde_json::json!({
-                "deduce": { "with": {
-                    "key": { "the": "test.page/key", "as": "integer:" },
-                    "body": { "the": "test.page/body", "as": "text:" }
-                }},
-                "when": when
-            }))
-            .expect("the window rule reads");
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "key": { "the": "test.page/key", "as": "integer:" },
+                "body": { "the": "test.page/body", "as": "text:" }
+            }},
+            "when": when
+        }))
+        .expect("the window rule reads");
         let rule = rule.compile().expect("the window rule compiles");
         let premises = rule.analysis().premises().cloned().collect();
         (premises, rule.analysis().types.clone())

@@ -1412,7 +1412,7 @@ impl ConceptQuery {
         }
         let (lead, _) = self.predicate.with().iter().find(|(name, field)| {
             self.terms
-                .get(*name)
+                .get(name)
                 .is_some_and(|term| takes_bound(field, term, proved))
         })?;
         let mut total = CONCEPT_OVERHEAD + RANGE_SCAN_COST;
