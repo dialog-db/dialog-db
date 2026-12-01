@@ -489,3 +489,16 @@ evidence for it is that the table above already separates heads by what
 happens to their facts (held, written, taken back, answered, expanded),
 and a query's facts are held while the premises do: the bare head's
 row.
+
+Candidate, not decided (the maintainer, 2026-12-01): a word for the bare
+head, `deduce`. Under it a deriving rule is written
+`(deduce (todo/open ?t) body)`, and `(query (n …) body)` is simply
+`(deduce (n …) body)` over a relation no concept declares. This agrees
+with the recommendation above on what makes a query terminal: the
+relation, not the head. It differs only in giving the deriving head a
+word, as `assert` and `retract` have one, so the table's first row reads
+`(deduce …)` rather than a bare head. What it would touch: the prelude
+(`deduce` as sugar for the bare-headed `rule`), the expander's head
+words (`HEAD_WORDS`, `expand.rs`), and every document and fixture that
+writes a bare-headed `rule`. Nothing stored changes: the compiled rule
+is the same `Step::Deduce`.
