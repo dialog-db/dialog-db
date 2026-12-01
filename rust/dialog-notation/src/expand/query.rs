@@ -26,7 +26,7 @@ use crate::select::{
 };
 use crate::syntax::{Parameters, Signature, Syntax};
 
-use super::{Expander, apply, items, open};
+use super::{Expander, apply, items};
 
 /// Where in a condition its `(distinct ?x)` stands.
 #[derive(Clone, Debug)]
