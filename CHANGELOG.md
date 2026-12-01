@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule body in format 4 or 5 holding a key this release does not know is undecodable
 
-Fixes [#918](https://github.com/dialog-db/dialog-db/issues/918)
+[#936](https://github.com/dialog-db/dialog-db/pull/936), fixes [#918](https://github.com/dialog-db/dialog-db/issues/918)
 
 A stored rule body was read by decoders that skip a key they do not
 know, so a body holding one ran as the rule without the key, under the

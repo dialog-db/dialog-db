@@ -56,13 +56,12 @@
 //! `IGNORED`, which collects the keys a strict read of a format 4 or 5
 //! body skipped. Each is set only around one synchronous decode, in
 //! [`decode_stamped`], and restored to what it held before when that
-//! decode returns, an error included. A decode holds no await, so
-//! neither is ever held across one, and a task that moves between
-//! threads finds them as they were. A panic inside the decode would
-//! unwind past the restore and leave the flag set on that thread, so a
-//! later decode there would read a body as the wrong format; serde and
-//! the descriptors' decoders return errors rather than panic, and no
-//! guard is kept.
+//! decode ends, by a guard that restores it when dropped: when the
+//! decode returns, an error included, and when a panic unwinds out of
+//! it. A flag left set would make every later decode on that thread read
+//! a body as another format, which answers wrongly rather than refuses.
+//! A decode holds no await, so neither is ever held across one, and a
+//! task that moves between threads finds them as they were.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -244,12 +243,23 @@ thread_local! {
     static EARLIER: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Runs its restore when it is dropped: when the scope it guards ends,
+/// and when a panic unwinds out of it.
+struct Restore<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for Restore<F> {
+    fn drop(&mut self) {
+        if let Some(restore) = self.0.take() {
+            restore();
+        }
+    }
+}
+
 /// `read` with [`reading_earlier`] true: a body an earlier release wrote.
 fn earlier<R>(read: impl FnOnce() -> R) -> R {
     let outer = EARLIER.with(|earlier| earlier.replace(true));
-    let read = read();
-    EARLIER.with(|earlier| earlier.set(outer));
-    read
+    let _restore = Restore(Some(move || EARLIER.with(|earlier| earlier.set(outer))));
+    read()
 }
 
 /// Whether a body an earlier release wrote is being read. Such a body
@@ -301,11 +311,14 @@ pub(crate) fn from_value<T: DeserializeOwned>(
 /// anywhere in it this release does not know refuses it, named.
 fn read_strictly<T: DeserializeOwned>(format: u64, bytes: &[u8]) -> Result<T, String> {
     let outer = IGNORED.with(|ignored| ignored.replace(Some(Vec::new())));
+    let _restore = Restore(Some(move || {
+        IGNORED.with(|ignored| ignored.replace(outer));
+    }));
     let mut deserializer = Deserializer::from_slice(bytes);
     let decoded = serde_ignored::deserialize(&mut deserializer, |path| ignored(path.to_string()))
         .and_then(|body: Enveloped<T>| deserializer.end().map(|()| body.rule));
     let keys = IGNORED
-        .with(|ignored| ignored.replace(outer))
+        .with(|ignored| ignored.borrow_mut().take())
         .unwrap_or_default();
     let rule = decoded.map_err(|error| format!("dag-cbor decode failed: {error}"))?;
     match keys.first() {
@@ -366,5 +379,37 @@ mod tests {
         .expect("encodes");
         let error = decode::<Body>(&later).expect_err("a later format is refused");
         assert!(error.contains(&format!("format {}", FORMAT + 1)), "{error}");
+    }
+
+    /// A body whose decode panics.
+    #[derive(Debug)]
+    struct Panics;
+
+    impl<'de> Deserialize<'de> for Panics {
+        fn deserialize<D: serde::Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+            panic!("a decoder panics");
+        }
+    }
+
+    /// A decode that panics leaves the read mode as it was before it:
+    /// the flags are restored as the panic unwinds, so no later decode
+    /// on the thread reads a body as another format.
+    ///
+    /// Native only: wasm32 builds abort on a panic rather than unwind, so
+    /// no later decode runs on that instance and there is nothing left to
+    /// restore.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_panic_in_a_decode_leaves_the_read_mode_as_it_was() {
+        for format in [3, TERMS_FORMAT] {
+            let body = encode_as(format, &1u8).expect("encodes");
+            let unwound = std::panic::catch_unwind(|| decode::<Panics>(&body));
+            assert!(unwound.is_err(), "format {format}: the decode panicked");
+            assert!(
+                !reading_earlier(),
+                "format {format}: no longer reading an earlier body"
+            );
+            assert!(!strict(), "format {format}: no longer reading strictly");
+        }
     }
 }
