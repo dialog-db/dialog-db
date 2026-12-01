@@ -4,7 +4,8 @@
 //! and a mount applies every frame the engine says.
 
 use anyhow::Result;
-use dialog_notation::live::{Live, Watched};
+use dialog_notation::live::{Live, LiveError, Watched};
+use dialog_notation::view::lower::LowerError;
 use dialog_notation::view::mount::{Mount, TextLog};
 use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
 
@@ -192,6 +193,95 @@ async fn it_says_two_sibling_repeats_as_two_chains() -> Result<()> {
     assert_eq!(
         receiver.log.lines().last().map(String::as_str),
         Some("remove todo:1")
+    );
+    Ok(())
+}
+
+/// A commit that lands after the first chain is polled and before the
+/// second is: the frame is still one state of the branch. The round's
+/// stamps moved, so every chain is polled again, and both chains say the
+/// author gone, as a receiver given only the snapshot holds them.
+#[dialog_common::test]
+async fn it_frames_one_state_when_a_commit_lands_between_two_chains() -> Result<()> {
+    let mut notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/apart ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    receiver.step(&mut watched, &notebook).await?;
+    let operator = notebook.operator.clone();
+    let mut landed = None;
+    let frame = watched
+        .frame_between(&operator, async |chain| {
+            if chain == 0 && landed.is_none() {
+                landed = Some(
+                    write(
+                        &mut notebook,
+                        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+                    )
+                    .await,
+                );
+            }
+        })
+        .await?;
+    landed.ok_or_else(|| anyhow::anyhow!("nothing landed"))??;
+    receiver.log.apply(&receiver.mount.apply(frame)?)?;
+    let mut fresh = Receiver::new(&mut watched)?;
+    fresh.log.apply(&fresh.mount.apply(watched.snapshot()?)?)?;
+    assert_eq!(fresh.log.render(), receiver.log.render());
+    assert_eq!(
+        receiver.log.render(),
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Ann {name: Ann}\n",
+        "both chains say Bo gone"
+    );
+    Ok(())
+}
+
+/// A hole its row's key does not settle: the to-do's row shows a list's
+/// name, and the list is read beside the to-do and joined to nothing, so
+/// one to-do holds one name per list. Showing one of them would be a
+/// wrong answer; the frame is refused, naming the view and the hole. With
+/// one list it is shown.
+#[dialog_common::test]
+async fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
+    const CROSSED: &str = r#"
+        (concept (todo ?t title: ?title)
+          (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+        (concept (list ?l name: ?name)
+          (xyz.list/name of: ?l is: ?name as: :text cardinality: :one))
+        (query (todo/crossed ?t is: ?line)
+          (todo ?t title: ?title)
+          (list ?l name: ?name)
+          (view ?line [:li {:title ?title} ?name]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(CROSSED)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (todo todo:1 title: "Buy milk"))
+           (assert (list list:1 name: "Errands"))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{CROSSED}\n(select (todo/crossed ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {name: Errands, title: Buy milk}\n"
+    );
+    write(&mut notebook, r#"(assert (list list:2 name: "Home"))"#).await?;
+    let refused = watched.frame(&notebook.operator).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(LiveError::Lower(LowerError::Undetermined { view, hole, count: 2 }))
+                if view == "todo/crossed" && hole == "name"
+        ),
+        "{refused:?}"
     );
     Ok(())
 }

@@ -142,6 +142,26 @@ fn it_binds_each_column_of_a_level_under_its_name() -> Result<()> {
     Ok(())
 }
 
+/// A chain's levels and the queries of their rows that differ in number
+/// are refused, never truncated.
+#[dialog_common::test]
+fn it_refuses_levels_and_queries_of_another_number() -> Result<()> {
+    let plan = plan_of(&tree(2))?;
+    let [line] = lines(&plan)?
+        .try_into()
+        .map_err(|lines| anyhow::anyhow!("{lines:?}"))?;
+    let query = level_query(&plan, line.levels[0].layer, None)?;
+    let refused = nest("tree/level-1", &line.levels, std::slice::from_ref(&query));
+    assert!(
+        matches!(
+            &refused,
+            Err(LowerError::Mismatched { view, levels: 2, queries: 1 }) if view == "tree/level-1"
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// A line of [`DEPTH`] levels nests into the deepest fold `nest` builds.
 #[dialog_common::test]
 fn it_nests_a_line_as_deep_as_the_cap() -> Result<()> {

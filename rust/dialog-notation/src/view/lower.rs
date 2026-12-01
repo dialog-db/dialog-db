@@ -5,9 +5,10 @@
 //! repeats from the root down: the levels it shares with the chain it
 //! hangs from, then its own. A level is one fold of the chain's nested
 //! fold. Its rows are grouped by the keys of its own place and every
-//! place above it. Its holes are the least value of each hole field in
-//! the group, which is the one value where a key tells a row apart, and
-//! it collects the projection of the level below. Two chains that share
+//! place above it. Each of its holes is the distinct values it holds in
+//! the group, which is one value where a key tells a row apart: a group
+//! with several is refused, never shown as one of them. It collects the
+//! projection of the level below. Two chains that share
 //! levels fold those levels once each: the engine shares no prefix.
 //!
 //! A fold's depth is its type, so a line is built by [`nest`] into one of
@@ -85,11 +86,37 @@ pub enum LowerError {
         /// The most [`nest`] builds, [`DEPTH`].
         cap: usize,
     },
+    /// A chain's levels and the queries of their rows differ in number: a
+    /// caller's bug, never truncated.
+    #[error("the view {view} has {levels} levels and was given {queries} queries of their rows")]
+    Mismatched {
+        /// The view.
+        view: String,
+        /// How many levels.
+        levels: usize,
+        /// How many queries.
+        queries: usize,
+    },
     /// A chain with no level.
     #[error("the view {view} has a chain with no level")]
     Empty {
         /// The view.
         view: String,
+    },
+    /// A row whose key leaves a hole more than one value: the view would
+    /// show one of them, which is a wrong answer, so it is refused.
+    #[error(
+        "the view {view} shows ?{hole} once per row, and a row holds {count} values of it: \
+         its key does not settle it, so show it as a repeat, or settle it in the query \
+         (`(max ?{hole})`)"
+    )]
+    Undetermined {
+        /// The view.
+        view: String,
+        /// The hole.
+        hole: String,
+        /// How many values the row holds.
+        count: usize,
     },
     /// A view that shows a count, which is kept by a fold of its own and
     /// is no level yet.
@@ -274,8 +301,11 @@ pub fn grouped(levels: &[Level], depth: usize) -> Vec<String> {
 }
 
 /// What the level at `depth` of `levels` folds with: grouped by
-/// [`grouped`], each hole that is no grouping field its least value, and
-/// the projections of the level below collected, where there is one.
+/// [`grouped`], each hole that is no grouping field the distinct values
+/// it holds in the group, and the projections of the level below
+/// collected, where there is one. A row's key should leave a hole one
+/// value; where it leaves several, the driver refuses the view
+/// ([`LowerError::Undetermined`]) rather than show one of them.
 pub fn reduce(levels: &[Level], depth: usize) -> Reduce {
     let groups = grouped(levels, depth);
     let mut entries: Vec<ReduceEntry> = Vec::new();
@@ -288,7 +318,7 @@ pub fn reduce(levels: &[Level], depth: usize) -> Reduce {
         if !groups.contains(&field) && !entries.iter().any(|held| held.field == field) {
             entries.push(ReduceEntry::new(
                 field.clone(),
-                Aggregator::Min,
+                Aggregator::Distinct,
                 Term::var(field),
             ));
         }
@@ -392,7 +422,14 @@ pub fn nest<Q: Application + Clone>(
     levels: &[Level],
     queries: &[Q],
 ) -> Result<Nested<Q>, LowerError> {
-    let depth = levels.len().min(queries.len());
+    if levels.len() != queries.len() {
+        return Err(LowerError::Mismatched {
+            view: view.to_string(),
+            levels: levels.len(),
+            queries: queries.len(),
+        });
+    }
+    let depth = levels.len();
     let at = |depth: usize| queries[depth].clone();
     let leaf = |depth: usize| level(view, levels, depth, at(depth), at(depth));
     Ok(match depth {

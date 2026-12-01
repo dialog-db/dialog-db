@@ -3,8 +3,8 @@
 //! said as the mount layer's frames.
 //!
 //! A frame is everything one state of the branch changed, across the
-//! chains: each poll takes the stamp of what the subscriptions read,
-//! polls every chain, and polls them all again while the stamp moved.
+//! chains: each poll takes every chain's stamp, polls every chain, and
+//! polls them all again while any stamp moved.
 //!
 //! What the engine says is said in the mount's terms:
 //!
@@ -61,6 +61,8 @@ macro_rules! each {
 
 /// One chain kept.
 struct Kept {
+    /// The view, by its query's name.
+    view: String,
     /// The chain's levels from the root down, the root that stands once
     /// among them.
     levels: Vec<Level>,
@@ -109,6 +111,7 @@ impl Leveled {
                 Nested::Four(fold) => Standing::Four(Box::new(branch.subscribe_levels(fold))),
             };
             kept.push(Kept {
+                view: plan.name.clone(),
                 shared: line.chain.shared,
                 levels: line.levels,
                 once,
@@ -128,26 +131,46 @@ impl Leveled {
     /// What changed since the last poll, as one frame: every chain's
     /// snapshot the first time, then a batch of each chain that changed.
     pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Frame, LiveError> {
+        self.poll_between(env, async |_| {}).await
+    }
+
+    /// [`poll`](Self::poll), running `between` after each chain is polled
+    /// and before the next is: for the tests, to land a commit between
+    /// two chains' polls.
+    ///
+    /// A frame is one state of what the chains read. Every chain's stamp
+    /// is taken before a round and after it, and a round whose stamps
+    /// moved is followed by another, its broadcasts kept, until one
+    /// begins and ends with every chain's stamp where it was. A stamp is
+    /// where what a chain reads stands now, not what it last read, so a
+    /// commit that lands anywhere in a round moves the stamps after it.
+    pub async fn poll_between<E: Reader>(
+        &mut self,
+        env: &E,
+        mut between: impl AsyncFnMut(usize),
+    ) -> Result<Frame, LiveError> {
         let mut frame = Vec::new();
         loop {
-            let before = self
-                .kept
-                .first()
-                .map(|kept| each!(&kept.standing, s => s.stamp()));
+            let before = self.stamps();
             for (index, kept) in self.kept.iter_mut().enumerate() {
                 let polled = each!(&mut kept.standing, s => s.poll(env).await)?;
                 if let Some(broadcast) = polled {
                     frame.push(kept.said(&self.chains[index].id, broadcast)?);
                 }
+                between(index).await;
             }
-            let after = self
-                .kept
-                .first()
-                .map(|kept| each!(&kept.standing, s => s.stamp()));
-            if before == after {
+            if self.stamps() == before {
                 return Ok(frame);
             }
         }
+    }
+
+    /// Where what each chain reads stands now.
+    fn stamps(&self) -> Vec<dialog_repository::ReadStamp> {
+        self.kept
+            .iter()
+            .map(|kept| each!(&kept.standing, s => s.stamp()))
+            .collect()
     }
 
     /// What each chain's levels have done so far, chain by chain and
@@ -171,7 +194,7 @@ impl Leveled {
             .zip(&self.chains)
             .map(|(kept, chain)| {
                 let state = each!(&kept.standing, s => s.state())?;
-                Ok(Broadcast::Snapshot(kept.snapshot(&chain.id, &state)))
+                Ok(Broadcast::Snapshot(kept.snapshot(&chain.id, &state)?))
             })
             .collect()
     }
@@ -188,11 +211,11 @@ impl Kept {
     /// holds brought up to it.
     fn said(&mut self, chain: &str, broadcast: LevelBroadcast) -> Result<Broadcast, LiveError> {
         let said = match &broadcast {
-            LevelBroadcast::Full(state) => Broadcast::Snapshot(self.snapshot(chain, state)),
+            LevelBroadcast::Full(state) => Broadcast::Snapshot(self.snapshot(chain, state)?),
             LevelBroadcast::Changes(batch) => {
                 let mut changes = Vec::new();
                 for change in &batch.changes {
-                    self.change(change, &mut changes);
+                    self.change(change, &mut changes)?;
                 }
                 Broadcast::Batch(LevelBatch {
                     chain: chain.to_string(),
@@ -222,14 +245,14 @@ impl Kept {
 
     /// The fold's rows in the mount's terms, under the root that stands
     /// once where there is one.
-    fn snapshot(&self, chain: &str, state: &Folding) -> LevelSnapshot {
+    fn snapshot(&self, chain: &str, state: &Folding) -> Result<LevelSnapshot, LowerError> {
         let above = self.above();
         let rows: Vec<LevelRow> = state
             .rows
             .iter()
             .map(|row| self.row(above, &[], row))
-            .collect();
-        LevelSnapshot {
+            .collect::<Result<_, _>>()?;
+        Ok(LevelSnapshot {
             chain: chain.to_string(),
             generation: state.generation,
             lineage: Some(state.lineage.as_bytes().to_vec()),
@@ -242,7 +265,7 @@ impl Kept {
             } else {
                 rows
             },
-        }
+        })
     }
 
     /// The key of the root that stands once.
@@ -310,15 +333,15 @@ impl Kept {
         parents: &[FoldKey],
         folded: &std::collections::BTreeMap<String, Option<Value>>,
         only_changed: bool,
-    ) -> Holes {
+    ) -> Result<Holes, LowerError> {
         let mut holes = Holes::new();
         if depth < self.shared {
-            return holes;
+            return Ok(holes);
         }
         for hole in &self.levels[depth].holes {
             match folded.get(&column(&hole.field)) {
                 Some(value) => {
-                    holes.insert(hole.field.clone(), value.clone());
+                    holes.insert(hole.field.clone(), self.one(&hole.field, value.as_ref())?);
                 }
                 None if !only_changed => {
                     holes.insert(hole.field.clone(), Self::keyed(&hole.field, own, parents));
@@ -326,27 +349,48 @@ impl Kept {
                 None => {}
             }
         }
-        holes
+        Ok(holes)
+    }
+
+    /// The one value a hole's distinct values are: none for none, and a
+    /// row that holds several refused.
+    fn one(&self, hole: &str, values: Option<&Value>) -> Result<Option<Value>, LowerError> {
+        let Some(values) = values else {
+            return Ok(None);
+        };
+        let items = crate::data::items(values)
+            .ok()
+            .flatten()
+            .ok_or_else(|| LowerError::Held(format!("?{hole} is folded to {values:?}, no list")))?;
+        match items.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(one.clone())),
+            several => Err(LowerError::Undetermined {
+                view: self.view.clone(),
+                hole: hole.to_string(),
+                count: several.len(),
+            }),
+        }
     }
 
     /// A row of the level at `depth` under `parents`, with the rows below
     /// it, in the mount's terms.
-    fn row(&self, depth: usize, parents: &[FoldKey], row: &Folded) -> LevelRow {
+    fn row(&self, depth: usize, parents: &[FoldKey], row: &Folded) -> Result<LevelRow, LowerError> {
         let mut path = parents.to_vec();
         path.push(row.key.clone());
-        LevelRow {
+        Ok(LevelRow {
             key: self.key(depth, &row.key, parents),
-            holes: self.holes(depth, &row.key, parents, &row.holes, false),
+            holes: self.holes(depth, &row.key, parents, &row.holes, false)?,
             children: row
                 .children
                 .iter()
                 .map(|child| self.row(depth + 1, &path, child))
-                .collect(),
-        }
+                .collect::<Result<_, _>>()?,
+        })
     }
 
     /// One change of the fold in the mount's terms, onto `said`.
-    fn change(&self, change: &Changed, said: &mut Vec<LevelChange>) {
+    fn change(&self, change: &Changed, said: &mut Vec<LevelChange>) -> Result<(), LowerError> {
         let above = self.above();
         match change {
             Changed::Changed {
@@ -356,16 +400,16 @@ impl Kept {
             } => {
                 let depth = above + parents.len();
                 if depth < self.shared {
-                    return;
+                    return Ok(());
                 }
                 said.push(LevelChange::Changed {
                     parents: self.parents(parents),
                     key: self.key(depth, key, parents),
-                    holes: self.holes(depth, key, parents, holes, true),
+                    holes: self.holes(depth, key, parents, holes, true)?,
                 });
             }
             Changed::Asserted { parents, row } => {
-                self.asserted(above + parents.len(), parents, row, said);
+                self.asserted(above + parents.len(), parents, row, said)?;
             }
             Changed::Retracted { parents, key } => {
                 let depth = above + parents.len();
@@ -374,7 +418,7 @@ impl Kept {
                         parents: self.parents(parents),
                         key: self.key(depth, key, parents),
                     });
-                    return;
+                    return Ok(());
                 }
                 // A row of a shared level went: each of the chain's own
                 // rows under it went with it.
@@ -392,6 +436,7 @@ impl Kept {
                 }
             }
         }
+        Ok(())
     }
 
     /// A row that came at `depth`: itself where the chain owns it, else
@@ -402,19 +447,20 @@ impl Kept {
         parents: &[FoldKey],
         row: &Folded,
         said: &mut Vec<LevelChange>,
-    ) {
+    ) -> Result<(), LowerError> {
         if depth >= self.shared {
             said.push(LevelChange::Asserted {
                 parents: self.parents(parents),
-                row: self.row(depth, parents, row),
+                row: self.row(depth, parents, row)?,
             });
-            return;
+            return Ok(());
         }
         let mut path = parents.to_vec();
         path.push(row.key.clone());
         for child in &row.children {
-            self.asserted(depth + 1, &path, child, said);
+            self.asserted(depth + 1, &path, child, said)?;
         }
+        Ok(())
     }
 
     /// The rows the chain owns under a row of a shared level that went,

@@ -894,6 +894,18 @@ impl Watched {
         self.leveled()?.poll(env).await
     }
 
+    /// [`frame`](Self::frame), running `between` after each chain is
+    /// polled, by its index in [`chains`](Self::chains): for the tests,
+    /// to land a commit between two chains' polls.
+    #[cfg(feature = "inspect")]
+    pub async fn frame_between<E: Reader>(
+        &mut self,
+        env: &E,
+        between: impl AsyncFnMut(usize),
+    ) -> Result<Frame, LiveError> {
+        self.leveled()?.poll_between(env, between).await
+    }
+
     /// Every chain as the engine holds it, each a snapshot: what a
     /// receiver that holds nothing, or is out of date, is sent.
     pub fn snapshot(&mut self) -> Result<Frame, LiveError> {

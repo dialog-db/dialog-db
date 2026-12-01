@@ -376,8 +376,10 @@ per target. No step is built yet.
     - `view::lower::lines`, the mapping from places to levels, moved out
       of the adapter;
     - each level's `Reduce` and projection: grouped by its own keys and
-      those of every place above, each other hole the `min` in the
-      group, the level below collected `distinct`;
+      those of every place above, each other hole the `distinct` values
+      in the group, the level below collected `distinct`. A group whose
+      hole holds several values is refused as
+      `LowerError::Undetermined`, never shown as one of them;
     - the depth dispatch.
   - **Each level's rows are a `PremiseQuery`** (`view::lower::level_query`),
     binding each column under a name only the view uses. A fold
