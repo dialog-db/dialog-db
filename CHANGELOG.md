@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A renderer can turn a view's per-level changes into edits, and find where each lands
+
+[Plan](design/views/plan.md), step 4. A view's changes arrive per
+chain and level. The mount layer turns them into edits addressed by
+key path, and `Places` says where in the template each chain's levels
+and each row's holes stand. Both are renderer-neutral, so every
+applier reads the same mapping.
+
+What this changes for you:
+
+- `dialog_notation::view::mount::Mount` applies a frame of
+  `LevelBatch`es and `LevelSnapshot`s and gives back `Edit`s (`Insert`,
+  `Set`, `Move`, `Remove`). A frame that does not apply is refused
+  whole, with a `MountError`.
+- `dialog_notation::view::places::Places::of(&plan)` gives the chains
+  `Mount::new` takes. It also gives each `(ChainId, level)`'s `Repeat`:
+  its slot in the enclosing row, the markup of one row, and where each
+  `Hole` lands. A plan it cannot place is a `PlaceError`.
+- `Element`, `Node`, `Attribute`, `Piece`, `Event` and `Input` are
+  public without the `inspect` feature.
+
+Why: a renderer for HTML and one for a terminal should not each work
+out, separately, where a row of a view stands.
+
 ### A field of cardinality many repeats the markup that holds it
 
 [#773](https://github.com/dialog-db/dialog-db/pull/773).

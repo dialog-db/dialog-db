@@ -122,6 +122,16 @@ per target. No step is built yet.
   layer's input knows the adapter's source.
   - Done: the mount core and the text-log applier
     (`rust/dialog-notation/tests/mount.rs`, hand-written batches).
+  - Done: where each chain's level stands in the markup, defined once
+    for every applier (`rust/dialog-notation/src/view/places.rs`,
+    `Places::of(&Plan)`): each repeat is one `(ChainId, level)`, with
+    the element of the enclosing row its rows are children of and their
+    slot there, one row's markup, and where each hole lands (a text
+    child, an attribute, a part of one, an event's field). The chains
+    it gives are what `Mount::new` takes. A repeat it cannot place is
+    `PlaceError`, not a panic (`rust/dialog-notation/tests/places.rs`).
+    Chain names stand in as `<view>#<index>` until the engine names a
+    subscription by its query's hash.
   - Next: the adapter, then (c) a row drawn by the view it names, then
     the DOM applier's input test.
 - **A view is a set of chains, 2026-12-01.** The engine's answer
@@ -206,9 +216,12 @@ The design is `design/macros/paged-views-spike.md` (see
 ## Future, not scheduled: `dialog-tui`
 
 The maintainer, 2026-12-01: a terminal applier, `dialog-tui`, is future
-work and not scheduled. Nothing is built for it. It stays only as a
-design constraint: the mount layer and its edits are renderer-neutral,
-with no DOM assumptions. The text-log applier
+work and not scheduled. It stays a design constraint: the mount layer
+and its edits are renderer-neutral, with no DOM assumptions. Later the
+same day the coordinator relayed that another agent is building it on
+the branch `dialog-tui`, against the mount layer; it and `dialog-html`
+take where chains stand in the markup from `Places`
+(`rust/dialog-notation/src/view/places.rs`), and neither derives it. The text-log applier
 (`rust/dialog-notation/src/view/mount.rs`, `TextLog`) proves it.
 
 ## Not scheduled: laziness

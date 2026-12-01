@@ -251,6 +251,9 @@ pub use select::{Folded, Selection};
 #[cfg(feature = "inspect")]
 pub use syntax::Signature;
 pub use syntax::{Parameters, Syntax};
+/// What a view not found names the entity it reads by: for the tests.
+#[cfg(feature = "inspect")]
+pub use view::CALLED;
 pub use view::plan::Plan;
 /// A view's plan, its parts: for the tests.
 #[cfg(feature = "inspect")]
@@ -258,9 +261,8 @@ pub use view::plan::{Condition, Count, FoldedCount, Layer, Place, Placed, Source
 pub use view::tree::{Address, Content, Given, Patch, Posted, Rendered, Shown};
 #[cfg(feature = "inspect")]
 pub use view::tree::{Change, Counts, Maintainer, Row, render};
-/// A template's tree: for the tests.
-#[cfg(feature = "inspect")]
-pub use view::{Attribute, CALLED, Element, Event, Input, Node, Piece};
+/// A template's tree, as a renderer walks it.
+pub use view::{Attribute, Element, Event, Input, Node, Piece};
 pub use written::{Comment, Note, Path, Point, Segment, Slot, Span, Written};
 
 /// For tests only: how many characters of a site's reference name the
