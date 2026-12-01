@@ -10,8 +10,11 @@ cardinality-one elections); a recursive concept is continued
 semi-naively. Recomputed whole on every touched commit: a `PremiseQuery`,
 a fold subscribed as a plain query, the inner fold of a nested fold, and
 a plain rule that reads a recursive concept. A deductive rule admits no
-`reduce`. Next: Part 2, a `PremiseQuery` maintained like the rule its
-body is.
+`reduce`. Part 2 is done: a `PremiseQuery` that names its entity is
+maintained like the rule its body is, on `perf/premise-query-maintained`
+(merged here); the Perf gate's scenarios move by under 0.1% in
+instructions and not beyond run-to-run spread in allocations. Next: Part
+3, the frame budget.
 
 ## Datasets
 
@@ -123,9 +126,106 @@ the retained fixpoint declines is rebuilt from nothing yet counted as a
 maintenance (818 rows read against 76 for a continued retraction, same
 chain of 40), so `recomputes` under-counts for recursion.
 
+## 2026-12-01 — A premise query maintained as the rule its body is
+
+**Question.** Can a `PremiseQuery` subscription be maintained like a
+concept derived by the same body, with no whole evaluation per touched
+commit, and at what cost to everything else?
+
+**Method.** Branch `perf/premise-query-maintained`, cut from
+`origin/main` at `853c04c` (design: [premise-query.md](premise-query.md)).
+Tests first, committed alone (`ba0e1a6`) and failing: four of the five
+new tests in `premise_maintenance_tests.rs` failed with
+`recomputes` 2 where 1 was asserted, on the first touched commit. Then
+the change (`d4cdbdf`): `Application::body`, `PremiseQuery::restrict`,
+and `affected_by_body` beside `affected_entities`, the discovery split so
+both share the closure, the bottom-up pass and the per-premise delta join.
+The branch is merged into `research/ivm-audit` with no other change than
+the two probes it moves.
+
+**Results.**
+
+- New tests, after the change: a two-entity join over five commits (a
+  fact on each side, a rename of the joined company, the retraction of
+  a row's last derivation, an unrelated commit), equal to a fresh select
+  after each and `recomputes` 1 throughout, through a branch and through
+  a stack with every fact of the sequence in `session:`, on the volatile
+  and the filesystem providers; and a premise query with no `this`
+  still recomputes and stays equal to a select. All pass.
+- The audit probes move: `probe_a_premise_query_joining_two_entities`
+  is now `[Recomputed, Skipped, Maintained, Maintained, Maintained,
+  Maintained]`, `probe_a_premise_query_with_a_range_comparison`
+  `[Recomputed, Skipped, Maintained, Maintained]`.
+- Gate, all on the branch: `cargo fmt --all --check` clean;
+  `cargo clippy --all --all-targets --all-features -- -D warnings` clean;
+  `cargo test --workspace --exclude wbg-pool` 4,502 passed, 0 failed,
+  39 ignored, in 107 suites (`wbg-pool` is the wasm runner's host
+  binary); `cargo test --no-run --workspace --exclude wbg-pool --exclude
+  dialog-baseline --target wasm32-unknown-unknown` builds;
+  `cargo test -p dialog-baseline --release` 13 passed, 0 failed.
+- Perf: `perf sweep` under callgrind, every scenario, `origin/main` from
+  `/home/user/main-wt` and the branch from `/home/user/pq`, each with its
+  own target directory, read from the JSON files each wrote:
+
+| scenario | instr. outside allocator, main | branch | Δ % | alloc calls, main | branch | Δ | alloc bytes, main | branch | outcome and counters equal |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| commit-batch | 266,251,499 | 266,378,481 | +0.048 | 161,174 | 161,171 | -3 | 158,163,642 | 158,163,934 | yes |
+| commit-derived | 75,906,306 | 75,913,727 | +0.010 | 72,697 | 72,698 | +1 | 43,000,767 | 43,001,131 | yes |
+| commit-hot-key | 150,823,651 | 150,812,462 | -0.007 | 112,374 | 112,372 | -2 | 298,518,650 | 298,518,998 | yes |
+| commit-rows | 156,299,632 | 156,305,198 | +0.004 | 109,915 | 109,912 | -3 | 298,299,747 | 298,298,847 | yes |
+| commit-succeed | 980,955,140 | 980,794,245 | -0.016 | 142,061 | 142,054 | -7 | 588,159,382 | 588,157,682 | yes |
+| concept-optional | 133,164,015 | 133,205,682 | +0.031 | 82,180 | 82,181 | +1 | 32,937,998 | 32,940,606 | yes |
+| export-walk | 22,561,219 | 22,561,215 | -0.000 | 16,615 | 16,615 | +0 | 3,718,818 | 3,718,818 | yes |
+| first-query | 1,325,736 | 1,325,573 | -0.012 | 929 | 929 | +0 | 449,025 | 449,025 | yes |
+| number-commit | 739,012,862 | 738,899,532 | -0.015 | 418,044 | 418,048 | +4 | 417,796,625 | 417,796,005 | yes |
+| number-point | 20,951,580 | 20,951,598 | +0.000 | 28,894 | 28,894 | +0 | 12,278,344 | 12,278,344 | yes |
+| number-range-mixed | 6,551,868 | 6,549,511 | -0.036 | 7,678 | 7,678 | +0 | 2,637,186 | 2,637,186 | yes |
+| number-range-narrow | 4,211,322 | 4,210,795 | -0.013 | 6,130 | 6,130 | +0 | 1,435,814 | 1,435,814 | yes |
+| number-range-wide | 19,850,123 | 19,850,595 | +0.002 | 26,413 | 26,413 | +0 | 7,182,402 | 7,182,402 | yes |
+| number-scan | 20,891,509 | 20,877,172 | -0.069 | 18,733 | 18,733 | +0 | 5,941,704 | 5,941,704 | yes |
+| query-join | 49,557,126 | 49,566,359 | +0.019 | 49,204 | 49,205 | +1 | 15,149,855 | 15,150,519 | yes |
+| query-member | 85,901,692 | 85,894,188 | -0.009 | 80,454 | 80,455 | +1 | 27,669,832 | 27,670,496 | yes |
+| read-point | 11,853,218 | 11,855,955 | +0.023 | 20,676 | 20,676 | +0 | 10,855,855 | 10,855,855 | yes |
+| read-scan | 19,957,352 | 19,957,949 | +0.003 | 18,726 | 18,726 | +0 | 5,954,975 | 5,954,975 | yes |
+| read-sibling | 17,296,863 | 17,301,704 | +0.028 | 28,844 | 28,844 | +0 | 12,167,955 | 12,167,955 | yes |
+| rule-dispatch | 442,153,858 | 442,204,856 | +0.012 | 427,919 | 427,923 | +4 | 287,888,010 | 287,888,850 | yes |
+| rule-install | 118,752,295 | 118,769,111 | +0.014 | 157,087 | 157,088 | +1 | 47,998,540 | 47,998,596 | yes |
+| rule-overlay | 171,117,344 | 171,128,953 | +0.007 | 312,913 | 312,912 | -1 | 62,709,535 | 62,708,871 | yes |
+| rule-point | 27,957,808 | 27,950,561 | -0.026 | 47,417 | 47,417 | +0 | 24,690,758 | 24,690,758 | yes |
+| rule-ranked | 35,290,849 | 35,294,974 | +0.012 | 45,178 | 45,178 | +0 | 12,534,914 | 12,534,914 | yes |
+| rule-recursive | 430,974,832 | 431,037,376 | +0.015 | 791,854 | 791,853 | -1 | 678,879,409 | 678,878,745 | yes |
+| rule-scan | 57,561,632 | 57,600,255 | +0.067 | 60,344 | 60,345 | +1 | 17,449,869 | 17,450,533 | yes |
+| rule-session | 38,422,783 | 38,425,297 | +0.007 | 64,906 | 64,906 | +0 | 26,759,655 | 26,759,655 | yes |
+| subscribe-fanout | 29,042,777 | 29,039,518 | -0.011 | 50,816 | 50,816 | +0 | 14,996,382 | 14,997,350 | yes |
+| subscribe-pulled | 28,882,990 | 28,879,958 | -0.010 | 50,806 | 50,806 | +0 | 16,499,953 | 16,500,921 | yes |
+| subscribe-repoll | 6,924,096 | 6,924,027 | -0.001 | 10,875 | 10,875 | +0 | 6,653,003 | 6,653,971 | yes |
+| transaction-reads | 250,627,410 | 250,684,297 | +0.023 | 146,325 | 146,325 | +0 | 74,778,101 | 74,778,101 | yes |
+| window-constant | 839,523,591 | 840,271,275 | +0.089 | 855,822 | 855,822 | +0 | 230,143,498 | 230,143,498 | yes |
+
+  Every outcome and every step counter is equal. Instructions outside
+  the allocator move by -0.07% to +0.09%. Allocation calls move by -7 to
+  +4; the sweep's allocation counts are not deterministic between runs
+  of one binary, so the rises were rerun without callgrind three times
+  each side (`commit-batch` main 161,172 to 161,176, branch 161,173 to
+  161,176; every scenario's ranges overlap), and `rule-dispatch`, the one
+  whose branch runs sat at or above main's, six times each: main 427,915
+  to 427,922, branch 427,919 to 427,921. No scenario's allocation count
+  rose beyond its run-to-run spread. Alloc bytes differ by a few hundred
+  bytes in some scenarios, which follow the worktree's path length (the
+  two checkouts' paths differ by five bytes), not the change.
+
+**Decision.** The premise query gap is closed for a query that names its
+entity and holds no resolver premise. The session could not push
+`perf/premise-query-maintained` (it may push `research/ivm-audit`
+alone); its two commits are on `research/ivm-audit` under the merge
+commit "Merge perf/premise-query-maintained", to be taken from there.
+
 ## How to reproduce
 
 ```
 cd rust
 CARGO_TARGET_DIR=target cargo test -p dialog-repository --lib audit_tests -- --nocapture --test-threads=1
+CARGO_TARGET_DIR=target cargo test -p dialog-repository --lib premise_maintenance
+# the perf comparison, from two worktrees with their own target directories
+cargo run -p dialog-perf --release -- sweep --out-dir <dir>
 ```

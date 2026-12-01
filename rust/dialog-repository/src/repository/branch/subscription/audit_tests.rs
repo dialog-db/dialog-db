@@ -575,10 +575,13 @@ async fn probe_a_premise_query_joining_two_entities() -> anyhow::Result<()> {
     join_fixture(&branch, &operator, &[]).await?;
     let steps = sequence(&branch, &operator, employer_premises(), join_changes()).await?;
     report("premise query joining two entities", &steps);
+    // Maintained as the rule its body is (perf/premise-query-maintained).
+    // Unlike the rule's, this cover holds the person side alone, so that
+    // commit is maintained rather than skipped, and moves no row.
     assert_eq!(
         took(&steps),
         [
-            Recomputed, Skipped, Recomputed, Recomputed, Recomputed, Recomputed
+            Recomputed, Skipped, Maintained, Maintained, Maintained, Maintained
         ]
     );
     Ok(())
@@ -1022,7 +1025,7 @@ async fn probe_a_premise_query_with_a_range_comparison() -> anyhow::Result<()> {
     )
     .await?;
     report("premise query with a range comparison", &steps);
-    assert_eq!(took(&steps), [Recomputed, Skipped, Recomputed, Recomputed]);
+    assert_eq!(took(&steps), [Recomputed, Skipped, Maintained, Maintained]);
     Ok(())
 }
 

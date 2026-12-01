@@ -111,7 +111,7 @@ inside the cover. Retraction is a row losing its last derivation.
 | fold, `Branch::subscribe(fold)` | yes | **recomputed whole** (`Fold` has no `restrict`) | recomputed | none before; `probe_a_fold` |
 | fold ordering by standing (`last`, `top`) under `subscribe_fold` | yes | **the whole fold evaluated afresh** (`afresh`, `subscription/fold.rs:193`, counted in `evaluations`) | the same | `it_maintains_a_sum_per_group_and_evaluates_a_last_afresh` |
 | nested fold (a fold's inputs a fold) | yes | the outer fold is a standing fold; its **inner fold is a plain subscription, recomputed whole** | recomputed | none before; `probe_a_nested_fold` |
-| `PremiseQuery` | yes | **recomputed whole**: `PremiseQuery` has no `restrict` (default `Unsupported`) | recomputed | none before; `probe_a_premise_query_joining_two_entities`, `probe_a_premise_query_with_a_range_comparison` |
+| `PremiseQuery` | yes | on `main`, **recomputed whole**: `PremiseQuery` has no `restrict` (default `Unsupported`). With `perf/premise-query-maintained` (merged on this branch), restricted to the heads the delta join finds over its premises, when it names its entity and holds no resolver | on `main` recomputed; with the change, as for a rule | `probe_a_premise_query_joining_two_entities`, `probe_a_premise_query_with_a_range_comparison` (both now assert the change); `premise_maintenance_tests.rs` |
 | cardinality-one read with a ranking (newest claim of a cell) | yes | restricted to the cell's entity; the cell widened to all its claims | the winner retracted uncovers the claim beneath | `it_updates_an_electing_subscription_on_retractions`; `probe_a_cardinality_one_read_with_a_ranking` |
 
 Two shapes outside the list surfaced while probing. A typed attribute
