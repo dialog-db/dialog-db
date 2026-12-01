@@ -60,3 +60,7 @@ Decided by the maintainer on 2026-11-30, with
   A move split over two commits is rebuilt.
 - **Generations.** Every batch names the generation it applies to and
   the one it produces ([design-generation](views/design-generation.md)).
+- **Facets.** A view is written per facet, `ui` for HTML and `tui` for
+  a terminal. Within a facet its tags and attributes are open data that
+  the facet's renderer gives meaning to. How the notation says a facet
+  is open ([facets](views/facets.md)).

@@ -135,11 +135,18 @@ per target. No step is built yet.
     `view::places` are the crate's `markup` feature, which needs no
     repository, so `dialog-html` and `dialog-tui` take them without it
     (`cargoChecks.notationMarkup` in `nix/rust.nix` builds it so).
-- **Tags and attributes are open data, 2026-12-01.** The maintainer: "I
-  imagined than no static set of elements and attributes would be
-  predefined but rather rendererr will decide how to interpret them".
-  The notation and the mount layer carry a view's tags and attributes
-  and check them against no list; each renderer interprets them. Today
+- **A view per facet; within it, tags and attributes are open data,
+  2026-12-01.** The maintainer: "I imagined than no static set of
+  elements and attributes would be predefined but rather rendererr will
+  decide how to interpret them", and "I expected that html views and
+  tui views would use different facets kind of how in tonk we have `ui`
+  for html and I imagined `tui` for console based views. That is to say
+  two would probably have different set of components and events". A
+  view is written per facet, `ui` for HTML and `tui` for a terminal;
+  within a facet, the notation and the mount layer carry its tags and
+  attributes and check them against no list, and that facet's renderer
+  gives them meaning. How the notation says a facet is one decision,
+  open: [facets](facets.md). Today
   the template reader does refuse against fixed sets (`ELEMENTS`,
   `SCRIPTED`, `URLS` in `view/markup.rs`), and the checker and the plan
   read through it ([claims](claims.md)). Moving those refusals out is
