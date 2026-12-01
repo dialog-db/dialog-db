@@ -521,7 +521,9 @@ impl<Q: Application> Subscription<Q> {
 
     /// What identifies this subscription: its query's [`QueryHash`]
     /// with nothing laid, as the shared [`Stack::subscribe`] names it,
-    /// and with statements laid, [`QueryHash::laid`] of them. Two
+    /// and with statements laid, [`QueryHash::laid`] of the writes they
+    /// make, each once and in one order, so the order they were laid in
+    /// does not name it apart. Two
     /// subscriptions of one query with different statements laid answer
     /// differently, and are named apart. `None` when the query, or what
     /// is laid, has no encoding to hash.
@@ -531,11 +533,33 @@ impl<Q: Application> Subscription<Q> {
     {
         let query = QueryHash::of(&self.query)?;
         if self.laid.is_empty() {
-            Some(query)
-        } else {
-            query.laid(&self.laid)
+            return Some(query);
         }
+        let writes = laid_writes(&self.laid)?;
+        Some(query.laid(writes.iter().map(Vec::as_slice)))
     }
+}
+
+/// Each write `laid` makes, in its canonical (DAG-CBOR) encoding, each
+/// once and sorted: what [`QueryHash::laid`] names a subscription by, so
+/// statements laid in any order, or one laid twice, name it alike. A
+/// batch keeps the claims of one entity's attribute in the order they
+/// were made, which is no part of what is laid. `None` when a write has
+/// no such encoding.
+pub(crate) fn laid_writes(laid: &Changes) -> Option<Vec<Vec<u8>>> {
+    let mut writes = Vec::new();
+    for (entity, relation, change) in laid.iter() {
+        writes.push(serde_ipld_dagcbor::to_vec(&(None::<&Entity>, entity, relation, change)).ok()?);
+    }
+    for (layer, entity, relation, change) in laid.iter_in() {
+        writes.push(serde_ipld_dagcbor::to_vec(&(Some(layer), entity, relation, change)).ok()?);
+    }
+    for asset in laid.assets() {
+        writes.push(serde_ipld_dagcbor::to_vec(&("asset", asset)).ok()?);
+    }
+    writes.sort_unstable();
+    writes.dedup();
+    Some(writes)
 }
 
 /// Classify what `instants` of a session overlay changed within
