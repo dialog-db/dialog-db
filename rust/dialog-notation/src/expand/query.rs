@@ -462,26 +462,40 @@ impl Expander {
         );
         bound.extend(variables(&body.calls));
         let entity = items(head).first();
-        if entity.is_some() && body.required.is_empty() && body.calls.is_empty() {
-            return Err(Error::Refused(format!(
-                "{head} answers of an entity and its body only collects: nothing says which \
-                 entities it answers for. A read that does not collect says that, or a query of \
-                 no entity, `(query (table/directory is: ?d) …)`, answers once"
-            )));
+        // An entity only a collecting read names is given by the ask, as
+        // a parameter is: checked when asked (`collected_inputs`).
+        let given_entity = entity.is_some_and(|entity| {
+            body.collects.iter().any(|collect| {
+                let mut held = Vec::new();
+                replaced(&collect.condition, &collect.place, Syntax::Blank).variables(&mut held);
+                matches!(entity, Syntax::Variable(name) if held.contains(name))
+            })
+        });
+        if entity.is_some() && body.required.is_empty() && body.calls.is_empty() && !given_entity {
+            return Err(only_collects(head));
         }
         if let Some(Syntax::Variable(name)) = entity
             && !bound.contains(name)
+            && !given_entity
         {
             return Err(Error::Refused(format!(
                 "{head}: ?{name}, the entity it answers of, is bound by no condition that does \
                  not collect"
             )));
         }
+        // A term of the head other than its entity and its answer is a
+        // parameter the asker may give: where only a collecting read names
+        // it, it is an input, bound by the ask (checked when asked,
+        // `collected_inputs`).
+        let inputs = inputs(head);
         let mut given = bound.clone();
         for collect in &body.collects {
             let mut held = Vec::new();
             replaced(&collect.condition, &collect.place, Syntax::Blank).variables(&mut held);
-            if let Some(free) = held.iter().find(|name| !bound.contains(name)) {
+            if let Some(free) = held
+                .iter()
+                .find(|name| !bound.contains(name) && !inputs.contains(name))
+            {
                 return Err(Error::Refused(format!(
                     "{} collects, and a read that collects binds nothing and keeps no row from \
                      being an answer: so ?{free} in it is bound by a condition that does not \
@@ -496,6 +510,13 @@ impl Expander {
                 )));
             }
             given.push(collect.target.clone());
+            // An input the read names is given by the ask.
+            given.extend(
+                held.iter()
+                    .filter(|name| inputs.contains(name) && !given.contains(name))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
         }
         for (target, shape) in &body.shapes {
             let mut held = Vec::new();
@@ -626,7 +647,9 @@ impl Expander {
             self.queries.insert(name.clone(), given);
         }
         let mut reached = Vec::new();
+        let asking = std::mem::replace(&mut self.asking, true);
         let analyzed = self.analyzed(&name, &mut reached);
+        self.asking = asking;
         if let Some(trees) = written {
             self.queries.insert(name.clone(), trees);
         }
@@ -687,6 +710,9 @@ impl Expander {
         };
         let head = head.clone();
         let body = self.body(name, conditions)?;
+        if self.asking {
+            collected_inputs(&head, &body)?;
+        }
         path.push(name.to_string());
         for called in body.calls.iter().chain(
             body.collects
@@ -1065,6 +1091,80 @@ fn bound_by(call: &Syntax, head: Option<&Syntax>) -> BTreeMap<String, Syntax> {
         }
     }
     given
+}
+
+/// What a query of an entity whose body only collects is refused with
+/// where nothing gives the entity.
+fn only_collects(head: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{head} answers of an entity and its body only collects: nothing says which entities it \
+         answers for. Ask it of one, a read that does not collect says that, or a query of no \
+         entity, `(query (table/directory is: ?d) …)`, answers once"
+    ))
+}
+
+/// Refuse, when a query is asked, a collecting read one of whose terms
+/// is an input the ask left unbound: an input stands where the ask's
+/// constants were put in, so a variable still there is given by nothing.
+fn collected_inputs(head: &Syntax, body: &Body) -> Result<(), Error> {
+    let mut bound: Vec<String> = variables(
+        body.required
+            .iter()
+            .filter(|condition| condition.applies() != Some("unless")),
+    );
+    bound.extend(variables(&body.calls));
+    let inputs = inputs(head);
+    if let Some(Syntax::Variable(entity)) = items(head).first()
+        && !bound.contains(entity)
+        && body.collects.iter().any(|collect| {
+            let mut held = Vec::new();
+            replaced(&collect.condition, &collect.place, Syntax::Blank).variables(&mut held);
+            held.contains(entity)
+        })
+    {
+        return Err(only_collects(head));
+    }
+    for collect in &body.collects {
+        let mut held = Vec::new();
+        replaced(&collect.condition, &collect.place, Syntax::Blank).variables(&mut held);
+        if let Some(free) = held
+            .iter()
+            .find(|name| inputs.contains(name) && !bound.contains(name))
+        {
+            let label = head
+                .operand()
+                .and_then(|operand| {
+                    operand.terms.iter().find_map(|(label, term)| {
+                        matches!(term, Syntax::Variable(name) if name == free).then_some(label)
+                    })
+                })
+                .cloned()
+                .unwrap_or_default();
+            return Err(Error::Refused(format!(
+                "{} collects, and ?{free} in it is `{label}:` of {head}, which the ask gives: \
+                 ask with `{label}:` bound",
+                collect.condition
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The variables of `head`'s entity and of its terms other than its
+/// answer, `is:`: the parameters an asker may give.
+fn inputs(head: &Syntax) -> Vec<String> {
+    let mut inputs = Vec::new();
+    if let Some(Syntax::Variable(entity)) = items(head).first() {
+        inputs.push(entity.clone());
+    }
+    if let Some(operand) = head.operand() {
+        for (label, term) in &operand.terms {
+            if label != "is" {
+                term.variables(&mut inputs);
+            }
+        }
+    }
+    inputs
 }
 
 /// The variables a query's body builds rather than reads: the target

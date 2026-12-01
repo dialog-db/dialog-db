@@ -1498,6 +1498,9 @@ pub struct Expander {
     /// the label of the head field that holds the key, `key:` of
     /// `(nb/blocks ?n key: ?k block: ?b)`.
     keys: BTreeMap<Signature, String>,
+    /// Whether the queries being analyzed are being asked, the ask's
+    /// constants put in: their inputs must then be bound.
+    asking: bool,
     /// The domains some installed rule reads.
     reads: BTreeSet<String>,
     /// Every form the rules were asked about since the last report,
