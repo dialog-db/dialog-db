@@ -1,6 +1,6 @@
 # Direction
 
-**Decision:** how an application of a formula, constraint or resolver is written in the notation, and whether the engine's relations gain binding-pattern modes. **Not decided.**
+**Decision:** how an application of a formula, constraint or resolver is written in the notation, and whether the engine's relations gain binding-pattern modes. **Decided 2026-12-01: C, spelling only.** The maintainer decided; the coordinating session relayed it. See [Decided](#decided).
 
 **For:** the [problem](../formula-application.md#problem). Its three parts: an application is not mistaken for a concept read, or the difference does not matter; brief without positional parameters becoming the rule; required inputs are said.
 
@@ -35,3 +35,23 @@
 - **No row separates A from B except reading well.** B is A with every name spelled out. If the only difference is brevity, a criterion may be missing: what a reader needs to know at a glance.
 - **D is a different decision.** It changes what the engine answers, not only how a call is spelled. It may belong in a topic of its own, with the spelling decided under today's modes.
 - **E has `?` in most rows.** No form has been proposed, so it cannot be judged until one is.
+
+## Decided
+
+**2026-12-01: approach C, as a spelling only.** The maintainer's decision, relayed by the coordinating session.
+
+- **Bare parts are the call's `of`.** One bare part is that value; several are a tuple.
+- **The result is always `is:`.** Everything else is named.
+- **Nothing in the engine changes.** The notation maps tuple positions onto the engine's existing cell names: `(+ 2 3 is: ?f)` is `math/sum` with `of: 2`, `with: 3`, `is: ?f`. No engine cell is renamed, and nothing stored changes.
+- **The exception: equality and range predicates.** `=`, `!=`, `<`, `<=`, `>`, `>=` take two bare operands and no `is:`.
+- **A nested call in value position supplies `is`:** `(= (+ 2 3) ?five)`.
+- **An attribute read writes its value as `is:`.**
+- **When:** built on the notation branch before 0.6. The reason, in the maintainer's words: "None of this has shipped so costs of change are negligible today, they become non negligible as soon as 0.6 ships."
+
+**Not pursued now: D** (binding-pattern modes). In the maintainer's words: "in dialog concepts can't have formulas just attribute lines… all rules also have concepts in the head which means any formula use should operate on things bound in body which is enforced at compile time. This could potentially be loosened but for now I'm hesitant to do so."
+
+**Left open: E** (a distinct form). Neither chosen nor dropped.
+
+**What this decision rests on:**
+- The stored-cell-name row no longer blocks: C renames nothing in the engine, so the open identity hypothesis does not bear on it.
+- The matrix's 🟡 cells for C stand. Each is now an implementation decision; see the [journal](journal.md)'s agenda.

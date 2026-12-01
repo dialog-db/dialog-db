@@ -1,6 +1,6 @@
 # A formula application reads like a concept read, and its required inputs are not said
 
-**Phase: Directing.** The problem is stated in the maintainer's words, relayed by the coordinating session. The [strategy matrix](formula-application/direction.md) has five approaches and no decision.
+**Phase: Designing.** Direction decided on 2026-12-01: approach C, a spelling the notation maps onto the engine's existing cells ([decision](formula-application/direction.md#decided)). To be built on the notation branch before 0.6.
 
 ## Description
 
@@ -28,8 +28,16 @@ In the maintainer's words, relayed by the coordinating session:
 2. Writing a formula by its named cells (`(+ 2 with: 3 is: ?f)`) is tedious, but positional parameters are not wanted just for this.
 3. Formulas and resolvers have parameters that must be bound; concepts today do not.
 
-Not yet refined into one paragraph; see the [journal](formula-application/journal.md)'s agenda.
+Not yet refined into one paragraph.
 
 ## Approach
 
-Not decided. The approaches under comparison are in [direction.md](formula-application/direction.md).
+**C, as a spelling only.**
+- **Bare parts are the call's `of`.** One bare part is that value; several are a tuple.
+- **The result is always `is:`.** Everything else is named.
+- **The notation maps tuple positions** onto the engine's existing cell names. No engine cell is renamed, and nothing stored changes.
+- **The exception:** `=`, `!=`, `<`, `<=`, `>`, `>=` take two bare operands and no `is:`.
+- **A nested call in value position supplies `is`:** `(= (+ 2 3) ?five)`.
+- **An attribute read writes its value as `is:`.**
+
+Binding-pattern modes (D) are not pursued now. A distinct form (E) is left open. The implementation decisions left open are in the [journal](formula-application/journal.md).

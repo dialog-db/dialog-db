@@ -97,10 +97,10 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   **Building.** One file, an extent per writer: processes on separate
   branches write without waiting on one another, as they do on main.
 - [A formula application reads like a concept read, and its required inputs are not said](formula-application.md):
-  **Directing.** Every formula, constraint and resolver is in its
-  [inventory](formula-application/inventory.md); five ways of writing an
-  application are compared in the [matrix](formula-application/direction.md),
-  undecided.
+  **Designing.** Decided: bare parts are a call's `of`, the result is
+  `is:`, mapped by the notation onto the engine's existing cells, so
+  nothing stored changes. Built on the notation branch before 0.6. The
+  [inventory](formula-application/inventory.md) is the evidence.
 - [A commit that lost its branch's race replays even when nothing it read changed](replay-avoidance.md):
   **Describing.** Split out of file-writers: capturing what a transaction
   considered, so a replay is skipped when nothing it read overlaps.
