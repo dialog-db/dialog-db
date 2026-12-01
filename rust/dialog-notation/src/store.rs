@@ -17,8 +17,7 @@
 //! `dialog-repository` once it may depend on the notation
 //! (`design/macros/design-boundary.md`).
 
-use std::future::Future;
-
+use dialog_capability::Pending;
 use dialog_common::ConditionalSend;
 use dialog_query::DeductiveRule;
 use dialog_query::error::EvaluationError;
@@ -44,12 +43,16 @@ pub trait Read<E> {
     /// alone: resolved by it, and not written to the store. And what the
     /// read left out, which nothing drops: a caller that reads only the
     /// rows says so by not reading `left_out`.
+    ///
+    /// The future is boxed, `Send` on native: an embedder awaits it inside
+    /// a future it spawns, and a future returned as `impl Future` with a
+    /// lifetime is not `Send` for every lifetime there (rust-lang/rust#100013).
     fn read<'a, Q>(
         &'a self,
         query: Q,
         rules: &'a [DeductiveRule],
         env: &'a E,
-    ) -> impl Future<Output = Result<Rows<Q::Conclusion>, EvaluationError>> + ConditionalSend + 'a
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
     where
         Q: Application + ConditionalSend + 'a,
         Q::Conclusion: ConditionalSend;

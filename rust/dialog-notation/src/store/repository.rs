@@ -1,5 +1,6 @@
 //! [`Read`] for the repository's branch, stack and transactions.
 
+use dialog_capability::Pending;
 use dialog_common::ConditionalSend;
 use dialog_query::DeductiveRule;
 use dialog_query::error::EvaluationError;
@@ -11,85 +12,93 @@ use crate::live::Reader;
 
 /// A branch as it stands, its session overlay included.
 impl<E: Reader> Read<E> for Branch {
-    async fn read<'a, Q>(
+    fn read<'a, Q>(
         &'a self,
         query: Q,
         rules: &'a [DeductiveRule],
         env: &'a E,
-    ) -> Result<Rows<Q::Conclusion>, EvaluationError>
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
     where
         Q: Application + ConditionalSend + 'a,
         Q::Conclusion: ConditionalSend,
     {
-        let mut layer = self.query();
-        for rule in rules {
-            layer = layer.with(rule.clone());
-        }
-        let (rows, report) = layer.select(query).perform(env).try_report().await?;
-        Ok(rows_of(rows, &report))
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
     }
 }
 
 /// A stack as it stands: its primary and every layer it holds.
 impl<E: Reader> Read<E> for Stack {
-    async fn read<'a, Q>(
+    fn read<'a, Q>(
         &'a self,
         query: Q,
         rules: &'a [DeductiveRule],
         env: &'a E,
-    ) -> Result<Rows<Q::Conclusion>, EvaluationError>
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
     where
         Q: Application + ConditionalSend + 'a,
         Q::Conclusion: ConditionalSend,
     {
-        let mut layer = self.query();
-        for rule in rules {
-            layer = layer.with(rule.clone());
-        }
-        let (rows, report) = layer.select(query).perform(env).try_report().await?;
-        Ok(rows_of(rows, &report))
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
     }
 }
 
 /// A transaction on a branch, read with what it stages.
 impl<E: Reader> Read<E> for Transaction<&Branch> {
-    async fn read<'a, Q>(
+    fn read<'a, Q>(
         &'a self,
         query: Q,
         rules: &'a [DeductiveRule],
         env: &'a E,
-    ) -> Result<Rows<Q::Conclusion>, EvaluationError>
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
     where
         Q: Application + ConditionalSend + 'a,
         Q::Conclusion: ConditionalSend,
     {
-        let mut layer = self.query();
-        for rule in rules {
-            layer = layer.with_rule(rule.clone());
-        }
-        let (rows, report) = layer.select(query).perform(env).try_report().await?;
-        Ok(rows_of(rows, &report))
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with_rule(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
     }
 }
 
 /// A transaction through a stack, read with what it stages.
 impl<E: Reader> Read<E> for StackTransaction<&Branch> {
-    async fn read<'a, Q>(
+    fn read<'a, Q>(
         &'a self,
         query: Q,
         rules: &'a [DeductiveRule],
         env: &'a E,
-    ) -> Result<Rows<Q::Conclusion>, EvaluationError>
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
     where
         Q: Application + ConditionalSend + 'a,
         Q::Conclusion: ConditionalSend,
     {
-        let mut layer = self.query();
-        for rule in rules {
-            layer = layer.with_rule(rule.clone());
-        }
-        let (rows, report) = layer.select(query).perform(env).try_report().await?;
-        Ok(rows_of(rows, &report))
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with_rule(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
     }
 }
 
