@@ -41,7 +41,16 @@ pub type ChainId = String;
 
 /// A row's key among the rows of its parent: its key fields and their
 /// values. Keys compare, order and hash by their encoding, which orders
-/// as the values do.
+/// as the values do: the order siblings are shown in.
+///
+/// The encoding is of each value's identity key, escaped and ended, so
+/// two keys are one exactly when their values are one as Dialog-DB keeps
+/// them: a number is one whatever numeric type holds it, and an absent
+/// component is unlike every present one. The engine keys a fold's rows
+/// by the same identity keys, each after its length
+/// (`dialog_query::reduce::group_key`), which is why a key it holds is
+/// one here exactly when it is one there; that length is also why the
+/// engine's bytes do not order as the values do, and are not used here.
 #[derive(Clone, Debug)]
 pub struct RowKey {
     bytes: Vec<u8>,

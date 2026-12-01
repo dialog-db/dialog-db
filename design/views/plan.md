@@ -389,8 +389,63 @@ per target. No step is built yet.
       authorized was not needed.
     - A layer asking one of the notation's formulas is refused as
       `Unsupported` for now.
-  - **Waiting:** the driver over `subscribe_levels`, once `main` reaches
-    this branch.
+  - **The driver is done**, on `main` `20a663c` through `feat/notation-poc`
+    `58f5785`. `view::leveled::Leveled` keeps each chain as one
+    `Branch::subscribe_levels` of its nested fold, and gathers a frame at
+    one read stamp. The adapter `view/levels.rs` is deleted, and
+    `tests/levels.rs` passes over the engine with its assertions
+    unchanged.
+  - **Cost, measured** (`tests/levels.rs`, `LevelCounts` per chain and
+    level, outermost first, as groups folded and whole evaluations):
+    - the byline, one chain of two levels, first frame `(1, 3) (2, 2)`;
+      a commit that changes the to-do's title alone adds `+1` and `+2`
+      groups and no whole evaluation, and an author that came adds `+1`
+      and `+1`;
+    - the two sibling repeats, two chains over the same rows, cost each
+      chain exactly what the one chain costs, at every commit, the one
+      that touches the shared level alone included: the shared level is
+      folded once per chain;
+    - each level names the entity its rows are about (`PremiseQuery::this`).
+      Without it every commit evaluated every level whole: the first
+      measurement showed `+3` and `+2` whole evaluations a commit.
+
+## Gaps of the lowering, each with what closes it
+
+- **A view that shows a count is refused** by `Leveled::new` with
+  `LowerError::Counted`.
+  - The adapter read the maintainer, which keeps counts, so it could
+    frame such a view: this is a regression in reach, though no test
+    framed one.
+  - No fixture or tonk-port view shows a count. `tests/view.rs`'s
+    `list/summary` (`(is ?count (count ?open))`) does, watched through
+    patches, which are unchanged.
+  - Closed by lowering a count as a `count` aggregate of the level that
+    shows it, over the counted read as a level that is folded and not
+    shown.
+- **A chain is at most 4 levels deep** (`view::lower::DEPTH`), because
+  a nested fold's depth is its type. Every fixture view is within it:
+  the deepest is 3, `table/directory`. Closed by an engine level type
+  whose depth is set at run time; `nest` is the one function to
+  replace.
+- **Numbers read through a layer and through a level differ as Rust
+  values.** A layer's own query reports its row as one record, which
+  holds a stored integer `10` as the natural `UnsignedInt(10)`; a level
+  reads `SignedInt(10)` as stored. The notation writes both `10`, and
+  the keys agree (an identity key is one for every numeric type), so a
+  renderer sees no difference. A test that compares Rust values of the
+  two paths does. Closed when the layer path is gone, or by reading the
+  record back with the stored type.
+- **A view over the notation's own formulas** (`notation/read`,
+  `notation/analyze`) is no level: `level_query` refuses its layer as
+  `Unsupported`. It is unreachable today, since such a view is refused
+  where it compiles. Closed by `Query::premised()`, with the notation
+  worker: the compiler hands out each layer's premises and variables,
+  the asked formulas among them, and `level_query` stops reading them
+  back out of the compiled rule.
+- **The differential test has no row with an absent optional hole.**
+  The notation has no optional field yet (the GAP at `data-style` in
+  `tests/fixtures/table-views.clj`). Closed by adding a third set of
+  facts to `it_reads_each_level_as_its_layer_reads_it` once it has one.
 
 ## First version: windowed views
 

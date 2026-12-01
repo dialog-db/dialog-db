@@ -246,3 +246,74 @@ fn keys(shown: &str) -> Vec<String> {
         .filter_map(|row| Some(row.split_once(',')?.0.to_string()))
         .collect()
 }
+
+/// The cost of each commit, per chain and level: groups folded and whole
+/// evaluations, after the first frame, after the to-do's title changed
+/// (its own level alone), and after an author came.
+async fn costs(view: &str) -> Result<Vec<Vec<Vec<(usize, usize)>>>> {
+    let mut notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select ({view} ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    let mut seen = Vec::new();
+    let counted = |watched: &Watched| {
+        watched
+            .level_counts()
+            .iter()
+            .map(|chain| {
+                chain
+                    .iter()
+                    .map(|level| (level.refolds, level.recomputes))
+                    .collect()
+            })
+            .collect::<Vec<Vec<_>>>()
+    };
+    receiver.step(&mut watched, &notebook).await?;
+    seen.push(counted(&watched));
+    for commit in [
+        r#"(assert (todo todo:1 title: "Buy oat milk"))"#,
+        r#"(assert (todo/author todo:1 name: "Cy"))"#,
+    ] {
+        write(&mut notebook, commit).await?;
+        receiver.step(&mut watched, &notebook).await?;
+        seen.push(counted(&watched));
+    }
+    Ok(seen)
+}
+
+/// Each level is maintained, never evaluated again whole: after the first
+/// frame, a commit refolds only the groups it reaches. The title changed
+/// refolds the to-do's group and each author's under it, whose rows join
+/// the title; an author that came refolds the to-do's group and its own.
+#[dialog_common::test]
+async fn it_maintains_each_level_without_evaluating_it_whole() -> Result<()> {
+    let seen = costs("todo/byline").await?;
+    assert_eq!(
+        seen,
+        [
+            vec![vec![(1, 3), (2, 2)]],
+            vec![vec![(2, 3), (4, 2)]],
+            vec![vec![(3, 3), (5, 2)]],
+        ],
+        "(groups folded, whole evaluations) per level, after each commit"
+    );
+    Ok(())
+}
+
+/// Two sibling repeats are two chains, and each folds the level they
+/// share: every commit, the one that changes the shared level alone
+/// included, costs each chain what the one chain of the same rows costs.
+#[dialog_common::test]
+async fn it_folds_a_shared_level_once_per_sibling_chain() -> Result<()> {
+    let one = costs("todo/byline").await?;
+    let two = costs("todo/apart").await?;
+    for (one, two) in one.iter().zip(&two) {
+        assert_eq!(two.len(), 2);
+        assert_eq!(&two[0], &one[0]);
+        assert_eq!(&two[1], &one[0]);
+    }
+    Ok(())
+}

@@ -207,6 +207,16 @@ pub fn level_query(
     }
     let columns = plan.columns(layer, entity.is_some())?;
     // Each column's variable in the premises, and the premises.
+    // The entity a row is about, which the engine restricts a change to:
+    // a rule's head entity, `this`, or the one read's.
+    let about = match &query.rule {
+        Some(_) => Some("this".to_string()),
+        None => query
+            .select
+            .terms
+            .get("this")
+            .and_then(|term| term.name().map(str::to_string)),
+    };
     let (premises, bound): (Vec<Premise>, Vec<Option<String>>) = match &query.rule {
         // A layer of one read is that read, selected: its variables are
         // the view's, each as the read names it, `?name`.
@@ -310,8 +320,16 @@ pub fn level_query(
         )));
         selected.push(column(&plan.entity));
     }
-    PremiseQuery::new(premises, selected).map_err(|error| {
-        Error::Refused(format!("layer {layer} of the view {}: {error}", plan.name))
+    let refused =
+        |error| Error::Refused(format!("layer {layer} of the view {}: {error}", plan.name));
+    let query = PremiseQuery::new(premises, selected).map_err(refused)?;
+    // Named, a change is maintained for the entities it reaches. A query
+    // whose premises bind no such variable, the entity given as a
+    // constant, stays unnamed and is evaluated again whole on a change:
+    // slower, never other rows.
+    Ok(match about {
+        Some(about) => query.clone().this(about).unwrap_or(query),
+        None => query,
     })
 }
 

@@ -9,9 +9,11 @@
 //! What the engine says is said in the mount's terms:
 //!
 //! - a key's fields by their own names, and its encoding the mount's,
-//!   which orders as the values do; the engine's orders as dag-cbor
-//!   does, which puts a short text before a long one whatever the
-//!   characters;
+//!   which orders as the values do. The engine's (`group_key`) writes
+//!   each value's identity key after its length, so it puts a short
+//!   value before a long one whatever they hold: `z` before `aa`. Both
+//!   are of the values' identity keys, so two keys are one in the mount
+//!   exactly when they are one in the engine ([`RowKey`]);
 //! - a hole that is a key field, which a fold groups by and does not
 //!   aggregate, from the key;
 //! - a sibling chain says nothing of the rows of the levels it shares
@@ -146,6 +148,19 @@ impl Leveled {
                 return Ok(frame);
             }
         }
+    }
+
+    /// What each chain's levels have done so far, chain by chain and
+    /// outermost level first, the root that stands once left out: how
+    /// many groups each level folded and how many times it evaluated its
+    /// queries whole. Diagnostics: they say what a change cost, not what
+    /// the view holds.
+    #[cfg(feature = "inspect")]
+    pub fn counts(&self) -> Vec<Vec<dialog_repository::LevelCounts>> {
+        self.kept
+            .iter()
+            .map(|kept| each!(&kept.standing, s => s.counts()))
+            .collect()
     }
 
     /// Every chain as the producer holds it, each a snapshot: what a

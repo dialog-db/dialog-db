@@ -900,6 +900,18 @@ impl Watched {
         self.leveled()?.snapshot()
     }
 
+    /// What each chain's levels have done so far, by chain in the order
+    /// of [`chains`](Self::chains), outermost level first: groups folded
+    /// and whole evaluations. Diagnostics, for what a change costs; empty
+    /// before the chains or a frame are asked for.
+    #[cfg(feature = "inspect")]
+    pub fn level_counts(&self) -> Vec<Vec<dialog_repository::LevelCounts>> {
+        self.leveled
+            .as_ref()
+            .map(Leveled::counts)
+            .unwrap_or_default()
+    }
+
     fn leveled(&mut self) -> Result<&mut Leveled, LiveError> {
         let leveled = match self.leveled.take() {
             Some(leveled) => leveled,

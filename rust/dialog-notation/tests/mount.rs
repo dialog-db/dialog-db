@@ -728,3 +728,93 @@ fn it_refuses_a_chain_hanging_from_one_not_declared_before_it() -> Result<()> {
     );
     Ok(())
 }
+
+/// Keys in the mount are one exactly when the engine keys the same
+/// values as one (`group_key`): a number held as two numeric types is
+/// one key, an absent component is no present one, and texts of other
+/// lengths are other keys. And they order as the values do, where the
+/// engine's bytes put a short text before a long one.
+#[dialog_common::test]
+fn it_keys_rows_as_the_engine_does_and_orders_them_by_value() -> Result<()> {
+    use dialog_query::reduce::group_key;
+    let keys: Vec<Vec<Option<Value>>> = vec![
+        vec![Some(Value::UnsignedInt(10))],
+        vec![Some(Value::SignedInt(10))],
+        vec![Some(Value::SignedInt(-3))],
+        vec![Some(Value::Float(2.5))],
+        vec![None],
+        vec![Some(Value::String("z".into()))],
+        vec![Some(Value::String("aa".into()))],
+        vec![Some(Value::String("a".into()))],
+        vec![Some(Value::String("a".into())), None],
+        vec![Some(Value::String("a".into())), Some(Value::UnsignedInt(1))],
+    ];
+    let mount = |key: &[Option<Value>]| {
+        RowKey::new(
+            key.iter()
+                .enumerate()
+                .map(|(at, value)| (["k", "j"][at], value.clone())),
+        )
+    };
+    for left in &keys {
+        for right in &keys {
+            assert_eq!(
+                group_key(left) == group_key(right),
+                mount(left) == mount(right),
+                "{left:?} and {right:?}"
+            );
+        }
+    }
+    assert_eq!(
+        mount(&keys[0]),
+        mount(&keys[1]),
+        "10 is one key, whichever type holds it"
+    );
+    assert_ne!(mount(&keys[4]), mount(&keys[7]), "absent is no value");
+    // The engine's bytes order `z` before `aa`; the mount's, as the values.
+    let texts = [&keys[5], &keys[6], &keys[7]];
+    assert!(group_key(texts[0]) < group_key(texts[1]));
+    let mut ordered: Vec<RowKey> = texts.iter().map(|key| mount(key)).collect();
+    ordered.sort();
+    let shown: Vec<_> = ordered
+        .iter()
+        .map(|key| format!("{:?}", key.values()[0].1))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            r#"Some(String("a"))"#,
+            r#"Some(String("aa"))"#,
+            r#"Some(String("z"))"#
+        ]
+    );
+    // Numbers by value, across their types.
+    let mut numbers: Vec<RowKey> = [&keys[0], &keys[2], &keys[3]]
+        .iter()
+        .map(|key| mount(key))
+        .collect();
+    numbers.sort();
+    assert_eq!(numbers, [mount(&keys[2]), mount(&keys[3]), mount(&keys[0])]);
+    // And a mount shows children of a snapshot in that order.
+    let mut held = Mount::new(vec![Chain {
+        id: "texts".into(),
+        parent: None,
+        shared: 0,
+    }])?;
+    let mut log = TextLog::default();
+    log.apply(&held.apply(vec![Broadcast::Snapshot(LevelSnapshot {
+        chain: "texts".into(),
+        generation: 0,
+        lineage: None,
+        rows: texts
+            .iter()
+            .map(|key| LevelRow {
+                key: mount(key),
+                holes: Default::default(),
+                children: Vec::new(),
+            })
+            .collect(),
+    })])?)?;
+    assert_eq!(log.render(), "a {}\naa {}\nz {}\n");
+    Ok(())
+}
