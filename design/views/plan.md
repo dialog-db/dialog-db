@@ -281,8 +281,10 @@ per target. No step is built yet.
     - **His terminal row's `line`.** It is refused by the HTML lists,
       which every template is read under until the policy is keyed by
       `display:`. The tests use `tui-line`.
-  - Next: a missing query shown as markup (`view-source`) becomes a
-    diagnostic.
+  - **A missing query shown as markup is a diagnostic, done 2026-12-01.**
+    `view-source` and `CALLED` are removed. A view whose markup holds the
+    whole of a read is refused where it is defined ([audit](audit.md),
+    item 6).
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
   `ec7232214`, not pushed yet): a nested fold is one chain, with at most

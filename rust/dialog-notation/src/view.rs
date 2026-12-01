@@ -58,13 +58,9 @@ pub(crate) mod tree;
 /// renders a view with `answer` or keeps one with `Live::watch`, with
 /// the `repository` feature.
 #[cfg(feature = "markup")]
-pub use markup::{
-    Attribute, CALLED, Element, Event, Input, Node, Piece, events, template, variables,
-};
+pub use markup::{Attribute, Element, Event, Input, Node, Piece, events, template, variables};
 #[cfg(not(feature = "markup"))]
-pub(crate) use markup::{
-    Attribute, CALLED, Element, Input, Node, Piece, events, template, variables,
-};
+pub(crate) use markup::{Attribute, Element, Input, Node, Piece, events, template, variables};
 
 /// A value as a view shows it, for a renderer filling a hole.
 #[cfg(feature = "markup")]

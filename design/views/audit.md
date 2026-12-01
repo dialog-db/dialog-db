@@ -107,8 +107,11 @@ Each item gets one verdict:
      notation. Verdict: **renderer**, the policy move.
    - **A query not found, shown as its source** (`view-source`,
      `CALLED`). Verdict: **view-only**, kept only as a diagnostic aid.
-     It should be a diagnostic, not markup. This branch's to fix, after
-     `HtmlMount` and its input test.
+     It should be a diagnostic, not markup. **Done 2026-12-01:** the path
+     is removed. Markup holding the whole of a read is refused where the
+     view is defined, naming the read and the undefined query
+     (`it_refuses_markup_that_collects_a_query_no_document_defines`,
+     `rust/dialog-notation/tests/view.rs`).
    - **`:on/` events bound to commands in a template.** Verdict:
      **unused**. Option (a), events on `view:` and a rule to `control:`,
      already moves dispatch to rules (`stack.rs` tests). The template's
@@ -150,6 +153,45 @@ Each item gets one verdict:
 - **Step 3, rows keyed by the whole head,** is what the
   collection-key-as-field decision answers for concept-headed rules:
   the variant is the key. That is the notation worker's.
+
+## A list that binds its rows' entity shows one row, 2026-12-01
+
+Reported, not fixed. Take `(query (todo/list ?l is: ?page display: ?d)
+(todo ?t list: ?l ...) (todo/row ?t is: (distinct ?rows) display: ?d)
+(view ?page [:ol ?rows]))`. One list holding two to-dos is drawn with
+one row: the first, by key. A `select` of the same query answers both.
+Found writing `rust/dialog-notation/tests/display.rs`. The tests there
+pass the list to the rows' query instead (`todo/row ?t list: ?l …`
+called as `(todo/row _ list: ?l is: (distinct ?rows))`), as the
+existing fixtures do.
+
+**Cause: the view layers, not the general mechanism.** Three rules of
+the plan and the maintainer meet. All three are in
+`rust/dialog-notation/src/view/`:
+
+1. **A collected call is not keyed by what is bound above it.**
+   `Builder::instantiate` (`plan.rs`) keys a collected query's
+   instances by the terms of its head the call leaves free, skipping a
+   variable already bound above (`!above.contains(variable)`). `?t` is
+   bound by the list's own condition, so the rows' place gets no key,
+   and stands once per list.
+2. **The repeat rule sees fields read under cardinality many, not an
+   entity read backwards.** `many` (`plan.rs`) finds the variables a
+   premise reads as several rows by the fields' wrapped cardinality.
+   `(todo ?t list: ?l ...)` with `?l` given binds many `?t`, a lookup
+   by value, and no field of it is of cardinality many. So nothing
+   repeats.
+3. **The maintainer shows the first row behind an instance.**
+   `Maintainer::shown` (`tree.rs`) takes "the first of those behind
+   it". The list's one instance has several rows behind it, one per
+   `?t`, and the collected rows join the first.
+
+**What would make it right, in the view layers:** a variable a layer's
+conditions bind to several values for one key of the place above is a
+repeat, whatever reads it. That generalises step 3's rule from "a field
+of cardinality many" to "not determined by the keys above". The engine
+answers the rows already. This becomes moot when (A) lowers a view to
+nested folds, whose levels are keyed by what they group by.
 
 ## The shortest path to a view being a `(query …)`
 

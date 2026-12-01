@@ -518,6 +518,25 @@ impl Expander {
                 )));
             }
             self.events(&node)?;
+            // Markup holds a query whose answer is markup, collected, or
+            // a count: the whole of a read is no markup.
+            let held = crate::view::variables(&node);
+            if let Some(collect) = body
+                .collects
+                .iter()
+                .find(|collect| !collect.call && held.contains(&collect.target))
+            {
+                let name = collect.condition.applies().unwrap_or_default();
+                let what = match self.concepts.contains(name) {
+                    true => format!("{name} is a concept, and its read is no markup"),
+                    false => format!("no document defines a query {name}"),
+                };
+                return Err(Error::Refused(format!(
+                    "{}: (view ?{target} …) holds ?{} in its markup, the whole of a read, and \
+                     markup holds a query whose answer is markup, collected: {what}",
+                    collect.condition, collect.target
+                )));
+            }
             given.push(target.clone());
         }
         let mut held = Vec::new();
@@ -571,28 +590,6 @@ impl Expander {
             }
         }
         Ok(())
-    }
-
-    /// Whether a collecting read is of a query no document defines, named
-    /// under a declared concept, whose whole the query's markup holds: a
-    /// view not found, shown as its source.
-    fn missing(&self, collect: &Collecting, body: &Body) -> bool {
-        let Some(name) = collect.condition.applies() else {
-            return false;
-        };
-        let held = body.view.as_ref().is_some_and(|(_, template)| {
-            crate::view::template(template)
-                .map(|node| crate::view::variables(&node).contains(&collect.target))
-                .unwrap_or(false)
-        });
-        held && !collect.call
-            && matches!(&collect.place, Place::Term(label) if label == "is")
-            && !self.concepts.contains(name)
-            && !self.queries.contains_key(name)
-            && crate::syntax::declarable(name)
-            && name
-                .rsplit_once('/')
-                .is_some_and(|(concept, _)| self.concepts.contains(concept))
     }
 
     /// `(select CALL)` of a query: the query and every query it reaches,
@@ -716,18 +713,6 @@ impl Expander {
             parts.push(apply("call", vec![call.clone()]));
         }
         for (index, collect) in body.collects.iter().enumerate() {
-            if self.missing(collect, &body) {
-                let source = self.about(&collect.condition, |this| this.source(collect))?;
-                parts.push(apply(
-                    COLLECT,
-                    vec![
-                        Syntax::Variable(collect.target.clone()),
-                        Syntax::Blank,
-                        source,
-                    ],
-                ));
-                continue;
-            }
             let keyed = if collect.call {
                 let callee = collect.condition.applies().unwrap_or_default();
                 // Collected through a call, an entry is an entry in some
@@ -822,86 +807,6 @@ impl Expander {
         }
         reached.push((name.to_string(), apply("query", parts)));
         Ok(())
-    }
-
-    /// What shows a query no document defines as its source: the
-    /// concept it is named under, applied to the call's entity with every
-    /// field, those the call names narrowed by what it gives:
-    /// `(missing CONCEPT ENTITY {label term …} [column…] RULE…)`.
-    fn source(&mut self, collect: &Collecting) -> Result<Syntax, Error> {
-        let name = collect.condition.applies().unwrap_or_default().to_string();
-        let concept = name
-            .rsplit_once('/')
-            .map(|(concept, _)| concept.to_string())
-            .unwrap_or_default();
-        let operand = collect.condition.operand().cloned().unwrap_or_default();
-        let entity = match operand.items.first() {
-            Some(entity @ (Syntax::Variable(_) | Syntax::Constant(_))) => entity.clone(),
-            _ => Syntax::Variable(crate::view::CALLED.into()),
-        };
-        // The concept the call's labels fit, `is:` aside, which is the
-        // query's own.
-        let labels: BTreeSet<String> = operand
-            .terms
-            .keys()
-            .filter(|label| *label != "is")
-            .cloned()
-            .collect();
-        // A view's source is one concept: two the call fits are refused.
-        // Every field of it is read, so it fits by the labels it names.
-        let declared = match self.fitting(&concept, &labels, true).as_slice() {
-            [] => None,
-            [one] => Some((*one).clone()),
-            several => return Err(Self::ambiguous(collect.condition.to_string(), several)),
-        };
-        let fields: Vec<String> = declared
-            .as_ref()
-            .map(|signature| signature.parameters.iter().cloned().collect())
-            .unwrap_or_default();
-        let entry = declared
-            .as_ref()
-            .and_then(|signature| self.entries.get(signature))
-            .cloned();
-        let mut terms = BTreeMap::new();
-        for label in &fields {
-            let term = match operand.terms.get(label) {
-                Some(term) if label != "is" => term.clone(),
-                _ => {
-                    // A field is `[source]` and its label, the entry's
-                    // key `[source-key]`: the one has `]` where the
-                    // other has `-`, so no label names the key.
-                    let value = Syntax::Variable(format!("[source]{label}"));
-                    if entry.as_ref() == Some(label) {
-                        Syntax::Map(vec![(Syntax::Variable("[source-key]".into()), value)])
-                    } else {
-                        value
-                    }
-                }
-            };
-            terms.insert(label.clone(), term);
-        }
-        let read = Syntax::Application(
-            Box::new(Syntax::Reference(concept.clone())),
-            Parameters {
-                items: vec![entity.clone()],
-                terms: terms.clone(),
-            },
-        );
-        let columns = variables([&read]);
-        let rules = self.reported(&columns, std::slice::from_ref(&read))?;
-        let mut parts = vec![
-            Syntax::Reference(concept),
-            entity,
-            Syntax::Map(
-                terms
-                    .into_iter()
-                    .map(|(label, term)| (Syntax::Reference(label), term))
-                    .collect(),
-            ),
-            Syntax::Tuple(columns.into_iter().map(Syntax::Variable).collect()),
-        ];
-        parts.extend(rules);
-        Ok(apply("missing", parts))
     }
 
     /// The primitive rules that report what `conditions` bind, a column a

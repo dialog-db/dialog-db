@@ -476,54 +476,6 @@ impl Maintainer {
                     };
                 values.insert(count.variable.clone(), Value::UnsignedInt(number.into()));
             }
-            // A query not found shows the concept applied to its entity
-            // with its fields, as the notation writes it.
-            for source in self
-                .plan
-                .sources
-                .iter()
-                .filter(|source| source.place == *at)
-            {
-                use crate::syntax::{Parameters, Syntax};
-                let filled = |term: &Syntax| -> Syntax {
-                    match term {
-                        Syntax::Variable(name) => values
-                            .get(name)
-                            .cloned()
-                            .map(Syntax::Constant)
-                            .unwrap_or_else(|| term.clone()),
-                        Syntax::Map(entries) => Syntax::Map(
-                            entries
-                                .iter()
-                                .map(|(key, value)| {
-                                    let fill = |part: &Syntax| match part {
-                                        Syntax::Variable(name) => values
-                                            .get(name)
-                                            .cloned()
-                                            .map(Syntax::Constant)
-                                            .unwrap_or_else(|| part.clone()),
-                                        other => other.clone(),
-                                    };
-                                    (fill(key), fill(value))
-                                })
-                                .collect(),
-                        ),
-                        other => other.clone(),
-                    }
-                };
-                let written = Syntax::Application(
-                    Box::new(Syntax::Reference(source.concept.clone())),
-                    Parameters {
-                        items: vec![filled(&source.entity)],
-                        terms: source
-                            .fields
-                            .iter()
-                            .map(|(label, term)| (label.clone(), filled(term)))
-                            .collect(),
-                    },
-                );
-                values.insert(source.text.clone(), Value::String(written.to_string()));
-            }
         }
         values
     }
@@ -972,7 +924,7 @@ impl Maintainer {
     }
 
     /// Every value the instance `chain` of `element` can show: its row's,
-    /// those of the instances above it, and the counts and sources it
+    /// those of the instances above it, and the counts it
     /// shows.
     pub(crate) fn values(&self, element: usize, chain: &Chain) -> BTreeMap<String, Value> {
         self.environment(element, chain, None)

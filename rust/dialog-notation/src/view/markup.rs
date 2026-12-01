@@ -5,10 +5,6 @@ use dialog_corpus::Value;
 use crate::Error;
 use crate::syntax::Syntax;
 
-/// The variable a view not found, shown as its source, names the entity
-/// it reads by where the call names none.
-pub const CALLED: &str = "[view-of]";
-
 /// A part of a template.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {

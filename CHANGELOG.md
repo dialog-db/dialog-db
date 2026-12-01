@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### Markup that collects a query no document defines is refused, not drawn as its source
+
+[Audit](design/views/audit.md), item 6. A view whose markup holds the
+whole of a read is refused where it is defined: a collect that calls no
+query, such as `(todo/missing _ list: ?l is: (distinct ?items))` with
+`?items` in the template. The refusal names the read and says that no
+document defines a query of that name, or that the name is a concept.
+Until now a query named under a declared concept and defined by no
+document was drawn as its source, `[:view-source "(todo todo:1 …)"]`, a
+path only views had. Read anywhere else, `todo/missing` is what it was:
+a derived attribute of `todo`.
+
+What this changes for you:
+
+- A view that collected an undefined query is refused at check with
+  `Error::Refused`, where it was drawn with a `view-source` element.
+- A view whose markup holds a concept's collected read is refused at
+  check with `Error::Refused`, where it was refused when compiled with
+  `Error::Unsupported`.
+- Removed: `Plan::sources`, `Source`, `Why::Source` and
+  `dialog_notation::CALLED`, and the `missing` form of the analyzed
+  tree.
+
+Why: a view is an ordinary query, and a read of an undefined name means
+what it means everywhere. That a view's markup cannot hold a read is
+said as a diagnostic.
+
 ### A renderer can turn a view's per-level changes into edits, and find where each lands
 
 [Plan](design/views/plan.md), step 4. A view's changes arrive per

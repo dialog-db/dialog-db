@@ -1378,78 +1378,25 @@ async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
     Ok(())
 }
 
-/// The source of a query not found names each field of the concept
-/// apart from an entry's key, whatever the fields are labelled: a field
-/// labelled `key` beside an entry is shown with its own value.
+/// A view whose markup collects a query no document defines is refused
+/// where it is defined, naming the read and the query: markup holds a
+/// query whose answer is markup. Until 2026-12-01 it was drawn as its
+/// source, `[:view-source "(todo todo:1 …)"]`, a path of views alone
+/// (`design/views/audit.md`, item 6). A read of `todo/missing` is
+/// otherwise what it is anywhere: a derived attribute of `todo`.
 #[dialog_common::test]
-async fn it_shows_a_field_labelled_key_beside_an_entry_apart_from_its_key() -> Result<()> {
-    let concepts = r#"
-        (concept (room ?r name: ?n)
-          (xyz.room/name of: ?r is: ?n as: :text cardinality: :one))
-        (concept (shelf ?s room: ?r key: ?k item: {?i ?b})
-          (xyz.shelf/room of: ?s is: ?r as: :entity cardinality: :one)
-          (xyz.shelf/key of: ?s is: ?k as: :text cardinality: :one)
-          (xyz.shelf.item/?i of: ?s is: ?b as: :entity cardinality: :many by: :position))"#;
-    let board = r#"
-        (query (room/board ?r is: ?board)
-          (room ?r name: ?name)
-          (shelf/missing _ room: ?r is: (distinct ?shelves))
-          (view ?board [:article [:h2 ?name] ?shelves]))"#;
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, concepts).await?;
-    write(
-        &mut notebook,
-        r#"(assert (room room:1 name: "Den"))
-           (assert (shelf shelf:1 room: room:1 key: "K1" item: {"A" book:a}))"#,
-    )
-    .await?;
-    let plan = plan_of(&[concepts, board], "(select (room/board ?r is: ?board))")?;
-    let mut shown = Driven::new(&notebook, plan, entity("room:1"), How::Subscribed).await?;
-    shown.step(&notebook).await?;
-    assert_eq!(
-        shown.tree.hiccup(),
-        r#"[:article [:h2 "Den"] [:view-source "(shelf shelf:1 item: {\"A\" book:a} key: \"K1\" room: room:1)"]]"#
-    );
-    Ok(())
-}
-
-/// A query named under a declared concept and defined by no document is
-/// shown as its source: the concept applied to the entity with its
-/// fields, narrowed by what the call gives. It follows a field.
-#[dialog_common::test]
-async fn it_shows_a_query_not_found_as_its_source() -> Result<()> {
+fn it_refuses_markup_that_collects_a_query_no_document_defines() {
     let board = r#"
         (query (list/board ?l is: ?board)
           (list ?l name: ?name)
           (todo/missing _ list: ?l is: (distinct ?items))
           (view ?board [:article [:h2 ?name] ?items]))"#;
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, CONCEPTS).await?;
-    write(
-        &mut notebook,
-        r#"(assert (list list:home name: "Home"))
-           (assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
-    )
-    .await?;
-    let plan = plan_of(&[CONCEPTS, board], "(select (list/board ?l is: ?board))")?;
-    let mut shown_of = Driven::new(&notebook, plan, entity("list:home"), How::Subscribed).await?;
-    shown_of.step(&notebook).await?;
-    assert_eq!(
-        shown_of.tree.hiccup(),
-        r#"[:article [:h2 "Home"] [:view-source "(todo todo:1 list: list:home state: :open title: \"Buy milk\")"]]"#
-    );
-    write(
-        &mut notebook,
-        r#"(assert (todo todo:1 list: list:home title: "Buy oat milk" state: :open))"#,
-    )
-    .await?;
-    let patches = shown_of.step(&notebook).await?;
+    let refused = refusal(&[CONCEPTS], board);
     assert!(
-        matches!(patches.as_slice(), [Patch::SetText { text, .. }]
-            if text == r#"(todo todo:1 list: list:home state: :open title: "Buy oat milk")"#),
-        "{patches:?}"
+        matches!(&refused, Error::Refused(said)
+            if said.contains("todo/missing") && said.contains("no document defines")),
+        "{refused:?}"
     );
-    Ok(())
 }
 
 /// A query whose answer is markup, asked with `select`, is rendered once
@@ -1531,7 +1478,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
          (select (list/x ?l is: ?x))",
     );
     assert!(
-        matches!(&whole, Error::Unsupported(why) if why.contains("the whole of a read")),
+        matches!(&whole, Error::Refused(why) if why.contains("the whole of a read")),
         "{whole:?}"
     );
     Ok(())

@@ -84,8 +84,6 @@ pub enum Why {
     Required,
     /// It is the read a query collects and counts.
     Counted,
-    /// It reads a query no document defines, as its source.
-    Source,
     /// It is a condition of a layer above, taken so that a row binds the
     /// key of an element above.
     Joined,
@@ -126,23 +124,6 @@ pub struct Count {
     pub place: usize,
 }
 
-/// A query no document defines, shown as its source: the concept it is
-/// named under applied to the entity with its fields, as the notation
-/// writes it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Source {
-    /// The place that shows it, a `view-source` element.
-    pub place: usize,
-    /// The variable its text is held under.
-    pub text: String,
-    /// The concept.
-    pub concept: String,
-    /// The entity, a variable or a value.
-    pub entity: Syntax,
-    /// Each field and its term.
-    pub fields: Vec<(String, Syntax)>,
-}
-
 /// A query whose answer is markup, laid out in layers: what a back end
 /// that maintains it walks.
 #[derive(Clone, Debug, PartialEq)]
@@ -179,11 +160,6 @@ pub struct Plan {
     pub counts: Vec<Count>,
     #[cfg(not(feature = "inspect"))]
     pub(crate) counts: Vec<Count>,
-    /// The queries not found, shown as their source.
-    #[cfg(feature = "inspect")]
-    pub sources: Vec<Source>,
-    #[cfg(not(feature = "inspect"))]
-    pub(crate) sources: Vec<Source>,
     /// The entity the question names, where it names one by its value:
     /// `(select (todo/row todo:1 is: ?row))`.
     pub given: Option<Value>,
@@ -211,9 +187,6 @@ pub struct FoldedCount {
     /// The field of a folded row that holds the count.
     pub field: String,
 }
-
-/// The tag a query not found, shown as its source, is wrapped in.
-pub const SOURCE_TAG: &str = "view-source";
 
 /// The relation a layer's rows are reported in.
 const LAYER: &str = crate::syntax::namespaced!("view.layer");
@@ -337,13 +310,6 @@ enum From {
     Rows(Vec<Syntax>),
     /// A query called.
     Call(Syntax),
-    /// A query no document defines.
-    Missing {
-        concept: String,
-        entity: Syntax,
-        fields: Vec<(String, Syntax)>,
-        premises: Vec<Syntax>,
-    },
 }
 
 /// A query, as its analyzed tree says it.
@@ -382,27 +348,6 @@ impl Defined {
                     let from = match (source.applies(), items(source)) {
                         (Some("rows"), [_, rules @ ..]) => From::Rows(premises(rules)?),
                         (Some("call"), [call]) => From::Call(call.clone()),
-                        (
-                            Some("missing"),
-                            [
-                                Syntax::Reference(concept),
-                                entity,
-                                Syntax::Map(fields),
-                                _,
-                                rules @ ..,
-                            ],
-                        ) => From::Missing {
-                            concept: concept.clone(),
-                            entity: entity.clone(),
-                            fields: fields
-                                .iter()
-                                .filter_map(|(label, term)| match label {
-                                    Syntax::Reference(label) => Some((label.clone(), term.clone())),
-                                    _ => None,
-                                })
-                                .collect(),
-                            premises: premises(rules)?,
-                        },
                         _ => return Err(malformed(source)),
                     };
                     defined.collects.push((target.clone(), item.clone(), from));
@@ -583,7 +528,6 @@ struct Builder<'a> {
     defined: &'a BTreeMap<String, Vec<Defined>>,
     specs: Vec<Spec>,
     counted: Vec<Counted>,
-    sources: Vec<(Vec<usize>, Source)>,
     fresh: usize,
 }
 
@@ -666,20 +610,6 @@ impl<'a> Builder<'a> {
             let from = match from {
                 From::Rows(premises) => From::Rows(premises.iter().map(rename).collect()),
                 From::Call(call) => From::Call(rename(call)),
-                From::Missing {
-                    concept,
-                    entity,
-                    fields,
-                    premises,
-                } => From::Missing {
-                    concept: concept.clone(),
-                    entity: rename(entity),
-                    fields: fields
-                        .iter()
-                        .map(|(label, term)| (label.clone(), rename(term)))
-                        .collect(),
-                    premises: premises.iter().map(rename).collect(),
-                },
             };
             collected.insert(
                 named(&rename(&Syntax::Variable(target.clone()))),
@@ -751,7 +681,6 @@ impl<'a> Builder<'a> {
             let child = match child {
                 Node::Variable(name) => match collected.get(&name) {
                     Some((item, From::Call(call))) => self.called(call, item, below, bound)?,
-                    Some((_, From::Missing { .. })) => self.missing(&name, collected, below)?,
                     Some((_, From::Rows(_))) => {
                         return Err(Error::Unsupported(format!(
                             "?{name} in markup is the whole of a read: markup holds the whole \
@@ -804,87 +733,6 @@ impl<'a> Builder<'a> {
         self.fresh += 1;
         let prefix = format!("[q{}]", self.fresh);
         self.instantiate(&name, defined, &prefix, &given, path, bound, false)
-    }
-
-    /// A query no document defines, shown as its source.
-    fn missing(
-        &mut self,
-        name: &str,
-        collected: &BTreeMap<String, (Syntax, From)>,
-        path: Vec<usize>,
-    ) -> Result<Node, Error> {
-        let Some((
-            _,
-            From::Missing {
-                concept,
-                entity,
-                fields,
-                premises,
-            },
-        )) = collected.get(name)
-        else {
-            return Err(Error::Unknown(name.to_string()));
-        };
-        self.fresh += 1;
-        let prefix = format!("[q{}]", self.fresh);
-        // Only the source's own variables are named apart: those of the
-        // query it stands in are bound above.
-        let own: BTreeSet<String> = premises
-            .iter()
-            .flat_map(|premise| {
-                let mut names = Vec::new();
-                premise.variables(&mut names);
-                names
-            })
-            .filter(|variable| variable.starts_with("[source") || variable == crate::view::CALLED)
-            .collect();
-        let given: BTreeMap<String, Syntax> = premises
-            .iter()
-            .flat_map(|premise| {
-                let mut names = Vec::new();
-                premise.variables(&mut names);
-                names
-            })
-            .filter(|variable| !own.contains(variable))
-            .map(|variable| (variable.clone(), Syntax::Variable(variable)))
-            .collect();
-        let named = |tree: &Syntax| renamed(tree, &prefix, &given);
-        let entity = named(entity);
-        let text = format!("{prefix}view-source");
-        let key = match &entity {
-            Syntax::Variable(variable) => vec![variable.clone()],
-            _ => Vec::new(),
-        };
-        self.specs.push(Spec {
-            path: path.clone(),
-            conditions: premises
-                .iter()
-                .map(|premise| Condition {
-                    premise: named(premise),
-                    why: Why::Source,
-                })
-                .collect(),
-            key,
-        });
-        self.sources.push((
-            path,
-            Source {
-                place: 0,
-                text: text.clone(),
-                concept: concept.clone(),
-                entity,
-                fields: fields
-                    .iter()
-                    .map(|(label, term)| (label.clone(), named(term)))
-                    .collect(),
-            },
-        ));
-        Ok(Node::Element(Element {
-            tag: SOURCE_TAG.into(),
-            attributes: Vec::new(),
-            events: Vec::new(),
-            children: vec![Node::Variable(text)],
-        }))
     }
 }
 
@@ -1037,7 +885,6 @@ impl Plan {
             defined: &defined,
             specs: Vec::new(),
             counted: Vec::new(),
-            sources: Vec::new(),
             fresh: 0,
         };
         let template = builder.instantiate(
@@ -1111,14 +958,7 @@ impl Plan {
                 place,
             });
         }
-        let sources = builder
-            .sources
-            .into_iter()
-            .filter_map(|(path, mut source)| {
-                source.place = elements.iter().position(|place| place.path == path)?;
-                Some(source)
-            })
-            .collect();
+
         let given = match call.operand().and_then(|operand| operand.items.first()) {
             Some(Syntax::Constant(value)) => Some(value.clone()),
             _ => None,
@@ -1133,7 +973,6 @@ impl Plan {
             elements,
             layers,
             counts,
-            sources,
         };
         plan.join();
         plan.rows();
@@ -1283,19 +1122,6 @@ impl Plan {
                 for name in place.key.iter().chain(&place.holds) {
                     if own.contains(name) {
                         add(name, &mut row);
-                    }
-                }
-            }
-            for source in &self.sources {
-                if self.elements[source.place].layer == index {
-                    for (_, term) in &source.fields {
-                        let mut names = Vec::new();
-                        term.variables(&mut names);
-                        for name in names {
-                            if own.contains(&name) {
-                                add(&name, &mut row);
-                            }
-                        }
                     }
                 }
             }
