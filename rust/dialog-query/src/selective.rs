@@ -204,7 +204,7 @@ impl<'de> Deserialize<'de> for Selective {
 
 /// A selective aggregator with the values its attribute lists, least
 /// first: what a read of a cell needs to elect one of its claims.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ranking {
     /// The aggregator.
     pub aggregate: Selective,

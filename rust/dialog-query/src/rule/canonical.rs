@@ -117,29 +117,30 @@ struct Rule<'a> {
     atoms: Vec<Atom>,
 }
 
+/// Refuses a head field named `this`: the entity is `this` in every rule
+/// and is never renamed, so a field of that name would be the entity.
+/// Asked by [`canonicalize`], and as a rule compiles whose spelling is
+/// deferred, so such a rule is refused as every other is.
+pub(crate) fn reserved(conclusion: &ConceptDescriptor) -> Result<(), TypeError> {
+    match conclusion.with().keys().find(|name| *name == "this") {
+        Some(field) => Err(TypeError::ReservedField {
+            field: field.to_string(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// The canonical spelling of a rule concluding `conclusion` from
-/// `premises` and `reduce`. `None` for a body the formal notation
-/// cannot express (one reading an attribute through a raw scan, as a
-/// concept's implicit rule does): such a rule has no encoding, hence
-/// no identity, and keeps the spelling it was given.
+/// `premises` and `reduce`. Every premise a rule compiles with has a
+/// wire form, a direct attribute read included (`rule::invariants` pins
+/// it over every position and kind), so a premise without one is refused
+/// rather than leaving the rule without a spelling.
 pub(crate) fn canonicalize(
     conclusion: &ConceptDescriptor,
     premises: &[Premise],
     reduce: &[(String, ReduceSpec)],
-) -> Result<Option<Canonical>, TypeError> {
-    // The entity is `this` in every rule and is never renamed, so a
-    // field of that name would be the entity.
-    if let Some(field) = conclusion.with().keys().find(|name| *name == "this") {
-        return Err(TypeError::ReservedField {
-            field: field.to_string(),
-        });
-    }
-    // A body reading an attribute through a raw scan, as a concept's
-    // implicit rule does, has no encoding (see `encode_premise`): it keeps
-    // the spelling it was given, and nothing below is worth building.
-    if premises.iter().any(unencodable) {
-        return Ok(None);
-    }
+) -> Result<Canonical, TypeError> {
+    reserved(conclusion)?;
     // A body variable used once matches what a blank matches and binds
     // nothing anything else reads, so it is spelled as one. Most rules
     // have none, and keep their premises and their variables as given.
@@ -200,9 +201,9 @@ pub(crate) fn canonicalize(
     let mut atoms = Vec::with_capacity(premises.len() + reduce.len() + fields.len());
     let holed = rename_premises(premises, &holes)?;
     for (premise, shape) in premises.iter().zip(&holed) {
-        let Some(shape) = encode_premise(shape) else {
-            return Ok(None);
-        };
+        let shape = encode_premise(shape).ok_or_else(|| TypeError::TypeInference {
+            reason: format!("a premise with no wire form: {premise}"),
+        })?;
         // A variable inside a map or a list of terms occurs
         // in the premise as any other does, at its place in the
         // pattern.
@@ -289,11 +290,11 @@ pub(crate) fn canonicalize(
             )
         })
         .collect();
-    Ok(Some(Canonical {
+    Ok(Canonical {
         premises,
         reduce,
         identity,
-    }))
+    })
 }
 
 /// The variables other than `this` that a rule concluding
@@ -337,13 +338,43 @@ fn once_used(
         })
     };
     let in_reduce = |name: &str| reduce.iter().any(|(_, spec)| spec.of.name() == Some(name));
+    // A concept premise drops an optional field it binds to a blank (see
+    // `ConceptQuery::narrowed`), so blanking a variable there would spell
+    // another rule: one that does not read the field. Such a variable
+    // keeps its name.
+    let on_optional = on_optional_fields(premises);
     named
         .iter()
         .zip(uses)
         .filter(|(name, uses)| {
-            *uses == 1 && name.as_str() != "this" && !in_head(name) && !in_reduce(name)
+            *uses == 1
+                && name.as_str() != "this"
+                && !in_head(name)
+                && !in_reduce(name)
+                && !on_optional.contains(name.as_str())
         })
         .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// The variables a concept premise binds to one of its concept's optional
+/// fields, asserted or under `unless`.
+fn on_optional_fields(premises: &[Premise]) -> BTreeSet<&str> {
+    premises
+        .iter()
+        .filter_map(|premise| match premise {
+            Premise::Assert(Proposition::Concept(query))
+            | Premise::Unless(Negation(Proposition::Concept(query))) => Some(query),
+            _ => None,
+        })
+        .flat_map(|query| {
+            query
+                .predicate
+                .with()
+                .iter()
+                .filter(|(_, field)| field.is_optional())
+                .filter_map(|(field, _)| query.terms.get(field).and_then(Term::name))
+        })
         .collect()
 }
 
@@ -640,21 +671,6 @@ fn without_descriptions(premise: &Premise) -> Premise {
 /// premise and of nothing else, and that orders it and tells it apart
 /// here. Its polarity is tagged apart from an encoded premise's, so the
 /// two never read as one another.
-/// Whether `premise` reads an attribute through a raw scan, which the
-/// formal notation cannot express: [`encode_premise`] gives it no
-/// encoding.
-fn unencodable(premise: &Premise) -> bool {
-    let proposition = match premise {
-        Premise::Assert(proposition) => proposition,
-        Premise::Unless(negation) => &negation.0,
-    };
-    !pattern::holds_shape(proposition)
-        && matches!(
-            proposition,
-            Proposition::Attribute(_) | Proposition::OptionalAttribute(_)
-        )
-}
-
 fn encode_premise(premise: &Premise) -> Option<Vec<u8>> {
     let (tag, proposition) = match premise {
         Premise::Assert(proposition) => (0u8, proposition),
