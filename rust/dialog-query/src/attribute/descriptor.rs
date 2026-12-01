@@ -1288,6 +1288,122 @@ mod tests {
             "should reject non-string cardinality value"
         );
     }
+
+    /// The keys a derived struct reads, as its `Deserialize` names them to
+    /// the decoder. A struct read through a map, as a flattened one is,
+    /// names none.
+    fn keys_read<'de, T: Deserialize<'de>>() -> Option<&'static [&'static str]> {
+        use serde::de::{Deserializer, Error as _, Visitor, value::Error};
+
+        struct Keys(Option<&'static [&'static str]>);
+
+        impl<'de> Deserializer<'de> for &mut Keys {
+            type Error = Error;
+
+            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Error> {
+                Err(Error::custom("not a struct"))
+            }
+
+            fn deserialize_struct<V: Visitor<'de>>(
+                self,
+                _: &'static str,
+                fields: &'static [&'static str],
+                _: V,
+            ) -> Result<V::Value, Error> {
+                self.0 = Some(fields);
+                Err(Error::custom("keys read"))
+            }
+
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map enum identifier ignored_any
+            }
+        }
+
+        let mut keys = Keys(None);
+        let _ = T::deserialize(&mut keys);
+        keys.0
+    }
+
+    /// A concept field reads its attribute's keys beside its own, in one
+    /// struct of its own, so every key the attribute reads is one the
+    /// field reads: a key the attribute learns and the field does not
+    /// would be skipped in a field, and a body in a format this release
+    /// writes refused for it.
+    #[dialog_common::test]
+    fn a_field_reads_every_key_its_attribute_reads() {
+        let attribute = keys_read::<AttributeDescriptor>().expect("an attribute is a struct");
+        let field = keys_read::<ConceptFieldDescriptor>().expect("a field is a struct");
+        for key in attribute {
+            assert!(field.contains(key), "a field does not read `{key}`");
+        }
+    }
+
+    /// An attribute with every key it writes reads back the same as a
+    /// concept field, through JSON and through dag-cbor, and the field
+    /// writes each of those keys as the attribute does.
+    #[dialog_common::test]
+    fn a_field_keeps_every_key_its_attribute_writes() {
+        let described = AttributeDescriptor::new(
+            the!("job/status"),
+            "where the job is",
+            Cardinality::Many,
+            Some(Type::String),
+        )
+        .in_layer(Term::var("at"));
+        let listed = ranked(
+            vec![Value::String("open".into()), Value::String("done".into())],
+            Type::String,
+        )
+        .in_layer(Term::from(
+            Entity::try_from("did:key:zlayer".to_string()).expect("an entity"),
+        ));
+        for attribute in [described, listed] {
+            let field = ConceptFieldDescriptor::required(attribute.clone());
+
+            let bare = serde_json::to_value(&attribute).expect("an attribute writes");
+            let written = serde_json::to_value(&field).expect("a field writes");
+            for (key, value) in bare.as_object().expect("an attribute is a map") {
+                if key != "cardinality" {
+                    assert_eq!(written.get(key), Some(value), "a field writes `{key}`");
+                }
+            }
+
+            let read: ConceptFieldDescriptor =
+                serde_json::from_value(written).expect("a field reads");
+            assert_eq!(read, field);
+            let read: ConceptFieldDescriptor = serde_ipld_dagcbor::from_slice(
+                &serde_ipld_dagcbor::to_vec(&field).expect("a field encodes"),
+            )
+            .expect("a field decodes");
+            assert_eq!(read, field);
+        }
+    }
+
+    /// The keys an attribute reads only to refuse, `select` and a list of
+    /// relations under `the`, are refused in a concept field as they are
+    /// alone, by the same reason.
+    #[dialog_common::test]
+    fn a_field_refuses_what_its_attribute_refuses() {
+        for (spelled, reason) in [
+            (
+                serde_json::json!({ "the": "job/status", "select": "all" }),
+                PICK_REFUSED,
+            ),
+            (
+                serde_json::json!({ "the": ["user/email", "user/phone"] }),
+                CHAIN_REFUSED,
+            ),
+        ] {
+            let alone = serde_json::from_value::<AttributeDescriptor>(spelled.clone())
+                .expect_err("refused alone");
+            let field = serde_json::from_value::<ConceptFieldDescriptor>(spelled)
+                .expect_err("refused in a field");
+            assert!(alone.to_string().contains(reason), "{alone}");
+            assert!(field.to_string().contains(reason), "{field}");
+        }
+    }
 }
 
 #[cfg(test)]
