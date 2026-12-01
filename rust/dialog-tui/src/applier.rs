@@ -10,6 +10,7 @@ use dialog_notation::view::mount::Edit;
 use crate::layout::{self, Element, Rect};
 use crate::retained::{ApplyError, Retained};
 use crate::theme::Theme;
+use crate::{input::InputFrame, semantic::HiccupView};
 
 /// The static-notation side of terminal rendering.
 ///
@@ -65,5 +66,14 @@ where
     pub fn draw(&self, buffer: &mut ratatui::buffer::Buffer, viewport: Rect, theme: &Theme) {
         let laid = layout::layout(&self.scene(), viewport);
         crate::paint::draw_in(buffer, &laid, viewport, theme);
+    }
+}
+
+impl TerminalMount<HiccupView> {
+    /// Lay out the current terminal view for drawing and routing input.
+    pub fn input_frame(&self, viewport: Rect) -> InputFrame {
+        let mut controls = Vec::new();
+        let scene = self.view.interactive_scene(&self.retained, &mut controls);
+        InputFrame::new(layout::layout(&scene, viewport), viewport, controls)
     }
 }

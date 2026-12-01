@@ -10,6 +10,7 @@ use dialog_notation::view::places::{Places, Repeat};
 use dialog_notation::view::{Attribute, Element as MarkupElement, Node, Piece, text};
 use thiserror::Error;
 
+use crate::input::Control;
 use crate::layout::{Element, Emphasis, Kind, Length, Style};
 use crate::mount::{Holes, Step};
 use crate::policy::TUI;
@@ -42,8 +43,14 @@ impl HiccupView {
         self.places.get(&chain.id, path.len() - 1)
     }
 
-    fn row(&self, repeat: &Repeat, row: crate::Row<'_>, rows: &Retained) -> Element {
-        self.instance(&repeat.markup, &mut Vec::new(), repeat, row, rows)
+    fn row(
+        &self,
+        repeat: &Repeat,
+        row: crate::Row<'_>,
+        rows: &Retained,
+        controls: &mut Vec<Control>,
+    ) -> Element {
+        self.instance(&repeat.markup, &mut Vec::new(), repeat, row, rows, controls)
     }
 
     fn instance(
@@ -53,7 +60,14 @@ impl HiccupView {
         repeat: &Repeat,
         row: crate::Row<'_>,
         rows: &Retained,
+        controls: &mut Vec<Control>,
     ) -> Element {
+        // Reserve in source order so control indices describe Tab order.
+        let marker = Control::of(&markup.events, row, place).map(|control| {
+            let index = controls.len();
+            controls.push(control);
+            index
+        });
         let mut children = Vec::new();
         for (index, child) in markup.children.iter().enumerate() {
             let nested = repeat
@@ -68,30 +82,42 @@ impl HiccupView {
                             self.repeat(child.path)
                                 .is_some_and(|repeat| repeat.place == nested.place)
                         })
-                        .map(|child| self.row(nested, child, rows)),
+                        .map(|child| self.row(nested, child, rows, controls)),
                 );
             } else if let Node::Element(element) = child {
                 place.push(index);
-                children.push(self.instance(element, place, repeat, row, rows));
+                children.push(self.instance(element, place, repeat, row, rows, controls));
                 place.pop();
             } else {
                 children.push(lower(child, row.holes));
             }
         }
-        lower_element(markup, children, row.holes)
+        let mut element = lower_element(markup, children, row.holes);
+        element.interaction = marker;
+        element
+    }
+    pub(crate) fn interactive_scene(
+        &self,
+        rows: &Retained,
+        controls: &mut Vec<Control>,
+    ) -> Element {
+        let roots = rows
+            .children(&[])
+            .filter_map(|row| {
+                let repeat = self.repeat(row.path)?;
+                repeat
+                    .within
+                    .is_none()
+                    .then(|| self.row(repeat, row, rows, controls))
+            })
+            .collect();
+        Element::column(roots).width(Length::Fill(1))
     }
 }
 
 impl View for HiccupView {
     fn scene(&self, rows: &Retained) -> Element {
-        let roots = rows
-            .children(&[])
-            .filter_map(|row| {
-                let repeat = self.repeat(row.path)?;
-                repeat.within.is_none().then(|| self.row(repeat, row, rows))
-            })
-            .collect();
-        Element::column(roots).width(Length::Fill(1))
+        self.interactive_scene(rows, &mut Vec::new())
     }
 }
 

@@ -9,6 +9,12 @@ license.workspace = true
 [lib]
 crate-type = ["rlib"]
 
+[features]
+native-input = ["dep:crossterm"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+crossterm = { version = "0.28", optional = true }
+
 # The mount layer and its edits need no repository.
 [dependencies]
 dialog-corpus = { path = "../dialog-corpus" }

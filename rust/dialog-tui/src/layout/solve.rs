@@ -417,6 +417,7 @@ fn collect(
     children.sort_by_key(|(index, _)| *index);
 
     Laid {
+        interaction: element.interaction,
         rect,
         kind: element.kind.clone(),
         style: element.style.clone(),

@@ -2186,6 +2186,7 @@ name = "dialog-tui"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "crossterm",
  "dialog-common",
  "dialog-corpus",
  "dialog-html",

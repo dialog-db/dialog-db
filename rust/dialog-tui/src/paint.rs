@@ -228,7 +228,7 @@ fn put(buffer: &mut Buffer, x: u16, y: u16, symbol: char, style: TermStyle) {
 }
 
 /// The content box: the element's rect less its border and padding.
-fn inset(rect: TermRect, style: &crate::layout::Style) -> TermRect {
+pub(crate) fn inset(rect: TermRect, style: &crate::layout::Style) -> TermRect {
     let border = u16::from(style.border);
     let left = style.pad.left.saturating_add(border);
     let top = style.pad.top.saturating_add(border);
@@ -242,7 +242,7 @@ fn inset(rect: TermRect, style: &crate::layout::Style) -> TermRect {
     )
 }
 
-fn term_rect(rect: Rect) -> TermRect {
+pub(crate) fn term_rect(rect: Rect) -> TermRect {
     TermRect::new(rect.x, rect.y, rect.width, rect.height)
 }
 

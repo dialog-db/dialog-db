@@ -92,6 +92,7 @@ pub struct Element {
     pub attrs: BTreeMap<String, String>,
     /// Child nodes. Always empty for the text kinds.
     pub children: Vec<Element>,
+    pub(crate) interaction: Option<usize>,
 }
 
 impl Element {
@@ -102,6 +103,7 @@ impl Element {
             style: Style::default(),
             attrs: BTreeMap::new(),
             children: Vec::new(),
+            interaction: None,
         }
     }
 
@@ -174,6 +176,7 @@ pub struct Laid {
     pub lines: Vec<String>,
     /// Laid-out children.
     pub children: Vec<Laid>,
+    pub(crate) interaction: Option<usize>,
 }
 
 /// Lay `root` out inside `viewport` and return the resolved tree.

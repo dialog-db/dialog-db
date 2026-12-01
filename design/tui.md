@@ -1,7 +1,8 @@
 # A view renders in a terminal from the same edits the DOM gets
 
-**Phase: Building.** `rust/dialog-tui` applies live view edits and paints
-terminal cells. Input and the host process boundary remain open.
+**Phase: Building.** `rust/dialog-tui` applies live view edits, paints
+terminal cells and routes terminal input. The host process boundary and
+branch-wide discovery remain open.
 
 ## Description
 
@@ -93,14 +94,14 @@ Dialog notation supplies the template and mount edits.
 
 ## What is open
 
-- **View discovery.** A caller can ask a known query for its display. Listing
-  the queries available for a concept is separate work.
+- **Branch-wide view discovery.** A host can discover from the notation
+  documents it has loaded. Listing every view of a concept on a branch
+  depends on definitions being stored as facts. An association for views
+  that directly read several concepts is still open.
 - **A component the renderer does not know.** `dialog-tui` shows its
   children today. Not put to the maintainer.
-- **Input.** How keys and the mouse become `view:` events, and what holds
-  focus and the text cursor. The DOM applier's acceptance is "move an
-  input without losing its value or selection"; a terminal's equivalent
-  is not stated.
+- **Text editing.** The host can receive printable keys. A text control
+  with its own draft, cursor and selection is still open.
 - **Where it runs.** In the process that holds the stack, or in another
   process reading the `view:` channel.
 
@@ -114,11 +115,30 @@ attribute names. The painter skips any grapheme containing a control
 character before writing a cell, including ESC, BEL, and C1 controls from
 live holes. Paragraph newlines affect layout.
 
-For an interactive host, start with a semantic `scroll` event carrying the
-viewport identity and direction. The rule derived from the binding updates
-the session window. A future focusable control can expose `activate` while
-its host maps Enter or a click to it. These are proposed event names and
-payloads. This crate currently paints views without handling input.
+`TerminalMount::input_frame` lays out the same view for drawing and hit
+testing. `InputState` keeps focus by row ID and template element path.
+Tab and Shift-Tab traverse visible controls. Enter, Space and a primary
+click can emit `activate`. Arrow keys, Page Up, Page Down and the wheel
+can emit `scroll` with `.direction` and `.lines`. An unhandled key can
+emit `key` with `.key` and, for a printable character, `.text`. Only
+authored `:on/activate`, `:on/scroll` and `:on/key` bindings emit events.
+A host can translate Crossterm events with the `native-input` feature.
+
+`ViewEvent::changes` encodes the event on `view:`. Its binding name and
+kind are `view.terminal/binding` and `view.terminal/kind`. Projected
+fields are under `view.terminal.arg`. The host sends them through the
+channel and dispatches the stack. The application supplies the rule from
+the event to its `control:` command. The live test exercises that boundary
+for click and wheel actions.
+
+## Select a terminal view
+
+`discovery::Catalog::read` scans the host's loaded notation documents.
+It lists queries with terminal or variable-display markup and associates
+a query with a concept when exactly one declared concept directly reads
+its subject. `choose` returns the single matching query name or the names
+the host can offer as a choice. `plan` checks the chosen query with
+`display: :tui` and the host's supplied entity and parameters.
 
 ## First slice
 

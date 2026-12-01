@@ -1,12 +1,14 @@
 //! A stand-alone terminal query over the notation's paged to-do fixture.
 
 use anyhow::{Context, Result, ensure};
-use dialog_corpus::Value;
+use dialog_corpus::{Changes, Value};
 use dialog_notation::live::Live;
 use dialog_notation::view::places::Places;
 use dialog_notation::{Analyzer, Plan, Step, apply, check, compile_with, parse};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_tui::TerminalMount;
+use dialog_tui::discovery::{Catalog, DiscoveryError};
+use dialog_tui::input::{Input, InputState};
 use dialog_tui::layout::Rect;
 use dialog_tui::mount::Mount;
 use dialog_tui::semantic::HiccupView;
@@ -21,17 +23,39 @@ const LISTS: &str = include_str!("../../dialog-notation/tests/fixtures/paged-que
 // The to-do view is collected by an ordinary query. The renderer receives
 // its placement and values without resolving list item names itself.
 const VIEWS: &str = r#"
+    (concept (terminal/open todo: ?t)
+      (cmd.terminal.open/todo of: ?event is: ?t as: :entity in: :control cardinality: :one))
+    (concept (terminal/key todo: ?t key: ?key)
+      (cmd.terminal.key/todo of: ?event is: ?t as: :entity in: :control cardinality: :one)
+      (cmd.terminal.key/key of: ?event is: ?key as: :text in: :control cardinality: :one))
+    (concept (terminal/scroll window: ?w direction: ?d)
+      (cmd.terminal.scroll/window of: ?event is: ?w as: :entity in: :control cardinality: :one)
+      (cmd.terminal.scroll/direction of: ?event is: ?d as: :text in: :control cardinality: :one))
+    (concept (terminal/activation ?event todo: ?t binding: ?binding)
+      (view.terminal.arg/todo of: ?event is: ?t as: :entity in: :view cardinality: :one)
+      (view.terminal/binding of: ?event is: ?binding as: :text in: :view cardinality: :one))
+    (concept (terminal/scroll-event ?event window: ?w direction: ?d binding: ?binding)
+      (view.terminal.arg/window of: ?event is: ?w as: :entity in: :view cardinality: :one)
+      (view.terminal.arg/direction of: ?event is: ?d as: :text in: :view cardinality: :one)
+      (view.terminal/binding of: ?event is: ?binding as: :text in: :view cardinality: :one))
+    (rule (assert (terminal/open todo: ?t))
+      (terminal/activation ?event todo: ?t binding: "terminal/open"))
+    (rule (assert (terminal/scroll window: ?w direction: ?d))
+      (terminal/scroll-event ?event window: ?w direction: ?d binding: "terminal/scroll"))
     (query (terminal/todo-row ?t is: {?k ?row} display: :tui window: ?w)
       (window ?w list: ?l from: ?lo to: ?hi)
       (list/item ?t list: ?l key: ?k view: "todo/row")
       (todo ?t title: ?title)
       (<= ?lo : ?k)
       (< ?k : ?hi)
-      (view ?row [:line ?title]))
+      (view ?row [:line {:on/activate (terminal/open todo: ?t)
+                         :on/key (terminal/key todo: ?t key: .key)} ?title]))
     (query (terminal/page ?w is: ?page display: :tui)
       (window ?w list: ?l ...)
       (terminal/todo-row _ window: ?w is: (distinct ?rows) display: :tui)
-      (view ?page [:column [:line "To do"] [:numbered-list ?rows] [:line "End"]]))"#;
+      (view ?page [:column {:data-list ?l
+                           :on/scroll (terminal/scroll window: ?w direction: .direction)}
+                   [:line "To do"] [:numbered-list ?rows] [:line "End"]]))"#;
 
 fn plan_of(text: &str) -> Result<Plan> {
     let policies = dialog_html::policies().with("tui", dialog_tui::Terminal);
@@ -67,6 +91,37 @@ fn it_refuses_a_plan_checked_for_html() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn it_lists_terminal_queries_by_concept_and_reports_ambiguity() -> Result<()> {
+    let other = r#"(query (terminal/another ?t is: ?row display: :tui)
+        (todo ?t title: ?title)
+        (view ?row [:line ?title]))
+      (query (terminal/simple ?t is: ?row display: :tui)
+        (todo ?t title: ?title)
+        (view ?row [:line ?title]))"#;
+    let catalog = Catalog::read(&[PAGED, LISTS, VIEWS, other])?;
+    assert_eq!(catalog.choose(Some("window"), None)?, "terminal/page");
+    assert_eq!(
+        catalog.choose(Some("todo"), Some("terminal/another"))?,
+        "terminal/another"
+    );
+    assert!(
+        matches!(catalog.choose(Some("todo"), None), Err(DiscoveryError::Ambiguous(names))
+        if names == ["terminal/another", "terminal/simple"])
+    );
+    assert!(
+        catalog
+            .views()
+            .iter()
+            .any(|entry| entry.name == "terminal/todo-row" && entry.concept.is_none())
+    );
+    assert!(matches!(
+        catalog.choose(None, Some("list/page")),
+        Err(DiscoveryError::Missing { .. })
+    ));
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_draws_live_window_changes_and_keeps_the_row_still_visible() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -77,7 +132,15 @@ async fn it_draws_live_window_changes_and_keeps_the_row_still_visible() -> Resul
     let views = format!("{PAGED}\n{LISTS}\n{VIEWS}");
     let checked = check(&mut analyzer, &views);
     let applied = apply(&branch, &checked, &operator).await?;
-    ensure!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
+    // The host observes the control commands instead of installing providers.
+    ensure!(
+        applied
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.refusal.is_none()),
+        "{:?}",
+        applied.diagnostics
+    );
     let checked = check(
         &mut analyzer,
         r#"
@@ -90,13 +153,19 @@ async fn it_draws_live_window_changes_and_keeps_the_row_still_visible() -> Resul
     let applied = apply(&branch, &checked, &operator).await?;
     ensure!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
 
-    let plan = plan_of(&format!(
-        "{views}\n(select (terminal/page ?w is: ?page display: :tui))"
-    ))?;
+    let catalog = Catalog::read(&[PAGED, LISTS, VIEWS])?;
+    let view = catalog.choose(Some("window"), None)?;
+    let plan = catalog.plan(
+        view,
+        Some(entity("window:1")?),
+        Default::default(),
+        dialog_html::policies(),
+    )?;
     let places = Places::of(&plan)?;
     let mut mount = Mount::new(places.chains().to_vec())?;
     let mut terminal = TerminalMount::new(HiccupView::new(places)?);
-    let mut watched = Live::new(branch.clone()).watch(plan, Some(entity("window:1")?))?;
+    let given = plan.given.clone();
+    let mut watched = Live::new(branch.clone()).watch(plan, given)?;
     terminal.apply(&mount.apply(watched.frame(&operator).await?)?)?;
     let theme = Theme::new(Capability::None);
     let viewport = Rect::new(0, 0, 16, 4);
@@ -115,6 +184,73 @@ async fn it_draws_live_window_changes_and_keeps_the_row_still_visible() -> Resul
         })
         .context("c should be visible")?;
     let (path, id) = (c.path.to_vec(), c.id);
+    let mut input = InputState::default();
+    let frame = terminal.input_frame(viewport);
+    assert!(
+        input
+            .handle(&frame, Input::Traverse { backwards: false })
+            .is_empty()
+    );
+    let first = input.handle(&frame, key("enter", None));
+    assert_eq!(first[0].fields["todo"], entity("todo:z")?);
+    let clicked = input.handle(&frame, Input::Click { x: 3, y: 2 });
+    let [clicked] = clicked.as_slice() else {
+        anyhow::bail!("click should activate c");
+    };
+    assert_eq!(clicked.fields["todo"], entity("todo:y")?);
+    assert_eq!(clicked.row, id);
+    let typed = input.handle(&frame, key("x", Some('x')));
+    assert_eq!(typed[0].fields["key"], Value::String("x".into()));
+    let wheel = input.handle(
+        &frame,
+        Input::Wheel {
+            x: 3,
+            y: 2,
+            lines: 1,
+        },
+    );
+    assert_eq!(wheel[0].fields["direction"], Value::String("down".into()));
+    let arrow = input.handle(&frame, key("up", None));
+    assert_eq!(arrow[0].fields["direction"], Value::String("up".into()));
+    assert!(
+        input
+            .handle(
+                &frame,
+                Input::Wheel {
+                    x: 17,
+                    y: 2,
+                    lines: 1
+                }
+            )
+            .is_empty()
+    );
+
+    let stack = branch.stack().perform(&operator).await?;
+    let channel = stack.channel(&"view:".parse()?)?;
+    let mut commands = stack
+        .arrivals_rows(&"control:".parse()?)
+        .context("no control channel")?;
+    let before = branch.revision();
+    channel.send_changes(clicked.changes("screen:todos".parse()?, "event:click".parse()?)?);
+    stack.assert(Changes::new()).perform(&operator).await?;
+    assert!(
+        commands
+            .rows()
+            .iter()
+            .any(|fact| fact.the.to_string() == "cmd.terminal.open/todo"
+                && Some(&fact.is) == todo.as_ref())
+    );
+    assert_eq!(branch.revision(), before);
+
+    let [scroll] = wheel.as_slice() else {
+        anyhow::bail!("wheel should issue one scroll");
+    };
+    channel.send_changes(scroll.changes("screen:todos".parse()?, "event:wheel".parse()?)?);
+    stack.assert(Changes::new()).perform(&operator).await?;
+    assert!(commands.rows().iter().any(|fact| fact.the.to_string()
+        == "cmd.terminal.scroll/direction"
+        && fact.is == Value::String("down".into())));
+    assert_eq!(branch.revision(), before);
 
     let checked = check(
         &mut analyzer,
@@ -135,5 +271,14 @@ async fn it_draws_live_window_changes_and_keeps_the_row_still_visible() -> Resul
             .id,
         id
     );
+    let activated = input.handle(&terminal.input_frame(viewport), key("enter", None));
+    assert_eq!(activated[0].row, id);
     Ok(())
+}
+
+fn key(code: &str, text: Option<char>) -> Input {
+    Input::Key {
+        code: code.into(),
+        text,
+    }
 }
