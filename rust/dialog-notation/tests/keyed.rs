@@ -388,7 +388,11 @@ async fn it_refuses_a_rule_concluding_an_integer_key() -> Result<()> {
         );
     }
     assert_eq!(
-        report(&mut notebook, "(select (list/item list:x key: ?k item: ?i))").await?,
+        report(
+            &mut notebook,
+            "(select (list/item list:x key: ?k item: ?i))"
+        )
+        .await?,
         Vec::<String>::new(),
         "no rule was installed and nothing was written"
     );

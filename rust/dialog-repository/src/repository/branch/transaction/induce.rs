@@ -1832,8 +1832,19 @@ fn written_heads(
                 Some(attribute) => attribute,
                 None => {
                     let key = Term::<Any>::var(The::key_operand(name));
-                    let Ok(Binding::Present(Value::String(key))) = matched.lookup(&key) else {
-                        continue;
+                    let key = match matched.lookup(&key) {
+                        Ok(Binding::Present(Value::String(key))) => key,
+                        // A key of no text type names no attribute: the
+                        // entry is refused, never dropped unsaid.
+                        Ok(Binding::Present(other)) => {
+                            return Err(CommitError::Induction(format!(
+                                "head field {name}: its key is {other:?}, and a key is text, \
+                                 the name half of the attribute the entry is written under"
+                            )));
+                        }
+                        // A head that leaves the key unbound concludes no
+                        // entry, as an unbound field concludes no value.
+                        _ => continue,
                     };
                     relation.entry(&key).map_err(|error| {
                         CommitError::Induction(format!("head field {name}: {error}"))
@@ -5129,7 +5140,11 @@ mod tests {
                     .of(item.clone())
                     .is(list.clone()),
             )
-            .assert(dialog_query::the!("todo.item/index").of(item.clone()).is(7u32))
+            .assert(
+                dialog_query::the!("todo.item/index")
+                    .of(item.clone())
+                    .is(7u32),
+            )
             .commit()
             .publish()
             .perform(&operator)

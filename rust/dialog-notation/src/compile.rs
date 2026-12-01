@@ -2370,8 +2370,50 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
                 named.join(", ")
             ))
         }
+        // A key the body binds to a value of no text type: the key's
+        // operand, `block/key`, is named by what was written for it.
+        dialog_query::error::TypeError::HeadField {
+            field, inferred, ..
+        } if field.ends_with("/key") => {
+            let inferred = inferred
+                .primitive_part()
+                .iter()
+                .map(type_word)
+                .collect::<Vec<_>>()
+                .join(" or ");
+            let written = read.fields.iter().find_map(|cell| match &cell.key {
+                Some((term, _)) if format!("{}/key", cell.label) == field => Some(term),
+                _ => None,
+            });
+            let written = match written {
+                Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!("?{name}"),
+                _ => "the key".to_string(),
+            };
+            Error::Refused(format!(
+                "{written} is the key: of {}, and its premises bind it to {inferred}; a key is a \
+                 name, text, `\"N1\"`, so the rule would conclude nothing: bind the key from text",
+                read.written.as_deref().unwrap_or(&read.domain)
+            ))
+        }
         error => refused("the rule", error),
     }
+}
+
+/// The word a document writes a value's type by, `(:integer ?x)`.
+fn type_word(kind: dialog_query::corpus::Type) -> String {
+    use dialog_query::corpus::Type;
+    let word = match kind {
+        Type::String => "text",
+        Type::UnsignedInt => "natural",
+        Type::SignedInt => "integer",
+        Type::Float => "float",
+        Type::Boolean => "boolean",
+        Type::Entity => "entity",
+        Type::Bytes => "bytes",
+        Type::Symbol => "symbol",
+        other => return format!("{other:?}").to_lowercase(),
+    };
+    word.to_string()
 }
 
 fn deduce(rule: &Rule, read: &Read) -> Result<Step, Error> {
