@@ -6126,8 +6126,14 @@ mod transient_pattern_tests {
             "payload".into(),
             Pattern::Map(
                 MapPattern::new([
-                    (Value::Symbol(title), Pattern::Term(Term::var("heading"))),
-                    (Value::Symbol(meta), Pattern::Term(Term::Constant(empty))),
+                    (
+                        Value::Symbol(title.into()),
+                        Pattern::Term(Term::var("heading")),
+                    ),
+                    (
+                        Value::Symbol(meta.into()),
+                        Pattern::Term(Term::Constant(empty)),
+                    ),
                 ])?
                 .with_rest(Term::<Any>::blank()),
             ),

@@ -804,7 +804,7 @@ pub(crate) mod tests {
             Value::String("short".into()),
             Value::String(long),
             Value::Entity(Entity::from_str("test:other")?),
-            Value::Symbol(Relation::from_str("some/symbol")?),
+            Value::Symbol(Relation::from_str("some/symbol")?.into()),
             Value::UnsignedInt(7),
             Value::SignedInt(-7),
             Value::Float(1.5),

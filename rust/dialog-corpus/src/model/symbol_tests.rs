@@ -220,3 +220,24 @@ fn it_serializes_a_symbol_as_its_text() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A slot that declares the symbol type conforms text that is a symbol,
+/// qualified or not, and leaves other text as it is.
+#[dialog_common::test]
+fn it_conforms_text_to_a_symbol_when_it_is_one() -> anyhow::Result<()> {
+    for text in ["person/name", "admin", "/name"] {
+        assert_eq!(
+            Value::String(text.into()).conform(ValueDataType::Symbol),
+            Value::Symbol(text.parse()?),
+            "{text:?}"
+        );
+    }
+    for text in ["1x", "a b", ""] {
+        assert_eq!(
+            Value::String(text.into()).conform(ValueDataType::Symbol),
+            Value::String(text.into()),
+            "{text:?}"
+        );
+    }
+    Ok(())
+}

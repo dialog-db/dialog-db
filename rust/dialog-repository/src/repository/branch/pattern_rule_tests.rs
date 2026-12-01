@@ -766,7 +766,7 @@ fn records<'a>(rows: impl IntoIterator<Item = &'a ConceptConclusion>) -> Vec<(En
 /// with `symbols`, else the text `name`.
 fn column(name: &str, symbols: bool) -> Result<Value> {
     Ok(if symbols {
-        Value::Symbol(format!("table/{name}").parse::<CorpusRelation>()?)
+        Value::Symbol(format!("table/{name}").parse::<CorpusRelation>()?.into())
     } else {
         text(name)
     })

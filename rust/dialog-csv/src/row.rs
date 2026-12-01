@@ -1,5 +1,5 @@
 use base58::{FromBase58, ToBase58};
-use dialog_corpus::{Cause, Entity, Fact, Relation, Value};
+use dialog_corpus::{Cause, Entity, Fact, Relation, Symbol, Value};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
@@ -65,7 +65,7 @@ fn parts_to_value(value_type: &str, is: &str) -> Result<Value, DialogCorpusError
             })?))
         }
         "record" => Ok(Value::Record(is.from_base58().map_err(parse_err)?)),
-        "attribute" => Ok(Value::Symbol(Relation::from_str(is)?)),
+        "attribute" => Ok(Value::Symbol(Symbol::from_str(is)?)),
         "composite" => Ok(Value::Composite(dialog_corpus::Composite::from_bytes(
             &is.from_base58().map_err(parse_err)?,
         )?)),

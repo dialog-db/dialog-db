@@ -36,6 +36,9 @@ pub use relation::*;
 mod segment;
 pub use segment::*;
 
+mod symbol;
+pub use symbol::*;
+
 #[cfg(test)]
 mod symbol_tests;
 

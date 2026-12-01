@@ -255,7 +255,11 @@ mod tests {
     use futures_util::TryStreamExt;
 
     fn symbol(name: &str) -> Value {
-        Value::Symbol(CorpusRelation::try_from(name.to_string()).expect("valid attribute"))
+        Value::Symbol(
+            CorpusRelation::try_from(name.to_string())
+                .expect("valid attribute")
+                .into(),
+        )
     }
 
     async fn matches(predicate: StartsWith, value: Value) -> Result<usize, EvaluationError> {

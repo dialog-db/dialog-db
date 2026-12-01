@@ -531,7 +531,7 @@ impl AttributeQueryAll {
         // selector already ranged over.
         if let Some(kind) = self.the.kind()
             && kind.refinement().is_some()
-            && !kind.admits(&Value::Symbol(fact.the.clone()))
+            && !kind.admits(&Value::Symbol(fact.the.clone().into()))
         {
             return false;
         }

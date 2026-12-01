@@ -147,7 +147,7 @@ mod tests {
             Value::String("foo:".into()).reference(),
             Value::Entity(entity).reference(),
             Value::String("person/name".into()).reference(),
-            Value::Symbol(symbol).reference(),
+            Value::Symbol(symbol.into()).reference(),
             Value::Bytes(b"person/name".to_vec()).reference(),
             Value::Record(b"person/name".to_vec()).reference(),
         ];

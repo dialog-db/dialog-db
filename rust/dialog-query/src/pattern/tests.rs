@@ -603,7 +603,7 @@ fn it_reads_back_every_pattern_it_writes() {
             constant(Value::Float(1.5)),
             constant(Value::Boolean(false)),
             constant(Value::Entity(entity("note:1"))),
-            constant(Value::Symbol(symbol.clone())),
+            constant(Value::Symbol(symbol.clone().into())),
             constant(map(&[("a", text("b"))])),
         ]),
         Pattern::list([
@@ -619,7 +619,7 @@ fn it_reads_back_every_pattern_it_writes() {
         Pattern::Map(shape(&[("map", var("x")), ("list", var("y"))])),
         Pattern::Map(shape(&[("match", var("x"))])),
         Pattern::map([
-            (Value::Symbol(symbol.clone()), var("s")),
+            (Value::Symbol(symbol.clone().into()), var("s")),
             (text("xyz/open"), var("t")),
             (Value::UnsignedInt(3), var("n")),
             (Value::Boolean(true), var("b")),
@@ -663,7 +663,7 @@ fn it_reads_back_every_pattern_it_writes() {
 fn it_writes_a_map_pattern_one_way_whatever_its_keys() {
     let lat: CorpusRelation = "geo/lat".parse().expect("an attribute");
     let entries = [
-        (Value::Symbol(lat.clone()), var("by_symbol")),
+        (Value::Symbol(lat.clone().into()), var("by_symbol")),
         (text("geo/lat"), var("by_text")),
         (Value::UnsignedInt(1), var("by_number")),
     ];
@@ -684,7 +684,7 @@ fn it_writes_a_map_pattern_one_way_whatever_its_keys() {
     assert!(
         read.entries()
             .iter()
-            .any(|(key, _)| key == &Value::Symbol(lat.clone()))
+            .any(|(key, _)| key == &Value::Symbol(lat.clone().into()))
     );
     assert!(
         read.entries()
@@ -1852,7 +1852,7 @@ fn symbol_rule() -> DeductiveRule {
         concept("at", "geo/at", "composite:map"),
         vec![
             reading(the!("geo/lat"), Term::var("this"), Term::var("lat"), None),
-            Pattern::map([(Value::Symbol(lat), var("lat"))])
+            Pattern::map([(Value::Symbol(lat.into()), var("lat"))])
                 .expect("a pattern")
                 .is(Term::<Any>::var("at")),
         ],
@@ -1978,7 +1978,8 @@ fn it_reads_a_record_through_symbol_keys() {
         Composite::record([(lat.clone(), Value::Float(37.77))]).expect("a record"),
     );
 
-    let by_symbol = Pattern::map([(Value::Symbol(lat.clone()), var("lat"))]).expect("a pattern");
+    let by_symbol =
+        Pattern::map([(Value::Symbol(lat.clone().into()), var("lat"))]).expect("a pattern");
     let row = unify(&by_symbol, &record).expect("a record matches by symbol");
     assert_eq!(row.value_of("lat"), Some(&Value::Float(37.77)));
     let Some(Value::Composite(built)) = by_symbol.build(&row) else {

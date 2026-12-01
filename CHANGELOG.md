@@ -14,6 +14,69 @@ says how to cut a release.
 
 ## Unreleased
 
+### A symbol value is qualified or unqualified, and reads as written
+
+`Value::Symbol` held a `Relation`, so a symbol had to be `ns/name`. It
+now holds a `Symbol`: qualified, `ns/name`, which is a relation as
+before, or unqualified, `name`, which follows edn's grammar for a
+symbol. A domainless name, or a quoted `'x` in the notation, can be
+stored as a symbol.
+
+What this changes for you:
+
+- `dialog_corpus::Symbol` is now the symbol value. The type that was
+  called `Symbol`, the strict domain or name half of an attribute, is
+  `dialog_corpus::Segment`; its grammar is unchanged.
+- `Value::Symbol(Relation)` is `Value::Symbol(Symbol)`. `Symbol` is
+  `From<Relation>`, and `Relation::try_from(symbol)` refuses an
+  unqualified one with `DialogCorpusError::UnqualifiedSymbol`.
+  `Relation::try_from(value)` refuses it with
+  `TypeError::UnqualifiedSymbol`, and a query evaluation with
+  `EvaluationError::UnqualifiedSymbol`.
+- `Symbol::from_str` and `Symbol::try_from(String)` read text with a `/`
+  as a relation does, and text without one against edn's symbol
+  grammar: at most 64 bytes of ASCII alphanumerics and
+  `. * + ! - _ ? $ % & = < >`, with `:` and `#` after the first byte,
+  not starting with a digit, and not `-`, `+` or `.` followed by a
+  digit. Text that is neither is refused with
+  `DialogCorpusError::InvalidSymbol`.
+- A qualified symbol keeps the bytes it had. An unqualified one is
+  stored as its name. `/name` is a qualified symbol with an empty
+  namespace, as it was; it is not `name`, and each finds only itself.
+- Symbols order by their bytes, qualified and unqualified together:
+  `b` sorts after `a/z` and before `b/a`.
+- Text conformed to the symbol type, as a bare constant in a slot that
+  declares it, becomes an unqualified symbol when it is one: `"admin"`
+  is the symbol `admin`, where it stayed text.
+- `Composite::fields` returns `(Symbol, Value)` pairs: a record is a map
+  whose keys are symbols, qualified or not.
+- A formula input that takes a relation (`dialog/attribute-parts`'s
+  `of`, `dialog/position-parts`'s `of`) treats an unqualified symbol as
+  a row that does not match, as it treats a value of another type. A
+  name-shape refinement admits no unqualified symbol.
+- The CSV import reads an unqualified symbol in an `attribute` column,
+  so what the export writes imports back.
+
+Why: the notation writes symbols that have no namespace, and the only
+way to store one was a `/name` spelling that a read could not tell from
+a relation with an empty namespace.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. Every symbol an earlier release stored is a
+  qualified symbol and reads back with the bytes it had.
+- A 0.5 replica cannot read an unqualified symbol. Once one is synced
+  to it, its eager scans, its point reads and its cell elections over
+  the rows that hold it fail with
+  `InvalidValue("inline value payload did not decode")`, valid rows in
+  the same read included: a read by that attribute, by that entity, or
+  over a value range that holds it. Measured against v0.5.0; the steps
+  are in the pull request. A 0.5 read that checks a row before it
+  materializes it (`FactView::check`) classifies the row as a corrupt
+  entry and skips it; that is read from v0.5.0's code, not measured.
+- Nothing marks a space that holds an unqualified symbol, so a 0.5 peer
+  is not stopped from syncing it.
+
 ### A comparison with a constant narrows a concept's scan whatever order the rule lists its premises in
 
 Fixes what [#924](https://github.com/dialog-db/dialog-db/pull/924)

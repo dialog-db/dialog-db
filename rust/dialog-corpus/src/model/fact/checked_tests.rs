@@ -399,7 +399,7 @@ fn seeds() -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
         ),
         (
             ValueDataType::Symbol,
-            Value::Symbol(Relation::from_str("kind/person").expect("relation")),
+            Value::Symbol(Relation::from_str("kind/person").expect("relation").into()),
         ),
     ]
     .into_iter()

@@ -8,8 +8,8 @@
 //!   a map is a set of entries, sorted, without repeats.
 //! - a **list**: items in order, repeats kept.
 //!
-//! A **record** is the sub-band of the map in which every key is an
-//! attribute (a [`Value::Symbol`]), as the naturals are a band of the
+//! A **record** is the sub-band of the map in which every key is a
+//! symbol (a [`Value::Symbol`]: an attribute, or an unqualified name), as the naturals are a band of the
 //! numbers: one kind, told by its keys, never by a flag
 //! ([`Composite::is_record`]).
 //!
@@ -75,7 +75,8 @@ use self::encode::{Node, TOKEN_REF, canonical, node, scalar};
 use self::layout::{LAYOUT, LIST, MAP, Seq, TABLE, layout_of, read_varint, seq, slot_end};
 use crate::identity::COMPOSITE;
 use crate::{
-    DialogCorpusError, Relation, Value, ValueDataType, ValueView, decode_value, decode_value_view,
+    DialogCorpusError, Relation, Symbol, Value, ValueDataType, ValueView, decode_value,
+    decode_value_view,
 };
 
 /// How many items a sequence holds before it is written with offsets.
@@ -186,7 +187,7 @@ impl Composite {
         Self::map(
             fields
                 .into_iter()
-                .map(|(attribute, value)| (Value::Symbol(attribute), value)),
+                .map(|(attribute, value)| (Value::Symbol(attribute.into()), value)),
         )
     }
 
@@ -584,7 +585,7 @@ impl Composite {
 
     /// The values the attribute `attribute` holds in a record.
     pub fn field(&self, attribute: &Relation) -> Vec<Value> {
-        self.get(&Value::Symbol(attribute.clone()))
+        self.get(&Value::Symbol(attribute.clone().into()))
     }
 
     /// The item at `index` of a list: by its offset, or by stepping over
@@ -656,12 +657,12 @@ impl Composite {
         })
     }
 
-    /// A record's fields, in canonical order: every entry whose key is an
-    /// attribute.
-    pub fn fields(&self) -> Vec<(Relation, Value)> {
+    /// A record's fields, in canonical order: every entry whose key is a
+    /// symbol, an attribute or an unqualified name.
+    pub fn fields(&self) -> Vec<(Symbol, Value)> {
         self.entries()
             .filter_map(|(key, value)| match key {
-                Value::Symbol(attribute) => Some((attribute, value)),
+                Value::Symbol(symbol) => Some((symbol, value)),
                 _ => None,
             })
             .collect()
