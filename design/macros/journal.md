@@ -2189,3 +2189,53 @@ The sketches of tonk's notebook and table, and the two to-do documents, stay as 
 
 **Decided.** By the maintainer: "next update will be 0.6 and it will need to migrate rules. Any other compatibility can be left out." What is owed is that rules 0.5.0 stored migrate once to 0.6 (`Branch::upgrade_rules`, and tonk's migration of a space). Not owed: compatibility with unreleased intermediate formats, with older readers, or identities kept stable across the bump. What `design-pipeline.md` says of older releases reading a rule (the answers of 2026-11-30, (a) and (c)) stays as a record of how the engine behaves, not as something to engineer for; a format question goes to the coordinating session only where the 0.5.0 migration would break or lose something.
 
+
+## 2026-12-01, Decided: head constants, the query union, and a collection's key as a head field
+
+**Asked.** The maintainer: "Constraints in heads should be allowed is so common in datalog we can't not support it and we should fix support for it." Then: "Query is also a just a rule but just a terminal one", and "We need to support head constant discrimination in regular rules also". Then, of a key: why a separate key when an attribute already identifies things, with tonk's dictionaries as the example.
+
+**Learned.**
+- A head constant concludes and selects in a rule and in a query (`tests/head_constants.rs`, cases a to g).
+- Two rules of one head for one entity cross. A rule's head splits into one attribute per field joined on the entity (`rule/deductive/head.rs`), and the join loses information where the entity does not determine the row.
+- The query lowering already keeps a row's values together as one record. So a query's definitions, once kept as a union, do not cross (`130767398`).
+- A view dropped an ask's constants on purpose (`selected`), which was spike findings 2 and 4 (`205101f6b`).
+- The engine refuses a fold in a deductive rule for assertability (`ReduceInOpenRule`). The notation refuses one for recursion. Both cannot be the reason; this is stated in [design-row-identity.md](design-row-identity.md) and left for the maintainer.
+- A keyed collection probe showed:
+  - a dictionary keeps two rules' entries for one entity apart under cardinality many;
+  - under cardinality one, derived entries are elected per entity, not per key, unlike stored ones. That is being confirmed in dialog-query as a bug on main.
+
+**Decided.**
+- A query is the union of its definitions, built.
+- A view takes an ask's constants as any query does, built.
+- By the maintainer, of his own proposal: "OK I love it lets do it and call it a decision". A collection's key is an ordinary labelled head field, `(notebook/blocks ?n key: ?k block: ?b)`, made the key by the variable in its line's attribute name. With it, rules 1 to 5 of [design-row-identity.md](design-row-identity.md):
+  - a concept's keyed lines share one key;
+  - an unkeyed line is one value per entity;
+  - an assert binds the key;
+  - one spelling, the entry form removed;
+  - an unkeyed field keeps its meaning.
+- It supersedes the declared-key candidates and reverses the entry spelling of 2026-11-18. Not built yet.
+
+**Open.**
+- How the whole of a keyed collection is collected as a map of its keys, now that the key is a field of its own.
+- How a query answering an entry, `is: {?k ?s}`, is written.
+- Whether a keyword key (`:N1`) is read as its name.
+
+## 2026-12-01, Built: the key as a head field, and distinct over a named read
+
+**Asked.** The coordinator, of collecting a keyed collection as a map now that its key is a field of its own: neither a read whose gating depends on how its variables are used elsewhere, nor a new condition form. Instead, `distinct` names the read it collects from, so its scope is on the page.
+
+**Learned.**
+- No form had a "does not gate by usage" rule. A read collects because the `distinct` stands in it, so naming the read inside `distinct` is the consistent extension.
+- It lowers to the engine's `Fold` with no engine change. The fold already folds a collecting read's rows per group and builds a keyed item from a record.
+- Two concepts that once disagreed on whether `block:` was an entry now agree. A read with `...` through both is their union, not an ambiguity.
+- A cardinality-one dictionary's entries were elected per entity once any rule concluded into it, stored entries included. Fixed in the engine on `fix/derived-dictionary-election`, merged here.
+- Keys are text. A keyword threaded from a query head is compared at run time, where no notation conversion reaches.
+
+**Decided.**
+- `(distinct {?k ?b} (read …))` and `(distinct ?v (read …))` in a shape, built.
+- An asked head parameter, or the entity, that only a collecting read names is an input: allowed where the query is defined, required where it is asked.
+
+**Open.**
+- A view's call whose constant its callee's head does not hold is refused, not filtered.
+- A view of a query of several definitions is refused.
+- A collected call to another query is still put together in memory (gaps row 3).

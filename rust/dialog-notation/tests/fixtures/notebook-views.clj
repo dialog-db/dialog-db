@@ -6,7 +6,7 @@
 ; One entry of the order: the block at a position. Its answer is an
 ; entry, so the page's order stands in the order of the positions.
 (query (notebook/order-item ?n is: {?k ?item})
-  (notebook/blocks ?n block: {?k ?b})
+  (notebook/blocks ?n key: ?k block: ?b)
   (view ?item [:span {:class "notebook-order__item" :data-block ?b :data-key ?k}]))
 
 ; YAML 359-369.

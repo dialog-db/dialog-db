@@ -27,15 +27,11 @@ const TODOS: &str = r#"
 /// `line`, which the HTML renderer's policy refuses and no `tui` policy is
 /// given for: each definition is read under its own display's.
 ///
-/// His list, `(query (todo/list ?l is: ?page display: ?d) … (todo/row
-/// ?t is: (distinct ?rows) display: ?d) …)`, which threads its display
-/// to the rows, is refused where it is defined today: a read that
-/// collects binds nothing, and `?d` is bound by no other condition. The
-/// ask's constant reaching a head parameter is the analyzer's to admit;
-/// once it does, the plan below lays out the rows of the display it
-/// threads, as it does for the list written per display here. The rows
-/// take the list as a field, as `todo/item` does in `tests/view.rs`:
-/// a list that binds `?t` in its own conditions shows one row of its
+/// The list is his, written once: `display: ?d` is a head term only the
+/// collecting read names, so it is a parameter the ask gives, and the
+/// rows are laid out from the definition that display chooses. The rows
+/// take the list as a field, as `todo/item` does in `tests/view.rs`: a
+/// list that binds `?t` in its own conditions shows one row of its
 /// instance, whatever the display.
 const VIEWS: &str = r#"
     (query (todo/row ?t list: ?l is: ?row display: :ui)
@@ -44,13 +40,9 @@ const VIEWS: &str = r#"
     (query (todo/row ?t list: ?l is: ?row display: :tui)
       (todo ?t list: ?l title: ?title)
       (view ?row [:line ?title]))
-    (query (todo/list ?l is: ?page display: :tui)
+    (query (todo/list ?l is: ?page display: ?d)
       (list ?l name: ?name)
-      (todo/row _ list: ?l is: (distinct ?rows) display: :tui)
-      (view ?page [:ol {:title ?name} ?rows]))
-    (query (todo/list ?l is: ?page display: :ui)
-      (list ?l name: ?name)
-      (todo/row _ list: ?l is: (distinct ?rows) display: :ui)
+      (todo/row _ list: ?l is: (distinct ?rows) display: ?d)
       (view ?page [:ol {:title ?name} ?rows]))
     (query (todo/any ?l is: ?page)
       (list ?l name: ?name)
@@ -99,9 +91,8 @@ fn plan_of(asked: &str) -> Result<Result<Plan, Error>> {
     ))
 }
 
-/// The list asked for a display is laid out from the list's definition
-/// for that display, and its rows from the rows' definition the list's
-/// call answers: one name each, chosen by the head's constant.
+/// The list asked for a display threads it to its rows, which are laid
+/// out from the rows' definition whose head says that display.
 #[dialog_common::test]
 async fn it_draws_the_list_by_the_display_asked() -> Result<()> {
     let mut notebook = opened().await?;
@@ -139,11 +130,15 @@ async fn it_draws_a_row_by_the_definition_of_its_display() -> Result<()> {
 
 /// An ask that does not say its display leaves two definitions of the
 /// rows open, and a place holds one template: refused, naming `display`.
+/// The list threads its display, so asked without one it is refused
+/// where it is checked, as a parameter the ask gives; the rows asked
+/// alone, and a list whose call leaves the display `_`, are refused
+/// where they are laid out.
 #[dialog_common::test]
 fn it_refuses_an_ask_that_leaves_the_display_open() -> Result<()> {
     let refused = plan_of("(select (todo/list list:1 is: ?page))")?;
     assert!(
-        matches!(&refused, Err(Error::Ambiguous(_, why)) if why.contains("display:")),
+        matches!(&refused, Err(Error::Refused(why)) if why.contains("ask with `display:` bound")),
         "{refused:?}"
     );
     let refused = plan_of("(select (todo/row todo:1 list: ?l is: ?row))")?;

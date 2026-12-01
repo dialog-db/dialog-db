@@ -1474,15 +1474,6 @@ impl Signature {
         }
     }
 
-    /// Whether an application written with `written` may be an
-    /// application of this: the same name and kind, and no label this
-    /// does not have. A read may leave labels out.
-    pub fn takes(&self, written: &Signature) -> bool {
-        self.name == written.name
-            && self.subject == written.subject
-            && written.parameters.is_subset(&self.parameters)
-    }
-
     /// The signature as a value: a map.
     #[cfg(any(test, feature = "inspect"))]
     pub fn value(&self) -> Result<Value, Error> {
@@ -1881,11 +1872,6 @@ mod tests {
                 .entity()?
         );
 
-        // A read may leave a label out; no application may add one.
-        assert!(todo.takes(&signature("(todo ?t title: ?x)")));
-        assert!(todo.takes(&signature("(todo ?t)")));
-        assert!(!todo.takes(&signature("(todo ?t name: ?x)")));
-        assert!(!todo.takes(&signature("(task ?t title: ?x)")));
         assert_eq!(Signature::of(&one("(?name ?t)"), "concept"), None);
         Ok(())
     }

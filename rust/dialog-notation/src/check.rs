@@ -689,6 +689,7 @@ mod tests {
             Error::Unknown(_) => "unknown",
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",
+            Error::Unkeyed(..) => "unkeyed",
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
             Error::Clash(..) => "clash",
@@ -803,10 +804,10 @@ mod tests {
                 "(list-kind list)",
                 "(rule (xyz.out ?t v: ?x) (list/count ?t ?x))",
             ],
-            // Two concepts of one name and other labels: an entry field
-            // under one, a plain field under the other.
+            // Two concepts of one name and other labels: a keyed
+            // collection under one, a plain field under the other.
             vec![
-                "(concept (notebook/blocks ?n block: {?k ?b}) \
+                "(concept (notebook/blocks ?n key: ?k block: ?b) \
                  (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))",
                 "(concept (notebook/blocks ?n note: ?x) \
                  (xyz.tonk.notebook/note of: ?n is: ?x as: :text cardinality: :one))",
@@ -1213,7 +1214,7 @@ mod tests {
   (xyz.todo/text of: ?t is: ?x as: :text cardinality: :one)
   (xyz.todo/list of: ?t is: ?l cardinality: :one))
 
-(concept (list ?l item: {?k ?i})
+(concept (list ?l key: ?k item: ?i)
   (xyz.list/?k of: ?l is: ?i by: :position cardinality: :many))
 ";
 
@@ -1247,10 +1248,10 @@ mod tests {
             panic!("one line: {:?}", list.lines);
         };
         assert_eq!(entries.label.as_deref(), Some("item"));
-        // The key stands in the entry, and has no label of its own.
+        // The key is a field of the head, labelled as written.
         assert_eq!(
             entries.key.as_ref().and_then(|key| key.label.as_deref()),
-            None
+            Some("key")
         );
         assert_eq!(the(entries)["domain"], serde_json::json!("xyz.list"));
         Ok(())
@@ -1382,10 +1383,10 @@ mod tests {
         );
         let checked = check(
             &mut Analyzer::new()?,
-            "(concept (bag ?s item: {?i ?b} odd: ?x)
+            "(concept (bag ?s key: ?i item: ?b odd: ?x)
                (xyz.bag/?i of: ?s is: ?b as: :entity cardinality: :many by: :position)
                (xyz.bag/entry/key of: ?s is: ?x as: :text cardinality: :one))
-             (rule (bag ?s item: {?i ?b} odd: ?x) (xyz.src ?s i: ?i b: ?b x: ?x))",
+             (rule (bag ?s key: ?i item: ?b odd: ?x) (xyz.src ?s i: ?i b: ?b x: ?x))",
         );
         assert!(
             checked.refusals().any(|refused| matches!(&refused.refusal,

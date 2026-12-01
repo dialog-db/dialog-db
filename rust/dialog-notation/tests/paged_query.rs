@@ -332,3 +332,68 @@ async fn it_moves_a_window_kept_in_the_session_layer() -> Result<()> {
     );
     Ok(())
 }
+
+/// `list/item` keyed under the list, the re-spelling
+/// `design/macros/paged-views-spike.md` proposes under the keyed-field
+/// decision of 2026-12-01: the list is the entity, the order key names
+/// the attribute. One to-do is a member of two lists without conflict
+/// (spike finding 6), and one window query pages either. A key is text,
+/// so the integer-ordered `list:messages` of `fixtures/paged-query-lists.clj`
+/// has no such spelling; the fixture keeps the member-held form for it.
+#[dialog_common::test]
+async fn it_pages_a_list_keyed_under_the_list() -> Result<()> {
+    const KEYED: &str = r#"
+        (concept (list/item ?l key: ?k member: ?r view: ?v)
+          (xyz.list.item/?k of: ?l is: ?r as: :entity cardinality: :one by: :name)
+          (xyz.list.view/?k of: ?l is: ?v as: :text cardinality: :one by: :name))
+        (concept (window ?w list: ?l from: ?lo to: ?hi)
+          (xyz.window/list of: ?w is: ?l as: :entity cardinality: :one)
+          (xyz.window/from of: ?w is: ?lo cardinality: :one)
+          (xyz.window/to of: ?w is: ?hi cardinality: :one))
+        (concept (todo ?t title: ?title)
+          (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+        (rule (list/item list:todos key: ?title member: ?t view: "todo/row")
+          (todo ?t title: ?title))
+        (rule (list/item list:starred key: ?title member: ?t view: "todo/star")
+          (todo ?t title: ?title)
+          (<= "c" : ?title)
+          (< ?title : "d"))
+        (query (list/row ?w key: ?k is: ?row)
+          (window ?w list: ?l from: ?lo to: ?hi)
+          (list/item ?l key: ?k member: ?r view: ?v)
+          (<= ?lo : ?k)
+          (< ?k : ?hi)
+          (view ?row [:list-row {:subject ?r :data-key ?k :data-view ?v}]))
+        (query (list/page ?w is: ?page)
+          (window ?w list: ?l ...)
+          (list/row ?w key: _ is: (distinct ?rows))
+          (view ?page [:ol {:data-list ?l} ?rows]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, KEYED).await?;
+    write(
+        &mut notebook,
+        r#"(assert (todo todo:a title: "a"))
+           (assert (todo todo:b title: "b"))
+           (assert (todo todo:c title: "c"))
+           (assert (todo todo:d title: "d"))
+           (assert (window window:1 list: list:todos from: "b" to: "d"))
+           (assert (window window:3 list: list:starred from: "a" to: "z"))"#,
+    )
+    .await?;
+    assert_eq!(
+        page(&mut notebook, "window:1").await?,
+        concat!(
+            r#"[:ol {:data-list "list:todos"} "#,
+            r#"[:list-row {:subject "todo:b" :data-key "b" :data-view "todo/row"}] "#,
+            r#"[:list-row {:subject "todo:c" :data-key "c" :data-view "todo/row"}]]"#
+        )
+    );
+    assert_eq!(
+        page(&mut notebook, "window:3").await?,
+        concat!(
+            r#"[:ol {:data-list "list:starred"} "#,
+            r#"[:list-row {:subject "todo:c" :data-key "c" :data-view "todo/star"}]]"#
+        )
+    );
+    Ok(())
+}

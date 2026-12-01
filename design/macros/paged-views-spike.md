@@ -125,8 +125,19 @@ Also open, and not tried:
   drawn by the view it names is a join the engine evaluates
   (`design/views/plan.md`, (c)).
 
-The fixtures (`tests/fixtures/paged-query.clj`) follow when the notation
-worker's change to keyed lines reaches this branch.
+Tried once the keyed-field form reached this branch (`feat/notation-poc`
+at `f47de1e`), in `it_pages_a_list_keyed_under_the_list`
+(`tests/paged_query.rs`). Each keyed line also needs `by: :name`.
+With that, one window query pages a list keyed under it, and one to-do
+is a member of two lists with no conflict: finding 6 is answered.
+
+The fixtures (`tests/fixtures/paged-query.clj`) keep the member-held
+spelling, because a key is text. `list:messages` orders by an integer
+`at:`, which has no keyed spelling. Asserting an integer key is
+refused, but a rule that derives one (`key: ?at`) concludes nothing and
+says nothing. Moving the fixtures waits on two things: a key that
+orders as its values do (the open question of a numeric key, above),
+and a refusal where a rule binds a key to something other than text.
 
 ## How the window moves on scroll
 

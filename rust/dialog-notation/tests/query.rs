@@ -124,8 +124,8 @@ async fn it_reads_back_a_set_or_a_map_it_answers() -> Result<()> {
         .submit(
             "(query (notebook/outline ?n is: ?outline)
                (notebook/named ?n title: ?title)
-               (notebook/blocks ?n block: (distinct ?blocks))
-               (is ?outline {:title ?title :blocks ?blocks}))",
+               (is ?outline {:title ?title
+                             :blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))}))",
         )
         .await?;
     answers.extend(
@@ -236,7 +236,7 @@ async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
 /// refusal names a variable the compiler made.
 #[dialog_common::test]
 async fn it_finds_the_concept_of_one_name_its_labels_fit_in_any_order() -> Result<()> {
-    let entries = "(concept (notebook/blocks ?n block: {?k ?b})
+    let entries = "(concept (notebook/blocks ?n key: ?k block: ?b)
        (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))";
     let notes = "(concept (notebook/blocks ?n note: ?x)
        (xyz.tonk.notebook/note of: ?n is: ?x as: :text cardinality: :one))";
@@ -244,15 +244,15 @@ async fn it_finds_the_concept_of_one_name_its_labels_fit_in_any_order() -> Resul
        (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one))
      (query (notebook/outline ?n is: ?outline)
        (notebook/named ?n title: ?title)
-       (notebook/blocks ?n block: (distinct ?blocks))
-       (is ?outline {:title ?title :blocks ?blocks}))";
+       (is ?outline {:title ?title
+                     :blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))}))";
     let mut answers = Vec::new();
     for (first, second) in [(entries, notes), (notes, entries)] {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
                 "{first}\n{second}\n{query}
-                 (assert (notebook/blocks notebook:1 block: {{\"N1\" block:a}}))
+                 (assert (notebook/blocks notebook:1 key: \"N1\" block: block:a))
                  (assert (notebook/blocks notebook:1 note: \"hello\"))
                  (assert (notebook/named notebook:1 title: \"Field notes\"))"
             ))
@@ -283,18 +283,26 @@ async fn it_finds_the_concept_of_one_name_its_labels_fit_in_any_order() -> Resul
         .submit(&format!("{entries} {both} {query}"))
         .await?;
     let mut notebook = Notebook::open().await?;
-    let ambiguous = notebook
+    // A read with `...` fits every concept whose fields include its own,
+    // and is read through each: the block of the keyed concept and of the
+    // one with a note are one union. With the key a field of its own the
+    // two agree on what `block:` is, so nothing is ambiguous.
+    let loose = "(concept (notebook/named ?n title: ?title)
+       (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one))
+     (query (notebook/outline ?n is: ?outline)
+       (notebook/named ?n title: ?title)
+       (is ?outline {:title ?title
+                     :blocks (distinct ?b (notebook/blocks ?n block: ?b ...))}))";
+    notebook
         .submit(&format!(
-            "{entries} {both} {}",
-            query.replace("(distinct ?blocks))", "(distinct ?blocks) ...)")
+            "{entries} {both} {loose}
+             (assert (notebook/blocks notebook:1 key: \"N1\" block: block:a))
+             (assert (notebook/named notebook:1 title: \"Field notes\"))"
         ))
-        .await
-        .map_err(|error| error.downcast::<Error>());
-    assert!(
-        matches!(&ambiguous, Err(Ok(Error::Ambiguous(form, both)))
-            if form.contains("(distinct ?blocks)") && !form.contains("?[")
-                && both.contains("block: note:")),
-        "{ambiguous:?}"
+        .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (notebook/outline ?n is: ?outline))").await?,
+        vec![r#"(notebook/outline notebook:1 is: {:title "Field notes" :blocks {: block:a}})"#]
     );
     assert_eq!(
         answers[0],
@@ -337,8 +345,8 @@ fn it_asks_dialog_db_to_fold_a_collected_read() -> Result<()> {
     );
     let outline = "(query (notebook/outline ?n is: ?outline)
            (notebook/named ?n title: ?title)
-           (notebook/blocks ?n block: (distinct ?blocks))
-           (is ?outline {:title ?title :blocks ?blocks}))
+           (is ?outline {:title ?title
+                         :blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))}))
          (select (notebook/outline ?n is: ?outline))";
     assert_eq!(folds(&format!("{NOTEBOOK}{outline}"))?, 1);
     Ok(())
@@ -576,15 +584,15 @@ async fn it_counts_what_was_collected() -> Result<()> {
 const NOTEBOOK: &str = r##"
     (concept (notebook/named ?n title: ?title)
       (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one))
-    (concept (notebook/blocks ?n block: {?k ?b})
+    (concept (notebook/blocks ?n key: ?k block: ?b)
       (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
     (concept (notebook/block ?b source: ?s)
       (xyz.tonk.notebook.block/source of: ?b is: ?s as: :text cardinality: :one))
 
     (assert (notebook/named notebook:1 title: "Field notes"))
-    (assert (notebook/blocks notebook:1 block: {"N1" block:a}))
-    (assert (notebook/blocks notebook:1 block: {"N2" block:b}))
-    (assert (notebook/blocks notebook:1 block: {"N3" block:c}))
+    (assert (notebook/blocks notebook:1 key: "N1" block: block:a))
+    (assert (notebook/blocks notebook:1 key: "N2" block: block:b))
+    (assert (notebook/blocks notebook:1 key: "N3" block: block:c))
     (assert (notebook/block block:a source: "# Monday"))
     (assert (notebook/block block:b source: "Rained."))
     (assert (notebook/named notebook:2 title: "Untitled"))
@@ -606,8 +614,8 @@ async fn it_collects_a_keyed_collection_as_a_map() -> Result<()> {
         .submit(
             "(query (notebook/outline ?n is: ?outline)
                (notebook/named ?n title: ?title)
-               (notebook/blocks ?n block: (distinct ?blocks))
-               (is ?outline {:title ?title :blocks ?blocks}))",
+               (is ?outline {:title ?title
+                             :blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))}))",
         )
         .await?;
     assert_eq!(
@@ -623,7 +631,7 @@ async fn it_collects_a_keyed_collection_as_a_map() -> Result<()> {
 /// The outline: a notebook's title and the whole of its blocks, a map.
 const OUTLINE: &str = "(query (notebook/outline ?n is: ?outline)
        (notebook/named ?n title: ?title)
-       (notebook/blocks ?n block: (distinct ?blocks))
+       (is ?blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b)))
        (is ?outline {:title ?title :blocks ?blocks :count (count ?blocks)}))";
 
 /// The answers of a selection, its rows asked once and its folds kept
@@ -682,11 +690,11 @@ async fn it_folds_a_collected_entry_keeping_its_key_beside_its_value() -> Result
     let (_, diagnostics) = notebook
         .submit(
             r#"(assert (notebook/named notebook:3 title: "Shared"))
-               (assert (notebook/blocks notebook:3 block: {"N1" block:a}))
-               (assert (notebook/blocks notebook:3 block: {"N2" block:a}))
+               (assert (notebook/blocks notebook:3 key: "N1" block: block:a))
+               (assert (notebook/blocks notebook:3 key: "N2" block: block:a))
                (assert (notebook/named notebook:4 title: "Keyed"))
-               (assert (notebook/blocks notebook:4 block: {"N1" block:b}))
-               (assert (notebook/blocks notebook:4 block: {"N1" block:a}))"#,
+               (assert (notebook/blocks notebook:4 key: "N1" block: block:b))
+               (assert (notebook/blocks notebook:4 key: "N1" block: block:a))"#,
         )
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -816,7 +824,7 @@ async fn it_collects_a_query_whose_answer_is_an_entry_as_a_map() -> Result<()> {
     notebook
         .submit(
             "(query (notebook/source ?n is: {?k ?s})
-               (notebook/blocks ?n block: {?k ?b})
+               (notebook/blocks ?n key: ?k block: ?b)
                (notebook/block ?b source: ?s))
              (query (notebook/outline ?n is: ?outline)
                (notebook/named ?n title: ?title)
@@ -925,27 +933,30 @@ async fn it_answers_an_index_once_whatever_there_is() -> Result<()> {
     Ok(())
 }
 
-/// A query of an entity whose body only collects is refused: nothing
-/// says which entities it answers for. Nothing of it is kept.
+/// A query of an entity whose body only collects answers of the entity
+/// an ask gives, and only then: asked of no entity, nothing says which
+/// entities it answers for, and it is refused. The entity is a parameter
+/// like any head term (2026-12-01, a head term the ask supplies is
+/// bound).
 #[dialog_common::test]
 async fn it_refuses_a_query_of_an_entity_that_only_collects() -> Result<()> {
     let mut notebook = todos().await?;
-    let error = refused(
-        &mut notebook,
-        "(query (todo/bag ?t is: ?tags)
-           (todo/tag ?t tag: (distinct ?tags)))",
-    )
-    .await;
+    notebook
+        .submit(
+            "(query (todo/bag ?t is: ?tags)
+               (todo/tag ?t tag: (distinct ?tags)))",
+        )
+        .await?;
+    let error = refused(&mut notebook, "(select (todo/bag ?t is: ?tags))").await;
     assert!(
         matches!(&error, Error::Refused(why) if why.contains("only collects")),
         "{error:?}"
     );
-    // Nothing of it is kept: asked, `todo/bag` is read as an attribute
-    // derived under the concept `todo`, which no rule derives.
-    assert!(
-        report(&mut notebook, "(select (todo/bag ?t is: ?tags))")
+    assert_eq!(
+        report(&mut notebook, "(select (todo/bag todo:1 is: ?tags))")
             .await?
-            .is_empty()
+            .len(),
+        1
     );
     Ok(())
 }
@@ -1020,7 +1031,7 @@ async fn it_refuses_collect_outside_a_query() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            "(select (notebook/blocks notebook:1 block: {?k ?b}))"
+            "(select (notebook/blocks notebook:1 key: ?k block: ?b))"
         )
         .await?
         .len(),
@@ -1108,7 +1119,7 @@ async fn it_refuses_a_query_written_as_a_question() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     let mut notebook = notebooks().await?;
-    let blocks = "(select (notebook/blocks notebook:1 block: {?k ?b}))";
+    let blocks = "(select (notebook/blocks notebook:1 key: ?k block: ?b))";
     assert_eq!(
         report(&mut notebook, blocks).await?,
         vec![
@@ -1120,7 +1131,7 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     assert!(
         report(
             &mut notebook,
-            "(select (notebook/blocks notebook:2 block: {?k ?b}))"
+            "(select (notebook/blocks notebook:2 key: ?k block: ?b))"
         )
         .await?
         .is_empty()
@@ -1129,24 +1140,24 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            r#"(select (notebook/blocks notebook:1 block: {"N2" ?b}))"#
+            r#"(select (notebook/blocks notebook:1 key: "N2" block: ?b))"#
         )
         .await?,
         vec!["(xyz.tonk.notebook notebook:1 N2: block:b)"]
     );
     notebook
-        .submit(r#"(assert (notebook/blocks notebook:2 block: {"N1" block:d}))"#)
+        .submit(r#"(assert (notebook/blocks notebook:2 key: "N1" block: block:d))"#)
         .await?;
     assert_eq!(
         report(
             &mut notebook,
-            "(select (notebook/blocks notebook:2 block: {?k ?b}))"
+            "(select (notebook/blocks notebook:2 key: ?k block: ?b))"
         )
         .await?,
         vec!["(xyz.tonk.notebook notebook:2 N1: block:d)"]
     );
     notebook
-        .submit(r#"(retract (notebook/blocks notebook:1 block: {"N2" block:b}))"#)
+        .submit(r#"(retract (notebook/blocks notebook:1 key: "N2" block: block:b))"#)
         .await?;
     assert_eq!(
         report(&mut notebook, blocks).await?,
@@ -1154,17 +1165,6 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
             "(xyz.tonk.notebook notebook:1 N1: block:a)",
             "(xyz.tonk.notebook notebook:1 N3: block:c)",
         ]
-    );
-    // The key and the value as two fields of the head is refused.
-    let apart = refused(
-        &mut notebook,
-        "(concept (notebook/apart ?n key: ?k block: ?b)
-           (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))",
-    )
-    .await;
-    assert!(
-        matches!(&apart, Error::Refused(why) if why.contains("one entry")),
-        "{apart:?}"
     );
     Ok(())
 }

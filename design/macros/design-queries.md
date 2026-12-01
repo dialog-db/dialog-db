@@ -30,7 +30,8 @@ Folds in rules, stratified, as Datalogs with aggregates have them, would let a r
   (is ?pair {:title ?title :tag ?g}))   ; and what the answer is
 ```
 
-- **The head** is a concept's head. `is:` is the field that holds the answer. A field passed bound is a parameter, as with any relation.
+- **The head** is a relation's head, a row of whole values. `is:` is the field that holds the answer. A field passed bound is a parameter, as with any relation, and a constant in the head, `display: :tui`, is an ordinary head term.
+- **Several definitions** of one name are its union, as several rules of one head are: each is answered and matched by its own head, so a head constant selects that definition's rows (built 2026-12-01, `130767398`). Two whose heads both match an ask answer both rows.
 - **The body** is conditions, and `(is ?x shape)`, which says what a variable is: a record, a function of other variables, or a term. `(view ?x template)` says it is markup.
 - **A call** is the head applied, a condition like any other: `(todo/tagged ?t is: ?pair)`.
 - **Asking** is `select`: `(select (todo/tagged ?t is: ?pair))`, or of a concept, `(select (todo ?t title: ?title))`. `query` names what is defined, beside `concept` and `rule`.
@@ -40,28 +41,39 @@ It is named under its concept, as the design's derived attributes are (`list/cou
 
 ## One at a time, or the whole
 
-A field that holds many says so on its line. In a head it is one of them, and for a keyed collection one is an entry, a key and its value:
+> **Decided 2026-12-01 by the maintainer, reversing the entry spelling of
+> 2026-11-18:** a collection's key is an ordinary labelled head field,
+> `(notebook/blocks ?n key: ?k block: ?b)`. The variable in the line's
+> attribute name (`xyz.tonk.notebook/?k`) is what makes `key:` the key.
+> A concept's keyed lines share one key; an assert binds it; the entry
+> form `block: {?k ?b}` is removed. The record and the reasons are in
+> [design-row-identity.md](design-row-identity.md). Built 2026-12-01
+> (`tests/keyed.rs`). The whole of a keyed collection is collected by naming its read,
+> `(distinct {?k ?b} (read …))` (the coordinator's decision of the same
+> day, below).
+
+A field that holds many says so on its line. In a head it is one of them, and a keyed collection's key is a field of the head beside its value:
 
 ```clj
 (concept (todo/tag ?t tag: ?g)
   (xyz.todo/tag of: ?t is: ?g as: :text cardinality: :many))
 
-(concept (notebook/blocks ?n block: {?k ?b})
+(concept (notebook/blocks ?n key: ?k block: ?b)
   (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
 ```
 
 | | one at a time: a row for each, and no row for none | the whole: one row, and empty for none |
 |---|---|---|
 | many values | `(todo/tag ?t tag: ?g)` | `(todo/tag ?t tag: (distinct ?tags))`, a set: a map with no names |
-| a keyed collection | `(notebook/blocks ?n block: {?k ?b})` | `(notebook/blocks ?n block: (distinct ?blocks))`, a map |
+| a keyed collection | `(notebook/blocks ?n key: ?k block: ?b)` | `(distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))`, a map; `(distinct ?b (notebook/blocks ?n key: ?k block: ?b))`, the set of blocks |
 
 - `distinct` stands where an elector does. `(max ?s)` chooses one of a field's claims; `(distinct ?s)` takes every one.
-- Key and value are paired because they were never apart: an entry is one term.
+- Key and value are paired by the row: a row of a keyed concept is one (entity, key), and every keyed line of the concept is read at that key.
 - What comes out is a map either way. A keyed collection's has its keys. Many plain values have none, and a map with no names is a set: `{: "errand" : "home"}`, stored in a record as a list. No list as such: many values have no order, and a sequence's order is in its keys.
 - A pattern takes one value apart; `distinct` puts many rows together. `{…}` and `[…]` in a condition are always the first.
 - **A read of the whole never gates**, as `unless` never binds. So every other term in it is bound by a required condition, a constant, or blank. A query of an entity that only collects is refused: nothing would say which entities. A query of no entity that only collects answers once, and that is an index.
 - It is a fold, so it is refused in a `rule`.
-- A write goes through one entry: `(assert (notebook/blocks ?n block: {"N3" block:x}))`. The whole is not written.
+- A write goes through one key: `(assert (notebook/blocks ?n key: "N3" block: block:x))`, refused without the key. The whole is not written.
 
 ## To-dos and their tags
 
@@ -111,11 +123,20 @@ Written `(todo/chip ?t is: ?chip)`, one at a time, "Call mum" has no `li`.
 
 ## A notebook and its blocks
 
+With the key a field of the head (2026-12-01), the whole of a keyed
+collection is collected by naming its read: `(distinct {?k ?b} (read …))`
+is the whole of what the read gives, each row giving the entry `{?k ?b}`,
+and `(distinct ?b (read …))` the set of what `?b` binds. The read is
+`distinct`'s own: what it shares with the query (`?n`) correlates and
+groups, what it first binds (`?k`, `?b`) is its own and used nowhere else.
+An empty source gives `{}`. Dialog-DB folds it, as a read that collects
+its own field. Built (`tests/within.rs`).
+
 ```clj
 (query (notebook/outline ?n is: ?outline)
   (notebook/named ?n title: ?title)
-  (notebook/blocks ?n block: (distinct ?blocks))
-  (is ?outline {:title ?title :blocks ?blocks}))
+  (is ?outline {:title ?title
+                :blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))}))
 ```
 
 | `?n` | `?outline` |
@@ -123,11 +144,11 @@ Written `(todo/chip ?t is: ?chip)`, one at a time, "Call mum" has no `li`.
 | Field notes | `{:title "Field notes" :blocks {"N1" block:a "N2" block:b}}` |
 | Untitled | `{:title "Untitled" :blocks {}}` |
 
-With each block's source, which is a join for each entry. The item is a query whose answer is an entry, and its whole is a map again:
+With each block's source, which is a join for each entry. An entry is also a value a query answers, `is: {?k ?s}`, and collecting such answers gives a map of their keys; the same collected from the read is `(distinct {?k ?b} (read …))`:
 
 ```clj
 (query (notebook/source ?n is: {?k ?s})
-  (notebook/blocks ?n block: {?k ?b})
+  (notebook/blocks ?n key: ?k block: ?b)
   (notebook/block ?b source: ?s))
 
 (query (notebook/outline ?n is: ?outline)
@@ -145,7 +166,7 @@ With each block's source, which is a join for each entry. The item is a query wh
 
 ```clj
 (query (notebook/order-item ?n is: {?k ?item})
-  (notebook/blocks ?n block: {?k ?b})
+  (notebook/blocks ?n key: ?k block: ?b)
   (view ?item [:span {:class "notebook-order__item" :data-block ?b :data-key ?k}]))
 
 (query (notebook/block-row ?b notebook: ?n is: ?row)
@@ -237,7 +258,7 @@ Of the four, `?..x`. Against `(distinct ?x)` it is shorter and adds no form; the
 | was | becomes |
 |---|---|
 | `(view concept :name template condition…)` and its call | a query named under the concept, `todo/row`, whose answer is markup, and its head applied |
-| a collection as two head fields, `at: ?k block: ?b` | one field holding an entry, `block: {?k ?b}`. The line is as it was; R46 tested the line |
+| a collection as two head fields, `at: ?k block: ?b` | one field holding an entry, `block: {?k ?b}`. The line is as it was; R46 tested the line. **Reversed 2026-12-01:** the key is a head field again, `key: ?k block: ?b`, made the key by the variable in the line's attribute name ([design-row-identity.md](design-row-identity.md)) |
 | the design's fold over an entity, and tonk's marker, taken this morning | a read that collects, and nothing else repeats |
 | a fold in a rule's head (`list/count-open`), and the zero written by a second rule | `(count ?open)` of a set, where counting nothing gives 0. Nothing in the engine quarantines a fold (#830) |
 | a getter | a query of an entity and a value |
@@ -277,14 +298,14 @@ Built on #773, 2026-11-18, in `rust/dialog-notation`: `src/select.rs`, `src/expa
 - **`query` defines, `select` asks.** `(query HEAD condition… (is ?x shape))` is kept by the analyzer and compiles to nothing. `(select (todo/card ?t is: ?card))` of a query compiles to a `Selection`. `(select condition…)` of a concept is what `(query condition…)` was. `(query …)` with one part, with a head that has no `is:`, or whose head names a domain or a stored attribute, is refused: "asking is written `(select …)`".
 - **How it answers.** Dialog-DB cannot fold, so the notation does. The conditions every answer needs are one Dialog-DB query; each read that collects is one more, run once and grouped in memory by the terms it shares; a call takes the called query's rows where its fields agree. A query is answered in full and then filtered by what the call passes, so a field passed bound narrows the answers and is not pushed into the read.
 - **A row is kept whole.** A query of several reads read back through its head's entity crosses the values of one entity (the view plan's workaround picks the entity that fixes most). Here each row's entity is `(id ?query-row c0: ?a c1: ?b …)` of all its values, so a row is its values and nothing else.
-- **The entry.** `block: {?k ?b}` in a concept's head; a head with the key as a field of its own is refused. A pattern takes `{?k ?b}` apart against one entry, the one place a key is a variable. Assert and retract go through one entry.
+- **The entry** (superseded 2026-12-01 by the key as a head field; kept as the record of what was built). `block: {?k ?b}` in a concept's head; a head with the key as a field of its own is refused. A pattern takes `{?k ?b}` apart against one entry, the one place a key is a variable. Assert and retract go through one entry.
 - **Sets.** `{: 1 : 2}` reads and prints as written. A map that names some keys and not others is refused. Written into a record it is a list, its members in the order of their values, each once; it reads back as that list.
 - **Refused:** a query of an entity that only collects; a term of a collecting read bound by nothing that does not collect; `distinct` in a rule, in a concept, under `unless`, in what is asked, and in a write's head ("writes the whole of a field"); a rule or a concept that applies a query; a query that calls itself; a function of a collection other than `count`.
 
 **Where it differs from the sketch, and why:**
 
 - `(view ?x template)` in a query's body is refused as not built: views are stage 2.
-- Every variable of a query's head is bound by its body: a field that only a caller could give is refused, since a query is answered whole before a call narrows it.
+- Every variable of a query's head is bound by its body: a field that only a caller could give is refused, since a query is answered whole before a call narrows it. (Since then, an ask's constants are put into the query before it is answered, views included, 2026-12-01, `205101f6b`; a head field only the body compares is bound by the ask.)
 - The views of `notebook-views.clj` still write a collection as `key: ?k block: ?b`. A read written so, of a concept whose field is an entry, is read as the entry, until stage 2 restates the views. A concept head written so is refused.
 - A line's `Key::label` is `None` for a key that stands in an entry: the entry's label is the line's.
 

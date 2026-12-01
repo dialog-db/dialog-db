@@ -738,6 +738,20 @@ impl<'a> Builder<'a> {
                 pair(term, own);
             }
         }
+        // A head constant the call does not give as the same constant
+        // would have to filter the callee's rows, and a layer does not
+        // yet: refused, never laid out unfiltered.
+        for (label, term) in &wanted.terms {
+            if let Some(own @ Syntax::Constant(_)) = head.terms.get(label)
+                && term != own
+                && !matches!(term, Syntax::Blank)
+            {
+                return Err(Error::Unsupported(format!(
+                    "{call} gives `{label}:` as {term}, and {name}'s head says {own}: a view of \
+                     a call that a head constant must filter is not laid out yet"
+                )));
+            }
+        }
         self.fresh += 1;
         let prefix = format!("[q{}]", self.fresh);
         self.instantiate(&name, defined, &prefix, &given, path, bound, false)

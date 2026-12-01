@@ -17,14 +17,16 @@ pub use rules::{ConceptRules, Exact, Installed};
 use std::fmt;
 
 use crate::attribute::The;
+use crate::attribute::query::all::pushes_interval;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan};
+use crate::rule::body;
 use crate::rule::deductive::DeductiveRule;
 use crate::schema::CONCEPT_OVERHEAD;
 use crate::selection::{Selection, Standing};
-use crate::selective::Ranking;
+use crate::selective::{Ranking, Selective};
 use crate::source::SelectRules;
 use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
@@ -38,7 +40,7 @@ use dialog_capability::Provider;
 use dialog_corpus::encode_value_owned;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::future;
 use std::mem;
@@ -300,6 +302,12 @@ impl<'de> Deserialize<'de> for ConceptQuery {
         let raw = ConceptQueryIn::deserialize(deserializer)?;
         let mut terms = Parameters::new();
         for (name, Buffered(value)) in raw.terms {
+            // A body an earlier release wrote may bind a name its concept
+            // does not have (see `body::reading_earlier`): it reads nothing,
+            // and is read as absent. An author's premise is refused for one.
+            if body::reading_earlier() && !raw.assert.binds(&name) {
+                continue;
+            }
             let collection = raw.assert.collections().any(|(field, _)| field == name);
             // An entry object carries `the`/`is` and no `?`, and is
             // empty when both are blank, which are left out; anything
@@ -559,10 +567,25 @@ impl ConceptQuery {
         // generic over the stream handed the next level a type that held
         // this level's, and the compiler unrolled the recursion forty
         // levels deep (a 50 KB type term) in a workload's binary.
+        self.evaluate_proved(selection, env, None)
+    }
+
+    /// [`evaluate_application`](Self::evaluate_application), as a step of a
+    /// rule whose comparisons with a constant filter the variables in `proved`.
+    /// See [`bounds`](Self::bounds).
+    pub(crate) fn evaluate_proved<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        proved: Option<Arc<Environment>>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
         if !self.terms.has_shapes() {
             return self
                 .conformed()
-                .evaluate_erased(Box::pin(selection), env, false);
+                .evaluate_erased(Box::pin(selection), env, false, proved);
         }
         // A parameter that is a map or a list of terms: the concept is
         // read with a variable standing for the whole value in its place.
@@ -586,7 +609,7 @@ impl ConceptQuery {
             terms,
         }
         .conformed()
-        .evaluate_erased(built, env, true)
+        .evaluate_erased(built, env, true, proved)
     }
 
     /// Evaluates the application. Where its terms hold a map or a list,
@@ -599,6 +622,7 @@ impl ConceptQuery {
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
         apart: bool,
+        proved: Option<Arc<Environment>>,
     ) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
@@ -675,6 +699,7 @@ impl ConceptQuery {
                 rules,
                 Box::pin(stream::iter([Ok(first)]).chain(selection)),
                 env,
+                proved,
             ));
             if sort {
                 let mut rows: Vec<(Vec<u8>, Match)> = Vec::new();
@@ -744,6 +769,7 @@ impl ConceptQuery {
         rules: ConceptRules,
         selection: Pin<Box<dyn Selection + 'a>>,
         env: &'a Env,
+        proved: Option<Arc<Environment>>,
     ) -> impl Selection + 'a
     where
         Env: crate::Scope<'a>,
@@ -865,7 +891,20 @@ impl ConceptQuery {
             }
 
             let elect = app.election(&rules);
-            let plan = rules.plan(&app.seeds(elect.is_some()), &first);
+            let seeds = app.seeds(elect.is_some());
+            let bounds = match &proved {
+                Some(proved) if elect.is_none() && !widen => app.bounds(&first, proved),
+                _ => Vec::new(),
+            };
+            let plan = if bounds.is_empty() {
+                rules.plan(&seeds, &first)
+            } else {
+                let mut ranged = Environment::new();
+                for (field, _) in &bounds {
+                    ranged.add(field.clone());
+                }
+                Arc::new(rules.plan_ranged(&seeds, &first, &ranged).bounded(&bounds))
+            };
             let rows = stream::iter([Ok(first)]).chain(selection);
 
             if reduced.is_empty() {
@@ -1041,6 +1080,9 @@ impl ConceptQuery {
                     Ok(Binding::Present(key)) => encode_value(&key)?,
                     _ => Vec::new(),
                 };
+                // Per entity: this election is of a covering rule's rows,
+                // and no keyed collection has one (`RuleRegistry::exact`),
+                // so no candidate here holds a key.
                 let key = (caller_id, entity_key(&this)?);
                 // A derived value stands as the newest fact its
                 // derivation consumed. It is cited on the value, so the
@@ -1315,6 +1357,54 @@ impl ConceptQuery {
         Some(Election::of(field))
     }
 
+    /// The fields whose scans can take a bound that this call proved, with
+    /// the kind that carries it, given the first row of the call.
+    ///
+    /// The surrounding rule proved an interval about a variable, and states
+    /// it on the term it passes here. `proved` names the variables that a
+    /// comparison of that rule filters. An interval on any other term is a
+    /// caller's statement of a type, and no comparison would keep the answer
+    /// exact. A scan can read by that range when the range cannot change
+    /// which rows the concept gives within it:
+    ///
+    /// - A required field that declares no pick, or `last`. A read under
+    ///   cardinality one checks the winner of the cell for each row it
+    ///   finds, and a read under cardinality many gives each claim. A pick
+    ///   that elects by value (`max`, `min`, `top`) reads every claim of a
+    ///   cell to choose one, so a range would change what it chooses.
+    /// - A field of one stored relation. A collection reads a key as well.
+    /// - An optional field stays out, because a scan that finds nothing there
+    ///   yields an `Absent` row where a value does exist.
+    ///
+    /// A field that a rule derives has no scan to take the bound, and a kind
+    /// that rounds or narrows a number takes none
+    /// ([`pushes_interval`](crate::attribute::query::all::pushes_interval)).
+    /// The comparison still filters each row, as it does for every field here.
+    fn bounds(&self, first: &Match, proved: &Environment) -> Vec<(String, Kind)> {
+        let mut bounds = Vec::new();
+        for (name, field) in self.predicate.with().iter() {
+            let Some(term) = self.terms.get(name) else {
+                continue;
+            };
+            if first.contains(term)
+                || field.is_optional()
+                || !term.name().is_some_and(|name| proved.contains(name))
+                || !pushes_interval(term)
+            {
+                continue;
+            }
+            if !matches!(field.pick(), None | Some(Selective::Last))
+                || matches!(field.the(), The::Collection { .. })
+            {
+                continue;
+            }
+            if let Some(kind) = term.kind() {
+                bounds.push((name.to_string(), kind));
+            }
+        }
+        bounds
+    }
+
     /// This query over the concept narrowed to the fields it binds:
     /// an optional field the terms leave out, or bind to an anonymous
     /// variable, is dropped from the predicate. A set-widened read of
@@ -1324,21 +1414,44 @@ impl ConceptQuery {
     /// the concept on a cycle with those rules through a read the
     /// caller never asked for. Required fields stay: an entity
     /// without one is not an instance. An attribute concept is left
-    /// as it is.
+    /// as it is. A dropped field's binding goes with it, so the query
+    /// binds only fields its concept has.
     pub fn narrowed(self) -> Self {
+        self.narrowed_by(&BTreeSet::new())
+    }
+
+    /// A name this query binds that its concept does not have: not its
+    /// entity, a field, a field's key or a layer a field reads. An
+    /// author's misspelled field.
+    pub(crate) fn stray(&self) -> Option<&str> {
+        self.terms
+            .keys()
+            .map(String::as_str)
+            .find(|name| !self.predicate.binds(name))
+    }
+
+    /// [`Self::narrowed`], with an optional field bound to a variable in
+    /// `once` dropped too: a variable the rule reads nowhere else binds
+    /// nothing, and an optional field bound to it reads present or
+    /// absent, so it decides no more than a blank there does.
+    pub(crate) fn narrowed_by(mut self, once: &BTreeSet<String>) -> Self {
         if self.predicate.attribute_field().is_some() {
             return self;
         }
         let unbound = |name: &str| match self.terms.get(name) {
             None | Some(Term::Variable { name: None, .. }) => true,
+            Some(Term::Variable {
+                name: Some(variable),
+                ..
+            }) => once.contains(&**variable),
             Some(_) => false,
         };
-        let dropped: Vec<&str> = self
+        let dropped: Vec<String> = self
             .predicate
             .with()
             .iter()
             .filter(|(name, field)| field.is_optional() && unbound(name))
-            .map(|(name, _)| name)
+            .map(|(name, _)| name.to_string())
             .collect();
         if dropped.is_empty() {
             return self;
@@ -1347,14 +1460,19 @@ impl ConceptQuery {
             .predicate
             .with()
             .iter()
-            .filter(|(name, _)| !dropped.contains(name))
+            .filter(|(name, _)| !dropped.iter().any(|field| field == name))
             .map(|(name, field)| (name.to_string(), field.clone()))
             .collect();
         match ConceptDescriptor::try_from(kept) {
-            Ok(predicate) => ConceptQuery {
-                predicate,
-                terms: self.terms,
-            },
+            Ok(predicate) => {
+                for field in &dropped {
+                    self.terms.remove(field);
+                }
+                ConceptQuery {
+                    predicate,
+                    terms: self.terms,
+                }
+            }
             Err(_) => self,
         }
     }
@@ -1688,8 +1806,9 @@ fn agrees(
 }
 
 impl Election {
-    /// The rows a recursive component yields, elected per entity under
-    /// this cardinality at the component's exit. The rows are keyed by the
+    /// The rows a recursive component yields, elected per cell (the
+    /// entity, and a keyed collection's key) under this cardinality at the
+    /// component's exit. The rows are keyed by the
     /// query's field name, `field`, as the fixpoint projects them.
     fn elect_rows(
         &self,
@@ -1704,15 +1823,16 @@ impl Election {
             let (Some(this), Some(value)) = (row.get("this"), row.get(field)) else {
                 continue;
             };
-            let key = entity_key(this)?;
-            if !groups.contains_key(&key) {
-                order.push(key.clone());
-            }
             let value = value.clone();
             let identity = match row.get(&key_operand) {
                 Some(key) => encode_value(key)?,
                 None => Vec::new(),
             };
+            // Per cell: the entity, and a keyed collection's key.
+            let key = cell(&entity_key(this)?, &identity);
+            if !groups.contains_key(&key) {
+                order.push(key.clone());
+            }
             let entry = Entry {
                 standing: answer.standing.clone(),
                 value,
@@ -1773,7 +1893,10 @@ fn elect(
             Some(key) => encode_value(key)?,
             None => Vec::new(),
         };
-        let key = candidate.entity.clone();
+        // A keyed collection's cell is its entity and its key: each key
+        // is a relation of its own, elected on its own, as a stored read
+        // of the cell elects it.
+        let key = cell(&candidate.entity, &identity);
         if !groups.contains_key(&key) {
             order.push(key.clone());
         }
@@ -1790,6 +1913,20 @@ fn elect(
         survivors.extend(election.resolve(entries)?.0);
     }
     Ok(survivors)
+}
+
+/// What an election groups candidates by: the entity, and for a keyed
+/// collection the key too, so each cell is elected on its own. The
+/// entity's encoding and the key's are kept apart by their lengths.
+fn cell(entity: &[u8], key: &[u8]) -> Vec<u8> {
+    if key.is_empty() {
+        return entity.to_vec();
+    }
+    let mut cell = Vec::with_capacity(8 + entity.len() + key.len());
+    cell.extend_from_slice(&(entity.len() as u64).to_be_bytes());
+    cell.extend_from_slice(entity);
+    cell.extend_from_slice(key);
+    cell
 }
 
 /// `input` extended with the query's value bound `Absent`: the row a

@@ -1238,6 +1238,25 @@ fn members(tree: Syntax) -> Vec<Syntax> {
     }
 }
 
+/// The label of the head field of `pattern` that holds the key of the
+/// keyed lines `template` reads, `(:entry … key: ?k)`, where there is one.
+fn keyed_by(pattern: &Syntax, template: &Syntax) -> Option<String> {
+    let key = members(template.clone()).into_iter().find_map(|line| {
+        line.operand()?.terms.values().find_map(|term| match term {
+            Syntax::Application(operator, operand) if operator.keyword() == Some("entry") => {
+                match operand.terms.get("key") {
+                    Some(Syntax::Variable(key)) => Some(key.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    })?;
+    pattern.operand()?.terms.iter().find_map(|(label, term)| {
+        matches!(term, Syntax::Variable(name) if *name == key).then(|| label.clone())
+    })
+}
+
 /// `tree` without a trailing `...` or `... _`, and whether it had one.
 fn open(tree: &Syntax) -> (Syntax, bool) {
     let dots = |part: &Syntax| matches!(part, Syntax::Reference(name) if name == REST);
@@ -1472,9 +1491,13 @@ pub struct Expander {
     /// The queries defined, by name: each definition as it was written,
     /// in the order they came. A query is the union of its definitions.
     queries: BTreeMap<String, Vec<Syntax>>,
-    /// The concepts that hold a collection, each by its signature, with
-    /// the label of the field that is one entry of it, `block: {?k ?b}`.
-    entries: BTreeMap<Signature, String>,
+    /// The concepts whose lines are keyed, each by its signature, with
+    /// the label of the head field that holds the key, `key:` of
+    /// `(nb/blocks ?n key: ?k block: ?b)`.
+    keys: BTreeMap<Signature, String>,
+    /// Whether the queries being analyzed are being asked, the ask's
+    /// constants put in: their inputs must then be bound.
+    asking: bool,
     /// The domains some installed rule reads.
     reads: BTreeSet<String>,
     /// Every form the rules were asked about since the last report,
@@ -1587,53 +1610,6 @@ impl Expander {
              a name is a concept or a derived attribute of one, never both, so name the derived \
              attribute another way, or read the concept by its fields"
         ))
-    }
-
-    /// The concepts declared under `name` that a use written with
-    /// `labels` fits: each has every label written, and, unless the use
-    /// ends with `...`, no other. Two concepts of one
-    /// name and other labels are told apart by what a use writes, never
-    /// by the order they were declared in.
-    fn fitting(&self, name: &str, labels: &BTreeSet<String>, dotted: bool) -> Vec<&Signature> {
-        let written = Signature {
-            name: name.to_string(),
-            subject: "concept".into(),
-            parameters: labels.clone(),
-        };
-        let mut found: Vec<&Signature> = self
-            .syntax
-            .iter()
-            .filter_map(|rule| rule.signature.as_ref())
-            .filter(|signature| signature.takes(&written))
-            .filter(|signature| dotted || signature.parameters == written.parameters)
-            .collect();
-        found.sort();
-        found.dedup();
-        found
-    }
-
-    /// The concepts under `name` a use written with `labels` fits, each
-    /// as `said` to name them in a refusal.
-    fn ambiguous(said: String, fitting: &[&Signature]) -> Error {
-        Error::Ambiguous(
-            said,
-            fitting
-                .iter()
-                .map(|signature| {
-                    format!(
-                        "({} {})",
-                        signature.name,
-                        signature
-                            .parameters
-                            .iter()
-                            .map(|label| format!("{label}:"))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" | "),
-        )
     }
 
     /// A walker that knows the core forms.
@@ -2383,18 +2359,14 @@ impl Expander {
             self.defining
                 .entry(format!("concept {}", declared.name))
                 .or_insert(self.tree);
-            // The field that is one entry of a collection, `block: {?k ?b}`.
-            let entry = pattern.operand().and_then(|operand| {
-                operand.terms.iter().find_map(|(label, term)| match term {
-                    Syntax::Map(pair) if matches!(pair.as_slice(), [(Syntax::Variable(_), _)]) => {
-                        Some(label.clone())
-                    }
-                    _ => None,
-                })
-            });
-            match entry {
-                Some(label) => self.entries.insert(declared.clone(), label),
-                None => self.entries.remove(declared),
+            // The head field that holds the key of its keyed lines.
+            let keyed = match &answer {
+                Answer::Syntax(template) => keyed_by(&pattern, template),
+                _ => None,
+            };
+            match keyed {
+                Some(label) => self.keys.insert(declared.clone(), label),
+                None => self.keys.remove(declared),
             };
             self.syntax.retain(|rule| {
                 rule.signature.as_ref() != Some(declared)
@@ -2479,45 +2451,54 @@ impl Expander {
                 "a concept maps both ways, and a check has no inverse: {check}"
             )));
         }
-        // A concept holds one collection, and its key is a head field.
-        let entries: Vec<&Syntax> = said
+        // A collection's key is a field of the concept's head, written as
+        // any field is: the variable in a line's attribute name is what
+        // makes it the key. The entry form, `block: {?k ?b}`, is gone.
+        if let Some((label, key)) = pattern.operand().and_then(|operand| {
+            operand.terms.iter().find_map(|(label, term)| match term {
+                Syntax::Map(pair) => match pair.as_slice() {
+                    [(Syntax::Variable(key), _)] => Some((label.clone(), key.clone())),
+                    _ => None,
+                },
+                _ => None,
+            })
+        }) {
+            return Err(Error::Refused(format!(
+                "{pattern} holds its collection's key in an entry, `{label}: {{?{key} …}}`: a \
+                 key is a field of the head, `key: ?{key} {label}: …`, made the key by `?{key}` \
+                 in the line's attribute name"
+            )));
+        }
+        // A concept's keyed lines share one key: a row is one (entity,
+        // key), and each keyed line is read at it. Lines under two keys
+        // would give a row for every pair of their entries.
+        let mut keys: Vec<&Syntax> = Vec::new();
+        for entry in said
             .iter()
             .flat_map(|tree| tree.operand().into_iter().flat_map(|operand| operand.terms.values()))
             .filter(|term| matches!(term, Syntax::Application(operator, _) if operator.keyword() == Some("entry")))
-            .collect();
-        if entries.len() > 1 {
+        {
+            if let Some(key) = entry.operand().and_then(|operand| operand.terms.get("key"))
+                && !keys.contains(&key)
+            {
+                keys.push(key);
+            }
+        }
+        if keys.len() > 1 {
             return Err(Error::Refused(format!(
-                "{pattern} holds {} collections, and a concept holds one: two would give a row \
-                 for every pair of their entries",
-                entries.len()
+                "{pattern} holds collections under {} keys, and a concept's keyed lines share \
+                 one: two would give a row for every pair of their entries",
+                keys.len()
             )));
         }
         let mut heads = Vec::new();
         pattern.variables(&mut heads);
-        if let Some(Syntax::Variable(key)) = entries
-            .first()
-            .and_then(|entry| entry.operand())
-            .and_then(|operand| operand.terms.get("key"))
+        if let Some(Syntax::Variable(key)) = keys.first()
+            && !heads.contains(key)
         {
-            if !heads.contains(key) {
-                return Err(Error::Refused(format!(
-                    "the key of a collection is a field of the concept's head: ?{key}"
-                )));
-            }
-            // An entry is one term, its key and its value: they were never
-            // apart.
-            if let Some((label, _)) = pattern.operand().and_then(|operand| {
-                operand
-                    .terms
-                    .iter()
-                    .find(|(_, term)| matches!(term, Syntax::Variable(name) if name == key))
-            }) {
-                return Err(Error::Refused(format!(
-                    "{pattern} gives the key of its collection a field of its own, `{label}:`: a \
-                     collection's field is one entry, its key and its value, `block: {{?{key} \
-                     ?b}}`"
-                )));
-            }
+            return Err(Error::Refused(format!(
+                "the key of a collection is a field of the concept's head: ?{key}"
+            )));
         }
         let controls = said.iter().filter(|tree| on_control(tree)).count();
         let touched = said
@@ -2682,6 +2663,47 @@ impl Expander {
         }
     }
 
+    /// Refuse what a keyed concept cannot take: a key given as anything
+    /// but text, which is what a key, a name, is written as; and a write
+    /// that says every other field of the concept and not its key.
+    fn keyed(&self, tree: &Syntax, said: &Syntax, position: Position) -> Result<(), Error> {
+        let (Some(name), Some(operand)) = (said.applies(), said.operand()) else {
+            return Ok(());
+        };
+        let written: BTreeSet<String> = operand.terms.keys().cloned().collect();
+        for (signature, label) in &self.keys {
+            if signature.name != name {
+                continue;
+            }
+            match operand.terms.get(label) {
+                Some(Syntax::Constant(Value::String(_)))
+                | Some(Syntax::Variable(_))
+                | Some(Syntax::Blank) => {}
+                Some(Syntax::Constant(value)) => {
+                    return Err(Error::Refused(format!(
+                        "{tree}: `{label}:` is the key of {name}, and a key is a name, written \
+                         as text, `{label}: \"N1\"`; {} is not text",
+                        Syntax::Constant(value.clone())
+                    )));
+                }
+                Some(_) => {}
+                None => {
+                    let writes = position == Position::Head && !self.reporting;
+                    let rest: BTreeSet<String> = signature
+                        .parameters
+                        .iter()
+                        .filter(|parameter| *parameter != label)
+                        .cloned()
+                        .collect();
+                    if writes && rest == written {
+                        return Err(Error::Unkeyed(tree.to_string(), label.clone()));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// What the rules say `tree` expands to in `position`. No answer is
     /// refused. Of several:
     ///
@@ -2725,6 +2747,7 @@ impl Expander {
         // A part a read leaves out matches anything, so a trailing
         // `...` adds nothing to one and is taken off.
         let (said, dotted) = open(tree);
+        self.keyed(tree, &said, position)?;
         let mut found: Vec<(Syntax, Option<Signature>)> = Vec::new();
         let mut patterns: Vec<String> = Vec::new();
         let mut least = usize::MAX;
@@ -2792,9 +2815,37 @@ impl Expander {
                     Some(open) => format!("{open} ...)"),
                     None => format!("{shown} ..."),
                 };
+                // A read that collects a keyed concept's value and leaves
+                // its key out collects the values alone; key and value are
+                // collected together by naming the read.
+                let keyed = found
+                    .iter()
+                    .filter_map(|(_, signature)| signature.as_ref())
+                    .find_map(|signature| {
+                        self.keys
+                            .get(signature)
+                            .filter(|key| !written.contains(*key))
+                            .map(|key| (signature, key))
+                    });
+                let collects = said.operand().is_some_and(|operand| {
+                    // Written `(distinct ?x)`; by the time a query's read is
+                    // expanded, the variable the lowering collects into.
+                    operand.terms.values().any(|term| {
+                        term.applies() == Some(query::DISTINCT_WORD)
+                            || matches!(term, Syntax::Variable(name) if name.starts_with("[collect-"))
+                    })
+                });
+                let hint = match keyed {
+                    Some((signature, key)) if collects => format!(
+                        "; to collect its key with its value, name the read: `(distinct {{?k ?v}} \
+                         ({} … {key}: ?k …))`",
+                        signature.name
+                    ),
+                    _ => String::new(),
+                };
                 return Err(Error::Refused(format!(
                     "{shown} leaves out {untold}: a read that says some of a concept's fields \
-                     ends with `...`, `{dots}`"
+                     ends with `...`, `{dots}`{hint}"
                 )));
             }
         }
@@ -3626,9 +3677,9 @@ mod tests {
     fn it_reads_a_line_over_a_collection() {
         assert_eq!(
             expanded(
-                "(concept (notebook-entry ?b block: {?p ?x})
+                "(concept (notebook-entry ?b key: ?p block: ?x)
                    (xyz.tonk.notebook/?p of: ?b is: ?x as: :entity cardinality: :one by: :position))",
-                "(select (notebook-entry notebook:1 block: {?p ?x}))"
+                "(select (notebook-entry notebook:1 key: ?p block: ?x))"
             )
             .unwrap(),
             vec![
@@ -3638,7 +3689,7 @@ mod tests {
         );
         for (text, why) in [
             (
-                "(concept (m ?e source: {?n ?s}) (xyz.m/?n of: ?e is: ?s cardinality: :many))",
+                "(concept (m ?e key: ?n source: ?s) (xyz.m/?n of: ?e is: ?s cardinality: :many))",
                 "says what a key is",
             ),
             (
@@ -3646,7 +3697,7 @@ mod tests {
                 "is not what a key is",
             ),
             (
-                "(concept (m ?e source: {?n ?s}) (xyz.m/?n of: ?e is: ?s by: :colour cardinality: :many))",
+                "(concept (m ?e key: ?n source: ?s) (xyz.m/?n of: ?e is: ?s by: :colour cardinality: :many))",
                 "is not what a key is",
             ),
             (
@@ -3654,10 +3705,10 @@ mod tests {
                 "the key of a collection is a field of the concept's head: ?n",
             ),
             (
-                "(concept (m ?e source: {?n ?s} block: {?p ?b})
+                "(concept (m ?e name: ?n source: ?s at: ?p block: ?b)
                    (xyz.m/?n of: ?e is: ?s by: :name cardinality: :many)
                    (xyz.n/?p of: ?e is: ?b by: :position cardinality: :many))",
-                "a concept holds one",
+                "keyed lines share",
             ),
         ] {
             assert!(

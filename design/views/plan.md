@@ -274,10 +274,12 @@ per target. No step is built yet.
       - a display nothing answers.
 
     Not yet, and not this branch's:
-    - **Threading `display: ?d` through a parent.** It is refused where
-      the parent is defined: a read that collects binds nothing, and the
-      ask's constant on a head parameter does not count
-      (`expand/query.rs`, the notation worker's).
+    - **Threading `display: ?d` through a parent, done on merging
+      `feat/notation-poc` at `f47de1e`.** A head term that only a
+      collecting read names is a parameter the ask gives, so the list
+      in `tests/display.rs` is written once, threading `?d`. Asked
+      without it, the list is refused where it is checked, naming
+      `display:`.
     - **His terminal row's `line`.** It is refused by the HTML lists,
       which every template is read under until the policy is keyed by
       `display:`. The tests use `tui-line`.

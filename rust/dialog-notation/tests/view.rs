@@ -1158,14 +1158,14 @@ async fn it_maintains_the_notebook_page_by_position() -> Result<()> {
 
     write(
         &mut notebook,
-        r#"(assert (notebook/blocks notebook:1 block: {"N5" block:b}))
+        r#"(assert (notebook/blocks notebook:1 key: "N5" block: block:b))
            (assert (notebook/block block:b notebook: notebook:1 source: "Second"))"#,
     )
     .await?;
     page.step(&notebook).await?;
     write(
         &mut notebook,
-        r#"(assert (notebook/blocks notebook:1 block: {"N1" block:a}))"#,
+        r#"(assert (notebook/blocks notebook:1 key: "N1" block: block:a))"#,
     )
     .await?;
     let order: dialog_notation::Address = vec![
@@ -1515,8 +1515,8 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let notebook_views = include_str!("fixtures/notebook-views.clj");
     let table = include_str!("fixtures/table.clj");
     let table_views = include_str!("fixtures/table-views.clj");
-    assert_eq!(measure(&[notebook, notebook_views])?, (60, 4, 33));
-    assert_eq!(measure(&[core, notebook, notebook_views])?, (65, 0, 37));
+    assert_eq!(measure(&[notebook, notebook_views])?, (61, 4, 33));
+    assert_eq!(measure(&[core, notebook, notebook_views])?, (66, 0, 37));
     assert_eq!(measure(&[core, table, table_views])?, (55, 0, 25));
     Ok(())
 }

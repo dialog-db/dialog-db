@@ -352,12 +352,16 @@ fn one_entity(word: &str) -> String {
     )
 }
 
-/// (b), one entity, rules: a head constant discriminates in a rule as
-/// in a query (the maintainer, 2026-12-01: "We need to support head
-/// constant discrimination in regular rules also"). The ask's constant
-/// selects one rule's row, not a field of the other's.
+/// (b), one entity, rules, a plain field: `display:` is an independent
+/// attribute of the entity, so two rules giving `thing:a` two values of
+/// it, and two of `is:`, read back as every pairing of them. That is
+/// the meaning of a plain field, kept by the decision of 2026-12-01
+/// (`design/macros/design-row-identity.md`, rule 5): a variant that
+/// tells rows apart is written as a key, `(display ?i variant: ?d …)`
+/// over `xyz.display/?d`, pinned in `tests/keyed.rs`. Not a defect to
+/// fix here.
 #[dialog_common::test]
-async fn it_selects_one_of_two_rules_for_one_entity_by_a_constant() -> Result<()> {
+async fn it_reads_a_plain_field_of_two_rules_as_independent_attributes() -> Result<()> {
     let mut notebook = holding(&one_entity("rule")).await?;
     assert_eq!(
         report(
@@ -365,19 +369,11 @@ async fn it_selects_one_of_two_rules_for_one_entity_by_a_constant() -> Result<()
             "(select (thing/label thing:a is: ?l display: :tui))"
         )
         .await?,
-        vec!["(thing/label thing:a display: :tui is: :small)"]
+        vec![
+            "(thing/label thing:a display: :tui is: 3)",
+            "(thing/label thing:a display: :tui is: :small)"
+        ]
     );
-    Ok(())
-}
-
-/// (b), one entity, rules: a variable answers each rule's row once,
-/// never a field of one crossed with a field of the other. Today a
-/// rule's head decomposes into one attribute per field joined on the
-/// entity (`notes/attribute-heads.md`), and the join is lossy where
-/// the entity does not determine the row: that is the four crossings.
-#[dialog_common::test]
-async fn it_answers_each_of_two_rules_for_one_entity_once() -> Result<()> {
-    let mut notebook = holding(&one_entity("rule")).await?;
     assert_eq!(
         report(
             &mut notebook,
@@ -386,6 +382,8 @@ async fn it_answers_each_of_two_rules_for_one_entity_once() -> Result<()> {
         .await?,
         vec![
             "(thing/label thing:a display: :gui is: 3)",
+            "(thing/label thing:a display: :gui is: :small)",
+            "(thing/label thing:a display: :tui is: 3)",
             "(thing/label thing:a display: :tui is: :small)"
         ]
     );
@@ -638,6 +636,96 @@ async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
         )
         .await?,
         Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// To-dos on a list, for threading a head parameter through a parent
+/// that collects.
+const TODOS: &str = r#"
+    (concept (todo ?t title: ?title list: ?l)
+      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one)
+      (xyz.todo/list of: ?t is: ?l as: :entity cardinality: :one))
+    (assert (todo todo:1 title: "Milk" list: list:1))
+    (assert (todo todo:2 title: "Bread" list: list:1))
+"#;
+
+/// A head parameter the ask gives is bound by the ask: a parent whose
+/// collecting read names it, `display: ?d`, is defined, and asked with
+/// `display: :tui` collects the `:tui` definition's rows alone. Asked
+/// with no `display:`, nothing binds it, and it is refused naming it.
+#[dialog_common::test]
+async fn it_threads_an_asked_head_parameter_through_a_collecting_read() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!(
+            r#"{TODOS}
+            (query (todo/item ?t display: :tui is: ?r list: ?l)
+              (todo ?t title: ?title list: ?l)
+              (is ?r {{:tui ?title}}))
+            (query (todo/item ?t display: :gui is: ?r list: ?l)
+              (todo ?t title: ?title list: ?l)
+              (is ?r {{:gui ?title}}))
+            (query (todo/items ?l is: ?all display: ?d)
+              (todo/item _ display: ?d is: (distinct ?rows) list: ?l)
+              (is ?all {{:rows ?rows}}))"#
+        ))
+        .await?;
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (todo/items list:1 is: ?all display: :tui))"
+        )
+        .await?,
+        vec![r#"(todo/items list:1 display: :tui is: {:rows {: {:tui "Bread"} : {:tui "Milk"}}})"#]
+    );
+    let unbound = notebook
+        .submit("(select (todo/items list:1 is: ?all))")
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&unbound, Err(Ok(Error::Refused(why))) if why.contains("?d")),
+        "{unbound:?}"
+    );
+    Ok(())
+}
+
+/// The same with a view: the list's page lays out the rows of the
+/// `display:` the ask gives.
+#[dialog_common::test]
+async fn it_threads_an_asked_head_parameter_through_a_views_collecting_read() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!(
+            r#"{TODOS}
+            (query (todo/row ?t display: :tui is: ?r list: ?l)
+              (todo ?t title: ?title list: ?l)
+              (view ?r [:li ?title]))
+            (query (todo/list ?l is: ?page display: ?d)
+              (todo/row _ display: ?d is: (distinct ?rows) list: ?l)
+              (view ?page [:ol ?rows]))"#
+        ))
+        .await?;
+    let tui = report(
+        &mut notebook,
+        "(select (todo/list list:1 is: ?page display: :tui))",
+    )
+    .await?;
+    assert_eq!(tui.len(), 1, "{tui:?}");
+    assert!(
+        tui[0].contains("Milk") && tui[0].contains("Bread"),
+        "{tui:?}"
+    );
+    // Asked with `:gui`, the call's constant differs from the row's head
+    // constant, and a view's layer does not filter by it yet: refused,
+    // never laid out with the `:tui` rows.
+    let gui = notebook
+        .submit("(select (todo/list list:1 is: ?page display: :gui))")
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&gui, Err(Ok(Error::Unsupported(why))) if why.contains("display:")),
+        "{gui:?}"
     );
     Ok(())
 }

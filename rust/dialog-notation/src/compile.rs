@@ -372,7 +372,7 @@ pub struct Query {
 /// notation's is.
 #[derive(Debug, Clone)]
 pub(crate) struct Asked {
-    /// The query, which only the driver asks.
+    /// The query. Read by the repository driver alone (`live`).
     #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     pub(crate) query: PremiseQuery,
     /// The first such formula it asks, to say where a form that cannot
@@ -380,6 +380,8 @@ pub(crate) struct Asked {
     pub(crate) formula: &'static str,
 }
 
+/// Read by the repository driver alone (`apply`).
+#[cfg(feature = "repository")]
 impl Query {
     /// What a read of this query left out, said in the author's terms:
     /// the relation the rule concludes by the name it was written with,
@@ -391,6 +393,7 @@ impl Query {
 
 /// What a read left out, said with `names`, the names its form wrote
 /// for the derived relations it holds.
+#[cfg(feature = "repository")]
 pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) -> String {
     {
         let said = match left_out {
@@ -422,6 +425,7 @@ pub(crate) fn said(left_out: &crate::LeftOut, names: &BTreeMap<String, String>) 
 /// `text` with each `on:` index entity it names said as the relation it
 /// indexes: `on:xyz.todo/title` as `xyz.todo/title`. Only a word that
 /// begins with `on:` is one, so `reason:` stays as it is.
+#[cfg(feature = "repository")]
 fn unindexed(text: &str) -> String {
     let mut said = String::with_capacity(text.len());
     let mut rest = text;
@@ -2347,8 +2351,8 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
             let field = read.fields.iter().find(|field| {
                 field.label == variable || field.attribute.ends_with(&format!("/{variable}"))
             });
-            // The key of an entry, `block/key`, is named by what was
-            // written in its place, `?k` of `block: {?k ?b}`.
+            // The key of a line's cell, `block/key`, is named by what was
+            // written for it, `?k` of `key: ?k`.
             let key = read.fields.iter().find_map(|field| match &field.key {
                 Some((term, _)) if format!("{}/key", field.label) == variable => Some(term),
                 _ => None,
