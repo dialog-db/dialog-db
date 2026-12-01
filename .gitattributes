@@ -1,0 +1,4 @@
+# Two branches that each add an entry to the changelog merge by keeping
+# both, so a merge of main does not stop on it. Check the order of the
+# entries after such a merge: the newest goes first.
+CHANGELOG.md merge=union
