@@ -13,10 +13,65 @@ use crate::Error;
 use crate::pattern::REST;
 use crate::syntax::{self, Syntax};
 
-/// The types a term may be read under: `(:text ?x)`.
-pub const TYPES: [&str; 8] = [
-    "text", "natural", "integer", "float", "boolean", "entity", "bytes", "symbol",
+/// The types a term may be read under: `(:text ?x)`. A number type may
+/// be sized, as the engine's are: `:natural8` to `:natural128`,
+/// `:integer8` to `:integer128`, `:float32` and `:float64`, each naming
+/// the engine's type `natural:8` and so on. The unsized word is the
+/// engine's unsized type, `natural:`.
+pub const TYPES: [&str; 20] = [
+    "text",
+    "natural",
+    "integer",
+    "float",
+    "boolean",
+    "entity",
+    "bytes",
+    "symbol",
+    "natural8",
+    "natural16",
+    "natural32",
+    "natural64",
+    "natural128",
+    "integer8",
+    "integer16",
+    "integer32",
+    "integer64",
+    "integer128",
+    "float32",
+    "float64",
 ];
+
+/// The number types that come sized.
+const NUMBERS: [&str; 3] = ["natural", "integer", "float"];
+
+/// A type word split into the type it sizes and its size: `float64` is
+/// `("float", Some("64"))`, `text` is `("text", None)`.
+pub fn sized(word: &str) -> (&str, Option<&str>) {
+    NUMBERS
+        .iter()
+        .find_map(|base| {
+            word.strip_prefix(base)
+                .filter(|size| !size.is_empty())
+                .map(|size| (*base, Some(size)))
+        })
+        .unwrap_or((word, None))
+}
+
+/// The entity naming the type `word` names: `text:`, `float:64`.
+pub fn type_uri(word: &str) -> String {
+    match sized(word) {
+        (base, Some(size)) => format!("{base}:{size}"),
+        (base, None) => format!("{base}:"),
+    }
+}
+
+/// The type words as a message lists them.
+pub fn type_words() -> String {
+    "`:text` `:natural` `:integer` `:float` `:boolean` `:entity` `:bytes` `:symbol`, \
+     or a sized number, `:natural8` to `:natural128`, `:integer8` to `:integer128`, \
+     `:float32` `:float64`"
+        .to_string()
+}
 
 /// The picks a term may be read under: `(:last ?x)`. `last` and `all`
 /// say what a cardinality does, one and many; `max` and `min` are a

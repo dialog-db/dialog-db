@@ -646,7 +646,7 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
                 .ok_or_else(|| {
                     Error::Refused(format!(
                         "{kind} is not a type: `as:` takes one of {}, or the cases of a variant, `[:open :done]`",
-                        TYPES.map(|word| format!(":{word}")).join(" ")
+                        crate::primitive::type_words()
                     ))
                 })?,
         };
@@ -771,13 +771,7 @@ fn derived(
     }
     // `as:` a type, or a listed type's cases, is the type of the value
     // under `is:`; a map, of each field it names, `as: {:status :text}`.
-    let types = || {
-        crate::primitive::TYPES
-            .iter()
-            .map(|word| format!(":{word}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
+    let types = crate::primitive::type_words;
     let typed = |kind: &Syntax| -> Result<Syntax, Error> {
         if let Syntax::Tuple(listed) = kind
             && !listed.is_empty()

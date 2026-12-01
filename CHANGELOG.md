@@ -14,6 +14,19 @@ says how to cut a release.
 
 ## Unreleased
 
+### A number type may be sized, `as: :float64`
+
+A type word names the engine's sized number types: `:natural8` to `:natural128`, `:integer8` to `:integer128`, `:float32` and `:float64`, written wherever a type is (`as:`, `(:float64 ?x)`). Each lowers to the type's entity, `float:64`, so an attribute declared `as: :float64` is the attribute the engine reads from `{"as": "float:64"}`, with the same identity. A number written under a sized type is read as its base type, and the engine fits it to the size or refuses it.
+
+What this changes for you:
+
+- New: the twelve sized type words. A size the engine has no type for, `:float16`, is refused as not a type, and the refusal lists the sizes.
+- `:natural`, `:integer` and `:float` are unchanged: the engine's unsized types, `natural:` and so on.
+- A refusal that names a value's type names a sized one by its word, `float64`.
+- Nothing stored changes: an attribute declared with a sized word has the identity the same JSON descriptor already had.
+
+Why: a definition written in JSON could declare a sized attribute and one written in the notation could not, so the two could not name the same attribute.
+
 ### A call may be written as one struct, `(todo {:of ?t :state :done})`
 
 The maintainer's decision of 2026-12-01. A call whose one part is a struct of field names reads as the call it says: `(todo {:of ?t :state :done})` is `(todo ?t state: :done)`, one tree and one stored value. `:of` is the entity, and every other field name a parameter name. The struct form is only for input: the document printer writes the call, and a refusal inside the struct is said where it was written there.

@@ -41,7 +41,9 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
 use crate::pattern::REST;
-use crate::primitive::{Field, Formula, Head, Keyed, Premise, QUOTE, Read, Rule, TYPES, Term};
+use crate::primitive::{
+    Field, Formula, Head, Keyed, Premise, QUOTE, Read, Rule, TYPES, Term, sized, type_uri,
+};
 use crate::syntax::{self, Parameters, Syntax};
 
 /// One thing to do with a branch.
@@ -1165,7 +1167,9 @@ fn refused(what: &str, error: impl std::fmt::Display) -> Error {
 /// A number as Dialog-DB reads it, under the type it was written under.
 fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     let not = |kind: &str| Error::Refused(format!("{text} is not {kind}"));
-    match kind {
+    // A sized number is parsed as its type, and the engine fits it to
+    // the size, or refuses it.
+    match kind.map(|kind| sized(kind).0) {
         Some("natural") => text
             .parse::<u64>()
             .map(Json::from)
@@ -1517,7 +1521,7 @@ fn attribute(field: &Field, role: Role) -> Result<Json, Error> {
         let cases: Vec<String> = field.listed.iter().map(|case| format!("{case}:")).collect();
         attribute.insert("as".into(), json!(cases));
     } else if let Some(kind) = &field.kind {
-        attribute.insert("as".into(), json!(format!("{kind}:")));
+        attribute.insert("as".into(), json!(type_uri(kind)));
     }
     let written = field.cardinality.as_deref();
     let (cardinality, pick) = match (field.pick.as_deref(), written) {
@@ -2050,7 +2054,7 @@ impl Scope {
             }
             kind if TYPES.contains(&kind) && result.is_none() => {
                 let of = self.term(subject()?, Some(kind))?;
-                Ok(json!({ "assert": "type", "where": { "of": of, "is": format!("{kind}:") } }))
+                Ok(json!({ "assert": "type", "where": { "of": of, "is": type_uri(kind) } }))
             }
             _ => Err(Error::Unsupported(format!(
                 "the formula {name}: this proof of concept knows + - * / < <= > >= == != \
@@ -2488,19 +2492,13 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
 
 /// The word a document writes a value's type by, `(:integer ?x)`.
 fn type_word(kind: dialog_query::corpus::Type) -> String {
-    use dialog_query::corpus::Type;
-    let word = match kind {
-        Type::String => "text",
-        Type::UnsignedInt => "natural",
-        Type::SignedInt => "integer",
-        Type::Float => "float",
-        Type::Boolean => "boolean",
-        Type::Entity => "entity",
-        Type::Bytes => "bytes",
-        Type::Symbol => "symbol",
-        other => return format!("{other:?}").to_lowercase(),
-    };
-    word.to_string()
+    // The word is the type's entity without its colon: `text:` is
+    // `text`, `float:64` is `float64`.
+    let word = kind.uri().replace(':', "");
+    match TYPES.contains(&word.as_str()) {
+        true => word,
+        false => kind.uri().to_string(),
+    }
 }
 
 fn deduce(rule: &Rule, read: &Read) -> Result<Step, Error> {
