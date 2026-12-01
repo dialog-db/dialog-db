@@ -1,16 +1,15 @@
-//! The renderer-neutral mount layer: per-level changes in, edits
-//! addressed by key path out, applied by the text-log applier. The
-//! batches here are written by hand, as a producer of per-level changes
-//! (the engine's nested fold, or the adapter over the view's layers)
-//! would send them.
-
-use std::collections::BTreeMap;
+//! The renderer-neutral mount layer: per-level changes of a view's
+//! chains in, edits addressed by key path out, applied by the text-log
+//! applier. The frames here are written by hand, as a producer of
+//! per-level changes (the engine's nested folds, or the adapter over
+//! the view's layers) would send them: the tests read the mount's input
+//! type alone, so they run unchanged over either producer.
 
 use anyhow::Result;
 use dialog_corpus::Value;
 use dialog_notation::view::mount::{
-    Edit, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, MountError, RowKey, Step,
-    TextLog,
+    Broadcast, Chain, Edit, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount,
+    MountError, Path, RowKey, Step, TextLog,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -24,6 +23,10 @@ fn key(value: &str) -> RowKey {
     RowKey::new([("this", Some(text(value)))])
 }
 
+fn keys(names: &[&str]) -> Vec<RowKey> {
+    names.iter().map(|name| key(name)).collect()
+}
+
 fn holes(pairs: &[(&str, &str)]) -> Holes {
     pairs
         .iter()
@@ -31,88 +34,98 @@ fn holes(pairs: &[(&str, &str)]) -> Holes {
         .collect()
 }
 
-/// A row of the first repeat under its parent.
 fn row(name: &str, pairs: &[(&str, &str)], children: Vec<LevelRow>) -> LevelRow {
     LevelRow {
-        repeat: 0,
         key: key(name),
         holes: holes(pairs),
         children,
     }
 }
 
-fn path(names: &[&str]) -> Vec<Step> {
+/// A path whose every step is of chain `chain`.
+fn path(chain: usize, names: &[&str]) -> Path {
     names
         .iter()
         .map(|name| Step {
-            repeat: 0,
+            chain,
             key: key(name),
         })
         .collect()
 }
 
-fn batch(from: u64, changes: Vec<LevelChange>) -> LevelBatch {
-    LevelBatch {
+fn batch(chain: &str, from: u64, changes: Vec<LevelChange>) -> Broadcast {
+    Broadcast::Batch(LevelBatch {
+        chain: chain.into(),
         from,
         to: from + 1,
-        chain: None,
+        lineage: Some(vec![from as u8 + 1]),
         changes,
-    }
+    })
 }
 
 fn asserted(parents: &[&str], row: LevelRow) -> LevelChange {
     LevelChange::Asserted {
-        parents: path(parents),
+        parents: keys(parents),
         row,
     }
 }
 
 fn retracted(parents: &[&str], name: &str) -> LevelChange {
     LevelChange::Retracted {
-        parents: path(parents),
-        repeat: 0,
+        parents: keys(parents),
         key: key(name),
     }
 }
 
-/// Two notebooks, a card under the first with two tags: the snapshot a
-/// new receiver starts from, at generation 3.
-fn notebooks() -> LevelSnapshot {
-    LevelSnapshot {
+/// One chain, notebooks, cards and tags.
+fn notebooks() -> Result<Mount> {
+    Ok(Mount::new(vec![Chain {
+        id: "notebooks".into(),
+        parent: None,
+        shared: 0,
+    }])?)
+}
+
+fn card(title: &str, tags: &[&str]) -> LevelRow {
+    row(
+        "card",
+        &[("title", title)],
+        tags.iter()
+            .map(|tag| row(tag, &[("tag", tag)], vec![]))
+            .collect(),
+    )
+}
+
+/// Two notebooks, a card under the first with two tags, at generation 3.
+fn first() -> Frame {
+    vec![Broadcast::Snapshot(LevelSnapshot {
+        chain: "notebooks".into(),
         generation: 3,
-        chain: None,
+        lineage: None,
         rows: vec![
             row(
                 "home",
                 &[("name", "Home")],
-                vec![row(
-                    "card",
-                    &[("title", "Buy milk")],
-                    vec![
-                        row("a", &[("tag", "a")], vec![]),
-                        row("b", &[("tag", "b")], vec![]),
-                    ],
-                )],
+                vec![card("Buy milk", &["a", "b"])],
             ),
             row("work", &[("name", "Work")], vec![]),
         ],
-    }
+    })]
 }
 
-/// A mount and its text log, after the snapshot.
 fn mounted() -> Result<(Mount, TextLog)> {
-    let mut mount = Mount::default();
+    let mut mount = notebooks()?;
     let mut log = TextLog::default();
-    log.apply(&mount.snapshot(notebooks()))?;
+    log.apply(&mount.apply(first())?)?;
     Ok((mount, log))
 }
 
-/// The snapshot is one clear, then each row inserted after its parent and
-/// after the sibling before it, in key order.
+/// A first snapshot inserts each row after its parent and after the
+/// sibling before it, in key order.
 #[dialog_common::test]
 fn it_mounts_a_snapshot_in_key_order() -> Result<()> {
     let (mount, log) = mounted()?;
-    assert_eq!(mount.generation(), Some(3));
+    assert_eq!(mount.generation("notebooks"), Some(3));
     assert_eq!(
         log.render(),
         "home {name: Home}\n  card {title: Buy milk}\n    a {tag: a}\n    b {tag: b}\nwork {name: Work}\n"
@@ -120,60 +133,52 @@ fn it_mounts_a_snapshot_in_key_order() -> Result<()> {
     Ok(())
 }
 
-/// A changed hole is one set of that hole; nothing else is sent.
+/// A changed hole is one set of that hole; nothing else is sent, and the
+/// chain's lineage value is carried through.
 #[dialog_common::test]
 fn it_sets_the_holes_that_changed() -> Result<()> {
     let (mut mount, mut log) = mounted()?;
-    let edits = mount.apply(batch(
+    let edits = mount.apply(vec![batch(
+        "notebooks",
         3,
         vec![LevelChange::Changed {
-            parents: path(&["home"]),
-            repeat: 0,
+            parents: keys(&["home"]),
             key: key("card"),
             holes: holes(&[("title", "Buy oat milk")]),
         }],
-    ))?;
+    )])?;
     assert_eq!(
         edits,
         [Edit::Set {
-            path: path(&["home", "card"]),
+            path: path(0, &["home", "card"]),
             holes: holes(&[("title", "Buy oat milk")]),
         }]
     );
     log.apply(&edits)?;
     assert!(log.render().contains("card {title: Buy oat milk}"));
-    assert_eq!(mount.generation(), Some(4));
+    assert_eq!(mount.generation("notebooks"), Some(4));
+    assert_eq!(mount.lineage("notebooks"), Some(&[4][..]));
     Ok(())
 }
 
-/// A retract and an assert of one key under two parents in one batch is
-/// one move: the row keeps its children, and only the holes that differ
-/// are set.
+/// A retract and an assert of one key under two parents in one frame is
+/// one move: the row keeps its children.
 #[dialog_common::test]
-fn it_moves_a_row_between_parents_in_one_batch() -> Result<()> {
+fn it_moves_a_row_between_parents_in_one_frame() -> Result<()> {
     let (mut mount, mut log) = mounted()?;
-    let edits = mount.apply(batch(
+    let edits = mount.apply(vec![batch(
+        "notebooks",
         3,
         vec![
             retracted(&["home"], "card"),
-            asserted(
-                &["work"],
-                row(
-                    "card",
-                    &[("title", "Buy milk")],
-                    vec![
-                        row("a", &[("tag", "a")], vec![]),
-                        row("b", &[("tag", "b")], vec![]),
-                    ],
-                ),
-            ),
+            asserted(&["work"], card("Buy milk", &["a", "b"])),
         ],
-    ))?;
+    )])?;
     assert_eq!(
         edits,
         [Edit::Move {
-            from: path(&["home", "card"]),
-            to: path(&["work", "card"]),
+            from: path(0, &["home", "card"]),
+            to: path(0, &["work", "card"]),
             after: None,
         }]
     );
@@ -190,40 +195,31 @@ fn it_moves_a_row_between_parents_in_one_batch() -> Result<()> {
 #[dialog_common::test]
 fn it_edits_what_differs_under_a_moved_row() -> Result<()> {
     let (mut mount, mut log) = mounted()?;
-    let edits = mount.apply(batch(
+    let edits = mount.apply(vec![batch(
+        "notebooks",
         3,
         vec![
             retracted(&["home"], "card"),
-            asserted(
-                &["work"],
-                row(
-                    "card",
-                    &[("title", "Buy bread")],
-                    vec![
-                        row("b", &[("tag", "b")], vec![]),
-                        row("c", &[("tag", "c")], vec![]),
-                    ],
-                ),
-            ),
+            asserted(&["work"], card("Buy bread", &["b", "c"])),
         ],
-    ))?;
+    )])?;
     assert_eq!(
         edits,
         [
             Edit::Move {
-                from: path(&["home", "card"]),
-                to: path(&["work", "card"]),
+                from: path(0, &["home", "card"]),
+                to: path(0, &["work", "card"]),
                 after: None,
             },
             Edit::Set {
-                path: path(&["work", "card"]),
+                path: path(0, &["work", "card"]),
                 holes: holes(&[("title", "Buy bread")]),
             },
             Edit::Remove {
-                path: path(&["work", "card", "a"]),
+                path: path(0, &["work", "card", "a"]),
             },
             Edit::Insert {
-                path: path(&["work", "card", "c"]),
+                path: path(0, &["work", "card", "c"]),
                 after: Some(key("b")),
                 holes: holes(&[("tag", "c")]),
             },
@@ -237,26 +233,28 @@ fn it_edits_what_differs_under_a_moved_row() -> Result<()> {
     Ok(())
 }
 
-/// A move written as two batches is a remove, then an insert: the row is
+/// A move written as two frames is a remove, then an insert: the row is
 /// rebuilt.
 #[dialog_common::test]
-fn it_rebuilds_a_row_moved_over_two_batches() -> Result<()> {
+fn it_rebuilds_a_row_moved_over_two_frames() -> Result<()> {
     let (mut mount, mut log) = mounted()?;
-    let first = mount.apply(batch(3, vec![retracted(&["home"], "card")]))?;
+    let first = mount.apply(vec![batch(
+        "notebooks",
+        3,
+        vec![retracted(&["home"], "card")],
+    )])?;
     assert_eq!(
         first,
         [Edit::Remove {
-            path: path(&["home", "card"])
+            path: path(0, &["home", "card"])
         }]
     );
     log.apply(&first)?;
-    let second = mount.apply(batch(
+    let second = mount.apply(vec![batch(
+        "notebooks",
         4,
-        vec![asserted(
-            &["work"],
-            row("card", &[("title", "Buy milk")], vec![]),
-        )],
-    ))?;
+        vec![asserted(&["work"], card("Buy milk", &[]))],
+    )])?;
     assert!(
         matches!(second.as_slice(), [Edit::Insert { .. }]),
         "{second:?}"
@@ -274,21 +272,22 @@ fn it_rebuilds_a_row_moved_over_two_batches() -> Result<()> {
 #[dialog_common::test]
 fn it_removes_a_row_that_stays_under_another_parent() -> Result<()> {
     let (mut mount, mut log) = mounted()?;
-    log.apply(&mount.apply(batch(
+    log.apply(&mount.apply(vec![batch(
+        "notebooks",
         3,
-        vec![asserted(
-            &["work"],
-            row("card", &[("title", "Buy milk")], vec![]),
-        )],
-    ))?)?;
-    let edits = mount.apply(batch(
+        vec![asserted(&["work"], card("Buy milk", &[]))],
+    )])?)?;
+    let edits = mount.apply(vec![batch(
+        "notebooks",
         4,
         vec![
             retracted(&["home"], "card"),
-            asserted(&["third"], row("card", &[("title", "Buy milk")], vec![])),
-            asserted(&[], row("third", &[("name", "Third")], vec![])),
+            asserted(
+                &[],
+                row("third", &[("name", "Third")], vec![card("Buy milk", &[])]),
+            ),
         ],
-    ))?;
+    )])?;
     assert!(
         edits.iter().all(|edit| !matches!(edit, Edit::Move { .. })),
         "{edits:?}"
@@ -301,88 +300,37 @@ fn it_removes_a_row_that_stays_under_another_parent() -> Result<()> {
     Ok(())
 }
 
-/// A batch for another generation than the one held is refused, and the
-/// mount is left as it was; a snapshot at any time replaces everything.
-#[dialog_common::test]
-fn it_refuses_a_batch_from_another_generation() -> Result<()> {
-    let (mut mount, mut log) = mounted()?;
-    let refused = mount.apply(batch(7, vec![retracted(&["home"], "card")]));
-    assert!(
-        matches!(
-            refused,
-            Err(MountError::Generation {
-                held: Some(3),
-                from: 7
-            })
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(mount.generation(), Some(3));
-    let before = log.render();
-    log.apply(&mount.apply(batch(3, vec![]))?)?;
-    assert_eq!(log.render(), before);
-
-    let edits = mount.snapshot(LevelSnapshot {
-        generation: 0,
-        chain: None,
-        rows: vec![row("work", &[("name", "Work")], vec![])],
-    });
-    assert!(matches!(edits.first(), Some(Edit::Clear)), "{edits:?}");
-    log.apply(&edits)?;
-    assert_eq!(log.render(), "work {name: Work}\n");
-    assert_eq!(mount.generation(), Some(0));
-    Ok(())
-}
-
-/// A change under a row the mount does not hold is refused, saying
-/// which path, and nothing is applied.
-#[dialog_common::test]
-fn it_refuses_a_change_under_a_row_it_does_not_hold() -> Result<()> {
-    let (mut mount, _) = mounted()?;
-    let refused = mount.apply(batch(3, vec![retracted(&["nowhere"], "card")]));
-    assert!(
-        matches!(&refused, Err(MountError::Missing(missing)) if *missing == path(&["nowhere", "card"])),
-        "{refused:?}"
-    );
-    assert_eq!(mount.generation(), Some(3));
-    let _: BTreeMap<String, Option<Value>> = Holes::new();
-    Ok(())
-}
-
-/// A row moved under a parent the same batch inserts is moved there,
+/// A row moved under a parent the same frame inserts is moved there,
 /// after the parent is inserted, and not inserted a second time.
 #[dialog_common::test]
-fn it_moves_a_row_under_a_parent_inserted_in_the_same_batch() -> Result<()> {
+fn it_moves_a_row_under_a_parent_inserted_in_the_same_frame() -> Result<()> {
     let (mut mount, mut log) = mounted()?;
-    let edits = mount.apply(batch(
+    let edits = mount.apply(vec![batch(
+        "notebooks",
         3,
         vec![
             retracted(&["home"], "card"),
-            asserted(&[], row("third", &[("name", "Third")], vec![])),
             asserted(
-                &["third"],
+                &[],
                 row(
-                    "card",
-                    &[("title", "Buy milk")],
-                    vec![
-                        row("a", &[("tag", "a")], vec![]),
-                        row("b", &[("tag", "b")], vec![]),
-                    ],
+                    "third",
+                    &[("name", "Third")],
+                    vec![card("Buy milk", &["a", "b"])],
                 ),
             ),
         ],
-    ))?;
+    )])?;
     assert_eq!(
         edits,
         [
             Edit::Insert {
-                path: path(&["third"]),
+                path: path(0, &["third"]),
                 after: Some(key("home")),
                 holes: holes(&[("name", "Third")]),
             },
             Edit::Move {
-                from: path(&["home", "card"]),
-                to: path(&["third", "card"]),
+                from: path(0, &["home", "card"]),
+                to: path(0, &["third", "card"]),
                 after: None,
             },
         ]
@@ -391,6 +339,233 @@ fn it_moves_a_row_under_a_parent_inserted_in_the_same_batch() -> Result<()> {
     assert_eq!(
         log.render(),
         "home {name: Home}\nthird {name: Third}\n  card {title: Buy milk}\n    a {tag: a}\n    b {tag: b}\nwork {name: Work}\n"
+    );
+    Ok(())
+}
+
+/// A frame with a batch for another generation than the one held of its
+/// chain is refused, and nothing of the frame is applied; a snapshot of
+/// a chain at any time replaces what is held of it, keeping the rows
+/// that stay.
+#[dialog_common::test]
+fn it_refuses_a_batch_from_another_generation() -> Result<()> {
+    let (mut mount, mut log) = mounted()?;
+    let refused = mount.apply(vec![batch(
+        "notebooks",
+        7,
+        vec![retracted(&["home"], "card")],
+    )]);
+    assert!(
+        matches!(&refused, Err(MountError::Generation { chain, held: Some(3), from: 7 }) if chain == "notebooks"),
+        "{refused:?}"
+    );
+    assert_eq!(mount.generation("notebooks"), Some(3));
+    let before = log.render();
+    log.apply(&mount.apply(vec![batch("notebooks", 3, vec![])])?)?;
+    assert_eq!(log.render(), before);
+
+    let edits = mount.apply(vec![Broadcast::Snapshot(LevelSnapshot {
+        chain: "notebooks".into(),
+        generation: 0,
+        lineage: None,
+        rows: vec![row("work", &[("name", "Work")], vec![])],
+    })])?;
+    assert_eq!(
+        edits,
+        [Edit::Remove {
+            path: path(0, &["home"])
+        }],
+        "the snapshot keeps the row that stays"
+    );
+    log.apply(&edits)?;
+    assert_eq!(log.render(), "work {name: Work}\n");
+    assert_eq!(mount.generation("notebooks"), Some(0));
+    Ok(())
+}
+
+/// A change under a row the mount does not hold, or of a chain it does
+/// not know, is refused, and nothing is applied.
+#[dialog_common::test]
+fn it_refuses_a_change_under_a_row_it_does_not_hold() -> Result<()> {
+    let (mut mount, _) = mounted()?;
+    let refused = mount.apply(vec![batch(
+        "notebooks",
+        3,
+        vec![retracted(&["nowhere"], "card")],
+    )]);
+    assert!(
+        matches!(&refused, Err(MountError::Missing(missing)) if *missing == path(0, &["nowhere", "card"])),
+        "{refused:?}"
+    );
+    let unknown = mount.apply(vec![batch("elsewhere", 0, vec![])]);
+    assert!(
+        matches!(&unknown, Err(MountError::UnknownChain(chain)) if chain == "elsewhere"),
+        "{unknown:?}"
+    );
+    assert_eq!(mount.generation("notebooks"), Some(3));
+    Ok(())
+}
+
+/// `[:li ?title [:b ?n] [:i ?n]]` over cards: the cards are one chain;
+/// the `b`s and the `i`s are two more, each hanging from the cards and
+/// sharing their first level. Each chain is a subscription of its own,
+/// with its own generation.
+fn sibling_chains() -> Result<Mount> {
+    Ok(Mount::new(vec![
+        Chain {
+            id: "cards".into(),
+            parent: None,
+            shared: 0,
+        },
+        Chain {
+            id: "bold".into(),
+            parent: Some("cards".into()),
+            shared: 1,
+        },
+        Chain {
+            id: "italic".into(),
+            parent: Some("cards".into()),
+            shared: 1,
+        },
+    ])?)
+}
+
+fn snapshot(chain: &str, generation: u64, rows: Vec<LevelRow>) -> Broadcast {
+    Broadcast::Snapshot(LevelSnapshot {
+        chain: chain.into(),
+        generation,
+        lineage: None,
+        rows,
+    })
+}
+
+/// A sibling chain's rows hang under the rows of the chain it hangs
+/// from: its first level is the cards', whose holes are the cards'
+/// chain's to give. Each chain holds its own generation, and a batch of
+/// one is checked against that one alone.
+#[dialog_common::test]
+fn it_hangs_a_sibling_chain_under_its_parent_and_holds_a_generation_each() -> Result<()> {
+    let mut mount = sibling_chains()?;
+    let mut log = TextLog::default();
+    log.apply(&mount.apply(vec![
+        snapshot(
+            "cards",
+            0,
+            vec![row("t1", &[("title", "Buy milk")], vec![])],
+        ),
+        snapshot(
+            "bold",
+            5,
+            vec![row("t1", &[], vec![row("ann", &[("n", "Ann")], vec![])])],
+        ),
+        snapshot(
+            "italic",
+            9,
+            vec![row("t1", &[], vec![row("bo", &[("n", "Bo")], vec![])])],
+        ),
+    ])?)?;
+    assert_eq!(
+        log.render(),
+        "t1 {title: Buy milk}\n  ann {n: Ann}\n  bo {n: Bo}\n"
+    );
+    assert_eq!(
+        (
+            mount.generation("cards"),
+            mount.generation("bold"),
+            mount.generation("italic")
+        ),
+        (Some(0), Some(5), Some(9))
+    );
+    // The cards' generation is not the bold chain's.
+    let refused = mount.apply(vec![batch("bold", 0, vec![])]);
+    assert!(
+        matches!(&refused, Err(MountError::Generation { chain, held: Some(5), from: 0 }) if chain == "bold"),
+        "{refused:?}"
+    );
+    // Its rows hang under the card: retracting the card takes them.
+    let edits = mount.apply(vec![batch("cards", 0, vec![retracted(&[], "t1")])])?;
+    assert_eq!(
+        edits,
+        [Edit::Remove {
+            path: path(0, &["t1"])
+        }]
+    );
+    log.apply(&edits)?;
+    assert_eq!(log.render(), "");
+    Ok(())
+}
+
+/// A row that leaves one sibling repeat for the other in one frame, two
+/// chains' batches of one poll, is one move: the renderer keeps its node.
+#[dialog_common::test]
+fn it_moves_a_row_from_one_sibling_repeat_to_the_other_in_one_frame() -> Result<()> {
+    let mut mount = sibling_chains()?;
+    let mut log = TextLog::default();
+    log.apply(&mount.apply(vec![
+        snapshot(
+            "cards",
+            0,
+            vec![row("t1", &[("title", "Buy milk")], vec![])],
+        ),
+        snapshot(
+            "bold",
+            0,
+            vec![row("t1", &[], vec![row("ann", &[("n", "Ann")], vec![])])],
+        ),
+        snapshot("italic", 0, vec![]),
+    ])?)?;
+    let edits = mount.apply(vec![
+        batch("bold", 0, vec![retracted(&["t1"], "ann")]),
+        batch(
+            "italic",
+            0,
+            vec![asserted(&["t1"], row("ann", &[("n", "Ann")], vec![]))],
+        ),
+    ])?;
+    let card = Step {
+        chain: 0,
+        key: key("t1"),
+    };
+    assert_eq!(
+        edits,
+        [Edit::Move {
+            from: vec![
+                card.clone(),
+                Step {
+                    chain: 1,
+                    key: key("ann")
+                }
+            ],
+            to: vec![
+                card,
+                Step {
+                    chain: 2,
+                    key: key("ann")
+                }
+            ],
+            after: None,
+        }]
+    );
+    log.apply(&edits)?;
+    assert_eq!(log.render(), "t1 {title: Buy milk}\n  ann {n: Ann}\n");
+    assert_eq!(
+        (mount.generation("bold"), mount.generation("italic")),
+        (Some(1), Some(1))
+    );
+    Ok(())
+}
+
+/// A chain must hang from one declared before it.
+#[dialog_common::test]
+fn it_refuses_a_chain_hanging_from_one_not_declared_before_it() -> Result<()> {
+    let refused = Mount::new(vec![Chain {
+        id: "bold".into(),
+        parent: Some("cards".into()),
+        shared: 1,
+    }]);
+    assert!(
+        matches!(&refused, Err(MountError::Hanging(chain)) if chain == "bold"),
+        "{refused:?}"
     );
     Ok(())
 }
