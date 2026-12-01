@@ -687,6 +687,19 @@ impl Expander {
             // Markup holds a query whose answer is markup, collected, or
             // a count: the whole of a read is no markup.
             let held = crate::view::variables(&node);
+            // A count a view shows is no level of the engine's nested
+            // fold yet, and the view is kept by those alone.
+            if let Some((count, shape)) = body
+                .shapes
+                .iter()
+                .find(|(target, shape)| shape.applies() == Some(COUNT) && held.contains(target))
+            {
+                return Err(Error::Unsupported(format!(
+                    "(view ?{target} …) shows ?{count}, which is {shape}: a count in a view is not \
+                     kept by the engine's frames yet (design/views/plan.md, \"Gaps of the \
+                     lowering\"); count it in a query of its own and select that"
+                )));
+            }
             if let Some(collect) = body
                 .collects
                 .iter()

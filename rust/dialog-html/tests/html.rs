@@ -5,7 +5,7 @@
 //! the node the host already holds.
 
 use anyhow::Result;
-use dialog_html::{HtmlHost, HtmlMount, HtmlNode};
+use dialog_html::{HtmlError, HtmlHost, HtmlMount, HtmlNode};
 use dialog_notation::live::{Live, Watched};
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
@@ -88,13 +88,16 @@ impl Page {
 impl HtmlHost for Page {
     type Node = usize;
 
-    fn create(&mut self, value: HtmlNode) -> Result<usize, String> {
+    fn create(&mut self, value: HtmlNode) -> Result<usize, HtmlError> {
         self.nodes.push((value, Vec::new()));
         Ok(self.nodes.len() - 1)
     }
 
-    fn set(&mut self, node: &usize, value: HtmlNode) -> Result<(), String> {
-        self.nodes.get_mut(*node).ok_or("no such node")?.0 = value;
+    fn set(&mut self, node: &usize, value: HtmlNode) -> Result<(), HtmlError> {
+        self.nodes
+            .get_mut(*node)
+            .ok_or_else(|| HtmlError::Host("set a node it does not hold".into()))?
+            .0 = value;
         Ok(())
     }
 
@@ -103,24 +106,32 @@ impl HtmlHost for Page {
         node: &usize,
         parent: Option<&usize>,
         before: Option<&usize>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HtmlError> {
         self.detach(*node);
         let siblings = match parent {
-            Some(parent) => &mut self.nodes.get_mut(*parent).ok_or("no such parent")?.1,
+            Some(parent) => {
+                &mut self
+                    .nodes
+                    .get_mut(*parent)
+                    .ok_or_else(|| HtmlError::Host("place under a node it does not hold".into()))?
+                    .1
+            }
             None => &mut self.roots,
         };
         let at = match before {
             Some(before) => siblings
                 .iter()
                 .position(|held| held == before)
-                .ok_or("the sibling named is not a child of the parent named")?,
+                .ok_or_else(|| {
+                    HtmlError::Host("place before a node not under that parent".into())
+                })?,
             None => siblings.len(),
         };
         siblings.insert(at, *node);
         Ok(())
     }
 
-    fn remove(&mut self, node: &usize) -> Result<(), String> {
+    fn remove(&mut self, node: &usize) -> Result<(), HtmlError> {
         self.detach(*node);
         Ok(())
     }
@@ -175,7 +186,7 @@ impl Drawing {
         let mut watched = live.watch(plan, None)?;
         Ok(Self {
             mount: Mount::new(watched.chains()?.to_vec())?,
-            html: HtmlMount::new(Page::default(), places).map_err(anyhow::Error::msg)?,
+            html: HtmlMount::new(Page::default(), places)?,
             watched,
         })
     }
@@ -185,7 +196,7 @@ impl Drawing {
         let edits = self
             .mount
             .apply(self.watched.frame(&notebook.operator).await?)?;
-        self.html.apply(&edits).map_err(anyhow::Error::msg)?;
+        self.html.apply(&edits)?;
         Ok(edits)
     }
 
@@ -392,9 +403,48 @@ fn it_refuses_to_mount_a_view_read_under_another_policy() -> Result<()> {
     );
     let refused = HtmlMount::new(Page::default(), Places::of(&plan)?);
     assert!(
-        matches!(&refused, Err(why) if why.contains("tui")),
+        matches!(&refused, Err(HtmlError::Unchecked(displays)) if displays.contains("tui")),
         "{:?}",
         refused.as_ref().map(|_| ())
+    );
+    Ok(())
+}
+
+/// A view drawn once, as text: the first frame of its chains, mounted
+/// and drawn as a page draws it, a value written after a URL's fixed start
+/// encoded and every text escaped. Nothing of it is laid on the branch,
+/// and nothing of it stands after.
+#[dialog_common::test]
+async fn it_draws_a_view_once_as_a_page_draws_it() -> Result<()> {
+    const LINKS: &str = r#"
+        (concept (link ?l path: ?path)
+          (xyz.link/path of: ?l is: ?path as: :text cardinality: :one))
+        (query (link/item ?l is: ?item)
+          (link ?l path: ?path)
+          (view ?item [:a {:href ["/" ?path] :title ?path} ?path]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(LINKS)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (link link:1 path: "/evil.example/<b>\"x\""))"#,
+    )
+    .await?;
+    let plan = plan_of(LINKS, "(select (link/item ?l is: ?item))")?;
+    let overlay = notebook.branch.overlay().revision().sequence;
+    let live = Live::new(notebook.branch.clone());
+    let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        concat!(
+            r#"<a href="/%2Fevil.example%2F%3Cb%3E%22x%22" "#,
+            r#"title="/evil.example/&lt;b&gt;&quot;x&quot;">"#,
+            r#"/evil.example/&lt;b&gt;&quot;x&quot;</a>"#
+        )
+    );
+    assert_eq!(
+        notebook.branch.overlay().revision().sequence,
+        overlay,
+        "nothing is laid on the branch"
     );
     Ok(())
 }

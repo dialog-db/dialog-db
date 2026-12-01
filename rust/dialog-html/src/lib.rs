@@ -46,8 +46,10 @@ pub use policy::{Html, policies};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod browser;
+mod string;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use browser::BrowserHost;
+pub use string::{StringHost, render};
 
 /// The local payload of an HTML node. Children are edited separately.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,24 +67,71 @@ pub enum HtmlNode {
     },
 }
 
+/// Why an edit, or a host's operation, was not applied. On any, discard
+/// the mount and start again from a snapshot.
+#[derive(Debug, thiserror::Error)]
+pub enum HtmlError {
+    /// No row is held at the path an edit names.
+    #[error("no HTML row is held at {0:?}")]
+    Missing(Path),
+    /// A row is already held at the path an edit inserts at.
+    #[error("an HTML row is already held at {0:?}")]
+    Duplicate(Path),
+    /// An edit names a chain the view's places do not have.
+    #[error("no chain {0} in this view")]
+    UnknownChain(usize),
+    /// A chain has no repeat at the level an edit names.
+    #[error("no repeat of {chain} at level {level}")]
+    NoRepeat {
+        /// The chain.
+        chain: String,
+        /// The level.
+        level: usize,
+    },
+    /// The row above holds no element where a repeat stands.
+    #[error("the row at {row:?} holds no element at {at:?}")]
+    NoElement {
+        /// The row above.
+        row: Path,
+        /// Where the repeat stands in it.
+        at: Vec<usize>,
+    },
+    /// A view read under another display's policy than `ui`'s.
+    #[error(
+        "a page draws a view read under the `ui` policy alone, and this one was read under \
+         {0:?}"
+    )]
+    Unchecked(BTreeSet<String>),
+    /// The page refused an operation: what it said.
+    #[error("the page refused: {0}")]
+    Dom(String),
+    /// A host was asked what it cannot do: an element made text, a tag
+    /// changed, a root that is not empty.
+    #[error("the host cannot: {0}")]
+    Host(String),
+    /// The frame did not apply to the mount.
+    #[error(transparent)]
+    Mount(#[from] dialog_notation::view::mount::MountError),
+}
+
 /// The operations a mounted HTML receiver requires from its host.
 /// Implementations apply content as text and attributes, never markup.
 pub trait HtmlHost {
     /// A handle to the existing mounted object.
     type Node: Clone;
     /// Create a detached node.
-    fn create(&mut self, value: HtmlNode) -> Result<Self::Node, String>;
+    fn create(&mut self, value: HtmlNode) -> Result<Self::Node, HtmlError>;
     /// Change local content without replacing the node or its children.
-    fn set(&mut self, node: &Self::Node, value: HtmlNode) -> Result<(), String>;
+    fn set(&mut self, node: &Self::Node, value: HtmlNode) -> Result<(), HtmlError>;
     /// Insert or move a handle. A missing parent denotes the mount root.
     fn place(
         &mut self,
         node: &Self::Node,
         parent: Option<&Self::Node>,
         before: Option<&Self::Node>,
-    ) -> Result<(), String>;
+    ) -> Result<(), HtmlError>;
     /// Detach an entire subtree.
-    fn remove(&mut self, node: &Self::Node) -> Result<(), String>;
+    fn remove(&mut self, node: &Self::Node) -> Result<(), HtmlError>;
 }
 
 /// One row a mount holds: its holes, and the host's nodes for its
@@ -111,8 +160,8 @@ pub struct HtmlMount<H: HtmlHost> {
 /// mount root, and the node it stands before, `None` to stand last.
 type Position<N> = (Option<N>, Option<N>);
 
-fn missing(path: &[Step]) -> String {
-    format!("no HTML row is held at {path:?}")
+fn missing(path: &[Step]) -> HtmlError {
+    HtmlError::Missing(path.to_vec())
 }
 
 /// The element at a path under an element.
@@ -219,7 +268,7 @@ impl<H: HtmlHost> HtmlMount<H> {
     /// any of whose templates was read under another display's policy
     /// than `ui`, [`Html`]'s, is refused: a page draws only what its own
     /// policy read.
-    pub fn new(host: H, places: Places) -> Result<Self, String> {
+    pub fn new(host: H, places: Places) -> Result<Self, HtmlError> {
         // A template read under another display's policy holds names the
         // page's was never asked about: `[:script …]` under a terminal's.
         let others: Vec<&String> = places
@@ -228,11 +277,7 @@ impl<H: HtmlHost> HtmlMount<H> {
             .filter(|display| display.as_str() != UI)
             .collect();
         if !others.is_empty() || places.displays().is_empty() {
-            return Err(format!(
-                "a page draws a view read under the `{UI}` policy alone, and this one was read \
-                 under {:?}",
-                places.displays()
-            ));
+            return Err(HtmlError::Unchecked(places.displays().clone()));
         }
         Ok(Self {
             host,
@@ -247,22 +292,25 @@ impl<H: HtmlHost> HtmlMount<H> {
     }
 
     /// The repeat a row at `path` is of.
-    fn repeat(&self, path: &[Step]) -> Result<&Repeat, String> {
+    fn repeat(&self, path: &[Step]) -> Result<&Repeat, HtmlError> {
         let step = path.last().ok_or_else(|| missing(path))?;
         let chain = self
             .places
             .chains()
             .get(step.chain)
-            .ok_or_else(|| format!("no chain {} in this view", step.chain))?;
+            .ok_or(HtmlError::UnknownChain(step.chain))?;
         self.places
             .get(&chain.id, path.len() - 1)
-            .ok_or_else(|| format!("no repeat of {} at level {}", chain.id, path.len() - 1))
+            .ok_or_else(|| HtmlError::NoRepeat {
+                chain: chain.id.clone(),
+                level: path.len() - 1,
+            })
     }
 
     /// The node a row at `path` stands under, and the node it stands
     /// before: after the rows of its repeat with lesser keys, before the
     /// next of them, or else before what follows its slot.
-    fn position(&self, path: &[Step]) -> Result<Position<H::Node>, String> {
+    fn position(&self, path: &[Step]) -> Result<Position<H::Node>, HtmlError> {
         let repeat = self.repeat(path)?;
         let (step, parent_path) = path.split_last().ok_or_else(|| missing(path))?;
         let siblings = self
@@ -281,12 +329,15 @@ impl<H: HtmlHost> HtmlMount<H> {
             .rows
             .get(parent_path)
             .ok_or_else(|| missing(parent_path))?;
-        let element = parent.elements.get(&repeat.at).cloned().ok_or_else(|| {
-            format!(
-                "the row at {parent_path:?} holds no element at {:?}",
-                repeat.at
-            )
-        })?;
+        let element =
+            parent
+                .elements
+                .get(&repeat.at)
+                .cloned()
+                .ok_or_else(|| HtmlError::NoElement {
+                    row: parent_path.to_vec(),
+                    at: repeat.at.clone(),
+                })?;
         if siblings.is_some() {
             return Ok((Some(element), siblings));
         }
@@ -332,7 +383,7 @@ impl<H: HtmlHost> HtmlMount<H> {
         at: Vec<usize>,
         cut: &[(Vec<usize>, usize)],
         row: &mut Row<H::Node>,
-    ) -> Result<H::Node, String> {
+    ) -> Result<H::Node, HtmlError> {
         let node = self.host.create(local(element, &row.holes))?;
         for (index, child) in element.children.iter().enumerate() {
             if cut
@@ -371,12 +422,12 @@ impl<H: HtmlHost> HtmlMount<H> {
 
     /// Apply a mount's edits, in order. An edit that names a row not
     /// held is refused; the edits before it stay applied.
-    pub fn apply(&mut self, edits: &[Edit]) -> Result<(), String> {
+    pub fn apply(&mut self, edits: &[Edit]) -> Result<(), HtmlError> {
         for edit in edits {
             match edit {
                 Edit::Insert { path, holes, .. } => {
                     if self.rows.contains_key(path) {
-                        return Err(format!("an HTML row is already held at {path:?}"));
+                        return Err(HtmlError::Duplicate(path.clone()));
                     }
                     let repeat = self.repeat(path)?.clone();
                     let cut: Vec<(Vec<usize>, usize)> = repeat

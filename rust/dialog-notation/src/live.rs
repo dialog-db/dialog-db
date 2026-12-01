@@ -518,6 +518,24 @@ impl Live {
         Ok((crate::view::tree::render(plan, entity, &rows), left_out))
     }
 
+    /// The view `plan` once, for `entity` where it answers of one: its
+    /// chains' places and the first frame of its chains' level
+    /// subscriptions, every chain's snapshot. What a renderer draws a view
+    /// from once, `dialog_html::render`, with the policy and the encoding
+    /// a watched view gets. Nothing is laid on the branch, and nothing of
+    /// it stands once it returns.
+    pub async fn once<E: Reader>(
+        &self,
+        plan: &Plan,
+        entity: Option<&Value>,
+        env: &E,
+    ) -> Result<(crate::view::places::Places, Frame), LiveError> {
+        let places = crate::view::places::Places::of(plan)?;
+        let mut leveled = Leveled::new(&self.branch, plan, entity)?;
+        let frame = leveled.poll(env).await?;
+        Ok((places, frame))
+    }
+
     /// `selection` kept current: its rules laid, a subscription of each
     /// query whose rows [`Selection::answer`] reads, and a standing fold
     /// of each of `Selection::folds`.

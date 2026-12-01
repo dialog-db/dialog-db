@@ -942,162 +942,51 @@ const SUMMARY: &str = r#"
           [:p ?count " open"]
           [:ul ?items]]))"#;
 
-/// The list card with a count of what is open: `0 open` and an empty
-/// `ul` for a list with nothing on it. Adding a to-do is one insert under
-/// the `ul` and the count's text set.
+/// A view that shows a count is refused where it is defined: a count is
+/// no level of the engine's nested fold yet, and a view is kept by those
+/// alone (`design/views/plan.md`, "Gaps of the lowering"). The refusal
+/// names the count and says what to do instead.
 #[dialog_common::test]
-async fn it_counts_what_a_card_collects() -> Result<()> {
-    let counted = SUMMARY;
+fn it_refuses_a_view_that_shows_a_count() {
+    let refused = refusal(&[CONCEPTS, SUMMARY], "(select (list/summary ?l is: ?card))");
+    assert!(
+        matches!(&refused, Error::Unsupported(why)
+            if why.contains("?count") && why.contains("count it in a query of its own")),
+        "{refused:?}"
+    );
+}
+
+/// What the refusal says to do: the count in a query of its own,
+/// selected beside the view, is kept and answered, `0` for a list with
+/// nothing open and `1` once a to-do is open.
+#[dialog_common::test]
+async fn it_counts_in_a_query_of_its_own() -> Result<()> {
+    const OPEN: &str = r#"
+        (query (list/open ?l is: ?n)
+          (list ?l name: ?name)
+          (todo (distinct ?open) list: ?l state: :open ...)
+          (is ?n (count ?open)))"#;
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, CONCEPTS).await?;
-    write(&mut notebook, r#"(assert (list list:home name: "Home"))"#).await?;
-    let plan = plan_of(&[CONCEPTS, counted], "(select (list/summary ?l is: ?card))")?;
-    let mut card_of = Driven::new(&notebook, plan, entity("list:home"), How::Subscribed).await?;
-    card_of.step(&notebook).await?;
-    assert_eq!(
-        card_of.tree.hiccup(),
-        r#"[:article [:h2 "Home"] [:p "0" " open"] [:ul]]"#
-    );
+    write(
+        &mut notebook,
+        &format!("{OPEN}\n(assert (list list:home name: \"Home\"))"),
+    )
+    .await?;
+    let (answers, _) = notebook
+        .submit("(select (list/open list:home is: ?n))")
+        .await?;
+    assert_eq!(answers, ["(list/open list:home is: 0)"]);
     write(
         &mut notebook,
         r#"(assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
     )
     .await?;
-    let mut patches = card_of.step(&notebook).await?;
-    patches.sort_by_key(|patch| format!("{patch:?}"));
-    let mut count = card();
-    count.push((1, Vec::new()));
-    let mut list = card();
-    list.push((2, Vec::new()));
-    assert_eq!(
-        patches,
-        [
-            Patch::Insert {
-                parent: list,
-                slot: 0,
-                index: 0,
-                instance: li("todo:1", "Buy milk", "open"),
-            },
-            Patch::SetText {
-                at: count,
-                slot: 0,
-                text: "1".into(),
-            },
-        ]
-    );
-    assert_eq!(
-        card_of.tree.hiccup(),
-        r#"[:article [:h2 "Home"] [:p "1" " open"] [:ul [:li {:class "open"} "Buy milk"]]]"#
-    );
+    let (answers, _) = notebook
+        .submit("(select (list/open list:home is: ?n))")
+        .await?;
+    assert_eq!(answers, ["(list/open list:home is: 1)"]);
     Ok(())
-}
-
-/// The card's count kept by the driver, `Live::watch`, on a fold of
-/// Dialog-DB's, beside the layers driven by this file, whose count the
-/// maintainer counts from the rows of its layer: through a member added,
-/// a member removed, and the last member removed, the driver gives the
-/// patches driven here give. The last removed leaves the card, counting
-/// 0. The driver's maintainer is given no row of the counted layer, and
-/// a list with nothing open counts 0 from its first render.
-#[dialog_common::test]
-async fn it_keeps_a_views_count_on_a_fold() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, CONCEPTS).await?;
-    write(
-        &mut notebook,
-        r#"(assert (list list:home name: "Home"))
-           (assert (list list:work name: "Work"))
-           (assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
-    )
-    .await?;
-    let plan = plan_of(&[CONCEPTS, SUMMARY], "(select (list/summary ?l is: ?card))")?;
-    let counted = plan.elements[plan.counts[0].place].layer;
-    let mut here = Driven::new(&notebook, plan.clone(), None, How::Subscribed).await?;
-    let live = dialog_notation::live::Live::new(notebook.branch.clone());
-    let mut watched = live.watch(plan, None)?;
-    assert_eq!(watched.folded(), [counted], "the count is on a fold");
-    assert_eq!(
-        watched.poll(&notebook.operator).await?,
-        here.step(&notebook).await?
-    );
-    assert_eq!(
-        watched.tree().hiccup(),
-        r#"[:article [:h2 "Home"] [:p "1" " open"] [:ul [:li {:class "open"} "Buy milk"]]] [:article [:h2 "Work"] [:p "0" " open"] [:ul]]"#
-    );
-    let mut count = card();
-    count.push((1, Vec::new()));
-    let text = |text: &str| Patch::SetText {
-        at: count.clone(),
-        slot: 0,
-        text: text.into(),
-    };
-    let steps: Vec<(&str, Vec<Patch>)> = vec![
-        (
-            r#"(assert (todo todo:2 list: list:home title: "Call mum" state: :open))"#,
-            vec![
-                text("2"),
-                Patch::Insert {
-                    parent: items_of_summary(),
-                    slot: 0,
-                    index: 1,
-                    instance: li("todo:2", "Call mum", "open"),
-                },
-            ],
-        ),
-        (
-            r#"(retract (todo todo:2 list: list:home title: "Call mum" state: :open))"#,
-            vec![
-                text("1"),
-                Patch::Remove {
-                    at: item_of_summary("todo:2"),
-                },
-            ],
-        ),
-        (
-            r#"(retract (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
-            vec![
-                text("0"),
-                Patch::Remove {
-                    at: item_of_summary("todo:1"),
-                },
-            ],
-        ),
-    ];
-    for (change, expected) in steps {
-        write(&mut notebook, change).await?;
-        let mut driven = watched.poll(&notebook.operator).await?;
-        assert_eq!(driven, here.step(&notebook).await?, "after {change}");
-        driven.sort_by_key(|patch| format!("{patch:?}"));
-        let mut expected = expected;
-        expected.sort_by_key(|patch| format!("{patch:?}"));
-        assert_eq!(driven, expected, "after {change}");
-        assert_eq!(
-            watched.maintainer().rows(counted),
-            0,
-            "the maintainer holds no row of the counted layer"
-        );
-    }
-    assert_eq!(
-        watched.tree().hiccup(),
-        r#"[:article [:h2 "Home"] [:p "0" " open"] [:ul]] [:article [:h2 "Work"] [:p "0" " open"] [:ul]]"#,
-        "the last removed leaves the card, counting 0"
-    );
-    assert_eq!(watched.tree(), here.tree);
-    Ok(())
-}
-
-/// Where the summary card's items stand.
-fn items_of_summary() -> dialog_notation::Address {
-    let mut at = card();
-    at.push((2, Vec::new()));
-    at
-}
-
-/// Where an item of the summary card stands.
-fn item_of_summary(t: &str) -> dialog_notation::Address {
-    let mut at = items_of_summary();
-    at.push((0, vec![entity(t)]));
-    at
 }
 
 /// The forms of a document, its writes kept or not.

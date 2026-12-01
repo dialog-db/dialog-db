@@ -1261,10 +1261,8 @@ mod tests {
               (view ?item [:li {:class ?s} ?title ?chips]))
             (query (list/summary ?l is: ?card)
               (list ?l name: ?name)
-              (todo (distinct ?open) list: ?l state: :open ...)
               (todo/item _ list: ?l is: (distinct ?items))
-              (is ?count (count ?open))
-              (view ?card [:article [:h2 ?name] [:p ?count " open"] [:ul ?items]]))
+              (view ?card [:article [:h2 ?name] [:ul ?items]]))
             (select (list/summary ?l is: ?card))"#;
         let analysis = Analyzer::new()
             .unwrap()
@@ -1294,7 +1292,6 @@ mod tests {
                 vec!["l", "name"],
                 vec!["l", "[q1]t", "[q1]s", "[q1]title"],
                 vec!["l", "[q1]t", "[q2]g"],
-                vec!["l", "[collect-0]"],
             ]
         );
         (**plan).clone()
@@ -1440,7 +1437,7 @@ mod tests {
                 for step in 0..200 {
                     let mut changes: Vec<Change> = Vec::new();
                     for _ in 0..1 + next() % 3 {
-                        let layer = (next() % 4) as usize;
+                        let layer = (next() % plan.layers.len() as u64) as usize;
                         let made = make(layer, next(), next(), next());
                         let change = match changes.iter().position(|change| change.layer == layer) {
                             Some(at) => &mut changes[at],

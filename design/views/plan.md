@@ -413,8 +413,11 @@ per target. No step is built yet.
 
 ## Gaps of the lowering, each with what closes it
 
-- **A view that shows a count is refused** by `Leveled::new` with
-  `LowerError::Counted`.
+- **A view that shows a count is refused where it is defined**, as
+  `Error::Unsupported` naming the count and saying to count in a query of
+  its own (`tests/view.rs`, `it_refuses_a_view_that_shows_a_count`,
+  `it_counts_in_a_query_of_its_own`). `Leveled::new` refuses a counted
+  plan too, `LowerError::Counted`, should one reach it.
   - The adapter read the maintainer, which keeps counts, so it could
     frame such a view: this is a regression in reach, though no test
     framed one.

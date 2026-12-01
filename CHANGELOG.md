@@ -42,6 +42,22 @@ What this changes for you:
 
 Why: the key is part of what a keyed collection's row is, and written as a field it is read, written, threaded and collected as every other field is.
 
+### A view that shows a count is refused where it is defined
+
+A view is kept by the engine's level subscriptions, and a count is no
+level of a nested fold yet (`design/views/plan.md`, "Gaps of the
+lowering"). A view whose markup shows `(is ?n (count ?x))` is refused
+with `Error::Unsupported`, naming the count.
+
+What this changes for you:
+
+- **A counted view no longer checks.** Count in a query of its own,
+  `(query (list/open ?l is: ?n) … (is ?n (count ?open)))`, and select it
+  beside the view.
+
+Why: a view kept two ways, layers for a count and frames for the rest,
+is two mechanisms; until a count is a level, a view holds none.
+
 ### A view is read under its renderer's policy; the HTML lists live in `dialog-html`
 
 [Design note](design/views/facets.md). Within a display, a view's tags
@@ -199,6 +215,20 @@ What this changes for you:
     percent-encoded as one component: `["/" ?p]` with `?p` the text
     `/evil.example/x` is `/%2Fevil.example%2Fx`, never another origin,
     and a `?` or `#` in a value starts no query or fragment.
+- **A view drawn once** is `Live::once(&plan, entity, env)`, its
+  places and the first frame of its chains, given to
+  `dialog_html::render(places, frame)`, which writes it as escaped HTML
+  text through `HtmlMount` and a `StringHost`: the policy and the URL
+  encoding a page gets. Nothing is laid on the branch, and nothing of it
+  stands after.
+- **Errors are `dialog_html::HtmlError`**, not text: a missing or
+  duplicate row, an unknown chain or repeat, a view read under another
+  policy (`Unchecked`), the page refusing an operation (`Dom`), a host
+  asked what it cannot do (`Host`). `HtmlHost`'s methods return it.
+- **A `value` the view sets reaches what an input or a text area
+  shows**, and a `checked` whether an input is ticked, through the
+  property as well as the attribute, unless the control has the focus:
+  what someone is typing stays until they leave it.
 - **An attribute's name is taken by its shape** (`Html`'s policy):
   lowercase letters and digits joined by single hyphens; no segment
   starting `on`; a hyphenated name only `data-…`, `aria-…` or
