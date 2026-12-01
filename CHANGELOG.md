@@ -27,8 +27,10 @@ zero bytes, and a certificate already held vanished from a listing while
 the same delegation was saved again. Each is now staged beside its file
 and renamed into place, as archive blocks and memory cells already were.
 A certificate file that already holds its certificate whole is left as
-it is when its delegation is saved again: on some filesystems (btrfs) a
-listing running while a file is renamed over a name can miss that name.
+it is when its delegation is saved again. An atomic rename was not
+enough for a listing: btrfs gives a name renamed over a new directory
+index, so a listing running meanwhile can miss it (ext4 rewrites the
+entry in place).
 
 What this changes for you:
 
@@ -41,6 +43,9 @@ What this changes for you:
   and a listing running during that save may or may not include it;
   every other certificate lists. A save's staging file, named `*.tmp`,
   is not read as a certificate.
+- A `Prove` racing the first save of the delegation it needs may not
+  find it, as if it ran before the save; one after `save` returns does.
+  A re-save of a delegation already held never hides it from a `Prove`.
 
 Why: two processes open one profile directory (tonk's tests did, in
 parallel), and a save that a reader can see half done fails that reader
