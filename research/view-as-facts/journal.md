@@ -2,9 +2,11 @@
 
 ## Where things stand
 
-**Exploring.** Correct, kept incrementally, and the deltas are the size
-of the change (one tag in 512 cards: 1 row; a rename of an author on 3
-bylines: 3 + 3). Cost, end to end, is not measured yet. Next: the
+**Exploring.** Correct, and the deltas are the size of the change (one
+tag in 512 cards: 1 row). But the work is not: one tag's poll evaluates
+the node rule over all 512 cards (34.3M instructions, 28,567
+allocations), because a rule concluding for a derived entity is not
+restricted to the entity a commit touched. Next: the
 end-to-end harness for the facts model, #909's projection and the nested
 fold, then the js-framework-benchmark operations.
 
@@ -130,3 +132,35 @@ maintenance; it does not. The cost bar, end to end against #909's
 projection and the nested fold, is not measured yet.
 
 Commits: `c4c9c1dee`, and the test as committed with this entry.
+
+## 2026-12-01 — "No recompute" was not "incremental": the node rules are evaluated over every card
+
+**Question.** What does the facts model's poll cost for one tag on one
+of 512 cards, and where does it go?
+
+**Method.** `dialog-perf/examples/view_bench.rs`, release, one run
+under callgrind (`--toggle-collect=dialog_perf_measured`, only the
+poll counted), the counting allocator for allocations.
+
+**Results.**
+
+| phase | instructions | outside the allocator | allocations |
+|---|---|---|---|
+| commit | 1,362,881 | 1,031,545 | 1,077 |
+| poll (three subscriptions) | 34,339,934 | 26,860,740 | 28,567 |
+| edits | 3,783 | 2,309 | 7 |
+
+91% of the poll is `Subscription::maintain` calling
+`Subscription::evaluate` on the card tags' concept query. Inside it,
+`entity/derive` is called 2,563 times (5 per card, for all 512 cards),
+costing 10.1M instructions, 7.5M of them base58 encoding.
+
+**Decision.** This contradicts the previous entry's "kept
+incrementally". The subscription did not count a recompute, but its
+maintenance evaluated the rule over every card: the work is in the size
+of the data, not of the change. The delta it reported was one row; the
+work to find that row was all 512. A rule that concludes for an entity
+it derives cannot be restricted to the entity the commit touched (the
+card), since the conclusion is about another entity (the node). The
+recompute counter does not show this. The previous entry's delta counts
+stand; its claim about incremental work does not.
