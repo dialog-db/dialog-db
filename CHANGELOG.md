@@ -14,43 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A view is written per facet, and each facet's renderer says what it accepts
-
-[Design note](design/views/facets.md). A query has a view for each
-facet: `(view ?row [:li ?title])` is the page's, `ui`, and
-`(view ?row [:line ?title] facet: :tui)` a terminal's. A `select` asks
-for one with `(select (todo/row ?t is: ?row) facet: :tui)`, and for
-`ui` when it names none. Within a facet, tags and attributes are data:
-the notation checks their shape, and the facet's renderer decides which
-names it accepts, through a policy.
-
-What this changes for you:
-
-- **`view` takes `facet:`.** A query may hold one view per facet, all
-  saying the same variable. A second view for one facet is refused. So
-  is a view that collects a query with no view for its own facet.
-- **`select` takes `facet:`.** Asking for a facet the query has no view
-  for is refused, and so is asking a facet of a query whose answer is
-  not markup.
-- **The HTML element and attribute lists moved, unchanged, into the
-  `ui` renderer's policy** (`view::html::policy::Html`). Every template
-  they refused under `ui` is still refused. A template of another facet
-  is read with no lists, unless its renderer supplies a policy.
-- **New `view::policy::{Policy, Policies, UI}`.**
-  `Analyzer::with_policies` reads views under an embedder's policies.
-  `Policies::standard()` holds the HTML policy for `ui` when the
-  `repository` feature is on.
-- **Breaking:**
-  - `view::template` takes the facet and the policies.
-  - `Plan::of` takes the policies.
-  - `Plan` has a `facet`.
-- **New error, `Error::Unchecked`.** A `ui` template read with no policy
-  is refused with it, never read unchecked.
-
-Why: the maintainer decided that HTML and terminal views are different
-facets, each with its own components and events, and that "renderer
-chooses what to accept and what to reject".
-
 ### A renderer can turn a view's per-level changes into edits, and find where each lands
 
 [Plan](design/views/plan.md), step 4. A view's changes arrive per

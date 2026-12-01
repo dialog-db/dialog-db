@@ -41,7 +41,6 @@ use crate::Error;
 use crate::compile::{Query, Step, compile};
 use crate::select::{COLLECT, COUNT, Folded, ROW, SELECTED, Selection};
 use crate::syntax::{Parameters, Syntax};
-use crate::view::policy::{Policies, UI};
 use crate::view::{Attribute, Element, Input, Node, Piece};
 
 /// What stands at a place in the template.
@@ -188,9 +187,6 @@ pub struct Plan {
     /// The entity the question names, where it names one by its value:
     /// `(select (todo/row todo:1 is: ?row))`.
     pub given: Option<Value>,
-    /// The facet laid out: the renderer's its template is for, `ui`
-    /// where the question names none.
-    pub facet: String,
     /// The conditions of the query asked and the reads it counts in its
     /// own markup, as a selection is compiled from them: what
     /// [`Plan::folds`] lowers to the folds Dialog-DB keeps the counts by.
@@ -358,8 +354,7 @@ struct Defined {
     calls: Vec<Syntax>,
     collects: Vec<(String, Syntax, From)>,
     shapes: Vec<(String, Syntax)>,
-    /// Each `(view ?x template)`: its facet, its variable, its template.
-    views: Vec<(String, String, Syntax)>,
+    view: Option<(String, Syntax)>,
 }
 
 impl Defined {
@@ -374,7 +369,7 @@ impl Defined {
             calls: Vec::new(),
             collects: Vec::new(),
             shapes: Vec::new(),
-            views: Vec::new(),
+            view: None,
         };
         for part in parts {
             match (part.applies(), items(part)) {
@@ -413,16 +408,7 @@ impl Defined {
                     defined.shapes.push((target.clone(), shape.clone()));
                 }
                 (Some("view"), [Syntax::Variable(target), template]) => {
-                    let facet = match part
-                        .operand()
-                        .and_then(|operand| operand.terms.get("facet"))
-                    {
-                        Some(Syntax::Constant(Value::String(facet))) => facet.clone(),
-                        _ => UI.to_string(),
-                    };
-                    defined
-                        .views
-                        .push((facet, target.clone(), template.clone()));
+                    defined.view = Some((target.clone(), template.clone()));
                 }
                 _ => return Err(malformed(part)),
             }
@@ -512,10 +498,6 @@ struct Counted {
 /// A query's template, each query it collects into it put in its place.
 struct Builder<'a> {
     defined: &'a BTreeMap<String, Defined>,
-    /// The facet laid out, and the policies its templates are read
-    /// under.
-    facet: &'a str,
-    policies: &'a Policies,
     specs: Vec<Spec>,
     counted: Vec<Counted>,
     sources: Vec<(Vec<usize>, Source)>,
@@ -539,20 +521,10 @@ impl Builder<'_> {
             .defined
             .get(name)
             .ok_or_else(|| Error::Unknown(name.to_string()))?;
-        if defined.views.is_empty() {
+        let Some((_, template)) = &defined.view else {
             return Err(Error::Refused(format!(
                 "the query {name} is collected into markup, and its answer is not markup: it \
                  says no `(view ?x template)`"
-            )));
-        }
-        let Some((_, _, template)) = defined
-            .views
-            .iter()
-            .find(|(facet, _, _)| facet == self.facet)
-        else {
-            return Err(Error::Refused(format!(
-                "the query {name} has no view for `{}`, the facet asked",
-                self.facet
             )));
         };
         if !defined.calls.is_empty() {
@@ -651,7 +623,7 @@ impl Builder<'_> {
                 }
             }
         }
-        let node = crate::view::template(&rename(template), self.facet, self.policies)?;
+        let node = crate::view::template(&rename(template))?;
         self.walk(node, path, &bound, &collected, &counts)
     }
 
@@ -957,18 +929,10 @@ fn repeat(elements: &mut [Place], layers: &[Layer]) {
 
 impl Plan {
     /// The plan of an analyzed `(dialog.n.select CALL QUERY…)` whose query
-    /// answers with markup, for the facet it asks, `ui` where it names
-    /// none, its templates read under that facet's policy in `policies`.
-    pub fn of(tree: &Syntax, policies: &Policies) -> Result<Plan, Error> {
+    /// answers with markup.
+    pub fn of(tree: &Syntax) -> Result<Plan, Error> {
         let [call, queries @ ..] = items(tree) else {
             return Err(malformed(tree));
-        };
-        let facet = match tree
-            .operand()
-            .and_then(|operand| operand.terms.get("facet"))
-        {
-            Some(Syntax::Constant(Value::String(facet))) => facet.clone(),
-            _ => UI.to_string(),
         };
         let name = call.applies().ok_or_else(|| malformed(call))?.to_string();
         let defined: BTreeMap<String, Defined> = queries
@@ -986,8 +950,6 @@ impl Plan {
             .unwrap_or_default();
         let mut builder = Builder {
             defined: &defined,
-            facet: &facet,
-            policies,
             specs: Vec::new(),
             counted: Vec::new(),
             sources: Vec::new(),
@@ -1077,7 +1039,6 @@ impl Plan {
         };
         let folding = folding(call, &name, queries, &defined, &elements, &counts);
         let mut plan = Plan {
-            facet: facet.clone(),
             folding,
             given,
             name,

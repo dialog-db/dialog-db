@@ -7,8 +7,6 @@ use super::{Given, Posted};
 use crate::edits::{EditedTree, TreeEdit};
 use crate::{Error, data};
 
-pub mod policy;
-
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod browser;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

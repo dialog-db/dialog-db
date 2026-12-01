@@ -4,7 +4,6 @@ use dialog_corpus::Value;
 
 use crate::Error;
 use crate::syntax::Syntax;
-use crate::view::policy::{Policies, Policy};
 
 /// The variable a view not found, shown as its source, names the entity
 /// it reads by where the call names none.
@@ -96,13 +95,9 @@ fn refused(why: String) -> Error {
     Error::Refused(why)
 }
 
-/// The node a template of `facet` is, `[:li {:class ?s} ?title]`, read
-/// under that facet's policy in `policies`: its shape is the
-/// notation's, and which names it holds is the facet's renderer's to
-/// accept ([`policy`](super::policy)).
-pub fn template(tree: &Syntax, facet: &str, policies: &Policies) -> Result<Node, Error> {
-    let policy = policies.of(facet)?;
-    match node(tree, policy)? {
+/// The node a template is: `[:li {:class ?s} ?title]`.
+pub fn template(tree: &Syntax) -> Result<Node, Error> {
+    match node(tree)? {
         element @ Node::Element(_) => Ok(element),
         other => Err(refused(format!(
             "{tree} as a template: a view's markup is an element, `[:li …]`, not {other:?}"
@@ -167,8 +162,8 @@ pub fn events(node: &Node) -> Vec<&Event> {
     found
 }
 
-/// A part of a template, read under `policy` where there is one.
-fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
+/// A part of a template.
+fn node(tree: &Syntax) -> Result<Node, Error> {
     Ok(match tree {
         Syntax::Tuple(items) => {
             let Some((head, rest)) = items.split_first() else {
@@ -183,8 +178,28 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                     ))
                 })?
                 .to_string();
-            if let Some(policy) = policy {
-                policy.element(&tag, tree)?;
+            if !made(&tag) {
+                let said = format!(
+                    "{tree}: [:{tag} …] is no element a view makes: a view makes the HTML \
+                     elements of text, lists, tables, forms and media, and custom elements"
+                );
+                // Only an element that runs or loads what it holds, or
+                // moves what every URL is read against, is a way to script.
+                if scripted(tree) {
+                    return Err(Error::Unsafe(said));
+                }
+                // An attribute of it a row's values reach script by is
+                // said as one.
+                if let Some(Syntax::Map(entries)) = rest.first() {
+                    for (key, value) in entries {
+                        if let Syntax::Reference(name) = key
+                            && let Ok(attribute) = attribute(name, value)
+                        {
+                            safe(&tag, name, &attribute)?;
+                        }
+                    }
+                }
+                return Err(refused(said));
             }
             // A map right after the tag is the element's attributes, as in
             // Hiccup.
@@ -207,10 +222,7 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                 tag,
                 attributes: Vec::new(),
                 events: Vec::new(),
-                children: children
-                    .iter()
-                    .map(|child| node(child, policy))
-                    .collect::<Result<_, _>>()?,
+                children: children.iter().map(node).collect::<Result<_, _>>()?,
             };
             for (key, value) in map {
                 let Syntax::Reference(name) = key else {
@@ -224,9 +236,7 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                     None => {
                         settable(&element.tag, name)?;
                         let attribute = attribute(name, value)?;
-                        if let Some(policy) = policy {
-                            policy.attribute(&element.tag, name, &attribute)?;
-                        }
+                        safe(&element.tag, name, &attribute)?;
                         element.attributes.push((name.clone(), attribute));
                     }
                 }
@@ -262,13 +272,312 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
     })
 }
 
+/// The HTML elements a view makes: those of sections and text, lists,
+/// tables, forms and media. Nothing that runs, loads or embeds what it
+/// names (`script`, `iframe`, `object`, `embed`, `frame`), nothing that
+/// changes how the page around it is read (`style`, `link`, `meta`,
+/// `base`, `html`, `head`, `body`), no `template`, and no SVG or MathML,
+/// whose animation elements set any attribute of another: every element
+/// not here is refused.
+const ELEMENTS: [&str; 94] = [
+    // sections and grouping
+    "div",
+    "p",
+    "section",
+    "article",
+    "aside",
+    "header",
+    "footer",
+    "main",
+    "nav",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hgroup",
+    "address",
+    "blockquote",
+    "figure",
+    "figcaption",
+    "hr",
+    "pre",
+    "details",
+    "summary",
+    "dialog",
+    "search",
+    // text
+    "span",
+    "a",
+    "em",
+    "strong",
+    "small",
+    "s",
+    "cite",
+    "q",
+    "dfn",
+    "abbr",
+    "ruby",
+    "rt",
+    "rp",
+    "data",
+    "time",
+    "code",
+    "var",
+    "samp",
+    "kbd",
+    "sub",
+    "sup",
+    "i",
+    "b",
+    "u",
+    "mark",
+    "bdi",
+    "bdo",
+    "br",
+    "wbr",
+    "ins",
+    "del",
+    // lists
+    "ul",
+    "ol",
+    "li",
+    "dl",
+    "dt",
+    "dd",
+    "menu",
+    // tables
+    "table",
+    "caption",
+    "colgroup",
+    "col",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    // forms
+    "form",
+    "label",
+    "input",
+    "button",
+    "select",
+    "datalist",
+    "optgroup",
+    "option",
+    "textarea",
+    "output",
+    "progress",
+    "meter",
+    "fieldset",
+    "legend",
+    // media
+    "img",
+    "picture",
+    "source",
+    "audio",
+    "video",
+    "track",
+];
+
+/// The names with a `-` that are SVG's and MathML's, not custom
+/// elements.
+const RESERVED: [&str; 8] = [
+    "annotation-xml",
+    "color-profile",
+    "font-face",
+    "font-face-src",
+    "font-face-uri",
+    "font-face-format",
+    "font-face-name",
+    "missing-glyph",
+];
+
+/// The elements not made that would let a row's values reach script:
+/// each runs or loads what it holds, or, `base`, changes what every URL
+/// on the page is read against.
+/// `style`, `link` and `meta` load or move to what they name; the
+/// animation elements and `foreignObject` set any attribute of another,
+/// or hold HTML, inside SVG (gaps row 40).
+const SCRIPTED: [&str; 18] = [
+    "script",
+    "iframe",
+    "frame",
+    "frameset",
+    "object",
+    "embed",
+    "applet",
+    "portal",
+    "base",
+    "style",
+    "link",
+    "meta",
+    "set",
+    "animate",
+    "animatemotion",
+    "animatetransform",
+    "foreignobject",
+    "noscript",
+];
+
+/// Whether `tree` is, or holds, an element of [`SCRIPTED`]: SVG or
+/// MathML holding one is a way to script, and alone is only not made.
+fn scripted(tree: &Syntax) -> bool {
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        if let Syntax::Tuple(items) = part {
+            if let Some(tag) = items.first().and_then(Syntax::keyword)
+                && SCRIPTED.contains(&tag.to_ascii_lowercase().as_str())
+            {
+                return true;
+            }
+            open.extend(items.iter());
+        }
+    }
+    false
+}
+
+/// Whether a view makes the element `tag`: one of [`ELEMENTS`], or a
+/// custom element, a lowercase name with a `-` that SVG and MathML do
+/// not reserve, which the page defines.
+fn made(tag: &str) -> bool {
+    let tag = tag.trim().to_ascii_lowercase();
+    let custom = tag.starts_with(|first: char| first.is_ascii_lowercase())
+        && tag.contains('-')
+        && tag
+            .chars()
+            .all(|part| part.is_ascii_lowercase() || part.is_ascii_digit() || part == '-')
+        && !RESERVED.contains(&tag.as_str());
+    ELEMENTS.contains(&tag.as_str()) || custom
+}
+
+/// The attributes whose value is a URL a browser follows or loads, older
+/// HTML's among them.
+const URLS: [&str; 20] = [
+    "href",
+    "xlink:href",
+    "src",
+    "srcset",
+    "action",
+    "formaction",
+    "poster",
+    "data",
+    "ping",
+    "background",
+    "cite",
+    "manifest",
+    "lowsrc",
+    "dynsrc",
+    "longdesc",
+    "usemap",
+    "codebase",
+    "classid",
+    "profile",
+    "archive",
+];
+
+/// The schemes a URL may name: the web's and mail's.
+const SCHEMES: [&str; 3] = ["http", "https", "mailto"];
+
+/// Whether the fixed start of a URL settles that it names no other
+/// scheme than the web's or mail's, whatever follows it. `whole` says
+/// the start is the whole URL. A start with a control character or a
+/// space in it is refused outright, the classic ways round a check.
+fn settled(start: &str, whole: bool) -> bool {
+    if start.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    match start.find([':', '/', '?', '#']) {
+        // A scheme is what comes before a `:` with no `/`, `?` or `#`
+        // before it.
+        Some(at) if start[at..].starts_with(':') => {
+            SCHEMES.contains(&start[..at].to_ascii_lowercase().as_str())
+        }
+        // A path, a query or a fragment comes first: no scheme follows.
+        Some(_) => true,
+        // No sign yet: what follows could still make a scheme, unless
+        // nothing follows.
+        None => whole,
+    }
+}
+
+/// Refuse an attribute through which a row's values could reach script:
+/// one named `on…`, which is an inline handler, `srcdoc`, which is a
+/// document, a `style` a value writes, and a URL whose scheme is not
+/// settled as the web's or mail's by fixed text. Names are compared in
+/// any case. A value is written into the others as text, which the back
+/// end escapes.
+fn safe(tag: &str, name: &str, attribute: &Attribute) -> Result<(), Error> {
+    // A namespaced name is written with `/`, `:xlink/href`, and compared
+    // as the page reads it, `xlink:href`; its local name is what follows.
+    let lowered = name.trim().to_ascii_lowercase().replace('/', ":");
+    let local = lowered.rsplit(':').next().unwrap_or_default();
+    let refuse = |why: &str| Err(Error::Unsafe(format!("[:{tag} {{:{name} …}}]: {why}")));
+    let written = |attribute: &Attribute| match attribute {
+        Attribute::Variable(_) => true,
+        Attribute::Parts(pieces) => pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Variable(_))),
+        _ => false,
+    };
+    if lowered.starts_with("on") || local.starts_with("on") {
+        return refuse("an attribute named on… is a handler: an event is :on/<type>");
+    }
+    if lowered == "xml:base" {
+        return refuse("xml:base changes what every URL under it is read against");
+    }
+    if lowered == "srcdoc" {
+        return refuse("srcdoc is a document of its own");
+    }
+    if lowered == "style" && written(attribute) {
+        return refuse("a style a value writes");
+    }
+    // A srcset is URLs separated by commas, so a value anywhere in it
+    // could start one.
+    if lowered == "srcset" && written(attribute) {
+        return refuse("a srcset a value is written into: each of its URLs follows a comma");
+    }
+    if URLS.contains(&lowered.as_str()) {
+        let safe = match attribute {
+            // Each candidate of a srcset is a URL and what it is drawn
+            // at, after a comma.
+            Attribute::Text(text) if lowered == "srcset" => text.split(',').all(|candidate| {
+                let candidate = candidate.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+                settled(
+                    candidate
+                        .split([' ', '\t', '\n', '\r', '\x0c'])
+                        .next()
+                        .unwrap_or_default(),
+                    true,
+                )
+            }),
+            Attribute::Text(text) => settled(text, true),
+            Attribute::Parts(pieces) => match pieces.first() {
+                Some(Piece::Text(text)) => settled(text, pieces.len() == 1),
+                _ => false,
+            },
+            Attribute::Variable(_) | Attribute::Value(_) => false,
+            Attribute::Present => true,
+        };
+        if !safe {
+            return refuse(
+                "a URL whose scheme fixed text does not settle as http, https or mailto: \
+                 give it a fixed start, [\"/notebook/\" ?n]",
+            );
+        }
+    }
+    Ok(())
+}
+
 /// An attribute's value.
 ///
 /// A list is its parts joined, as text children are, `:href ["/n/" ?n]`,
 /// and `true` is the attribute present with no value, `:draft true`:
 /// both the managing agent's readings. `false` is refused: an attribute
 /// that is not there is left out.
-pub(crate) fn attribute(name: &str, value: &Syntax) -> Result<Attribute, Error> {
+fn attribute(name: &str, value: &Syntax) -> Result<Attribute, Error> {
     Ok(match value {
         Syntax::Constant(Value::String(text)) => Attribute::Text(text.clone()),
         Syntax::Variable(variable) => Attribute::Variable(variable.clone()),
@@ -391,10 +700,8 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
 mod safety {
     use super::*;
 
-    /// A template read for a facet with no policy: what the notation
-    /// itself refuses, its shape.
     fn read(text: &str) -> Result<Node, Error> {
-        template(&crate::parse(text)?.remove(0), "any", &Policies::new())
+        template(&crate::parse(text)?.remove(0))
     }
 
     /// An attribute's name is one a page can set: a letter or `_`, then
@@ -466,6 +773,31 @@ mod safety {
         );
     }
 
+    /// An element a view does not make is refused saying so; only one
+    /// that runs or loads what it holds, or changes what every URL is read
+    /// against, is refused as a way for a row's values to reach script.
+    /// SVG and MathML are not made (gaps row 40).
+    #[test]
+    fn it_says_why_an_element_is_not_made() {
+        for tag in ["svg", "math", "marquee", "blink"] {
+            let refused = read(&format!("[:{tag}]"));
+            assert!(
+                matches!(&refused, Err(Error::Refused(said))
+                    if said.contains("is no element a view makes") && !said.contains("script")),
+                "{tag}: {refused:?}"
+            );
+        }
+        for tag in [
+            "script", "iframe", "frame", "frameset", "object", "embed", "applet", "base",
+        ] {
+            let refused = read(&format!("[:{tag}]"));
+            assert!(
+                matches!(&refused, Err(Error::Unsafe(_))),
+                "{tag}: {refused:?}"
+            );
+        }
+    }
+
     /// An event's kind is free-form, as a custom DOM event's is, but
     /// says something: an empty one, `:on/`, and one under the notation's
     /// namespace are refused.
@@ -482,6 +814,198 @@ mod safety {
         for kind in ["click", "my-Event.thing", "x_y"] {
             let text = format!("[:button {{:on/{kind} (todo/go todo: ?t)}}]");
             assert!(read(&text).is_ok(), "{text}: {:?}", read(&text));
+        }
+    }
+
+    /// A template whose values could reach script is refused, naming the
+    /// part: an element that runs what it holds, an attribute named
+    /// `on…` that is no `on/` event, `srcdoc`, a `style` a value writes,
+    /// and a URL a variable writes from its start. A URL with a fixed
+    /// start that cannot turn into a scheme, and text and attributes
+    /// otherwise, are taken.
+    #[test]
+    fn it_refuses_a_template_that_lets_data_reach_script() {
+        for (text, part) in [
+            ("[:script ?title]", "script"),
+            ("[:iframe {:title ?t}]", "iframe"),
+            ("[:object]", "object"),
+            ("[:embed {:src \"/x\"}]", "embed"),
+            ("[:a {:onclick ?title}]", "onclick"),
+            ("[:a {:onClick \"go()\"}]", "onClick"),
+            ("[:iframe {:srcdoc ?title}]", "iframe"),
+            ("[:div {:srcdoc \"<b>x</b>\"}]", "srcdoc"),
+            ("[:div {:style ?css}]", "style"),
+            ("[:div {:style [\"color: \" ?c]}]", "style"),
+            ("[:a {:href ?url}]", "href"),
+            ("[:img {:src ?url}]", "src"),
+            ("[:form {:action ?url}]", "action"),
+            ("[:button {:formaction ?url}]", "formaction"),
+            ("[:a {:href [?scheme \"://x\"]}]", "href"),
+            ("[:a {:href [\"java\" ?rest]}]", "href"),
+        ] {
+            assert!(
+                matches!(read(text), Err(Error::Unsafe(said)) if said.contains(part)),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+        for text in [
+            "[:a {:href [\"/notebook/\" ?n]} ?title]",
+            "[:a {:href [\"https://example.org/\" ?n]}]",
+            "[:a {:href \"#top\"}]",
+            "[:div {:style \"display: block;\" :class ?c :title ?t} ?text]",
+            "[:button {:on/click (todo/add text: ?t)} \"Add\"]",
+        ] {
+            assert!(read(text).is_ok(), "{text}: {:?}", read(text));
+        }
+    }
+
+    /// The rest of the shapes a row's values reach script by: a tag or an
+    /// attribute's name that is no fixed text, more elements that load or
+    /// run, every attribute that takes a URL, a constant URL with a
+    /// scheme other than the web's or mail's, names in any case, and a
+    /// fixed start with a control character or a space before the scheme.
+    #[test]
+    fn it_refuses_the_rest_of_the_shapes_that_reach_script() {
+        for text in ["[?tag \"x\"]", "[:a {?attr \"x\"}]"] {
+            assert!(matches!(read(text), Err(Error::Refused(_))), "{text}");
+        }
+        for (text, part) in [
+            ("[:style ?css]", "style"),
+            ("[:link {:rel \"stylesheet\"}]", "link"),
+            ("[:meta {:content ?c}]", "meta"),
+            ("[:base {:href \"/\"}]", "base"),
+            ("[:frame]", "frame"),
+            ("[:frameset]", "frameset"),
+            ("[:applet]", "applet"),
+            ("[:SCRIPT ?x]", "SCRIPT"),
+            ("[:a {:HREF ?url}]", "HREF"),
+            ("[:img {:srcset ?url}]", "srcset"),
+            ("[:video {:poster ?url}]", "poster"),
+            ("[:a {:ping ?url}]", "ping"),
+            ("[:td {:background ?url}]", "background"),
+            ("[:q {:cite ?url}]", "cite"),
+            ("[:html {:manifest ?url}]", "html"),
+            ("[:a {:href \"javascript:alert(1)\"}]", "href"),
+            ("[:a {:href \"JavaScript:go()\"}]", "href"),
+            ("[:a {:href \"data:text/html,x\"}]", "href"),
+            ("[:a {:href \" javascript:go()\"}]", "href"),
+            ("[:a {:href \"java\tscript:go()\"}]", "href"),
+            ("[:a {:href [\" /x/\" ?n]}]", "href"),
+            ("[:a {:href [\"notes\" ?n]}]", "href"),
+        ] {
+            assert!(
+                matches!(read(text), Err(Error::Unsafe(said)) if said.to_lowercase().contains(&part.to_lowercase())),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+        for text in [
+            "[:a {:href \"notes/today.html\"}]",
+            "[:a {:href \"https://example.org\"}]",
+            "[:a {:href \"mailto:a@example.org\"}]",
+            "[:a {:href [\"notes/\" ?n]}]",
+            "[:img {:src [\"/image/\" ?n] :alt ?t}]",
+        ] {
+            assert!(read(text).is_ok(), "{text}: {:?}", read(text));
+        }
+    }
+
+    /// A `srcset` is a list of URLs, each after a comma, so a value
+    /// written anywhere in it could start one: it is refused whenever a
+    /// variable is written into it, and a constant keeps the check of its
+    /// start. A fixed start that is a path, a query or a fragment
+    /// settles that no scheme follows.
+    #[test]
+    fn it_refuses_a_srcset_a_value_is_written_into() {
+        for text in [
+            "[:img {:srcset [\"/a.png 1x, \" ?url]}]",
+            "[:img {:srcset [\"/image/\" ?n \" 1x\"]}]",
+            "[:img {:srcset \"javascript:go() 1x\"}]",
+            "[:img {:srcset \"/a.png 1x, javascript:go() 2x\"}]",
+            "[:img {:srcset \"/a.png 1x,\u{1}javascript:go() 2x\"}]",
+        ] {
+            assert!(
+                matches!(read(text), Err(Error::Unsafe(said)) if said.contains("srcset")),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+        for text in [
+            "[:img {:srcset \"/a.png 1x, /b.png 2x\"}]",
+            "[:a {:href [\"/notebook/\" ?n]}]",
+            "[:a {:href [\"#\" ?id]}]",
+            "[:a {:href [\"?page=\" ?n]}]",
+            "[:img {:src [\"/image/\" ?n]}]",
+        ] {
+            assert!(read(text).is_ok(), "{text}: {:?}", read(text));
+        }
+    }
+
+    /// What the third review got past the denylist: an element outside
+    /// the table of HTML elements a view may make (svg, math, every
+    /// animation element, anything unlisted), a namespaced attribute
+    /// written with `/`, `xml/base`, and the URL attributes of older
+    /// HTML. One case each.
+    #[test]
+    fn it_refuses_what_got_past_the_list_of_elements() {
+        for (text, part) in [
+            (
+                "[:svg [:a [:set {:attributeName \"href\" :to ?url}]]]",
+                "svg",
+            ),
+            (
+                "[:svg [:animate {:attributeName \"href\" :values ?url}]]",
+                "svg",
+            ),
+            ("[:div [:set {:attributeName \"href\" :to ?url}]]", "set"),
+            (
+                "[:div [:animate {:attributeName \"href\" :values ?url}]]",
+                "animate",
+            ),
+            ("[:a {:xlink/href ?u}]", "xlink/href"),
+            ("[:a {:xml/base ?u}]", "xml/base"),
+            ("[:a {:xml/base \"https://example.org/\"}]", "xml/base"),
+            ("[:img {:lowsrc ?u}]", "lowsrc"),
+            ("[:img {:dynsrc ?u}]", "dynsrc"),
+            ("[:img {:longdesc ?u}]", "longdesc"),
+            ("[:img {:usemap ?u}]", "usemap"),
+            ("[:div {:codebase ?u}]", "codebase"),
+            ("[:div {:classid ?u}]", "classid"),
+            ("[:div {:profile ?u}]", "profile"),
+            ("[:div {:archive ?u}]", "archive"),
+            ("[:a {:xlink/onclick \"x\"}]", "xlink/onclick"),
+        ] {
+            assert!(
+                matches!(read(text), Err(Error::Unsafe(said)) if said.contains(part)),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+        // An element only not made says so, and nothing of script.
+        for text in [
+            "[:math [:mi ?x]]",
+            "[:marquee ?x]",
+            "[:template [:p ?x]]",
+            "[:font-face]",
+        ] {
+            assert!(
+                matches!(read(text), Err(Error::Refused(said)) if said.contains("is no element a view makes")),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+        // The elements the fixtures and tonk's tour make, custom ones
+        // among them.
+        for text in [
+            "[:div [:section [:article [:h2 ?t] [:p ?x] [:ul [:li [:span ?s]]] [:ol [:li ?y]]]]]",
+            "[:a {:href [\"/n/\" ?n]} [:img {:src [\"/i/\" ?n] :alt ?t}]]",
+            "[:form [:button {:on/click (todo/add text: ?t)} \"Add\"]]",
+            "[:table [:tr [:td ?x]]]",
+            "[:video {:poster [\"/p/\" ?n]}]",
+            "[:tonk-notebook [:notebook-save] [:view-source ?s] [:tonk-table] [:tonk-notebook-index]]",
+        ] {
+            assert!(read(text).is_ok(), "{text}: {:?}", read(text));
         }
     }
 }

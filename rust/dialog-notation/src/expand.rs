@@ -1544,8 +1544,6 @@ pub struct Expander {
     /// Whether the prelude has been read: what is installed after it is
     /// a document's.
     prelude_read: bool,
-    /// What each facet's renderer accepts of a view's template.
-    pub(crate) policies: crate::view::policy::Policies,
 }
 
 impl Expander {
@@ -1637,10 +1635,7 @@ impl Expander {
 
     /// A walker that knows the core forms.
     pub fn new() -> Result<Self, Error> {
-        let mut expander = Expander {
-            policies: crate::view::policy::Policies::standard(),
-            ..Expander::default()
-        };
+        let mut expander = Expander::default();
         expander.submit(PRELUDE)?;
         expander.prelude_read = true;
         Ok(expander)
@@ -5120,7 +5115,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 33] = [
+        let files: [(&str, &str); 31] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5145,12 +5140,10 @@ mod tests {
             ("view.rs", include_str!("view.rs")),
             ("view/html.rs", include_str!("view/html.rs")),
             ("view/html/browser.rs", include_str!("view/html/browser.rs")),
-            ("view/html/policy.rs", include_str!("view/html/policy.rs")),
             ("view/levels.rs", include_str!("view/levels.rs")),
             ("view/markup.rs", include_str!("view/markup.rs")),
             ("view/mount.rs", include_str!("view/mount.rs")),
             ("view/places.rs", include_str!("view/places.rs")),
-            ("view/policy.rs", include_str!("view/policy.rs")),
             ("view/plan.rs", include_str!("view/plan.rs")),
             ("view/tree.rs", include_str!("view/tree.rs")),
             ("written.rs", include_str!("written.rs")),

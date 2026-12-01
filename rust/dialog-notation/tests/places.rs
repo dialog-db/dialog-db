@@ -264,11 +264,7 @@ fn it_reads_a_template_into_the_tree_a_renderer_walks() -> Result<()> {
         attributes,
         children,
         ..
-    }) = dialog_notation::view::template(
-        &form,
-        "tui",
-        &dialog_notation::view::policy::Policies::new(),
-    )?
+    }) = dialog_notation::view::template(&form)?
     else {
         anyhow::bail!("no element");
     };

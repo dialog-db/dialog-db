@@ -332,7 +332,6 @@ impl Error {
             Error::Reserved(a) => Error::Reserved(a),
             Error::Clash(a, b, c) => Error::Clash(say(&a), say(&b), say(&c)),
             Error::Unsafe(a) => Error::Unsafe(say(&a)),
-            Error::Unchecked(a) => Error::Unchecked(a),
             Error::Twice(a, b, c) => Error::Twice(say(&a), say(&b), say(&c)),
             Error::Cycle(a, through) => {
                 Error::Cycle(say(&a), through.iter().map(|part| say(part)).collect())
@@ -389,11 +388,6 @@ pub enum Error {
     /// variable writes whole.
     #[error("{0}: a value of a row could reach script there")]
     Unsafe(String),
-    /// A template of the facet given was read with no policy of its
-    /// renderer, and that facet is read only under one: `ui`, a page's
-    /// (`view::policy`).
-    #[error("a `{0}` view is read only under its renderer's policy, and none is given for `{0}`")]
-    Unchecked(String),
     /// One document defines one name twice, by the two forms given: what
     /// it means would depend on the order they are written in.
     #[error("{0} is defined twice in one document, by {1} and by {2}")]

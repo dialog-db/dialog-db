@@ -222,29 +222,3 @@ follow the branch (`design-pipeline.md`, "What a real
 `notation/analyze` needs"). B is built so that it adds (2)'s data to the
 analyzed definition: the facets of a query's views are known after
 analysis, ready to be written once definitions are facts.
-
-## Built, 2026-12-01
-
-Option B and the policy move are built, as decided above, with one
-choice of the builder's to confirm: a `view` with no `facet:` is `ui`'s,
-in one place (`view::policy::UI`, read by the analyzer and the plan).
-
-Two choices about where a facet and a policy are given:
-
-- **The facet travels in the question.** `(select … facet: :tui)` puts
-  it in the analyzed tree, and `Plan::of` reads it from there, so
-  `compile` keeps its signature.
-- **The policies differ at check and at plan:**
-  - At check, the template reader uses the analyzer's policies:
-    `Analyzer::with_policies`, and `Policies::standard()` by default.
-  - At plan, it uses `Policies::standard()`, which holds the HTML
-    policy for `ui` when the `repository` feature is on.
-
-  So an embedder's own policy for another facet is applied when a view
-  is checked, and not again when it is laid out. Laying out reads only
-  what checking accepted, since definitions are not yet facts read back
-  unchecked. Once they are, a replica checks a synced view under its
-  own policies before it plans it.
-
-Listing a concept's views by facet is not built. It waits on
-definitions as facts, as above.

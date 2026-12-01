@@ -699,7 +699,6 @@ mod tests {
             Error::Clash(..) => "clash",
             Error::Twice(..) => "twice",
             Error::Unsafe(_) => "unsafe",
-            Error::Unchecked(_) => "unchecked",
             Error::Cycle(..) => "cycle",
             Error::Endless(..) => "endless",
         }

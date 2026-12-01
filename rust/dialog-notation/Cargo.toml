@@ -14,6 +14,7 @@ default = ["repository"]
 repository = [
     "dep:dialog-repository",
     "dep:dialog-capability",
+    "dep:dialog-common",
     "dep:dialog-effects",
     "dep:dialog-search-tree",
     "dep:js-sys",
@@ -32,7 +33,7 @@ inspect = ["markup"]
 dialog-corpus = { workspace = true }
 dialog-repository = { workspace = true, optional = true }
 dialog-capability = { workspace = true, optional = true }
-dialog-common = { workspace = true }
+dialog-common = { workspace = true, optional = true }
 dialog-effects = { workspace = true, optional = true }
 dialog-search-tree = { workspace = true, optional = true }
 dialog-query = { workspace = true }
