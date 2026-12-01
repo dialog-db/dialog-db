@@ -401,9 +401,10 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_panic_in_a_decode_leaves_the_read_mode_as_it_was() {
+        use std::panic::catch_unwind;
         for format in [3, TERMS_FORMAT] {
             let body = encode_as(format, &1u8).expect("encodes");
-            let unwound = std::panic::catch_unwind(|| decode::<Panics>(&body));
+            let unwound = catch_unwind(|| decode::<Panics>(&body));
             assert!(unwound.is_err(), "format {format}: the decode panicked");
             assert!(
                 !reading_earlier(),
