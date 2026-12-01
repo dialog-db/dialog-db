@@ -1,0 +1,246 @@
+//! The temporary adapter: a view kept from its layers, said as the mount
+//! layer's frames. What a receiver holds after each frame is what a
+//! receiver given only the snapshot holds, and a mount applies every
+//! frame the adapter says.
+
+use anyhow::Result;
+use dialog_notation::live::{Live, Watched};
+use dialog_notation::view::mount::{Mount, TextLog};
+use dialog_notation::{Analyzer, Plan, Step, compile, parse};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const PAGED: &str = include_str!("fixtures/paged-query.clj");
+const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
+
+/// A to-do's title, its authors, and two views: the authors under the
+/// title, and the authors twice under one `li`, two sibling repeats.
+const AUTHORED: &str = r#"
+    (concept (todo ?t title: ?title)
+      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+    (concept (todo/author ?t name: ?name)
+      (xyz.todo/author of: ?t is: ?name as: :text cardinality: :many))
+    (query (todo/byline ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/author ?t name: ?name)
+      (view ?line [:li ?title [:span ?name]]))
+    (query (todo/apart ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/author ?t name: ?name)
+      (view ?line [:li {:title ?title} [:b ?name] [:i ?name]]))"#;
+
+fn plan_of(text: &str) -> Result<Plan> {
+    let analysis = Analyzer::new()?.analyze(&parse(text)?);
+    let refused: Vec<String> = analysis
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| diagnostic.refusal.as_ref().map(ToString::to_string))
+        .collect();
+    anyhow::ensure!(refused.is_empty(), "{refused:?}");
+    for tree in &analysis.analyzed {
+        if let [Step::View(plan)] = compile(tree)?.as_slice() {
+            return Ok((**plan).clone());
+        }
+    }
+    Err(anyhow::anyhow!("no query whose answer is markup"))
+}
+
+async fn write(notebook: &mut Notebook, text: &str) -> Result<()> {
+    let (_, diagnostics) = notebook.submit(text).await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+fn concepts(text: &str) -> Result<String> {
+    Ok(dialog_notation::read(text)?
+        .iter()
+        .filter(|form| form.head() == Some("concept"))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// A receiver of one watched view: a mount of its chains and the rows
+/// it holds, as text.
+struct Receiver {
+    mount: Mount,
+    log: TextLog,
+}
+
+impl Receiver {
+    fn new(watched: &mut Watched) -> Result<Self> {
+        Ok(Self {
+            mount: Mount::new(watched.chains()?.to_vec())?,
+            log: TextLog::default(),
+        })
+    }
+
+    /// Poll the view, apply the frame it says, and check that a receiver
+    /// given only the snapshot holds the same rows.
+    async fn step(&mut self, watched: &mut Watched, notebook: &Notebook) -> Result<String> {
+        watched.poll(&notebook.operator).await?;
+        let frame = watched.frame()?;
+        self.log.apply(&self.mount.apply(frame)?)?;
+        let mut fresh = Receiver::new(watched)?;
+        fresh.log.apply(&fresh.mount.apply(watched.snapshot()?)?)?;
+        assert_eq!(fresh.log.render(), self.log.render());
+        Ok(self.log.render())
+    }
+}
+
+async fn authored() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(AUTHORED)?).await?;
+    write(&mut notebook, r#"(assert (todo todo:1 title: "Buy milk"))"#).await?;
+    for author in ["Bo", "Ann"] {
+        write(
+            &mut notebook,
+            &format!(r#"(assert (todo/author todo:1 name: "{author}"))"#),
+        )
+        .await?;
+    }
+    Ok(notebook)
+}
+
+/// `[:li ?title [:span ?name]]`: one chain, the to-do and its authors.
+/// An author retracted is one row removed, and the title changed is one
+/// hole set on the to-do's row, every frame the mount's to apply.
+#[dialog_common::test]
+async fn it_says_a_repeat_per_author_as_one_chain() -> Result<()> {
+    let mut notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
+        None,
+    )?;
+    assert_eq!(watched.chains()?.len(), 1);
+    let mut receiver = Receiver::new(&mut watched)?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Bo {name: Bo}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+    )
+    .await?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(assert (todo todo:1 title: "Buy oat milk"))"#,
+    )
+    .await?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy oat milk}\n  Ann {name: Ann}\n"
+    );
+    assert_eq!(
+        receiver.log.lines(),
+        [
+            "insert todo:1",
+            "insert todo:1/Ann",
+            "insert todo:1/Bo",
+            "remove todo:1/Bo",
+            "set todo:1",
+        ]
+    );
+    Ok(())
+}
+
+/// `[:li {:title ?title} [:b ?name] [:i ?name]]`: two chains, the `i`s
+/// hanging from the to-do's. The to-do gone, both chains say their rows
+/// went in one frame, and the mount takes the to-do once.
+#[dialog_common::test]
+async fn it_says_two_sibling_repeats_as_two_chains() -> Result<()> {
+    let mut notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/apart ?t is: ?line))"))?,
+        None,
+    )?;
+    assert_eq!(watched.chains()?.len(), 2);
+    let mut receiver = Receiver::new(&mut watched)?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Bo {name: Bo}\n  Ann {name: Ann}\n  Bo {name: Bo}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+    )
+    .await?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Ann {name: Ann}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(retract (todo todo:1 title: "Buy milk"))"#,
+    )
+    .await?;
+    assert_eq!(receiver.step(&mut watched, &notebook).await?, "");
+    assert_eq!(
+        receiver.log.lines().last().map(String::as_str),
+        Some("remove todo:1")
+    );
+    Ok(())
+}
+
+/// The paged list: the window moved, the rows it leaves go and the rows
+/// it reaches come, each a row of the list's one chain.
+#[dialog_common::test]
+async fn it_says_a_window_moved_as_rows_that_go_and_come() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &format!("{PAGED}\n{LISTS}")).await?;
+    write(
+        &mut notebook,
+        r#"
+        (assert (todo todo:a title: "a"))
+        (assert (todo todo:b title: "b"))
+        (assert (todo todo:c title: "c"))
+        (assert (todo todo:d title: "d"))
+        (assert (window window:1 list: list:todos from: "b" to: "d"))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{PAGED}\n{LISTS}\n(select (list/page ?w is: ?p))"))?,
+        Some(entity("window:1")?),
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert_eq!(keys(&shown), ["b", "c"], "{shown}");
+    write(
+        &mut notebook,
+        r#"(assert (window window:1 list: list:todos from: "c" to: "e"))"#,
+    )
+    .await?;
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert_eq!(keys(&shown), ["c", "d"], "{shown}");
+    Ok(())
+}
+
+fn entity(uri: &str) -> Result<dialog_corpus::Value> {
+    match parse(uri)?.as_slice() {
+        [dialog_notation::Syntax::Constant(value)] => Ok(value.clone()),
+        other => Err(anyhow::anyhow!("{other:?} is no entity")),
+    }
+}
+
+/// The order key of each row of the list shown: a row's key is its
+/// order key, then its member.
+fn keys(shown: &str) -> Vec<String> {
+    shown
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter_map(|row| Some(row.split_once(',')?.0.to_string()))
+        .collect()
+}

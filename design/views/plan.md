@@ -158,14 +158,31 @@ per target. No step is built yet.
 
   Facet names are open, and there is no fallback between facets.
   Whether a `view` with no facet is `ui` is proposed and waits on the
-  maintainer. Today
-  the template reader does refuse against fixed sets (`ELEMENTS`,
-  `SCRIPTED`, `URLS` in `view/markup.rs`), and the checker and the plan
-  read through it ([claims](claims.md)). Moving those refusals out is
-  held until the maintainer says where the HTML checks go: they are
-  what keeps a row's values from reaching script in a page.
-  - Next: the adapter, then (c) a row drawn by the view it names, then
-    the DOM applier's input test.
+  maintainer. Until the policy move, the template reader refuses
+  against fixed sets (`ELEMENTS`, `SCRIPTED`, `URLS` in
+  `view/markup.rs`) for every view, and the checker and the plan read
+  through it ([claims](claims.md)).
+- **The adapter, done 2026-12-01.** `rust/dialog-notation/src/view/levels.rs`
+  (`Levels`) reads the instances the view's `Maintainer` keeps and says
+  them as frames:
+  - every chain's snapshot first, then a batch for each chain whose
+    rows changed, generation counting batches;
+  - `Watched::frame`, `Watched::snapshot` and `Watched::chains` give
+    them, after `Watched::poll`.
+
+  Its module doc states its removal condition. Each frame reads the
+  whole view, so a change costs the size of the view: the slack the
+  engine's producer removes.
+
+  Tests are in `rust/dialog-notation/tests/levels.rs`: one chain, two
+  sibling chains, and the paged window moved. After each frame, a
+  receiver given only the snapshot holds the same rows.
+
+  The mount now takes a row retracted by both its parent chain and its
+  sibling chain in one frame, as two subscriptions report it, and says
+  one remove (`it_takes_a_row_its_parent_chain_and_its_own_both_retract_in_one_frame`).
+  - Next: facets (B) with the policy move, then (c) a row drawn by the
+    view it names, then the DOM applier's input test.
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
   `ec7232214`, not pushed yet): a nested fold is one chain, with at most

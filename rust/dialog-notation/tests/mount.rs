@@ -555,6 +555,51 @@ fn it_moves_a_row_from_one_sibling_repeat_to_the_other_in_one_frame() -> Result<
     Ok(())
 }
 
+/// A card retracted takes its sibling chains' rows under it, and each
+/// sibling chain's own subscription reports those rows retracted too, in
+/// the same frame: in either order, the card goes once and nothing is
+/// refused.
+#[dialog_common::test]
+fn it_takes_a_row_its_parent_chain_and_its_own_both_retract_in_one_frame() -> Result<()> {
+    for card_first in [true, false] {
+        let mut mount = sibling_chains()?;
+        let mut log = TextLog::default();
+        log.apply(&mount.apply(vec![
+            snapshot(
+                "cards",
+                0,
+                vec![row("t1", &[("title", "Buy milk")], vec![])],
+            ),
+            snapshot(
+                "bold",
+                0,
+                vec![row("t1", &[], vec![row("ann", &[("n", "Ann")], vec![])])],
+            ),
+            snapshot("italic", 0, vec![]),
+        ])?)?;
+        let card = batch("cards", 0, vec![retracted(&[], "t1")]);
+        let bold = batch("bold", 0, vec![retracted(&["t1"], "ann")]);
+        let frame = match card_first {
+            true => vec![card, bold],
+            false => vec![bold, card],
+        };
+        let edits = mount.apply(frame)?;
+        assert!(
+            edits.contains(&Edit::Remove {
+                path: path(0, &["t1"])
+            }),
+            "{edits:?}"
+        );
+        log.apply(&edits)?;
+        assert_eq!(log.render(), "");
+        assert_eq!(
+            (mount.generation("cards"), mount.generation("bold")),
+            (Some(1), Some(1))
+        );
+    }
+    Ok(())
+}
+
 /// A chain must hang from one declared before it.
 #[dialog_common::test]
 fn it_refuses_a_chain_hanging_from_one_not_declared_before_it() -> Result<()> {

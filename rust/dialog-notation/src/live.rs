@@ -57,6 +57,8 @@ use dialog_search_tree::nodes;
 
 use crate::select::Selection;
 use crate::syntax::Syntax;
+use crate::view::levels::Levels;
+use crate::view::mount::{Chain, Frame};
 use crate::view::plan::{FoldedCount, Plan};
 use crate::view::tree::{Change, Counts, Maintainer, Patch, Rendered, Row};
 use crate::{Error, Query};
@@ -118,6 +120,9 @@ pub enum LiveError {
     /// A rule could not be laid on the branch's overlay.
     #[error("a rule could not be laid on the branch: {}", crate::syntax::told(.0))]
     Rule(String),
+    /// A view's chains could not be placed in its markup.
+    #[error(transparent)]
+    Place(#[from] crate::view::places::PlaceError),
 }
 
 /// A branch the notation's selections and views are kept on.
@@ -578,6 +583,7 @@ impl Live {
             entity,
             layers,
             polled: false,
+            levels: None,
             _lease: lease,
         })
     }
@@ -806,6 +812,9 @@ pub struct Watched {
     /// here, and the next gives it.
     taken: Vec<Taken>,
     polled: bool,
+    /// The per-level changes said of it, once [`Watched::frame`] is
+    /// asked for.
+    levels: Option<Levels>,
     /// The rules it holds on the overlay.
     _lease: Lease,
 }
@@ -848,6 +857,41 @@ impl Watched {
     /// The tree as the patches so far leave it.
     pub fn tree(&self) -> Rendered {
         self.maintainer.tree()
+    }
+
+    /// The view's chains, as [`Mount::new`](crate::view::mount::Mount::new)
+    /// takes them.
+    pub fn chains(&mut self) -> Result<&[Chain], LiveError> {
+        Ok(self.levels()?.chains())
+    }
+
+    /// The view's per-level changes since the last frame, as the polls so
+    /// far leave it: every chain's snapshot the first time, then a batch
+    /// for each chain that changed. Poll first. Produced by the temporary
+    /// adapter in [`levels`](crate::view::levels), until the engine
+    /// produces them.
+    pub fn frame(&mut self) -> Result<Frame, LiveError> {
+        self.levels()?;
+        let maintainer = &self.maintainer;
+        Ok(self
+            .levels
+            .as_mut()
+            .map(|levels| levels.frame(maintainer))
+            .unwrap_or_default())
+    }
+
+    /// Every chain as the last frame said it, each a snapshot: what a
+    /// receiver that holds nothing, or is out of date, is sent.
+    pub fn snapshot(&mut self) -> Result<Frame, LiveError> {
+        Ok(self.levels()?.snapshot())
+    }
+
+    fn levels(&mut self) -> Result<&mut Levels, LiveError> {
+        let levels = match self.levels.take() {
+            Some(levels) => levels,
+            None => Levels::new(&self.plan)?,
+        };
+        Ok(self.levels.insert(levels))
     }
 
     /// For each layer with a query, how many times its subscription

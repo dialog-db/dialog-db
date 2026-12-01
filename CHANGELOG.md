@@ -32,10 +32,15 @@ What this changes for you:
   `Mount::new` takes. It also gives each `(ChainId, level)`'s `Repeat`:
   its slot in the enclosing row, the markup of one row, and where each
   `Hole` lands. A plan it cannot place is a `PlaceError`.
+- `Watched::frame` says a watched view's changes as such frames, after
+  each `Watched::poll`. `Watched::snapshot` says every chain whole, for
+  a receiver that holds nothing, and `Watched::chains` gives what
+  `Mount::new` takes. A temporary adapter over the view's layers
+  produces them, until the engine does.
 - The new `markup` feature, which needs no repository, makes the
   checked template tree public (`Element`, `Node`, `Attribute`, `Piece`,
   `Event`, `Input`, `view::template`) along with `view::places`.
-  `inspect` implies it.
+  `repository` and `inspect` imply it.
 
 Why: a renderer for HTML and one for a terminal should not each work
 out, separately, where a row of a view stands.

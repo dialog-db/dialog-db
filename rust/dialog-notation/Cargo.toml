@@ -20,6 +20,7 @@ repository = [
     "dep:js-sys",
     "dep:wasm-bindgen",
     "dep:web-sys",
+    "markup",
 ]
 # A renderer's input, with no repository: a view's checked template
 # tree, and where each chain of a view stands in it (`view::places`).

@@ -5115,7 +5115,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 30] = [
+        let files: [(&str, &str); 31] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5140,6 +5140,7 @@ mod tests {
             ("view.rs", include_str!("view.rs")),
             ("view/html.rs", include_str!("view/html.rs")),
             ("view/html/browser.rs", include_str!("view/html/browser.rs")),
+            ("view/levels.rs", include_str!("view/levels.rs")),
             ("view/markup.rs", include_str!("view/markup.rs")),
             ("view/mount.rs", include_str!("view/mount.rs")),
             ("view/places.rs", include_str!("view/places.rs")),

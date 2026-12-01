@@ -583,6 +583,12 @@ impl Mount {
         let mut rows = self.rows.clone();
         let mut gone: BTreeMap<Path, Holes> = BTreeMap::new();
         for path in &retracted {
+            // A sibling chain retracts its rows under a row its parent
+            // chain retracts in the same frame, as their subscriptions
+            // each report it: the first retract took both.
+            if gone.contains_key(path) {
+                continue;
+            }
             if !rows.contains_key(path) {
                 return Err(MountError::Missing(path.clone()));
             }
@@ -640,9 +646,13 @@ impl Mount {
         let carried: BTreeSet<&Path> = moves.values().collect();
 
         let mut edits = Vec::new();
+        let mut removed: Vec<&Path> = Vec::new();
         for path in &retracted {
-            if !carried.contains(path) {
+            // A row under one already removed went with it.
+            let under = removed.iter().any(|top| path.starts_with(top));
+            if !carried.contains(path) && !under {
                 edits.push(Edit::Remove { path: path.clone() });
+                removed.push(path);
             }
         }
         // Parents before children, siblings in key order: each insert's
