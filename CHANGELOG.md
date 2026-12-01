@@ -27,10 +27,15 @@ change.
 
 What this changes for you:
 
-- A field of one type takes the range: `natural:`, `text:`, and
+- A field of one type takes the range: `natural:`, `text:` (a window of
+  fractional position keys from `"a0"` to `"b0"` too), `entity:`, and
   `integer:` compared with negative literals. A window of 50 positions
   over 200 messages, each with a position and a body, reads 150 rows
-  where it read 400.
+  where it read 400, and 150 over 512 or 10,000 messages.
+- Only a comparison with a constant narrows. A window whose bounds a rule
+  reads from the facts of a window entity, as a display moved by a
+  command does, reads every row of the list as before: 1,026 rows of 512
+  messages, 20,002 of 10,000.
 - A live query of such a rule wakes for a write inside the range and not
   for one outside it.
 - A field takes the range only when the range cannot change its rows: a

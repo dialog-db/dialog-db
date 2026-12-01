@@ -1300,19 +1300,28 @@ async fn it_answers_a_number_held_as_two_types_as_a_full_read_does() -> Result<(
     Ok(())
 }
 
-/// A window of `[lower, upper)` over 200 messages whose `at` is stored as
-/// `stored` of its position and read as `kind`: the entities it answers,
-/// sorted, and the rows its first read took from the store.
+/// The bounds of a window: constants of its rule, or the values of the facts of
+/// a window entity, which the rule joins as a display that moves one window by a
+/// command does.
+enum Bounds {
+    Constant(Json, Json),
+    Joined(Value, Value),
+}
+
+/// A window of `bounds` over `size` messages whose `at` is stored as `stored`
+/// of its position and read as `kind`: the entities it answers, sorted, and the
+/// rows its first read took from the store.
 async fn window_read(
     kind: &str,
+    size: i64,
     stored: fn(i64) -> Value,
-    lower: Json,
-    upper: Json,
+    bounds: Bounds,
 ) -> Result<(Vec<String>, usize)> {
     let (branch, operator) = opened(0, 0).await?;
     let model = fresh_head();
+    let window: Entity = "window:0".parse()?;
     let mut transaction = branch.transaction();
-    for position in 0..200i64 {
+    for position in 0..size {
         let this: Entity = format!("message:{position}").parse()?;
         transaction = transaction
             .assert(AttributeStatement {
@@ -1330,6 +1339,17 @@ async fn window_read(
                 cardinality: Some(Cardinality::One),
             });
     }
+    if let Bounds::Joined(lower, upper) = &bounds {
+        for (name, is) in [("lower", lower), ("upper", upper)] {
+            transaction = transaction.assert(AttributeStatement {
+                the: format!("{model}/{name}").parse()?,
+                of: window.clone(),
+                is: is.clone(),
+                cause: None,
+                cardinality: Some(Cardinality::One),
+            });
+        }
+    }
     transaction.commit().publish().perform(&operator).await?;
     let fields = |namespace: &str| {
         json!({ "with": {
@@ -1337,23 +1357,35 @@ async fn window_read(
             "body": { "the": format!("{namespace}/body"), "as": "text:" }
         }})
     };
-    let head = fresh_head();
-    let at = json!({ "?": { "name": "at" } });
-    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
-        "deduce": fields(&head),
-        "when": [
-            {
-                "assert": fields(&model),
+    let variable = |name: &str| json!({ "?": { "name": name } });
+    let at = variable("at");
+    let message = json!({
+        "assert": fields(&model),
+        "where": { "this": variable("this"), "at": at, "body": variable("body") }
+    });
+    let (mut when, lower, upper) = match bounds {
+        Bounds::Constant(lower, upper) => (vec![], lower, upper),
+        Bounds::Joined(..) => {
+            let premise = json!({
+                "assert": { "with": {
+                    "lower": { "the": format!("{model}/lower"), "as": kind },
+                    "upper": { "the": format!("{model}/upper"), "as": kind }
+                }},
                 "where": {
-                    "this": { "?": { "name": "this" } },
-                    "at": at,
-                    "body": { "?": { "name": "body" } }
+                    "this": { "entity:": window.to_string() },
+                    "lower": variable("lower"),
+                    "upper": variable("upper")
                 }
-            },
-            { "assert": ">=", "where": { "of": at, "with": lower } },
-            { "assert": "<", "where": { "of": at, "with": upper } }
-        ]
-    }))?;
+            });
+            (vec![premise], variable("lower"), variable("upper"))
+        }
+    };
+    when.push(message);
+    when.push(json!({ "assert": ">=", "where": { "of": at, "with": lower } }));
+    when.push(json!({ "assert": "<", "where": { "of": at, "with": upper } }));
+    let head = fresh_head();
+    let rule: DeductiveRuleDescriptor =
+        serde_json::from_value(json!({ "deduce": fields(&head), "when": when }))?;
     let predicate: ConceptDescriptor = serde_json::from_value(fields(&head))?;
     let mut terms = Parameters::new();
     for name in ["this", "at", "body"] {
@@ -1385,31 +1417,46 @@ fn messages(positions: Range<i64>) -> Vec<String> {
 
 /// A window of 50 positions over 200 messages reads the range of its order key
 /// and a body for each row in it: 150 rows, where a read of every row of both
-/// fields takes 400. A natural field, a text field and an integer field compared
-/// with negative literals each take the range.
+/// fields takes 400. A natural field, a text field of fractional position keys
+/// (`"a0"` to `"b0"`), an entity field and an integer field compared with
+/// negative literals each take the range.
 #[dialog_common::test]
 async fn it_reads_the_range_of_a_window_over_a_field_of_one_type() -> Result<()> {
     let natural = window_read(
         "natural:",
+        200,
         |at| Value::UnsignedInt(at as u128),
-        json!(100),
-        json!(150),
+        Bounds::Constant(json!(100), json!(150)),
     )
     .await?;
     assert_eq!(natural, (messages(100..150), 150), "natural:");
     let text = window_read(
         "text:",
-        |at| Value::String(format!("{at:03}")),
-        json!("100"),
-        json!("150"),
+        200,
+        |at| {
+            let digit = ['Z', 'a', 'b', 'c'][(at / 50) as usize];
+            Value::String(format!("{digit}{:02}", at % 50))
+        },
+        Bounds::Constant(json!("a0"), json!("b0")),
     )
     .await?;
-    assert_eq!(text, (messages(100..150), 150), "text:");
+    assert_eq!(text, (messages(50..100), 150), "text:");
+    let entity = window_read(
+        "entity:",
+        200,
+        |at| Value::Entity(format!("key:{at:03}").parse().expect("an entity")),
+        Bounds::Constant(
+            json!({ "entity:": "key:100" }),
+            json!({ "entity:": "key:150" }),
+        ),
+    )
+    .await?;
+    assert_eq!(entity, (messages(100..150), 150), "entity:");
     let negative = window_read(
         "integer:",
+        200,
         |at| Value::SignedInt((at - 200) as i128),
-        json!(-100),
-        json!(-50),
+        Bounds::Constant(json!(-100), json!(-50)),
     )
     .await?;
     assert_eq!(negative, (messages(100..150), 150), "integer: below zero");
@@ -1428,11 +1475,64 @@ async fn it_reads_the_range_of_a_window_over_a_field_of_one_type() -> Result<()>
 async fn it_reads_every_row_of_an_integer_field_compared_with_a_natural_literal() -> Result<()> {
     let window = window_read(
         "integer:",
+        200,
         |at| Value::SignedInt(at as i128),
-        json!(100),
-        json!(150),
+        Bounds::Constant(json!(100), json!(150)),
     )
     .await?;
     assert_eq!(window, (messages(100..150), 400));
+    Ok(())
+}
+
+/// A float field answers its window and reads every row of both fields: a range
+/// is not pushed under `float:`, which can read a stored number as another.
+#[dialog_common::test]
+async fn it_reads_every_row_of_a_float_field_in_a_window() -> Result<()> {
+    let window = window_read(
+        "float:",
+        200,
+        |at| Value::Float(at as f64),
+        Bounds::Constant(json!(100.5), json!(150.5)),
+    )
+    .await?;
+    assert_eq!(window, (messages(101..151), 400));
+    Ok(())
+}
+
+/// A window whose bounds a rule reads from the facts of a window entity, as a
+/// display that moves one window by a command does, answers its rows and reads
+/// every row of the list, the two bounds included: 1,026 of 512 messages and
+/// 20,002 of 10,000. Only a comparison with a constant side proves an interval,
+/// so a bound an earlier premise binds narrows nothing yet. The same windows with
+/// constant bounds read 150 at either size, which is what a follow-up that
+/// narrows by a bound bound earlier has to reach, plus the two bounds.
+#[dialog_common::test]
+async fn it_reads_every_row_of_a_window_whose_bounds_a_fact_holds() -> Result<()> {
+    for (size, all) in [(512i64, 1_026), (10_000, 20_002)] {
+        let lower = size / 2;
+        let joined = window_read(
+            "natural:",
+            size,
+            |at| Value::UnsignedInt(at as u128),
+            Bounds::Joined(
+                Value::UnsignedInt(lower as u128),
+                Value::UnsignedInt((lower + 50) as u128),
+            ),
+        )
+        .await?;
+        assert_eq!(joined, (messages(lower..lower + 50), all), "joined, {size}");
+        let constant = window_read(
+            "natural:",
+            size,
+            |at| Value::UnsignedInt(at as u128),
+            Bounds::Constant(json!(lower), json!(lower + 50)),
+        )
+        .await?;
+        assert_eq!(
+            constant,
+            (messages(lower..lower + 50), 150),
+            "constant, {size}"
+        );
+    }
     Ok(())
 }
