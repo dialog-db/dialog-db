@@ -42,6 +42,66 @@ What this changes for you:
 Why: a structural commit in an app keeping a recursive relation over its
 documents read the whole relation for nothing.
 
+### A dictionary's entries are elected per key whatever derives them
+
+[#937](https://github.com/dialog-db/dialog-db/pull/937)
+
+A keyed collection holds one relation per key, and a stored read elects
+each cell on its own. Once any rule concluded into a keyed attribute
+under cardinality one, every entity kept one entry of it: the read
+elected the stored and derived candidates of the whole collection per
+entity, so two entries of one entity under two keys became one, the
+greater value, stored entries of entities no rule concluded for
+included. The read now elects per entity and key, as a stored read
+does, whether rules stand beside stored entries, one rule derives alone,
+or a rule reads the dictionary it concludes.
+
+What this changes for you:
+
+- A cardinality-one dictionary read with a rule concluding into it
+  answers every key's entry, where it answered one per entity.
+- At one key, a stored entry and a derived one compete as two stored
+  claims of the cell do: the newer stands.
+- Under cardinality many nothing changes: every (key, value) stays.
+- A field's `max` or `min` over a keyed collection stays refused, as it
+  was; now pinned by a test.
+
+Why: a derived entry must read as the same entry asserted does, and a
+dictionary's key is part of what its entry is.
+
+### A subscription over a premise query is maintained as the rule its body is
+
+[#935](https://github.com/dialog-db/dialog-db/pull/935)
+
+A `PremiseQuery` that names its entity (`.this(...)`) was evaluated again
+whole on every commit that touched anything its premises read: it was
+never restricted to one entity. It is now maintained as a concept derived
+by the same body would be. A change re-derives only the entities it
+reaches, found by the delta join a rule's affected entities are found by,
+over the premise query's own premises with its `this` variable as the
+head. Each entity is re-derived by the query restricted to it, planned
+with `this` bound.
+
+What this changes for you:
+
+- `Subscription::recomputes` stays at 1 for such a query across commits
+  that add, change or retract its rows, through a branch and through a
+  stack, its `session:` layer included. Its rows are the ones a fresh
+  select gives, as before.
+- New: `dialog_query::query::Body` and `Application::body`, the premises
+  a query evaluates read as a rule's body, and
+  `concept::query::affected::affected_by_body` and
+  `elected_attributes_of_body`, the discovery over one. `body` defaults to
+  `None`, so no other query changes.
+- A premise query that names no entity, or holds a resolver premise
+  (`notation/analyze` and the `tree/*` resolvers read through the
+  environment), is still evaluated again whole.
+
+Why: a premise query is how a view asks `notation/read` and
+`notation/analyze`, which no rule may hold, so a view over parsed text
+paid a whole evaluation on every commit that touched what it read, where
+the same body as a rule paid for the entities that changed.
+
 ### A read of an in-memory layer answers what a read of the tree answers
 
 [#934](https://github.com/dialog-db/dialog-db/pull/934); argued in

@@ -510,6 +510,38 @@ async fn it_follows_the_definitions_a_resolver_reads() -> Result<()> {
     Ok(())
 }
 
+/// A premise query holding a resolver premise is not maintained, though
+/// it names its entity: a resolver reads through the environment, where a
+/// changed fact cannot be bound into it to find the rows it moves. A
+/// commit that touches what it read evaluates it again whole.
+#[dialog_common::test]
+async fn it_evaluates_a_premise_query_holding_a_resolver_again_whole() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let analyzer = Arc::new(Defined::default());
+    supply_analyze(&session, analyzer.clone());
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let a: Entity = "id:a".parse()?;
+    write(&branch, &session, the!("note/text"), &a, "hi").await?;
+    let query = PremiseQuery::new(vec![texts(), analyze_premise()?], ["out"])?.this("this")?;
+    let mut subscription = branch.subscribe(query);
+    subscription.poll(&session).await?.expect("initial");
+    assert_eq!(subscription.recomputes(), 1);
+
+    write(&branch, &session, the!("def/name"), &"id:d".parse()?, "hi").await?;
+    subscription
+        .poll(&session)
+        .await?
+        .expect("a definition it read changed");
+    assert_eq!(
+        subscription.recomputes(),
+        2,
+        "a resolver premise is evaluated again whole"
+    );
+    assert_eq!(subscription.maintenances(), 0);
+    Ok(())
+}
+
 /// `notation/analyze` takes a document's forms at once, so what it says
 /// of one form can depend on the others; each row says which form it is
 /// about, by its place in the list, from zero, as `notation/read`'s `at`

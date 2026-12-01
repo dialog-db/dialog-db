@@ -124,6 +124,8 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod dictionary_election_tests;
+#[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
 mod head_type_tests;
@@ -135,6 +137,8 @@ mod keyed_probe_tests;
 mod optional_field_tests;
 #[cfg(test)]
 mod pattern_rule_tests;
+#[cfg(test)]
+mod premise_maintenance_tests;
 #[cfg(all(
     test,
     any(feature = "integration-tests", feature = "web-integration-tests")
