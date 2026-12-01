@@ -13,7 +13,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Error, Step, check};
 use dialog_query::DeductiveRule;
 
 #[path = "support/session.rs"]
@@ -471,5 +471,160 @@ async fn it_binds_a_views_compared_parameter_by_the_asks_constant() -> Result<()
     let hundred = report(&mut notebook, "(select (thing/shown ?x below: 100 is: ?v))").await?;
     assert_eq!(ten.len(), 1, "{ten:?}");
     assert_eq!(hundred.len(), 2, "{hundred:?}");
+    Ok(())
+}
+
+/// (d), overlapping heads: two definitions whose heads both agree with
+/// one ask, concluding different values, are a union. The ask answers
+/// both, each once, as two rules of one head do: no definition is
+/// chosen over the other, and nothing is said about it, since two ways
+/// to derive one relation's rows is what a union is for.
+#[dialog_common::test]
+async fn it_answers_both_of_two_definitions_whose_heads_overlap() -> Result<()> {
+    let mut notebook = holding(&format!(
+        "{SMALL}{TUI}
+        (query (thing/label ?x is: ?l display: :tui)
+          (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one)
+          (< ?l : 10))"
+    ))
+    .await?;
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (thing/label ?x is: ?l display: :tui))"
+        )
+        .await?,
+        vec![
+            "(thing/label thing:a display: :tui is: 3)",
+            "(thing/label thing:a display: :tui is: :small)"
+        ]
+    );
+    Ok(())
+}
+
+/// (d), a definition written again as it was is the same definition,
+/// as a rule written twice is one rule: its answers are not doubled.
+#[dialog_common::test]
+async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
+    let mut notebook = holding(&format!("{SMALL}{TUI}")).await?;
+    notebook.submit(TUI).await?;
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (thing/label ?x is: ?l display: ?d))"
+        )
+        .await?,
+        vec!["(thing/label thing:a display: :tui is: :small)"]
+    );
+    Ok(())
+}
+
+/// (d) through a call: a query that calls a query of two definitions
+/// reads their union, each row matched by its own definition's head.
+#[dialog_common::test]
+async fn it_reads_the_union_of_a_called_querys_definitions() -> Result<()> {
+    let mut notebook = holding(&format!(
+        "{SMALL}{TUI}{GUI}
+        (query (thing/card ?x is: ?c display: ?d)
+          (thing/label ?x is: ?l display: ?d)
+          (is ?c {{:label ?l}}))"
+    ))
+    .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (thing/card ?x is: ?c display: ?d))").await?,
+        vec![
+            "(thing/card thing:a display: :gui is: {:label 3})",
+            "(thing/card thing:a display: :tui is: {:label :small})",
+            "(thing/card thing:b display: :gui is: {:label 30})"
+        ]
+    );
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (thing/card ?x is: ?c display: :tui))"
+        )
+        .await?,
+        vec!["(thing/card thing:a display: :tui is: {:label :small})"]
+    );
+    Ok(())
+}
+
+/// (d), a view: a view whose query has two definitions is refused as
+/// not laid out yet, never answered by one of them.
+#[dialog_common::test]
+async fn it_refuses_a_view_of_a_query_of_two_definitions() -> Result<()> {
+    let mut notebook = holding(
+        r#"
+        (query (thing/shown ?x is: ?v display: :tui)
+          (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
+          (view ?v [:p ?n]))
+        (query (thing/shown ?x is: ?v display: :gui)
+          (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
+          (view ?v [:b ?n]))
+        "#,
+    )
+    .await?;
+    let refused = notebook
+        .submit("(select (thing/shown ?x is: ?v display: :tui))")
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&refused, Err(Ok(Error::Unsupported(why))) if why.contains("more than one definition")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// (d), a query and a concept of one name are still refused naming
+/// both: a second definition is one of the same kind.
+#[dialog_common::test]
+async fn it_refuses_a_query_named_as_a_concept_beside_it() -> Result<()> {
+    let checked = check(
+        &mut Analyzer::new()?,
+        &format!(
+            "{SIZES}{TUI}
+            (concept (thing/label ?x is: ?l)
+              (xyz.thing/label of: ?x is: ?l as: :text cardinality: :one))"
+        ),
+    );
+    assert!(
+        checked
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("defined twice")),
+        "{:?}",
+        checked.diagnostics()
+    );
+    Ok(())
+}
+
+/// An ask's constant on a field the body builds, `(is ?d :tui)`, checks
+/// what was built rather than being put into the body: `(is :tui :tui)`
+/// is no condition. Answered as a variable there would be, then matched.
+#[dialog_common::test]
+async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
+    let mut notebook = holding(&format!(
+        "{SMALL}
+        (query (thing/label ?x is: ?l display: ?d)
+          (thing/kind ?x is: ?l)
+          (is ?d :tui))"
+    ))
+    .await?;
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (thing/label ?x is: ?l display: :tui))"
+        )
+        .await?,
+        vec!["(thing/label thing:a display: :tui is: :small)"]
+    );
+    assert_eq!(
+        report(
+            &mut notebook,
+            "(select (thing/label ?x is: ?l display: :gui))"
+        )
+        .await?,
+        Vec::<String>::new()
+    );
     Ok(())
 }
