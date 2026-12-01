@@ -114,6 +114,26 @@ per target. No step is built yet.
 8. **[applier] Wire codec** carrying key-path edits and generations.
    Test: `it_reuses_frame_tokens_and_rejects_skips`, restated.
 
+## First version: windowed views
+
+See [direction](direction.md#windowed-views-first-version).
+
+- **W1. [engine] A range read from a fact narrows the scan.** A
+  comparison whose bounds are variables bound by an earlier premise
+  narrows the order key's scan, as a constant does on
+  `feat/ranged-concept-scan`. Tests:
+  - `window-joined`'s rows read per move drops to the window's order;
+  - `it_narrows_a_scan_by_bounds_read_from_a_fact` reads in the order
+    of the window under `counting()`;
+  - the same for a text order key.
+- **W2. [mount] A windowed repeat.** Tests:
+  - `it_moves_a_window_by_one_row_as_one_remove_and_one_insert`;
+  - `it_reads_the_window_and_not_the_list_per_move`, at 512 and 10,000
+    rows, under `counting()`.
+- **W3. Open:** a window over a keyed collection, the notebook's
+  positions, needs a range over a collection's key. It is unknown
+  whether the engine can take one.
+
 ## Not scheduled: laziness
 
 This is the state-driven form in

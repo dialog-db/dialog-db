@@ -116,8 +116,8 @@ stop updating it".
 4. **No subscribers left, no subscription.** A subscription whose last
    consumer leaves is cancelled.
 5. **Windowing** is the same form over positions: the window's bounds
-   are facts a command moves. The engine measures that form in
-   `rust/dialog-perf/src/scenario/window.rs`.
+   are facts a command moves. It is in the first version (see
+   [Windowed views](#windowed-views-first-version)).
 6. **Not in the first design:** a hole whose value is a reference to
    another view, with a child subscription the mount layer opens or
    suspends. It is added only if a case arises that a condition cannot
@@ -214,4 +214,93 @@ analysis, not the maintainer's words):
 The direction (a) needs is pinned by
 `it_dispatches_a_command_from_an_event_on_the_view_channel`, in
 `rust/dialog-repository/src/stack.rs`.
+
+## Windowed views (first version)
+
+The maintainer, 2026-12-01, relayed and dictated: "we should also have
+[subscription] window things that we discussed before, so we can do
+the page of the data". The coordinating session reads this as a
+windowed subscription: a view shows one page of a long list, and the
+window moves, for example on scroll.
+
+### 1. How an author writes it
+
+A windowed repeat is a range comparison on the repeat's order key, its
+bounds read from a fact in the stack's `session:` layer:
+
+```
+(query (chat/page ?c is: ?page)
+  (chat/window ?c from: ?lo to: ?hi)              ; session: facts
+  (message ?m channel: ?c at: ?at body: ?body)
+  (>= ?at ?lo) (< ?at ?hi)
+  (view ?page [:ol [:li ?body]]))
+```
+
+- A scroll arrives on `view:` as an event. A rule maps it to a command
+  on `control:` (decided above), and the command moves the
+  `chat/window` facts.
+- The repeat is decided by step 3's rule: `message` is read as many.
+- ? Whether the notation's comparison forms lower inside a view
+  query's layer as they do in a rule is not checked here. No view test
+  holds one.
+
+### 2. What the view emits when the window moves by one row
+
+One row leaves and one enters: one remove and one insert, with
+nothing for the rows that stay. Today's maintainer diffs the rows that
+left and arrived (`view/tree.rs`, `Maintainer::apply`), and a row that
+stays neither arrives nor leaves. The test that pins it is
+`it_moves_a_window_by_one_row_as_one_remove_and_one_insert`, with
+49 rows that stay unpatched.
+
+### 3. What it needs from the engine
+
+A range on the order key must narrow the scan. Read on
+`origin/feat/ranged-concept-scan` (its changelog, `segment_tests.rs`,
+`concept/query.rs` `bounds`, `attribute/query/all.rs`
+`pushes_interval`, `constraint/compare.rs`):
+
+- **Constant bounds narrow; bounds that are variables do not.**
+  - Only a comparison with a constant on one side proves an interval
+    (`compare.rs`: the `(None, Some(bound))` and `(Some(bound), None)`
+    arms; two variables give no interval).
+  - So a window whose bounds are read from a fact, as in (1), reads the
+    whole list today. This is the window this design needs.
+  - The engine's `window-joined` scenario is that form. On `main`'s
+    baseline it reads 240,410 rows per move at 30,000 rows
+    (`perf/baseline/window-joined.json`), against 60,000 for
+    `window-constant`, which is before the ranged-scan branch.
+  - This is the engine work the windowed view needs.
+- **Which kinds narrow with a constant:**
+  - a required field with no pick or `last`, of a single comparable
+    type: natural, integer, text, symbol, entity, bytes (`pushes_interval`,
+    `single_comparable_type`);
+  - not a float, a kind that rounds (`float:32`, `natural:16`), a field
+    under `max`/`min`/`top`, an optional field, a collection, or a
+    field a rule derives.
+  - The coordinating session says an `integer:` field compared with a
+    literal does not narrow. The code admits a signed integer, and
+    `it_reads_each_band_of_a_tree_that_is_not_migrated` shows a natural
+    literal read against an `integer:` field. ? Whether it narrows needs
+    a `counting()` test.
+- **Text keys:**
+  - a text field narrows under a constant bound
+    (`it_scans_with_pushed_string_bounds`, at the attribute query);
+  - ? at the concept level, no test pins a text order key.
+- **The notebook's fractional positions are not a value field:**
+  - The notebook keys blocks as a collection,
+    `xyz.tonk.notebook/?k … by: :position`, so the position is part of
+    the attribute, and a collection is excluded from the range.
+  - `block/position` is a field a rule derives, also excluded.
+  - ? A window over notebook positions narrows by neither path today.
+    Whether an attribute-range scan over a collection's key can take
+    the bound is unknown.
+
+### 4. Acceptance
+
+The measure is the rows read per window move, counted by the
+subscription (`Subscription::counting`, then `rows_read`), at 512 rows
+and at 10,000 rows. A move must read in the order of the window and
+the rows that changed, not the list. The numbers are ? until steps W1
+and W2 run.
 
