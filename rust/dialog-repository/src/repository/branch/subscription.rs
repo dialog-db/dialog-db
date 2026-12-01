@@ -91,7 +91,9 @@ use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
-use dialog_query::concept::query::affected::{Elected, affected_entities, elected_attributes};
+use dialog_query::concept::query::affected::{
+    Elected, affected_by_body, affected_entities, elected_attributes, elected_attributes_of_body,
+};
 use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output as _, Restriction};
@@ -784,10 +786,14 @@ type EvaluationFuture<'a, T> =
 #[cfg(target_arch = "wasm32")]
 type EvaluationFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, EvaluationError>> + 'a>>;
 
-/// Where everything a subscription reads stands at one moment
-/// ([`Subscription::stamp`]).
+/// Where everything a subscription reads stands at one moment: the
+/// branch's head, its session overlay's sequence, and through a stack
+/// each memory layer's sequence and each durable layer's head. A poll
+/// reads what stands at its start, so polls that all begin while one
+/// stamp stands, with it still standing after the last, read one state
+/// (see [`LevelSubscription::stamp`]).
 #[derive(Clone, Debug, PartialEq)]
-struct Stamp {
+pub struct ReadStamp {
     revision: Option<Revision>,
     overlay: u64,
     memories: Vec<u64>,
@@ -986,8 +992,8 @@ where
     /// A poll pins what it reads at what it finds at its start, so two
     /// polls that begin at one stamp, with the stamp unmoved after both,
     /// read one state.
-    fn stamp(&self) -> Stamp {
-        Stamp {
+    fn stamp(&self) -> ReadStamp {
+        ReadStamp {
             revision: self.branch.revision(),
             overlay: self.branch.overlay().revision().sequence,
             memories: self.memory_sequences_now(),
@@ -1394,6 +1400,41 @@ where
                     )
                 };
                 match affected_entities(concept, asserted, retracted, &query_env, || {
+                    before.get_or_init(view).as_ref()
+                })
+                .await?
+                {
+                    Some(entities) => entities,
+                    None => return Ok(None),
+                }
+            } else if let Some(body) = self.query.body() {
+                // A body asked with no rule (a premise query): its heads
+                // are found over its premises as a rule's are over the
+                // rule's, against the same two states, with the cells of
+                // what it reads as single-valued widened the same way.
+                let operator = Identify
+                    .perform(env)
+                    .await
+                    .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
+                let layer = QueryLayer::from(&self.branch).with(self.laid.clone());
+                let overlay = layer.overlay(&operator);
+                self.demand
+                    .anchor_metadata(self.branch.metadata(&operator).branch.this);
+                // Named env lifetime, as for a concept above.
+                let query_env: QueryEnv<'a> =
+                    QueryEnv::over(self.composite(), overlay.clone(), env)
+                        .with_demand(self.demand.clone());
+                let elected = elected_attributes_of_body(body, &query_env).await?;
+                let (asserted, retracted) =
+                    widened(&query_env, asserted, retracted, &elected).await?;
+                let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
+                let view = || {
+                    Some(
+                        QueryEnv::over(self.before()?, overlay.clone(), env)
+                            .with_demand(self.demand.clone()),
+                    )
+                };
+                match affected_by_body(body, &asserted, &retracted, &query_env, || {
                     before.get_or_init(view).as_ref()
                 })
                 .await?
@@ -6133,4 +6174,8 @@ mod tests {
 mod invariants;
 
 mod fold;
-pub use fold::{FoldInput, FoldSubscription, NestedFoldSubscription, Standing};
+pub use fold::{
+    FoldInput, FoldSubscription, LevelBatch, LevelBroadcast, LevelChange, LevelCounts, LevelNode,
+    LevelRefused, LevelReplica, LevelRow, LevelSnapshot, LevelSubscription, Lifted, Lineage,
+    NestedFoldSubscription, RowKey, Standing,
+};
