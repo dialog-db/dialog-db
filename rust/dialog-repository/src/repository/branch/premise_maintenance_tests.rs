@@ -106,7 +106,7 @@ fn step(
 }
 
 /// A fact added on each side of the join, a rename of the joined
-/// company, a retraction that removes a row's last derivation, and a
+/// company (which employs two people, so one change moves two heads), a retraction that removes a row's last derivation, and a
 /// commit the query never read.
 fn the_sequence(in_session: bool) -> Vec<Step> {
     let (bob, acme, initech) = (entity("id:bob"), entity("id:acme"), entity("id:initech"));
@@ -147,28 +147,38 @@ fn the_sequence(in_session: bool) -> Vec<Step> {
     steps
 }
 
-/// What each step must leave: the rows a fresh select gives.
+/// What each step must leave: the rows a fresh select gives. Alice and
+/// Carol both work at Acme, so its rename moves the rows of two heads.
 fn expected() -> Vec<Vec<(Entity, Value)>> {
-    let (alice, bob) = (entity("id:alice"), entity("id:bob"));
+    let (alice, bob, carol) = (entity("id:alice"), entity("id:bob"), entity("id:carol"));
     vec![
-        vec![(alice.clone(), text("Acme"))],
+        vec![(alice.clone(), text("Acme")), (carol.clone(), text("Acme"))],
         vec![
             (alice.clone(), text("Acme")),
             (bob.clone(), text("Initech")),
+            (carol.clone(), text("Acme")),
         ],
-        vec![(alice.clone(), text("Acme Corp")), (bob, text("Initech"))],
-        vec![(alice.clone(), text("Acme Corp"))],
-        vec![(alice, text("Acme Corp"))],
+        vec![
+            (alice.clone(), text("Acme Corp")),
+            (bob, text("Initech")),
+            (carol.clone(), text("Acme Corp")),
+        ],
+        vec![
+            (alice.clone(), text("Acme Corp")),
+            (carol.clone(), text("Acme Corp")),
+        ],
+        vec![(alice, text("Acme Corp")), (carol, text("Acme Corp"))],
     ]
 }
 
 async fn seeded<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<Branch> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
-    let (alice, acme) = (entity("id:alice"), entity("id:acme"));
+    let (alice, carol, acme) = (entity("id:alice"), entity("id:carol"), entity("id:acme"));
     branch
         .transaction()
         .assert(fact("person/employer", &alice, Value::Entity(acme.clone())))
+        .assert(fact("person/employer", &carol, Value::Entity(acme.clone())))
         .assert(fact("company/name", &acme, text("Acme")))
         .commit()
         .publish()
@@ -332,7 +342,8 @@ async fn it_evaluates_a_premise_query_with_no_entity_again_whole() -> Result<()>
     };
     let fresh: Vec<PremiseRow> = branch.select(query).perform(&operator).try_vec().await?;
     assert_eq!(values(subscription.results()), values(&fresh));
-    assert_eq!(values(&fresh), vec![text("Acme Corp")]);
+    // One row for each of Alice and Carol, both employed by Acme.
+    assert_eq!(values(&fresh), vec![text("Acme Corp"), text("Acme Corp")]);
     Ok(())
 }
 
@@ -448,19 +459,17 @@ fn open_employers() -> Result<PremiseQuery> {
 async fn it_maintains_a_premise_query_under_a_negated_claim_of_a_joined_entity() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let branch = seeded(&operator, &peer).await?;
-    let (alice, acme) = (entity("id:alice"), entity("id:acme"));
+    let (alice, carol, acme) = (entity("id:alice"), entity("id:carol"), entity("id:acme"));
+    let open = vec![(alice, text("Acme")), (carol, text("Acme"))];
     let query = open_employers()?;
     let mut subscription = branch.subscribe(query.clone());
     subscription.poll(&operator).await?.expect("the first poll");
-    assert_eq!(
-        pairs(subscription.results()),
-        vec![(alice.clone(), text("Acme"))]
-    );
+    assert_eq!(pairs(subscription.results()), open);
 
     let closed = || fact("company/closed", &acme, Value::Boolean(true));
     for (what, close, expected) in [
         ("closed", true, Vec::new()),
-        ("reopened", false, vec![(alice.clone(), text("Acme"))]),
+        ("reopened", false, open.clone()),
     ] {
         let transaction = branch.transaction();
         let transaction = if close {
