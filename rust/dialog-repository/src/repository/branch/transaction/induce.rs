@@ -342,6 +342,10 @@ where
                     .collect(),
             );
 
+        // Tests measure what a round reads, through a counting cover.
+        #[cfg(test)]
+        let view = view.with_demand(crate::Demand::counting_into(oracle::rows_counter()));
+
         // Close the touched set over derivation: a base-fact write
         // reaches inductive rules premised on the derived concepts it
         // (transitively) supports through deductive rules.
@@ -1144,6 +1148,8 @@ async fn fire<'a>(
     held_claims: &mut Changes,
     transients: &mut Changes,
 ) -> Result<(), CommitError> {
+    #[cfg(test)]
+    oracle::fired_in_full();
     let plan = rule.plan(&Environment::new());
     let matches: Vec<Match> = plan
         .evaluate(Match::new().seed(), view)
@@ -1227,6 +1233,9 @@ async fn fire_seeded<'a>(
         )
         .await?;
     }
+    // The oracle's own reads are not the firing's.
+    #[cfg(test)]
+    let read = oracle::rows_read();
     #[cfg(test)]
     oracle::agrees(
         rule,
@@ -1240,6 +1249,8 @@ async fn fire_seeded<'a>(
         transients,
     )
     .await?;
+    #[cfg(test)]
+    oracle::forget_rows(oracle::rows_read() - read);
     Ok(())
 }
 
@@ -1965,10 +1976,47 @@ mod oracle {
     use crate::CommitError;
     use dialog_corpus::{Changes, Entity, Fact};
     use std::cell::Cell;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     // Per thread: the test runtime drives each test on one thread.
     thread_local! {
         static EVALUATIONS: Cell<usize> = const { Cell::new(0) };
+        static FULL: Cell<usize> = const { Cell::new(0) };
+        static ROWS: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
+    }
+
+    /// The count the round views of this thread add the rows they read
+    /// to.
+    pub(super) fn rows_counter() -> Arc<AtomicUsize> {
+        ROWS.with(Arc::clone)
+    }
+
+    /// The rows the round views of this thread read so far.
+    pub(super) fn rows_read() -> usize {
+        ROWS.with(|rows| rows.load(Ordering::Relaxed))
+    }
+
+    /// Takes `n` rows back off the count: reads the oracle made.
+    pub(super) fn forget_rows(n: usize) {
+        ROWS.with(|rows| rows.fetch_sub(n, Ordering::Relaxed));
+    }
+
+    /// The rows the round views of this thread read since the last
+    /// call, the oracle's own reads not among them.
+    pub(super) fn take_rows_read() -> usize {
+        ROWS.with(|rows| rows.swap(0, Ordering::Relaxed))
+    }
+
+    /// Notes a rule body evaluated in full on this thread.
+    pub(super) fn fired_in_full() {
+        FULL.with(|full| full.set(full.get() + 1));
+    }
+
+    /// The rule bodies evaluated in full on this thread since the last
+    /// call.
+    pub(super) fn take_full_firings() -> usize {
+        FULL.with(|full| full.replace(0))
     }
 
     /// Notes `n` evaluations of grouped seeding on this thread.
@@ -2037,6 +2085,9 @@ mod self_feeding_tests;
 
 #[cfg(test)]
 mod retract_assert_tests;
+
+#[cfg(test)]
+mod derived_premise_tests;
 
 #[cfg(test)]
 mod tests {
