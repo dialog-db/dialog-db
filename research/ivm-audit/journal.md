@@ -357,7 +357,7 @@ allocations 1.0 M, 6.7 M, 49.6 M (about N^2.8); 99% in
 constant bounds too; DRed's continuation cost comes before multi-position
 DRed.
 
-Commits: see the push after this entry.
+Commits: `ef65d38`.
 
 ## How to reproduce
 
