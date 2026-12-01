@@ -76,10 +76,10 @@ one value and keeps them together". With no entity the row is under
 view layer does the same (`view/plan.rs`, `Plan::query`). So for a query
 the lossless decomposition exists, by a record standing in for a key.
 
-Hypothesis: two query definitions sharing an entity would not cross once
-`Twice` is lifted, because each reports its own record and its own part
-(`parted`). Settled by the two `*_two_queries_for_one_entity_*` tests
-once definitions are a union.
+Confirmed (130767398): two query definitions sharing an entity do not
+cross once `Twice` is lifted. Each definition is answered on its own and
+matched by its own head; the two `*_two_queries_for_one_entity_*` tests
+pass.
 
 ### What derives the entity, and what it costs
 
@@ -228,8 +228,8 @@ is correct.
 ## What would decide it
 
 1. Declared key against inferred key for concepts (the table above).
-2. Hypothesis: lifting `Twice` alone makes query definitions a union
-   with no crossing. The two query tests settle it.
+2. Settled: lifting `Twice`, with each definition matched by its own
+   head, makes query definitions a union with no crossing (130767398).
 3. Hypothesis: a key-derived entity for rules needs no change to
    `head.rs` or to election, only to where a head's entity comes from.
    It is confirmed if the two rule tests pass with a notation-only
