@@ -131,7 +131,20 @@ per target. No step is built yet.
     it gives are what `Mount::new` takes. A repeat it cannot place is
     `PlaceError`, not a panic (`rust/dialog-notation/tests/places.rs`).
     Chain names stand in as `<view>#<index>` until the engine names a
-    subscription by its query's hash.
+    subscription by its query's hash. The checked template tree and
+    `view::places` are the crate's `markup` feature, which needs no
+    repository, so `dialog-html` and `dialog-tui` take them without it
+    (`cargoChecks.notationMarkup` in `nix/rust.nix` builds it so).
+- **Tags and attributes are open data, 2026-12-01.** The maintainer: "I
+  imagined than no static set of elements and attributes would be
+  predefined but rather rendererr will decide how to interpret them".
+  The notation and the mount layer carry a view's tags and attributes
+  and check them against no list; each renderer interprets them. Today
+  the template reader does refuse against fixed sets (`ELEMENTS`,
+  `SCRIPTED`, `URLS` in `view/markup.rs`), and the checker and the plan
+  read through it ([claims](claims.md)). Moving those refusals out is
+  held until the maintainer says where the HTML checks go: they are
+  what keeps a row's values from reaching script in a page.
   - Next: the adapter, then (c) a row drawn by the view it names, then
     the DOM applier's input test.
 - **A view is a set of chains, 2026-12-01.** The engine's answer

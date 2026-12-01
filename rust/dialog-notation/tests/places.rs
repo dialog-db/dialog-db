@@ -248,3 +248,34 @@ fn it_refuses_a_repeat_it_cannot_place() -> Result<()> {
     ));
     Ok(())
 }
+
+/// The checked template tree is a renderer's input under the `markup`
+/// feature, which needs no repository: a template read through
+/// `view::template` is the tree `Places` hands out. That the crate
+/// builds so is checked by `cargoChecks.notationMarkup` (`nix/rust.nix`),
+/// since these tests always build with the repository.
+#[dialog_common::test]
+fn it_reads_a_template_into_the_tree_a_renderer_walks() -> Result<()> {
+    let [form] = parse(r#"[:li {:title ?title} "by " ?name]"#)?
+        .try_into()
+        .map_err(|forms| anyhow::anyhow!("{forms:?}"))?;
+    let Node::Element(Element {
+        tag,
+        attributes,
+        children,
+        ..
+    }) = dialog_notation::view::template(&form)?
+    else {
+        anyhow::bail!("no element");
+    };
+    assert_eq!(tag, "li");
+    assert_eq!(
+        attributes,
+        vec![("title".to_string(), Attribute::Variable("title".into()))]
+    );
+    assert_eq!(
+        children,
+        vec![Node::Text("by ".into()), Node::Variable("name".into())]
+    );
+    Ok(())
+}

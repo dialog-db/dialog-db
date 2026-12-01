@@ -48,19 +48,23 @@
 pub mod html;
 mod markup;
 pub mod mount;
+#[cfg(feature = "markup")]
 pub mod places;
 pub(crate) mod plan;
 pub(crate) mod tree;
 
-/// A template's markup, as a renderer walks it from [`places`].
-pub use markup::{Attribute, Element, Event, Input, Node, Piece};
-/// A template's tree and the reading of one: for the tests. An embedder
-/// renders a view with [`answer`](crate::answer) or keeps one with
-/// [`Live::watch`](crate::live::Live::watch).
-#[cfg(feature = "inspect")]
-pub use markup::{CALLED, events, template, variables};
-#[cfg(not(feature = "inspect"))]
-pub(crate) use markup::{CALLED, events, template, variables};
+/// A template's checked tree and the reading of one, for a renderer,
+/// with the `markup` feature; it walks it from [`places`]. An embedder
+/// renders a view with `answer` or keeps one with `Live::watch`, with
+/// the `repository` feature.
+#[cfg(feature = "markup")]
+pub use markup::{
+    Attribute, CALLED, Element, Event, Input, Node, Piece, events, template, variables,
+};
+#[cfg(not(feature = "markup"))]
+pub(crate) use markup::{
+    Attribute, CALLED, Element, Input, Node, Piece, events, template, variables,
+};
 
 pub use tree::{Address, Content, Given, Patch, Posted, Rendered, Shown, Slot};
 /// What keeps a view's tree from rows handed to it, for a driver of its

@@ -32,8 +32,10 @@ What this changes for you:
   `Mount::new` takes. It also gives each `(ChainId, level)`'s `Repeat`:
   its slot in the enclosing row, the markup of one row, and where each
   `Hole` lands. A plan it cannot place is a `PlaceError`.
-- `Element`, `Node`, `Attribute`, `Piece`, `Event` and `Input` are
-  public without the `inspect` feature.
+- The new `markup` feature, which needs no repository, makes the
+  checked template tree public (`Element`, `Node`, `Attribute`, `Piece`,
+  `Event`, `Input`, `view::template`) along with `view::places`.
+  `inspect` implies it.
 
 Why: a renderer for HTML and one for a terminal should not each work
 out, separately, where a row of a view stands.
