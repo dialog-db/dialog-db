@@ -213,6 +213,11 @@ type Ranges = KeyRanges<Key>;
 /// in place; were one still held, the set would be copied first and the
 /// snapshot left as it was taken.
 fn record_range(ranges: &Mutex<Arc<Ranges>>, range: RangeInclusive<Key>) {
+    // A scan of bounds that cross, such as `>= 10` and `< 1`, reads no key,
+    // so no change of a key can change what it read.
+    if range.start() > range.end() {
+        return;
+    }
     let mut ranges = ranges.lock().expect("demand lock");
     if ranges.contains_range(&range) {
         return;
@@ -274,6 +279,15 @@ impl Demand {
         manifest: &dialog_search_tree::Manifest,
     ) {
         self.keyed_under(manifest);
+        // A tree with a band for each number type scans some selectors without
+        // their bounds, and the cover must hold what the scan reads.
+        let fitted;
+        let selector = if manifest.value_encoding == dialog_corpus::NUMBER_BAND {
+            selector
+        } else {
+            fitted = selector.clone().for_manifest(manifest);
+            &fitted
+        };
         record_range(&self.all, selector_range(selector, manifest));
         let metadata = self.metadata.lock().expect("demand metadata lock");
         if selects_head(selector, &metadata) {
