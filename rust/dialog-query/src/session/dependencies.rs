@@ -716,7 +716,9 @@ impl ProgramAnalysis {
                     .and_then(|index| bundle.installs().get(index).cloned())
                     .unwrap_or(Installed::Builtin);
                 rules.push(RuleEdges {
-                    rule: (position >= implicit).then(|| rule.try_this()).flatten(),
+                    rule: (position >= implicit)
+                        .then(|| rule.compiled_identity())
+                        .flatten(),
                     installed,
                     concept: entity.clone(),
                     edges: out,

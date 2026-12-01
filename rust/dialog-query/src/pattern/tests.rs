@@ -1149,8 +1149,8 @@ async fn it_builds_a_record_in_either_order_of_premises() -> anyhow::Result<()> 
     for order in [[0, 1, 2], [2, 0, 1], [1, 2, 0], [2, 1, 0]] {
         let rule = card_rule(order)?;
         assert_eq!(
-            rule.try_this(),
-            written.try_this(),
+            rule.this(),
+            written.this(),
             "one rule, in the order {order:?}"
         );
         let mut registry = RuleRegistry::new();
@@ -1603,16 +1603,16 @@ fn it_types_a_pattern_by_its_shape() {
 #[dialog_common::test]
 fn it_stores_a_rule_that_holds_a_pattern() {
     let rule = card_rule([0, 1, 2]).expect("compiles");
-    let named = rule.try_this().expect("it has an identity");
-    let stored = rule.try_encode().expect("and a stored body");
+    let named = rule.this();
+    let stored = rule.encode();
     assert_eq!(body::format_of(&stored), Some(5));
     let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
-    assert_eq!(decoded.try_this(), Some(named.clone()));
-    assert_eq!(decoded.try_encode(), Some(stored.clone()));
+    assert_eq!(decoded.this(), named.clone());
+    assert_eq!(decoded.encode(), stored.clone());
 
     // However its premises were given, it is one body.
     let reordered = card_rule([2, 0, 1]).expect("compiles");
-    assert_eq!(reordered.try_encode(), Some(stored.clone()));
+    assert_eq!(reordered.encode(), stored.clone());
 
     // Two rules that differ only inside their patterns are two rules,
     // of two bodies.
@@ -1636,8 +1636,8 @@ fn it_stores_a_rule_that_holds_a_pattern() {
         ],
     )
     .expect("compiles");
-    assert_ne!(other.try_this(), Some(named));
-    assert_ne!(other.try_encode(), Some(stored));
+    assert_ne!(other.this(), named);
+    assert_ne!(other.encode(), stored);
 
     // A rule with no pattern is stored as before, in format 4.
     let plain = DeductiveRule::new(
@@ -1645,7 +1645,7 @@ fn it_stores_a_rule_that_holds_a_pattern() {
         vec![read("note/title", "text:", var("heading"))],
     )
     .expect("compiles");
-    let stored = plain.try_encode().expect("a body");
+    let stored = plain.encode();
     assert_eq!(body::format_of(&stored), Some(4));
 }
 
@@ -1688,12 +1688,12 @@ fn it_refuses_a_constant_inside_a_pattern_that_no_stored_body_carries() {
         );
     }
     let kept = holding(Value::UnsignedInt(u128::from(u64::MAX))).expect("compiles");
-    let stored = kept.try_encode().expect("and has a body");
+    let stored = kept.encode();
     assert_eq!(
         DeductiveRule::decode(&stored)
             .expect("which reads back")
-            .try_this(),
-        kept.try_this()
+            .this(),
+        kept.this()
     );
 }
 
@@ -1723,11 +1723,11 @@ fn it_installs_a_rule_that_holds_a_pattern() {
 #[dialog_common::test]
 fn it_stores_a_rule_that_builds_a_record_keyed_by_symbols() {
     let rule = symbol_rule();
-    let stored = rule.try_encode().expect("a body");
+    let stored = rule.encode();
     assert_eq!(body::format_of(&stored), Some(5));
     let decoded = DeductiveRule::decode(&stored).expect("reads back");
     assert!(decoded.stored_as(&rule.this()));
-    assert_eq!(decoded.try_encode(), Some(stored));
+    assert_eq!(decoded.encode(), stored);
 }
 
 /// A rule that holds a constant map inside a pattern is stored: format 5
@@ -1736,11 +1736,11 @@ fn it_stores_a_rule_that_builds_a_record_keyed_by_symbols() {
 #[dialog_common::test]
 fn it_stores_a_rule_that_holds_a_composite_constant_inside_a_pattern() {
     let rule = constant_rule();
-    let stored = rule.try_encode().expect("a body");
+    let stored = rule.encode();
     assert_eq!(body::format_of(&stored), Some(5));
     let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
     assert!(decoded.stored_as(&rule.this()), "under its name");
-    assert_eq!(decoded.try_encode(), Some(stored));
+    assert_eq!(decoded.encode(), stored);
 }
 
 /// Asserting a rule that holds a constant map inside a pattern stages it
@@ -1798,8 +1798,8 @@ fn it_refuses_a_pattern_in_a_body_of_an_earlier_format() {
     }
     let stamped = body::encode_as(5, &rule.canonical_descriptor()).expect("a body");
     assert_eq!(
-        DeductiveRule::decode(&stamped).expect("reads").try_this(),
-        rule.try_this()
+        DeductiveRule::decode(&stamped).expect("reads").this(),
+        rule.this()
     );
 }
 
@@ -2086,11 +2086,11 @@ fn it_stores_a_composite_constant_inside_a_pattern() {
             vec![read("note/payload", "composite:map", pattern)],
         )
         .expect("compiles");
-        let stored = rule.try_encode().expect("a body");
+        let stored = rule.encode();
         assert_eq!(body::format_of(&stored), Some(5), "{constant:?}");
         let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
         assert!(decoded.stored_as(&rule.this()));
-        assert_eq!(decoded.try_encode(), Some(stored));
+        assert_eq!(decoded.encode(), stored);
     }
 }
 
@@ -2109,11 +2109,11 @@ fn it_stores_a_rule_that_negates_a_pattern() {
         ],
     )
     .expect("compiles");
-    let stored = rule.try_encode().expect("a body");
+    let stored = rule.encode();
     assert_eq!(body::format_of(&stored), Some(5));
     let decoded = DeductiveRule::decode(&stored).expect("reads back");
     assert!(decoded.stored_as(&rule.this()), "under its name");
-    assert_eq!(decoded.try_encode(), Some(stored));
+    assert_eq!(decoded.encode(), stored);
 }
 
 /// The composite constants a rule can hold, a map, a list, and a map
@@ -2179,11 +2179,11 @@ fn it_reads_back_a_rule_that_holds_a_composite_constant() {
                 ],
             )
             .expect("compiles");
-            let stored = rule.try_encode().expect("a body");
+            let stored = rule.encode();
             assert_eq!(body::format_of(&stored), Some(4), "no pattern is held");
             let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
             assert!(decoded.stored_as(&rule.this()));
-            assert_eq!(decoded.try_encode(), Some(stored));
+            assert_eq!(decoded.encode(), stored);
         }
     }
 }
@@ -2207,10 +2207,10 @@ fn it_reads_back_an_inductive_rule_that_holds_a_composite_constant() {
             ],
         )
         .expect("compiles");
-        let stored = rule.try_encode().expect("a body");
+        let stored = rule.encode();
         let decoded = InductiveRule::decode(&stored).expect("the body reads back");
         assert!(decoded.stored_as(&rule.this()), "{constant:?}");
-        assert_eq!(decoded.try_encode(), Some(stored));
+        assert_eq!(decoded.encode(), stored);
     }
 }
 
@@ -2226,12 +2226,9 @@ fn it_buffers_a_body_without_composites_as_json_does() {
     )
     .expect("compiles");
     let mut bodies = vec![
-        plain.try_encode().expect("a body"),
-        card_rule([0, 1, 2])
-            .expect("compiles")
-            .try_encode()
-            .expect("a body"),
-        symbol_rule().try_encode().expect("a body"),
+        plain.encode(),
+        card_rule([0, 1, 2]).expect("compiles").encode(),
+        symbol_rule().encode(),
     ];
     for format in [0, 2, 3] {
         bodies.push(body::encode_as(format, &plain.canonical_descriptor()).expect("a body"));
@@ -2328,12 +2325,12 @@ fn stored(rule: &Rule) -> (Vec<u8>, Entity, serde_json::Value) {
 
     let (body, this, written) = match rule {
         Rule::Deductive(rule) => (
-            rule.try_encode().expect("a body"),
+            rule.encode(),
             rule.this(),
             serde_json::to_value(rule.canonical_descriptor()).expect("JSON"),
         ),
         Rule::Inductive(rule) => (
-            rule.try_encode().expect("a body"),
+            rule.encode(),
             rule.this(),
             serde_json::to_value(rule.canonical_descriptor()).expect("JSON"),
         ),
@@ -2342,13 +2339,13 @@ fn stored(rule: &Rule) -> (Vec<u8>, Entity, serde_json::Value) {
         Rule::Deductive(_) => {
             let decoded = DeductiveRule::decode(&body).expect("the body reads back");
             assert!(decoded.stored_as(&this), "under its name");
-            assert_eq!(decoded.try_encode().as_ref(), Some(&body));
+            assert_eq!(decoded.encode(), body);
             serde_json::to_value(decoded.canonical_descriptor()).expect("JSON")
         }
         Rule::Inductive(_) => {
             let decoded = InductiveRule::decode(&body).expect("the body reads back");
             assert!(decoded.stored_as(&this), "under its name");
-            assert_eq!(decoded.try_encode().as_ref(), Some(&body));
+            assert_eq!(decoded.encode(), body);
             serde_json::to_value(decoded.canonical_descriptor()).expect("JSON")
         }
     };

@@ -37,6 +37,93 @@ What this changes for you:
 Why: two processes open one profile directory (tonk's tests did, in
 parallel), and a save that a reader can see half done fails that reader
 for no reason it can act on.
+### A standing fold can keep records collected by another fold
+
+A fold can project its group and aggregate fields into one composite
+value, and another fold can collect those values into a nested answer.
+A fold can collect a group's distinct values as a list.
+
+What this changes for you:
+
+- `Fold::with_projection` builds a record from a fold's row, and that
+  fold can be the input of an outer `Fold`. It refuses, when the fold is
+  built, a field the fold already binds
+  (`TypeError::ProjectionField`), a pattern naming a variable the fold's
+  rows do not bind, or a blank (`TypeError::ProjectionVariable`), and a
+  pattern naming an aggregate with no identity, `min`, `max`, `avg`,
+  `last` or `top`, over a variable the groups query does not bind
+  (`TypeError::ProjectionWithoutIdentity`): a group with no inputs has
+  no value for it, and would drop out of the fold that collects the
+  projection. Over a variable the groups query binds, such an aggregate
+  carries a scalar of the group, as `min(?title)` carries a to-do's
+  title, present also for a to-do with no inputs. A group whose grouping
+  field the pattern names is absent has the projection absent, and the
+  other groups fold as before.
+- `Application::binds` says which variables a query's rows bind, where
+  the query can say: attribute, concept and premise queries and folds
+  do. A fold over a groups query that cannot say refuses every
+  aggregate with no identity in a projection.
+- `Branch::subscribe_nested_fold` and `Stack::nested_fold_subscription`
+  take one nested fold of any depth and keep every level standing: each
+  level is a standing fold over the level below, so a commit is folded
+  again in memory at each level it reaches and no level is evaluated
+  again whole. The levels come from the fold's type through the
+  `Standing` trait, which attribute and concept queries and folds
+  implement; a query type of another crate stands as a plain query by
+  implementing it with `type Standing = Subscription<Self>`. The Stack
+  form reads the stack's layers, as `Stack::fold_subscription` does; the
+  Branch form reads the branch. `NestedFoldSubscription<G, Q>` names the
+  subscription of a fold whose groups are `G` and whose inputs are `Q`.
+- `Aggregator::Distinct` folds a group to the list of its present
+  values, each once by identity as `count-distinct` counts them: the
+  natural 3 and the float 3.0 are listed once, as the natural. No rule's
+  `reduce` spells it. It has no running value, so a standing fold builds
+  it again from the group's rows when a row of the group moves. The copy
+  on the notation branch compares values by their dag-cbor bytes and
+  lists 3 and 3.0 apart; it is replaced by this one when that branch
+  merges main.
+- `Aggregator::has_identity` says whether a fold gives a value over a
+  group with no inputs.
+- `TypeError` has three new variants.
+
+Why: a notebook can collect to-do records, each with its own collection
+of tags, with the same engine operations for a select and a subscription.
+
+### Every rule that compiles is stored, and `this()` and `encode()` are total
+
+A premise that reads an attribute directly (`AttributeQuery`, an
+optional attribute read, ranked or not, with its relation, entity,
+value, cause and layer each a constant, a variable or a blank) had no
+spelling in a stored body. A rule holding one had no identity, could
+not be registered and could not be asserted. It now has a spelling: an
+`assert` of `the`, `cardinality`, `pick` and `optional`, read `where`
+`of`, `is`, `cause` and `in`, in the lowest format that says the rest
+of the body (format 4, or 5 beside a pattern). Such a rule has an
+identity, is registered and is stored under it like any other. A
+concept's own rule and its selecting rules spell themselves only when
+their identity or body is asked for, so reading a concept does not pay
+for a spelling it never uses.
+
+What this changes for you:
+
+- `DeductiveRule::try_this`, `DeductiveRule::try_encode`,
+  `InductiveRule::try_this` and `InductiveRule::try_encode` are gone.
+  `this()` and `encode()` return `Entity` and `Vec<u8>` for every rule.
+  `DeductiveRule::compiled_identity()` is the identity of a rule that
+  compiled with its spelling, and `None` for a rule a concept writes
+  for itself whose spelling has not been taken yet: what keys a plan,
+  a memo or the registry's order by identity uses it.
+- `migration::rule_identity_v2` returns `Entity`, not `Option<Entity>`.
+- `EvaluationError::RuleWithoutIdentity` is gone, and
+  `RuleRegistry::register` no longer refuses a rule for having no
+  identity. A `match` over `EvaluationError` naming it loses an arm.
+- A rule whose body reads an attribute directly can be asserted in a
+  transaction and is stored, read back and derives from a branch loaded
+  afresh.
+
+Why: a rule that runs should be a rule that can be written down. A
+rule the API could build and run, but not store or name, was one the
+analysis could not set aside and a replica could not share.
 
 ### A write under cardinality one through a stack succeeds what a rule in its own layer derives
 
@@ -1034,10 +1121,9 @@ What this changes for you:
 
 - New: `migration::IDENTITY_GENERATION` (2), `attribute_uri_v2`,
   `concept_identity_v2`, `rule_identity_v2` (taking a `DeductiveRule` or
-  an `InductiveRule` through `migration::AnyRule`, and returning `None`
-  for a rule with no stored form). They return what `to_uri`, `this` and
-  `try_this` return today, and keep returning it when a later release
-  moves identities.
+  an `InductiveRule` through `migration::AnyRule`). They return what
+  `to_uri` and `this` return today, and keep returning it when a later
+  release moves identities.
 - New: `migration::picked_attribute_uri_v1` and
   `picked_attribute_reference_v1`, the identity 0.3.0 to 0.5.0 gave an
   attribute read under `max`, `min` or `top` (a listed `as` with no pick
@@ -1084,7 +1170,7 @@ What this changes for you:
   A branch fires such a rule instead of listing it in
   `dialog.rule/invalid`.
 - A rule holding a constant map or list inside a pattern is stored in
-  format 5: `try_encode` returns its body, and asserting it into a
+  format 5: `encode` returns its body, and asserting it into a
   transaction, a batch, the session overlay or a query layer stages that
   body.
 - Gone, as nothing produces them (none was released):
@@ -1988,6 +2074,17 @@ and names the rule.
   credential or certificate, which every read ignores. An older release
   reads what this one writes, and the other way round. Nothing for an
   embedder to run.
+- Every rule that compiles is stored: nothing stored is rewritten and no
+  entity moves. No stored body held an attribute read before, a
+  concept's own rule is never stored, and every other rule spells and
+  hashes as it did. New: a rule reading an attribute directly is stored
+  under its identity, in format 4 (5 when it also holds a pattern). A
+  build of `main` from before this change reads such a body as
+  undecodable: inert, answered under `dialog.rule/error`, and refused
+  at commit by a build with #903. 0.5.0 reads up to format 3, so it
+  judges the body newer. An embedder runs nothing; code calling
+  `try_this`, `try_encode` or `rule_identity_v2`, or matching
+  `RuleWithoutIdentity`, changes as above.
 - A write through a stack succeeding what a rule in its own layer
   derives: nothing stored is rewritten and no identity moves. A claim a
   build before this one retracted this way stays retracted, and such a
