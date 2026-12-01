@@ -297,6 +297,7 @@ thread_local! {
 
 /// Whether a body in a format this release writes is being read: one
 /// that holds only the keys this release knows.
+#[cfg(test)]
 pub(crate) fn strict() -> bool {
     STRICT.with(|strict| !matches!(*strict.borrow(), Strict::Off))
 }

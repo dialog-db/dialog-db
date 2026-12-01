@@ -11,7 +11,7 @@
 //! that skipped one, by reading it again through `serde_ignored`.
 
 use serde::de::{
-    DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor,
+    DeserializeSeed, Deserializer, EnumAccess, Error, MapAccess, SeqAccess, VariantAccess, Visitor,
 };
 use std::fmt::{Formatter, Result as FmtResult};
 
@@ -129,7 +129,7 @@ struct Watching<V>(V);
 macro_rules! forward_visit {
     ($($method:ident($ty:ty)),* $(,)?) => {
         $(
-            fn $method<E: serde::de::Error>(self, value: $ty) -> Result<V::Value, E> {
+            fn $method<E: Error>(self, value: $ty) -> Result<V::Value, E> {
                 self.0.$method(value)
             }
         )*
@@ -166,11 +166,11 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Watching<V> {
         visit_byte_buf(Vec<u8>),
     );
 
-    fn visit_none<E: serde::de::Error>(self) -> Result<V::Value, E> {
+    fn visit_none<E: Error>(self) -> Result<V::Value, E> {
         self.0.visit_none()
     }
 
-    fn visit_unit<E: serde::de::Error>(self) -> Result<V::Value, E> {
+    fn visit_unit<E: Error>(self) -> Result<V::Value, E> {
         self.0.visit_unit()
     }
 
