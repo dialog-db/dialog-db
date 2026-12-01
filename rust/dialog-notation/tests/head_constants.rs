@@ -1,0 +1,309 @@
+//! A constant in a head, as Datalog has it (the maintainer, 2026-12-01:
+//! "Constraints in heads should be allowed is so common in datalog we
+//! can't not support it and we should fix support for it"). Each test
+//! states the standard behaviour: a rule whose head holds a constant
+//! concludes it; several definitions of one head are a union; an ask
+//! with a constant selects; an ask with a variable binds it; a query is
+//! defined as a rule is. A rule is a rule, a query is a query: nothing
+//! here is a feature of views.
+
+#![allow(deprecated)]
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::{Analyzer, Step, check};
+use dialog_query::DeductiveRule;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// The report of a document.
+async fn report(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
+    Ok(notebook.submit(text).await?.0)
+}
+
+/// Two things, one of size 3 and one of size 30.
+const SIZES: &str = r#"
+    (concept (thing ?x size: ?n)
+      (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one))
+    (assert (xyz.thing/size of: thing:a is: 3 as: :integer cardinality: :one))
+    (assert (xyz.thing/size of: thing:b is: 30 as: :integer cardinality: :one))
+"#;
+
+/// A notebook holding `SIZES` and `document`.
+async fn holding(document: &str) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(SIZES).await?;
+    notebook.submit(document).await?;
+    Ok(notebook)
+}
+
+/// The rule of (a): a small thing is `:small`.
+const SMALL: &str = r#"
+    (rule (thing/kind ?x is: :small)
+      (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
+      (< ?n : 10))
+"#;
+
+/// (a) A rule whose head has a constant on a field concludes it: a read
+/// with a variable binds it, a read with the constant selects, a read
+/// with another constant answers nothing.
+#[dialog_common::test]
+async fn it_concludes_the_constant_in_a_rules_head() -> Result<()> {
+    let mut notebook = holding(SMALL).await?;
+    assert_eq!(
+        report(&mut notebook, "(select (thing/kind ?x is: ?k))").await?,
+        vec!["(thing/kind thing:a is: :small)"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (thing/kind ?x is: :small))").await?,
+        vec!["(thing/kind thing:a is: :small)"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (thing/kind ?x is: :large))").await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// (a), a concept's head: a rule concluding a declared concept with a
+/// constant on one of its fields. A concept's rows are shown under its
+/// domain, `xyz.kind`, as they are with no rule at all.
+#[dialog_common::test]
+async fn it_concludes_the_constant_in_a_concepts_head() -> Result<()> {
+    let mut notebook = holding(
+        r#"
+        (concept (kind ?x class: ?k)
+          (xyz.kind/class of: ?x is: ?k as: :entity cardinality: :one))
+        (rule (kind ?x class: :small)
+          (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
+          (< ?n : 10))
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (kind ?x class: ?k))").await?,
+        vec!["(xyz.kind thing:a class: :small)"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (kind ?x class: :small))").await?,
+        vec!["(xyz.kind thing:a class: :small)"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (kind ?x class: :large))").await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// (b) Two rules for one head that differ by its constant are a union,
+/// and a read with one constant answers that rule's rows alone.
+#[dialog_common::test]
+async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<()> {
+    let mut notebook = holding(&format!(
+        "{SMALL}
+        (rule (thing/kind ?x is: :large)
+          (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
+          (>= ?n : 10))"
+    ))
+    .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (thing/kind ?x is: ?k))").await?,
+        vec![
+            "(thing/kind thing:a is: :small)",
+            "(thing/kind thing:b is: :large)"
+        ]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (thing/kind ?x is: :large))").await?,
+        vec!["(thing/kind thing:b is: :large)"]
+    );
+    Ok(())
+}
+
+/// The query of (c): a label for each thing, for the terminal.
+const TUI: &str = r#"
+    (query (thing/label ?x is: ?l display: :tui)
+      (thing/kind ?x is: ?l))
+"#;
+
+/// (c) A constant on a head's label that is no attribute's value, a
+/// query's parameter, asked with that constant, with a variable, with
+/// another constant, and left out.
+#[dialog_common::test]
+async fn it_answers_a_querys_head_constant_however_it_is_asked() -> Result<()> {
+    let mut notebook = holding(&format!("{SMALL}{TUI}")).await?;
+    assert_eq!(
+        report(&mut notebook, "(select (thing/label ?x is: ?l display: :tui))").await?,
+        vec!["(thing/label thing:a display: :tui is: :small)"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (thing/label ?x is: ?l display: ?d))").await?,
+        vec!["(thing/label thing:a display: :tui is: :small)"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (thing/label ?x is: ?l display: :gui))").await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (thing/label ?x is: ?l))").await?,
+        vec!["(thing/label thing:a is: :small)"]
+    );
+    Ok(())
+}
+
+/// The second definition of (d): the label for the browser is the size.
+const GUI: &str = r#"
+    (query (thing/label ?x is: ?l display: :gui)
+      (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one))
+"#;
+
+/// The asks of (d), and what each answers when both definitions stand.
+async fn asks_both(notebook: &mut Notebook) -> Result<()> {
+    assert_eq!(
+        report(notebook, "(select (thing/label ?x is: ?l display: :tui))").await?,
+        vec!["(thing/label thing:a display: :tui is: :small)"]
+    );
+    assert_eq!(
+        report(notebook, "(select (thing/label ?x is: ?l display: :gui))").await?,
+        vec![
+            "(thing/label thing:a display: :gui is: 3)",
+            "(thing/label thing:b display: :gui is: 30)"
+        ]
+    );
+    assert_eq!(
+        report(notebook, "(select (thing/label ?x is: ?l display: ?d))").await?,
+        vec![
+            "(thing/label thing:a display: :gui is: 3)",
+            "(thing/label thing:a display: :tui is: :small)",
+            "(thing/label thing:b display: :gui is: 30)"
+        ]
+    );
+    Ok(())
+}
+
+/// (d) Two definitions of one query whose heads differ by a constant
+/// stand together, as two rules of one head do, in one document.
+#[dialog_common::test]
+async fn it_keeps_two_definitions_of_a_query_in_one_document() -> Result<()> {
+    let mut notebook = holding(&format!("{SMALL}{TUI}{GUI}")).await?;
+    asks_both(&mut notebook).await
+}
+
+/// (d), across documents: the second does not replace the first.
+#[dialog_common::test]
+async fn it_keeps_two_definitions_of_a_query_across_documents() -> Result<()> {
+    let mut notebook = holding(&format!("{SMALL}{TUI}")).await?;
+    notebook.submit(GUI).await?;
+    asks_both(&mut notebook).await
+}
+
+/// (e) An ask's constant on a head's label selects, also where the head
+/// has no entity: two windows asked apart answer apart.
+#[dialog_common::test]
+async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
+    let mut notebook = holding(
+        r#"
+        (assert (xyz.window/width of: window:1 is: 1 as: :integer cardinality: :one))
+        (assert (xyz.window/width of: window:2 is: 2 as: :integer cardinality: :one))
+        (query (window/page window: ?w is: ?p)
+          (xyz.window/width of: ?w is: ?p as: :integer cardinality: :one))
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (window/page window: window:2 is: ?p))").await?,
+        vec!["(window/page is: 2 window: window:2)"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (window/page window: window:1 is: ?p))").await?,
+        vec!["(window/page is: 1 window: window:1)"]
+    );
+    Ok(())
+}
+
+/// (e) A head parameter that the body only compares is bound by the
+/// ask's constant: a bound is the query's own parameter.
+#[dialog_common::test]
+async fn it_binds_a_compared_parameter_by_the_asks_constant() -> Result<()> {
+    let mut notebook = holding(
+        r#"
+        (query (thing/under ?x below: ?limit is: ?n)
+          (xyz.thing/size of: ?x is: ?n as: :integer cardinality: :one)
+          (< ?n : ?limit))
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (thing/under ?x below: 10 is: ?n))").await?,
+        vec!["(thing/under thing:a below: 10 is: 3)"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (thing/under ?x below: 100 is: ?n))").await?,
+        vec![
+            "(thing/under thing:a below: 100 is: 3)",
+            "(thing/under thing:b below: 100 is: 30)"
+        ]
+    );
+    Ok(())
+}
+
+/// (f) A head variable bound only by a call to a definition whose head
+/// has a constant there: the parent's `display: ?d` is the child's
+/// constant, or the asker's.
+#[dialog_common::test]
+async fn it_threads_a_head_constant_through_a_call() -> Result<()> {
+    let mut notebook = holding(&format!(
+        "{SMALL}{TUI}
+        (query (thing/card ?x is: ?c display: ?d)
+          (thing/label ?x is: ?l display: ?d)
+          (is ?c {{:label ?l}}))"
+    ))
+    .await?;
+    assert_eq!(
+        report(&mut notebook, "(select (thing/card ?x is: ?c display: ?d))").await?,
+        vec!["(thing/card thing:a display: :tui is: {:label :small})"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (thing/card ?x is: ?c display: :tui))").await?,
+        vec!["(thing/card thing:a display: :tui is: {:label :small})"]
+    );
+    assert_eq!(
+        report(&mut notebook, "(select (thing/card ?x is: ?c display: :gui))").await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// (g) A rule with a constant in its head is stored as it is: read back
+/// from its bytes it is the same rule, of the same bytes, and it commits
+/// (each test above commits one).
+#[dialog_common::test]
+fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
+    let checked = check(&mut Analyzer::new()?, &format!("{SIZES}{SMALL}"));
+    assert!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let rules: Vec<&DeductiveRule> = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(&**rule),
+            _ => None,
+        })
+        .collect();
+    assert!(!rules.is_empty(), "{:?}", checked.steps());
+    for rule in rules {
+        let bytes = rule.encode();
+        let read = DeductiveRule::decode(&bytes).map_err(anyhow::Error::msg)?;
+        assert_eq!(read.this(), rule.this());
+        assert_eq!(read.encode(), bytes);
+    }
+    Ok(())
+}
+
