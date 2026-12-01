@@ -47,6 +47,7 @@
 #[cfg(feature = "repository")]
 pub mod html;
 mod markup;
+pub mod mount;
 pub(crate) mod plan;
 pub(crate) mod tree;
 

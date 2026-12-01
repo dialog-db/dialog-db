@@ -54,9 +54,9 @@ per target. No step is built yet.
      field read through `(max ?t)` or `(min ?t)` does not repeat, while
      the same field read plainly does. The selector does not redeclare
      the attribute; the view only knows the read yields one row.
-4. **HELD, pending the spike `research/view-as-facts`** (see
-   [direction](direction.md#open-a-view-as-facts-in-a-view-channel)).
-   **[mount] Key-path edits from per-level changes** (the shape in
+4. **In progress, 2026-12-01** (the view-as-facts spike is shelved:
+   `research/view-as-facts.md`). **[mount] Key-path edits from
+   per-level changes** (the shape in
    step 1). The mount layer keeps the ordered keys per repetition and
    orders by key or by identity key. It turns `Changed` into sets of
    holes, `Asserted` into inserts, and `Retracted` into removes, except
@@ -113,6 +113,30 @@ per target. No step is built yet.
    parents, in one commit.
 8. **[applier] Wire codec** carrying key-path edits and generations.
    Test: `it_reuses_frame_tokens_and_rejects_skips`, restated.
+
+## Step 4, as decided on 2026-12-01
+
+- **(B) first.** The mount layer's input is the per-level change shape,
+  defined renderer-neutral in `rust/dialog-notation/src/view/mount.rs`
+  (`LevelBatch`, `LevelChange`, `LevelRow`, `LevelSnapshot`, `RowKey`;
+  generation and lineage carried through untouched). The view's layers
+  feed it through a thin adapter, the only code deleted when the
+  engine's producer replaces it. Nothing downstream of the mount
+  layer's input knows the adapter's source.
+  - Done: the mount core and the text-log applier
+    (`rust/dialog-notation/tests/mount.rs`, hand-written batches).
+  - Next: the adapter, then (c) a row drawn by the view it names, then
+    the DOM applier's input test.
+- **Divergence to align when the engine's branch is pushed:** each step
+  of a path carries the repeat it stands in (`Step { repeat, key }`).
+  The engine's `LevelChange` at `c0d5c7b` has keys only. A template can
+  repeat two places under one parent, `[:li [:b ?n] [:i ?n]]`, so the
+  key alone does not say which.
+- **(A) next, not optional:** the lowering from a view plan to one
+  nested fold, a level per repeat, so views ride the engine's
+  incremental maintenance (the maintainer's requirement). It replaces
+  the adapter's source. Do not merge `feat/nested-fold-levels` at
+  `c0d5c7b`: it is stale, and the engine worker will push a new head.
 
 ## First version: windowed views
 

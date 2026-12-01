@@ -348,3 +348,49 @@ fn it_refuses_a_change_under_a_row_it_does_not_hold() -> Result<()> {
     let _: BTreeMap<String, Option<Value>> = Holes::new();
     Ok(())
 }
+
+/// A row moved under a parent the same batch inserts is moved there,
+/// after the parent is inserted, and not inserted a second time.
+#[dialog_common::test]
+fn it_moves_a_row_under_a_parent_inserted_in_the_same_batch() -> Result<()> {
+    let (mut mount, mut log) = mounted()?;
+    let edits = mount.apply(batch(
+        3,
+        vec![
+            retracted(&["home"], "card"),
+            asserted(&[], row("third", &[("name", "Third")], vec![])),
+            asserted(
+                &["third"],
+                row(
+                    "card",
+                    &[("title", "Buy milk")],
+                    vec![
+                        row("a", &[("tag", "a")], vec![]),
+                        row("b", &[("tag", "b")], vec![]),
+                    ],
+                ),
+            ),
+        ],
+    ))?;
+    assert_eq!(
+        edits,
+        [
+            Edit::Insert {
+                path: path(&["third"]),
+                after: Some(key("home")),
+                holes: holes(&[("name", "Third")]),
+            },
+            Edit::Move {
+                from: path(&["home", "card"]),
+                to: path(&["third", "card"]),
+                after: None,
+            },
+        ]
+    );
+    log.apply(&edits)?;
+    assert_eq!(
+        log.render(),
+        "home {name: Home}\nthird {name: Third}\n  card {title: Buy milk}\n    a {tag: a}\n    b {tag: b}\nwork {name: Work}\n"
+    );
+    Ok(())
+}
