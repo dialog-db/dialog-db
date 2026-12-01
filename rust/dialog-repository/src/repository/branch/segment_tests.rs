@@ -475,8 +475,9 @@ async fn it_filters_an_order_key_that_a_rule_derives() -> Result<()> {
 }
 
 /// A read through a range keeps a live query correct: a row that enters the range,
-/// a row that leaves it, and a row that a new message adds each reach the query as
-/// one change, and a new message outside the range reaches it as none.
+/// a row that leaves it, a row that a new message adds and a row whose number is
+/// retracted each reach the query as one change. A new message outside the range,
+/// and a retraction outside it, reach it as none.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_correct_over_a_range() -> Result<()> {
     let (branch, operator) = opened(1, 20).await?;
@@ -558,6 +559,30 @@ async fn it_keeps_a_live_query_correct_over_a_range() -> Result<()> {
     added(100)?.commit().publish().perform(&operator).await?;
     assert!(subscription.poll(&operator).await?.is_none());
     assert_eq!(rows_read(&subscription)?, read, "the new row reads nothing");
+
+    // A retraction inside the range takes its row away, and one outside it
+    // reaches the query as no change.
+    branch
+        .transaction()
+        .retract(write(5, 5)?)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let delta = subscription
+        .poll(&operator)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("a row was retracted"))?;
+    assert_eq!(numbers(&delta.retracted)?, vec![5]);
+    assert!(delta.asserted.is_empty());
+    branch
+        .transaction()
+        .retract(write(12, 12)?)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    assert!(subscription.poll(&operator).await?.is_none());
     Ok(())
 }
 
