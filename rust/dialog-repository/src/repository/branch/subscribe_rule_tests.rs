@@ -563,3 +563,62 @@ async fn it_identifies_a_subscription_by_its_query_and_what_is_laid() -> Result<
     assert_eq!(laid.identity(), again.identity());
     Ok(())
 }
+
+/// `twin/other` concluded from `twin/source`: a second rule to lay.
+fn othering() -> Result<DeductiveRule> {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "value": field("twin/other") } },
+        "when": [{
+            "assert": { "with": { "value": field("twin/source") } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "value": { "?": { "name": "value" } }
+            }
+        }]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// What is laid is a set: its identity does not depend on the order it
+/// was laid in, nor on a statement laid twice. Two claims of one entity's
+/// one attribute, which a batch keeps in the order they were made, laid
+/// in either order, are one identity; so are two rules.
+#[dialog_common::test]
+async fn it_identifies_what_is_laid_whatever_order_it_was_laid_in() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let one = Entity::new()?;
+    let claim = |is: &str| the!("twin/source").of(one.clone()).is(is.to_string());
+    let forth = branch
+        .subscribe(deduced()?)
+        .with(claim("a"))
+        .with(claim("b"));
+    let back = branch
+        .subscribe(deduced()?)
+        .with(claim("b"))
+        .with(claim("a"));
+    assert!(forth.identity().is_some());
+    assert_eq!(forth.identity(), back.identity());
+
+    let rules = branch
+        .subscribe(deduced()?)
+        .with(copying()?)
+        .with(othering()?);
+    let reversed = branch
+        .subscribe(deduced()?)
+        .with(othering()?)
+        .with(copying()?);
+    let twice = branch
+        .subscribe(deduced()?)
+        .with(copying()?)
+        .with(othering()?)
+        .with(copying()?);
+    assert_eq!(rules.identity(), reversed.identity());
+    assert_eq!(rules.identity(), twice.identity());
+    assert_ne!(
+        rules.identity(),
+        branch.subscribe(deduced()?).with(copying()?).identity()
+    );
+    Ok(())
+}
