@@ -211,9 +211,22 @@ per target. No step is built yet.
     union, and a query as a terminal rule. This branch takes them by
     merging that branch, and does not edit `expand/query.rs`,
     `select.rs` or `compile.rs` for them.
-  - Next, renderer-side: `HtmlMount` onto `mount::Edit` and `Places`,
-    then the acceptance test that moves an input without losing its
-    value or selection. After that, a missing query shown as markup
+  - **`HtmlMount` on `mount::Edit` and `Places`, done 2026-12-01.**
+    `rust/dialog-notation/src/view/html.rs`:
+    - It draws a row from its repeat's markup, holes filled.
+    - It places the row under the enclosing row's element at the
+      repeat's `at`, before the next row of its repeat, or before what
+      follows its slot.
+    - `Set` changes the hole's text or the element's attributes in
+      place, and a move places the held node.
+
+    Tests: `rust/dialog-notation/tests/html.rs`, on real watched views
+    through the mount and a host that keeps a tree:
+    - a view drawn and kept;
+    - two repeats in their slots before a static element;
+    - a card moved between notebooks, with nothing created.
+  - Next: the browser acceptance test that moves an input without losing
+    its value or selection. Then a missing query shown as markup
     (`view-source`) becomes a diagnostic.
 - **A view is a set of chains, 2026-12-01.** The engine's answer
   (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit

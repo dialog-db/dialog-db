@@ -90,9 +90,12 @@ What this changes for you:
   ordered edits in binary frames with a bounded session dictionary. A
   frame out of sequence, or cut short, is refused, and the decoder is
   left unchanged.
-- `dialog_notation::view::html::HtmlMount` applies edits to an
-  `HtmlHost`, `BrowserHost` in Wasm. A move places the node the host
-  already holds.
+- `dialog_notation::view::html::HtmlMount` applies the mount layer's
+  `Edit`s to an `HtmlHost`, `BrowserHost` in Wasm. It draws each row
+  from its repeat's markup in `Places`, and places it where that repeat
+  stands in the row above it, in key order. A move places the node the
+  host already holds. `HtmlMount::new` takes the view's `Places`, and
+  `apply` takes `&[Edit]`; it no longer takes `TreeEdit`s.
 
 Why: a renderer keeps its nodes, and the state they hold, when a view
 changes. The producer of these edits is decided in `design/views.md`.
