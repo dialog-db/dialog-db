@@ -91,7 +91,9 @@ use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
 use dialog_effects::memory::Resolve;
 use dialog_query::Conclusion;
-use dialog_query::concept::query::affected::{Elected, affected_entities, elected_attributes};
+use dialog_query::concept::query::affected::{
+    Elected, affected_by_body, affected_entities, elected_attributes, elected_attributes_of_body,
+};
 use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output as _, Restriction};
@@ -1317,6 +1319,41 @@ where
                     )
                 };
                 match affected_entities(concept, asserted, retracted, &query_env, || {
+                    before.get_or_init(view).as_ref()
+                })
+                .await?
+                {
+                    Some(entities) => entities,
+                    None => return Ok(None),
+                }
+            } else if let Some(body) = self.query.body() {
+                // A body asked with no rule (a premise query): its heads
+                // are found over its premises as a rule's are over the
+                // rule's, against the same two states, with the cells of
+                // what it reads as single-valued widened the same way.
+                let operator = Identify
+                    .perform(env)
+                    .await
+                    .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
+                let layer = QueryLayer::from(&self.branch);
+                let overlay = layer.overlay(&operator);
+                self.demand
+                    .anchor_metadata(self.branch.metadata(&operator).branch.this);
+                // Named env lifetime, as for a concept above.
+                let query_env: QueryEnv<'a> =
+                    QueryEnv::over(self.composite(), overlay.clone(), env)
+                        .with_demand(self.demand.clone());
+                let elected = elected_attributes_of_body(body, &query_env).await?;
+                let (asserted, retracted) =
+                    widened(&query_env, asserted, retracted, &elected).await?;
+                let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
+                let view = || {
+                    Some(
+                        QueryEnv::over(self.before()?, overlay.clone(), env)
+                            .with_demand(self.demand.clone()),
+                    )
+                };
+                match affected_by_body(body, &asserted, &retracted, &query_env, || {
                     before.get_or_init(view).as_ref()
                 })
                 .await?
