@@ -151,3 +151,39 @@ fn a_current_body_refuses_a_formula_premise_key_it_does_not_know() {
         );
     }
 }
+
+/// A field whose attribute reads a variable layer (`in: ?at`) is bound
+/// to that layer by the premise, under the layer variable's name, beside
+/// the concept's fields. That binding is a key this release knows: a
+/// current body holding one reads back as the rule it is, deductive or
+/// inductive.
+#[dialog_common::test]
+fn a_current_body_binding_a_variable_layer_reads_back() {
+    use crate::rule::inductive::InductiveRule;
+    let premise = json!({
+        "assert": { "with": { "target": {
+            "the": "cmd.ping/target", "as": "Entity", "in": { "?": { "name": "at" } }
+        } } },
+        "where": { "target": { "?": { "name": "this" } }, "at": { "?": { "name": "seen" } } }
+    });
+    let head = json!({
+        "with": { "seen": { "the": "log/seen", "as": "Entity", "in": "session:state" } }
+    });
+    let deductive: crate::rule::deductive::descriptor::DeductiveRuleDescriptor =
+        serde_json::from_value(json!({ "deduce": head, "when": [premise] })).expect("a rule");
+    let deductive = deductive.compile().expect("the rule compiles");
+    let read = DeductiveRule::read(&deductive.encode());
+    assert!(
+        matches!(&read, Ok(rule) if rule.stored_as(&deductive.this())),
+        "deductive: reads back as the rule it is: {:?}",
+        read.map(|_| ())
+    );
+    let inductive: InductiveRule =
+        serde_json::from_value(json!({ "assert!": head, "when": [premise] })).expect("a rule");
+    let read = InductiveRule::read(&inductive.encode());
+    assert!(
+        matches!(&read, Ok(rule) if rule.stored_as(&inductive.this())),
+        "inductive: reads back as the rule it is: {:?}",
+        read.map(|_| ())
+    );
+}
