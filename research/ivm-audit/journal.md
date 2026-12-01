@@ -13,8 +13,11 @@ a plain rule that reads a recursive concept. A deductive rule admits no
 `reduce`. Part 2 is done: a `PremiseQuery` that names its entity is
 maintained like the rule its body is, on `perf/premise-query-maintained`
 (merged here); the Perf gate's scenarios move by under 0.1% in
-instructions and not beyond run-to-run spread in allocations. Next: Part
-3, the frame budget.
+instructions and not beyond run-to-run spread in allocations. Part 3,
+the frame budget, is measured: a single-fact change to a 1,000-row view
+reaches its delta in 36 µs to 984 µs median depending on where the facts
+are held, and under 3.1 ms at p99; the three costs that dominate are the
+durable commit, the durable poll's tree diff, and the per-poll machinery.
 
 ## Datasets
 
@@ -220,6 +223,32 @@ entity and holds no resolver premise. The session could not push
 alone); its two commits are on `research/ivm-audit` under the merge
 commit "Merge perf/premise-query-maintained", to be taken from there.
 
+## 2026-12-01 — How far a single-fact change is from a 16 ms frame
+
+**Question.** From a one-fact write to the subscription's delta, engine
+side, how long, for the simplest maintained view and a two-entity join,
+on a durable branch and with the facts in `session:` alone, at 100, 1,000
+and 10,000 rows; and where do the instructions go?
+
+**Method.** `rust/dialog-perf/examples/frame_budget.rs`, release build,
+200 timed changes after 20 untimed per case, the whole program three
+times; then callgrind over 50 changes per case at 1,000 rows, collected
+inside `measured` alone. Details and every number in
+[frame-budget.md](frame-budget.md).
+
+**Results.** At 1,000 rows, median (p99): stored field 835 µs (2,830) on
+a durable branch, 152 µs (289) through a stack transaction into
+`session:`, 36 µs (237) written to the layer directly; the join 984 µs
+(3,053), 431 µs (683), 144 µs (299). Every case clears 16 ms at 1,000
+rows; the durable join at 10,000 rows has a p99 of 16.3 ms, its commit's.
+A `session:` poll does not grow with the view. The instructions of a
+durable change are half the commit (mint 1.9 M, signature 0.5 M) and
+three quarters of the poll is the cover-scoped tree diff (1.6–1.8 M); a
+`session:` change is the per-poll machinery, 38–43% of it allocation.
+
+**Decision.** The bar is met. The three costs to remove, and how, are in
+frame-budget.md; nothing was tuned.
+
 ## How to reproduce
 
 ```
@@ -228,4 +257,8 @@ CARGO_TARGET_DIR=target cargo test -p dialog-repository --lib audit_tests -- --n
 CARGO_TARGET_DIR=target cargo test -p dialog-repository --lib premise_maintenance
 # the perf comparison, from two worktrees with their own target directories
 cargo run -p dialog-perf --release -- sweep --out-dir <dir>
+# the frame budget
+cargo run --release -p dialog-perf --example frame_budget -- 200 20 100 1000 10000
+valgrind --tool=callgrind --collect-atstart=no --toggle-collect='frame_budget::measured' \
+  target/release/examples/frame_budget profile join session-layer 1000 50
 ```

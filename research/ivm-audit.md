@@ -1,8 +1,11 @@
 # Incremental view maintenance audit
 
 **Status: Exploring**, on the branch `research/ivm-audit`. The record of
-what was read, probed and measured is the [journal](ivm-audit/journal.md);
-the audit itself is [`ivm-audit/audit.md`](ivm-audit/audit.md).
+what was read, probed and measured is the [journal](ivm-audit/journal.md).
+The audit is [`ivm-audit/audit.md`](ivm-audit/audit.md); the first gap
+closed, a premise query, is [`ivm-audit/premise-query.md`](ivm-audit/premise-query.md)
+(on `perf/premise-query-maintained`, merged into this branch); the frame
+budget is [`ivm-audit/frame-budget.md`](ivm-audit/frame-budget.md).
 
 ## The question
 

@@ -1,0 +1,80 @@
+== stored-session-layer
+total per change	212,842	100.0%
+write (commit / layer apply)	39,284	18.5%
+  of which signing (Attest, ed25519)	0	0.0%
+  of which tree write (seal, mint)	0	0.0%
+poll	166,076	78.0%
+  diff / instants against the cover (touched)	14,638	6.9%
+  discovery: elected + widened	7,166	3.4%
+  discovery: affected heads (reached / by body)	11,862	5.6%
+  rule assembly (SelectRules)	15,102	7.1%
+  planning (Planner::plan)	0	0.0%
+  re-derivation (evaluate)	86,191	40.5%
+    the read (QueryEnv::select)	23,634	11.1%
+  demand recording (Demand::record*, record_range, RuleDemand)	18,770	8.8%
+  metadata overlay (QueryLayer::overlay_at)	246	0.1%
+  environment build / drop (composite, Branch clone+drop, QueryEnv drop)	34,372	16.1%
+  kept rows (rederive / compare)	0	0.0%
+allocation (self: malloc, free, realloc, _int_*)	81,762	38.4%
+stream and async plumbing (self: async_stream, futures_util, Driven, tokio, poll_next)	4,041	1.9%
+hashing (self: SipHash)	11,502	5.4%
+== join-session-layer
+total per change	686,268	100.0%
+write (commit / layer apply)	40,312	5.9%
+  of which signing (Attest, ed25519)	0	0.0%
+  of which tree write (seal, mint)	0	0.0%
+poll	637,251	92.9%
+  diff / instants against the cover (touched)	16,182	2.4%
+  discovery: elected + widened	63,619	9.3%
+  discovery: affected heads (reached / by body)	189,436	27.6%
+  rule assembly (SelectRules)	59,241	8.6%
+  planning (Planner::plan)	0	0.0%
+  re-derivation (evaluate)	218,859	31.9%
+    the read (QueryEnv::select)	54,177	7.9%
+  demand recording (Demand::record*, record_range, RuleDemand)	104,636	15.2%
+  metadata overlay (QueryLayer::overlay_at)	414	0.1%
+  environment build / drop (composite, Branch clone+drop, QueryEnv drop)	101,616	14.8%
+  kept rows (rederive / compare)	0	0.0%
+allocation (self: malloc, free, realloc, _int_*)	298,484	43.5%
+stream and async plumbing (self: async_stream, futures_util, Driven, tokio, poll_next)	9,809	1.4%
+hashing (self: SipHash)	31,825	4.6%
+== stored-durable
+total per change	4,364,244	100.0%
+write (commit / layer apply)	2,224,239	51.0%
+  of which signing (Attest, ed25519)	501,629	11.5%
+  of which tree write (seal, mint)	2,793,320	64.0%
+poll	2,133,538	48.9%
+  diff / instants against the cover (touched)	1,634,765	37.5%
+  discovery: elected + widened	6,677	0.2%
+  discovery: affected heads (reached / by body)	11,453	0.3%
+  rule assembly (SelectRules)	15,584	0.4%
+  planning (Planner::plan)	0	0.0%
+  re-derivation (evaluate)	97,028	2.2%
+    the read (QueryEnv::select)	10,549	0.2%
+  demand recording (Demand::record*, record_range, RuleDemand)	18,773	0.4%
+  metadata overlay (QueryLayer::overlay_at)	138,191	3.2%
+  environment build / drop (composite, Branch clone+drop, QueryEnv drop)	43,768	1.0%
+  kept rows (rederive / compare)	0	0.0%
+allocation (self: malloc, free, realloc, _int_*)	1,021,813	23.4%
+stream and async plumbing (self: async_stream, futures_util, Driven, tokio, poll_next)	19,805	0.5%
+hashing (self: SipHash)	80,661	1.8%
+== join-durable
+total per change	4,996,025	100.0%
+write (commit / layer apply)	2,449,095	49.0%
+  of which signing (Attest, ed25519)	501,821	10.0%
+  of which tree write (seal, mint)	3,023,074	60.5%
+poll	2,539,186	50.8%
+  diff / instants against the cover (touched)	1,799,859	36.0%
+  discovery: elected + widened	78,009	1.6%
+  discovery: affected heads (reached / by body)	52,516	1.1%
+  rule assembly (SelectRules)	60,134	1.2%
+  planning (Planner::plan)	0	0.0%
+  re-derivation (evaluate)	201,450	4.0%
+    the read (QueryEnv::select)	33,200	0.7%
+  demand recording (Demand::record*, record_range, RuleDemand)	105,221	2.1%
+  metadata overlay (QueryLayer::overlay_at)	137,739	2.8%
+  environment build / drop (composite, Branch clone+drop, QueryEnv drop)	46,689	0.9%
+  kept rows (rederive / compare)	0	0.0%
+allocation (self: malloc, free, realloc, _int_*)	1,290,207	25.8%
+stream and async plumbing (self: async_stream, futures_util, Driven, tokio, poll_next)	27,459	0.5%
+hashing (self: SipHash)	111,465	2.2%
