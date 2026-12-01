@@ -15,10 +15,11 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::PremiseQuery;
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
+use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::types::Any;
 use dialog_query::{
-    AttributeQuery, ConceptQuery, Conclusion as _, Fold, FoldConclusion, MapPattern, Output as _,
-    Parameters, Premise, Proposition, Term, the,
+    AttributeQuery, ConceptQuery, Conclusion as _, DeductiveRule, Fold, FoldConclusion, MapPattern,
+    Output as _, Parameters, Premise, Proposition, Term, the,
 };
 use dialog_storage::provider::storage::VolatileSpace;
 
@@ -1525,19 +1526,18 @@ async fn it_keeps_sibling_repeats_as_separate_subscriptions() -> anyhow::Result<
 
 /// A rule that derives `twin/deduced` from `twin/source`: nothing a
 /// notebook of cards reads.
-fn unrelated_rule() -> anyhow::Result<dialog_query::DeductiveRule> {
+fn unrelated_rule() -> anyhow::Result<DeductiveRule> {
     let field = |the: &str| serde_json::json!({ "the": the, "cardinality": "many" });
-    let rule: dialog_query::rule::DeductiveRuleDescriptor =
-        serde_json::from_value(serde_json::json!({
-            "deduce": { "with": { "value": field("twin/deduced") } },
-            "when": [{
-                "assert": { "with": { "value": field("twin/source") } },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "value": { "?": { "name": "value" } }
-                }
-            }]
-        }))?;
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "value": field("twin/deduced") } },
+        "when": [{
+            "assert": { "with": { "value": field("twin/source") } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "value": { "?": { "name": "value" } }
+            }
+        }]
+    }))?;
     Ok(rule.compile()?)
 }
 
@@ -1563,7 +1563,7 @@ async fn it_names_a_level_subscription_by_its_fold_and_what_is_laid() -> anyhow:
         .with(unrelated_rule()?);
     assert_ne!(bare.query(), laid.query());
     let mut changes = Changes::new();
-    dialog_corpus::Statement::assert(unrelated_rule()?, &mut changes);
+    unrelated_rule()?.assert(&mut changes);
     let writes = super::super::super::laid_writes(&changes)
         .ok_or_else(|| anyhow::anyhow!("a rule's writes encode"))?;
     assert_eq!(
