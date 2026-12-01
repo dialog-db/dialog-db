@@ -321,6 +321,75 @@ async fn it_frames_a_view_never_polled_for_patches() -> Result<()> {
     Ok(())
 }
 
+/// Two replicas each put a different block at one position of a
+/// notebook, and one pulls the other: the cell holds a claim of each,
+/// read at cardinality many. The order's row reads the cell at
+/// cardinality one, so the view shows the one block the cell elects, and
+/// the frame is not refused: a concurrent edit never blanks the page.
+#[dialog_common::test]
+async fn it_shows_the_block_a_concurrently_written_position_elects() -> Result<()> {
+    const ORDER: &str = r#"
+        (concept (notebook/blocks ?n key: ?k block: ?b)
+          (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
+        (query (notebook/order-item ?n is: {?k ?item})
+          (notebook/blocks ?n key: ?k block: ?b)
+          (view ?item [:span {:data-block ?b :data-key ?k}]))"#;
+    let (mut here, mut there) = Notebook::open_two().await?;
+    write(&mut here, &concepts(ORDER)?).await?;
+    write(&mut there, &concepts(ORDER)?).await?;
+    write(
+        &mut here,
+        r#"(assert (notebook/blocks nb:1 key: "N1" block: block:a))"#,
+    )
+    .await?;
+    write(
+        &mut there,
+        r#"(assert (notebook/blocks nb:1 key: "N1" block: block:b))"#,
+    )
+    .await?;
+    there
+        .branch
+        .set_upstream(&here.branch)
+        .perform(&there.operator)
+        .await?;
+    there
+        .branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&there.operator)
+        .await?;
+    let (claims, _) = there
+        .submit("(select (notebook/blocks nb:1 key: ?k block: ?b))")
+        .await?;
+    let live = Live::new(there.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!(
+            "{ORDER}\n(select (notebook/order-item ?n is: ?item))"
+        ))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    let shown = receiver.step(&mut watched, &there).await?;
+    // The cell holds both claims: read at cardinality many, it says each.
+    let (held, _) = there
+        .submit(
+            "(concept (notebook/claims ?n key: ?k block: ?b)
+               (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+             (select (notebook/claims nb:1 key: ?k block: ?b))",
+        )
+        .await?;
+    assert_eq!(held.len(), 2, "two claims in the cell: {held:?}");
+    assert_eq!(
+        shown.lines().count(),
+        1,
+        "one row: {shown} (claims {claims:?})"
+    );
+    assert!(
+        shown.contains("block:a") ^ shown.contains("block:b"),
+        "one block, the one elected: {shown} (claims {claims:?})"
+    );
+    Ok(())
+}
+
 /// The paged list: the window moved, the rows it leaves go and the rows
 /// it reaches come, each a row of the list's one chain.
 #[dialog_common::test]

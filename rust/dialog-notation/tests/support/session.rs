@@ -107,6 +107,29 @@ impl Notebook {
         Self::open_with(dialog_html::policies()).await
     }
 
+    /// Two notebooks on two branches of one repository, `main` and
+    /// `other`, written by one operator: two replicas' histories, which a
+    /// pull of one from the other merges.
+    #[allow(dead_code)]
+    pub async fn open_two() -> Result<(Self, Self)> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let main = repo.branch("main").open().perform(&operator).await?;
+        let other = repo.branch("other").open().perform(&operator).await?;
+        Ok((
+            Notebook {
+                operator: operator.clone(),
+                branch: main,
+                analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
+            },
+            Notebook {
+                operator,
+                branch: other,
+                analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
+            },
+        ))
+    }
+
     /// A notebook whose analyzer reads views under `policies`.
     #[allow(dead_code)]
     pub async fn open_with(policies: dialog_notation::view::policy::Policies) -> Result<Self> {
