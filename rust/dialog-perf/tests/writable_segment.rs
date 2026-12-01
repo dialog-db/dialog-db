@@ -48,8 +48,11 @@ fn writable_loads(bytes: &[u8]) -> Option<usize> {
 
 #[test]
 fn the_perf_binary_has_one_writable_segment() {
-    let path = env!("CARGO_BIN_EXE_perf");
-    let bytes = fs::read(path).unwrap_or_else(|error| panic!("reading {path}: {error}"));
+    // A nextest archive runs the test away from where it was built, and
+    // gives the binary's path at run time; cargo gives it at compile time.
+    let path = std::env::var("NEXTEST_BIN_EXE_perf")
+        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_perf").to_string());
+    let bytes = fs::read(&path).unwrap_or_else(|error| panic!("reading {path}: {error}"));
     let writable = writable_loads(&bytes).unwrap_or_else(|| panic!("{path} is not an ELF64 file"));
     assert_eq!(
         writable, 1,
