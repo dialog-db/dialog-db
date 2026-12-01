@@ -1,24 +1,32 @@
 //! The renderer-neutral mount layer: per-level changes of a view in,
 //! edits addressed by key path out.
 //!
-//! A producer reports each change at the level it happened: a row of one
-//! repeat of the template asserted, retracted, or with some of its holes
-//! changed, addressed by the keys of the rows above it. The engine's
-//! nested fold is to produce these (`design/views/plan.md`, step 1); until
-//! then an adapter over the view's layers does. Nothing here knows which.
+//! A view is a set of chains. A chain is one standing nested fold, one
+//! subscription named by its query: one level per repeat down one line
+//! of the template, each change addressed by the keys of the rows above
+//! it. A template that repeats two places under one parent,
+//! `[:li [:b ?n] [:i ?n]]`, is two chains that share their leading
+//! levels: a [`Chain`] names the chain it hangs from and how many of its
+//! leading levels are that chain's (`design/views/plan.md`).
 //!
-//! The mount holds the rows a receiver holds and their holes, and the
-//! generation of the last batch. It turns a batch into edits a renderer
-//! applies: insert a row after a sibling, set holes, move a row, remove a
-//! row. A row retracted under one parent and asserted under another in
-//! one batch, the key at no other place, is a move: the renderer keeps
-//! its node and what is under it. A move over two batches is a remove,
-//! then an insert. Rows stand in the order of their keys.
+//! The engine's nested fold is to produce the changes (`plan.md`, step
+//! 1); until then an adapter over the view's layers does. Nothing here
+//! knows which.
+//!
+//! The mount holds the rows a receiver holds and their holes, and each
+//! chain's generation and lineage value. Its unit of application is a
+//! frame: every broadcast of one poll, across chains, applied together.
+//! It turns a frame into edits a renderer applies: insert a row after a
+//! sibling, set holes, move a row, remove a row. A row retracted at one
+//! place and asserted at another in one frame, the key at no other place
+//! at that depth, is a move, from one chain to another too: the renderer
+//! keeps its node and what is under it. A move over two frames is a
+//! remove, then an insert. Rows stand in the order of their keys.
 //!
 //! [`TextLog`] is an applier that keeps the rows as text, for tests.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 
@@ -28,8 +36,12 @@ use thiserror::Error;
 /// A row's holes, each by its field, absent where the row binds none.
 pub type Holes = BTreeMap<String, Option<Value>>;
 
+/// A chain's name: the name of its subscription, the hash of its query.
+pub type ChainId = String;
+
 /// A row's key among the rows of its parent: its key fields and their
-/// values. Keys compare, order and hash by their encoding.
+/// values. Keys compare, order and hash by their encoding, which orders
+/// as the values do.
 #[derive(Clone, Debug)]
 pub struct RowKey {
     bytes: Vec<u8>,
@@ -102,59 +114,66 @@ impl Hash for RowKey {
     }
 }
 
-/// One step of a key path: which repeat of the parent's template the row
-/// stands in, and its key there. A template can repeat two places under
-/// one parent, `[:li [:b ?n] [:i ?n]]`, so the key alone does not say
-/// which.
+/// Where a chain hangs. Its rows' first `shared` keys are the key path
+/// of a row of `parent`, the chain whose rows it stands under, and its
+/// own rows start below them. A chain with no parent is a root of the
+/// view, with nothing shared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chain {
+    /// The chain's name.
+    pub id: ChainId,
+    /// The chain it hangs from.
+    pub parent: Option<ChainId>,
+    /// How many of its leading levels are `parent`'s.
+    pub shared: usize,
+}
+
+/// One step of a key path: the chain whose level the row is of, by its
+/// index among the mount's chains, and the row's key there.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Step {
-    /// The repeat, by its index among the parent's repeats.
-    pub repeat: usize,
-    /// The row's key in it.
+    /// The chain, by its index among the mount's chains.
+    pub chain: usize,
+    /// The row's key.
     pub key: RowKey,
 }
 
 /// A row's key path: a step for each row from the root down to it.
 pub type Path = Vec<Step>;
 
-/// A row, with the rows below it.
+/// A row of a chain, with the rows below it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelRow {
-    /// The repeat of its parent it stands in.
-    pub repeat: usize,
-    /// Its key there.
+    /// Its key among the rows of its parent.
     pub key: RowKey,
     /// Its holes.
     pub holes: Holes,
-    /// The rows below it.
+    /// The rows of the level below it.
     pub children: Vec<LevelRow>,
 }
 
-/// One change of a batch, addressed by the path of the row above it.
+/// One change of a chain, addressed by the keys of the rows above it,
+/// outermost first: the depth of a row is how many there are.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LevelChange {
     /// A row started to hold, with the rows below it.
     Asserted {
-        /// The path of its parent; empty for a root.
-        parents: Path,
+        /// The keys of the rows above it.
+        parents: Vec<RowKey>,
         /// The row.
         row: LevelRow,
     },
     /// A row stopped holding, and every row below it.
     Retracted {
-        /// The path of its parent.
-        parents: Path,
-        /// The repeat it stood in.
-        repeat: usize,
+        /// The keys of the rows above it.
+        parents: Vec<RowKey>,
         /// Its key.
         key: RowKey,
     },
     /// A row holds before and after, and these holes changed.
     Changed {
-        /// The path of its parent.
-        parents: Path,
-        /// The repeat it stands in.
-        repeat: usize,
+        /// The keys of the rows above it.
+        parents: Vec<RowKey>,
         /// Its key.
         key: RowKey,
         /// Each changed hole, with its value now.
@@ -162,39 +181,54 @@ pub enum LevelChange {
     },
 }
 
-/// The changes of one broadcast: what takes a receiver holding
-/// generation `from` to generation `to`. `chain` is the producer's
-/// lineage value, carried through untouched.
+/// The changes one chain broadcasts: what takes a receiver holding
+/// generation `from` of it to generation `to`. `lineage` is the
+/// producer's value, carried through untouched.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelBatch {
+    /// The chain.
+    pub chain: ChainId,
     /// The generation the changes apply to.
     pub from: u64,
     /// The generation they make.
     pub to: u64,
     /// The producer's lineage value.
-    pub chain: Option<Vec<u8>>,
+    pub lineage: Option<Vec<u8>>,
     /// The changes.
     pub changes: Vec<LevelChange>,
 }
 
-/// Every row a producer holds, at a generation: what replaces whatever a
-/// receiver holds, whenever it arrives.
+/// Every row a chain holds, at a generation: it replaces what a receiver
+/// holds of that chain, whenever it arrives.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelSnapshot {
+    /// The chain.
+    pub chain: ChainId,
     /// The generation.
     pub generation: u64,
     /// The producer's lineage value.
-    pub chain: Option<Vec<u8>>,
-    /// The roots, each with the rows below it.
+    pub lineage: Option<Vec<u8>>,
+    /// The roots of the chain, each with the rows below it.
     pub rows: Vec<LevelRow>,
 }
+
+/// One broadcast of one chain.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Broadcast {
+    /// Changes from the generation held.
+    Batch(LevelBatch),
+    /// Everything the chain holds.
+    Snapshot(LevelSnapshot),
+}
+
+/// Every broadcast of one poll, across chains: the unit the mount
+/// applies.
+pub type Frame = Vec<Broadcast>;
 
 /// An edit a renderer applies, addressed by key path.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
-    /// Drop every row: the edits after it are a snapshot.
-    Clear,
-    /// Insert a row under its parent, after the sibling of its repeat
+    /// Insert a row under its parent, after the sibling of its chain
     /// with that key, or first.
     Insert {
         /// The new row's path.
@@ -211,7 +245,7 @@ pub enum Edit {
         /// Each changed hole and its value now.
         holes: Holes,
     },
-    /// Move a row, with everything under it, to another parent. The rows
+    /// Move a row, with everything under it, to another place. The rows
     /// under it take the new path as their prefix.
     Move {
         /// Its path now.
@@ -228,13 +262,22 @@ pub enum Edit {
     },
 }
 
-/// A batch or an edit that does not apply to what is held.
+/// A frame, a chain or an edit that does not apply to what is held.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum MountError {
-    /// The batch applies to another generation than the one held.
-    #[error("a batch from generation {from} does not apply to generation {held:?}")]
+    /// The mount knows no chain of that name.
+    #[error("no chain is named {0}")]
+    UnknownChain(ChainId),
+    /// A chain hangs from a chain declared after it, or from none.
+    #[error("the chain {0} hangs from a chain not declared before it")]
+    Hanging(ChainId),
+    /// A batch applies to another generation than the one held of its
+    /// chain.
+    #[error("a batch of {chain} from generation {from} does not apply to generation {held:?}")]
     Generation {
-        /// The generation held, if any.
+        /// The chain.
+        chain: ChainId,
+        /// The generation held of it, if any.
         held: Option<u64>,
         /// The generation the batch applies to.
         from: u64,
@@ -247,21 +290,13 @@ pub enum MountError {
     Duplicate(Path),
 }
 
-/// The rows a receiver holds, and the generation it holds them at.
-#[derive(Debug, Default)]
+/// The rows a receiver holds, and the generation it holds each chain at.
+#[derive(Debug)]
 pub struct Mount {
-    generation: Option<u64>,
-    chain: Option<Vec<u8>>,
+    chains: Vec<Chain>,
+    parents: Vec<Option<usize>>,
+    held: Vec<Option<(u64, Option<Vec<u8>>)>>,
     rows: BTreeMap<Path, Holes>,
-}
-
-fn child(parent: &[Step], repeat: usize, key: &RowKey) -> Path {
-    let mut path = parent.to_vec();
-    path.push(Step {
-        repeat,
-        key: key.clone(),
-    });
-    path
 }
 
 /// The paths at or under `path`, in order.
@@ -273,13 +308,13 @@ fn subtree<'a>(
         .take_while(move |(held, _)| held.starts_with(path))
 }
 
-/// The sibling of the same repeat before `path`, in key order.
+/// The sibling of the same chain before `path`, in key order.
 fn before(rows: &BTreeMap<Path, Holes>, path: &[Step]) -> Option<RowKey> {
     let (last, parent) = path.split_last()?;
     rows.range(..path.to_vec())
         .rev()
         .filter(|(held, _)| held.len() == path.len() && held.starts_with(parent))
-        .find(|(held, _)| held.last().is_some_and(|step| step.repeat == last.repeat))
+        .find(|(held, _)| held.last().is_some_and(|step| step.chain == last.chain))
         .and_then(|(held, _)| held.last().map(|step| step.key.clone()))
 }
 
@@ -287,14 +322,6 @@ fn rehome(path: &[Step], from: &[Step], to: &[Step]) -> Path {
     let mut moved = to.to_vec();
     moved.extend_from_slice(path.get(from.len()..).unwrap_or_default());
     moved
-}
-
-fn hold(rows: &mut BTreeMap<Path, Holes>, parent: &[Step], row: &LevelRow) {
-    let path = child(parent, row.repeat, &row.key);
-    rows.insert(path.clone(), row.holes.clone());
-    for below in &row.children {
-        hold(rows, &path, below);
-    }
 }
 
 /// The holes of `now` that differ from `was`; one `was` holds and `now`
@@ -313,79 +340,252 @@ fn changed(was: &Holes, now: &Holes) -> Holes {
     changed
 }
 
+/// What a frame does, in the mount's own paths.
+#[derive(Default)]
+struct Plain {
+    retracted: Vec<Path>,
+    asserted: BTreeMap<Path, Holes>,
+    sets: Vec<(Path, Holes)>,
+}
+
 impl Mount {
-    /// The generation held, if any.
-    pub fn generation(&self) -> Option<u64> {
-        self.generation
-    }
-
-    /// The producer's lineage value of the last batch or snapshot.
-    pub fn chain(&self) -> Option<&[u8]> {
-        self.chain.as_deref()
-    }
-
-    /// Replace everything held by `snapshot`: one clear, then each row
-    /// inserted, parents first and siblings in key order.
-    pub fn snapshot(&mut self, snapshot: LevelSnapshot) -> Vec<Edit> {
-        let mut rows = BTreeMap::new();
-        for row in &snapshot.rows {
-            hold(&mut rows, &[], row);
-        }
-        let mut edits = vec![Edit::Clear];
-        for (path, holes) in &rows {
-            edits.push(Edit::Insert {
-                path: path.clone(),
-                after: before(&rows, path),
-                holes: holes.clone(),
+    /// A mount of these chains, each declared after the chain it hangs
+    /// from.
+    pub fn new(chains: Vec<Chain>) -> Result<Self, MountError> {
+        let mut parents = Vec::new();
+        for (index, chain) in chains.iter().enumerate() {
+            parents.push(match &chain.parent {
+                None => None,
+                Some(parent) => Some(
+                    chains
+                        .iter()
+                        .take(index)
+                        .position(|earlier| &earlier.id == parent)
+                        .ok_or_else(|| MountError::Hanging(chain.id.clone()))?,
+                ),
             });
         }
-        self.rows = rows;
-        self.generation = Some(snapshot.generation);
-        self.chain = snapshot.chain;
-        edits
+        Ok(Self {
+            held: vec![None; chains.len()],
+            chains,
+            parents,
+            rows: BTreeMap::new(),
+        })
     }
 
-    /// Apply a batch and say what it changed, as edits. A batch for
-    /// another generation, or one that names a row not held or holds one
-    /// twice, is refused and changes nothing.
-    pub fn apply(&mut self, batch: LevelBatch) -> Result<Vec<Edit>, MountError> {
-        if self.generation != Some(batch.from) {
-            return Err(MountError::Generation {
-                held: self.generation,
-                from: batch.from,
-            });
-        }
-        let mut rows = self.rows.clone();
-        let mut retracted: Vec<Path> = Vec::new();
-        let mut asserted: Vec<(Path, LevelRow)> = Vec::new();
-        let mut sets: Vec<(Path, Holes)> = Vec::new();
-        for change in batch.changes {
-            match change {
-                LevelChange::Retracted {
-                    parents,
-                    repeat,
-                    key,
-                } => {
-                    let path = child(&parents, repeat, &key);
-                    if !rows.contains_key(&path) {
-                        return Err(MountError::Missing(path));
-                    }
-                    retracted.push(path);
-                }
-                LevelChange::Asserted { parents, row } => {
-                    asserted.push((child(&parents, row.repeat, &row.key), row));
-                }
-                LevelChange::Changed {
-                    parents,
-                    repeat,
-                    key,
-                    holes,
-                } => sets.push((child(&parents, repeat, &key), holes)),
+    /// The chains, in the order their indices in a [`Step`] name them.
+    pub fn chains(&self) -> &[Chain] {
+        &self.chains
+    }
+
+    fn chain(&self, id: &str) -> Result<usize, MountError> {
+        self.chains
+            .iter()
+            .position(|chain| chain.id == id)
+            .ok_or_else(|| MountError::UnknownChain(id.to_string()))
+    }
+
+    /// The generation held of `chain`, if any.
+    pub fn generation(&self, chain: &str) -> Option<u64> {
+        let index = self.chain(chain).ok()?;
+        self.held
+            .get(index)?
+            .as_ref()
+            .map(|(generation, _)| *generation)
+    }
+
+    /// The lineage value of the last broadcast of `chain`.
+    pub fn lineage(&self, chain: &str) -> Option<&[u8]> {
+        let index = self.chain(chain).ok()?;
+        self.held.get(index)?.as_ref()?.1.as_deref()
+    }
+
+    /// The chain whose level a row at `depth` of `chain` is of.
+    fn owner(&self, chain: usize, depth: usize) -> usize {
+        let mut at = chain;
+        while depth < self.chains.get(at).map_or(0, |chain| chain.shared) {
+            match self.parents.get(at).copied().flatten() {
+                Some(parent) => at = parent,
+                None => break,
             }
         }
-        // What was under each retracted row, for a move to compare with.
+        at
+    }
+
+    /// The mount's path of `keys`, read as keys of `chain`.
+    fn path(&self, chain: usize, keys: &[RowKey]) -> Path {
+        keys.iter()
+            .enumerate()
+            .map(|(depth, key)| Step {
+                chain: self.owner(chain, depth),
+                key: key.clone(),
+            })
+            .collect()
+    }
+
+    fn shared(&self, chain: usize) -> usize {
+        self.chains.get(chain).map_or(0, |chain| chain.shared)
+    }
+
+    /// The rows of `row`, at and below `keys`, that `chain` holds, with
+    /// their holes. Rows of shared levels are the parent chain's.
+    fn own(
+        &self,
+        chain: usize,
+        keys: &mut Vec<RowKey>,
+        row: &LevelRow,
+        into: &mut BTreeMap<Path, Holes>,
+    ) {
+        keys.push(row.key.clone());
+        if keys.len() > self.shared(chain) {
+            into.insert(self.path(chain, keys), row.holes.clone());
+        }
+        for below in &row.children {
+            self.own(chain, keys, below, into);
+        }
+        keys.pop();
+    }
+
+    /// The topmost rows held under `path` whose level is `chain`'s.
+    fn owned_under(&self, chain: usize, path: &[Step]) -> Vec<Path> {
+        let mut tops: Vec<Path> = Vec::new();
+        for (held, _) in subtree(&self.rows, path) {
+            let owned = held.len() > self.shared(chain)
+                && held.last().is_some_and(|step| step.chain == chain);
+            if owned && !tops.iter().any(|top| held.starts_with(top)) {
+                tops.push(held.clone());
+            }
+        }
+        tops
+    }
+
+    /// Apply a frame and say what it changed, as edits. A frame with a
+    /// batch for another generation than the one held of its chain, or
+    /// one that names a row not held or holds one twice, is refused and
+    /// changes nothing.
+    pub fn apply(&mut self, frame: Frame) -> Result<Vec<Edit>, MountError> {
+        let mut held = self.held.clone();
+        let mut plain = Plain::default();
+        for broadcast in frame {
+            match broadcast {
+                Broadcast::Batch(batch) => {
+                    let chain = self.chain(&batch.chain)?;
+                    let generation = held.get(chain).cloned().flatten().map(|(at, _)| at);
+                    if generation != Some(batch.from) {
+                        return Err(MountError::Generation {
+                            chain: batch.chain,
+                            held: generation,
+                            from: batch.from,
+                        });
+                    }
+                    for change in batch.changes {
+                        self.plain(chain, change, &mut plain)?;
+                    }
+                    if let Some(slot) = held.get_mut(chain) {
+                        *slot = Some((batch.to, batch.lineage));
+                    }
+                }
+                Broadcast::Snapshot(snapshot) => {
+                    let chain = self.chain(&snapshot.chain)?;
+                    let mut now = BTreeMap::new();
+                    for row in &snapshot.rows {
+                        self.own(chain, &mut Vec::new(), row, &mut now);
+                    }
+                    let was: BTreeMap<&Path, &Holes> = self
+                        .rows
+                        .iter()
+                        .filter(|(path, _)| {
+                            path.len() > self.shared(chain)
+                                && path.last().is_some_and(|step| step.chain == chain)
+                        })
+                        .collect();
+                    for (path, holes) in &was {
+                        match now.get(*path) {
+                            None => {
+                                if !plain.retracted.iter().any(|top| path.starts_with(top)) {
+                                    plain.retracted.push((*path).clone());
+                                }
+                            }
+                            Some(holes_now) => {
+                                let differ = changed(holes, holes_now);
+                                if !differ.is_empty() {
+                                    plain.sets.push(((*path).clone(), differ));
+                                }
+                            }
+                        }
+                    }
+                    for (path, holes) in now {
+                        if !was.contains_key(&path) {
+                            plain.asserted.insert(path, holes);
+                        }
+                    }
+                    if let Some(slot) = held.get_mut(chain) {
+                        *slot = Some((snapshot.generation, snapshot.lineage));
+                    }
+                }
+            }
+        }
+        let edits = self.edit(plain)?;
+        self.held = held;
+        Ok(edits)
+    }
+
+    /// One change of `chain`, in the mount's own paths.
+    fn plain(
+        &self,
+        chain: usize,
+        change: LevelChange,
+        plain: &mut Plain,
+    ) -> Result<(), MountError> {
+        let shared = self.shared(chain);
+        match change {
+            LevelChange::Asserted { parents, row } => {
+                let mut keys = parents;
+                self.own(chain, &mut keys, &row, &mut plain.asserted);
+            }
+            LevelChange::Retracted { parents, key } => {
+                let mut keys = parents;
+                keys.push(key);
+                let path = self.path(chain, &keys);
+                if !self.rows.contains_key(&path) {
+                    return Err(MountError::Missing(path));
+                }
+                if keys.len() > shared {
+                    plain.retracted.push(path);
+                } else {
+                    // A row of a shared level: what goes is the chain's
+                    // own rows under it.
+                    plain.retracted.extend(self.owned_under(chain, &path));
+                }
+            }
+            LevelChange::Changed {
+                parents,
+                key,
+                holes,
+            } => {
+                let mut keys = parents;
+                keys.push(key);
+                if keys.len() > shared {
+                    plain.sets.push((self.path(chain, &keys), holes));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Bring the rows held in line with `plain`, and say how, as edits.
+    fn edit(&mut self, plain: Plain) -> Result<Vec<Edit>, MountError> {
+        let Plain {
+            retracted,
+            asserted,
+            sets,
+        } = plain;
+        let mut rows = self.rows.clone();
         let mut gone: BTreeMap<Path, Holes> = BTreeMap::new();
         for path in &retracted {
+            if !rows.contains_key(path) {
+                return Err(MountError::Missing(path.clone()));
+            }
             let under: Vec<Path> = subtree(&rows, path).map(|(held, _)| held.clone()).collect();
             for held in under {
                 if let Some(holes) = rows.remove(&held) {
@@ -393,42 +593,41 @@ impl Mount {
                 }
             }
         }
-        asserted.sort_by(|(one, _), (other, _)| one.cmp(other));
-        for (path, row) in &asserted {
+        for (path, holes) in &asserted {
             let (_, parent) = path
                 .split_last()
                 .ok_or_else(|| MountError::Missing(Vec::new()))?;
             if !parent.is_empty() && !rows.contains_key(parent) {
                 return Err(MountError::Missing(parent.to_vec()));
             }
-            if rows.contains_key(path) {
+            if rows.insert(path.clone(), holes.clone()).is_some() {
                 return Err(MountError::Duplicate(path.clone()));
             }
-            hold(&mut rows, parent, row);
         }
         for (path, holes) in &sets {
-            let held = rows
-                .get_mut(path)
-                .ok_or_else(|| MountError::Missing(path.clone()))?;
-            held.extend(holes.clone());
+            rows.get_mut(path)
+                .ok_or_else(|| MountError::Missing(path.clone()))?
+                .extend(holes.clone());
         }
 
-        // A move: one retract and one assert of a step at one depth, and
-        // the step at no other place once the batch holds.
+        // A move: one retract and one assert of a key at one depth, of
+        // any chains, and the key at no other place at that depth once
+        // the frame holds. A row asserted inside a new parent moves too.
+        let at = |path: &Path| path.last().map(|step| (path.len(), step.key.clone()));
         let mut moves: BTreeMap<Path, Path> = BTreeMap::new();
-        for (to, _) in &asserted {
-            let Some(last) = to.last() else { continue };
+        for to in asserted.keys() {
+            let Some(place) = at(to) else { continue };
             let left: Vec<&Path> = retracted
                 .iter()
-                .filter(|from| from.len() == to.len() && from.last() == Some(last))
+                .filter(|from| at(from).as_ref() == Some(&place))
                 .collect();
             let arrived = asserted
-                .iter()
-                .filter(|(other, _)| other.len() == to.len() && other.last() == Some(last))
+                .keys()
+                .filter(|other| at(other).as_ref() == Some(&place))
                 .count();
             let standing = rows
                 .keys()
-                .filter(|held| held.len() == to.len() && held.last() == Some(last))
+                .filter(|held| at(held).as_ref() == Some(&place))
                 .count();
             if let [from] = left.as_slice()
                 && arrived == 1
@@ -438,19 +637,19 @@ impl Mount {
                 moves.insert(to.clone(), (*from).clone());
             }
         }
-        let carried: Vec<&Path> = moves.values().collect();
+        let carried: BTreeSet<&Path> = moves.values().collect();
 
         let mut edits = Vec::new();
         for path in &retracted {
-            if !carried.contains(&path) {
+            if !carried.contains(path) {
                 edits.push(Edit::Remove { path: path.clone() });
             }
         }
-        let mut inserted: Vec<&Path> = Vec::new();
-        for (path, _) in &asserted {
-            // A row under one this batch inserted is inserted with it,
-            // but for one a move carries there.
-            if !moves.contains_key(path) && inserted.iter().any(|above| path.starts_with(above)) {
+        // Parents before children, siblings in key order: each insert's
+        // parent and sibling are in place before it.
+        let mut moved: Vec<&Path> = Vec::new();
+        for (path, holes) in &asserted {
+            if moved.iter().any(|dest| path.starts_with(dest)) {
                 continue;
             }
             match moves.get(path) {
@@ -460,71 +659,62 @@ impl Mount {
                         to: path.clone(),
                         after: before(&rows, path),
                     });
-                    self.carry(&rows, &gone, from, path, &mut edits);
+                    carry(&rows, &gone, from, path, &mut edits);
+                    moved.push(path);
                 }
-                None => {
-                    inserted.push(path);
-                    for (held, holes) in subtree(&rows, path)
-                        .filter(|(held, _)| !moves.keys().any(|to| held.starts_with(to)))
-                    {
-                        edits.push(Edit::Insert {
-                            path: held.clone(),
-                            after: before(&rows, held),
-                            holes: holes.clone(),
-                        });
-                    }
-                }
+                None => edits.push(Edit::Insert {
+                    path: path.clone(),
+                    after: before(&rows, path),
+                    holes: holes.clone(),
+                }),
             }
         }
         for (path, holes) in sets {
             edits.push(Edit::Set { path, holes });
         }
         self.rows = rows;
-        self.generation = Some(batch.to);
-        self.chain = batch.chain;
         Ok(edits)
     }
+}
 
-    /// Edit what a move carried from `from` into what `to` holds now.
-    fn carry(
-        &self,
-        rows: &BTreeMap<Path, Holes>,
-        gone: &BTreeMap<Path, Holes>,
-        from: &[Step],
-        to: &[Step],
-        edits: &mut Vec<Edit>,
-    ) {
-        let carried: BTreeMap<Path, &Holes> = subtree(gone, from)
-            .map(|(held, holes)| (rehome(held, from, to), holes))
-            .collect();
-        let now: Vec<(&Path, &Holes)> = subtree(rows, to).collect();
-        for (path, holes) in &now {
-            if let Some(was) = carried.get(*path) {
-                let differ = changed(was, holes);
-                if !differ.is_empty() {
-                    edits.push(Edit::Set {
-                        path: (*path).clone(),
-                        holes: differ,
-                    });
-                }
-            }
-        }
-        for path in carried.keys() {
-            let under_removed = carried
-                .keys()
-                .any(|other| other != path && path.starts_with(other) && !rows.contains_key(other));
-            if !rows.contains_key(path) && !under_removed {
-                edits.push(Edit::Remove { path: path.clone() });
-            }
-        }
-        for (path, holes) in now {
-            if !carried.contains_key(path) {
-                edits.push(Edit::Insert {
-                    path: path.clone(),
-                    after: before(rows, path),
-                    holes: holes.clone(),
+/// Edit what a move carried from `from` into what `to` holds now.
+fn carry(
+    rows: &BTreeMap<Path, Holes>,
+    gone: &BTreeMap<Path, Holes>,
+    from: &[Step],
+    to: &[Step],
+    edits: &mut Vec<Edit>,
+) {
+    let carried: BTreeMap<Path, &Holes> = subtree(gone, from)
+        .map(|(held, holes)| (rehome(held, from, to), holes))
+        .collect();
+    let now: Vec<(&Path, &Holes)> = subtree(rows, to).collect();
+    for (path, holes) in &now {
+        if let Some(was) = carried.get(*path) {
+            let differ = changed(was, holes);
+            if !differ.is_empty() {
+                edits.push(Edit::Set {
+                    path: (*path).clone(),
+                    holes: differ,
                 });
             }
+        }
+    }
+    for path in carried.keys() {
+        let under_removed = carried
+            .keys()
+            .any(|other| other != path && path.starts_with(other) && !rows.contains_key(other));
+        if !rows.contains_key(path) && !under_removed {
+            edits.push(Edit::Remove { path: path.clone() });
+        }
+    }
+    for (path, holes) in now {
+        if !carried.contains_key(path) {
+            edits.push(Edit::Insert {
+                path: path.clone(),
+                after: before(rows, path),
+                holes: holes.clone(),
+            });
         }
     }
 }
@@ -566,10 +756,6 @@ impl TextLog {
     pub fn apply(&mut self, edits: &[Edit]) -> Result<(), MountError> {
         for edit in edits {
             match edit {
-                Edit::Clear => {
-                    self.rows.clear();
-                    self.lines.push("clear".into());
-                }
                 Edit::Insert { path, after, holes } => {
                     let (_, parent) = path
                         .split_last()
@@ -578,7 +764,11 @@ impl TextLog {
                         return Err(MountError::Missing(parent.to_vec()));
                     }
                     if let (Some(after), Some(last)) = (after, path.last()) {
-                        let sibling = child(parent, last.repeat, after);
+                        let mut sibling = parent.to_vec();
+                        sibling.push(Step {
+                            chain: last.chain,
+                            key: after.clone(),
+                        });
                         if !self.rows.contains_key(&sibling) {
                             return Err(MountError::Missing(sibling));
                         }

@@ -124,11 +124,31 @@ per target. No step is built yet.
     (`rust/dialog-notation/tests/mount.rs`, hand-written batches).
   - Next: the adapter, then (c) a row drawn by the view it names, then
     the DOM applier's input test.
-- **Divergence to align when the engine's branch is pushed:** each step
-  of a path carries the repeat it stands in (`Step { repeat, key }`).
-  The engine's `LevelChange` at `c0d5c7b` has keys only. A template can
-  repeat two places under one parent, `[:li [:b ?n] [:i ?n]]`, so the
-  key alone does not say which.
+- **A view is a set of chains, 2026-12-01.** The engine's answer
+  (`it_keeps_sibling_repeats_as_separate_subscriptions`, engine commit
+  `ec7232214`, not pushed yet): a nested fold is one chain, with at most
+  one child level per level. `parents` is keys only, and a key's level
+  is its position. Sibling repeats over different rows are separate
+  nested folds, separate level subscriptions, each named by its own
+  query hash. The engine is not widened. So the mount's input
+  (`rust/dialog-notation/src/view/mount.rs`) says:
+  - a path step's tag names the chain, the subscription, that the level
+    belongs to (`Step { chain, key }`);
+  - a chain names where it hangs (`Chain { id, parent, shared }`): its
+    first `shared` keys are the key path of a row of its parent chain,
+    and its own rows start below them;
+  - a chain's rows at shared levels give no holes; the parent chain
+    owns those rows;
+  - generation and lineage are held per chain, and a batch is checked
+    against its own chain's;
+  - the unit of application is a frame, every broadcast of one poll
+    across chains, so the move rule is read across the frame.
+
+  A row that moves from one sibling repeat to the other in one commit
+  stays one node. Tests in `rust/dialog-notation/tests/mount.rs`:
+  `it_hangs_a_sibling_chain_under_its_parent_and_holds_a_generation_each`
+  and `it_moves_a_row_from_one_sibling_repeat_to_the_other_in_one_frame`.
+  (A)'s lowering opens one nested fold per chain.
 - **The slack is temporary, 2026-12-01.** The maintainer: "I'm ok with
   some slack but it should be temporary not permanent."
   - **The adapter goes** when both hold: the per-level change PR is on
