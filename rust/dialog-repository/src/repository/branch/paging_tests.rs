@@ -443,8 +443,7 @@ async fn pin(shape: Shape, reads: [(&str, u64, usize, usize, usize); 2]) -> Resu
     Ok(())
 }
 
-/// A window over a field of each message, under namespaces whose rule the
-/// planner orders key first. The key's scan takes the constant range, the
+/// A window over a field of each message. The key's scan takes the constant range, the
 /// comparisons keep the window, and the body is read for those rows only.
 /// Bounds held as facts read the whole list, and a move about four times it:
 /// the delta-join that the move starts reads the rest of the rule on each
@@ -461,22 +460,19 @@ async fn it_pins_the_rows_a_window_reads_over_a_field() -> Result<()> {
     .await
 }
 
-/// The window of the field test, under namespaces whose rule the planner
-/// orders body first: a defect of the planner, pinned so that it shows. The
-/// key's scan and the body's estimate the same with nothing bound, the tie
-/// goes to the premise that the rule's canonical spelling sorts first, and
-/// that order follows the rule's whole encoding, its namespace and its
-/// bounds included. Body first, the body's scan reads the whole list and the
-/// key is looked up for each message, so the constant range is never taken.
-/// When a scan narrowed by a proved range estimates below an unnarrowed one,
-/// both constant reads here are 150.
+/// The window of the field test, under namespaces whose rule's canonical
+/// spelling lists the body's concept first. The key's concept, narrowed by
+/// the comparisons, estimates below the body's, so it is planned first
+/// whatever the order, and the window reads 150 rows here too. Before, the
+/// two estimated the same, the tie went to the premise listed first, and
+/// these namespaces read the whole list: 1,024 rows at 512, 20,000 at 10,000.
 #[dialog_common::test]
-async fn it_pins_the_rows_a_window_reads_over_a_field_planned_body_first() -> Result<()> {
+async fn it_pins_the_rows_a_window_reads_over_a_field_listed_body_first() -> Result<()> {
     pin(
         Shape::Field,
         [
-            ("test.paging.l7", 512, 1_024, 565, 2_517),
-            (MODEL, 10_000, 20_000, 10_053, 40_469),
+            ("test.paging.l7", 512, 150, 565, 2_517),
+            (MODEL, 10_000, 150, 10_053, 40_469),
         ],
     )
     .await

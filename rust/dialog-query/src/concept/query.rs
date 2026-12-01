@@ -4,6 +4,7 @@ pub mod adornment;
 pub mod affected;
 /// Semi-naive fixpoint evaluation for recursive concepts.
 pub mod fixpoint;
+
 #[cfg(test)]
 mod invariants;
 /// Shared, branch-owned plan cache keyed by (rule identity, adornment).
@@ -23,7 +24,7 @@ use crate::corpus::{CorpusRelation, Type, Value};
 use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan};
 use crate::rule::deductive::DeductiveRule;
-use crate::schema::CONCEPT_OVERHEAD;
+use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
 use crate::source::SelectRules;
@@ -1376,16 +1377,7 @@ impl ConceptQuery {
             let Some(term) = self.terms.get(name) else {
                 continue;
             };
-            if first.contains(term)
-                || field.is_optional()
-                || !term.name().is_some_and(|name| proved.contains(name))
-                || !pushes_interval(term)
-            {
-                continue;
-            }
-            if !matches!(field.pick(), None | Some(Selective::Last))
-                || matches!(field.the(), The::Collection { .. })
-            {
+            if first.contains(term) || !takes_bound(field, term, proved) {
                 continue;
             }
             if let Some(kind) = term.kind() {
@@ -1393,6 +1385,43 @@ impl ConceptQuery {
             }
         }
         bounds
+    }
+
+    /// The estimate of this concept read with its entity and every field
+    /// free, when one of its fields takes a range that a comparison of the
+    /// surrounding rule proved, as [`bounds`](Self::bounds) admits it at
+    /// evaluation: that field's scan reads the range, and each other field
+    /// is looked up for each entity it finds. Without it, the concept costs
+    /// as a scan of a whole attribute, the same as a concept of the same
+    /// shape that nothing narrows, and the planner would order the two by
+    /// the order the rule lists them in.
+    ///
+    /// `None` when the entity or a field is bound, where
+    /// [`estimate`](Self::estimate) leads with what is bound, and when no
+    /// field takes a range. A field that a rule derives is admitted here as
+    /// it is by `bounds`, and is costed as narrowed though its rows are not:
+    /// the estimate is off for it, and the answer is the same.
+    pub(crate) fn narrowed_estimate(
+        &self,
+        env: &Environment,
+        proved: &Environment,
+    ) -> Option<usize> {
+        let bound = |name: &str| self.terms.get(name).is_some_and(|term| term.is_bound(env));
+        if bound("this") || self.predicate.with().iter().any(|(name, _)| bound(name)) {
+            return None;
+        }
+        let (lead, _) = self.predicate.with().iter().find(|(name, field)| {
+            self.terms
+                .get(*name)
+                .is_some_and(|term| takes_bound(field, term, proved))
+        })?;
+        let mut total = CONCEPT_OVERHEAD + RANGE_SCAN_COST;
+        for (name, field) in self.predicate.with().iter() {
+            if name != lead {
+                total += field.estimate(true, false);
+            }
+        }
+        Some(total)
     }
 
     /// This query over the concept narrowed to the fields it binds:
@@ -1584,6 +1613,17 @@ where
         }
     }
     Ok(true)
+}
+
+/// Whether the scan of `field`, read through `term`, can take a range that a
+/// comparison proved about `term`'s variable: see
+/// [`ConceptQuery::bounds`] for why each condition holds.
+fn takes_bound(field: &ConceptFieldDescriptor, term: &Term<Any>, proved: &Environment) -> bool {
+    !field.is_optional()
+        && term.name().is_some_and(|name| proved.contains(name))
+        && pushes_interval(term)
+        && matches!(field.pick(), None | Some(Selective::Last))
+        && !matches!(field.the(), The::Collection { .. })
 }
 
 /// The row for `candidate` merged into the caller's `input`, citing the

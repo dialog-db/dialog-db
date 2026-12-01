@@ -14,6 +14,36 @@ says how to cut a release.
 
 ## Unreleased
 
+### A concept narrowed by a comparison is planned before one that is not
+
+Follows [#924](https://github.com/dialog-db/dialog-db/pull/924).
+
+A rule that reads two concepts of one entity, and compares a field of
+one with a constant, planned the two as equals: with nothing bound,
+each cost a scan of a whole attribute, and the planner took whichever
+the rule's stored spelling listed first. That order follows the rule's
+whole encoding, attribute names and constants included. Listed first,
+the narrowed concept read the comparison's range; listed second, it was
+looked up once for each row of the other concept's whole scan, and the
+range was never read. A concept whose field takes a proved range now
+costs a range scan, so it is planned first whatever the order. The
+rows a query answers do not change.
+
+What this changes for you:
+
+- A window of 50 positions over 512 messages, each with a position and
+  a body, with constant bounds, reads 150 rows under every namespace.
+  Before, it read 150 under some names and 1,024 under others; over
+  10,000 messages, 150 or 20,000.
+- A rule that compares nothing with a constant plans as before.
+- A field that a rule derives costs as narrowed, as the other fields
+  #924 admits do, though no range reaches its rows. Its plan can change;
+  its answers do not.
+
+Why: #924's range was read only when the rule happened to list the
+narrowed concept first, so whether a window paid for 50 rows or for the
+whole list followed the names of its attributes.
+
 ### A comparison with a constant narrows the scan of a concept's field
 
 [#924](https://github.com/dialog-db/dialog-db/pull/924)
