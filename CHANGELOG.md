@@ -70,6 +70,8 @@ whether the batch applies to what it holds.
 
 ### A subscription over a premise query is maintained as the rule its body is
 
+[#935](https://github.com/dialog-db/dialog-db/pull/935)
+
 A `PremiseQuery` that names its entity (`.this(...)`) was evaluated again
 whole on every commit that touched anything its premises read: it was
 never restricted to one entity. It is now maintained as a concept derived
