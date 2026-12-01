@@ -101,9 +101,6 @@ per target. No step is built yet.
 
    Test, moved from `tests/edits.rs`:
    `it_mounts_a_move_as_a_placement_of_the_same_node`.
-   A `dialog-tui` crate is expected beside `dialog-html`, the maintainer
-   said, over the same renderer-neutral core. It is noted here, not
-   scheduled.
 7. **[applier] DOM applier that keeps nodes on a move**, in `dialog-html`. It uses
    `moveBefore` when present. Otherwise it uses `insertBefore` and
    restores focus and the selection range afterwards. The test decides
@@ -141,7 +138,7 @@ per target. No step is built yet.
   - **(A) starts when the per-level branch is pushed**, not when it
     merges. The lowering is written against the pushed branch. It is
     the step directly after the mount layer's acceptance tests, ahead
-    of `dialog-html` polish and `dialog-tui`.
+    of `dialog-html` polish.
   - **0.6 does not ship views produced through the adapter.**
   - **The proof the swap is real:** the mount-layer tests are written
     against the input type only (`LevelBatch`, `LevelSnapshot`), never
@@ -185,6 +182,14 @@ The design is `design/macros/paged-views-spike.md` (see
   - the scan narrowed by bounds in a fact (W1);
   - the renderer drawing a row by the view the row names;
   - an entity in two lists.
+
+## Future, not scheduled: `dialog-tui`
+
+The maintainer, 2026-12-01: a terminal applier, `dialog-tui`, is future
+work and not scheduled. Nothing is built for it. It stays only as a
+design constraint: the mount layer and its edits are renderer-neutral,
+with no DOM assumptions. The text-log applier
+(`rust/dialog-notation/src/view/mount.rs`, `TextLog`) proves it.
 
 ## Not scheduled: laziness
 
