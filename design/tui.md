@@ -1,9 +1,8 @@
 # A view renders in a terminal from the same edits the DOM gets
 
-**Phase: Describing.** Nothing is built and no problem is stated yet.
-What a terminal renderer plugs into is decided, in
-[views](views.md); what is specific to a terminal is open. The crate
-`rust/dialog-tui` is an empty place for the work.
+**Phase: Building.** The renderer-neutral applier, cell layout and painter
+are built in `rust/dialog-tui`. The view-plan adapter, input and process
+boundary remain open.
 
 ## Description
 
@@ -59,34 +58,54 @@ Each line is decided in [views](views.md) or its
     it is visible, and its subscription is cancelled when nothing
     subscribes.
 
+## Terminal decisions
+
+- **One view, two readings.** This implementation tries shared checked
+  Hiccup. The notation exposes that tree through its repository-free `markup`
+  feature. `dialog-tui::semantic` gives standard elements their terminal
+  reading for block flow, inline flow, lists, paragraphs, headings, tables,
+  inputs and emphasis.
+- **Layout.** An elm-ui-shaped algebra (`row`, `column`, `el`, text and
+  paragraph; `shrink`, `fill` and fixed lengths; padding and spacing but no
+  margin) lowers to Taffy at one CSS pixel per terminal cell. Text is measured
+  by grapheme display width and paragraphs wrap before their height is
+  committed.
+- **Drawing.** Ratatui supplies the cell buffer, colours and modifiers, not the
+  widget vocabulary. The painter owns boxes, clipping, wide glyphs and a
+  semantic colour capability ladder. It can serialize without SGR for
+  snapshots.
+- **A move.** `TerminalMount` keeps a retained key-path tree and gives a row a
+  renderer-local `NodeId` on insertion. A move rehomes the row and its subtree
+  without changing those identities. One edit batch applies transactionally.
+
+The layout and painter carry forward the earlier Tonk proof of concept.
+Dialog notation supplies the template and mount edits.
+
 ## What is open
 
-None of these has been discussed. Each is a question for the maintainer
-before it is a decision.
-
-- **What markup means in a terminal.** One view text read by every
-  renderer, with a terminal reading of `:ol`, `:li`, `:p`, `:input`; or a
-  view written per renderer with its own tags. This decides whether the
-  notebook view written for the browser is the text a terminal shows.
-- **Layout.** How boxes, wrapping, widths and scrolling regions are
-  computed.
-- **Drawing.** Which library draws, if any.
 - **Input.** How keys and the mouse become `view:` events, and what holds
   focus and the text cursor. The DOM applier's acceptance is "move an
   input without losing its value or selection"; a terminal's equivalent
   is not stated.
-- **A move.** A terminal has no node to move. The applier presumably
-  keeps a retained tree and redraws regions.
 - **Where it runs.** In the process that holds the stack, or in another
   process reading the `view:` channel.
+- **The plan adapter.** Edits intentionally carry holes, not static markup.
+  The view plan must give both `dialog-html` and `dialog-tui` the association
+  from each mount chain/place to the template path where its rows stand.
+  `dialog-tui::semantic::HiccupView` takes that mapping from the host today.
+  The current `HtmlMount` still consumes the older `TreeEdit` stream.
 
-## A first slice, proposed and not decided
+## First slice
 
-A read-only applier: take `Edit`s into a retained tree of lines, draw the
-paged to-do list of `rust/dialog-notation/tests/fixtures/paged-query.clj`,
-and scroll by rewriting the `window` fact. No input and no layout engine.
-It would show that a second real renderer needs no change to the mount
-layer.
+A read-only applier keeps a retained tree from `Edit`s, gives checked Hiccup
+a terminal layout, and draws into a Ratatui buffer. The headless test feeds a
+snapshot and batch through the notation mount to draw two to-do windows,
+checking order and identity for the row that remains visible.
+
+Driving `rust/dialog-notation/tests/fixtures/paged-query.clj` live also needs the
+plan adapter and the composition that opens the named view for each list row.
+Scrolling should update the `window` fact in `session:` and render the next
+edit frame.
 
 ## What moves under it
 

@@ -51,14 +51,14 @@ pub mod mount;
 pub(crate) mod plan;
 pub(crate) mod tree;
 
-/// A template's tree and the reading of one: for the tests. An embedder
+/// A template's tree and the reading of one, for renderer crates. An embedder
 /// renders a view with [`answer`](crate::answer) or keeps one with
 /// [`Live::watch`](crate::live::Live::watch).
-#[cfg(feature = "inspect")]
+#[cfg(feature = "markup")]
 pub use markup::{
     Attribute, CALLED, Element, Event, Input, Node, Piece, events, template, variables,
 };
-#[cfg(not(feature = "inspect"))]
+#[cfg(not(feature = "markup"))]
 pub(crate) use markup::{
     Attribute, CALLED, Element, Event, Input, Node, Piece, events, template, variables,
 };

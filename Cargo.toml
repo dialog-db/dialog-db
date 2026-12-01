@@ -146,7 +146,8 @@ quote = "1"
 rand = "0.8"
 rand_core = "0.6"
 rand_chacha = "0.3"
-ratatui = "0.29"
+ratatui = { version = "0.29", default-features = false }
+taffy = { version = "0.14", default-features = false, features = ["std", "flexbox", "taffy_tree", "content_size"] }
 # NOTE — `stream` is deliberately NOT enabled here. It is only used on native
 # (`bytes_stream()` in dialog-remote-s3; the wasm arm reads `bytes()` instead),
 # and on wasm it pulls in `wasm-streams`. That collides at link time with the
@@ -186,6 +187,8 @@ test-log = "0.2"
 testresult = "0.4"
 thiserror = "2"
 throbber-widgets-tui = "0.8"
+unicode-segmentation = "1"
+unicode-width = "0.2"
 tokio = "1"
 tokio-stream = "0.1"
 tokio-test = "0.4"

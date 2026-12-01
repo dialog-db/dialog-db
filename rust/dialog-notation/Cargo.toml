@@ -21,9 +21,11 @@ repository = [
     "dep:wasm-bindgen",
     "dep:web-sys",
 ]
+# A renderer's input: the checked, renderer-neutral Hiccup tree.
+markup = []
 # What the tests look into: the maintainer of a view's tree and the
 # counts of what a driver evaluated. Not part of the crate's surface.
-inspect = []
+inspect = ["markup"]
 
 [dependencies]
 dialog-corpus = { workspace = true }

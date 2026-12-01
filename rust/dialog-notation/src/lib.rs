@@ -258,8 +258,8 @@ pub use view::plan::{Condition, Count, FoldedCount, Layer, Place, Placed, Source
 pub use view::tree::{Address, Content, Given, Patch, Posted, Rendered, Shown};
 #[cfg(feature = "inspect")]
 pub use view::tree::{Change, Counts, Maintainer, Row, render};
-/// A template's tree: for the tests.
-#[cfg(feature = "inspect")]
+/// A checked template tree, for renderer crates.
+#[cfg(feature = "markup")]
 pub use view::{Attribute, CALLED, Element, Event, Input, Node, Piece};
 pub use written::{Comment, Note, Path, Point, Segment, Slot, Span, Written};
 

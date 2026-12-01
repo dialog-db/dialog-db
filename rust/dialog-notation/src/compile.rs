@@ -366,6 +366,7 @@ pub struct Query {
 #[derive(Debug, Clone)]
 pub(crate) struct Asked {
     /// The query.
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     pub(crate) query: PremiseQuery,
     /// The first such formula it asks, to say where a form that cannot
     /// hold it is refused.
@@ -427,6 +428,7 @@ impl Query {
 
     /// What `slot` is in a row of [`asked`](Self::asked): the entity the
     /// row carries, or the value of the variable the slot is bound to.
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     fn asked_value(row: &PremiseRow, slot: &Slot) -> Result<Value, Error> {
         match slot {
             Slot::Is(Syntax::Constant(value)) => Ok(value.clone()),
@@ -448,6 +450,7 @@ impl Query {
 
     /// The values of a row of [`asked`](Self::asked): each field's, from
     /// the variable its slot is bound to.
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     pub(crate) fn asked_values(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
         self.fields
             .iter()
@@ -457,6 +460,7 @@ impl Query {
 
     /// A row of [`asked`](Self::asked), as the head the query reports
     /// with its variables replaced by what they were bound to.
+    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     pub(crate) fn asked_row(&self, row: &PremiseRow) -> Result<Syntax, Error> {
         self.filled(|slot: &Slot| match slot {
             Slot::Is(form) => Ok(form.clone()),

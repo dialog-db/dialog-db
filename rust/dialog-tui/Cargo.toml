@@ -11,4 +11,10 @@ crate-type = ["rlib"]
 
 # The mount layer and its edits need no repository.
 [dependencies]
-dialog-notation = { path = "../dialog-notation", default-features = false }
+dialog-corpus = { path = "../dialog-corpus" }
+dialog-notation = { path = "../dialog-notation", default-features = false, features = ["markup"] }
+ratatui = { workspace = true }
+taffy = { workspace = true }
+thiserror = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-width = { workspace = true }

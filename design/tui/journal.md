@@ -1,5 +1,21 @@
 # Journal: a view renders in a terminal
 
+## 2026-11-30 — renderer core
+
+- Tried one checked Hiccup tree read by both renderers. Added the
+  repository-free `dialog-notation/markup` feature for renderer crates.
+- Ported the earlier Tonk proof's durable pieces only: its elm-ui-shaped Taffy
+  layout contract, grapheme/cell measurement, Ratatui painter and semantic
+  colour ladder.
+- Built `TerminalMount`: an atomic applier of `mount::Edit` batches with stable
+  row and descendant identities across moves, plus a `View` seam for the
+  notation plan.
+- Added a terminal reading of semantic Hiccup. A host supplies repeat
+  positions to `HiccupView`. The headless test draws two windows from a
+  notation mount snapshot and batch.
+- The live fixture still needs a shared plan-to-chain association and
+  composition of the named row views.
+
 ## 2026-12-01
 
 - The topic opens in **Describing**. The maintainer asked for a branch
