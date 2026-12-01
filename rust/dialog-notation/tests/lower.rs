@@ -4,8 +4,11 @@
 //! naming the view and the cap.
 
 use anyhow::Result;
-use dialog_notation::view::lower::{DEPTH, LowerError, Nested, collected, grouped, lines, nest};
+use dialog_notation::view::lower::{
+    DEPTH, LowerError, Nested, collected, column, grouped, level_query, lines, nest,
+};
 use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
+use dialog_query::Application;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -80,7 +83,11 @@ fn it_lowers_the_paged_list_to_one_line_of_two_levels() -> Result<()> {
     };
     assert_eq!(
         grouped(&line.levels, 1),
-        root.key.iter().chain(&row.key).cloned().collect::<Vec<_>>()
+        root.key
+            .iter()
+            .chain(&row.key)
+            .map(|field| column(field))
+            .collect::<Vec<_>>()
     );
     let reduce = dialog_notation::view::lower::reduce(&line.levels, 0);
     assert!(
@@ -109,6 +116,32 @@ fn it_lowers_two_sibling_repeats_to_two_lines_sharing_the_root() -> Result<()> {
     Ok(())
 }
 
+/// A level's query binds each column of its layer under the column's
+/// name: the `li`'s, the to-do and its title, and the `b`'s, the author
+/// too, so the level above and below it agree on the key they share.
+#[dialog_common::test]
+fn it_binds_each_column_of_a_level_under_its_name() -> Result<()> {
+    let plan = plan_of(&format!("{APART}\n(select (todo/apart ?t is: ?line))"))?;
+    let [first, _] = &lines(&plan)?[..] else {
+        anyhow::bail!("not two lines");
+    };
+    for level in &first.levels {
+        let query = level_query(&plan, level.layer, None)?;
+        let bound = query.binds().unwrap_or_default();
+        for field in level
+            .key
+            .iter()
+            .chain(level.holes.iter().map(|hole| &hole.field))
+        {
+            assert!(
+                bound.iter().any(|name| name == &column(field)),
+                "{field} is not bound: {bound:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A line of [`DEPTH`] levels nests into the deepest fold `nest` builds.
 #[dialog_common::test]
 fn it_nests_a_line_as_deep_as_the_cap() -> Result<()> {
@@ -120,7 +153,7 @@ fn it_nests_a_line_as_deep_as_the_cap() -> Result<()> {
     let queries = line
         .levels
         .iter()
-        .map(|level| Ok(plan.query(level.layer, None)?.select))
+        .map(|level| Ok(level_query(&plan, level.layer, None)?))
         .collect::<Result<Vec<_>>>()?;
     assert!(matches!(
         nest("tree/level-1", &line.levels, &queries)?,
@@ -140,7 +173,7 @@ fn it_refuses_a_line_deeper_than_the_cap() -> Result<()> {
     let queries = line
         .levels
         .iter()
-        .map(|level| Ok(plan.query(level.layer, None)?.select))
+        .map(|level| Ok(level_query(&plan, level.layer, None)?))
         .collect::<Result<Vec<_>>>()?;
     let refused = nest("tree/level-1", &line.levels, &queries);
     assert!(

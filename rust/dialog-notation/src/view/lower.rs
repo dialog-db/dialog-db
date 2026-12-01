@@ -16,14 +16,19 @@
 //! has a level type whose depth is set at run time, and `nest` is then
 //! the one function to replace.
 
+use dialog_corpus::Value;
+use dialog_query::constraint::Equality;
+use dialog_query::query::PremiseQuery;
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
-use dialog_query::{Application, Fold, MapPattern, Pattern, Term, TypeError};
+use dialog_query::{
+    Application, Constraint, Fold, MapPattern, Pattern, Premise, Proposition, Term, TypeError,
+};
 use thiserror::Error;
 
 use super::mount::Chain;
 use super::places::{PlaceError, Places};
 use super::plan::Plan;
-use crate::data;
+use crate::{Error, data};
 
 /// The deepest line [`nest`] builds: the number of fold types it knows.
 pub const DEPTH: usize = 4;
@@ -163,14 +168,119 @@ pub fn collected(depth: usize) -> String {
     format!("[level-{}-rows]", depth + 1)
 }
 
+/// The name a level's query binds the variable `name` of the view under,
+/// which no author writes: every level of a chain binds a key of a place
+/// above it under one name, whatever its own rule calls it.
+pub fn column(name: &str) -> String {
+    format!("[column]{name}")
+}
+
+/// The query of the rows of `layer` of `plan`, for `entity` where it is
+/// given: the premises of the layer, and each of its columns bound under
+/// its [`column`] name. A layer of one read is that read; a layer of more
+/// is a rule, which binds the columns under names of its own and reports
+/// them as one record, which a fold cannot group by, so the record's
+/// pattern among its premises says which of its variables each column
+/// is. A column the premises do not bind is refused.
+pub fn level_query(
+    plan: &Plan,
+    layer: usize,
+    entity: Option<&Value>,
+) -> Result<PremiseQuery, Error> {
+    let query = plan.query(layer, entity)?;
+    if let Some(formula) = query.asks() {
+        return Err(Error::Unsupported(format!(
+            "layer {layer} of the view {} asks ({formula} …), a formula of the notation's, which \
+             a level of a fold does not ask yet",
+            plan.name
+        )));
+    }
+    let columns = plan.columns(layer, entity.is_some())?;
+    // Each column's variable in the premises, and the premises.
+    let (premises, bound): (Vec<Premise>, Vec<Option<String>>) = match &query.rule {
+        // A layer of one read is that read, selected: its variables are
+        // the view's, each as the read names it, `?name`.
+        None => {
+            let read = query.select.binds().unwrap_or_default();
+            let bound = columns
+                .iter()
+                .map(|name| {
+                    let named = format!("?{name}");
+                    read.contains(&named.as_str()).then_some(named)
+                })
+                .collect();
+            (
+                vec![Premise::Assert(Proposition::Concept(query.select.clone()))],
+                bound,
+            )
+        }
+        // A rule reports its row as one record, `{c0 ?a c1 ?b …}`, each
+        // `cN` its own variable for the column at N.
+        Some(rule) => {
+            let record = rule
+                .analysis()
+                .premises()
+                .find_map(|premise| match premise {
+                    Premise::Assert(Proposition::Constraint(Constraint::Equality(Equality {
+                        this: Pattern::Map(map),
+                        ..
+                    }))) if map
+                        .entries()
+                        .first()
+                        .is_some_and(|(key, _)| *key == data::text("c0")) =>
+                    {
+                        Some(map.clone())
+                    }
+                    _ => None,
+                });
+            let bound = (0..columns.len())
+                .map(|at| {
+                    record.as_ref().and_then(|map| {
+                        map.entries()
+                            .iter()
+                            .find_map(|(key, pattern)| match pattern {
+                                Pattern::Term(term) if *key == data::text(format!("c{at}")) => {
+                                    term.name().map(str::to_string)
+                                }
+                                _ => None,
+                            })
+                    })
+                })
+                .collect();
+            (rule.analysis().premises().cloned().collect(), bound)
+        }
+    };
+    let mut premises = premises;
+    let mut selected = Vec::new();
+    for ((at, name), bound) in columns.iter().enumerate().zip(bound) {
+        let Some(bound) = bound else {
+            return Err(Error::Refused(format!(
+                "layer {layer} of the view {} reports no column {at}, ?{name}",
+                plan.name
+            )));
+        };
+        premises.push(Premise::Assert(Proposition::Constraint(
+            Constraint::Equality(Equality {
+                this: Pattern::Term(Term::var(column(name))),
+                is: Pattern::Term(Term::var(bound)),
+            }),
+        )));
+        selected.push(column(name));
+    }
+    PremiseQuery::new(premises, selected).map_err(|error| {
+        Error::Refused(format!("layer {layer} of the view {}: {error}", plan.name))
+    })
+}
+
 /// The fields a level at `depth` of `levels` groups by: the keys of its
-/// place and of every place above it, each once.
+/// place and of every place above it, each once, by their [`column`]
+/// names.
 pub fn grouped(levels: &[Level], depth: usize) -> Vec<String> {
     let mut fields: Vec<String> = Vec::new();
     for level in &levels[..=depth.min(levels.len().saturating_sub(1))] {
-        for field in &level.key {
-            if !fields.contains(field) {
-                fields.push(field.clone());
+        for field in level.key.iter().map(|field| column(field)) {
+            if !fields.contains(&field) {
+                fields.push(field);
             }
         }
     }
@@ -188,11 +298,12 @@ pub fn reduce(levels: &[Level], depth: usize) -> Reduce {
         .map(|level| &level.holes[..])
         .unwrap_or(&[])
     {
-        if !groups.contains(&hole.field) && !entries.iter().any(|held| held.field == hole.field) {
+        let field = column(&hole.field);
+        if !groups.contains(&field) && !entries.iter().any(|held| held.field == field) {
             entries.push(ReduceEntry::new(
-                hole.field.clone(),
+                field.clone(),
                 Aggregator::Min,
-                Term::var(hole.field.clone()),
+                Term::var(field),
             ));
         }
     }
@@ -213,7 +324,7 @@ pub fn projection(levels: &[Level], depth: usize) -> Result<MapPattern, String> 
     let reduce = reduce(levels, depth);
     let own: Vec<String> = levels
         .get(depth)
-        .map(|level| level.key.clone())
+        .map(|level| level.key.iter().map(|field| column(field)).collect())
         .unwrap_or_default();
     let mut fields: Vec<String> = Vec::new();
     for field in own

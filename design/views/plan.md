@@ -379,10 +379,18 @@ per target. No step is built yet.
       those of every place above, each other hole the `min` in the
       group, the level below collected `distinct`;
     - the depth dispatch.
-  - **Waiting:** each level's rows as a `PremiseQuery` binding its columns
-    (a layer's query reports one record, which a fold cannot group by),
-    which needs the query builder in `compile.rs` split out. Then the
-    driver over `subscribe_levels`.
+  - **Each level's rows are a `PremiseQuery`** (`view::lower::level_query`),
+    binding each column under a name only the view uses. A fold
+    groups by fields, and a layer's query reports its row as one record.
+    - It is read from the layer's own compiled query: one read is that
+      read, whose variables are the view's (`?name`); more are a rule,
+      whose record pattern says which variable each column is.
+    - `compile.rs` is not changed. The extraction the coordinator
+      authorized was not needed.
+    - A layer asking one of the notation's formulas is refused as
+      `Unsupported` for now.
+  - **Waiting:** the driver over `subscribe_levels`, once `main` reaches
+    this branch.
 
 ## First version: windowed views
 

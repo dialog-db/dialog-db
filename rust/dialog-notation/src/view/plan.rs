@@ -1253,7 +1253,7 @@ impl Plan {
 
     /// The variables a layer's query reports, the entity left out where
     /// it is given.
-    fn columns(&self, layer: usize, given: bool) -> Result<Vec<String>, Error> {
+    pub(crate) fn columns(&self, layer: usize, given: bool) -> Result<Vec<String>, Error> {
         let layer = self.layers.get(layer).ok_or_else(|| {
             Error::Refused(format!(
                 "a plan of {} layers has no layer {layer}",
