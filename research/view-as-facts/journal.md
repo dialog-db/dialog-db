@@ -2,13 +2,13 @@
 
 ## Where things stand
 
-**Exploring.** Correct, and the deltas are the size of the change (one
-tag in 512 cards: 1 row). But the work is not: one tag's poll evaluates
-the node rule over all 512 cards (34.3M instructions, 28,567
-allocations), because a rule concluding for a derived entity is not
-restricted to the entity a commit touched. Next: the
-end-to-end harness for the facts model, #909's projection and the nested
-fold, then the js-framework-benchmark operations.
+**Shelved.** The facts model is correct and its deltas are the size of
+the change, but it is slower than the best existing implementation on
+every scenario, end to end: one tag in 512 cards about 5.3 ms (nested
+fold 4.5 ms, #909's projection about 0.95 ms), first render 42.7 ms
+(12.2 ms), the three-level view 20.5 ms (7.4 ms). Its poll evaluates the
+node rule over all the data on every commit. The report is in the
+topic's file.
 
 ## Datasets
 
@@ -164,3 +164,28 @@ it derives cannot be restricted to the entity the commit touched (the
 card), since the conclusion is about another entity (the node). The
 recompute counter does not show this. The previous entry's delta counts
 stand; its claim about incremental work does not.
+
+## 2026-12-01 — End to end, the facts model is slower on every scenario
+
+**Question.** Is the facts model at least as fast as the best existing
+implementation, end to end, on each scenario?
+
+**Method.** `view_bench` for the facts model (this branch) and the
+nested fold (`harness/nested_fold_view_bench.rs`, built on `4fab7e5ce`):
+release, each in its own target directory. The edit outputs were
+diffed and are equal. Wall time: `view_bench wall <scenario> 7`, three
+rounds interleaved with #909's own timing test, nothing else running.
+Instructions and allocations: one callgrind run per phase. Raw output
+in `results/`.
+
+**Results.** See the report in the topic's file. End to end:
+
+| scenario | facts | nested fold | #909 |
+|---|---|---|---|
+| one tag in 512 cards | ~5.3 ms | ~4.5 ms | ~0.95 ms |
+| first render of 512 cards | ~42.7 ms | ~12.2 ms | |
+| three-level view, five commits | ~20.5 ms | ~7.4 ms | |
+
+**Decision.** Shelved. The facts model is slower on every scenario. The
+cause is that a rule concluding for a derived entity is evaluated over
+all the data on every commit.

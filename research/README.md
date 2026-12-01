@@ -46,10 +46,11 @@ runs, in the journal's "Where things stand"; they change together.
 
 ## Topics
 
-- [A view as facts](view-as-facts.md): **Exploring.** A rendered view as
-  flat facts that rules derive, one set per node, read by an ordinary
-  subscription whose rows are the edits, instead of a nested fold that
-  reports changes level by level.
+- [A view as facts](view-as-facts.md): **Shelved.** A rendered view as
+  flat facts that rules derive, read by ordinary subscriptions. Correct,
+  with deltas the size of the change, but slower than the nested fold
+  and #909's projection on every scenario: a rule concluding for a
+  derived entity is evaluated over all the data on each commit.
 - [Graph queries](graph-queries.md): **Proposed.** A concept's entity field
   names the concept it points to, so a concept describes a graph, a query
   returns it and a subscription follows changes anywhere in it.

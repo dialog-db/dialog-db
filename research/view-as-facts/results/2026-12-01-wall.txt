@@ -1,0 +1,63 @@
+round 1 vaf tag
+step 0: commit 726 us, poll 4504 us, edits 5 us (median of 7)
+round 1 nf tag
+step 0: commit 547 us, poll 1991 us, edits 2015 us (median of 7)
+round 1 vaf render
+step 0: commit 0 us, poll 41098 us, edits 1555 us (median of 7)
+round 1 nf render
+step 0: commit 0 us, poll 11697 us, edits 1146 us (median of 7)
+round 1 vaf authored
+step 0: commit 676 us, poll 1953 us, edits 6 us (median of 7)
+step 1: commit 597 us, poll 3682 us, edits 13 us (median of 7)
+step 2: commit 632 us, poll 5684 us, edits 21 us (median of 7)
+step 3: commit 637 us, poll 2335 us, edits 4 us (median of 7)
+step 4: commit 619 us, poll 3426 us, edits 9 us (median of 7)
+round 1 nf authored
+step 0: commit 481 us, poll 776 us, edits 15 us (median of 7)
+step 1: commit 467 us, poll 882 us, edits 25 us (median of 7)
+step 2: commit 484 us, poll 1059 us, edits 27 us (median of 7)
+step 3: commit 482 us, poll 964 us, edits 20 us (median of 7)
+step 4: commit 482 us, poll 988 us, edits 10 us (median of 7)
+round 1 909
+round 2 vaf tag
+step 0: commit 692 us, poll 4592 us, edits 5 us (median of 7)
+round 2 nf tag
+step 0: commit 484 us, poll 2036 us, edits 2174 us (median of 7)
+round 2 vaf render
+step 0: commit 0 us, poll 44745 us, edits 1801 us (median of 7)
+round 2 nf render
+step 0: commit 0 us, poll 10794 us, edits 1124 us (median of 7)
+round 2 vaf authored
+step 0: commit 676 us, poll 1986 us, edits 6 us (median of 7)
+step 1: commit 567 us, poll 3799 us, edits 13 us (median of 7)
+step 2: commit 675 us, poll 5691 us, edits 21 us (median of 7)
+step 3: commit 666 us, poll 2237 us, edits 4 us (median of 7)
+step 4: commit 633 us, poll 3508 us, edits 9 us (median of 7)
+round 2 nf authored
+step 0: commit 490 us, poll 821 us, edits 16 us (median of 7)
+step 1: commit 484 us, poll 1004 us, edits 27 us (median of 7)
+step 2: commit 528 us, poll 1160 us, edits 29 us (median of 7)
+step 3: commit 483 us, poll 1074 us, edits 23 us (median of 7)
+step 4: commit 488 us, poll 1106 us, edits 10 us (median of 7)
+round 2 909
+round 3 vaf tag
+step 0: commit 664 us, poll 4755 us, edits 5 us (median of 7)
+round 3 nf tag
+step 0: commit 478 us, poll 1921 us, edits 1875 us (median of 7)
+round 3 vaf render
+step 0: commit 0 us, poll 40518 us, edits 1448 us (median of 7)
+round 3 nf render
+step 0: commit 0 us, poll 11030 us, edits 1126 us (median of 7)
+round 3 vaf authored
+step 0: commit 633 us, poll 1937 us, edits 6 us (median of 7)
+step 1: commit 641 us, poll 3841 us, edits 15 us (median of 7)
+step 2: commit 644 us, poll 5735 us, edits 19 us (median of 7)
+step 3: commit 654 us, poll 2268 us, edits 4 us (median of 7)
+step 4: commit 667 us, poll 3642 us, edits 9 us (median of 7)
+round 3 nf authored
+step 0: commit 434 us, poll 780 us, edits 15 us (median of 7)
+step 1: commit 431 us, poll 850 us, edits 24 us (median of 7)
+step 2: commit 473 us, poll 990 us, edits 26 us (median of 7)
+step 3: commit 446 us, poll 864 us, edits 19 us (median of 7)
+step 4: commit 472 us, poll 919 us, edits 10 us (median of 7)
+round 3 909
