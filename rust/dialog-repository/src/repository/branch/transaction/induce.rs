@@ -406,6 +406,15 @@ where
                 || replace_attrs
                     .iter()
                     .any(|a| unless.iter().any(|u| u.covers(a)));
+            // A firing in full reads the whole body, and a premise over a
+            // command with no row this round ends it with nothing: skip it.
+            if full
+                && dispatch
+                    .without_command(&rule, &overlay, &view, env)
+                    .await?
+            {
+                continue;
+            }
             if full {
                 fire(
                     &rule,
@@ -903,6 +912,71 @@ impl<'a> Dispatch<'a> {
         let verdict = !committed(&self.view, selector, env).await?.is_empty();
         cache.record_transient(concept.clone(), head.clone(), verdict);
         Ok(verdict)
+    }
+
+    /// Whether a positive premise of `rule` over a transient concept (a
+    /// command) has no row in the round view `view`, so the rule cannot
+    /// conclude anything this round.
+    ///
+    /// Each such premise is evaluated alone, as the body reads it, against
+    /// the view the body reads, until its first row. A conjunction one of
+    /// whose members has no row has no row, and binding the member's
+    /// variables to the rest of the body only removes rows, so a premise
+    /// found empty here is empty in every evaluation of the body. That
+    /// holds whatever the premise reads: transience only chooses which
+    /// premises to look at, the ones that are empty in every round but the
+    /// one a command is dispatched in, and cheap to look at. A transient
+    /// concept that still holds durable rows, or that a deductive rule
+    /// derives, is evaluated as it is and found to have them.
+    async fn without_command<'v, Env>(
+        &self,
+        rule: &InductiveRule,
+        overlay: &OverlayTriggers,
+        view: &QueryEnv<'v>,
+        env: &Env,
+    ) -> Result<bool, CommitError>
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + dialog_common::Holds
+            + ConditionalSync
+            + 'static,
+    {
+        for premise in &rule.analysis().premises {
+            let Premise::Assert(Proposition::Concept(query)) = premise else {
+                continue;
+            };
+            if !self
+                .is_transient(&query.predicate.this(), overlay, env)
+                .await?
+            {
+                continue;
+            }
+            let plan = Planner::with_types(vec![premise.clone()], rule.analysis().types.clone())
+                .plan(&Environment::new())
+                .map_err(|error| CommitError::Induction(format!("command premise: {error}")))?;
+            let mut rows = Box::pin(plan.evaluate(Match::new().seed(), view));
+            let first = rows
+                .try_next()
+                .await
+                .map_err(|error| CommitError::Induction(format!("command premise: {error}")))?;
+            if first.is_none() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The committed `dialog.rule/source` bytes for a rule entity, if any.
