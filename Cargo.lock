@@ -2185,13 +2185,19 @@ dependencies = [
 name = "dialog-tui"
 version = "0.5.0"
 dependencies = [
+ "anyhow",
+ "dialog-common",
  "dialog-corpus",
+ "dialog-html",
  "dialog-notation",
+ "dialog-peer",
  "ratatui",
  "taffy",
  "thiserror 2.0.18",
+ "tokio",
  "unicode-segmentation",
  "unicode-width 0.2.0",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

@@ -1,8 +1,7 @@
 # A view renders in a terminal from the same edits the DOM gets
 
-**Phase: Building.** The renderer-neutral applier, cell layout and painter
-are built in `rust/dialog-tui`. The view-plan adapter, input and process
-boundary remain open.
+**Phase: Building.** `rust/dialog-tui` applies live view edits and paints
+terminal cells. Input and the host process boundary remain open.
 
 ## Description
 
@@ -60,23 +59,18 @@ Each line is decided in [views](views.md) or its
 
 ## Terminal decisions
 
-- **A facet per renderer, and no fixed vocabulary.** The maintainer,
+- **A display per renderer, with renderer-defined markup.** The maintainer,
   2026-12-01, in two messages. First: "I imagined than no static set of
   elements and attributes would be predefined but rather rendererr will
   decide how to interpret them". Then: "I expected that html views and tui
   views would use different facets kind of how in tonk we have `ui` for html
   and I imagined `tui` for console based views. That is to say two would
-  probably have different set of components and events". So a concept's view
-  is written per facet: `ui` for HTML, `tui` for a terminal. A terminal view
-  is its own text with its own components and its own events, not the HTML
-  view read differently. Within a facet the tags and attributes are open
-  data: the notation and the mount layer carry them and check them against
-  no list, and that facet's renderer gives them their meaning. An earlier
-  draft of this line said one view is written once and read by every
-  renderer; that was a misreading of the first message and is withdrawn.
-  `dialog-tui::semantic` today gives HTML-named elements (`ol`, `li`, `p`,
-  headings, tables, inputs) a terminal reading; under this decision those
-  are the `tui` facet's own components, free to keep those names or not.
+  probably have different set of components and events". Views are ordinary
+  queries. A query name can have a definition for each display, selected by a
+  head term such as `display: :tui`. The terminal asks with that term and a
+  collecting query passes its display to the child query. The engine joins
+  the rows. Tags and attributes are open within a display and the renderer's
+  policy decides which names it accepts.
 - **Layout.** An elm-ui-shaped algebra (`row`, `column`, `el`, text and
   paragraph; `shrink`, `fill` and fixed lengths; padding and spacing but no
   margin) lowers to Taffy at one CSS pixel per terminal cell. Text is measured
@@ -89,17 +83,18 @@ Each line is decided in [views](views.md) or its
 - **A move.** `TerminalMount` keeps a retained key-path tree and gives a row a
   renderer-local `NodeId` on insertion. A move rehomes the row and its subtree
   without changing those identities. One edit batch applies transactionally.
+- **The plan adapter.** `dialog_notation::view::places::Places::of(&plan)`
+  maps each chain and level to its markup and slot. `TerminalMount` with
+  `HiccupView` and `dialog_html::HtmlMount` both use it with the same
+  `mount::Edit` stream.
 
 The layout and painter carry forward the earlier Tonk proof of concept.
 Dialog notation supplies the template and mount edits.
 
 ## What is open
 
-- **How a facet is written and chosen.** How the notation names the facet a
-  view belongs to, and how a renderer asks for its facet's view of a row
-  that names its view (`list/item`'s `view: "todo/row"`). Not designed.
-- **The `tui` facet's components and events.** Which components exist, what
-  each takes, and which events a terminal sends on `view:`. Not designed.
+- **View discovery.** A caller can ask a known query for its display. Listing
+  the queries available for a concept is separate work.
 - **A component the renderer does not know.** `dialog-tui` shows its
   children today. Not put to the maintainer.
 - **Input.** How keys and the mouse become `view:` events, and what holds
@@ -108,31 +103,39 @@ Dialog notation supplies the template and mount edits.
   is not stated.
 - **Where it runs.** In the process that holds the stack, or in another
   process reading the `view:` channel.
-- **The plan adapter.** Edits intentionally carry holes, not static markup.
-  The view plan must give both `dialog-html` and `dialog-tui` the association
-  from each mount chain/place to the template path where its rows stand.
-  `dialog-tui::semantic::HiccupView` takes that mapping from the host today.
-  The current `HtmlMount` still consumes the older `TreeEdit` stream.
+
+## Terminal components and events
+
+For the read-only slice, `column` stacks, `row` and `line` lay items
+out horizontally, `paragraph` wraps, and `box` borders and clips its
+children. `list` and `numbered-list` add markers to child rows. Unknown
+tags show their children in a column. The terminal policy accepts tag and
+attribute names. The painter skips any grapheme containing a control
+character before writing a cell, including ESC, BEL, and C1 controls from
+live holes. Paragraph newlines affect layout.
+
+For an interactive host, start with a semantic `scroll` event carrying the
+viewport identity and direction. The rule derived from the binding updates
+the session window. A future focusable control can expose `activate` while
+its host maps Enter or a click to it. These are proposed event names and
+payloads. This crate currently paints views without handling input.
 
 ## First slice
 
-A read-only applier keeps a retained tree from `Edit`s, gives checked Hiccup
-a terminal layout, and draws into a Ratatui buffer. The headless test feeds a
-snapshot and batch through the notation mount to draw two to-do windows,
-checking order and identity for the row that remains visible.
-
-Driving `rust/dialog-notation/tests/fixtures/paged-query.clj` live also needs the
-plan adapter and the composition that opens the named view for each list row.
-Scrolling should update the `window` fact in `session:` and render the next
-edit frame.
+A read-only applier keeps a retained tree from edits and draws into a
+Ratatui buffer. The headless live test uses the notation's paged-query
+fixture with a to-do query for `display: :tui`. It writes the `window` fact
+in `session:` and draws updates from `Watched::frame()`, checking order
+and identity for the row that remains visible.
 
 ## What moves under it
 
 - The mount layer's input changed on 2026-12-01 (chains and frames) and may
   change again. Write against
   `view::mount`'s types and nothing behind them.
-- What produces level changes is being swapped, from an adapter over the
-  notation's view maintainer to one nested fold per chain
-  ([plan](views/plan.md), step 4). An applier sees neither.
+- `Watched::frame()` gets changes from per-level engine subscriptions
+  ([plan](views/plan.md), step 4).
+- The list fixture will use the list as the entity and the order key as an
+  ordinary labelled head field once the keyed collection change lands.
 - No dependency cycles: `dialog-tui` depends on `dialog-notation`, never
   the reverse.

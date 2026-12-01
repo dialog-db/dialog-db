@@ -1,7 +1,7 @@
 //! A terminal applier beside the DOM applier.
 //!
-//! [`TerminalMount`] consumes the renderer-neutral [`Edit`] batch planned
-//! for `dialog-html`. It retains row identity, asks a [`View`] to lower each row
+//! [`TerminalMount`] consumes the same renderer-neutral [`Edit`] batch as
+//! `dialog-html`. It retains row identity, asks a [`View`] to lower each row
 //! into the terminal layout vocabulary, lays the resulting scene out in cells,
 //! and paints a complete frame.
 

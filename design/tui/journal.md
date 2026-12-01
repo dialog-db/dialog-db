@@ -1,5 +1,14 @@
 # Journal: a view renders in a terminal
 
+## 2026-12-01 — live terminal paging
+
+- The terminal consumes notation's shared `Places` and mount edits.
+  The headless test asks for `display: :tui` and updates the window in
+  the session layer while the view is watched.
+- `dialog-tui` supplies its display policy and keeps terminal control
+  characters out of cells. The terminal component names and proposed input
+  events are recorded in the topic.
+
 ## 2026-11-30 — renderer core
 
 - Tried one checked Hiccup tree read by both renderers. Added the

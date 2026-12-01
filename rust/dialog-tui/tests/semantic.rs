@@ -1,15 +1,10 @@
-use std::collections::BTreeMap;
-
 use dialog_corpus::Value;
 use dialog_notation::view::template;
 use dialog_notation::{Node, parse};
-use dialog_tui::TerminalMount;
 use dialog_tui::layout::{Rect, layout};
-use dialog_tui::mount::{
-    Broadcast, Chain, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey, Step,
-};
+use dialog_tui::mount::Holes;
 use dialog_tui::paint;
-use dialog_tui::semantic::{self, HiccupView};
+use dialog_tui::semantic;
 use dialog_tui::theme::{Capability, Theme};
 
 fn node(source: &str) -> Result<Node, Box<dyn std::error::Error>> {
@@ -17,7 +12,7 @@ fn node(source: &str) -> Result<Node, Box<dyn std::error::Error>> {
     let syntax = parsed
         .first()
         .ok_or_else(|| format!("{source:?} parsed to no syntax"))?;
-    Ok(template(syntax)?)
+    Ok(template(syntax, "tui", &dialog_tui::policies())?)
 }
 
 fn frame(source: &str, holes: &Holes, width: u16, height: u16) -> String {
@@ -69,64 +64,23 @@ fn standard_emphasis_survives_without_colour() {
 }
 
 #[test]
-fn mount_frames_replace_the_visible_window_and_keep_overlapping_rows()
--> Result<(), Box<dyn std::error::Error>> {
-    let mut mount = Mount::new(vec![Chain {
-        id: "todos".into(),
-        parent: None,
-        shared: 0,
-    }])?;
-    let view = HiccupView::new(
-        node(r#"[:section [:h1 "To do"] [:ol [:li ?title]] [:p "End"]]"#)?,
-        BTreeMap::from([(vec![1, 0], 0)]),
-    );
-    let mut terminal = TerminalMount::new(view);
-    let row = |title: &str| LevelRow {
-        key: RowKey::new([("id", Some(Value::String(title.into())))]),
-        holes: Holes::from([("title".into(), Some(Value::String(title.into())))]),
-        children: Vec::new(),
-    };
-    terminal.apply(&mount.apply(vec![Broadcast::Snapshot(LevelSnapshot {
-        chain: "todos".into(),
-        generation: 0,
-        lineage: None,
-        rows: vec![row("c"), row("b")],
-    })])?)?;
-    let theme = Theme::new(Capability::None);
-    let viewport = Rect::new(0, 0, 16, 4);
+fn unknown_components_and_attributes_leave_the_children_visible() {
     assert_eq!(
-        terminal.frame(viewport, &theme, false, true),
-        "To do\n1. b\n2. c\nEnd\n",
+        frame(
+            r#"[:custom {:unknown "anything"} [:line "visible"]]"#,
+            &Holes::new(),
+            20,
+            1
+        ),
+        "visible\n"
     );
-    let c = [Step {
-        chain: 0,
-        key: row("c").key,
-    }];
-    let retained_id = terminal.retained().row(&c).expect("visible c").id;
+}
 
-    terminal.apply(&mount.apply(vec![Broadcast::Batch(LevelBatch {
-        chain: "todos".into(),
-        from: 0,
-        to: 1,
-        lineage: None,
-        changes: vec![
-            LevelChange::Retracted {
-                parents: Vec::new(),
-                key: row("b").key,
-            },
-            LevelChange::Asserted {
-                parents: Vec::new(),
-                row: row("d"),
-            },
-        ],
-    })])?)?;
-    assert_eq!(
-        terminal.frame(viewport, &theme, false, true),
-        "To do\n1. c\n2. d\nEnd\n",
-    );
-    assert_eq!(
-        terminal.retained().row(&c).expect("still visible c").id,
-        retained_id
-    );
-    Ok(())
+#[test]
+fn control_characters_in_hole_values_never_reach_the_terminal() {
+    let holes = Holes::from([(
+        "text".into(),
+        Some(Value::String("\x1b[2J\x07x\u{009b}y".into())),
+    )]);
+    assert_eq!(frame("[:line ?text]", &holes, 20, 1), "[2Jxy\n");
 }
