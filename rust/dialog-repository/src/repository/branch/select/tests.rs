@@ -523,6 +523,59 @@ async fn it_selects_by_entity_prefix() -> Result<()> {
     Ok(())
 }
 
+/// Keywords and URIs share one entity range, ordered by their bytes, so an
+/// entity-prefix selector ranges over both as it ranged over URIs: `on`
+/// takes the keywords `on/click:` and `on/key:`, the URI `on:x` and the
+/// keyword `once:`; `on/` takes the two `on/` keywords alone; `done` takes
+/// `done:` and not `Done:`, whose case is kept.
+#[dialog_common::test]
+async fn it_selects_keywords_and_uris_by_entity_prefix() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let names = [
+        "on/click:",
+        "on/key:",
+        "on:x",
+        "once:",
+        "done:",
+        "Done:",
+        "off:",
+    ];
+    let mut facts = Vec::new();
+    for name in names {
+        facts.push(fact(
+            "person/name",
+            name.parse()?,
+            Value::String(name.to_string()),
+        )?);
+    }
+    assert_all(&branch, facts, &operator).await?;
+
+    let selected = |prefix: &'static str| {
+        let branch = branch.clone();
+        let operator = &operator;
+        async move {
+            let facts = select(&branch, Selector::new().of_starting_with(prefix), operator).await?;
+            Ok::<_, anyhow::Error>(
+                facts
+                    .iter()
+                    .map(|fact| fact.of.as_str().to_string())
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    assert_eq!(
+        selected("on").await?,
+        vec!["on/click:", "on/key:", "on:x", "once:"],
+        "a scheme-short prefix takes keywords and URIs, in byte order"
+    );
+    assert_eq!(selected("on/").await?, vec!["on/click:", "on/key:"]);
+    assert_eq!(selected("done").await?, vec!["done:"]);
+    assert_eq!(selected("Done").await?, vec!["Done:"]);
+    Ok(())
+}
+
 /// A value-prefix selector ranges over the VAE index. A string value's
 /// bytes are stored inline and order-preservingly in the key, so a prefix
 /// scan brackets the value dimension directly and returns exactly the

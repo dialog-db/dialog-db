@@ -15,6 +15,8 @@ mod uri;
 
 #[cfg(test)]
 mod construction_tests;
+#[cfg(test)]
+mod keyword_tests;
 
 pub use entity::*;
 pub use error::*;
