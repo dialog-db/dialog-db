@@ -15,6 +15,14 @@ use super::{FileSystem, FileSystemError, FileSystemHandle};
 
 const CERTIFICATE: &str = "certificate";
 
+/// Whether a directory entry is a save's staging file, not a certificate:
+/// [`FileSystemHandle::write_atomic`] stages beside its target, under a
+/// name ending in `.tmp`, before renaming it into place. Read as a
+/// certificate, a staged copy would list the certificate twice.
+fn staging(entry: &str) -> bool {
+    entry.ends_with(".tmp")
+}
+
 impl FileSystem {
     /// Returns the handle for this space's certificate directory.
     pub fn certificate(&self) -> Result<FileSystemHandle, FileSystemError> {
@@ -58,8 +66,8 @@ where
         };
 
         let mut certificates = Vec::new();
-        for entry in entries {
-            let handle = dir.resolve(&entry)?;
+        for entry in entries.iter().filter(|entry| !staging(entry)) {
+            let handle = dir.resolve(entry)?;
             if let Ok(bytes) = handle.read().await
                 && let Ok(cert) = <P::Certificate as Certificate>::decode(&bytes)
             {
@@ -95,8 +103,8 @@ where
                     Ok(entries) => entries,
                     Err(_) => continue,
                 };
-                for entry in entries {
-                    let handle = subject_dir.resolve(&entry)?;
+                for entry in entries.iter().filter(|entry| !staging(entry)) {
+                    let handle = subject_dir.resolve(entry)?;
                     if let Ok(bytes) = handle.read().await
                         && let Ok(cert) = <P::Certificate as Certificate>::decode(&bytes)
                     {
@@ -148,15 +156,26 @@ where
             };
             let issuer = cert.issuer();
 
-            // Write to certificate/{audience}/{subject}/{issuer}.{hash}
-            // write() creates parent directories automatically
+            // Write to certificate/{audience}/{subject}/{issuer}.{hash}.
             let filename = format!("{issuer}.{id}");
             let file_handle = self
                 .certificate()?
                 .resolve(audience.as_ref())?
                 .resolve(&subject_segment)?
                 .resolve(&filename)?;
-            file_handle.write(&bytes).await?;
+            // The name is the content's hash, so a file under it that holds
+            // these bytes is this certificate: leave it. Rewriting it would
+            // rename a new file over the name, and a listing of the
+            // directory running meanwhile can miss the entry on some
+            // filesystems (btrfs moves a renamed entry), so a delegation
+            // saved again would vanish from a concurrent `list`. A file
+            // that is absent, or not whole (an older release truncated,
+            // then wrote), is written: write_atomic() creates the parent
+            // directories, and a reader never sees the file empty.
+            if file_handle.read().await.is_ok_and(|stored| stored == bytes) {
+                continue;
+            }
+            file_handle.write_atomic(&bytes).await?;
         }
 
         Ok(())

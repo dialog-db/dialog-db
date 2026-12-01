@@ -336,8 +336,11 @@ impl FileSystemHandle {
         backend::write(self, contents).await
     }
 
-    /// Write contents to this location atomically: a concurrent reader sees
-    /// either the old file or the complete new one, never a partial write.
+    /// Write contents to this location atomically: a concurrent reader of
+    /// a file already there sees either the old file or the complete new
+    /// one, never a partial write. On native a first write is absent until
+    /// it is whole; on the web a first write can be read empty, as the file
+    /// is created by `getFileHandle(create)` before its contents land.
     ///
     /// Each backend does the cheapest thing that gives that guarantee — on the
     /// web `createWritable().close()` already swaps the file atomically, so this
