@@ -736,7 +736,7 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                     // `:of` is the entity, which the call writes with no
                     // parameter name.
                     mark.labels
-                        .push((name != "of").then(|| (key_mark.span.start, key_mark.comments)));
+                        .push((name != "of").then_some((key_mark.span.start, key_mark.comments)));
                     parts.push(Part::Named(name, value));
                 }
             }
