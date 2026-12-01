@@ -1339,25 +1339,26 @@ impl ConceptQuery {
         // a field, a field's key or a layer a field reads) reads nothing:
         // a body an earlier release stored keeps the binding of a field
         // its narrowing dropped.
-        let known: BTreeSet<String> = self
-            .predicate
-            .operands()
-            .chain(
-                self.predicate
-                    .with()
-                    .iter()
-                    .filter_map(|(_, field)| field.descriptor().layer().and_then(Term::name))
-                    .map(String::from),
-            )
-            .collect();
-        let strays: Vec<String> = self
-            .terms
-            .keys()
-            .filter(|name| !known.contains(*name))
-            .cloned()
-            .collect();
-        for name in &strays {
-            self.terms.remove(name);
+        let predicate = &self.predicate;
+        let known = |name: &str| {
+            name == "this"
+                || predicate.with().iter().any(|(field, descriptor)| {
+                    field == name
+                        || (matches!(descriptor.the(), The::Collection { .. })
+                            && The::is_key_operand(name, field))
+                        || descriptor.descriptor().layer().and_then(Term::name) == Some(name)
+                })
+        };
+        if self.terms.keys().any(|name| !known(name)) {
+            let strays: Vec<String> = self
+                .terms
+                .keys()
+                .filter(|name| !known(name))
+                .cloned()
+                .collect();
+            for name in &strays {
+                self.terms.remove(name);
+            }
         }
         if self.predicate.attribute_field().is_some() {
             return self;

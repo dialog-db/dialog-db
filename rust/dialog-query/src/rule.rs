@@ -27,6 +27,7 @@ use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
 use crate::{Environment, Type};
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Arc;
 
@@ -271,12 +272,27 @@ fn compile_rule_as<T: Compile>(
     // field bound to a variable the rule reads nowhere else is one it
     // leaves out: the variable binds nothing, and a blank there is how
     // the rule's identity spells it (`canonical::once_used`).
-    let once = canonical::once_used(
-        &conclusion,
-        &premises,
-        &reduce,
-        &deductive::rename::variables(&premises),
-    );
+    // Counted only for a rule that applies a concept with an optional
+    // field, which is the only place the count narrows anything.
+    let reads_optional = premises.iter().any(|premise| match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query
+            .predicate
+            .with()
+            .iter()
+            .any(|(_, field)| field.is_optional()),
+        _ => false,
+    });
+    let once = if reads_optional {
+        canonical::once_used(
+            &conclusion,
+            &premises,
+            &reduce,
+            &deductive::rename::variables(&premises),
+        )
+    } else {
+        BTreeSet::new()
+    };
     let premises: Vec<Premise> = premises
         .into_iter()
         .map(|premise| match premise {
