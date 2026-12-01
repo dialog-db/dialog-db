@@ -45,6 +45,93 @@ What this changes for you:
 Why: whether a window paid for 50 rows or for its whole list should not
 follow the names of its attributes.
 
+### A standing nested fold can report each change at the level it happened
+
+[#939](https://github.com/dialog-db/dialog-db/pull/939)
+
+`Branch::subscribe_levels` and `Stack::levels_subscription` keep a nested
+fold of any depth standing, as `subscribe_nested_fold` does, and report
+a change as rows of the level it is at: one tag of one card in a
+notebook of 512 cards is one changed hole of one card row, not the
+notebook's record retracted and asserted again. A receiver holds the
+rows in a `LevelReplica` and applies each batch to them.
+
+What this changes for you:
+
+- `LevelSubscription::poll` broadcasts a `LevelSnapshot` of every row
+  first, and after a poll that failed, and a `LevelBatch` of
+  `LevelChange`s otherwise: a row `Asserted` with its holes and the
+  rows below it, `Retracted` with every row below it, or `Changed` with
+  the holes whose values changed. Each is addressed by the `RowKey`s of
+  its parents, outermost first. A row that moves between parents in one
+  commit is a retract and an assert in one batch, with one key.
+- A level whose aggregates only collect the level below or carry a
+  scalar its groups query binds does not fold a group again when only
+  the rows below it changed.
+- Each broadcast carries a generation, counted from 0, and a `Lineage`,
+  a value that names one history of the rows: a snapshot the
+  subscription broadcasts begins one from its rows and the
+  subscription's `QueryHash`, and a batch names the lineage it continues
+  and the one its changes make. `LevelSubscription::state` gives the
+  rows at the producer's current generation and lineage, so a consumer
+  that joins continues the stream.
+- `LevelReplica::apply` takes a batch only where it continues the
+  generation and the lineage the replica holds and its changes make the
+  lineage it names, and refuses it otherwise with `LevelRefused`
+  (`OtherHistory`, `Unverified` or `Misplaced`), changing nothing. Two
+  producers that begin with equal rows and make equal batches are at one
+  lineage, and a replica takes a batch from either.
+- `LevelSubscription::counts()` gives each level's refolds and recomputes
+  (`LevelCounts`), outermost first. The standing fold itself is not
+  handed out: a level that leaves a group unfolded holds a record whose
+  collections are out of date.
+- `LevelSubscription::with(statement)` lays a statement over every
+  level, as `FoldSubscription::with` does. What is laid is part of the
+  subscription's name (`QueryHash::laid` of the fold's hash and the
+  writes laid), so two level subscriptions of one fold with different
+  rules laid begin different lineages, and a batch of one does not apply
+  to a replica of the other. Laid after the first poll, the next
+  broadcast is a snapshot beginning a lineage under the new name.
+- `PremiseQuery` stands as a plain query (implements `Standing`), so a
+  rule joining a card to another entity can be a level.
+- `Fold::row_key`, `Fold::projection_field` and the `GroupValues` alias
+  are new, and `Fold` and `PremiseQuery` implement `Serialize`, which
+  `QueryHash::of` reads.
+
+Why: a nested fold's subscription reports a change below an outer row
+as that whole row again, so a renderer diffs the notebook to find one
+tag. Reporting at the level the change happened makes the batch, and
+the renderer's work, the size of the change. The lineage lets a
+receiver that joins late, or holds a batch from another producer, know
+whether the batch applies to what it holds.
+
+### A dictionary's entries are elected per key whatever derives them
+
+[#937](https://github.com/dialog-db/dialog-db/pull/937)
+
+A keyed collection holds one relation per key, and a stored read elects
+each cell on its own. Once any rule concluded into a keyed attribute
+under cardinality one, every entity kept one entry of it: the read
+elected the stored and derived candidates of the whole collection per
+entity, so two entries of one entity under two keys became one, the
+greater value, stored entries of entities no rule concluded for
+included. The read now elects per entity and key, as a stored read
+does, whether rules stand beside stored entries, one rule derives alone,
+or a rule reads the dictionary it concludes.
+
+What this changes for you:
+
+- A cardinality-one dictionary read with a rule concluding into it
+  answers every key's entry, where it answered one per entity.
+- At one key, a stored entry and a derived one compete as two stored
+  claims of the cell do: the newer stands.
+- Under cardinality many nothing changes: every (key, value) stays.
+- A field's `max` or `min` over a keyed collection stays refused, as it
+  was; now pinned by a test.
+
+Why: a derived entry must read as the same entry asserted does, and a
+dictionary's key is part of what its entry is.
+
 ### A subscription over a premise query is maintained as the rule its body is
 
 [#935](https://github.com/dialog-db/dialog-db/pull/935)

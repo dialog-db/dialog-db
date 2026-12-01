@@ -667,7 +667,7 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, EvaluationError> {
 /// ([`Value::identity_key`]), so one number held as two types is one
 /// group, or a marker for an absent one. Each component is written with
 /// its length, so no two keys run together.
-pub(crate) fn group_key(key: &[Option<Value>]) -> Vec<u8> {
+pub fn group_key(key: &[Option<Value>]) -> Vec<u8> {
     let mut bytes = Vec::new();
     for component in key {
         match component {

@@ -1081,6 +1081,9 @@ impl ConceptQuery {
                     Ok(Binding::Present(key)) => encode_value(&key)?,
                     _ => Vec::new(),
                 };
+                // Per entity: this election is of a covering rule's rows,
+                // and no keyed collection has one (`RuleRegistry::exact`),
+                // so no candidate here holds a key.
                 let key = (caller_id, entity_key(&this)?);
                 // A derived value stands as the newest fact its
                 // derivation consumed. It is cited on the value, so the
@@ -1843,8 +1846,9 @@ fn agrees(
 }
 
 impl Election {
-    /// The rows a recursive component yields, elected per entity under
-    /// this cardinality at the component's exit. The rows are keyed by the
+    /// The rows a recursive component yields, elected per cell (the
+    /// entity, and a keyed collection's key) under this cardinality at the
+    /// component's exit. The rows are keyed by the
     /// query's field name, `field`, as the fixpoint projects them.
     fn elect_rows(
         &self,
@@ -1859,15 +1863,16 @@ impl Election {
             let (Some(this), Some(value)) = (row.get("this"), row.get(field)) else {
                 continue;
             };
-            let key = entity_key(this)?;
-            if !groups.contains_key(&key) {
-                order.push(key.clone());
-            }
             let value = value.clone();
             let identity = match row.get(&key_operand) {
                 Some(key) => encode_value(key)?,
                 None => Vec::new(),
             };
+            // Per cell: the entity, and a keyed collection's key.
+            let key = cell(&entity_key(this)?, &identity);
+            if !groups.contains_key(&key) {
+                order.push(key.clone());
+            }
             let entry = Entry {
                 standing: answer.standing.clone(),
                 value,
@@ -1928,7 +1933,10 @@ fn elect(
             Some(key) => encode_value(key)?,
             None => Vec::new(),
         };
-        let key = candidate.entity.clone();
+        // A keyed collection's cell is its entity and its key: each key
+        // is a relation of its own, elected on its own, as a stored read
+        // of the cell elects it.
+        let key = cell(&candidate.entity, &identity);
         if !groups.contains_key(&key) {
             order.push(key.clone());
         }
@@ -1945,6 +1953,20 @@ fn elect(
         survivors.extend(election.resolve(entries)?.0);
     }
     Ok(survivors)
+}
+
+/// What an election groups candidates by: the entity, and for a keyed
+/// collection the key too, so each cell is elected on its own. The
+/// entity's encoding and the key's are kept apart by their lengths.
+fn cell(entity: &[u8], key: &[u8]) -> Vec<u8> {
+    if key.is_empty() {
+        return entity.to_vec();
+    }
+    let mut cell = Vec::with_capacity(8 + entity.len() + key.len());
+    cell.extend_from_slice(&(entity.len() as u64).to_be_bytes());
+    cell.extend_from_slice(entity);
+    cell.extend_from_slice(key);
+    cell
 }
 
 /// `input` extended with the query's value bound `Absent`: the row a
