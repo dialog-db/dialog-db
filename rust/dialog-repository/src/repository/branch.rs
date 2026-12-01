@@ -141,6 +141,8 @@ mod report_tests;
 #[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
+mod storable_rule_tests;
+#[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
 mod supplied_tests;
