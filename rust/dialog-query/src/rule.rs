@@ -274,6 +274,14 @@ fn compile_rule_as<T: Compile>(
     // the rule's identity spells it (`canonical::once_used`).
     // Counted only for a rule that applies a concept with an optional
     // field, which is the only place the count narrows anything.
+    // A concept premise binding a name its concept does not have is a
+    // misspelled field. It is refused once the analysis has run, so a
+    // variable the misspelling leaves unbound is refused as unbound.
+    let stray: Option<String> = premises.iter().find_map(|premise| match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query.stray().map(String::from),
+        _ => None,
+    });
     let reads_optional = premises.iter().any(|premise| match premise {
         Premise::Assert(Proposition::Concept(query))
         | Premise::Unless(Negation(Proposition::Concept(query))) => query
@@ -431,6 +439,9 @@ fn compile_rule_as<T: Compile>(
     // `DeductiveRule::canonical_spelling`), and runs as it was written.
     // The checks the spelling makes of the rule as such, before it is
     // deferred: a rule whose spelling waits is refused as any other.
+    if let Some(field) = stray {
+        return Err(TypeError::UnknownField { field });
+    }
     canonical::reserved(&conclusion)?;
     if spelling == Spelling::Deferred {
         return Ok(T::from_analysis(analysis));

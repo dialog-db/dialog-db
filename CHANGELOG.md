@@ -35,8 +35,14 @@ What this changes for you:
 - A stored body binds only its concept's entity, its fields and the
   variable layers they read. A body an earlier release stored with
   another binding is read without it.
+- New: `TypeError::UnknownField`. A premise an author writes that binds
+  a name its concept does not have (a misspelled field) is refused with
+  it, where it compiled before with the binding carried and reading
+  nothing. One whose misspelled variable the head reads is refused as
+  before, with `TypeError::UnboundVariable`.
 - Under `unless`, an optional field bound to a variable used once
-  compiles, as a blank there does. On a required field it is still
+  compiles, as a blank there does, and tests what the concept without
+  the field tests: its required fields. On a required field it is still
   refused (`TypeError::RequiredBindings`).
 
 Why: a field name, or a name nothing reads, should not make another

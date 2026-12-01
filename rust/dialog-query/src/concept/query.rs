@@ -21,6 +21,7 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan};
+use crate::rule::body;
 use crate::rule::deductive::DeductiveRule;
 use crate::schema::CONCEPT_OVERHEAD;
 use crate::selection::{Selection, Standing};
@@ -300,6 +301,12 @@ impl<'de> Deserialize<'de> for ConceptQuery {
         let raw = ConceptQueryIn::deserialize(deserializer)?;
         let mut terms = Parameters::new();
         for (name, Buffered(value)) in raw.terms {
+            // A body an earlier release wrote may bind a name its concept
+            // does not have (see `body::reading_earlier`): it reads nothing,
+            // and is read as absent. An author's premise is refused for one.
+            if body::reading_earlier() && !raw.assert.binds(&name) {
+                continue;
+            }
             let collection = raw.assert.collections().any(|(field, _)| field == name);
             // An entry object carries `the`/`is` and no `?`, and is
             // empty when both are blank, which are left out; anything
@@ -1330,36 +1337,21 @@ impl ConceptQuery {
         self.narrowed_by(&BTreeSet::new())
     }
 
+    /// A name this query binds that its concept does not have: not its
+    /// entity, a field, a field's key or a layer a field reads. An
+    /// author's misspelled field.
+    pub(crate) fn stray(&self) -> Option<&str> {
+        self.terms
+            .keys()
+            .map(String::as_str)
+            .find(|name| !self.predicate.binds(name))
+    }
+
     /// [`Self::narrowed`], with an optional field bound to a variable in
     /// `once` dropped too: a variable the rule reads nowhere else binds
     /// nothing, and an optional field bound to it reads present or
     /// absent, so it decides no more than a blank there does.
     pub(crate) fn narrowed_by(mut self, once: &BTreeSet<String>) -> Self {
-        // A binding of a name the concept does not have (not its entity,
-        // a field, a field's key or a layer a field reads) reads nothing:
-        // a body an earlier release stored keeps the binding of a field
-        // its narrowing dropped.
-        let predicate = &self.predicate;
-        let known = |name: &str| {
-            name == "this"
-                || predicate.with().iter().any(|(field, descriptor)| {
-                    field == name
-                        || (matches!(descriptor.the(), The::Collection { .. })
-                            && The::is_key_operand(name, field))
-                        || descriptor.descriptor().layer().and_then(Term::name) == Some(name)
-                })
-        };
-        if self.terms.keys().any(|name| !known(name)) {
-            let strays: Vec<String> = self
-                .terms
-                .keys()
-                .filter(|name| !known(name))
-                .cloned()
-                .collect();
-            for name in &strays {
-                self.terms.remove(name);
-            }
-        }
         if self.predicate.attribute_field().is_some() {
             return self;
         }
