@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A comparison with a constant narrows the scan of a concept's field
 
+[#924](https://github.com/dialog-db/dialog-db/pull/924)
+
 A rule that reads a concept and compares one of its fields with a
 constant, such as `segment { number }` over `message` with
 `?number >= 150` and `?number < 170`, read every row of every attribute
@@ -59,6 +61,58 @@ What this changes for you:
 Why: a window of a sorted list paid for every row of the list to show the
 rows of one window. A window over an `integer:` position with bounds of
 zero or more still does, until a range can span number types.
+
+### A standing fold can keep records collected by another fold
+
+A fold can project its group and aggregate fields into one composite
+value, and another fold can collect those values into a nested answer.
+A fold can collect a group's distinct values as a list.
+
+What this changes for you:
+
+- `Fold::with_projection` builds a record from a fold's row, and that
+  fold can be the input of an outer `Fold`. It refuses, when the fold is
+  built, a field the fold already binds
+  (`TypeError::ProjectionField`), a pattern naming a variable the fold's
+  rows do not bind, or a blank (`TypeError::ProjectionVariable`), and a
+  pattern naming an aggregate with no identity, `min`, `max`, `avg`,
+  `last` or `top`, over a variable the groups query does not bind
+  (`TypeError::ProjectionWithoutIdentity`): a group with no inputs has
+  no value for it, and would drop out of the fold that collects the
+  projection. Over a variable the groups query binds, such an aggregate
+  carries a scalar of the group, as `min(?title)` carries a to-do's
+  title, present also for a to-do with no inputs. A group whose grouping
+  field the pattern names is absent has the projection absent, and the
+  other groups fold as before.
+- `Application::binds` says which variables a query's rows bind, where
+  the query can say: attribute, concept and premise queries and folds
+  do. A fold over a groups query that cannot say refuses every
+  aggregate with no identity in a projection.
+- `Branch::subscribe_nested_fold` and `Stack::nested_fold_subscription`
+  take one nested fold of any depth and keep every level standing: each
+  level is a standing fold over the level below, so a commit is folded
+  again in memory at each level it reaches and no level is evaluated
+  again whole. The levels come from the fold's type through the
+  `Standing` trait, which attribute and concept queries and folds
+  implement; a query type of another crate stands as a plain query by
+  implementing it with `type Standing = Subscription<Self>`. The Stack
+  form reads the stack's layers, as `Stack::fold_subscription` does; the
+  Branch form reads the branch. `NestedFoldSubscription<G, Q>` names the
+  subscription of a fold whose groups are `G` and whose inputs are `Q`.
+- `Aggregator::Distinct` folds a group to the list of its present
+  values, each once by identity as `count-distinct` counts them: the
+  natural 3 and the float 3.0 are listed once, as the natural. No rule's
+  `reduce` spells it. It has no running value, so a standing fold builds
+  it again from the group's rows when a row of the group moves. The copy
+  on the notation branch compares values by their dag-cbor bytes and
+  lists 3 and 3.0 apart; it is replaced by this one when that branch
+  merges main.
+- `Aggregator::has_identity` says whether a fold gives a value over a
+  group with no inputs.
+- `TypeError` has three new variants.
+
+Why: a notebook can collect to-do records, each with its own collection
+of tags, with the same engine operations for a select and a subscription.
 
 ### Every rule that compiles is stored, and `this()` and `encode()` are total
 
