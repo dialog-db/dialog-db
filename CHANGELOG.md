@@ -14,6 +14,58 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule binding an optional field to a variable used once is stored as the rule it is
+
+#893 spelled a body variable used once as a blank in a rule's identity,
+and the body stores that spelling. A concept premise drops an optional
+field it binds to a blank, so a premise binding an optional field to a
+variable nothing else reads was stored as a body that decoded to another
+rule: the rule without the field, under another identity. A commit
+refused such a rule as forged (#903), and `Branch::upgrade_rules`
+refused to reinstall one an earlier release stored. Such a variable now
+keeps its name in the identity and the body, as it did before #893, so
+the body decodes to the rule it was stored as.
+
+What this changes for you:
+
+- A rule whose premise binds an optional field to a variable used once
+  can be asserted in a transaction again, and `upgrade_rules`
+  reinstalls the 0.5.0 bodies of such rules instead of failing.
+- Such a rule has the identity it had before #893, and moves from the
+  one #893 gave it. A variable used once on a required field, or on no
+  field of a concept, is still a blank.
+- What such a premise means is unchanged, and is now decided: binding an
+  optional field to a variable means present or absent, as in 0.5.0.
+  A rule says presence with a required field or an attribute premise.
+
+Why: a stored body must decode to the rule stored under its identity,
+and #893 is correct only where a blank means what the variable meant.
+On an optional field a blank drops the field from the premise.
+
+#### Compatibility and migration
+
+- 0.5.0 stored such a rule with the variable named, under an entity
+  this release does not give it. All three rules of this shape in
+  `optional_field_tests`, and a rule of the same concept whose head
+  reads the variable again, moved after 0.5.0, before #893, and are
+  reinstalled by `Branch::upgrade_rules` under the identity this
+  release gives them, which is the one `main` gave them before #893.
+  Before this fix that upgrade failed: its commit refused the body it
+  wrote as forged.
+- A build between #893 (b5f0eb7) and #903 (771eb9a) could store such a
+  rule by a transaction, and any build since #893 can hold one that
+  arrived by pull. Its body blanks the variable. Here it is no rule
+  until upgraded, as on those builds since #903, and derives nothing.
+  `upgrade_rules` reinstalls it as the rule its body decodes to, the
+  rule without the field, under that rule's identity. It derives the
+  same rows, since a premise binding an optional field means present or
+  absent, but it is not the entity this release gives the rule as
+  written, so a replica that installs the rule again holds both, each
+  deriving the same facts.
+- This release writes such a body in format 4 or 5, which 0.5.0 does
+  not read, as for every rule it writes. Inside the format, the premise
+  has the shape 0.5.0 wrote: the field in `with`, the variable named.
+
 ### Every rule that compiles is stored, and `this()` and `encode()` are total
 
 A premise that reads an attribute directly (`AttributeQuery`, an

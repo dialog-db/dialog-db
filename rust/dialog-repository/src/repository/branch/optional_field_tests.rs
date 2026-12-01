@@ -1,11 +1,12 @@
 //! A rule whose premise binds one of its concept's optional fields to a
 //! variable is stored as the rule it is: installed here, and upgraded
-//! from the body 0.5.0 stored. Run on the volatile and the filesystem
-//! providers.
+//! from the bodies 0.5.0 and the builds since #893 stored. Run on the
+//! volatile and the filesystem providers.
 //!
 //! The stored rules are those 0.5.0 installed
-//! (`transaction/fixtures/v0.5.0-optional.json`), landed as a replica
-//! that ran that release holds them.
+//! (`transaction/fixtures/v0.5.0-optional.json`) and those `main` at
+//! 853c04c installed (`transaction/fixtures/main-853c04c-optional.json`),
+//! landed as a replica that ran either holds them.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -30,9 +31,21 @@ use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
 use crate::{Branch, Repository};
 
-fn fixture() -> Json {
-    serde_json::from_str(include_str!("transaction/fixtures/v0.5.0-optional.json"))
-        .expect("the fixture parses")
+/// The build that stored a fixture.
+#[derive(Clone, Copy)]
+enum Build {
+    /// 0.5.0, which named the variable.
+    Release,
+    /// `main` at 853c04c, after #893, which blanked it.
+    Since893,
+}
+
+fn fixture(build: Build) -> Json {
+    let text = match build {
+        Build::Release => include_str!("transaction/fixtures/v0.5.0-optional.json"),
+        Build::Since893 => include_str!("transaction/fixtures/main-853c04c-optional.json"),
+    };
+    serde_json::from_str(text).expect("the fixture parses")
 }
 
 fn unhex(text: &str) -> Vec<u8> {
@@ -55,9 +68,9 @@ fn value(json: &Json) -> Value {
     panic!("not a captured value: {json}")
 }
 
-/// The facts 0.5.0 wrote to install the rule named `name`.
-fn installed_by_release(name: &str) -> Vec<AttributeStatement> {
-    fixture()["rules"][name]["facts"]
+/// The facts `build` wrote to install the rule named `name`.
+fn installed_by(build: Build, name: &str) -> Vec<AttributeStatement> {
+    fixture(build)["rules"][name]["facts"]
         .as_array()
         .expect("captured facts")
         .iter()
@@ -81,9 +94,9 @@ fn installed_by_release(name: &str) -> Vec<AttributeStatement> {
         .collect()
 }
 
-/// The entity 0.5.0 stored the rule named `name` under.
-fn stored_by_release(name: &str) -> Entity {
-    fixture()["rules"][name]["entity"]
+/// The entity `build` stored the rule named `name` under.
+fn stored_by(build: Build, name: &str) -> Entity {
+    fixture(build)["rules"][name]["entity"]
         .as_str()
         .expect("captured")
         .parse()
@@ -278,7 +291,7 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         "optional_bound_again",
         "optional_bound_once_induced",
     ] {
-        for fact in installed_by_release(name) {
+        for fact in installed_by(Build::Release, name) {
             fact.assert(&mut changes);
         }
     }
@@ -304,7 +317,7 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         ),
     ];
     for (name, identity, encoding) in expected {
-        let release = stored_by_release(name);
+        let release = stored_by(Build::Release, name);
         if release == identity {
             assert!(
                 upgraded.rewritten.contains(&identity),
@@ -334,6 +347,146 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     let again = branch.upgrade_rules().perform(session).await?;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
+    Ok(())
+}
+
+/// The bodies a build between #893 and this fix stored for rules binding
+/// an optional field once, which blank the variable, landed as a replica
+/// on that build holds them. Such a body is no rule here until it is
+/// upgraded: it decodes to the rule without the field, which is not the
+/// rule stored under its entity, so nothing derives through it. The
+/// upgrade reinstalls it as that rule, under that rule's identity, and
+/// it derives what the rule it was written from derives, for every
+/// account. That identity is not the one this release gives the rule as
+/// written, which keeps the field: the variable's name is gone from the
+/// body, so the upgrade cannot tell it from a blank.
+async fn since_893_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    seed(&branch, session).await?;
+    let mut changes = Changes::new();
+    let mut bodies = Vec::new();
+    for (name, written) in [
+        ("optional_bound_once", bound_once()?.this()),
+        ("optional_bound_once_induced", bound_once_induced()?.this()),
+    ] {
+        for fact in installed_by(Build::Since893, name) {
+            if fact.the.to_string() == "dialog.rule/source"
+                && let Value::Bytes(body) = &fact.is
+            {
+                bodies.push((
+                    name,
+                    stored_by(Build::Since893, name),
+                    body.clone(),
+                    written.clone(),
+                ));
+            }
+            fact.assert(&mut changes);
+        }
+    }
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    assert_eq!(
+        viewed(&repo, session).await?,
+        Vec::<Value>::new(),
+        "before the upgrade the body is no rule here, and derives nothing"
+    );
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    for (name, stored, body, written) in bodies {
+        let read = match name {
+            "optional_bound_once" => DeductiveRule::decode(&body).map(|rule| rule.this()),
+            _ => InductiveRule::decode(&body).map(|rule| rule.this()),
+        }
+        .map_err(anyhow::Error::msg)?;
+        assert_ne!(
+            read, stored,
+            "{name}: the body is not the rule stored under its entity"
+        );
+        assert_ne!(
+            read, written,
+            "{name}: nor the rule as written, which keeps the field"
+        );
+        assert!(
+            upgraded.reinstalled.contains(&(stored, read.clone())),
+            "{name}: reinstalled as the rule its body decodes to: {upgraded:?}"
+        );
+        let reinstalled = stored_body(&repo, session, &read).await?;
+        let stored_as = match name {
+            "optional_bound_once" => DeductiveRule::decode(&reinstalled)
+                .map_err(anyhow::Error::msg)?
+                .stored_as(&read),
+            _ => InductiveRule::decode(&reinstalled)
+                .map_err(anyhow::Error::msg)?
+                .stored_as(&read),
+        };
+        assert!(stored_as, "{name}: its body reads back under its identity");
+    }
+    assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
+    assert_eq!(
+        viewed(&repo, session).await?,
+        vec![text("alice"), text("bob")],
+        "the upgraded rule derives for every account"
+    );
+
+    let branch = repo.branch("main").load().perform(session).await?;
+    let again = branch.upgrade_rules().perform(session).await?;
+    assert!(again.reinstalled.is_empty(), "{again:?}");
+    assert!(again.rewritten.is_empty(), "{again:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_upgrades_a_rule_a_build_since_893_stored_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    since_893_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_upgrades_a_rule_a_build_since_893_stored_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_upgrades_a_rule_a_build_since_893_stored_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    since_893_scenario(&session, &peer).await
+}
+
+/// The identities this release gives the rules 0.5.0 stored. None is the
+/// entity 0.5.0 stored it under, the rule that reads its variable again
+/// included, which this defect never touched: each rule is reinstalled by
+/// `upgrade_rules`, whatever field it binds.
+#[dialog_common::test]
+fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does() -> Result<()> {
+    let identities = [
+        (
+            "optional_bound_once",
+            bound_once()?.this(),
+            "rule:9o1281MJXNKyyuPDcv7AvvaDGiE2RmSPpdedha2PtTPH",
+        ),
+        (
+            "optional_bound_again",
+            bound_again()?.this(),
+            "rule:73sYkf7LYWTPtUAsdzLjJjM6UTCuipd8K4KfYq1kku2c",
+        ),
+        (
+            "optional_bound_once_induced",
+            bound_once_induced()?.this(),
+            "rule:9yunJ7Kosmz1W7fUW9froidnXbjQ5L7avqKDK3HYE9cn",
+        ),
+    ];
+    for (name, identity, pinned) in identities {
+        assert_eq!(identity.to_string(), pinned, "{name}: its identity here");
+        assert_ne!(
+            identity,
+            stored_by(Build::Release, name),
+            "{name}: not the entity 0.5.0 stored it under"
+        );
+    }
     Ok(())
 }
 
