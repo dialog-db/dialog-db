@@ -22,6 +22,16 @@
 //!
 //! Without it, a view whose head says `display: :ui`, or no display, is
 //! refused where it is defined, as `Error::Unchecked("ui")`.
+//!
+//! # What the page must not load
+//!
+//! The policy refuses an attribute by its name's shape, so no script
+//! library's directive syntax (`hx-get`, `x-data`, `v-on:click`,
+//! `@click`) reaches a page. It cannot refuse a `data-…` name, which
+//! views write for data. Do not load a library that reads `data-`
+//! attributes as code (htmx, which reads `data-hx-…`; Knockout, which
+//! reads `data-bind`) on a page that mounts views: a row's values written
+//! into such an attribute would run.
 
 use std::collections::{BTreeMap, BTreeSet};
 
