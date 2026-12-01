@@ -29,7 +29,7 @@ Each line is decided in [views](views.md) or its
    the fields it is grouped by; the scalars it shows are its holes. Rows
    are ordered by key.
 3. **The mount layer.** `dialog_notation::view::mount` turns level
-   changes into `Edit::{Clear, Insert, Set, Move, Remove}`. An edit
+   changes into `Edit::{Insert, Set, Move, Remove}`. An edit
    carries the values of holes, not rendered markup. A retraction and an
    assertion of one key in what one poll delivers is a `Move`, across
    parents too.
@@ -38,10 +38,13 @@ Each line is decided in [views](views.md) or its
    neither HTML nor the DOM, and the mount layer does not change for it.
 5. **Freshness.** A subscription is identified by the hash of its query
    and counts its broadcasts from 0. A consumer that misses one asks for
-   a snapshot. A snapshot may arrive at any time and resets the mount.
+   a snapshot. A snapshot of a chain may arrive at any time; the mount
+   diffs it against what it holds of that chain.
 6. **Chains.** Sibling repeats under one parent are separate
-   subscriptions. What one poll delivers on all of them is applied
-   together, so a row that moves between sibling repeats stays a `Move`.
+   subscriptions, each a `Chain` named by its query hash, which says
+   which chain it hangs under and how many leading keys they share. What
+   one poll delivers on all of them is a `Frame`, applied together or not
+   at all, so a row that moves between sibling repeats stays a `Move`.
 7. **Events.** The renderer writes an event on the `view:` channel, and a
    rule maps it to a command on the `control:` channel. The renderer
    never writes application state itself.
@@ -87,8 +90,8 @@ layer.
 
 ## What moves under it
 
-- The mount layer's input is still changing: how what one poll delivers is
-  framed, and how a chain says where it hangs. Write against
+- The mount layer's input changed on 2026-12-01 (chains and frames) and may
+  change again. Write against
   `view::mount`'s types and nothing behind them.
 - What produces level changes is being swapped, from an adapter over the
   notation's view maintainer to one nested fold per chain
