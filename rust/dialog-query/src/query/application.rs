@@ -165,6 +165,15 @@ pub trait Application: Clone + ConditionalSend + 'static {
         None
     }
 
+    /// The variables every row of this query binds, present or absent,
+    /// when the query can say: what a [`Fold`](crate::Fold) needs to
+    /// know, when it is built, of the query whose rows are its groups.
+    /// The default is `None`: the query does not say, and a fold over it
+    /// assumes it binds nothing it needs.
+    fn binds(&self) -> Option<Vec<&str>> {
+        None
+    }
+
     /// The concept this query applies, when it is a concept query.
     /// Incremental maintainers use it to resolve the rule set and
     /// decide whether per-entity restriction is sound (every rule
