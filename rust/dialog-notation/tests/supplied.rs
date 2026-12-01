@@ -386,8 +386,8 @@ async fn it_gathers_what_read_reads_of_a_text() -> Result<()> {
     assert_eq!(
         places,
         vec![
-            "(cell/all x:1 is: {: 0 : 1})".to_string(),
-            "(cell/all x:2 is: {: 0})".to_string(),
+            "(cell/all x:1 is: #{0 1})".to_string(),
+            "(cell/all x:2 is: #{0})".to_string(),
         ]
     );
     Ok(())

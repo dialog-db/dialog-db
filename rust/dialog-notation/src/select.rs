@@ -93,13 +93,13 @@ pub fn is_set(tree: &Syntax) -> bool {
     }
 }
 
-/// The empty set, `{:}`: a set whose one member is blank. No set of
+/// The empty set, `#{}`: a set whose one member is blank. No set of
 /// values has a blank member, so the tree says no member.
 pub fn empty_set() -> Syntax {
     Syntax::Map(vec![(Syntax::Reference(String::new()), Syntax::Blank)])
 }
 
-/// Whether a tree is the empty set, `{:}`.
+/// Whether a tree is the empty set, `#{}`.
 pub fn is_empty_set(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Map(entries) if matches!(
         entries.as_slice(),
@@ -118,7 +118,7 @@ pub fn entries_of(tree: &Syntax) -> Option<&[(Syntax, Syntax)]> {
 }
 
 /// What a collection of `entries` is: a map when `set` is not, and a
-/// set otherwise, `{:}` when it has none.
+/// set otherwise, `#{}` when it has none.
 fn collection(entries: Vec<(Syntax, Syntax)>, set: bool) -> Syntax {
     if set && entries.is_empty() {
         empty_set()

@@ -1317,7 +1317,7 @@ fn shape(
             // would be matched against one order of what is stored and
             // miss every other.
             Syntax::Map(entries) if crate::select::is_set(node) => {
-                // The empty set, `{:}`, has no member.
+                // The empty set, `#{}`, has no member.
                 let mut members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
                     Vec::new()
                 } else {

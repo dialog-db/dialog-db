@@ -283,7 +283,7 @@ pub(crate) fn read_marked(text: &str) -> (Vec<(Form, Mark)>, Tail, Vec<Misread>)
                 at = tokens.len();
                 for (index, token) in tokens.iter().enumerate().skip(start) {
                     match token.text.as_str() {
-                        "(" | "[" | "{" => depth += 1,
+                        "(" | "[" | "{" | "#{" => depth += 1,
                         ")" | "]" | "}" => depth -= 1,
                         _ => {}
                     }
@@ -364,7 +364,7 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                         text, span, after, ..
                     }) if span.end.line == start.line
                         && after.is_none()
-                        && !matches!(text.as_str(), "(" | "[" | "{")
+                        && !matches!(text.as_str(), "(" | "[" | "{" | "#{")
                         && label(text).is_none() =>
                     {
                         *after = Some(comment);
@@ -376,6 +376,22 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
             '(' | ')' | '[' | ']' | '{' | '}' | '\'' => {
                 take(&mut chars, &mut here);
                 next.to_string()
+            }
+            // `#{` opens a set, as edn writes one. Any other `#` is read
+            // as the start of a word, which the reader refuses.
+            '#' => {
+                take(&mut chars, &mut here);
+                if chars.peek() == Some(&'{') {
+                    take(&mut chars, &mut here);
+                } else {
+                    while chars
+                        .peek()
+                        .is_some_and(|&c| !c.is_whitespace() && !"()[]{};\"".contains(c))
+                    {
+                        take(&mut chars, &mut here);
+                    }
+                }
+                String::new()
             }
             // A text may span lines, as written: its newlines are kept.
             // `\"` is a quote and `\\` a backslash, as in a Clojure
@@ -576,30 +592,26 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                 // A struct's key is a name spelled as a keyword,
                 // `{:of ?t :list ?l}`: a call's labels are its keys, and
                 // `(todo ?t list: ?l)` is sugar for that struct.
-                // The empty label, `:` alone, is the key of a member of a
-                // set: a set is a map with no names, `{: "errand" : "home"}`.
+                // The empty label, `:` alone, was a set's spelling, a map
+                // with no names; a set is written `#{"errand" "home"}`.
                 let named = match (label(&next.text), next.text.strip_prefix(':')) {
                     (Some(name), _) if !name.is_empty() => {
                         return Err((former_key(name), next.span));
                     }
-                    (Some(_), _) | (None, Some("")) => Some(""),
+                    // The spelling a set had, a map with no names.
+                    (Some(_), _) | (None, Some("")) => {
+                        return Err((
+                            Error::Read(
+                                "a map with no names: a set is written `#{1 2}`, as edn writes \
+                                 one, and the empty set `#{}`"
+                                    .into(),
+                            ),
+                            next.span,
+                        ));
+                    }
                     (None, Some(name)) => Some(name),
                     (None, None) => None,
                 };
-                // A map has names for every key or for none.
-                let unnamed = named == Some("");
-                if let Some((first, _)) = entries.first()
-                    && (first == &Form::symbol("")) != unnamed
-                {
-                    return Err((
-                        Error::Read(
-                            "a map that names some keys and not others: a set is a map with no \
-                             names, `{: 1 : 2}`, and a record names every key"
-                                .into(),
-                        ),
-                        next.span,
-                    ));
-                }
                 let key = match named {
                     Some(name) => {
                         *at += 1;
@@ -625,21 +637,6 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                 // A key the struct ends on has `_` for its value:
                 // `{:author ?who ...}` is `{:author ?who ... _}`.
                 let closes = tokens.get(*at).ok_or_else(ended)?;
-                // The empty set is `{:}`, a set whose one member is
-                // blank. A blank is no member of a set otherwise.
-                let blank_member = || {
-                    Error::Read(
-                        "a blank member of a set: a set's members are values, and the empty set \
-                         is written `{:}`"
-                            .into(),
-                    )
-                };
-                if unnamed && closes.text == "}" && !entries.is_empty() {
-                    return Err((blank_member(), closes.span));
-                }
-                if unnamed && closes.text == "_" {
-                    return Err((blank_member(), closes.span));
-                }
                 if closes.text == "}" {
                     mark.parts.push(Mark {
                         span: Span {
@@ -705,6 +702,61 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
             close(&mut mark, at);
             Form::application(head, parts)
         }
+        // A set, `#{1 2}`: a map whose keys are each the empty label,
+        // and the empty set `#{}` one of a blank member, told apart from
+        // the empty map `{}`. A blank is no member of a set otherwise.
+        "#{" => {
+            let mut entries = Vec::new();
+            while tokens.get(*at).ok_or_else(ended)?.text != "}" {
+                let start = tokens[*at].span;
+                let (member, inside) = form(tokens, at, depth + 1)?;
+                if member == Form::Blank {
+                    return Err((
+                        Error::Read(
+                            "a blank member of a set: a set's members are values, and the \
+                             empty set is written `#{}`"
+                                .into(),
+                        ),
+                        start,
+                    ));
+                }
+                mark.parts.push(Mark {
+                    span: Span {
+                        start: start.start,
+                        end: start.start,
+                    },
+                    implied: true,
+                    ..Mark::default()
+                });
+                mark.parts.push(inside);
+                entries.push((Form::symbol(""), member));
+            }
+            if entries.is_empty() {
+                let closes = tokens[*at].span;
+                for _ in 0..2 {
+                    mark.parts.push(Mark {
+                        span: Span {
+                            start: closes.start,
+                            end: closes.start,
+                        },
+                        implied: true,
+                        ..Mark::default()
+                    });
+                }
+                entries.push((Form::symbol(""), Form::Blank));
+            }
+            close(&mut mark, at);
+            Form::Map(entries)
+        }
+        other if other.starts_with('#') => {
+            return Err((
+                Error::Read(format!(
+                    "`{other}`: a `#` is read only where it opens a set, `#{{1 2}}`; edn's other \
+                     dispatches, a discard `#_` or a tagged element, are not read"
+                )),
+                token.span,
+            ));
+        }
         closer @ (")" | "]" | "}") => {
             return Err((
                 Error::Read(format!("a `{closer}` that closes nothing")),
@@ -743,7 +795,20 @@ impl Display for Form {
             }
             Form::Map(entries) if matches!(entries.as_slice(), [(key, Form::Blank)] if key.label() == Some("")) =>
             {
-                write!(f, "{{:}}")
+                write!(f, "#{{}}")
+            }
+            Form::Map(entries)
+                if !entries.is_empty()
+                    && entries.iter().all(|(key, _)| key.label() == Some("")) =>
+            {
+                write!(f, "#{{")?;
+                for (at, (_, member)) in entries.iter().enumerate() {
+                    if at > 0 {
+                        write!(f, " ")?;
+                    }
+                    write!(f, "{member}")?;
+                }
+                write!(f, "}}")
             }
             Form::Map(entries) => {
                 write!(f, "{{")?;

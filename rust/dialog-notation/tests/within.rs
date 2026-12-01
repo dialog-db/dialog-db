@@ -103,9 +103,9 @@ async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
         )
         .await?,
         vec![
-            r#"(nb/outline nb:1 is: {:title "Field notes" :blocks {: block:a : block:b}})"#,
-            r#"(nb/outline nb:2 is: {:title "Shared" :blocks {: block:a}})"#,
-            r#"(nb/outline nb:3 is: {:title "Untitled" :blocks {:}})"#,
+            r#"(nb/outline nb:1 is: {:title "Field notes" :blocks #{block:a block:b}})"#,
+            r#"(nb/outline nb:2 is: {:title "Shared" :blocks #{block:a}})"#,
+            r#"(nb/outline nb:3 is: {:title "Untitled" :blocks #{}})"#,
         ]
     );
     Ok(())

@@ -87,7 +87,7 @@ impl Printer<'_> {
                 self.here.column += 1;
             }
         }
-        self.tight = matches!(text, "(" | "[" | "{");
+        self.tight = matches!(text, "(" | "[" | "{" | "#{");
         self.commented = false;
     }
 
@@ -213,6 +213,27 @@ impl Printer<'_> {
                 }
                 self.closing(closing, &mut 0, None);
                 self.token(end, "]");
+            }
+            // A set, every key the empty label: `#{1 2}`, and the empty
+            // set, one blank member, `#{}`.
+            Syntax::Map(entries)
+                if !entries.is_empty()
+                    && entries
+                        .iter()
+                        .all(|(key, _)| key.form().label() == Some("")) =>
+            {
+                self.token(start, "#{");
+                let empty = matches!(entries.as_slice(), [(_, Syntax::Blank)]);
+                for (at, (_, member)) in entries.iter().enumerate() {
+                    if empty {
+                        break;
+                    }
+                    path.push(Segment::Value(at));
+                    self.node(member, path, false);
+                    path.pop();
+                }
+                self.closing(closing, &mut 0, None);
+                self.token(end, "}");
             }
             Syntax::Map(entries) => {
                 self.token(start, "{");

@@ -189,7 +189,7 @@
 //! assert_eq!(
 //!     answers,
 //!     [
-//!         r#"(item/titles is: {: "other" : "same"})"#,
+//!         r#"(item/titles is: #{"other" "same"})"#,
 //!         "(item/size is: {:titles 2})",
 //!         "(item/count is: {:items 3})",
 //!     ]

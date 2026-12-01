@@ -664,7 +664,7 @@ async fn it_threads_an_asked_head_parameter_through_a_collecting_read() -> Resul
             "(select (todo/items list:1 is: ?all display: :tui))"
         )
         .await?,
-        vec![r#"(todo/items list:1 display: :tui is: {:rows {: {:tui "Bread"} : {:tui "Milk"}}})"#]
+        vec![r#"(todo/items list:1 display: :tui is: {:rows #{{:tui "Bread"} {:tui "Milk"}}})"#]
     );
     let unbound = notebook
         .submit("(select (todo/items list:1 is: ?all))")
