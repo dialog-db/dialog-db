@@ -5,7 +5,8 @@ what was read, probed and measured is the [journal](ivm-audit/journal.md).
 The audit is [`ivm-audit/audit.md`](ivm-audit/audit.md); the first gap
 closed, a premise query, is [`ivm-audit/premise-query.md`](ivm-audit/premise-query.md)
 (on `perf/premise-query-maintained`, merged into this branch); the frame
-budget is [`ivm-audit/frame-budget.md`](ivm-audit/frame-budget.md).
+budget is [`ivm-audit/frame-budget.md`](ivm-audit/frame-budget.md); DBSP
+reassessed against both is [`ivm-audit/dbsp-reassessment.md`](ivm-audit/dbsp-reassessment.md).
 
 ## The question
 

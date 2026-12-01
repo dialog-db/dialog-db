@@ -249,6 +249,29 @@ three quarters of the poll is the cover-scoped tree diff (1.6–1.8 M); a
 **Decision.** The bar is met. The three costs to remove, and how, are in
 frame-budget.md; nothing was tuned.
 
+## 2026-12-01: DBSP, reassessed against the audit
+
+**Question.** Should the engine move to DBSP, or to a hybrid of top-down
+hydration and per-operator deltas, given what the audit and the frame
+budget found?
+
+**Method.** Reading: the audit, the frame budget, the earlier decision
+(`notes/incremental-subscriptions.md`, `notes/dbsp.md`), what changed since
+(#916, #901, `feat/nested-fold-levels`, the range and per-entry commits on
+`sapling`), the `window-*` perf baselines, and the DBSP paper, Feldera docs,
+Zero's `zql/src/ivm` source and datalogui. No new measurement.
+
+**Results.** In [dbsp-reassessment.md](dbsp-reassessment.md). The engine
+already is the hybrid minus rows-not-heads for joins, and already holds
+operator state for folds and recursion. The one shape known to miss the
+frame is a window whose bound is a fact (`window-joined`: 240,410 rows
+read, 3.88 G instructions per move at 30,000 messages), which a store
+index plus a pushed bound closes without a circuit.
+
+**Decision.** Stay and close the gaps; DBSP's algebra as the specification
+of each delta. Not final until fan-out, many-views and window/recursion
+are measured (section 5 there).
+
 ## How to reproduce
 
 ```
