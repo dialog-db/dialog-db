@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A record built in a rule leaves out an absent optional member
 
+[#957](https://github.com/dialog-db/dialog-db/pull/957).
+
 A rule that builds a record of a variable an optional field binds, such
 as `card == {name: ?name, retired: ?retired}` over a concept whose
 `retired-at` is optional, concludes for an entity without that field a
