@@ -1,7 +1,7 @@
 # Event bindings: what a page sends back
 
 **Phase: Deciding.** The maintainer decided the form of the mapping
-(§1). The coordinator's rulings are recorded below as theirs, and the
+(§1): inline. The event key's spelling (§1a) is his lean, not final. The coordinator's rulings are recorded below as theirs, and the
 maintainer can overturn each one; the last section lists what is open. The closed set of reads is built
 (`readable` in `view/markup.rs`); the rest is not.
 
@@ -74,95 +74,95 @@ Tonk's reasons:
 
 ## Approach
 
-### 1. Where the mapping is written: a named event declaration (decided)
+### 1. Where the mapping is written: inline, in the template (decided)
 
-**Decided by the maintainer, 2026-12-02:** "I think reusable events
-concepts make sense to me". The notation gains a named event
-declaration, as tonk's `event!:` is. A template binds an event by
-naming the declaration and the command.
+The maintainer, in order, on 2026-12-02 (via the coordinator):
 
-**The form.** An event is declared like a concept: a head that names it
-and the display it is for, then what it reads.
+1. "I think reusable events concepts make sense to me." This note then
+   designed a named event declaration.
+2. Having seen the inline form and two named variants side by side: "I
+   think inline version reads better to me although I would not go with
+   :on/edit :on/change and instead use whichever spelling hiccup uses. I
+   don't like :post though, if anything I'd call it :assert."
 
-```clojure
-; Submitting the add-item form: the title is the form's named control.
-(event (on/add-item display: :html type: "submit" prevent-default: true)
-  (reads title: .currentTarget.elements.title.value))
-
-; The terminal's own, against the same command.
-(event (on/add-item display: :tui type: "activate")
-  (reads title: .value))
-```
-
-- **The head.**
-  - The event's name, `on/<name>`.
-  - `display:`, the renderer it is for.
-  - `type:`, the platform event. It defaults to `<name>`.
-  - `prevent-default:` and `stop-propagation:`, each `false` unless
-    said.
-- **`(reads field: path …)`** maps command fields to what the platform
-  gives. It holds paths only, read under the display's policy (§2).
-- **Resolution.** A declaration is stored and resolved like the others,
-  by its name and the display of the template that names it. Two
-  declarations of one name for two displays are two declarations: the
-  renderer's display picks exactly one, so it is never a union. A name
-  with no declaration for the template's display is refused at
-  definition.
-
-**The binding.** A template keeps today's spelling, with the attribute
-naming the event and the value naming the command:
+So the second stands. The binding is written inline on the element,
+paths included, and checked against the closed set (§2) when the view is
+defined, as built. A binding with options wraps the command under
+`:assert`:
 
 ```clojure
-[:form {:on/add-item (todo/add list: ?l)} …]
+[:form {EVENT-KEY {:assert (todo/add list: ?l title: .currentTarget.elements.title.value)
+                   :prevent-default true}}
+  …]
+[:button {EVENT-KEY (todo/toggle todo: ?t)} "Done"]
 ```
 
-The binding's terms give only what the row and the view know: row
-variables and literals. The declaration's `reads` give what the event
-knows. A field that has a source in both places is refused. Together
-they must give every required field of the command and no unknown one,
-the check `expand/query.rs` `events` already makes, extended by the
-declaration's `reads`. An optional command field may have no source: as
-in tonk, the command is built without it.
+The bare command form stays wherever there are no options. `EVENT-KEY`
+is the spelling of §1a.
 
-This split is a departure from tonk. Tonk's `where:` also maps `{field}`
-to a field of the enclosing row, which only works because tonk's rows
-have fixed field names. A notation row's variables are named by each
-view's author, so a reusable declaration cannot name them. The view
-names them at the binding.
+**Named, reusable declarations are not built.** They remain a possible
+later sugar. A named declaration would be notation that expands into
+the inline binding, so it would change neither the analysis nor the
+wire. If it comes, its open question is which side names the event's
+data:
+- N1: the declaration maps reads onto command fields;
+- N2: the declaration names what the event gives, and the binding maps
+  those names to fields.
 
-**Does the inline form stay?** Recommended: no. The coordinator leans
-the same way: one way, the named one. The inline form
-`:on/click (cmd field: .detail.x)` would be sugar for an anonymous
-declaration of the template's display. It does not cost nothing:
-- **DOM paths come back into templates**, so a template is no longer
-  domain-shaped. That is the property named declarations exist for.
-- **The closed set is checked in two places**, in templates and in
-  declarations.
-- **A reader has two forms to learn for one thing.**
+N1 makes every command bound to one declaration share field names. N2
+needs a spelling for an event's name inside a binding, and the same
+names in every display's declaration.
 
-What the named form costs: a library binds `on/click` without writing
-an `(event (on/click display: :html))` of its own. So the displays ship
-plain declarations in a prelude: `on/click`, `on/change`, `on/input`,
-`on/submit` (`prevent-default: true`), and `on/toggle`, each with no
-`reads`. A binding with no event data names one of those.
+### 1a. The event key's spelling (the maintainer's lean, not final)
 
-**The closed set inside a declaration.** A declaration's paths are read
-under the policy of its `display:`. HTML's is the set in §2. A terminal
-declares its own, and the terminal's renderer gives its policy, as it
-gives the markup's (`view::policy`). The check moves from the template
-(`readable` in `markup.rs`, built) to the declaration, unchanged.
+"Whichever spelling hiccup uses" covers three conventions:
+- **Plain Hiccup** writes attributes as given: `:onclick "alert(1)"` is
+  the HTML handler attribute, a string of script.
+- **Reagent** writes `:on-click` with a function.
+- **Replicant** writes `:on {:click data}`, the handler given as data a
+  dispatcher interprets. That is what ours is.
 
-**What changes in the fixtures.** In the notebook view, `:on/blockedit
-(block/edit subject: ?n source: .detail.source notebook:
-.detail.notebook)` becomes a declaration and a binding:
-- the declaration: `(event (on/blockedit display: :html)
-  (reads source: .detail.source notebook: .detail.notebook))`;
-- the binding: `:on/blockedit (block/edit subject: ?n)`.
+**The candidate: `:onclick`.** The maintainer's lean (2026-12-02, not
+final): there is no reason for `:on-click` over `:onclick`. The policy
+need not refuse every `on…` name, only take the form we define. And
+nesting under `:on` buys nothing.
+- The event's name is what follows `on`: `:onclick` binds `click`, and
+  `:onchange` binds `change`.
+- The value must be a binding written in the template: a command form,
+  or the `{:assert … }` map. It is never a string and never a variable,
+  and this is checked at definition. A string value is refused as a
+  handler, as today.
+- The page applier never sets an `on…` attribute. A binding goes to the
+  page as a `Binding` alone (§4). A test pins that no op sets an
+  attribute whose name starts with `on`.
+- A custom event is named the same way, run together:
+  `:onblockedit`, `:onchat-scroll`. Its name is everything after `on`,
+  hyphens included.
 
-**On the wire (§4)** nothing changes. A `Binding` carries the
-declaration's `type`, options and reads. The keeper builds the command
-from the binding's row values and literals, and from the declaration's
-reads filled by `Fired`.
+**What is given up against `:on-click`.** With `:onclick`, the
+recognised spelling *is* the HTML handler attribute. A bug that let a
+binding through as an attribute, a reader or applier path that forgot
+to take it out, would put the binding's printed text into `onclick`,
+which the page runs as script. With `:on-click`, the same bug writes an
+inert attribute, since no browser reads `on-click`. The safeguards are
+the two refusals above: no string or variable values at definition,
+and no `on…` attribute ever set by the applier. They have to hold,
+because the spelling no longer fails safe.
+
+**`:on {:click …}`:** one key per element, with the events nested
+under it. The reader takes one map, and the policy has one name to
+special-case. The cost is a nesting level in every template. It buys
+nothing over `:onclick` once the two refusals hold.
+
+**The collision with the handler rule.** The attribute policy refuses
+any name whose first segment starts with `on` (`named` in
+`policy.rs`). Under `:onclick` or `:on-click`, the reader must take an
+event binding out before the attribute policy sees the element's
+attributes. The refusal of `on…` names written with a string stays, and
+a test pins it.
+
+Nothing in the reader changes until the maintainer picks. Today's
+`:on/<kind>` stays meanwhile.
 
 ### 2. What a path may read: a closed set (built)
 
@@ -253,7 +253,17 @@ holds, and problems 1 to 3 come back.
 
   Neither is ever applied.
 - **Typing event data by the field's declared type** is a step in
-  `dialog-notation`. The embedder calls it on the `Command` that
+  `dialog-notation` (built: `view::typed`). The types a plan carries are
+  the command's declaration when the view was defined. A command
+  declared again since is not written under the old type: asserting the
+  command checks each value against the declaration as it is now, and
+  refuses one of another type with nothing written
+  (`it_refuses_a_command_typed_by_a_declaration_since_replaced`). That
+  holds only for a command asserted through the notation, which is how
+  an embedder writes one. A command missing a required field is refused
+  where it is asserted, and nothing is written
+  (`it_refuses_a_command_missing_a_required_field`). Its message names
+  the command's entity, not the missing field. The embedder calls it on the `Command` that
   `fired` returns, beside whatever evaluates the command. A value that
   does not convert is refused, naming the field; a non-numeric string
   for a number field is refused, not taken as zero.
@@ -298,32 +308,34 @@ The mapping's form is no longer among the alternatives: the maintainer decided i
 1. Built: a path outside the set (`.view.localStorage.token`,
    `.target.ownerDocument.cookie`, a bare `.`, a dataset read) is
    refused at definition (`it_refuses_an_event_path_that_reaches_past_the_event`).
-2. A `Fired` for an id a `Remove` dropped is refused as `Stale`, and one
-   never issued as `Unknown`. Nothing is built either way.
-3. A `Set` keeps a node's ids. A row value the command uses that
-   changes between draw and click is carried new: the cost of kept ids,
-   pinned.
-4. A literal survives as its `Value`: a number stays a number, an
-   entity an entity.
-5. An absent row value is absent from the command, not `""`.
-6. One click through `BrowserHost` and through `WireHost` builds the
-   identical `Command`.
-7. Policy: no v3 op's events carry a command name or a row value. Row
-   values still reach the page in the attributes and text the view
-   shows, by design, and the test says so.
-8. Typing: a read that does not convert to the field's declared type is
-   refused, naming the field.
-9. Event options: `prevent-default` and `stop-propagation` reach the
-   listener from the declaration.
-10. A binding naming an event with no declaration for its display is
-    refused. So is one that gives a field both the binding and the
-    declaration give, or that leaves a required field without a source.
-    An optional field with no source is left out of the command.
+2. Built (`tests/events.rs` unless said):
+   - a `Fired` for an id a `Remove` dropped is refused as `Stale`, and
+     one never issued as `Unknown`, with nothing built either way;
+   - a `Set` keeps a node's ids, and a row value that changes between
+     draw and click is carried new, the cost of kept ids pinned;
+   - a literal survives as its `Value`;
+   - an absent row value is left out, not `""`;
+   - one click through `BrowserHost` and through `WireHost` builds the
+     identical `Command` (`tests/browser.rs`);
+   - no v3 op's events carry a command name or a row value.
+3. Built (`view::command`, `tests/view.rs`):
+   - a read that does not convert to its field's declared type is
+     refused, naming the field ("three", "3x", "2.5", "-1" for a
+     `:natural`);
+   - a literal of another type is refused at definition;
+   - a command typed by a declaration since replaced is refused where
+     it is asserted, with nothing written;
+   - so is a command missing a required field.
+4. To build once §1a is picked:
+   - the chosen event key binds and a string under it is refused;
+   - no op sets an `on…` attribute;
+   - `prevent-default` and `stop-propagation` reach the listener from
+     the `{:assert …}` form.
 
 ## Left for the maintainer
 
-1. The event declaration's syntax (§1), and whether the inline form goes
-   (recommended).
+1. The event key's spelling (§1a): `:onclick` (his lean),
+   `:on-click`, or `:on {:click …}`.
 2. The keeper builds (recommended) or the page builds, as tonk does.
 3. The rulings above: kept ids, two refusals, where typing lives, the
    applier's form and its size budget, wire version 3.

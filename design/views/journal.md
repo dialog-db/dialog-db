@@ -192,3 +192,30 @@ syntax of event options, who builds the command.
 - The maintainer: whether a call that leaves a family's constant a
   variable is a call of the family.
 - The event declaration's syntax.
+
+## 2026-12-02, Decided: inline bindings; the event key's spelling open
+
+**Asked.** The maintainer, in order, via the coordinator:
+1. "I think reusable events concepts make sense to me."
+2. Later, with the inline and two named forms side by side: "I think
+   inline version reads better to me although I would not go with
+   :on/edit :on/change and instead use whichever spelling hiccup uses. I
+   don't like :post though, if anything I'd call it :assert."
+3. His lean on the spelling: `:onclick`, with no reason for `:on-click`
+   or `:on {:click …}`. Not final.
+
+**Decided (his).** Inline bindings, with options under `:assert`. Named
+declarations are not built.
+
+**Learned.**
+- A command is not kept. What witnesses a command ran is what a rule
+  writes of it, so a "nothing written" test needs a rule and a positive
+  control.
+- Asserting a command re-checks values against its declaration as it is
+  now. So a plan's snapshot of a command's types cannot write under a
+  replaced type.
+- A command missing a required field is refused with a message naming
+  its entity, not the field.
+
+**Agenda.** The spelling, once he picks; then the reader change and its
+tests.

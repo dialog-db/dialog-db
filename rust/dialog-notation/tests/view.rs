@@ -1802,3 +1802,88 @@ async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
     );
     Ok(())
 }
+
+/// The command concept `todo/rate`, its `stars:` of the type `kind`, and
+/// what witnesses that one ran: a rule that marks the rated to-do seen.
+/// A command is not kept; what a rule writes of it is.
+fn rate_declared(kind: &str) -> String {
+    format!(
+        "(concept (todo/rate todo: ?t stars: ?s)
+           (xyz.todo.rate/todo of: ?c is: ?t as: :entity in: :control cardinality: :one)
+           (xyz.todo.rate/stars of: ?c is: ?s as: :{kind} in: :control cardinality: :one))
+         (concept (todo/seen ?t by: ?b)
+           (xyz.todo.seen/by of: ?t is: ?b as: :entity cardinality: :one))
+         (rule (assert (todo/seen ?t by: ?t)) (todo/rate todo: ?t stars: _))"
+    )
+}
+
+/// What the rated rule wrote: each to-do marked seen.
+async fn seen(notebook: &mut Notebook) -> Result<Vec<String>> {
+    Ok(notebook.submit("(select (todo/seen ?t by: ?b))").await?.0)
+}
+
+/// A plan's event reads are typed by the command as it was declared when
+/// the view was defined. A command declared again since, `stars:` now
+/// `:text`, does not take a value typed by the old declaration: asserting
+/// the command checks each value against the declaration as it is now,
+/// so a `stars: 3` that `view::typed` made of a read under `:natural` is
+/// refused, and nothing is written. That check is the notation's: an
+/// embedder asserts a fired command through it, never as facts of its
+/// own.
+#[dialog_common::test]
+async fn it_refuses_a_command_typed_by_a_declaration_since_replaced() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &rate_declared("natural")).await?;
+    notebook
+        .submit("(assert (todo/rate todo: todo:9 stars: 3))")
+        .await?;
+    assert_eq!(
+        seen(&mut notebook).await?.len(),
+        1,
+        "a command that runs is seen"
+    );
+    write(&mut notebook, &rate_declared("text")).await?;
+    let refused = notebook
+        .submit("(assert (todo/rate todo: todo:1 stars: 3))")
+        .await;
+    assert!(
+        matches!(&refused, Err(error) if format!("{error:#}").contains("3 is not text")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        seen(&mut notebook).await?.len(),
+        1,
+        "nothing more is written"
+    );
+    Ok(())
+}
+
+/// A command that a fired event builds without one of its required
+/// fields, its read absent, is refused where it is asserted, and nothing
+/// is written. The refusal names the command's entity, not the field
+/// that is missing (`a write with no premise needs its entity`): that is
+/// what it says today, and a message naming the field would be better.
+#[dialog_common::test]
+async fn it_refuses_a_command_missing_a_required_field() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &rate_declared("natural")).await?;
+    notebook
+        .submit("(assert (todo/rate todo: todo:9 stars: 3))")
+        .await?;
+    assert_eq!(
+        seen(&mut notebook).await?.len(),
+        1,
+        "a command that runs is seen"
+    );
+    let refused = notebook.submit("(assert (todo/rate todo: todo:1))").await;
+    assert!(
+        matches!(&refused, Err(error) if format!("{error:#}").contains("needs its entity")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        seen(&mut notebook).await?.len(),
+        1,
+        "nothing more is written"
+    );
+    Ok(())
+}

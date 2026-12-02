@@ -201,6 +201,21 @@ mod tests {
                 "`stars:` is declared :natural, and the event read -1",
             ),
             (
+                "natural",
+                Datum::Text("3x".into()),
+                "`stars:` is declared :natural, and the event read \"3x\"",
+            ),
+            (
+                "natural",
+                Datum::Text("2.5".into()),
+                "`stars:` is declared :natural, and the event read \"2.5\"",
+            ),
+            (
+                "natural",
+                Datum::Text("-1".into()),
+                "`stars:` is declared :natural, and the event read \"-1\"",
+            ),
+            (
                 "text",
                 Datum::Number(4.0),
                 "`stars:` is declared :text, and the event read 4",
