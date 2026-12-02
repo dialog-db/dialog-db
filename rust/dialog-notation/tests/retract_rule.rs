@@ -589,7 +589,67 @@ async fn it_refuses_to_retract_what_is_no_rule_on_a_filesystem_branch() -> Resul
     refuses_what_is_no_rule(&branch, &operator).await
 }
 
+/// A rule installed and then retracted by one peer stops on another peer
+/// that pulls each, through a provisioned S3 server: the retraction syncs
+/// between peers as between branches. The second peer derives once it
+/// pulls the rule, and nothing, with none of the rule's facts left, once
+/// it pulls the retraction.
+///
+/// Native and behind `integration-tests` only: the server is provisioned
+/// natively, and this crate declares no `web-integration-tests`, so no web
+/// run covers two peers. `it_stops_a_rule_on_a_branch_that_pulls_its_retraction`
+/// covers a pulled retraction on the web, between branches.
+#[cfg(all(not(target_arch = "wasm32"), feature = "integration-tests"))]
+#[dialog_common::test]
+async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
+    s3: dialog_remote_s3::helpers::S3Address,
+) -> Result<()> {
+    let (writer, here, subject) = support::s3::joined(&s3, None).await?;
+    let mut analyzer = installed(&here, &writer, DEDUCE).await?;
+    submit(
+        &mut analyzer,
+        &here,
+        &writer,
+        r#"(assert (todo todo:1 title: "milk"))"#,
+    )
+    .await?;
+    here.push().perform(&writer).await?;
+
+    let (reader, there, _) = support::s3::joined(&s3, Some(subject)).await?;
+    let pull = || async {
+        there
+            .pull(dialog_repository::Download::MinimalRanges)
+            .perform(&reader)
+            .await
+    };
+    pull().await?;
+    let mut theirs = Analyzer::new()?.with_policies(dialog_html::policies());
+    submit(&mut theirs, &there, &reader, CONCEPTS).await?;
+    assert_eq!(
+        loud(&mut theirs, &there, &reader).await?.len(),
+        1,
+        "the pulled rule derives on the other peer"
+    );
+
+    let rule = rule_of(&mut analyzer, &here, &writer, "derives").await?;
+    submit(&mut analyzer, &here, &writer, &format!("(retract {rule})")).await?;
+    here.push().perform(&writer).await?;
+    pull().await?;
+    assert_eq!(
+        stored(&mut theirs, &there, &reader, &rule).await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        loud(&mut theirs, &there, &reader).await?,
+        Vec::<String>::new(),
+        "and stops once the retraction is pulled"
+    );
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
+    #[cfg(feature = "integration-tests")]
+    pub mod s3;
 }
