@@ -62,8 +62,9 @@ pub struct BrowserHost {
     document: Document,
     /// What fired and was not taken yet.
     fired: Rc<RefCell<Vec<Fired>>>,
-    /// Called when something fired.
-    wake: Rc<dyn Fn()>,
+    /// Where what fires goes: into `fired`, waking the embedder, or
+    /// straight on, for a page that sends it over a wire.
+    deliver: Rc<dyn Fn(Fired)>,
     /// Whether a move uses `moveBefore` where the page has it.
     move_in_place: bool,
     /// The nodes made and not yet under the root: a row being built, and
@@ -76,6 +77,33 @@ impl BrowserHost {
     /// Use an empty element as the mount point; `wake` is called each
     /// time a bound event fires.
     pub fn new(root: Element, wake: impl Fn() + 'static) -> Result<Self, HtmlError> {
+        let fired: Rc<RefCell<Vec<Fired>>> = Rc::new(RefCell::new(Vec::new()));
+        let queue = fired.clone();
+        Self::delivering(
+            root,
+            fired,
+            Rc::new(move |one| {
+                queue.borrow_mut().push(one);
+                wake();
+            }),
+        )
+    }
+
+    /// Use an empty element as the mount point, giving what fires to
+    /// `send` as it fires: a page applier's, which sends it on.
+    #[cfg(feature = "page")]
+    pub(crate) fn sending(
+        root: Element,
+        send: impl Fn(Fired) + 'static,
+    ) -> Result<Self, HtmlError> {
+        Self::delivering(root, Rc::new(RefCell::new(Vec::new())), Rc::new(send))
+    }
+
+    fn delivering(
+        root: Element,
+        fired: Rc<RefCell<Vec<Fired>>>,
+        deliver: Rc<dyn Fn(Fired)>,
+    ) -> Result<Self, HtmlError> {
         if root.has_child_nodes() {
             return Err(HtmlError::Host("mount on a root that is not empty".into()));
         }
@@ -85,8 +113,8 @@ impl BrowserHost {
         Ok(Self {
             root,
             document,
-            fired: Rc::new(RefCell::new(Vec::new())),
-            wake: Rc::new(wake),
+            fired,
+            deliver,
             move_in_place: true,
             fresh: Vec::new(),
         })
@@ -98,6 +126,12 @@ impl BrowserHost {
     pub fn without_move_before(mut self) -> Self {
         self.move_in_place = false;
         self
+    }
+
+    /// The mount root.
+    #[cfg(feature = "page")]
+    pub(crate) fn root(&self) -> &Element {
+        &self.root
     }
 
     /// What fired since the last take, in the order it fired.
@@ -127,8 +161,7 @@ impl BrowserHost {
         }
         let listening = js_sys::Array::new();
         for binding in bindings {
-            let fired = self.fired.clone();
-            let wake = self.wake.clone();
+            let deliver = self.deliver.clone();
             let kind = binding.kind.clone();
             let listener = Closure::<dyn Fn(Event)>::new(move |event: Event| {
                 if binding.prevent_default {
@@ -142,11 +175,10 @@ impl BrowserHost {
                     .iter()
                     .map(|read| datum(&event, read))
                     .collect();
-                fired.borrow_mut().push(Fired {
+                deliver(Fired {
                     binding: binding.binding,
                     data,
                 });
-                wake();
             });
             // The page holds the listener, and lets it go when it is taken
             // off and the element is gone.

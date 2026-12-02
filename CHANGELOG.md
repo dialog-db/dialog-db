@@ -48,6 +48,12 @@ What this changes for you:
   `BrowserHost` listens itself; `take_fired()` hands out what fired, for
   `HtmlMount::fired`, as a page's `Fired` over a wire is.
 - `wire::VERSION` is 3.
+- The `page` feature builds `dialog_html::page::Page`, the page's side of
+  the wire, for wasm: `new Page(root, post)` applies a JSON array of ops
+  with `apply`, and posts each event that fires as a `Fired`, JSON. It
+  is built from `BrowserHost`, so the page runs the host's own rules.
+  Size, measured with `opt-level = "z"` and LTO: 126 KB of wasm (56 KB
+  gzipped) and 29 KB of JS glue (6 KB gzipped).
 
 Why: over a wire, a page given the command and the row's values is
 trusted to send them back unaltered. Given only an id and what to read,

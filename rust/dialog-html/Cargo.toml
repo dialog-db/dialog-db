@@ -16,6 +16,7 @@ thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+serde_json = { workspace = true, optional = true }
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
 web-sys = { workspace = true, features = ["Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlInputElement", "HtmlOptionElement", "HtmlTextAreaElement", "Node", "Selection", "Text"] }
@@ -24,6 +25,9 @@ web-sys = { workspace = true, features = ["Document", "Element", "Event", "Event
 # A host that says its operations as serializable ops, for a page that
 # draws a view kept in a worker (`wire`).
 wire = ["dep:serde", "dialog-notation/serde"]
+# The page's side of the wire: an applier of the ops, built from the
+# browser host, for a page to load as wasm (`page`).
+page = ["wire", "dep:serde_json"]
 
 [dev-dependencies]
 serde_json = { workspace = true }

@@ -75,6 +75,8 @@ mod string;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use browser::BrowserHost;
 pub use string::{StringHost, render};
+#[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "page"))]
+pub mod page;
 #[cfg(feature = "wire")]
 pub mod wire;
 

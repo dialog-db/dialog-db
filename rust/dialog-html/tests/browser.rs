@@ -1000,3 +1000,88 @@ fn it_builds_the_same_command_from_a_click_in_the_page_and_across_a_wire() -> Re
     root.remove();
     Ok(())
 }
+
+/// The page's side of the wire runs the host's code: ops a wire host
+/// recorded, sent as JSON, draw the card, and a click on it is posted
+/// back as one `Fired`, JSON, under the binding the ops gave.
+#[cfg(feature = "page")]
+#[wasm_bindgen_test]
+fn it_draws_a_stream_and_posts_a_click_from_the_page_applier() -> Result<(), JsValue> {
+    use dialog_html::page::Page;
+    use dialog_html::wire::{WireHost, WireOp};
+    use dialog_html::{Fired, HtmlNode};
+    use wasm_bindgen::closure::Closure;
+
+    let places = Places::of(&plan_of(RATED)?).map_err(failed)?;
+    let [chain] = places.chains() else {
+        return Err(failed("one chain"));
+    };
+    let card = Value::Entity("card:1".parse().map_err(failed)?);
+    let mut wired = HtmlMount::new(WireHost::new(), places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    wired
+        .apply(
+            &mount
+                .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+                    chain: chain.id.clone(),
+                    generation: 0,
+                    lineage: None,
+                    rows: vec![LevelRow {
+                        key: RowKey::new([("c", Some(card.clone()))]),
+                        holes: [
+                            ("c".to_string(), Some(card)),
+                            ("title".to_string(), Some(Value::String("Milk".into()))),
+                        ]
+                        .into_iter()
+                        .collect(),
+                        children: Vec::new(),
+                    }],
+                })])
+                .map_err(failed)?,
+        )
+        .map_err(failed)?;
+    let ops = wired.host_mut().take();
+    let binding = ops
+        .iter()
+        .find_map(|op| match op {
+            WireOp::Create {
+                node: HtmlNode::Element { tag, events, .. },
+                ..
+            } if tag == "button" => events.first().map(|event| event.binding),
+            _ => None,
+        })
+        .ok_or("the button's binding")?;
+
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let posted = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let into = posted.clone();
+    let post = Closure::<dyn Fn(String)>::new(move |said: String| into.borrow_mut().push(said));
+    let mut page = Page::new(root.clone(), post.as_ref().clone().unchecked_into())?;
+    page.apply(&serde_json::to_string(&ops).map_err(failed)?)?;
+
+    let button: HtmlElement = root
+        .query_selector("button")?
+        .ok_or("the button")?
+        .dyn_into()?;
+    assert_eq!(button.text_content().as_deref(), Some("Milk"));
+    button.set_attribute("value", "five")?;
+    button.click();
+    let posted = posted.borrow();
+    let [said] = posted.as_slice() else {
+        return Err(failed(format!("one posted: {posted:?}")));
+    };
+    let fired: Fired = serde_json::from_str(said).map_err(failed)?;
+    assert_eq!(fired.binding, binding);
+    assert_eq!(fired.data, vec![dialog_html::Datum::Text("five".into())]);
+    let command = wired.fired(&fired).map_err(failed)?;
+    assert_eq!(command.name, "card/rate");
+
+    let refused = page.apply(r#"[{"Begin":{"version":2}}]"#);
+    assert!(refused.is_err(), "a stream in another version is refused");
+    root.remove();
+    Ok(())
+}
