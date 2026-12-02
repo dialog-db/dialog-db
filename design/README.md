@@ -102,5 +102,6 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
 - [A window whose bounds a fact holds reads its whole list](window-bounds.md):
   **Directing.** A range comes only from a constant in the rule, so a
   window held as a fact reads every member at a first poll and more at
-  a scroll. A list is a keyed collection; where a scan's range comes
-  from, the rule's constants, an ask's or the incoming row's, is open.
+  a scroll. A list is a keyed collection, and a scan takes its range
+  from the incoming row (B, not built). How a window and a scroll are
+  said is in `window-bounds/sketch.md`, awaiting confirmation.

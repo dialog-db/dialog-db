@@ -50,10 +50,18 @@ reads the whole list.
 
 ## Approach
 
-Not decided. See [direction.md](window-bounds/direction.md). A list is
-a keyed collection (maintainer, 2026-12-01), so decision 2 is D, with
-stored membership as the condition for a window to narrow. Decision 1
-is open between the ask's constants and the window as a fact with
-bounds from the incoming row (B); the maintainer chose the fact shape on
-2026-11-26, and the numbers of both forms after P1 are what would show
-what that choice costs.
+Decision 2 is D: a list is a keyed collection (maintainer, 2026-12-01),
+with stored membership as the condition for a window to narrow.
+
+Decision 1 is B: the window is a fact in `session:` and a scan takes its
+range from the incoming row. The maintainer said so on 2026-11-26 ("We
+should do this") and again on 2026-12-01 and 2026-12-02. Earlier text of
+this topic called it open pending the numbers of both forms; that was
+the coordinator's reading, not his, and it is why B was not scheduled
+until 2026-12-02. The ask's constants (#950) stay as the comparison, not
+the target.
+
+How a window and a scroll are said, line by line with the message each
+line comes from, what is built, and what is not agreed yet:
+[sketch.md](window-bounds/sketch.md). It awaits the maintainer's
+confirmation.

@@ -2,8 +2,8 @@
 
 |  | Understanding | Activity |
 |---|---|---|
-| **Status** | A range comes only from constants. With bounds held as facts, every shape reads its whole list at a first poll, and a one-row move reads 2.4 to 4.5 times that (P0). A derived list reads about three times the list even with constant bounds. A list is a keyed collection (maintainer); an inductive head can write its entries. The order of two tied concept premises followed the canonical spelling, which follows the constants by design; a narrowed scan now estimates below an unnarrowed one (on a branch, not on main). | Directing: decision 2 is D; decision 1 is open between the ask's constants and the fact form with B. The tie rule (H6) is a proposal, not built. |
-| **Agenda** | P0's keyed case in both forms, the ask's constants and bounds as facts, before and after P1. Whether B on the keyed path reaches a window's worth (H1) and makes a move independent of size (H2). Whether a natural bound can be read in an integer field's kind (H5). | Grow P0 with the keyed case in both forms; P1 with its tests first; then the maintainer weighs the two forms of decision 1 with their numbers. |
+| **Status** | A range comes only from constants. With bounds held as facts, every shape reads its whole list at a first poll, and a one-row move reads 2.4 to 4.5 times that (P0). A derived list reads about three times the list even with constant bounds. A list is a keyed collection (maintainer); an inductive head can write its entries. The order of two tied concept premises followed the canonical spelling, which follows the constants by design; a narrowed scan now estimates below an unnarrowed one (on a branch, not on main). | Directing: decision 2 is D; decision 1 is B (maintainer, 2026-11-26), building started 2026-12-02. sketch.md says how a window and a scroll are written and awaits his confirmation. The tie rule (H6) is a proposal, not built. |
+| **Agenda** | P0's keyed case in both forms, the ask's constants and bounds as facts, before and after P1. Whether B on the keyed path reaches a window's worth (H1) and makes a move independent of size (H2). Whether a natural bound can be read in an integer field's kind (H5). | The maintainer confirms or corrects sketch.md. Then its "Not agreed yet" list, one question at a time, starting with who finds the next bounds. B on the keyed path with P0's numbers before and after. |
 
 ## 2026-12-01, Directing: where the range of a window's scan comes from
 
@@ -55,3 +55,24 @@ proposal only, for the cases the fix does not reach: bounds held as
 facts, and two variables compared. Decision 1 is not decided; it waits
 for both forms' numbers after P1. The estimate fix rests on no open
 hypothesis; H6 does, and is not built.
+
+## 2026-12-02, Directing: what was agreed, written down
+
+**Asked.** The maintainer: "we need to write up a sketch of how we agree
+window and scrolling can be expressed and then capture it in our design
+document", because "this workstream keeps slipping and I'm not even sure
+it's building what we last agreed on".
+
+**Learned.** Reading his messages of 2026-11-24, 11-26 and 12-01 again:
+he decided B on 2026-11-26. This topic recorded decision 1 as open,
+waiting for numbers, and so nothing built it. Two more differences
+between what he said and what is built: the chat fixture has no threads,
+and the fixture carries the segment form beside the fact form without
+saying which is the target. Six things the sketch needs were never
+discussed (sketch.md, "Not agreed yet").
+
+**Decided.** Decision 1 is B, on the maintainer's word; H1 and H2 stay
+open hypotheses under it, and H2 failing reopens it. The sketch is not
+confirmed.
+
+**Backtracked.** No phase change. The Approach section is corrected.
