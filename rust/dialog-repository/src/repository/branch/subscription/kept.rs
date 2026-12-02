@@ -49,7 +49,7 @@ pub(super) struct Kept<T> {
     /// new alike, for the tests that pin that a comparison grows with the
     /// rows it compares and not with their square.
     #[cfg(test)]
-    compared: AtomicUsize,
+    pub(super) compared: AtomicUsize,
 }
 
 impl<T> Default for Kept<T> {
@@ -101,6 +101,15 @@ where
     /// Keep `rows` in place of everything kept, and say what changed: the
     /// rows of `rows` not kept before, in their order, and the rows kept
     /// before that `rows` does not hold, in the order they were kept.
+    ///
+    /// This is not a general linear diff. Each entity's rows are compared
+    /// through [`align`](Self::align): linear when `rows` lists an entity's
+    /// rows in the order they were kept, apart from one run of rows added,
+    /// removed or changed in one place, as an evaluation of the same query
+    /// does. Rows outside the run each scan the other side, so changes
+    /// scattered through an entity's rows, or rows answered in another
+    /// order, cost what scanning for every row did: the entity's rows
+    /// squared. What is reported is the same either way.
     pub(super) fn replace(&mut self, rows: Vec<T>) -> Delta<T> {
         // The positions of each entity's rows in `rows`, in order.
         let mut next: BTreeMap<&Entity, Vec<usize>> = BTreeMap::new();
@@ -162,7 +171,9 @@ where
     /// Keep `after` in place of the rows kept for `entity`, after every other
     /// row, pushing onto `asserted` each row of `after` not kept for it
     /// before and onto `retracted` each row kept for it that `after` does
-    /// not hold, in the order they were kept.
+    /// not hold, in the order they were kept. It compares as
+    /// [`replace`](Self::replace) does, and is linear on the same
+    /// condition.
     pub(super) fn rederive(
         &mut self,
         entity: &Entity,
