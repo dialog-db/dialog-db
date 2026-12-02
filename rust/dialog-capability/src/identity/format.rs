@@ -53,6 +53,13 @@ pub const READS_UP_TO: u64 = if cfg!(any(test, feature = "test-features")) {
 /// The format level every head this release mints is at, at least.
 pub const MINTS: u64 = 0;
 
+// A release reads every level it mints.
+#[allow(
+    clippy::absurd_extreme_comparisons,
+    reason = "always true while MINTS is 0; it guards the release that raises it"
+)]
+const _: () = assert!(MINTS <= READS_UP_TO);
+
 /// The format fields of a head, as its canonical bytes. They are held as
 /// read, so a head re-encodes and verifies byte for byte, and checked
 /// when the head is read ([`Fields::level`]).

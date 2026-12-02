@@ -210,7 +210,8 @@ fn it_refuses_a_head_whose_fields_changed_after_signing() {
 
 /// A head carries the level of the head it was minted on, or the level
 /// this release mints if that is higher, and a merge takes the higher
-/// of its two sides.
+/// of its two sides. `higher` is at `READS_UP_TO`, which is at least
+/// `MINTS` (asserted where both are defined).
 #[test]
 fn it_carries_the_level_forward_and_takes_the_higher_at_a_merge() {
     let issuer = did_of(&key(2));
@@ -220,11 +221,11 @@ fn it_carries_the_level_forward_and_takes_the_higher_at_a_merge() {
     let lower = counted();
 
     let next = higher.advance(tree.clone(), branch.clone(), issuer.clone());
-    assert_eq!(next.format.level().ok(), Some(READS_UP_TO.max(MINTS)));
+    assert_eq!(next.format.level().ok(), Some(READS_UP_TO));
 
     for (ours, theirs) in [(&higher, &lower), (&lower, &higher)] {
         let merged = ours.merge(theirs, tree.clone(), branch.clone(), issuer.clone());
-        assert_eq!(merged.format.level().ok(), Some(READS_UP_TO.max(MINTS)));
+        assert_eq!(merged.format.level().ok(), Some(READS_UP_TO));
     }
     let fresh = lower.advance(tree, branch, issuer);
     assert_eq!(fresh.format.level().ok(), Some(MINTS));
