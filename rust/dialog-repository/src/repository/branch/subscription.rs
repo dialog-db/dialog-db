@@ -250,6 +250,16 @@ impl Demand {
         Self::default()
     }
 
+    /// A cover that counts the rows its reads give into `rows`, for a
+    /// test measuring what an evaluation outside a subscription reads.
+    #[cfg(test)]
+    pub(crate) fn counting_into(rows: Arc<AtomicUsize>) -> Self {
+        Self {
+            rows: Some(rows),
+            ..Self::default()
+        }
+    }
+
     /// The count of rows this cover's reads add to, when its subscription
     /// counts them.
     pub(crate) fn counter(&self) -> Option<&Arc<AtomicUsize>> {
