@@ -83,10 +83,10 @@ impl Receiver {
         })
     }
 
-    /// Poll the view, apply the frame it says, and check that a receiver
-    /// given only the snapshot holds the same rows.
+    /// Apply the frame the view says, and check that a receiver given
+    /// only the snapshot holds the same rows. A frame needs no poll: the
+    /// patch path stays closed.
     async fn step(&mut self, watched: &mut Watched, notebook: &Notebook) -> Result<String> {
-        watched.poll(&notebook.operator).await?;
         let frame = watched.frame(&notebook.operator).await?;
         self.log.apply(&self.mount.apply(frame)?)?;
         let mut fresh = Receiver::new(watched)?;
@@ -361,6 +361,38 @@ async fn it_opens_the_patch_path_only_when_patches_are_asked_for() -> Result<()>
     );
     watched.poll(&notebook.operator).await?;
     assert_eq!(watched.recomputes().len(), watched.plan().layers.len());
+    Ok(())
+}
+
+/// A caller that only ever asks for frames sees a fact written to the
+/// branch's overlay, as it sees a commit, and the patch path stays
+/// closed throughout: no layer is subscribed, so the patch maintainer,
+/// which only a poll feeds, is given nothing.
+#[dialog_common::test]
+async fn it_shows_an_overlay_write_to_a_caller_of_frames_alone() -> Result<()> {
+    let notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    receiver.step(&mut watched, &notebook).await?;
+    let todo: dialog_corpus::Entity = "todo:1".parse()?;
+    notebook.branch.overlay().assert(
+        dialog_query::the!("xyz.todo/author")
+            .of(todo)
+            .is("Cy".to_string()),
+    )?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Bo {name: Bo}\n  Cy {name: Cy}\n"
+    );
+    assert!(watched.recomputes().is_empty(), "no layer is subscribed");
+    assert!(
+        watched.tree().roots.is_empty(),
+        "the maintainer holds nothing"
+    );
     Ok(())
 }
 

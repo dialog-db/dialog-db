@@ -920,7 +920,10 @@ impl Watched {
     /// every chain's snapshot the first time, then a batch of each chain
     /// that changed. Kept by the engine's level subscriptions, one of
     /// each chain's nested fold ([`leveled`](crate::view::leveled)),
-    /// apart from what [`poll`](Self::poll) keeps for the patches.
+    /// apart from what [`poll`](Self::poll) keeps for the patches. A
+    /// frame needs no poll before it: it lays no rule and opens no
+    /// layer's subscription, and a caller of frames alone never feeds
+    /// the patch maintainer.
     pub async fn frame<E: Reader>(&mut self, env: &E) -> Result<Frame, LiveError> {
         self.leveled()?.poll(env).await
     }
