@@ -350,12 +350,18 @@ What this changes for you:
     repeat stands in the row above it, in key order.
   - A move places the node the host already holds.
 - **`BrowserHost`** moves a node with `moveBefore` where the page has
-  it, so the node keeps its state as far as the page does, and gives back
-  the focus and a text field's selection where the move lost them
-  (Chromium 144 loses the selection). Elsewhere it takes the node out
-  and puts it back, and gives back its focus and a text field's
-  selection. `BrowserHost::without_move_before` takes that second path
-  on any page.
+  it, so the node keeps its state as far as the page does. Elsewhere it
+  takes the node out and puts it back. On either path it gives back
+  what the move lost of what a person was doing inside the node:
+  - the focus, on any focusable element;
+  - a focused text field's selection;
+  - a focused `<textarea>`'s scroll;
+  - the selection in a focused `contenteditable`, by its two ends.
+
+  Chromium 144 loses a field's selection through `moveBefore`, and
+  Chrome 158 a `contenteditable`'s. An unfocused field's selection and
+  an IME composition in progress are not given back.
+  `BrowserHost::without_move_before` takes the second path on any page.
 - **`dialog_notation::view::text`** (with `markup`) is a value as a
   view shows it.
 - **Removed:** #909's generic receiver and its frame codec
