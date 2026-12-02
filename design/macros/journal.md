@@ -2239,3 +2239,25 @@ The sketches of tonk's notebook and table, and the two to-do documents, stay as 
 - A view's call whose constant its callee's head does not hold is refused, not filtered.
 - A view of a query of several definitions is refused.
 - A collected call to another query is still put together in memory (gaps row 3).
+
+## 2026-12-02, Reversed: a query is not the union of its definitions
+
+**Asked.** The maintainer, through the coordinator, of the entry of 2026-12-01 that recorded the query union as decided: "I'm not sure queries with joined bodies make sense in the way I see it. I guess they are more like unidirectional concepts more than they are rules. It makes even less sense to me to have two different view definitions alongside each other because in that case which one even gets rendered? I assume that queries with different constants like we did for `display: :tui` do represent different queries as opposed to same one." Then, of two definitions of one name: "Well it should be more like last write wins. Basically what we do for concepts in tonk.", and "same name could point to multiple different concepts with different signatures and we should be able to disambiguate by signature. New concept with the same exact signature supersedes the old one." Then, of a constant written in the body: "query / rule where body has `(= ?display :tui)` or `(= :tui ?display)` should lift `:tui` into a head so different spelling does not affect identity or cause override", and "We should handle multiple assignment steps also, e.g. `(= ?d1 :tui) (= ?d2 ?d1) (= ?display ?d2)`."
+
+**Learned.**
+- The union of 2026-12-01 was inferred from "Query is also a just a rule but just a terminal one", not decided by the maintainer. That entry recorded it as decided; it was not.
+- The in-session expander already supersedes a definition by a later one of the same signature (`it_replaces_a_definition_by_a_later_one_of_the_same_signature`). The union is what `130767398` added on top, for definitions of one signature.
+
+**Decided.** By the maintainer:
+- A name holds definitions told apart by signature: parameter names and head constants.
+- A new definition with exactly the signature of one held supersedes it. It is not unioned and not refused.
+- Definitions that differ in a head constant are different queries, as `display:` is.
+- A body's equalities between a head variable and a constant, in either order and through chains of variables, are that head constant. The spellings are one signature and one identity, and redefining with any of them supersedes the others.
+
+Not built. Plans for removing the union and for the lift go to the coordinator first. They include:
+- what removing the union touches;
+- where the closure of equalities runs, so the notation's signature and the engine's rule identity agree;
+- what a call that leaves a discriminating constant a variable does over a family of signature-distinct queries.
+
+**Open.**
+- The optional-parameter inference written 2026-12-02 ("optional where any definition is") reads every definition of a name. Without the union it reads the one definition a call's signature fits.
