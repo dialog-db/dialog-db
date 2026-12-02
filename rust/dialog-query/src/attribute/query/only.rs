@@ -403,6 +403,55 @@ where
     }
 }
 
+/// The cells of a keyed collection read, `{ this: e, field: { ?key: v } }`
+/// with the entity `e` and the value `v` bound and the key free, that
+/// hold `v`: one selector per cell, the entity and the cell's exact
+/// attribute, its value free.
+///
+/// The read elects each cell, an entity's attribute, among all the cell's
+/// values and keeps the winners equal to `v`. A cell `v` wins holds `v`,
+/// so the cells holding it are every cell the read can answer from. They
+/// are found by `v` (on the value index, where the value leads), and each
+/// is elected among all its values, as the read would elect it among the
+/// entity's whole collection. So the read pays for the cells holding `v`,
+/// one or a few, not for every entry of the collection.
+///
+/// Taken for a reference only: the corpus finds the entries holding a
+/// reference under the entity on the value index, where the reference
+/// leads. Any other value is read on the entity's collection, as the
+/// corpus would read it for this probe too, so the cells would cost a
+/// read of the collection and then a read of each.
+async fn holding<'a, Env>(
+    env: &'a Env,
+    resolved: &AttributeQueryAll,
+    entity: &Entity,
+) -> Result<Vec<Selector<Constrained>>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let probe = AttributeQueryAll::lookup(
+        resolved.the().clone(),
+        resolved.of().clone(),
+        resolved.is().clone(),
+        resolved.cause().clone(),
+    )
+    .with_layer(resolved.layer().clone());
+    let probe: Selector<Constrained> = (&probe).try_into()?;
+    let found = Provider::<Select<'_>>::execute(env, probe).await?;
+    let mut cells: Vec<CorpusRelation> = Vec::new();
+    futures_util::pin_mut!(found);
+    while let Some(fact) = futures_util::StreamExt::next(&mut found).await {
+        let relation = fact?.relation()?;
+        if !cells.contains(&relation) {
+            cells.push(relation);
+        }
+    }
+    Ok(cells
+        .into_iter()
+        .map(|relation| Selector::new().the(relation).of(entity.clone()))
+        .collect())
+}
+
 /// Winner verification.
 ///
 /// When the entity is unknown, results from the base scan (VAE or AEV) are
@@ -796,23 +845,35 @@ impl AttributeQueryOnly {
                         }
                     } else {
                         let pinned = scan.pinned_layer();
-                        let stream = Provider::<Select<'_>>::execute(env, input).await?;
-                        let mut window: Option<FactView> = None;
-                        for await fact in stream {
-                            let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
-                                continue;
-                            };
-                            if let Some(extension) = admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
+                        let inputs = match resolved.of().as_constant() {
+                            Some(Value::Entity(entity))
+                                if !attribute_known
+                                    && pinned.is_none()
+                                    && matches!(resolved.is().as_constant(), Some(Value::Entity(_))) =>
+                            {
+                                Box::pin(holding(env, &resolved, entity)).await?
+                            }
+                            _ => vec![input],
+                        };
+                        for input in inputs {
+                            let stream = Provider::<Select<'_>>::execute(env, input).await?;
+                            let mut window: Option<FactView> = None;
+                            for await fact in stream {
+                                let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
+                                    continue;
+                                };
+                                if let Some(extension) = admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
+                                    yield extension;
+                                }
+                            }
+                            let last = window
+                                .take()
+                                .map(|winner| admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
+                                .transpose()?
+                                .flatten();
+                            if let Some(extension) = last {
                                 yield extension;
                             }
-                        }
-                        let last = window
-                            .take()
-                            .map(|winner| admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
-                            .transpose()?
-                            .flatten();
-                        if let Some(extension) = last {
-                            yield extension;
                         }
                     }
                 } else {

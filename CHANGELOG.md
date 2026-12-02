@@ -20,30 +20,39 @@ Pull request to come; argued in
 [research/commit-side-gaps.md](research/commit-side-gaps.md), section (c).
 
 A read of one entry of a keyed collection, `{ this: ?notebook, block: { ?key: ?this } }`
-with the notebook and the block both bound, names the entity and the value
-exactly and the attribute only by its domain. It read the entity index,
-where the domain stands between the two, so it read every entry of the
-notebook's collection to find one. When the value is a reference (an
-entity), it now reads the value index, where the value leads: the entries
-holding that reference under the domain.
+with the notebook and the block both bound and the key free, names the
+entity and the value exactly and the attribute only by its domain. Under
+cardinality one, the default, the read elects each entry among the values
+written to it, so it read every entry of the notebook's collection,
+elected each, and kept those the block won. Under cardinality many it read
+the entity index, where the domain stands between the entity and the
+value, and so read the whole collection too. When the value is a
+reference (an entity), the read now finds the entries holding it on the
+value index, where the value leads, and under cardinality one elects each
+of those entries among all the values written to it.
 
 What this changes for you:
 
-- Such a probe reads one entry where it read the collection: 1 index entry
-  instead of 128 at 128 members and 512 at 512. A rule that probes per row
-  (an `unless` over each block) drops from quadratic to linear in the
-  collection.
-- A probe whose value is not a reference (a flag, a number, a string) still
-  reads the entity's collection: such a value may be held by every entity
-  under the domain, and the value index would read all of them.
+- Such a probe reads the entries holding the block, one or a few, where it
+  read the whole collection. A rule that probes each block (a notebook's
+  stray-entry rule, read under an `unless` for every block's position) is
+  linear in the notebook instead of quadratic. On a notebook app's rules,
+  inserting a block at the end of a 512-block notebook took 975 ms and
+  takes 256 ms; removing one took 495 ms and takes 108 ms.
+- A probe whose value is not a reference (a flag, a number, a string)
+  reads the entity's collection as before: such a value may be held by
+  every entity under the domain, and the value index would read all of
+  them.
 - A reference held by many entities under the domain (a shared status or
   tag entity) is read across all of its holders: more than before when the
   entity's own collection is smaller than that.
-- Answers do not change: both ranges hold every matching entry, and every
-  scan checks each entry against the selector.
+- Answers do not change: an entry the block wins holds the block, so it is
+  among the entries found, and each is elected among everything written to
+  it, as before.
 
-Why: a rule over a notebook's blocks paid for the whole notebook on each
-block it probed.
+Why: a notebook app's position rule checks each block for a stray entry,
+and that check read the whole notebook, so each structural commit grew
+with the square of the notebook.
 
 ### A label is an entity, read as written
 
