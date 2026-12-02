@@ -27,6 +27,9 @@ inspect = ["markup"]
 # Serde for what a renderer hands across a process: the events a row
 # binds (`Posted`, `Given`), for `dialog-html`'s wire host.
 serde = ["dep:serde"]
+# The tests that provision a service: two peers syncing definitions
+# through a local S3 server (`tests/support/s3.rs`). Native only.
+integration-tests = ["dialog-common/integration-tests"]
 
 [dependencies]
 dialog-corpus = { workspace = true }
@@ -65,6 +68,8 @@ wasm-bindgen-test = { workspace = true }
 
 # The filesystem provider the layer tests also run on is the native one.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# The local S3 server two peers sync through, provisioned natively.
+dialog-remote-s3 = { workspace = true, features = ["helpers"] }
 dialog-capability = { workspace = true }
 dialog-effects = { workspace = true }
 dialog-varsig = { workspace = true }
@@ -72,5 +77,8 @@ tempfile = { workspace = true }
 
 [lints.rust]
 # `dialog_common::test` asks whether its caller runs web integration
-# tests. This crate has none.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("web-integration-tests"))'] }
+# tests. This crate has none: its provisioned tests are native only.
+unexpected_cfgs = { level = "warn", check-cfg = [
+    "cfg(dialog_test_wasm_integration)",
+    'cfg(feature, values("web-integration-tests"))',
+] }
