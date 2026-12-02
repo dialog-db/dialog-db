@@ -766,6 +766,27 @@ pub trait CorpusExt {
             + Clone
             + 's;
 
+    /// [`scan`](Self::scan) in reverse: the same rows, the greatest key
+    /// first. It walks the same key range from its end, and matches and
+    /// filters each entry as [`scan`](Self::scan) does. The walk is lazy,
+    /// so a reader that stops after a few rows reads about those rows, and
+    /// the few more that the fetch of spilled values reads ahead.
+    fn scan_reverse<'s, S>(
+        self,
+        store: S,
+        cache: SpillCache,
+        selector: Selector<Constrained>,
+    ) -> impl Stream<Item = Result<FactView, DialogCorpusError>> + 's + ConditionalSend
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<blob::Load>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone
+            + 's;
+
     /// Like [`scan`](Self::scan), but yields every row as an owned
     /// [`Fact`] materialized from the scan's OWN key parse.
     ///
@@ -1170,6 +1191,43 @@ impl CorpusExt for Corpus {
         }
     }
 
+    fn scan_reverse<'s, S>(
+        self,
+        store: S,
+        cache: SpillCache,
+        selector: Selector<Constrained>,
+    ) -> impl Stream<Item = Result<FactView, DialogCorpusError>> + 's + ConditionalSend
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<blob::Load>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone
+            + 's,
+    {
+        let tree = self;
+        let archive = ArchiveScope::new(tree.subject().clone());
+        let storage = store;
+        try_stream! {
+            // The range and the match are those of `scan`, under the
+            // manifest the facts were written with.
+            let manifest = tree.manifest(&storage).await?;
+            let selector = selector.for_manifest(&manifest);
+            let range = selector_range(&selector, &manifest);
+
+            let stream = tree.stream_range_handles_reverse(range, &storage);
+            let fetched =
+                scanned_views(stream, &selector, &manifest, &storage, &archive, &cache);
+            tokio::pin!(fetched);
+            for await item in fetched {
+                if let Some(view) = item? {
+                    yield view;
+                }
+            }
+        }
+    }
+
     fn scan_owned<'s, S>(
         self,
         store: S,
@@ -1253,6 +1311,109 @@ impl CorpusExt for Corpus {
             }
         }
     }
+}
+
+/// The rows of a scan of `raw`, in the order `raw` yields its entries:
+/// the stages of [`scan_reverse`](CorpusExt::scan_reverse), which match,
+/// filter and fetch as [`scan`](CorpusExt::scan) does. The forward scan
+/// keeps its own copy of them, as it was before the reverse read.
+/// An item is `None` for an entry whose spilled value fails the value
+/// predicates of `selector`.
+fn scanned_views<'r, S, R>(
+    raw: R,
+    selector: &'r Selector<Constrained>,
+    manifest: &'r Manifest,
+    storage: &'r S,
+    archive: &'r ArchiveScope,
+    cache: &'r SpillCache,
+) -> impl Stream<Item = Result<Option<FactView>, DialogCorpusError>> + 'r
+where
+    S: Provider<blob::Load> + ConditionalSync + 'r,
+    R: Stream<
+            Item = Result<
+                dialog_search_tree::Entry<dialog_search_tree::KeyHandle, State<Datum>>,
+                dialog_search_tree::DialogSearchTreeError,
+            >,
+        > + 'r,
+{
+    // Stage one, synchronous per entry: parse the key ONCE into borrowed
+    // components for matching and spill resolution, and finish every
+    // inline-valued row on the spot. Nothing else is materialized: the
+    // entry's key and payload travel into the yielded view as-is, and the
+    // consumer decides per row whether to borrow a field or reconstruct the
+    // whole fact. A row whose value spilled is handed on with its block
+    // reference, so the fetch it needs runs alongside its neighbours'
+    // (stage two) instead of holding the scan for one round trip per row.
+    let staged = raw.map(
+        move |item| -> Result<Staged<_, FactView>, DialogCorpusError> {
+            let raw = item?;
+            // A key that does not parse is corruption; dropping it silently
+            // would make the corrupt entry vanish from results with no
+            // signal.
+            let layout = parse_key_layout(raw.key.as_ref()).ok_or_else(|| {
+                DialogCorpusError::InvalidKey("scanned entry's key does not parse".to_string())
+            })?;
+            let parts = layout.view(raw.key.as_ref());
+            let verdict = match_selector_and_key_ref(selector, &parts, manifest);
+            if verdict == SelectorMatch::Excluded {
+                return Ok(Staged::Skip);
+            }
+            if !matches!(raw.value, State::Added(_)) {
+                return Ok(Staged::Skip);
+            }
+            if let ValueRef::Spilled { hash, .. } = &parts.value {
+                let hash = hash.to_vec();
+                return Ok(Staged::Spilled {
+                    raw,
+                    layout,
+                    verdict,
+                    hash,
+                });
+            }
+            // A NeedsValue verdict means some value predicate's answer lies
+            // beyond what the key decides; re-check semantically before
+            // yielding. Only the value is decoded for the check, not the
+            // entity or attribute.
+            if verdict == SelectorMatch::NeedsValue
+                && !value_admitted(selector, raw.key.as_ref(), &parts, None)?
+            {
+                return Ok(Staged::Skip);
+            }
+            let State::Added(datum) = raw.value else {
+                return Ok(Staged::Skip);
+            };
+            Ok(Staged::Ready(FactView::new(raw.key, layout, datum, None)))
+        },
+    );
+    // Stage two: the spilled rows' block fetches, SPILL_LOOKAHEAD in
+    // flight, in row order.
+    staged
+        .map(move |staged| async move {
+            let (raw, layout, verdict, hash) = match staged? {
+                Staged::Spilled {
+                    raw,
+                    layout,
+                    verdict,
+                    hash,
+                } => (raw, layout, verdict, hash),
+                finished => return Ok(staged_ready(finished)),
+            };
+            let spilled = fetch_spilled_reference(storage, archive, cache, &hash).await?;
+            // The block is in hand now (it was fetched for the view anyway),
+            // so the value predicates can be answered past the in-key
+            // prefix.
+            if verdict == SelectorMatch::NeedsValue {
+                let parts = layout.view(raw.key.as_ref());
+                if !value_admitted(selector, raw.key.as_ref(), &parts, Some(spilled.clone()))? {
+                    return Ok(None);
+                }
+            }
+            let State::Added(datum) = raw.value else {
+                return Ok(None);
+            };
+            Ok::<_, DialogCorpusError>(Some(FactView::new(raw.key, layout, datum, Some(spilled))))
+        })
+        .buffered(SPILL_LOOKAHEAD)
 }
 
 /// How many spilled value blocks a scan keeps in flight ahead of the row
@@ -2390,6 +2551,12 @@ mod range_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod attribute_below_tests;
+
+#[cfg(test)]
+mod reverse_scan_tests;
 
 #[cfg(test)]
 mod number_band_tests;

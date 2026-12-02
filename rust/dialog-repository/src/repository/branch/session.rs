@@ -35,6 +35,7 @@ use dialog_search_tree::Manifest;
 use futures_util::future::try_join_all;
 use futures_util::{FutureExt as _, StreamExt, TryStreamExt as _, stream};
 use std::future::Future;
+use std::marker::PhantomData;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, LazyLock};
@@ -42,7 +43,7 @@ use tokio::sync::OnceCell;
 
 use crate::CommitError;
 use crate::REGISTRY;
-use crate::layer::{Hidden, MergeKeys, filter_hidden, merge_grouped, merge_grouped_in};
+use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
 use crate::placement::{memory_layer, session_layer};
 use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::TreeEnv;
@@ -1200,6 +1201,88 @@ pub(crate) async fn select_from_source<'a>(
     Ok(select.execute_boxed(reads).await?)
 }
 
+/// The direction a read walks its lines in: forward, as a query reads,
+/// or in reverse, as a read of the greatest keys does. A type, so that
+/// [`QueryEnv::select_ordered`] has an instance for each direction, and
+/// the forward one holds no reverse code.
+trait Walk: 'static {
+    /// The order of the rows the read yields.
+    const ORDER: Order;
+    /// The rows of the line `source` that `input` selects, in this
+    /// direction.
+    fn line<'a, 's>(
+        source: &'s Source,
+        env: &'a Erased,
+        input: Selector<Constrained>,
+    ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
+    where
+        'a: 's;
+}
+
+/// A read's lines, walked forward: [`select_from_source`].
+struct Forward;
+
+impl Walk for Forward {
+    const ORDER: Order = Order::Ascending;
+
+    fn line<'a, 's>(
+        source: &'s Source,
+        env: &'a Erased,
+        input: Selector<Constrained>,
+    ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
+    where
+        'a: 's,
+    {
+        select_from_source(source, env, input)
+    }
+}
+
+/// A read's lines, walked in reverse, for a read made in the environment
+/// `Env`. Generic over `Env`, which takes no other part, so that the
+/// reverse scan compiles where a reverse read is made: never in this
+/// crate beside the forward scan, which compiles here for every query.
+/// Compiled beside it, the reverse scan changed how the forward scan was
+/// inlined, and a forward query over a number range ran three to four
+/// percent more instructions.
+struct Backward<Env: ?Sized>(PhantomData<fn(&Env)>);
+
+impl<Env: ?Sized + 'static> Walk for Backward<Env> {
+    const ORDER: Order = Order::Descending;
+
+    #[allow(clippy::manual_async_fn)]
+    fn line<'a, 's>(
+        source: &'s Source,
+        env: &'a Erased,
+        input: Selector<Constrained>,
+    ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
+    where
+        'a: 's,
+    {
+        async move {
+            let select = crate::Select::from_view(source.as_view(), input);
+            let reads: &dyn TreeEnv = env;
+            Ok(select.execute_reverse_boxed(reads).await?)
+        }
+    }
+}
+
+/// `rows`, which run in key order, in `order`: as they are, or gathered
+/// and reversed. For the rows a read answers apart from the lines (the
+/// quarantined, invalid and erroring rules), which are few.
+async fn in_order<'a>(
+    rows: FactStream<'a>,
+    order: Order,
+) -> Result<FactStream<'a>, DialogCorpusError> {
+    match order {
+        Order::Ascending => Ok(rows),
+        Order::Descending => {
+            let mut gathered: Vec<FactView> = rows.try_collect().await?;
+            gathered.reverse();
+            Ok(Box::pin(stream::iter(gathered.into_iter().map(Ok))))
+        }
+    }
+}
+
 // Deliberately implemented for the *same* lifetime on both sides
 // (`QueryEnv<'a>: Provider<Select<'a>>`), never a decoupled pair
 // (`impl<'a, 's> ... where 'a: 's`). Auto-trait (`Send`) checking of
@@ -1287,7 +1370,7 @@ impl<'a> Answer<'a> for Bare {
     }
 
     fn layered(reads: Reads<'a>) -> Self::Out {
-        merge_grouped(reads.streams, reads.manifest, reads.keys)
+        merge_grouped(reads.streams, reads.manifest, reads.keys, reads.order)
     }
 }
 
@@ -1315,6 +1398,8 @@ struct Reads<'a> {
     layers: Vec<Entity>,
     manifest: Manifest,
     keys: MergeKeys,
+    /// The order every stream runs in, and the merge takes.
+    order: Order,
 }
 
 impl<'a> Reads<'a> {
@@ -1326,6 +1411,7 @@ impl<'a> Reads<'a> {
             layers,
             manifest,
             keys,
+            order,
         } = self;
         // Each stream's layer, as the index of its first stream: the
         // merge tells the streams apart, and a row carries the index
@@ -1344,7 +1430,7 @@ impl<'a> Reads<'a> {
             )
             .map(|at| LayerIndex::try_from(at).expect("a read has fewer layers than u16::MAX"))
             .collect();
-        let rows = merge_grouped_in(streams, manifest, keys);
+        let rows = merge_grouped_in(streams, manifest, keys, order);
         Layered {
             layers: named,
             rows: Box::pin(rows.map(move |row| row.map(|(view, index)| (view, stamps[index])))),
@@ -1372,23 +1458,67 @@ impl<'a> QueryEnv<'a> {
     /// and as the local it is moved into, and `input` is 304 bytes. The
     /// future is boxed per scan, a scan is issued per row of a join,
     /// and the block holds `input` once.
+    /// The rows `selector` reads, in reverse: [`select_ordered`]
+    /// (Self::select_ordered) with the greatest sort key first, the rows
+    /// bare.
+    ///
+    /// `Env` is the environment of the read that asks for it, and takes no
+    /// other part: being generic over it, the reverse read compiles where
+    /// that read is made (see [`select_ordered`](Self::select_ordered)).
+    pub(crate) fn select_reverse<Env: ?Sized + 'static>(
+        &self,
+        selector: Selector<Constrained>,
+    ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + '_
+    {
+        self.select_ordered::<Bare, Backward<Env>>(selector)
+    }
+
     #[allow(clippy::manual_async_fn)]
     fn select<A: Answer<'a>>(
         &self,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<A::Out, DialogCorpusError>> + ConditionalSend + '_ {
+        self.select_ordered::<A, Forward>(input)
+    }
+
+    /// [`select`](Self::select), its lines walked as `W` walks them: in
+    /// reverse, the same rows, the greatest sort key first. Each line
+    /// scans in reverse, the rows each in-memory store gives (a session
+    /// overlay, a memory layer, a staged write, the per-query changes) run
+    /// from the last, and the merge takes the greatest head first. The
+    /// cells a staged choosing write settles are settled before any
+    /// stream is read, whichever the order. A memory store gives its rows
+    /// whole either way, so a reverse read of one costs what a forward
+    /// read of it does: every row of the window it holds.
+    ///
+    /// The direction is a type, so that the forward instance has no
+    /// reverse code (see [`Backward`]).
+    #[allow(clippy::manual_async_fn)]
+    fn select_ordered<A: Answer<'a>, W: Walk>(
+        &self,
+        input: Selector<Constrained>,
+    ) -> impl Future<Output = Result<A::Out, DialogCorpusError>> + ConditionalSend + '_ {
+        let order = W::ORDER;
         async move {
+            // The rows an in-memory store gives, in key order, run in
+            // `order`.
+            let ordered = |mut rows: Vec<Fact>| {
+                if order == Order::Descending {
+                    rows.reverse();
+                }
+                rows
+            };
             if input.attribute() == Some(&*QUARANTINED) {
                 let rows = Box::pin(self.select_quarantined(input)).await?;
-                return Ok(A::rows(rows));
+                return Ok(A::rows(in_order(rows, order).await?));
             }
             if input.attribute() == Some(&*INVALID) {
                 let rows = Box::pin(self.select_invalid(input)).await?;
-                return Ok(A::rows(rows));
+                return Ok(A::rows(in_order(rows, order).await?));
             }
             if input.attribute() == Some(&*ERROR) {
                 let rows = Box::pin(self.select_error(input)).await?;
-                return Ok(A::rows(rows));
+                return Ok(A::rows(in_order(rows, order).await?));
             }
             let format = self.format().await?;
             let manifest = format.manifest.clone();
@@ -1451,7 +1581,7 @@ impl<'a> QueryEnv<'a> {
                 let Some(layer) = layer(&|| self.line_layer(index)) else {
                     continue;
                 };
-                let raw = select_from_source(source, self.env, input.clone()).await?;
+                let raw = W::line(source, self.env, input.clone()).await?;
                 let mut hidden = line.tombstones.within(&input);
                 if !succeeded.is_empty() {
                     hidden = hidden.facts(hidden_in(&line.manifest));
@@ -1506,7 +1636,8 @@ impl<'a> QueryEnv<'a> {
                 }
                 let session = *session.get_or_insert_with(newest);
                 let rows: FactStream<'a> = Box::pin(stream::iter(
-                    rows.into_iter()
+                    ordered(rows)
+                        .into_iter()
                         .map(move |fact| Ok(FactView::pending(fact, session))),
                 ));
                 sessions.push(filter_hidden(
@@ -1530,7 +1661,8 @@ impl<'a> QueryEnv<'a> {
                 }
                 let session = *session.get_or_insert_with(newest);
                 let rows: FactStream<'a> = Box::pin(stream::iter(
-                    rows.into_iter()
+                    ordered(rows)
+                        .into_iter()
                         .map(move |fact| Ok(FactView::pending(fact, session))),
                 ));
                 sessions.push(filter_hidden(rows, format.staged.clone(), manifest.clone()));
@@ -1550,7 +1682,7 @@ impl<'a> QueryEnv<'a> {
                 let overlay = self.overlay.select_within(&window, &manifest);
                 if !overlay.is_empty() {
                     changes.push(Box::pin(stream::iter(
-                        overlay.into_iter().map(|fact| Ok(fact.into())),
+                        ordered(overlay).into_iter().map(|fact| Ok(fact.into())),
                     )));
                     layers.extend(layer.map(|layer| (Group::Changes, layer)));
                 }
@@ -1580,7 +1712,8 @@ impl<'a> QueryEnv<'a> {
                     .collect();
                 let pending = pending();
                 let rows: FactStream<'a> = Box::pin(stream::iter(
-                    rows.into_iter()
+                    ordered(rows)
+                        .into_iter()
                         .map(move |fact| Ok(FactView::pending(fact, pending))),
                 ));
                 if held.is_empty() {
@@ -1609,7 +1742,12 @@ impl<'a> QueryEnv<'a> {
                         .collect()
                 };
             if !A::NAMED {
-                return Ok(A::rows(merge_grouped(streams, manifest, format.keys)));
+                return Ok(A::rows(merge_grouped(
+                    streams,
+                    manifest,
+                    format.keys,
+                    order,
+                )));
             }
             // The layers in the streams' order: the groups are gathered in
             // another order than they are merged in.
@@ -1620,6 +1758,7 @@ impl<'a> QueryEnv<'a> {
                 layers,
                 manifest,
                 keys: format.keys,
+                order,
             }))
         }
     }
@@ -2965,6 +3104,12 @@ impl Branch {
 /// caching invariants. Each test isolates one behaviour the durable
 /// (committed, head-cached) and transient (overlay, fresh) layers must
 /// satisfy.
+mod keys;
+pub(crate) use keys::KeysRequest;
+#[cfg(test)]
+pub(crate) use keys::rows_in_order;
+pub use keys::{CollectionKeys, KeysQuery};
+
 #[cfg(test)]
 mod rule_tests {
     use dialog_effects::archive::Load as ArchiveLoad;

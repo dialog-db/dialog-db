@@ -567,6 +567,70 @@ async fn it_selects_through_nodes_served_in_place() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The greatest keys of a collection read through nodes the archive
+/// serves from its rows, read in reverse from each leaf's end: the
+/// greatest first, below a key too, as through a node read from its block.
+#[dialog_common::test]
+async fn it_reads_the_greatest_keys_through_nodes_served_in_place() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let at = Directory::At(directory.path().to_string_lossy().into_owned());
+    let (peer, name) = (unique_name("peer"), unique_name("repo"));
+    let (operator, branch) = open!(at, peer, name);
+    let list = Entity::from_str("list:groceries")?;
+    for commit in 0..3 {
+        let changes: Changes = (0..100)
+            .map(|row| {
+                let number = commit * 100 + row;
+                Ok(Instruction::Assert(
+                    Fact {
+                        the: Relation::from_str(&format!("todo.list/n{number:03}"))?,
+                        of: list.clone(),
+                        is: Value::String(format!("item {number}")),
+                        cause: None,
+                    },
+                    Cardinality::Many,
+                ))
+            })
+            .collect::<anyhow::Result<_>>()?;
+        commit!(branch, &operator, changes)?;
+    }
+    drop(branch);
+
+    let (operator, branch) = open!(at, peer, name);
+    let archive = Chronicle::open(directory.path().join(&name).join(FILE_NAME))?;
+    let before = archive.stats().served;
+    let domain = dialog_corpus::Segment::from_str("todo.list")?;
+    let greatest = branch
+        .query()
+        .keys(
+            list.clone(),
+            domain.clone(),
+            dialog_query::Keyed::Dictionary,
+            None,
+            5,
+        )
+        .perform(&operator)
+        .await?;
+    assert_eq!(greatest.keys, ["n299", "n298", "n297", "n296", "n295"]);
+    let below = branch
+        .query()
+        .keys(
+            list,
+            domain,
+            dialog_query::Keyed::Dictionary,
+            Some(dialog_corpus::Name::try_from("n150")?),
+            3,
+        )
+        .perform(&operator)
+        .await?;
+    assert_eq!(below.keys, ["n149", "n148", "n147"]);
+    assert!(
+        archive.stats().served > before,
+        "the read walked nodes the archive served in place"
+    );
+    Ok(())
+}
+
 /// A node in an older layout is kept whole: its frame would rebuild it in
 /// the current layout, other bytes than were stored. The node is a real segment from a committed tree,
 /// archived again under the older layout's header.

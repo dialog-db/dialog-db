@@ -85,6 +85,61 @@ a relation with an empty namespace.
 - Nothing marks a space that holds an unqualified symbol, so a 0.5 peer
   is not stopped from syncing it.
 
+### A rule that files an entry under a key its collection cannot hold is refused with `CommitError::Key`
+
+[#955](https://github.com/dialog-db/dialog-db/pull/955).
+
+An inductive rule whose head writes an entry of a keyed collection under
+a key of the wrong shape (an uppercase name into a dictionary, a
+lowercase name or text that is no base62 position into a sequence) was
+refused with `CommitError::Induction`, a message. It is now refused with
+`CommitError::Key { rule, error }`: `rule` is the rule's identity, and
+`error` is the `FieldTypeError::KeyShape` naming the collection's domain,
+the key and the collection's kind. The commit still writes nothing.
+
+What this changes for you:
+
+- New variant `CommitError::Key`. Matching `CommitError` exhaustively
+  needs the new arm, and a caller that matched `CommitError::Induction`
+  for this refusal matches `CommitError::Key`.
+
+Why: a caller can tell a key it should fix from an induction that
+failed, without reading a message.
+
+### The greatest keys of a collection are read from its end
+
+[#954](https://github.com/dialog-db/dialog-db/pull/954).
+
+A reader that pages a keyed collection from its end (a chat log keyed by
+position, shown a window at a time) can ask for the greatest keys of
+one entity's collection, below a key it has already shown, and the read
+costs what it answers rather than the collection's length.
+`QueryLayer::keys` (on a branch's, a snapshot's or a stack's query) and
+`TransactionQuery::keys` read what a select of the same layer reads in
+reverse and stop after the count of keys. Underneath, a search tree
+walks a range from its end and a corpus scans a selector in reverse,
+bounded below a key by the selector's `the_less_than`.
+
+What this changes for you:
+
+- New: `QueryLayer::keys(of, domain, keyed, below, count)` and
+  `TransactionQuery::keys(..)`, answering `CollectionKeys { keys, rows }`:
+  at most `count` keys, the greatest first, each once. A `below` of the
+  other kind of key than `keyed` fails with
+  `DialogCorpusError::InvalidRelation`.
+- A read of 50 keys from a committed line takes 50 rows and about one
+  path of the tree, for a collection of 100,000 entries as of 1,000. A
+  collection held in a memory store (a session overlay, a memory layer,
+  a staged write) is given whole, as a forward read of it is.
+- It records no demand and is no subscription: read again after a
+  write.
+- New: `PersistentTree::stream_range_reverse` and
+  `stream_range_handles_reverse`; `CorpusExt::scan_reverse`; and
+  `PersistentNode::keys_by_position`.
+
+Why: a renderer deciding where its next window starts read every entry
+of a log to find its last few.
+
 ### A poll of a subscription whose rows share one entity compares them in linear time
 
 [#951](https://github.com/dialog-db/dialog-db/pull/951).
@@ -2349,7 +2404,6 @@ dropping that scope.
   to run.
 - Nothing stored or synced changes.
 
-
 ### A stored rule that reads a collection entry with its key and value blank reads back
 
 [#835](https://github.com/dialog-db/dialog-db/pull/835), reported in
@@ -2377,7 +2431,6 @@ form of an entry, so a rule that compiled had a body nothing could read.
 - Nothing is rewritten and no rule's bytes or identity change: bodies an
   earlier release stored with `{}` already hold what this one reads.
   An earlier release cannot read such a body, as it could not before.
-
 
 ### A read that names a derived value no longer fails with an unbound variable
 

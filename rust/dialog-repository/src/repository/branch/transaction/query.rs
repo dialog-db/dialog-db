@@ -54,25 +54,36 @@
 //! queried mid-transaction or after commit — it's part of evaluating a
 //! query, not an optional composition.
 
-use dialog_capability::{Fork, Provider};
+use dialog_capability::{Capability, Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::DialogCorpusError;
 use dialog_corpus::tree::CorpusNode;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Put};
-use dialog_effects::authority::Identify;
+use dialog_effects::authority::{Identify, Operator};
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
 use dialog_query::query::{Application, Output};
 use dialog_search_tree::nodes;
 
-use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
+use crate::repository::branch::session::{
+    Capabilities, CollectionKeys, Composite, KeysRequest, QueryEnv, shared_metadata,
+};
 use crate::repository::source::View;
 use crate::{Answered, Ephemeral, RemoteSite, Report, Staged};
 use dialog_corpus::{Changes, Statement as _};
 use dialog_query::DeductiveRule;
 use std::slice::from_ref;
+
+#[cfg(test)]
+use crate::layer::Order;
+#[cfg(test)]
+use crate::repository::branch::session::rows_in_order;
+#[cfg(test)]
+use dialog_corpus::selector::Constrained;
+#[cfg(test)]
+use dialog_corpus::{Fact, Selector};
 
 /// A non-composable query handle returned by
 /// [`Transaction::query`](crate::repository::branch::Transaction::query)
@@ -144,6 +155,134 @@ impl<'a> TransactionQuery<'a> {
             composite: self.composite,
             query,
         }
+    }
+}
+
+impl<'a> TransactionQuery<'a> {
+    /// Stage a read of the greatest keys of one collection against this
+    /// transaction's view: the line, the branch's session overlay, and the
+    /// transaction's staged writes, as
+    /// [`QueryLayer::keys`](crate::QueryLayer::keys) reads a layer. A cell a
+    /// staged choosing write settles is settled before the read, as for a
+    /// select. Call [`perform`](TransactionKeysQuery::perform) to execute.
+    pub fn keys(
+        self,
+        of: dialog_corpus::Entity,
+        domain: dialog_corpus::Segment,
+        keyed: dialog_query::Keyed,
+        below: Option<dialog_corpus::Name>,
+        count: usize,
+    ) -> TransactionKeysQuery<'a> {
+        TransactionKeysQuery {
+            view: self.view,
+            layers: self.layers,
+            rules: self.rules,
+            composite: self.composite,
+            request: KeysRequest::new(of, domain, keyed, below, count),
+        }
+    }
+
+    /// The environment a read of this transaction runs in, as
+    /// [`TransactionSelectQuery::perform`] builds it, without a report.
+    fn env<'e, Env>(
+        view: View<'e>,
+        layers: Vec<Staged>,
+        rules: Changes,
+        composite: Option<Composite>,
+        operator: &Capability<Operator>,
+        env: &'e Env,
+    ) -> QueryEnv<'e>
+    where
+        Env: Capabilities + 'static,
+    {
+        let metadata = shared_metadata(from_ref(&view), operator);
+        let overlay = if rules.is_empty() {
+            metadata
+        } else {
+            let mut overlay = rules;
+            metadata.export().assert(&mut overlay);
+            Ephemeral::holding(overlay)
+        };
+        let composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
+        QueryEnv::over(composite, overlay, env).with_layers(layers)
+    }
+
+    /// The rows `selector` reads in this transaction's view, in `order`.
+    #[cfg(test)]
+    pub(crate) async fn rows_in<Env>(
+        self,
+        selector: Selector<Constrained>,
+        order: Order,
+        env: &'a Env,
+    ) -> Result<Vec<Fact>, DialogCorpusError>
+    where
+        Env: Capabilities + Provider<Identify> + 'static,
+    {
+        let operator = Identify
+            .perform(env)
+            .await
+            .map_err(|e| DialogCorpusError::Storage(format!("identify: {e}")))?;
+        let query_env = Self::env(
+            self.view,
+            self.layers,
+            self.rules,
+            self.composite,
+            &operator,
+            env,
+        );
+        rows_in_order(&query_env, selector, order).await
+    }
+}
+
+/// A read of the greatest keys of a collection on a [`TransactionQuery`].
+/// Created by [`TransactionQuery::keys`].
+pub struct TransactionKeysQuery<'a> {
+    view: View<'a>,
+    layers: Vec<Staged>,
+    rules: Changes,
+    composite: Option<Composite>,
+    request: Result<KeysRequest, DialogCorpusError>,
+}
+
+impl<'a> TransactionKeysQuery<'a> {
+    /// Execute the read. A `below` whose kind is not the collection's fails
+    /// with [`DialogCorpusError::InvalidRelation`].
+    pub async fn perform<Env>(self, env: &'a Env) -> Result<CollectionKeys, DialogCorpusError>
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<Identify>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let TransactionKeysQuery {
+            view,
+            layers,
+            rules,
+            composite,
+            request,
+        } = self;
+        let request = request?;
+        let operator = Identify
+            .perform(env)
+            .await
+            .map_err(|e| DialogCorpusError::Storage(format!("identify: {e}")))?;
+        let query_env = TransactionQuery::env(view, layers, rules, composite, &operator, env);
+        let Some(selector) = request.selector() else {
+            return Ok(CollectionKeys::none());
+        };
+        let rows = query_env.select_reverse::<Env>(selector).await?;
+        request.take(rows).await
     }
 }
 
