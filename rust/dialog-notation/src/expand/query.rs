@@ -863,13 +863,55 @@ impl Expander {
             self.reach(&callee, reached, path)?;
         }
         path.pop();
+        // A variable bound by an optional field alone and read nowhere
+        // else tests nothing: refused, as in a rule.
+        let conditions: Vec<Syntax> = body
+            .required
+            .iter()
+            .chain(&body.calls)
+            .chain(body.collects.iter().map(|collect| &collect.condition))
+            .cloned()
+            .collect();
+        let mut optional = Vec::new();
+        for condition in &conditions {
+            self.optional_reads(condition, &mut optional);
+        }
+        super::lonely_found(Some(&head), &conditions, optional.clone())?;
         let mut parts = vec![head.clone()];
         if !body.required.is_empty() {
-            let columns = variables(
+            // A variable only optional fields bind, which the head and
+            // the calls do not read, joins them within the conditions and
+            // is no column: a row has no absent value to carry.
+            let read_outside = variables(
+                std::iter::once(&head)
+                    .chain(&body.calls)
+                    .chain(body.collects.iter().map(|collect| &collect.condition)),
+            );
+            // Judged by the concept reads outside `unless`: a formula
+            // reads a variable within the conditions, and a read under
+            // `unless` binds nothing.
+            let bound: Vec<Syntax> = body
+                .required
+                .iter()
+                .filter(|condition| self.reads_a_concept(condition))
+                .cloned()
+                .collect();
+            let mut bound_optional = Vec::new();
+            for condition in &bound {
+                self.optional_reads(condition, &mut bound_optional);
+            }
+            let inner: BTreeSet<String> = super::optional_only(&bound, &bound_optional)
+                .into_iter()
+                .filter(|name| !read_outside.contains(name))
+                .collect();
+            let columns: Vec<String> = variables(
                 body.required
                     .iter()
                     .filter(|condition| condition.applies() != Some("unless")),
-            );
+            )
+            .into_iter()
+            .filter(|name| !inner.contains(name))
+            .collect();
             let rules = self.reported(&columns, &body.required)?;
             let mut required = vec![Syntax::Tuple(
                 columns.iter().cloned().map(Syntax::Variable).collect(),

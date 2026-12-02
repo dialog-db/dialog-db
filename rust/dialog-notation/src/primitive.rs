@@ -100,6 +100,15 @@ pub const AMONG: &str = "among";
 /// command's lifetime.
 pub const CONTROL: &str = "control";
 
+/// The formula that holds where `==` does not: `(!= ?a is: ?b)`, the
+/// absence of `(== ?a is: ?b)`.
+pub const UNEQUAL: &str = "!=";
+
+/// The wrapper of a concept's optional field: `(:optional ?x)`. A line
+/// spells it `optional: true`. A read binds the field present or
+/// absent, and a write may leave it out.
+pub const OPTIONAL: &str = "optional";
+
 /// The wrapper of a value on any other layer a stack declares, or on the
 /// layer a variable binds: `(:in ?x at: :session)`, `(:in ?x at: ?l)`.
 /// A line spells it `in:`.
@@ -193,6 +202,9 @@ pub struct Field {
     /// stands under, and what a key is. Its attribute is then the
     /// collection's domain and `[symbol]` or `[position]`.
     pub key: Option<(Term, Keyed)>,
+    /// Whether the field is optional: a read binds it present or absent,
+    /// and a write may leave it out.
+    pub optional: bool,
 }
 
 /// An application of a relation: one entity and the fields named.
@@ -383,13 +395,16 @@ pub(crate) struct Wrapped<'a> {
     pub layer: Option<Term>,
     /// The key's term and what a key is, by name and as read.
     pub key: Option<(&'a Syntax, String, Keyed)>,
+    /// Whether the value is written under `(:optional …)`.
+    pub optional: bool,
     /// The value under every wrapper.
     pub inner: &'a Syntax,
 }
 
 /// The wrappers of a field's value taken off it, as the primitive forms read
 /// them: `(:entry …)` outermost, then any of a type, a pick, a
-/// cardinality, `(:among …)` and a layer, each once at most.
+/// cardinality, `(:among …)`, `(:optional …)` and a layer, each once
+/// at most.
 pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
     let mut wrapped = Wrapped {
         kind: None,
@@ -399,6 +414,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
         cases: None,
         layer: None,
         key: None,
+        optional: false,
         inner: node,
     };
     // `(:entry ?x key: ?p by: :position)`: every entry of a collection.
@@ -482,6 +498,9 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
         } else if CARDINALITIES.contains(&word) {
             twice(wrapped.cardinality.is_some(), "cardinalitie")?;
             wrapped.cardinality = Some(word.to_string());
+        } else if word == OPTIONAL {
+            twice(wrapped.optional, "optional wrapper")?;
+            wrapped.optional = true;
         } else if word == CONTROL {
             twice(wrapped.layer.is_some(), "layer")?;
             wrapped.layer = Some(Term::Entity(format!("{CONTROL}:")));
@@ -549,6 +568,7 @@ fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
             .key
             .map(|(at, _, keyed)| Ok::<_, Error>((term(at)?, keyed)))
             .transpose()?,
+        optional: wrapped.optional,
     })
 }
 

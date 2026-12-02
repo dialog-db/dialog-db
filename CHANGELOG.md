@@ -14,6 +14,22 @@ says how to cut a release.
 
 ## Unreleased
 
+### A concept's field may be optional, `optional: true` on its line
+
+A line says `optional: true` to make its field optional, as the engine has it since #932 (the maintainer's decision of 2026-12-01): binding an optional field to a variable means present or absent. It lowers to `"optional": true` on the concept's field, so the concept has the identity the engine gives the same JSON descriptor.
+
+What this changes for you:
+
+- New: `optional: true` on a concept's line, and `Line::optional`. Anything else after `optional:` is refused; a required field says nothing.
+- A write may leave an optional field out, and nothing is written for it. A required field left out is refused as before.
+- A read may leave an optional field out without `...`: it is the read that does not say the field.
+- A select reports an entity without the field, the field left out of its row: `(xyz.account account:bob label: "x" name: "bob")`.
+- An absent variable read again does what the engine does with it: it equals only another absent, so two optional fields bound to one variable hold where both are absent or both are equal; a required field read into it, or `(== ?r is: v)`, never holds; `(!= ?r is: v)` always holds.
+- Refused, in the author's terms: a variable the author wrote that only an optional field binds and nothing else reads (it tests nothing, and the engine drops it); and a head, of a rule or a query, that says a variable only optional fields bind (the engine refuses that rule with `RequiredHeadFromOptional`, naming the rule's identity).
+- Nothing stored changes.
+
+Why: a concept with an optional field could be written in JSON and not in the notation, so the notation could not name that concept.
+
 ### A number type may be sized, `as: :float64`
 
 A type word names the engine's sized number types: `:natural8` to `:natural128`, `:integer8` to `:integer128`, `:float32` and `:float64`, written wherever a type is (`as:`, `(:float64 ?x)`). Each lowers to the type's entity, `float:64`, so an attribute declared `as: :float64` is the attribute the engine reads from `{"as": "float:64"}`, with the same identity. A number written under a sized type is read as its base type, and the engine fits it to the size or refuses it.

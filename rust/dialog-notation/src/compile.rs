@@ -273,6 +273,7 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
             listed: Vec::new(),
             layer: None,
             key: None,
+            optional: false,
         })
         .collect();
     let row = Read {
@@ -500,6 +501,21 @@ impl Query {
     /// is said under its parameter name, not its key.
     pub fn values(&self, conclusion: &ConceptConclusion) -> Result<BTreeMap<String, Value>, Error> {
         let value = |slot: &Slot| match slot {
+            Slot::Bound(name) if absent(conclusion, name) => Ok(None),
+            slot => self.value(conclusion, slot).map(Some),
+        };
+        let mut values = BTreeMap::new();
+        for (label, _, slot) in &self.fields {
+            if let Some(value) = value(slot)? {
+                values.insert(label.clone(), value);
+            }
+        }
+        Ok(values)
+    }
+
+    /// What `slot` is bound to in `conclusion`.
+    fn value(&self, conclusion: &ConceptConclusion, slot: &Slot) -> Result<Value, Error> {
+        match slot {
             Slot::Is(Syntax::Constant(value)) => Ok(value.clone()),
             Slot::Is(other) => Err(Error::Refused(format!("{other} is not a value"))),
             Slot::Bound(name) => conclusion
@@ -511,11 +527,7 @@ impl Query {
                 .build(conclusion.source())
                 .ok_or_else(|| Error::Refused("a match leaves a part of a struct unbound".into())),
             Slot::Field(record, key) => within(conclusion, record, key),
-        };
-        self.fields
-            .iter()
-            .map(|(label, _, slot)| Ok((label.clone(), value(slot)?)))
-            .collect()
+        }
     }
 
     /// The formula whose code is the notation's the query asks, where it
@@ -634,8 +646,8 @@ impl Query {
     #[cfg_attr(not(feature = "repository"), allow(dead_code))]
     pub(crate) fn asked_row(&self, row: &PremiseRow) -> Result<Syntax, Error> {
         self.filled(|slot: &Slot| match slot {
-            Slot::Is(form) => Ok(form.clone()),
-            slot => Self::asked_value(row, slot).map(|value| written(&value)),
+            Slot::Is(form) => Ok(Some(form.clone())),
+            slot => Self::asked_value(row, slot).map(|value| Some(written(&value))),
         })
     }
 
@@ -707,6 +719,15 @@ impl Query {
     /// replaced by what they were bound to.
     pub fn row(&self, conclusion: &ConceptConclusion) -> Result<Syntax, Error> {
         let fill = |slot: &Slot| match slot {
+            Slot::Bound(name) if absent(conclusion, name) => Ok(None),
+            slot => self.form(conclusion, slot).map(Some),
+        };
+        self.filled(fill)
+    }
+
+    /// What `slot` is bound to in `conclusion`, as the tree that says it.
+    fn form(&self, conclusion: &ConceptConclusion, slot: &Slot) -> Result<Syntax, Error> {
+        match slot {
             Slot::Is(form) => Ok(form.clone()),
             Slot::Bound(name) => conclusion
                 .source()
@@ -721,25 +742,35 @@ impl Query {
             Slot::Field(record, key) => {
                 within(conclusion, record, key).map(|value| written(&value))
             }
-        };
-        self.filled(fill)
+        }
     }
 
     /// The head the query reports, each slot as `fill` says it.
-    fn filled(&self, fill: impl Fn(&Slot) -> Result<Syntax, Error>) -> Result<Syntax, Error> {
+    /// A field `fill` says nothing of, an optional one the match finds
+    /// absent, is left out.
+    fn filled(
+        &self,
+        fill: impl Fn(&Slot) -> Result<Option<Syntax>, Error>,
+    ) -> Result<Syntax, Error> {
+        let present = |slot: &Slot| {
+            fill(slot)?.ok_or_else(|| Error::Refused(format!("a match leaves {slot:?} absent")))
+        };
         let mut operand = Parameters {
-            items: vec![fill(&self.entity)?],
+            items: vec![present(&self.entity)?],
             ..Parameters::default()
         };
         // An entry of a collection is said under its key, as the
         // attribute it is: `(xyz.tonk.notebook notebook:1 N1: block:a)`.
         for (label, key, slot) in &self.fields {
-            let label = match key.as_ref().map(&fill).transpose()? {
+            let Some(value) = fill(slot)? else {
+                continue;
+            };
+            let label = match key.as_ref().map(present).transpose()? {
                 Some(Syntax::Constant(Value::String(key))) => key,
                 Some(other) => other.to_string(),
                 None => label.clone(),
             };
-            operand.terms.insert(label, fill(slot)?);
+            operand.terms.insert(label, value);
         }
         // A derived attribute is answered by the name it is written by,
         // `list/count-open`, never the hash its relation is named by: that
@@ -749,6 +780,15 @@ impl Query {
             operand,
         ))
     }
+}
+
+/// Whether `conclusion` binds `name` absent: an optional field it found
+/// no claim of.
+fn absent(conclusion: &ConceptConclusion, name: &str) -> bool {
+    matches!(
+        conclusion.source().lookup(&Variable::<Any>::var(name)),
+        Ok(dialog_query::Binding::Absent)
+    )
 }
 
 /// Whether a map's text key reads as a name.
@@ -1154,6 +1194,7 @@ fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
                 listed: Vec::new(),
                 layer: None,
                 key: None,
+                optional: false,
             }],
         })?));
     }
@@ -1523,6 +1564,9 @@ fn attribute(field: &Field, role: Role) -> Result<Json, Error> {
     } else if let Some(kind) = &field.kind {
         attribute.insert("as".into(), json!(type_uri(kind)));
     }
+    if field.optional {
+        attribute.insert("optional".into(), json!(true));
+    }
     let written = field.cardinality.as_deref();
     let (cardinality, pick) = match (field.pick.as_deref(), written) {
         (None, written) => (written.unwrap_or("many"), None),
@@ -1605,13 +1649,22 @@ fn statement(read: &Read) -> Result<ConceptStatement, Error> {
                 field.attribute
             )));
         }
-        let value = value(&field.term, field.kind.as_deref())?.ok_or_else(|| {
-            Error::Refused(format!(
-                "a write with no premise needs a value for {}",
-                field.attribute
-            ))
-        })?;
+        let value = match value(&field.term, field.kind.as_deref())? {
+            Some(value) => value,
+            // An optional field the write leaves out is not written.
+            None if field.optional => continue,
+            None => {
+                return Err(Error::Refused(format!(
+                    "a write with no premise needs a value for {}",
+                    field.attribute
+                )));
+            }
+        };
         let mut written = attribute(field, Role::Attribute)?;
+        // Optional is a concept's, not an attribute's.
+        if let Some(written) = written.as_object_mut() {
+            written.remove("optional");
+        }
         // One entry of a collection is written under its key: the
         // attribute `domain/key`, of the collection's key shape. A
         // relation spelled as text takes no position for its name, so
@@ -1697,7 +1750,7 @@ fn unlisted(read: &Read) -> Result<(), Error> {
     Ok(())
 }
 
-/// A write says every field of what it writes. A field an expansion
+/// A write says every required field of what it writes. A field an expansion
 /// added and no premise binds is one the author left out, and a concept
 /// written in part is not the concept: a read through it would not find
 /// what was written.
@@ -1707,6 +1760,8 @@ fn whole(read: &Read, bound: &BTreeSet<String>) -> Result<(), Error> {
     let left_out: Vec<&str> = read
         .fields
         .iter()
+        // An optional field a write leaves out is not written.
+        .filter(|field| !field.optional)
         .filter(|field| {
             !named.contains(field) || field.key.as_ref().is_some_and(|(key, _)| unnamed(key))
         })
@@ -1781,10 +1836,12 @@ impl Scope {
         // `(!= ?a is: ?b)` is the absence of `(== ?a is: ?b)`: Dialog-DB
         // has equality as a constraint, and negates a proposition.
         let unequal = |premise: &Premise| match premise {
-            Premise::Formula(formula) if formula.name == "!=" => Some(Formula {
-                name: "==".into(),
-                ..formula.clone()
-            }),
+            Premise::Formula(formula) if formula.name == crate::primitive::UNEQUAL => {
+                Some(Formula {
+                    name: "==".into(),
+                    ..formula.clone()
+                })
+            }
             _ => None,
         };
         for premise in &rule.when {
@@ -2732,6 +2789,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                         listed: Vec::new(),
                         layer: None,
                         key: None,
+                        optional: false,
                     });
                     Slot::Bound(column)
                 }
@@ -2757,6 +2815,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     listed: Vec::new(),
                     layer: None,
                     key: None,
+                    optional: false,
                 });
                 Slot::Bound(column)
             }
@@ -2782,6 +2841,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             listed: Vec::new(),
             layer: None,
             key: None,
+            optional: false,
         });
     }
     // Two columns beside the entity are two fields of it, and two rows
@@ -2822,6 +2882,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             listed: Vec::new(),
             layer: None,
             key: None,
+            optional: false,
         });
         let read_back = |slot: Slot| match slot {
             Slot::Bound(name) if name != "this" => Slot::Field(RECORD.into(), name),

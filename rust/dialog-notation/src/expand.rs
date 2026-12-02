@@ -41,7 +41,8 @@ use crate::parse::parse;
 use crate::pattern::{Binding, Bindings, REST, fill, matches};
 use crate::primitive::QUOTE;
 use crate::primitive::{
-    AMONG, CARDINALITIES, CONTROL, ELECTORS, Head, IN, Keyed, PICKS, RETIRED, Rule, TYPES,
+    AMONG, CARDINALITIES, CONTROL, ELECTORS, Head, IN, Keyed, OPTIONAL, PICKS, RETIRED, Rule,
+    TYPES, UNEQUAL,
 };
 use crate::syntax::{self, Parameters, Signature, Syntax};
 use crate::written::{Path, Segment};
@@ -672,6 +673,21 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
         };
         value = wrap(word, value)?;
     }
+    // `optional: true`: a read binds the field present or absent, and a
+    // write may leave it out. A required field says nothing.
+    if let Some(optional) = terms.remove("optional") {
+        match optional {
+            Syntax::Constant(dialog_corpus::Value::Boolean(true)) => {
+                value = wrap(OPTIONAL, value)?;
+            }
+            other => {
+                return Err(Error::Refused(format!(
+                    "{tree} says `optional: {other}`: an optional field says `optional: true`, \
+                     and a required one says nothing"
+                )));
+            }
+        }
+    }
     if let Some(elector) = elector {
         value = wrap(&elector, value)?;
     }
@@ -699,7 +715,8 @@ pub(crate) fn line(tree: &Syntax) -> Result<Option<Syntax>, Error> {
     }
     if let Some(label) = terms.keys().next() {
         return Err(Error::Refused(format!(
-            "{tree} says `{label}:`, which a line does not take: `of:`, `is:`, `as:` and `cardinality:`"
+            "{tree} says `{label}:`, which a line does not take: `of:`, `is:`, `as:`, `cardinality:` and \
+             `optional:`"
         )));
     }
     Ok(Some(Syntax::Application(
@@ -950,10 +967,150 @@ fn lines(template: Syntax) -> Result<Syntax, Error> {
 /// read does not.)
 fn is_line(part: &Syntax) -> bool {
     part.operand().is_some_and(|operand| {
-        ["as", "in", "cardinality", "by"]
+        ["as", "in", "cardinality", "by", "optional"]
             .iter()
             .any(|word| operand.terms.contains_key(*word))
     })
+}
+
+/// Refuses `rule` where a variable the author wrote is bound by an
+/// optional field and read nowhere else in it. Binding an optional field
+/// means present or absent, so such a variable tests nothing, and
+/// Dialog-DB drops it with the field (#932): what the author wrote would
+/// not be what is stored.
+fn lonely(rule: &Syntax) -> Result<(), Error> {
+    let clauses = Clauses::of(rule);
+    if clauses
+        .head
+        .as_ref()
+        .and_then(Syntax::applies)
+        .is_some_and(|word| matches!(word, "syntax" | "warning"))
+    {
+        return Ok(());
+    }
+    let premises: Vec<Syntax> = clauses
+        .when
+        .iter()
+        .chain(&clauses.unless)
+        .cloned()
+        .collect();
+    lonely_in(clauses.head.as_ref(), &premises)
+}
+
+/// [`lonely`], of a head and the premises it is concluded from.
+fn lonely_in(head: Option<&Syntax>, premises: &[Syntax]) -> Result<(), Error> {
+    let mut found = Vec::new();
+    for premise in premises {
+        optional_fields(premise, &mut found);
+    }
+    lonely_found(head, premises, found)
+}
+
+/// [`lonely`], of a head, the premises it is concluded from, and the
+/// optional fields `found` among them, each its parameter name and its
+/// variable.
+fn lonely_found(
+    head: Option<&Syntax>,
+    premises: &[Syntax],
+    found: Vec<(String, String)>,
+) -> Result<(), Error> {
+    let mut all = Vec::new();
+    for tree in head.into_iter().chain(premises) {
+        tree.variables(&mut all);
+    }
+    let once = |name: &str| all.iter().filter(|other| *other == name).count() == 1;
+    // A head that says a variable only optional fields bind would say
+    // nothing where they are absent: Dialog-DB refuses such a rule
+    // (`RequiredHeadFromOptional`). A select's report leaves an absent
+    // field out, so it says what there is.
+    if let Some(head) = head
+        && head.applies() != Some("report")
+    {
+        let binding: Vec<Syntax> = premises
+            .iter()
+            .filter(|premise| {
+                !matches!(premise.applies(), Some(word) if word == "unless" || word == UNEQUAL)
+            })
+            .cloned()
+            .collect();
+        let only = optional_only(&binding, &found);
+        let mut said = Vec::new();
+        head.variables(&mut said);
+        if let Some((label, name)) = found
+            .iter()
+            .find(|(_, name)| only.contains(name) && said.contains(name))
+        {
+            return Err(Error::Refused(format!(
+                "{head} says ?{name}, which only the optional `{label}:` binds: where the \
+                 field is absent it would say nothing; bind ?{name} from a required field as \
+                 well, or leave it out of the head"
+            )));
+        }
+    }
+    match found
+        .into_iter()
+        .find(|(_, name)| !syntax::unwritten(name) && once(name))
+    {
+        Some((label, name)) => Err(Error::Refused(format!(
+            "?{name} is bound only by the optional `{label}:` and read nowhere else: it \
+             matches present and absent alike, so it tests nothing; leave `{label}:` out, or \
+             read ?{name}"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The variable under `term`, when it is written under `(:optional …)`.
+fn optional_variable(term: &Syntax) -> Option<&str> {
+    let mut node = term;
+    let mut optional = false;
+    while let Syntax::Application(operator, operand) = node {
+        let [inner] = operand.items.as_slice() else {
+            break;
+        };
+        optional |= operator.as_label() == Some(OPTIONAL);
+        node = inner;
+    }
+    match node {
+        Syntax::Variable(name) if optional => Some(name),
+        _ => None,
+    }
+}
+
+/// Each field of a read in `tree`, wherever it stands, whose value is a
+/// variable written under `(:optional …)`: its parameter name and the
+/// variable.
+fn optional_fields(tree: &Syntax, found: &mut Vec<(String, String)>) {
+    if let Syntax::Application(operator, operand) = tree {
+        optional_fields(operator, found);
+        for item in &operand.items {
+            optional_fields(item, found);
+        }
+        for (label, term) in &operand.terms {
+            match optional_variable(term) {
+                Some(name) => found.push((label.clone(), name.to_string())),
+                None => optional_fields(term, found),
+            }
+        }
+    }
+}
+
+/// The variables of `trees` that stand nowhere but as the value of one
+/// of the optional fields `found` among them.
+fn optional_only(trees: &[Syntax], found: &[(String, String)]) -> BTreeSet<String> {
+    let mut all = Vec::new();
+    for tree in trees {
+        tree.variables(&mut all);
+    }
+    found
+        .iter()
+        .map(|(_, name)| name)
+        .filter(|name| {
+            all.iter().filter(|other| other == name).count()
+                == found.iter().filter(|(_, other)| other == *name).count()
+        })
+        .cloned()
+        .collect()
 }
 
 /// `rule` with every variable an expansion named for itself, `?c.<site>`,
@@ -966,23 +1123,30 @@ fn is_line(part: &Syntax) -> bool {
 /// it is left as it is too.
 fn blanked(rule: Syntax) -> Syntax {
     let mut clauses = Clauses::of(&rule);
-    if clauses
-        .head
-        .as_ref()
-        .and_then(Syntax::applies)
-        .is_some_and(|word| matches!(word, "syntax" | "warning" | "report"))
-    {
+    let head = clauses.head.as_ref().and_then(Syntax::applies);
+    if head.is_some_and(|word| matches!(word, "syntax" | "warning")) {
         return rule;
     }
     let mut all = Vec::new();
     rule.variables(&mut all);
-    let once: BTreeSet<String> = all
+    let mut once: BTreeSet<String> = all
         .iter()
         .filter(|name| {
             syntax::unwritten(name) && all.iter().filter(|other| other == name).count() == 1
         })
         .cloned()
         .collect();
+    // A report keeps its variables, but an optional field an expansion
+    // left out is no field it reads: a variable there would be joined
+    // with the same field of another read of the entity, and an absent
+    // value equals nothing.
+    if head == Some("report") {
+        let mut optional = Vec::new();
+        for premise in clauses.when.iter().chain(&clauses.unless) {
+            optional_fields(premise, &mut optional);
+        }
+        once.retain(|name| optional.iter().any(|(_, other)| other == name));
+    }
     if once.is_empty() {
         return rule;
     }
@@ -1045,7 +1209,8 @@ fn wrapper(tree: &Syntax) -> bool {
                 (TYPES.contains(&word)
                     || PICKS.contains(&word)
                     || CARDINALITIES.contains(&word)
-                    || word == CONTROL)
+                    || word == CONTROL
+                    || word == OPTIONAL)
                     && operand.items.len() == 1
                     && operand.terms.is_empty()
             }
@@ -1063,6 +1228,7 @@ struct Peeled<'a> {
     /// The layer as a line writes it after `in:`: `:control`, `?l`.
     layer: Option<String>,
     cases: Option<&'a Syntax>,
+    optional: bool,
     inner: &'a Syntax,
 }
 
@@ -1074,6 +1240,7 @@ impl<'a> Peeled<'a> {
             cardinality: None,
             layer: None,
             cases: None,
+            optional: false,
             inner: node,
         };
         while wrapper(node) {
@@ -1092,6 +1259,11 @@ impl<'a> Peeled<'a> {
                 peeled.layer = peeled
                     .layer
                     .or_else(|| operand.terms.get("at").map(ToString::to_string));
+                node = inner;
+                continue;
+            }
+            if word == OPTIONAL {
+                peeled.optional = true;
                 node = inner;
                 continue;
             }
@@ -1144,6 +1316,9 @@ impl<'a> Peeled<'a> {
         }
         if let Some(layer) = &self.layer {
             line.push_str(&format!(" in: {layer}"));
+        }
+        if self.optional {
+            line.push_str(" optional: true");
         }
         line.push(')');
         line
@@ -1249,6 +1424,49 @@ fn keyed_by(pattern: &Syntax, template: &Syntax) -> Option<String> {
     pattern.operand()?.terms.iter().find_map(|(label, term)| {
         matches!(term, Syntax::Variable(name) if *name == key).then(|| label.clone())
     })
+}
+
+/// The parameter names of the head fields of `pattern` that are optional in
+/// the lines `template` reads, `(:optional ?x)`: a read may leave them
+/// out without `...`, and a write may too.
+fn optional_in(pattern: &Syntax, template: &Syntax) -> BTreeSet<String> {
+    let variables: BTreeSet<String> = members(template.clone())
+        .iter()
+        .filter_map(Syntax::operand)
+        .flat_map(|operand| {
+            // A line as written, `(… is: ?x optional: true)`, or its
+            // value wrapped, `(:optional ?x)`.
+            let written = matches!(
+                operand.terms.get("optional"),
+                Some(Syntax::Constant(dialog_corpus::Value::Boolean(true)))
+            );
+            let value = operand.terms.get("is").or(operand.items.get(1));
+            let written = match (written, value) {
+                (true, Some(Syntax::Variable(name))) => Some(name.clone()),
+                _ => None,
+            };
+            operand
+                .terms
+                .values()
+                .filter_map(optional_variable)
+                .map(str::to_string)
+                .chain(written)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    pattern
+        .operand()
+        .map(|operand| {
+            operand
+                .terms
+                .iter()
+                .filter(
+                    |(_, term)| matches!(term, Syntax::Variable(name) if variables.contains(name)),
+                )
+                .map(|(label, _)| label.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `tree` without a trailing `...` or `... _`, and whether it had one.
@@ -1489,6 +1707,10 @@ pub struct Expander {
     /// the parameter name of the head field that holds the key, `key:` of
     /// `(nb/blocks ?n key: ?k block: ?b)`.
     keys: BTreeMap<Signature, String>,
+    /// The concepts with optional fields, each by its signature, with the
+    /// parameter names of those fields: a read may leave them out without
+    /// `...`.
+    optional: BTreeMap<Signature, BTreeSet<String>>,
     /// Whether the queries being analyzed are being asked, the ask's
     /// constants put in: their inputs must then be bound.
     asking: bool,
@@ -1625,6 +1847,63 @@ impl Expander {
         found.sort();
         found.dedup();
         found
+    }
+
+    /// Each field of a concept read in `tree`, wherever it stands, that
+    /// every concept the read fits holds optional, and whose value is a
+    /// variable: its parameter name and the variable. A read as written,
+    /// before it is expanded into the lines it reads.
+    fn optional_reads(&self, tree: &Syntax, found: &mut Vec<(String, String)>) {
+        let Syntax::Application(operator, operand) = tree else {
+            return;
+        };
+        if let Some(name) = tree.applies() {
+            let (said, dotted) = open(tree);
+            let labels: BTreeSet<String> = said
+                .operand()
+                .map(|operand| operand.terms.keys().cloned().collect())
+                .unwrap_or_default();
+            let optional = |signature: &Signature| self.optional.get(signature);
+            // A read without `...` fits a concept whose other fields are
+            // all optional.
+            let fitting: Vec<&Signature> = self
+                .fitting(name, &labels, true)
+                .into_iter()
+                .filter(|signature| {
+                    dotted
+                        || signature.parameters.difference(&labels).all(|label| {
+                            optional(signature).is_some_and(|optional| optional.contains(label))
+                        })
+                })
+                .collect();
+            if !fitting.is_empty() {
+                for (label, term) in &operand.terms {
+                    if let Syntax::Variable(variable) = term
+                        && fitting.iter().all(|signature| {
+                            optional(signature).is_some_and(|optional| optional.contains(label))
+                        })
+                    {
+                        found.push((label.clone(), variable.clone()));
+                    }
+                }
+            }
+        }
+        self.optional_reads(operator, found);
+        for part in operand.items.iter().chain(operand.terms.values()) {
+            self.optional_reads(part, found);
+        }
+    }
+
+    /// Whether `tree` is a read of a declared concept.
+    fn reads_a_concept(&self, tree: &Syntax) -> bool {
+        tree.applies().is_some_and(|name| {
+            let (said, _) = open(tree);
+            let labels: BTreeSet<String> = said
+                .operand()
+                .map(|operand| operand.terms.keys().cloned().collect())
+                .unwrap_or_default();
+            !self.fitting(name, &labels, true).is_empty()
+        })
     }
 
     /// The concepts under `name` a use written with `labels` fits, each
@@ -2407,6 +2686,14 @@ impl Expander {
                 Some(label) => self.keys.insert(declared.clone(), label),
                 None => self.keys.remove(declared),
             };
+            let optional = match &answer {
+                Answer::Syntax(template) => optional_in(&pattern, template),
+                _ => BTreeSet::new(),
+            };
+            match optional.is_empty() {
+                true => self.optional.remove(declared),
+                false => self.optional.insert(declared.clone(), optional),
+            };
             self.syntax.retain(|rule| {
                 rule.signature.as_ref() != Some(declared)
                     && rule.entity_of.as_ref() != Some(&declared.name)
@@ -2820,8 +3107,17 @@ impl Expander {
         let reads = position == Position::Premise || self.reporting;
         if reads && !dotted && found.iter().any(|(_, signature)| signature.is_some()) {
             let written = Signature::of(&said, "concept").map(|written| written.parameters);
-            let exact = |signature: &Option<Signature>| {
-                signature.as_ref().map(|signature| &signature.parameters) == written.as_ref()
+            // An optional field a read leaves out is not left out untold.
+            let exact = |signature: &Option<Signature>| match (signature, written.as_ref()) {
+                (Some(signature), Some(written)) => {
+                    let optional = self.optional.get(signature);
+                    written.is_subset(&signature.parameters)
+                        && signature
+                            .parameters
+                            .difference(written)
+                            .all(|label| optional.is_some_and(|optional| optional.contains(label)))
+                }
+                _ => false,
             };
             if found.iter().any(|(_, signature)| exact(signature)) {
                 found.retain(|(_, signature)| signature.is_none() || exact(signature));
@@ -3473,6 +3769,7 @@ impl Expander {
             {
                 continue;
             }
+            lonely(&rule)?;
             rules.push(blanked(rule));
         }
         if rules.is_empty() {

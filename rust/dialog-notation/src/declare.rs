@@ -144,7 +144,10 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
             is,
             kind: operand.terms.get("as").cloned(),
             cardinality: keyword(operand.terms.get("cardinality")),
-            optional: false,
+            optional: matches!(
+                operand.terms.get("optional"),
+                Some(Syntax::Constant(dialog_corpus::Value::Boolean(true)))
+            ),
             layer: operand.terms.get("in").map(|layer| {
                 layer
                     .as_label()
@@ -182,7 +185,7 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
                 is: wrapped.inner.clone(),
                 kind: wrapped.cases.or(wrapped.kind.map(|(_, written)| written)),
                 cardinality,
-                optional: false,
+                optional: wrapped.optional,
                 layer: wrapped.layer.as_ref().map(|layer| {
                     crate::primitive::written_layer(layer)
                         .trim_start_matches(':')
