@@ -1068,6 +1068,7 @@ mod tests {
     use crate::corpus::Type;
     use crate::the;
     use crate::{Attribute, Concept};
+    use std::error::Error;
 
     /// The implicit rule concludes a copy of its descriptor. Clones share
     /// the memo the rule is kept in, so a rule holding a plain copy holds
@@ -2616,9 +2617,7 @@ mod tests {
     /// [`Value`] compares (a float by its bits, so `NaN` equals `NaN` and
     /// `0.0` is not `-0.0`). A value is `None` for an operand left
     /// absent.
-    fn conclusions(
-        values: &[Option<Value>],
-    ) -> Result<Vec<ConceptConclusion>, Box<dyn std::error::Error>> {
+    fn conclusions(values: &[Option<Value>]) -> Result<Vec<ConceptConclusion>, Box<dyn Error>> {
         let mut terms = Parameters::new();
         terms.insert("this".to_string(), Term::var("this"));
         terms.insert("left".to_string(), Term::var("left"));
@@ -2664,8 +2663,8 @@ mod tests {
     /// composites, records, symbols, entities, absent), is checked; the
     /// values are listed twice, so equal rows built apart are among them.
     #[dialog_common::test]
-    fn equal_conclusions_have_one_fingerprint() -> Result<(), Box<dyn std::error::Error>> {
-        let composite = |items: Vec<Value>| -> Result<Value, Box<dyn std::error::Error>> {
+    fn equal_conclusions_have_one_fingerprint() -> Result<(), Box<dyn Error>> {
+        let composite = |items: Vec<Value>| -> Result<Value, Box<dyn Error>> {
             Ok(Value::Composite(dialog_corpus::Composite::list(items)?))
         };
         let kinds = vec![
