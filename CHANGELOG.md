@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### An event field reads only what a page gives of the event
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909), argued in
+`design/views/event-bindings.md`. A path in an event binding,
+`(block/place notebook: .detail.notebook)`, was taken whatever it named.
+What it reads is posted back as a command's field, and may be written
+and synced. So `.view.localStorage.token` (the page's window) or
+`.target.ownerDocument.cookie` let a shared view's author post what each
+viewer's page holds. A path is now one of a closed set, checked when the
+view is defined.
+
+What this changes for you:
+
+- A field reads `.target.value`, `.currentTarget.value`,
+  `.target.checked`, `.currentTarget.checked`, `.key`, `.timeStamp`,
+  `.submitter.value`, `.currentTarget.elements.<name>.value`, or
+  `.detail` and any path under it. Any other path is refused as
+  `Error::Refused`, naming the path and the set.
+- `.currentTarget.dataset.<name>` is refused with what to write instead.
+  Where the view wrote `data-<name>`, say the row's variable it wrote
+  there. Where the element sets it, have the element carry the value in
+  its event's `detail`.
+- A bare `.`, the event itself, is refused.
+
+Why: the fields an event posts are the page's word, and a view's author
+is not the person whose page reads them. A read that leaves the event
+reaches what that person's page holds.
+
 ### A view of a collection's entries is a row per entry, in the order of their keys
 
 [#909](https://github.com/dialog-db/dialog-db/pull/909). A view asked
