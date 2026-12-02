@@ -23,7 +23,10 @@ What this changes for you:
 - A view template, and a query's `is` shapes, read the variables they say, so a variable only a template shows is no longer refused as bound once.
 - A query whose head says a variable only optional fields bind is answered, the row kept; it was refused. A stored rule's head saying one is still refused, and so is a row keyed by one, naming the field.
 - A query is optional in a parameter where any of its definitions binds it only optionally, and a call of it reads that parameter as an optional field, worked out from every definition when asked. New: `Selection::optional`.
+- A call that says a value, a constant or a variable it has bound, of a parameter the callee answers absent is not answered by that row, as a read of the field is not. Only `_` or a variable not yet bound takes the absent value.
 - In a report row and a view layer's row, an optional column is a field beside the row's record, not a member of it. No wire change: `dialog-html` leaves out an attribute with no value, as it did.
+- Refused, `Error::Unsupported`, when the view's select compiles: a view of an optional field of an entity it reaches through a `:many` read, such as a notebook's blocks each with an optional field. A layer concludes its row as one record, which holds no absent member yet.
+- New refusal: an answer that would hold a variable no row binds, and no optional field leaves out, is `Error::Refused`; it was handed back with `?x` in it. No plan is known to reach it.
 - Nothing stored changes.
 
 Why: an optional field is present or absent, and dropping or refusing the row of an absent one was the wrong answer (tonk's library views read eleven such fields).

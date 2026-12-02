@@ -1106,6 +1106,7 @@ pub(crate) fn compiled(
                     plan.name
                 )));
             }
+            plan.drawn_optional(layer, &query)?;
         }
         return Ok(vec![Step::View(Box::new(plan))]);
     }

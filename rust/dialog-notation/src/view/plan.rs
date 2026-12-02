@@ -1322,6 +1322,44 @@ impl Plan {
         Ok(query)
     }
 
+    /// Refuses layer `layer`, whose compiled query is `query`, where an
+    /// optional column of its row is not bound under its column's own
+    /// name: the query concludes the row's columns as one record, which
+    /// holds no absent member, so a row without the field would be lost.
+    /// That is the row of an entity the view reaches through a `:many`
+    /// read, until the engine's records can hold an absent member.
+    pub(crate) fn drawn_optional(&self, layer: usize, query: &Query) -> Result<(), Error> {
+        let optional = self.optional(layer);
+        if optional.is_empty() {
+            return Ok(());
+        }
+        let (_, variables, _) = query.premised();
+        let Some(at) = self.layers.get(layer) else {
+            return Ok(());
+        };
+        let mut found = Vec::new();
+        for condition in &at.conditions {
+            crate::expand::optional_fields(&condition.premise, &mut found);
+        }
+        for name in &optional {
+            let named = column_variable(name);
+            if variables.get(&named).map(String::as_str) == Some(format!("?{named}").as_str()) {
+                continue;
+            }
+            let field = found
+                .iter()
+                .find(|(_, variable)| variable == name)
+                .map(|(label, _)| format!("`{label}:`"))
+                .unwrap_or_else(|| format!("?{name}"));
+            return Err(Error::Unsupported(format!(
+                "the view {} draws the optional {field} of an entity it reaches through a \
+                 `:many` read, which is not drawn yet: a row without it would be lost",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+
     /// The variables of layer `layer`'s row that only optional fields of
     /// its conditions bind: a row may have them absent.
     pub(crate) fn optional(&self, layer: usize) -> BTreeSet<String> {
