@@ -94,9 +94,23 @@ impl Equality {
             }
             _ => term.clone(),
         };
+        // A side that is one term is typed as it is; a map or a list is
+        // rebuilt only where it holds a term to type.
+        let side = |pattern: Pattern| match pattern {
+            Pattern::Term(term) => Pattern::Term(leaf(&term)),
+            composite
+                if composite.terms().into_iter().any(|term| {
+                    term.kind().is_none()
+                        && term.name().is_some_and(|name| types.get(name).is_some())
+                }) =>
+            {
+                composite.map_terms(&leaf)
+            }
+            composite => composite,
+        };
         Self {
-            this: self.this.map_terms(&leaf),
-            is: self.is.map_terms(&leaf),
+            this: side(self.this),
+            is: side(self.is),
         }
     }
 

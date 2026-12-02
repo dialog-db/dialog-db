@@ -154,7 +154,8 @@ impl TypeEnv {
         // The variables a premise declares optional, a slot whose content
         // type admits `Nothing`: a member of a map keeps their
         // optionality, and introduces none of its own.
-        let optional = Self::declared_optional(premises);
+        // Worked out once, where a pattern first needs it.
+        let mut optional: Option<HashSet<String>> = None;
 
         for premise in premises {
             // Negation premises don't contribute; they filter on
@@ -188,12 +189,14 @@ impl TypeEnv {
                 // typed by its shape and its leaves, not as the
                 // variable standing for the whole.
                 if let Some(pattern) = shape {
+                    let optional =
+                        optional.get_or_insert_with(|| Self::declared_optional(premises));
                     Self::infer_shape(
                         &mut ctx,
                         pattern,
                         field.content_type(),
                         &mut records,
-                        &optional,
+                        optional,
                     )?;
                     continue;
                 }
