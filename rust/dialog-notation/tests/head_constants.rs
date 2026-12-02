@@ -124,13 +124,13 @@ async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<(
     Ok(())
 }
 
-/// The query of (c): a label for each thing, for the terminal.
+/// The query of (c): a parameter name for each thing, for the terminal.
 const TUI: &str = r#"
     (query (thing/label ?x is: ?l display: :tui)
       (thing/kind ?x is: ?l))
 "#;
 
-/// (c) A constant on a head's label that is no attribute's value, a
+/// (c) A constant on a head's parameter name that is no attribute's value, a
 /// query's parameter, asked with that constant, with a variable, with
 /// another constant, and left out.
 #[dialog_common::test]
@@ -167,7 +167,7 @@ async fn it_answers_a_querys_head_constant_however_it_is_asked() -> Result<()> {
     Ok(())
 }
 
-/// The second definition of (d): the label for the browser is the size.
+/// The second definition of (d): the parameter name for the browser is the size.
 const GUI: &str = r#"
     (query (thing/label ?x is: ?l display: :gui)
       (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one))
@@ -213,7 +213,7 @@ async fn it_keeps_two_definitions_of_a_query_across_documents() -> Result<()> {
     asks_both(&mut notebook).await
 }
 
-/// (e) An ask's constant on a head's label selects, also where the head
+/// (e) An ask's constant on a head's parameter name selects, also where the head
 /// has no entity: two windows asked apart answer apart.
 #[dialog_common::test]
 async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
@@ -339,7 +339,7 @@ fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
 }
 
 /// Two definitions of `thing/label`, written as `word` (`rule` or
-/// `query`), both for `thing:a`: the terminal's label `:small` and the
+/// `query`), both for `thing:a`: the terminal's parameter name `:small` and the
 /// browser's, the size 3.
 fn one_entity(word: &str) -> String {
     format!(
@@ -425,7 +425,7 @@ async fn it_answers_each_of_two_queries_for_one_entity_once() -> Result<()> {
     Ok(())
 }
 
-/// (e) with a view: an ask's constant on a head label selects as it does
+/// (e) with a view: an ask's constant on a head parameter name selects as it does
 /// for a query with no view (spike finding 4).
 #[dialog_common::test]
 async fn it_selects_a_views_rows_by_an_asks_constant_on_a_label() -> Result<()> {
@@ -677,7 +677,7 @@ async fn it_threads_an_asked_head_parameter_through_a_collecting_read() -> Resul
             "(select (todo/items list:1 is: ?all display: :tui))"
         )
         .await?,
-        vec![r#"(todo/items list:1 display: :tui is: {:rows {: {:tui "Bread"} : {:tui "Milk"}}})"#]
+        vec![r#"(todo/items list:1 display: :tui is: {:rows #{{:tui "Bread"} {:tui "Milk"}}})"#]
     );
     let unbound = notebook
         .submit("(select (todo/items list:1 is: ?all))")

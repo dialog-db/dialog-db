@@ -86,7 +86,7 @@ async fn it_answers_a_row_for_each_way_its_conditions_hold() -> Result<()> {
 }
 
 /// The whole of a field: one row a to-do, its tags a set, and the empty
-/// set, `{:}`, for a to-do with none. Collecting never keeps the row.
+/// set, `#{}`, for a to-do with none. Collecting never keeps the row.
 #[dialog_common::test]
 async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
     let mut notebook = todos().await?;
@@ -94,14 +94,14 @@ async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (todo/card ?t is: ?card))").await?,
         vec![
-            r#"(todo/card todo:1 is: {:title "Buy milk" :tags {: "errand" : "home"}})"#,
-            r#"(todo/card todo:2 is: {:title "Call mum" :tags {:}})"#,
+            r#"(todo/card todo:1 is: {:title "Buy milk" :tags #{"errand" "home"}})"#,
+            r#"(todo/card todo:2 is: {:title "Call mum" :tags #{}})"#,
         ]
     );
     // A field passed bound is a parameter.
     assert_eq!(
         report(&mut notebook, "(select (todo/card todo:2 is: ?card))").await?,
-        vec![r#"(todo/card todo:2 is: {:title "Call mum" :tags {:}})"#]
+        vec![r#"(todo/card todo:2 is: {:title "Call mum" :tags #{}})"#]
     );
     Ok(())
 }
@@ -111,7 +111,7 @@ async fn it_collects_the_whole_of_a_field_as_a_set() -> Result<()> {
 /// in a record, and none. A set says the same in any order of its
 /// members, and says a member once.
 ///
-/// The empty set is written `{:}` and the empty map `{}`: they read
+/// The empty set is written `#{}` and the empty map `{}`: they read
 /// back as two trees and make two values.
 #[dialog_common::test]
 async fn it_reads_back_a_set_or_a_map_it_answers() -> Result<()> {
@@ -140,7 +140,7 @@ async fn it_reads_back_a_set_or_a_map_it_answers() -> Result<()> {
     assert!(
         answers
             .iter()
-            .any(|answer| answer.contains(r#"{: "errand" : "home"}"#))
+            .any(|answer| answer.contains(r#"#{"errand" "home"}"#))
     );
     assert!(
         answers
@@ -150,24 +150,24 @@ async fn it_reads_back_a_set_or_a_map_it_answers() -> Result<()> {
     assert_eq!(
         answers
             .iter()
-            .filter(|answer| answer.contains("{:}"))
+            .filter(|answer| answer.contains("#{}"))
             .count(),
         1
     );
     assert_eq!(
         answers
             .iter()
-            .filter(|answer| answer.contains("{}"))
+            .filter(|answer| answer.replace("#{}", "").contains("{}"))
             .count(),
         1
     );
     for answer in answers.iter().map(String::as_str).chain([
-        r#"{: "errand" : "home"}"#,
-        r#"{: {: 1 : 2} : {:a 1}}"#,
+        r#"#{"errand" "home"}"#,
+        r#"#{#{1 2} {:a 1}}"#,
         r#"{"N1" block:a "N2" block:b}"#,
         "{}",
-        "{:}",
-        "{:tags {:} :blocks {}}",
+        "#{}",
+        "{:tags #{} :blocks {}}",
     ]) {
         let read = parse(answer)?;
         assert_eq!(read.len(), 1, "{answer}");
@@ -182,17 +182,17 @@ async fn it_reads_back_a_set_or_a_map_it_answers() -> Result<()> {
     }
     // A set has no order and holds a member once.
     assert_eq!(
-        parse(r#"{: "home" : "errand"}"#)?[0].value()?,
-        parse(r#"{: "errand" : "home"}"#)?[0].value()?
+        parse(r#"#{"home" "errand"}"#)?[0].value()?,
+        parse(r#"#{"errand" "home"}"#)?[0].value()?
     );
     assert!(matches!(
-        parse(r#"{: "home" : "home"}"#)?[0].value(),
+        parse(r#"#{"home" "home"}"#)?[0].value(),
         Err(Error::Refused(why)) if why.contains("twice")
     ));
     // The empty set and the empty map read back as two trees, and make
     // two values.
-    assert_ne!(parse("{:}")?, parse("{}")?);
-    assert_ne!(parse("{:}")?[0].value()?, parse("{}")?[0].value()?);
+    assert_ne!(parse("#{}")?, parse("{}")?);
+    assert_ne!(parse("#{}")?[0].value()?, parse("{}")?[0].value()?);
     Ok(())
 }
 
@@ -205,17 +205,17 @@ async fn it_reads_back_a_set_or_a_map_it_answers() -> Result<()> {
 async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit(r#"(assert (xyz.s/v of: s:1 is: {: 5 : 1}))"#)
+        .submit(r#"(assert (xyz.s/v of: s:1 is: #{5 1}))"#)
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (xyz.s/v of: ?e is: {: 1 : 5}))").await?,
+        report(&mut notebook, "(select (xyz.s/v of: ?e is: #{1 5}))").await?,
         vec!["(xyz.s s:1 v: [1 5])"]
     );
     for text in [
-        "(select (xyz.s/v of: ?e is: {: ?a : 5}))",
-        "(select (xyz.s/v of: ?e is: {: 5 : ?a}))",
-        "(rule (assert (xyz.s/w of: ?e is: ?a)) (xyz.s/v of: ?e is: {: ?a : 5}))",
-        "(rule (assert (xyz.s/w of: ?e is: {: ?a : 5})) (xyz.s/v of: ?e is: [?a 5]))",
+        "(select (xyz.s/v of: ?e is: #{?a 5}))",
+        "(select (xyz.s/v of: ?e is: #{5 ?a}))",
+        "(rule (assert (xyz.s/w of: ?e is: ?a)) (xyz.s/v of: ?e is: #{?a 5}))",
+        "(rule (assert (xyz.s/w of: ?e is: #{?a 5})) (xyz.s/v of: ?e is: [?a 5]))",
     ] {
         assert!(
             matches!(refused(&mut notebook, text).await, Error::Unsupported(why) if why.contains("not a constant")),
@@ -230,8 +230,8 @@ async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
     Ok(())
 }
 
-/// Two concepts of one name and other labels stand side by side, and a
-/// use finds the one its labels fit, whichever is declared first: a
+/// Two concepts of one name and other parameter names stand side by side, and a
+/// use finds the one its parameter names fit, whichever is declared first: a
 /// collection of entries under one, a plain field under the other. No
 /// refusal names a variable the compiler made.
 #[dialog_common::test]
@@ -302,7 +302,7 @@ async fn it_finds_the_concept_of_one_name_its_labels_fit_in_any_order() -> Resul
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (notebook/outline ?n is: ?outline))").await?,
-        vec![r#"(notebook/outline notebook:1 is: {:title "Field notes" :blocks {: block:a}})"#]
+        vec![r#"(notebook/outline notebook:1 is: {:title "Field notes" :blocks #{block:a}})"#]
     );
     assert_eq!(
         answers[0],
@@ -539,7 +539,7 @@ async fn it_keeps_a_selection_standing_through_the_driver() -> Result<()> {
     assert!(
         report(&mut notebook, "(select (todo/card todo:2 is: ?card))")
             .await?
-            .contains(&r#"(todo/card todo:2 is: {:title "Call mum" :tags {:}})"#.to_string())
+            .contains(&r#"(todo/card todo:2 is: {:title "Call mum" :tags #{}})"#.to_string())
     );
     Ok(())
 }
@@ -717,7 +717,7 @@ async fn it_folds_a_collected_entry_keeping_its_key_beside_its_value() -> Result
 }
 
 /// Items whose tags are read through two definitions of `item/tag`, one
-/// of the tag attribute and one of the label attribute.
+/// of the tag attribute and one of the parameter name attribute.
 const LABELLED: &str = r#"
     (concept (item ?t title: ?title)
       (xyz.item/title of: ?t is: ?title as: :text cardinality: :one))
@@ -755,8 +755,8 @@ async fn it_folds_a_collected_read_through_several_definitions() -> Result<()> {
     );
     assert_eq!(selection.folds.len(), 1);
     let expected = vec![
-        r#"(item/card item:1 is: {:title "One" :tags {: "a" : "b"}})"#,
-        r#"(item/card item:2 is: {:title "Two" :tags {:}})"#,
+        r#"(item/card item:1 is: {:title "One" :tags #{"a" "b"}})"#,
+        r#"(item/card item:2 is: {:title "Two" :tags #{}})"#,
     ];
     assert_eq!(standing(&notebook, &selection).await?, expected);
     assert_eq!(
@@ -810,7 +810,7 @@ async fn it_puts_a_read_grouped_beside_its_entity_together_in_memory() -> Result
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (todo/day ?t is: ?card))").await?,
-        vec![r#"(todo/day todo:1 is: {:title "Buy milk" :day "mon" :texts {: "early"}})"#]
+        vec![r#"(todo/day todo:1 is: {:title "Buy milk" :day "mon" :texts #{"early"}})"#]
     );
     Ok(())
 }
@@ -850,7 +850,7 @@ async fn it_collects_a_query_whose_answer_is_an_entry_as_a_map() -> Result<()> {
 }
 
 /// `distinct` in the entity position: the to-dos of a list that are open,
-/// a set of entities, and `{:}` for a list with none.
+/// a set of entities, and `#{}` for a list with none.
 #[dialog_common::test]
 async fn it_collects_in_the_entity_position() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -876,15 +876,15 @@ async fn it_collects_in_the_entity_position() -> Result<()> {
     assert_eq!(
         report(&mut notebook, "(select (list/open ?l is: ?open))").await?,
         vec![
-            "(list/open list:home is: {: task:1 : task:3})",
-            "(list/open list:work is: {:})",
+            "(list/open list:home is: #{task:1 task:3})",
+            "(list/open list:work is: #{})",
         ]
     );
     Ok(())
 }
 
 /// A query of no entity that only collects is an index: it answers once,
-/// with what there is, and once with `{:}` when there is nothing. It may
+/// with what there is, and once with `#{}` when there is nothing. It may
 /// collect the answers of another query too.
 #[dialog_common::test]
 async fn it_answers_an_index_once_whatever_there_is() -> Result<()> {
@@ -901,12 +901,12 @@ async fn it_answers_an_index_once_whatever_there_is() -> Result<()> {
     notebook.submit(&format!("{CARD} {index}")).await?;
     assert_eq!(
         report(&mut notebook, "(select (todo/titles is: ?titles))").await?,
-        vec![r#"(todo/titles is: {: "Buy milk" : "Call mum"})"#]
+        vec![r#"(todo/titles is: #{"Buy milk" "Call mum"})"#]
     );
     assert_eq!(
         report(&mut notebook, "(select (todo/deck is: ?deck))").await?,
         vec![
-            r#"(todo/deck is: {: {:title "Buy milk" :tags {: "errand" : "home"}} : {:title "Call mum" :tags {:}}})"#
+            r#"(todo/deck is: #{{:title "Buy milk" :tags #{"errand" "home"}} {:title "Call mum" :tags #{}}})"#
         ]
     );
 
@@ -919,11 +919,11 @@ async fn it_answers_an_index_once_whatever_there_is() -> Result<()> {
     empty.submit(&format!("{declared} {CARD} {index}")).await?;
     assert_eq!(
         report(&mut empty, "(select (todo/titles is: ?titles))").await?,
-        vec!["(todo/titles is: {:})"]
+        vec!["(todo/titles is: #{})"]
     );
     assert_eq!(
         report(&mut empty, "(select (todo/deck is: ?deck))").await?,
-        vec!["(todo/deck is: {:})"]
+        vec!["(todo/deck is: #{})"]
     );
     // The empty set counts none.
     assert_eq!(
@@ -1169,14 +1169,14 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     Ok(())
 }
 
-/// A set, `{: 1 : 2}`, is stored in a record as a list: its members in
+/// A set, `#{1 2}`, is stored in a record as a list: its members in
 /// the order of their values, each once. What is stored reads back as
 /// that list.
 #[dialog_common::test]
 async fn it_stores_a_set_in_a_record_as_a_list() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
-        .submit(r#"(assert (xyz.thing thing:1 about: {:tags {: "home" : "errand" : "home"}}))"#)
+        .submit(r#"(assert (xyz.thing thing:1 about: {:tags #{"home" "errand" "home"}}))"#)
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (xyz.thing ?x about: ?about))").await?,
@@ -1185,16 +1185,16 @@ async fn it_stores_a_set_in_a_record_as_a_list() -> Result<()> {
     Ok(())
 }
 
-/// The empty set, `{:}`, is stored as the empty list, and a pattern
-/// `{:}` finds it and nothing else.
+/// The empty set, `#{}`, is stored as the empty list, and a pattern
+/// `#{}` finds it and nothing else.
 #[dialog_common::test]
 async fn it_stores_and_finds_the_empty_set() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(assert (xyz.thing thing:1 about: {:tags {:}}))
-               (assert (xyz.s/v of: s:1 is: {:}))
-               (assert (xyz.s/v of: s:2 is: {: 1}))"#,
+            r#"(assert (xyz.thing thing:1 about: {:tags #{}}))
+               (assert (xyz.s/v of: s:1 is: #{}))
+               (assert (xyz.s/v of: s:2 is: #{1}))"#,
         )
         .await?;
     assert_eq!(
@@ -1202,7 +1202,7 @@ async fn it_stores_and_finds_the_empty_set() -> Result<()> {
         vec![r#"(xyz.thing thing:1 about: {:tags []})"#]
     );
     assert_eq!(
-        report(&mut notebook, "(select (xyz.s/v of: ?e is: {:}))").await?,
+        report(&mut notebook, "(select (xyz.s/v of: ?e is: #{}))").await?,
         vec!["(xyz.s s:1 v: [])"]
     );
     Ok(())
@@ -1414,7 +1414,7 @@ async fn it_pins_that_a_collection_is_a_set() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (memo/texts is: ?all))").await?,
-        vec![r#"(memo/texts is: {: "other" : "same"})"#]
+        vec![r#"(memo/texts is: #{"other" "same"})"#]
     );
     assert_eq!(
         report(&mut notebook, "(select (memo/size is: ?size))").await?,
@@ -1483,7 +1483,7 @@ async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (todo/titles is: ?all))").await?,
-        vec![r#"(todo/titles is: {: "Buy milk" : "Call mum"})"#]
+        vec![r#"(todo/titles is: #{"Buy milk" "Call mum"})"#]
     );
     Ok(())
 }

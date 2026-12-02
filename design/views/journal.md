@@ -100,3 +100,122 @@ wrapper.
 current approach in direction. Step 4 is held until the engine
 worker's spike, `research/view-as-facts`, reports. Steps 3, 6a and 7
 survive either way.
+
+## 2026-12-02, Directing: tonk's constructs in notation views
+
+**Asked.** The coordinator asked which tonk-display constructs a
+hand-ported library view cannot say, with approaches for each and the
+boundary between the two systems ([tonk-constructs](tonk-constructs.md)).
+The tonk port worker supplied the census and templates.
+
+**Learned.**
+- Three constructs are one mechanism: another branch (17 views), a view
+  named by data (9) and the renderer's states (7). Together they are a
+  mount element.
+- `html:` (11) and static facets (7) are not blocked.
+- Optional fields (11) wait only on the notation declaring them; the
+  view path already carries absence.
+- `data-on-…` is Datastar's handler syntax. So the policy's refusal of
+  it is right, and only words that start with `on` (`data-online`) are
+  false positives.
+
+**Decided.** Nothing; each section lists what is the maintainer's.
+
+**Agenda.**
+- The tonk worker's answers: `data-on…` names; typed properties without
+  `html:`; booleans tested by presence.
+- The maintainer's choices in each section.
+
+## 2026-12-02, Proposing: event bindings (wire version 3)
+
+**Asked.** The coordinator asked for a contract in which the page holds
+no command and no row value, with alternatives, before the build
+([event-bindings](event-bindings.md)).
+
+**Learned.**
+- Event paths are not checked at definition. `.view…` reaches `window`,
+  so a shared view can post what a viewer's page holds.
+- `.currentTarget.dataset.subject` in the notebook fixture only reads
+  back a row value the view wrote.
+- `.detail.notebook` lets a custom element choose the entity a command
+  acts on. Binding ids cannot close that; the command's authority check
+  must.
+
+**Decided.** Nothing; the note lists what is the maintainer's.
+
+**Agenda.** The tests in the note, once the coordinator has read it.
+
+## 2026-12-02, Deciding: event bindings after tonk's mechanism
+
+**Asked.** The maintainer: "View template should contain mapping from
+event to fields of the concept it needs to build which it can then build
+and dispatch. Check how tonk does it." The coordinator read tonk's
+`event!:` declarations and asked for the note to be revised against
+them.
+
+**Learned.**
+- The notation already checks a binding's completeness when the view
+  is defined: a declared command, every field of it and no other.
+- A template here is already the renderer's own. Tonk's argument that
+  named declarations give platform differences one home is weaker for
+  us.
+- `.currentTarget.dataset.subject` in the draft notebook reads what the
+  element set itself, not a row value. The refusal names both routes.
+
+**Decided.** The closed set of reads (built, at the coordinator's
+ruling). Everything else in the note is recommended, not decided.
+
+**Agenda.** The maintainer's choices: inline or named mapping, the
+syntax of event options, who builds the command.
+
+## 2026-12-02, Decided: named events; queries told apart by a constant
+
+**Asked.** The coordinator relayed three of the maintainer's answers.
+
+**Decided (the maintainer's).**
+- "I think reusable events concepts make sense to me": a named event
+  declaration, designed in [event-bindings](event-bindings.md) §1.
+- Optional fields: tonk "simply omits fields that were optional and
+  missing". This is the notation worker's.
+- A query has one body. Queries told apart by a head constant are
+  different queries. B of [tonk-constructs](tonk-constructs.md) #5 is
+  restated in those terms.
+
+**Learned.**
+- A reusable declaration cannot name a row's variables, which each view
+  names. So the declaration maps the event's reads, and the binding
+  maps the row's values.
+- `display.rs` still stores display members as definitions of one
+  query.
+
+**Agenda.**
+- The maintainer: whether a call that leaves a family's constant a
+  variable is a call of the family.
+- The event declaration's syntax.
+
+## 2026-12-02, Decided: inline bindings; the event key's spelling open
+
+**Asked.** The maintainer, in order, via the coordinator:
+1. "I think reusable events concepts make sense to me."
+2. Later, with the inline and two named forms side by side: "I think
+   inline version reads better to me although I would not go with
+   :on/edit :on/change and instead use whichever spelling hiccup uses. I
+   don't like :post though, if anything I'd call it :assert."
+3. His lean on the spelling: `:onclick`, with no reason for `:on-click`
+   or `:on {:click …}`. Not final.
+
+**Decided (his).** Inline bindings, with options under `:assert`. Named
+declarations are not built.
+
+**Learned.**
+- A command is not kept. What witnesses a command ran is what a rule
+  writes of it, so a "nothing written" test needs a rule and a positive
+  control.
+- Asserting a command re-checks values against its declaration as it is
+  now. So a plan's snapshot of a command's types cannot write under a
+  replaced type.
+- A command missing a required field is refused with a message naming
+  its entity, not the field.
+
+**Agenda.** The spelling, once he picks; then the reader change and its
+tests.

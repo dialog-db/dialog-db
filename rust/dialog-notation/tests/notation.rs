@@ -1665,9 +1665,9 @@ async fn it_says_a_refusal_in_the_authors_terms() -> Result<()> {
     Ok(())
 }
 
-/// A label is a name like any other: one under the notation's namespace
+/// A parameter name is a name like any other: one under the notation's namespace
 /// is `Reserved`, in a rule's head, a premise and a select, so no
-/// document concludes or reads a derived attribute by its hash. A label
+/// document concludes or reads a derived attribute by its hash. A parameter name
 /// is a field of the read's own domain: one that names an attribute of
 /// another domain, `io.contact/email:`, is refused, saying to read that
 /// domain by itself. Nothing is written by a refusal.
@@ -1722,7 +1722,7 @@ async fn it_refuses_a_label_the_notation_names_or_one_of_another_domain() -> Res
             .await
             .map_err(|error| error.downcast::<Error>());
         assert!(
-            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains("a label is a field of")),
+            matches!(&refused, Err(Ok(Error::Refused(why))) if why.contains("a parameter name is a field of")),
             "{text}: {refused:?}"
         );
     }
@@ -2743,7 +2743,7 @@ async fn it_elects_one_of_two_writes_of_one_round_whatever_their_order() -> Resu
     Ok(())
 }
 
-/// Two definitions under one name, whose labels both fit what a query
+/// Two definitions under one name, whose parameter names both fit what a query
 /// writes: the query reports through each, and a row says which relation
 /// it is of. A write says every field, so it is one definition's.
 #[dialog_common::test]
@@ -3084,10 +3084,10 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
     Ok(())
 }
 
-/// One call, two ways to write it: the primary with no label, and under
+/// One call, two ways to write it: the primary with no parameter name, and under
 /// `of:`. A concept and a relation read the same through each, and a
 /// write lands the same. A struct in the primary's place is the primary,
-/// a value, and not the labelled parts written another way.
+/// a value, and not the named parts written another way.
 #[dialog_common::test]
 async fn it_reads_a_call_the_same_however_its_primary_is_written() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -3121,7 +3121,7 @@ async fn it_reads_a_call_the_same_however_its_primary_is_written() -> Result<()>
         .map_err(|error| error.downcast::<Error>());
     assert!(matches!(record, Err(Ok(Error::Refused(_)))), "{record:?}");
 
-    // Beside a part with no label, `of:` would be the primary twice.
+    // Beside a part with no parameter name, `of:` would be the primary twice.
     let twice = notebook
         .submit("(select (xyz.note ?n of: ?m))")
         .await
@@ -3238,7 +3238,7 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
 
     // Taken further apart: the applications, by the shape of their
     // parameters, whatever name they apply. A struct that is read is
-    // open, so `terms: {}` is any terms at all and not "no labelled
+    // open, so `terms: {}` is any terms at all and not "no named
     // part": a read has no way to say a record holds nothing more.
     let bare = report(
         &mut notebook,
@@ -3374,7 +3374,7 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
         .await?,
         vec![r#"(xyz.note note:4 about: {:tags ["math" {:by "Ada"}]})"#]
     );
-    // A list may start with anything, a keyword too.
+    // A list may start with anything, a label too.
     notebook
         .submit("(assert (xyz.note note:5 tags: [:open :done]))")
         .await?;
@@ -3944,12 +3944,12 @@ async fn it_runs_the_notebook_alike_with_what_the_premises_say_left_out() -> Res
     Ok(())
 }
 
-/// A derived attribute concludes the fields its labels name (gaps row
+/// A derived attribute concludes the fields its parameter names name (gaps row
 /// 48, the maintainer's word, 2026-11-25): a head may write `is:` beside
-/// another label, and a read of both answers both. Its two terms
+/// another parameter name, and a read of both answers both. Its two terms
 /// unlabeled are sugar for `of:` and `is:`, and either spelling reads
-/// what the other concluded. A read of a label no rule concludes is
-/// accepted and answers nothing. A tree built by hand with labels
+/// what the other concluded. A read of a parameter name no rule concludes is
+/// accepted and answers nothing. A tree built by hand with parameter names
 /// compiles as the document's does.
 #[dialog_common::test]
 async fn it_concludes_and_reads_a_derived_attribute_with_labels() -> Result<()> {

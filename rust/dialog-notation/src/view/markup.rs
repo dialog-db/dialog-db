@@ -71,6 +71,12 @@ pub struct Event {
     pub command: String,
     /// Each field of the command and what fills it.
     pub fields: Vec<(String, Input)>,
+    /// The type its command declares for each field a path into the
+    /// event fills, `natural` for `as: :natural`: what the page reads is
+    /// typed by it when the event fires (`view::typed`). Given by the
+    /// analysis, which writes a path's type around it,
+    /// `stars: (natural: .detail.stars)`.
+    pub typed: Vec<(String, String)>,
 }
 
 /// What fills a field of the command an event posts.
@@ -84,8 +90,8 @@ pub enum Input {
     Path(Vec<String>),
 }
 
-fn keyword(node: &Syntax) -> Option<&str> {
-    node.keyword()
+fn label(node: &Syntax) -> Option<&str> {
+    node.as_label()
 }
 
 fn refused(why: String) -> Error {
@@ -183,7 +189,7 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
                     "`[]` in a template: an element is `[:tag …]`".into(),
                 ));
             };
-            let tag = keyword(head)
+            let tag = label(head)
                 .ok_or_else(|| {
                     refused(format!(
                         "{tree} in a template: an element starts with its tag, `[:li …]`"
@@ -222,7 +228,7 @@ fn node(tree: &Syntax, policy: Option<&dyn Policy>) -> Result<Node, Error> {
             for (key, value) in map {
                 let Syntax::Reference(name) = key else {
                     return Err(refused(format!(
-                        "{key} as an attribute of [:{} …]: an attribute's name is a keyword",
+                        "{key} as an attribute of [:{} …]: an attribute's name is a label",
                         element.tag
                     )));
                 };
@@ -337,6 +343,39 @@ fn settable(tag: &str, name: &str) -> Result<(), Error> {
     }
 }
 
+/// The reads a page gives of an event, as paths an author writes. What
+/// a path reads is posted back as a command's field and may be written
+/// and synced, so a path reads the event and nothing past it: `.view` is
+/// the page's window and `.target.ownerDocument` its document, from
+/// which a shared view's author could post what each viewer's page
+/// holds.
+const READS: &str = "`.target.value`, `.currentTarget.value`, `.target.checked`, \
+                     `.currentTarget.checked`, `.key`, `.timeStamp`, `.submitter.value`, \
+                     `.currentTarget.elements.<name>.value`, or `.detail` and a path under it";
+
+/// Refuse a path that is none of [`READS`], `steps` its steps.
+fn readable(kind: &str, label: &str, path: &str, steps: &[String]) -> Result<(), Error> {
+    let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+    match steps.as_slice() {
+        ["target" | "currentTarget", "value" | "checked"]
+        | ["key"]
+        | ["timeStamp"]
+        | ["submitter", "value"]
+        | ["currentTarget", "elements", _, "value"]
+        | ["detail", ..] => Ok(()),
+        ["currentTarget" | "target", "dataset", name] => Err(refused(format!(
+            ":on/{kind}: {label}: `{path}` reads `data-{name}` back off the element: where \
+             the view wrote it, say the row's variable it wrote there, `{label}: ?{name}`; \
+             where the element sets it, have it carry the value in its event's detail, \
+             `{label}: .detail.{name}`"
+        ))),
+        _ => Err(refused(format!(
+            ":on/{kind}: {label}: `{path}` reads past what a page gives of an event: a field \
+             reads {READS}"
+        ))),
+    }
+}
+
 /// `:on/<kind> (command field: term …)`.
 fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     // A kind is free-form, as a custom DOM event's is, but says one.
@@ -355,26 +394,45 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
     };
     if !operand.items.is_empty() {
         return Err(refused(format!(
-            ":on/{kind} {value}: the command an event posts takes its fields by label"
+            ":on/{kind} {value}: the command an event posts takes its fields by parameter name"
         )));
     }
+    let mut types = Vec::new();
     let fields = operand
         .terms
         .iter()
         .map(|(label, term)| {
+            // A path the analysis gave its declared type, `(natural: .x)`.
+            let (term, typed) = match term {
+                Syntax::Application(operator, operand)
+                    if operand.terms.is_empty()
+                        && operator
+                            .as_label()
+                            .is_some_and(|word| crate::primitive::TYPES.contains(&word)) =>
+                {
+                    match operand.items.as_slice() {
+                        [path @ Syntax::Reference(_)] => (path, operator.as_label()),
+                        _ => (term, None),
+                    }
+                }
+                _ => (term, None),
+            };
+            if let Some(word) = typed {
+                types.push((label.clone(), word.to_string()));
+            }
             let input = match term {
                 Syntax::Variable(name) => Input::Variable(name.clone()),
-                // A bare `.` is the empty path (gaps row 49); any other
-                // has a step between each two `.`.
-                Syntax::Reference(path) if path == "." => Input::Path(Vec::new()),
+                // A path has a step between each two `.`, and reads only
+                // what a page gives of an event (`readable`).
                 Syntax::Reference(path) if path.starts_with('.') => {
                     let steps: Vec<String> = path[1..].split('.').map(str::to_string).collect();
-                    if steps.iter().any(String::is_empty) {
+                    if path != "." && steps.iter().any(String::is_empty) {
                         return Err(refused(format!(
                             ":on/{kind}: {label}: `{path}` has an empty step: a path into the \
                              event is its steps, each after a `.`, `.target.value`"
                         )));
                     }
+                    readable(kind, label, path, &steps)?;
                     Input::Path(steps)
                 }
                 Syntax::Constant(_) => Input::Value(term.clone()),
@@ -391,6 +449,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
         kind: kind.to_string(),
         command: command.to_string(),
         fields,
+        typed: types,
     })
 }
 
@@ -428,7 +487,7 @@ mod safety {
     /// An attribute's name is one a page can set: a letter or `_`, then
     /// letters, digits, `-`, `_` and `.`, and at most one `/` between two
     /// such parts, its namespace. One that is not is refused, naming it.
-    /// (One with a `:` is an entity to the reader, and no keyword at all.)
+    /// (One with a `:` is an entity to the reader, and no label at all.)
     #[test]
     fn it_refuses_an_attribute_name_a_page_cannot_set() {
         for name in ["a//b", "a/", "a/b/c", "-a", "a@b"] {
@@ -469,14 +528,58 @@ mod safety {
                 "{text}: {refused:?}"
             );
         }
-        let Ok(Node::Element(element)) = read("[:button {:on/click (todo/go todo: .)}]") else {
-            panic!("a bare `.` is read");
-        };
-        assert_eq!(
-            element.events[0].fields,
-            vec![("todo".to_string(), Input::Path(Vec::new()))]
-        );
         assert!(read("[:button {:on/click (todo/go todo: .target.value)}]").is_ok());
+    }
+
+    /// A path reads what the page posts back as a command's field, so it
+    /// reads the event and nothing past it: `.view` is the page's window,
+    /// and `.target.ownerDocument` its document, from which a shared
+    /// view's author could post what each viewer's page holds. Only the
+    /// reads a page gives are taken; the rest are refused when the view
+    /// is defined, saying what to write instead. A bare `.`, the event
+    /// itself, is none of them.
+    #[test]
+    fn it_refuses_an_event_path_that_reaches_past_the_event() {
+        for path in [
+            ".view.localStorage.token",
+            ".target.ownerDocument.cookie",
+            ".currentTarget.parentElement.innerHTML",
+            ".",
+        ] {
+            let text = format!("[:button {{:on/click (todo/go todo: {path})}}]");
+            let refused = read(&text);
+            assert!(
+                matches!(&refused, Err(Error::Refused(said))
+                    if said.contains(&format!("`{path}`")) && said.contains(".target.value")),
+                "{text}: {refused:?}"
+            );
+        }
+        let refused = read(
+            "[:button {:data-subject ?n :on/click (todo/go todo: .currentTarget.dataset.subject)}]",
+        );
+        assert!(
+            matches!(&refused, Err(Error::Refused(said))
+                if said.contains("`.currentTarget.dataset.subject`")
+                    && said.contains("data-subject")
+                    && said.contains("the row's variable")),
+            "{refused:?}"
+        );
+        for path in [
+            ".target.value",
+            ".currentTarget.value",
+            ".target.checked",
+            ".currentTarget.checked",
+            ".key",
+            ".timeStamp",
+            ".submitter.value",
+            ".currentTarget.elements.title.value",
+            ".detail",
+            ".detail.notebook",
+            ".detail.cell.at",
+        ] {
+            let text = format!("[:button {{:on/click (todo/go todo: {path})}}]");
+            assert!(read(&text).is_ok(), "{text}: {:?}", read(&text));
+        }
     }
 
     /// A word with a `:` is read as an entity, so an event kind that

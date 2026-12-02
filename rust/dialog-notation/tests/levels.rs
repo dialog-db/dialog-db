@@ -83,10 +83,10 @@ impl Receiver {
         })
     }
 
-    /// Poll the view, apply the frame it says, and check that a receiver
-    /// given only the snapshot holds the same rows.
+    /// Apply the frame the view says, and check that a receiver given
+    /// only the snapshot holds the same rows. A frame needs no poll: the
+    /// patch path stays closed.
     async fn step(&mut self, watched: &mut Watched, notebook: &Notebook) -> Result<String> {
-        watched.poll(&notebook.operator).await?;
         let frame = watched.frame(&notebook.operator).await?;
         self.log.apply(&self.mount.apply(frame)?)?;
         let mut fresh = Receiver::new(watched)?;
@@ -318,6 +318,401 @@ async fn it_frames_a_view_never_polled_for_patches() -> Result<()> {
         receiver.log.render(),
         "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n"
     );
+    Ok(())
+}
+
+/// A view drawn from frames alone opens nothing of the patch path: no
+/// rule is laid on the overlay for its layers and no layer is subscribed,
+/// until a poll asks for patches; then each layer is.
+#[dialog_common::test]
+async fn it_opens_the_patch_path_only_when_patches_are_asked_for() -> Result<()> {
+    let mut notebook = authored().await?;
+    let overlay = notebook.branch.overlay().revision().sequence;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    receiver.log.apply(
+        &receiver
+            .mount
+            .apply(watched.frame(&notebook.operator).await?)?,
+    )?;
+    write(
+        &mut notebook,
+        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+    )
+    .await?;
+    receiver.log.apply(
+        &receiver
+            .mount
+            .apply(watched.frame(&notebook.operator).await?)?,
+    )?;
+    assert_eq!(
+        receiver.log.render(),
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n"
+    );
+    assert!(watched.recomputes().is_empty(), "no layer is subscribed");
+    assert_eq!(
+        notebook.branch.overlay().revision().sequence,
+        overlay,
+        "no rule is laid for the layers"
+    );
+    watched.poll(&notebook.operator).await?;
+    assert_eq!(watched.recomputes().len(), watched.plan().layers.len());
+    Ok(())
+}
+
+/// A caller that only ever asks for frames sees a fact written to the
+/// branch's overlay, as it sees a commit, and the patch path stays
+/// closed throughout: no layer is subscribed, so the patch maintainer,
+/// which only a poll feeds, is given nothing.
+#[dialog_common::test]
+async fn it_shows_an_overlay_write_to_a_caller_of_frames_alone() -> Result<()> {
+    let notebook = authored().await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    receiver.step(&mut watched, &notebook).await?;
+    let todo: dialog_corpus::Entity = "todo:1".parse()?;
+    notebook.branch.overlay().assert(
+        dialog_query::the!("xyz.todo/author")
+            .of(todo)
+            .is("Cy".to_string()),
+    )?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n  Bo {name: Bo}\n  Cy {name: Cy}\n"
+    );
+    assert!(watched.recomputes().is_empty(), "no layer is subscribed");
+    assert!(
+        watched.tree().roots.is_empty(),
+        "the maintainer holds nothing"
+    );
+    Ok(())
+}
+
+/// A view called for the entity a page is at, `(doc/ui ?d …)` with `?d`
+/// the site's: going to another document is another instance of the
+/// called view, its row removed and the other's inserted, not the one row
+/// given the other's values, which an element reading its state when it
+/// is made would show stale; and never a move, its key being another.
+#[dialog_common::test]
+async fn it_draws_a_view_called_for_another_entity_as_another_row() -> Result<()> {
+    const PAGE: &str = r#"
+        (concept (site ?s at: ?d)
+          (xyz.site/at of: ?s is: ?d as: :entity cardinality: :one))
+        (concept (doc ?d title: ?t)
+          (xyz.doc/title of: ?d is: ?t as: :text cardinality: :one))
+        (query (doc/ui ?d is: ?v)
+          (doc ?d title: ?t)
+          (view ?v [:article ?t]))
+        (query (site/page ?s is: ?p)
+          (site ?s at: ?d)
+          (doc/ui ?d is: (distinct ?ui))
+          (view ?p [:main ?ui]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(PAGE)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (doc doc:1 title: "One"))
+           (assert (doc doc:2 title: "Two"))
+           (assert (site site:1 at: doc:1))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{PAGE}\n(select (site/page ?s is: ?p))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    receiver.step(&mut watched, &notebook).await?;
+    let before = receiver.log.lines().len();
+    write(&mut notebook, r#"(assert (site site:1 at: doc:2))"#).await?;
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert!(shown.contains("Two") && !shown.contains("One"), "{shown}");
+    let edits: Vec<&str> = receiver.log.lines()[before..]
+        .iter()
+        .map(|line| line.split_whitespace().next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        edits,
+        ["remove", "insert"],
+        "{:?}",
+        &receiver.log.lines()[before..]
+    );
+    Ok(())
+}
+
+/// A notebook's blocks, each at a position of its order, read as the
+/// notebook fixture reads them: a position holds one block.
+const ORDER_ONE: &str = r#"
+    (concept (notebook/blocks ?n key: ?k block: ?b)
+      (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
+    (query (notebook/order-item ?n is: {?k ?item})
+      (notebook/blocks ?n key: ?k block: ?b)
+      (view ?item [:span {:data-block ?b :data-key ?k}]))"#;
+
+/// The same, a position holding every block put at it: what a
+/// concurrent placement needs, as the maintainer decided (2026-12-02):
+/// "Concurrent placement should place both blocks".
+const ORDER_MANY: &str = r#"
+    (concept (notebook/blocks ?n key: ?k block: ?b)
+      (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+    (query (notebook/order-item ?n is: {?k ?item})
+      (notebook/blocks ?n key: ?k block: ?b)
+      (view ?item [:span {:data-block ?b :data-key ?k}]))"#;
+
+/// What `notebook` shows of `order`, after it polls.
+async fn shown_of(notebook: &Notebook, order: &str) -> Result<String> {
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!(
+            "{order}\n(select (notebook/order-item ?n is: ?item))"
+        ))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    receiver.step(&mut watched, notebook).await
+}
+
+/// `into` pulls `from`.
+async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
+    into.branch
+        .set_upstream(&from.branch)
+        .perform(&into.operator)
+        .await?;
+    into.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&into.operator)
+        .await?;
+    Ok(())
+}
+
+/// How two replicas, each holding its own block at `N1`, take each
+/// other's.
+#[derive(Clone, Copy, Debug)]
+enum Merging {
+    /// `here` pulls `there`, then `there` pulls the merge.
+    HereFirst,
+    /// `there` pulls `here`, then `here` pulls the merge.
+    ThereFirst,
+    /// Each pulls the other's own commit, so each merges on its own: a
+    /// third branch keeps `here`'s commit for `there` to pull.
+    Apart,
+}
+
+/// Two replicas each put a different block at `N1` under `order`'s
+/// concepts, `block:0` at `N2` too, and take each other's as `sync`
+/// says. Each then holds both claims at `N1`.
+async fn synced(sync: Merging, order: &str) -> Result<(Notebook, Notebook)> {
+    let [here, there, kept] =
+        <[Notebook; 3]>::try_from(Notebook::open_branches(&["here", "there", "kept"]).await?)
+            .map_err(|_| anyhow::anyhow!("three branches"))?;
+    let (mut here, mut there, mut kept) = (here, there, kept);
+    write(&mut here, &concepts(order)?).await?;
+    write(&mut there, &concepts(order)?).await?;
+    write(
+        &mut here,
+        r#"(assert (notebook/blocks nb:1 key: "N1" block: block:a))
+           (assert (notebook/blocks nb:1 key: "N2" block: block:0))"#,
+    )
+    .await?;
+    write(
+        &mut there,
+        r#"(assert (notebook/blocks nb:1 key: "N1" block: block:b))"#,
+    )
+    .await?;
+    match sync {
+        Merging::HereFirst => {
+            pull(&mut here, &there).await?;
+            pull(&mut there, &here).await?;
+        }
+        Merging::ThereFirst => {
+            pull(&mut there, &here).await?;
+            pull(&mut here, &there).await?;
+        }
+        Merging::Apart => {
+            pull(&mut kept, &here).await?;
+            pull(&mut here, &there).await?;
+            pull(&mut there, &kept).await?;
+            // Two merges, each its own replica's.
+            anyhow::ensure!(
+                here.branch.revision() != there.branch.revision(),
+                "each replica merged on its own"
+            );
+        }
+    }
+    Ok((here, there))
+}
+
+/// Both claims at `N1` are held by `replica`'s cell.
+async fn both_held(replica: &mut Notebook) -> Result<()> {
+    let (held, _) = replica
+        .submit(
+            "(concept (notebook/claims ?n key: ?k block: ?b)
+               (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+             (select (notebook/claims nb:1 key: \"N1\" block: ?b))",
+        )
+        .await?;
+    anyhow::ensure!(held.len() == 2, "both claims held: {held:?}");
+    Ok(())
+}
+
+/// Two replicas each put a different block at one position and take
+/// each other's, one after the other in either order or each merging on
+/// its own: both show both blocks, in one order, by position and then by
+/// block, the member breaking the tie; a block at a later position stands
+/// after them, whatever its name.
+#[dialog_common::test]
+async fn it_shows_both_blocks_two_replicas_put_at_one_position() -> Result<()> {
+    for sync in [Merging::HereFirst, Merging::ThereFirst, Merging::Apart] {
+        let (mut here, mut there) = synced(sync, ORDER_MANY).await?;
+        let (here_shows, there_shows) = (
+            shown_of(&here, ORDER_MANY).await?,
+            shown_of(&there, ORDER_MANY).await?,
+        );
+        assert_eq!(here_shows, there_shows, "one order on both ({sync:?})");
+        assert_eq!(
+            here_shows,
+            concat!(
+                "nb:1,N1,block:a {b: block:a, k: N1}\n",
+                "nb:1,N1,block:b {b: block:b, k: N1}\n",
+                "nb:1,N2,block:0 {b: block:0, k: N2}\n",
+            ),
+            "{sync:?}"
+        );
+        both_held(&mut here).await?;
+        both_held(&mut there).await?;
+    }
+    Ok(())
+}
+
+/// Read at cardinality one, as the notebook fixture reads a position
+/// today, a position two replicas each put a block at shows one of them
+/// on both, the one the cell elects, and the other block is in no row:
+/// a concurrent placement hides a block. This is why the fixture must
+/// read a position as many.
+#[dialog_common::test]
+async fn it_hides_one_of_two_blocks_at_one_position_read_as_one() -> Result<()> {
+    for sync in [Merging::HereFirst, Merging::ThereFirst, Merging::Apart] {
+        let (mut here, mut there) = synced(sync, ORDER_ONE).await?;
+        let (here_shows, there_shows) = (
+            shown_of(&here, ORDER_ONE).await?,
+            shown_of(&there, ORDER_ONE).await?,
+        );
+        assert_eq!(here_shows, there_shows, "one block on both ({sync:?})");
+        let at = here_shows
+            .lines()
+            .filter(|line| line.contains("k: N1"))
+            .collect::<Vec<_>>();
+        assert_eq!(at.len(), 1, "one row at N1 ({sync:?}): {here_shows}");
+        assert!(
+            at[0].contains("block:a") ^ at[0].contains("block:b"),
+            "one block shown, the other absent ({sync:?}): {here_shows}"
+        );
+        both_held(&mut here).await?;
+        both_held(&mut there).await?;
+    }
+    Ok(())
+}
+
+/// Two replicas each insert a block between the same two neighbours,
+/// `block:p` at `N1` and `block:q` at `N2`, with `dialog/position`, and
+/// take each other's as `sync` says. The order is `order`'s.
+async fn inserted(
+    sync: Merging,
+    order: &str,
+    here_inserts: &str,
+    there_inserts: &str,
+) -> Result<(Notebook, Notebook)> {
+    let [here, there, kept] =
+        <[Notebook; 3]>::try_from(Notebook::open_branches(&["here", "there", "kept"]).await?)
+            .map_err(|_| anyhow::anyhow!("three branches"))?;
+    let (mut here, mut there, mut kept) = (here, there, kept);
+    for (replica, block) in [(&mut here, here_inserts), (&mut there, there_inserts)] {
+        write(replica, &concepts(order)?).await?;
+        write(
+            replica,
+            r#"(assert (notebook/blocks nb:1 key: "N1" block: block:p))
+               (assert (notebook/blocks nb:1 key: "N2" block: block:q))"#,
+        )
+        .await?;
+        write(
+            replica,
+            &format!(
+                r#"(assert (notebook/blocks nb:1 key: ?at block: {block})
+                     (dialog/position {block} after: "N1" before: "N2" is: ?at))"#
+            ),
+        )
+        .await?;
+    }
+    match sync {
+        Merging::HereFirst => {
+            pull(&mut here, &there).await?;
+            pull(&mut there, &here).await?;
+        }
+        Merging::ThereFirst => {
+            pull(&mut there, &here).await?;
+            pull(&mut here, &there).await?;
+        }
+        Merging::Apart => {
+            pull(&mut kept, &here).await?;
+            pull(&mut here, &there).await?;
+            pull(&mut there, &kept).await?;
+        }
+    }
+    Ok((here, there))
+}
+
+/// Two replicas insert two different blocks between the same
+/// neighbours: each block's position carries a bias from the block, so
+/// the two take two keys and both show, between the neighbours, in one
+/// order on both replicas, read as one or as many. The same insert made
+/// on both converges on one key: the block shows once.
+#[dialog_common::test]
+async fn it_shows_both_blocks_two_replicas_insert_between_the_same_neighbours() -> Result<()> {
+    for order in [ORDER_ONE, ORDER_MANY] {
+        for sync in [Merging::HereFirst, Merging::ThereFirst, Merging::Apart] {
+            let (here, there) = inserted(sync, order, "block:a", "block:b").await?;
+            let (here_shows, there_shows) = (
+                shown_of(&here, order).await?,
+                shown_of(&there, order).await?,
+            );
+            assert_eq!(here_shows, there_shows, "one order on both ({sync:?})");
+            let blocks: Vec<&str> = here_shows
+                .lines()
+                .filter_map(|line| line.split("b: ").nth(1)?.split(',').next())
+                .collect();
+            assert_eq!(blocks.len(), 4, "{here_shows}");
+            assert_eq!(
+                (blocks[0], blocks[3]),
+                ("block:p", "block:q"),
+                "between the neighbours ({sync:?}): {here_shows}"
+            );
+            assert!(
+                blocks[1..3].contains(&"block:a") && blocks[1..3].contains(&"block:b"),
+                "both inserted blocks ({sync:?}): {here_shows}"
+            );
+
+            let (here, there) = inserted(sync, order, "block:a", "block:a").await?;
+            let (here_shows, there_shows) = (
+                shown_of(&here, order).await?,
+                shown_of(&there, order).await?,
+            );
+            assert_eq!(here_shows, there_shows, "one order on both ({sync:?})");
+            assert_eq!(
+                here_shows.matches("b: block:a").count(),
+                1,
+                "the same insert is one row ({sync:?}): {here_shows}"
+            );
+            assert_eq!(here_shows.lines().count(), 3, "{here_shows}");
+        }
+    }
     Ok(())
 }
 

@@ -5,7 +5,7 @@
 //! the node the host already holds.
 
 use anyhow::Result;
-use dialog_html::{HtmlHost, HtmlMount, HtmlNode};
+use dialog_html::{HtmlError, HtmlHost, HtmlMount, HtmlNode};
 use dialog_notation::live::{Live, Watched};
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
@@ -72,7 +72,9 @@ impl Page {
             } => {
                 let attributes: String = attributes
                     .iter()
-                    .map(|(name, value)| format!(" {name}=\"{value}\""))
+                    .filter_map(|(name, value)| {
+                        value.as_ref().map(|value| format!(" {name}=\"{value}\""))
+                    })
                     .collect();
                 let inner: String = children.iter().map(|child| self.html(*child)).collect();
                 format!("<{tag}{attributes}>{inner}</{tag}>")
@@ -88,13 +90,16 @@ impl Page {
 impl HtmlHost for Page {
     type Node = usize;
 
-    fn create(&mut self, value: HtmlNode) -> Result<usize, String> {
+    fn create(&mut self, value: HtmlNode) -> Result<usize, HtmlError> {
         self.nodes.push((value, Vec::new()));
         Ok(self.nodes.len() - 1)
     }
 
-    fn set(&mut self, node: &usize, value: HtmlNode) -> Result<(), String> {
-        self.nodes.get_mut(*node).ok_or("no such node")?.0 = value;
+    fn set(&mut self, node: &usize, value: HtmlNode) -> Result<(), HtmlError> {
+        self.nodes
+            .get_mut(*node)
+            .ok_or_else(|| HtmlError::Host("set a node it does not hold".into()))?
+            .0 = value;
         Ok(())
     }
 
@@ -103,24 +108,32 @@ impl HtmlHost for Page {
         node: &usize,
         parent: Option<&usize>,
         before: Option<&usize>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HtmlError> {
         self.detach(*node);
         let siblings = match parent {
-            Some(parent) => &mut self.nodes.get_mut(*parent).ok_or("no such parent")?.1,
+            Some(parent) => {
+                &mut self
+                    .nodes
+                    .get_mut(*parent)
+                    .ok_or_else(|| HtmlError::Host("place under a node it does not hold".into()))?
+                    .1
+            }
             None => &mut self.roots,
         };
         let at = match before {
             Some(before) => siblings
                 .iter()
                 .position(|held| held == before)
-                .ok_or("the sibling named is not a child of the parent named")?,
+                .ok_or_else(|| {
+                    HtmlError::Host("place before a node not under that parent".into())
+                })?,
             None => siblings.len(),
         };
         siblings.insert(at, *node);
         Ok(())
     }
 
-    fn remove(&mut self, node: &usize) -> Result<(), String> {
+    fn remove(&mut self, node: &usize) -> Result<(), HtmlError> {
         self.detach(*node);
         Ok(())
     }
@@ -175,17 +188,16 @@ impl Drawing {
         let mut watched = live.watch(plan, None)?;
         Ok(Self {
             mount: Mount::new(watched.chains()?.to_vec())?,
-            html: HtmlMount::new(Page::default(), places).map_err(anyhow::Error::msg)?,
+            html: HtmlMount::new(Page::default(), places)?,
             watched,
         })
     }
 
     async fn step(&mut self, notebook: &Notebook) -> Result<Vec<Edit>> {
-        self.watched.poll(&notebook.operator).await?;
         let edits = self
             .mount
             .apply(self.watched.frame(&notebook.operator).await?)?;
-        self.html.apply(&edits).map_err(anyhow::Error::msg)?;
+        self.html.apply(&edits)?;
         Ok(edits)
     }
 
@@ -392,9 +404,141 @@ fn it_refuses_to_mount_a_view_read_under_another_policy() -> Result<()> {
     );
     let refused = HtmlMount::new(Page::default(), Places::of(&plan)?);
     assert!(
-        matches!(&refused, Err(why) if why.contains("tui")),
+        matches!(&refused, Err(HtmlError::Unchecked(displays)) if displays.contains("tui")),
         "{:?}",
         refused.as_ref().map(|_| ())
+    );
+    Ok(())
+}
+
+/// A view drawn once, as text: the first frame of its chains, mounted
+/// and drawn as a page draws it, a value written after a URL's fixed start
+/// encoded and every text escaped. Nothing of it is laid on the branch,
+/// and nothing of it stands after.
+#[dialog_common::test]
+async fn it_draws_a_view_once_as_a_page_draws_it() -> Result<()> {
+    const LINKS: &str = r#"
+        (concept (link ?l path: ?path)
+          (xyz.link/path of: ?l is: ?path as: :text cardinality: :one))
+        (query (link/item ?l is: ?item)
+          (link ?l path: ?path)
+          (view ?item [:a {:href ["/" ?path] :title ?path} ?path]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(LINKS)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (link link:1 path: "/evil.example/<b>\"x\""))"#,
+    )
+    .await?;
+    let plan = plan_of(LINKS, "(select (link/item ?l is: ?item))")?;
+    let overlay = notebook.branch.overlay().revision().sequence;
+    let live = Live::new(notebook.branch.clone());
+    let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        concat!(
+            r#"<a href="/%2Fevil.example%2F%3Cb%3E%22x%22" "#,
+            r#"title="/evil.example/&lt;b&gt;&quot;x&quot;">"#,
+            r#"/evil.example/&lt;b&gt;&quot;x&quot;</a>"#
+        )
+    );
+    assert_eq!(
+        notebook.branch.overlay().revision().sequence,
+        overlay,
+        "nothing is laid on the branch"
+    );
+    Ok(())
+}
+
+/// The elements a page parses with no end tag, `br`, `img` and `input`,
+/// are written with none: `</br>` is read as a second `<br>`, and an end
+/// tag of the others is a parse error. A browser's parse of the text is
+/// checked in `tests/browser.rs`.
+#[dialog_common::test]
+async fn it_writes_a_void_element_with_no_end_tag() -> Result<()> {
+    const VOID: &str = r#"
+        (concept (note ?n text: ?text)
+          (xyz.note/text of: ?n is: ?text as: :text cardinality: :one))
+        (query (note/item ?n is: ?item)
+          (note ?n text: ?text)
+          (view ?item [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(VOID)?).await?;
+    write(&mut notebook, r#"(assert (note note:1 text: "hi"))"#).await?;
+    let plan = plan_of(VOID, "(select (note/item ?n is: ?item))")?;
+    let live = Live::new(notebook.branch.clone());
+    let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        r#"<p>hi<br><img src="/a.png" alt="hi"><input value="hi">end</p>"#
+    );
+    Ok(())
+}
+
+/// An attribute a variable writes whole stands as its value says: `true`
+/// present with no value, as `:draft true` is, and `false`, or no value,
+/// not there, as an attribute a template leaves out is. `checked="false"`
+/// would be taken as checked.
+#[dialog_common::test]
+async fn it_leaves_out_an_attribute_whose_value_is_false() -> Result<()> {
+    const DONE: &str = r#"
+        (concept (todo ?t title: ?title done: ?done)
+          (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one)
+          (xyz.todo/done of: ?t is: ?done as: :boolean cardinality: :one))
+        (query (todo/item ?t is: ?item)
+          (todo ?t title: ?title done: ?done)
+          (view ?item [:input {:type "checkbox" :checked ?done :title ?title}]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(DONE)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (todo todo:1 title: "Buy milk" done: false))
+           (assert (todo todo:2 title: "Call mum" done: true))"#,
+    )
+    .await?;
+    let plan = plan_of(DONE, "(select (todo/item ?t is: ?item))")?;
+    let live = Live::new(notebook.branch.clone());
+    let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        concat!(
+            r#"<input type="checkbox" title="Buy milk">"#,
+            r#"<input type="checkbox" checked="" title="Call mum">"#
+        )
+    );
+    Ok(())
+}
+
+/// An `aria-` or `data-` attribute reads `"false"` apart from absent:
+/// `aria-pressed="false"` marks a toggle that is off. A boolean written
+/// into one is its text, `true` or `false`, never left out for being
+/// false; no value at all still leaves it out.
+#[dialog_common::test]
+async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<()> {
+    const PRESSED: &str = r#"
+        (concept (toggle ?t title: ?title on: ?on)
+          (xyz.toggle/title of: ?t is: ?title as: :text cardinality: :one)
+          (xyz.toggle/on of: ?t is: ?on as: :boolean cardinality: :one))
+        (query (toggle/item ?t is: ?item)
+          (toggle ?t title: ?title on: ?on)
+          (view ?item [:button {:aria-pressed ?on :data-active ?on :hidden ?on} ?title]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(PRESSED)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (toggle toggle:1 title: "Bold" on: false))
+           (assert (toggle toggle:2 title: "Italic" on: true))"#,
+    )
+    .await?;
+    let plan = plan_of(PRESSED, "(select (toggle/item ?t is: ?item))")?;
+    let live = Live::new(notebook.branch.clone());
+    let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        concat!(
+            r#"<button aria-pressed="false" data-active="false">Bold</button>"#,
+            r#"<button aria-pressed="true" data-active="true" hidden="">Italic</button>"#
+        )
     );
     Ok(())
 }

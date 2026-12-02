@@ -87,7 +87,7 @@ pub(crate) fn display_of(head: &Syntax) -> Option<String> {
     {
         None => Some(UI.to_string()),
         Some(Syntax::Constant(dialog_corpus::Value::String(display))) => Some(display.clone()),
-        Some(term) => term.keyword().map(str::to_string),
+        Some(term) => term.as_label().map(str::to_string),
     }
 }
 

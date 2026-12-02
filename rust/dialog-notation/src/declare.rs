@@ -43,7 +43,7 @@ pub struct Concept {
     pub command: bool,
     /// The variable its head names the entity by, for a concept.
     pub entity: Option<String>,
-    /// Its head's fields, by label, each with its variable.
+    /// Its head's fields, by parameter name, each with its variable.
     pub fields: Vec<(String, Syntax)>,
     /// Its lines, in the order written.
     pub lines: Vec<Line>,
@@ -61,7 +61,7 @@ pub struct Line {
     pub of: Syntax,
     /// What it is: `is:`.
     pub is: Syntax,
-    /// `as:`, as written: a type's keyword, or a variant's cases.
+    /// `as:`, as written: a type's label, or a variant's cases.
     pub kind: Option<Syntax>,
     /// The attribute's cardinality, `one` or `many`, as Dialog-DB reads
     /// it. A line of a concept or a command always writes
@@ -70,17 +70,17 @@ pub struct Line {
     /// and is `many`, since such a read takes every claim.
     /// None only where the line does not compile.
     pub cardinality: Option<String>,
-    /// `in:`, the layer: a keyword's name, `control` for `:control`, or
+    /// `in:`, the layer: a label's name, `control` for `:control`, or
     /// a variable as written, `?layer`.
     pub layer: Option<String>,
     /// The key, where the line is over a collection.
     pub key: Option<Key>,
     /// What the comment right above the line says.
     pub description: Option<String>,
-    /// The label the concept's head gives the line's value, `title` for
+    /// The parameter name the concept's head gives the line's value, `title` for
     /// `(todo ?t title: ?x)` over `(xyz.todo/title of: ?t is: ?x)`: the
     /// name a field goes by. None where the value is no head field.
-    pub label: Option<String>,
+    pub parameter_name: Option<String>,
     /// The attribute descriptor the line compiles to, as Dialog-DB reads
     /// it.
     pub descriptor: Option<AttributeDescriptor>,
@@ -93,11 +93,11 @@ pub struct Key {
     pub term: Syntax,
     /// What a key is, `by:`: `name` or `position`.
     pub by: String,
-    /// The label of the head field that holds the key, `key:` of
+    /// The parameter name of the head field that holds the key, `key:` of
     /// `(notebook/blocks ?n key: ?k block: ?b)`: the field whose variable
     /// stands in the line's attribute name. `None` where the key is a
     /// constant of the line itself.
-    pub label: Option<String>,
+    pub parameter_name: Option<String>,
 }
 
 /// What the comments right above the node at `path` say.
@@ -106,7 +106,7 @@ pub(crate) fn said(written: &Written, path: &[Segment]) -> Option<String> {
 }
 
 fn keyword(node: Option<&Syntax>) -> Option<String> {
-    node.and_then(Syntax::keyword).map(str::to_string)
+    node.and_then(Syntax::as_label).map(str::to_string)
 }
 
 /// The lines a body part says: one, for a line, or one a field, for a
@@ -132,7 +132,7 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
                     None => Syntax::Constant(dialog_corpus::Value::String(field.to_string())),
                 },
                 by,
-                label: None,
+                parameter_name: None,
             }
         });
         return Ok(vec![Line {
@@ -143,12 +143,12 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
             cardinality: keyword(operand.terms.get("cardinality")),
             layer: operand.terms.get("in").map(|layer| {
                 layer
-                    .keyword()
+                    .as_label()
                     .map_or_else(|| layer.to_string(), str::to_string)
             }),
             key,
             description,
-            label: None,
+            parameter_name: None,
             descriptor: None,
         }]);
     }
@@ -186,10 +186,10 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
                 key: wrapped.key.map(|(at, by, _)| Key {
                     term: at.clone(),
                     by,
-                    label: None,
+                    parameter_name: None,
                 }),
                 description: description.clone(),
-                label: None,
+                parameter_name: None,
                 descriptor: None,
             })
         })
@@ -247,7 +247,7 @@ pub(crate) fn concept(
         }
         lines.extend(these);
     }
-    // The label the head gives each line's value and key: each a field of
+    // The parameter name the head gives each line's value and key: each a field of
     // the head, the key the one whose variable the line's name holds.
     let labelled = |term: &Syntax| {
         head_operand.terms.iter().find_map(|(label, field)| {
@@ -258,16 +258,16 @@ pub(crate) fn concept(
                 },
                 _ => field,
             };
-            // A field an elector chooses is labelled as the value it
+            // A field an elector chooses is named as the value it
             // chooses from.
             let value = crate::expand::elected(value).map_or(value, |(_, inner)| inner);
             (value == term && matches!(term, Syntax::Variable(_))).then(|| label.clone())
         })
     };
     for line in &mut lines {
-        line.label = labelled(&line.is);
+        line.parameter_name = labelled(&line.is);
         if let Some(key) = &mut line.key {
-            key.label = head_operand.terms.iter().find_map(|(label, field)| {
+            key.parameter_name = head_operand.terms.iter().find_map(|(label, field)| {
                 (field == &key.term && matches!(key.term, Syntax::Variable(_)))
                     .then(|| label.clone())
             });

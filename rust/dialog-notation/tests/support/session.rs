@@ -107,6 +107,35 @@ impl Notebook {
         Self::open_with(dialog_html::policies()).await
     }
 
+    /// Two notebooks on two branches of one repository, `main` and
+    /// `other`, written by one operator: two replicas' histories, which a
+    /// pull of one from the other merges.
+    #[allow(dead_code)]
+    pub async fn open_two() -> Result<(Self, Self)> {
+        let mut opened = Self::open_branches(&["main", "other"]).await?.into_iter();
+        match (opened.next(), opened.next()) {
+            (Some(main), Some(other)) => Ok((main, other)),
+            _ => Err(anyhow::anyhow!("two branches")),
+        }
+    }
+
+    /// A notebook on each branch `names` names, of one repository,
+    /// written by one operator.
+    #[allow(dead_code)]
+    pub async fn open_branches(names: &[&str]) -> Result<Vec<Self>> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let mut opened = Vec::new();
+        for name in names {
+            opened.push(Notebook {
+                operator: operator.clone(),
+                branch: repo.branch(*name).open().perform(&operator).await?,
+                analyzer: Analyzer::new()?.with_policies(dialog_html::policies()),
+            });
+        }
+        Ok(opened)
+    }
+
     /// A notebook whose analyzer reads views under `policies`.
     #[allow(dead_code)]
     pub async fn open_with(policies: dialog_notation::view::policy::Policies) -> Result<Self> {

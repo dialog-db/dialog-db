@@ -231,17 +231,9 @@ pub fn level_query(
         )));
     }
     let columns = plan.columns(layer, entity.is_some())?;
-    let (mut premises, variables) = query.premised();
-    // The entity a row is about, which the engine restricts a change to:
-    // the variable the premises bind the query's entity as.
-    let about = match &query.rule {
-        Some(_) => Some("this".to_string()),
-        None => query
-            .select
-            .terms
-            .get("this")
-            .and_then(|term| term.name().map(str::to_string)),
-    };
+    // The premises, the variable each of the form's is bound as, and the
+    // one the entity is, which the engine restricts a change to.
+    let (mut premises, variables, about) = query.premised();
     let mut selected = Vec::new();
     for name in &columns {
         let Some(bound) = variables.get(name) else {
@@ -276,13 +268,12 @@ pub fn level_query(
         |error| Error::Refused(format!("layer {layer} of the view {}: {error}", plan.name));
     let query = PremiseQuery::new(premises, selected).map_err(refused)?;
     // Named, a change is maintained for the entities it reaches. A query
-    // whose premises bind no such variable, the entity given as a
-    // constant, stays unnamed and is evaluated again whole on a change:
-    // slower, never other rows.
-    Ok(match about {
-        Some(about) => query.clone().this(about).unwrap_or(query),
-        None => query,
-    })
+    // whose entity is a constant, the one given, names none and is
+    // evaluated again whole on a change: slower, never other rows.
+    match about {
+        Some(about) => query.this(about).map_err(refused),
+        None => Ok(query),
+    }
 }
 
 /// The fields a level at `depth` of `levels` groups by: the keys of its

@@ -1,0 +1,124 @@
+//! An event a page binds, and the command the keeper builds when it
+//! fires (`design/views/event-bindings.md`).
+//!
+//! The page is given, for each event it binds, a [`Binding`]: an id the
+//! mount issued, and what to read off the event, from a closed set
+//! ([`Read`]). It is not given the command, its fields, or a row's
+//! values. When the event fires, the page sends back a [`Fired`]: the id
+//! and what it read. The mount builds the [`Command`] from the binding
+//! as it stands, with the row's values as they are now
+//! ([`HtmlMount::fired`](crate::HtmlMount::fired)).
+
+pub use dialog_notation::view::{Command, Datum, Field};
+
+/// A property of an element an event reads: its `value` or whether it
+/// is `checked`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum Property {
+    /// `value`.
+    Value,
+    /// `checked`.
+    Checked,
+}
+
+/// What a page reads off an event: one of a closed set, so nothing past
+/// the event is read. The notation refuses any other path where the
+/// view is defined.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum Read {
+    /// A property of the event's target, `.target.value`.
+    Target(Property),
+    /// A property of the element the event is bound on,
+    /// `.currentTarget.checked`.
+    Current(Property),
+    /// The key pressed, `.key`.
+    Key,
+    /// When the event happened, `.timeStamp`.
+    Time,
+    /// The value of the button that submitted a form, `.submitter.value`.
+    Submitter,
+    /// The value of the form's control of that name,
+    /// `.currentTarget.elements.<name>.value`.
+    Control(String),
+    /// A path into a custom element's `event.detail`, `.detail.key`.
+    Detail(Vec<String>),
+}
+
+impl Read {
+    /// The read a path names, its steps after the leading `.`; none for a
+    /// path outside the set.
+    pub fn of(steps: &[String]) -> Option<Self> {
+        let property = |name: &str| match name {
+            "value" => Some(Property::Value),
+            "checked" => Some(Property::Checked),
+            _ => None,
+        };
+        let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+        match steps.as_slice() {
+            ["target", name] => property(name).map(Read::Target),
+            ["currentTarget", name] => property(name).map(Read::Current),
+            ["key"] => Some(Read::Key),
+            ["timeStamp"] => Some(Read::Time),
+            ["submitter", "value"] => Some(Read::Submitter),
+            ["currentTarget", "elements", name, "value"] => Some(Read::Control(name.to_string())),
+            ["detail", rest @ ..] => Some(Read::Detail(
+                rest.iter().map(|step| step.to_string()).collect(),
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// An event an element binds, as the page is given it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct Binding {
+    /// The event's type, `click`.
+    pub kind: String,
+    /// The id the mount issued for this element's event. It stays the
+    /// same while the element is drawn, across a `Set`, and ends with
+    /// the element.
+    pub binding: u32,
+    /// What to read off the event, in order.
+    pub reads: Vec<Read>,
+    /// Whether the page stops the event's default action.
+    pub prevent_default: bool,
+    /// Whether the page stops the event going further.
+    pub stop_propagation: bool,
+}
+
+/// What a page sends back when a bound event fires: the binding's id and
+/// what it read, in the order of the binding's reads.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct Fired {
+    /// The binding's id.
+    pub binding: u32,
+    /// What was read, one for each of the binding's reads.
+    pub data: Vec<Datum>,
+}
+
+/// Why a fired event builds no command. Nothing is built or applied on
+/// any of them.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    /// The binding was issued and has ended: its element is gone. A
+    /// click that raced a frame; an embedder may drop it quietly.
+    #[error("the event's element is gone (binding {0})")]
+    Stale(u32),
+    /// The binding was never issued: a bug, or a message no mount sent.
+    #[error("no binding {0} was issued")]
+    Unknown(u32),
+    /// The page read a different number of things than the binding asks.
+    #[error("binding {binding} reads {reads} things, and {sent} were sent")]
+    Shape {
+        /// The binding.
+        binding: u32,
+        /// How many it reads.
+        reads: usize,
+        /// How many were sent.
+        sent: usize,
+    },
+}

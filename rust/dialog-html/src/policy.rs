@@ -34,6 +34,12 @@ pub struct Html;
 impl Policy for Html {
     fn element(&self, tag: &str, tree: &Syntax) -> Result<(), Error> {
         if made(tag) {
+            if void(tag) && holds(tree) {
+                return Err(Error::Refused(format!(
+                    "{tree}: [:{tag} …] holds nothing: a page reads it with no end tag, so \
+                     what is written in it would stand after it"
+                )));
+            }
             return Ok(());
         }
         let said = format!(
@@ -222,7 +228,7 @@ fn scripted(tree: &Syntax) -> bool {
     let mut open = vec![tree];
     while let Some(part) = open.pop() {
         if let Syntax::Tuple(items) = part {
-            if let Some(tag) = items.first().and_then(Syntax::keyword)
+            if let Some(tag) = items.first().and_then(Syntax::as_label)
                 && SCRIPTED.contains(&tag.to_ascii_lowercase().as_str())
             {
                 return true;
@@ -245,6 +251,30 @@ fn made(tag: &str) -> bool {
             .all(|part| part.is_ascii_lowercase() || part.is_ascii_digit() || part == '-')
         && !RESERVED.contains(&tag.as_str());
     ELEMENTS.contains(&tag.as_str()) || custom
+}
+
+/// The elements a page parses with no end tag, which hold nothing.
+const VOID: [&str; 13] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+
+/// Whether `tag` names a void element: one written with no end tag,
+/// holding nothing.
+pub(crate) fn void(tag: &str) -> bool {
+    VOID.contains(&tag.trim().to_ascii_lowercase().as_str())
+}
+
+/// Whether an element's tree holds anything past its tag and its
+/// attributes.
+fn holds(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Tuple(items) => match items.get(1) {
+            Some(Syntax::Map(_)) => items.len() > 2,
+            _ => items.len() > 1,
+        },
+        _ => false,
+    }
 }
 
 /// The attributes whose value is a URL a browser follows or loads, older
@@ -336,7 +366,14 @@ fn named(name: &str) -> Result<(), &'static str> {
              namespace's or a script library's",
         );
     }
-    if segments.iter().any(|segment| segment.starts_with("on")) {
+    // A handler: `onclick`, or a later segment that is `on` itself, as
+    // Datastar's `data-on-click` and htmx's `data-hx-on`. A word that
+    // only starts with it, `data-online`, is data.
+    let handler = segments
+        .first()
+        .is_some_and(|first| first.starts_with("on"))
+        || segments.iter().skip(1).any(|segment| *segment == "on");
+    if handler {
         return Err("an attribute named on… is a handler: an event is :on/<type>");
     }
     if segments.len() > 1 && !matches!(segments[0], "data" | "aria") && !HYPHENATED.contains(&name)
@@ -425,6 +462,27 @@ mod tests {
     /// A template read for the `ui` display under this policy.
     fn read(text: &str) -> Result<Node, Error> {
         template(&dialog_notation::parse(text)?.remove(0), UI, &policies())
+    }
+
+    /// A void element, which a page parses with no end tag, holds
+    /// nothing: one written holding something is refused, since the page's
+    /// parse of the text would not hold it where the DOM does.
+    #[test]
+    fn it_refuses_a_void_element_that_holds_something() {
+        for text in [
+            "[:br \"x\"]",
+            "[:img {:alt \"a\"} [:span]]",
+            "[:input ?title]",
+        ] {
+            let refused = read(text);
+            assert!(
+                matches!(&refused, Err(Error::Refused(said)) if said.contains("holds nothing")),
+                "{text}: {refused:?}"
+            );
+        }
+        for text in ["[:br]", "[:img {:alt \"a\"}]", "[:input {:value ?title}]"] {
+            assert!(read(text).is_ok(), "{text}");
+        }
     }
 
     /// An element a view does not make is refused saying so; only one
@@ -642,6 +700,26 @@ mod tests {
             "[:td {:colspan 2 :rowspan ?n}]",
         ] {
             assert!(read(text).is_ok(), "{text}: {:?}", read(text));
+        }
+    }
+
+    /// A handler is a name whose first segment starts `on`, or a later
+    /// segment that is `on` itself: Datastar's `data-on-click` and htmx
+    /// 1.9's `data-hx-on` run their value. A word that only starts with
+    /// `on`, `data-online`, is data.
+    #[test]
+    fn it_refuses_a_handler_segment_but_takes_a_word_starting_on() {
+        for name in ["onclick", "on", "data-on-click", "data-hx-on", "aria-on"] {
+            let text = format!("[:div {{:{name} ?v}}]");
+            let read = read(&text);
+            assert!(
+                matches!(&read, Err(Error::Unsafe(said)) if said.contains(name)),
+                "{text}: {read:?}"
+            );
+        }
+        for name in ["data-online", "data-one", "data-only", "aria-onward"] {
+            let text = format!("[:div {{:{name} ?v}}]");
+            assert!(read(&text).is_ok(), "{text}: {:?}", read(&text));
         }
     }
 

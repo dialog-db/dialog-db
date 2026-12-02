@@ -397,7 +397,7 @@ async fn the_card_through_its_changes(how: How) -> Result<Vec<Vec<Patch>>> {
     )
     .await?;
     let added = card_of.step(&notebook).await?;
-    // A keyword's value is the entity of its name: `:open` is `open:`.
+    // A label's value is the entity of its name: `:open` is `open:`.
     assert_eq!(
         added,
         [Patch::Insert {
@@ -942,162 +942,51 @@ const SUMMARY: &str = r#"
           [:p ?count " open"]
           [:ul ?items]]))"#;
 
-/// The list card with a count of what is open: `0 open` and an empty
-/// `ul` for a list with nothing on it. Adding a to-do is one insert under
-/// the `ul` and the count's text set.
+/// A view that shows a count is refused where it is defined: a count is
+/// no level of the engine's nested fold yet, and a view is kept by those
+/// alone (`design/views/plan.md`, "Gaps of the lowering"). The refusal
+/// names the count and says what to do instead.
 #[dialog_common::test]
-async fn it_counts_what_a_card_collects() -> Result<()> {
-    let counted = SUMMARY;
+fn it_refuses_a_view_that_shows_a_count() {
+    let refused = refusal(&[CONCEPTS, SUMMARY], "(select (list/summary ?l is: ?card))");
+    assert!(
+        matches!(&refused, Error::Unsupported(why)
+            if why.contains("?count") && why.contains("count it in a query of its own")),
+        "{refused:?}"
+    );
+}
+
+/// What the refusal says to do: the count in a query of its own,
+/// selected beside the view, is kept and answered, `0` for a list with
+/// nothing open and `1` once a to-do is open.
+#[dialog_common::test]
+async fn it_counts_in_a_query_of_its_own() -> Result<()> {
+    const OPEN: &str = r#"
+        (query (list/open ?l is: ?n)
+          (list ?l name: ?name)
+          (todo (distinct ?open) list: ?l state: :open ...)
+          (is ?n (count ?open)))"#;
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, CONCEPTS).await?;
-    write(&mut notebook, r#"(assert (list list:home name: "Home"))"#).await?;
-    let plan = plan_of(&[CONCEPTS, counted], "(select (list/summary ?l is: ?card))")?;
-    let mut card_of = Driven::new(&notebook, plan, entity("list:home"), How::Subscribed).await?;
-    card_of.step(&notebook).await?;
-    assert_eq!(
-        card_of.tree.hiccup(),
-        r#"[:article [:h2 "Home"] [:p "0" " open"] [:ul]]"#
-    );
+    write(
+        &mut notebook,
+        &format!("{OPEN}\n(assert (list list:home name: \"Home\"))"),
+    )
+    .await?;
+    let (answers, _) = notebook
+        .submit("(select (list/open list:home is: ?n))")
+        .await?;
+    assert_eq!(answers, ["(list/open list:home is: 0)"]);
     write(
         &mut notebook,
         r#"(assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
     )
     .await?;
-    let mut patches = card_of.step(&notebook).await?;
-    patches.sort_by_key(|patch| format!("{patch:?}"));
-    let mut count = card();
-    count.push((1, Vec::new()));
-    let mut list = card();
-    list.push((2, Vec::new()));
-    assert_eq!(
-        patches,
-        [
-            Patch::Insert {
-                parent: list,
-                slot: 0,
-                index: 0,
-                instance: li("todo:1", "Buy milk", "open"),
-            },
-            Patch::SetText {
-                at: count,
-                slot: 0,
-                text: "1".into(),
-            },
-        ]
-    );
-    assert_eq!(
-        card_of.tree.hiccup(),
-        r#"[:article [:h2 "Home"] [:p "1" " open"] [:ul [:li {:class "open"} "Buy milk"]]]"#
-    );
+    let (answers, _) = notebook
+        .submit("(select (list/open list:home is: ?n))")
+        .await?;
+    assert_eq!(answers, ["(list/open list:home is: 1)"]);
     Ok(())
-}
-
-/// The card's count kept by the driver, `Live::watch`, on a fold of
-/// Dialog-DB's, beside the layers driven by this file, whose count the
-/// maintainer counts from the rows of its layer: through a member added,
-/// a member removed, and the last member removed, the driver gives the
-/// patches driven here give. The last removed leaves the card, counting
-/// 0. The driver's maintainer is given no row of the counted layer, and
-/// a list with nothing open counts 0 from its first render.
-#[dialog_common::test]
-async fn it_keeps_a_views_count_on_a_fold() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, CONCEPTS).await?;
-    write(
-        &mut notebook,
-        r#"(assert (list list:home name: "Home"))
-           (assert (list list:work name: "Work"))
-           (assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
-    )
-    .await?;
-    let plan = plan_of(&[CONCEPTS, SUMMARY], "(select (list/summary ?l is: ?card))")?;
-    let counted = plan.elements[plan.counts[0].place].layer;
-    let mut here = Driven::new(&notebook, plan.clone(), None, How::Subscribed).await?;
-    let live = dialog_notation::live::Live::new(notebook.branch.clone());
-    let mut watched = live.watch(plan, None)?;
-    assert_eq!(watched.folded(), [counted], "the count is on a fold");
-    assert_eq!(
-        watched.poll(&notebook.operator).await?,
-        here.step(&notebook).await?
-    );
-    assert_eq!(
-        watched.tree().hiccup(),
-        r#"[:article [:h2 "Home"] [:p "1" " open"] [:ul [:li {:class "open"} "Buy milk"]]] [:article [:h2 "Work"] [:p "0" " open"] [:ul]]"#
-    );
-    let mut count = card();
-    count.push((1, Vec::new()));
-    let text = |text: &str| Patch::SetText {
-        at: count.clone(),
-        slot: 0,
-        text: text.into(),
-    };
-    let steps: Vec<(&str, Vec<Patch>)> = vec![
-        (
-            r#"(assert (todo todo:2 list: list:home title: "Call mum" state: :open))"#,
-            vec![
-                text("2"),
-                Patch::Insert {
-                    parent: items_of_summary(),
-                    slot: 0,
-                    index: 1,
-                    instance: li("todo:2", "Call mum", "open"),
-                },
-            ],
-        ),
-        (
-            r#"(retract (todo todo:2 list: list:home title: "Call mum" state: :open))"#,
-            vec![
-                text("1"),
-                Patch::Remove {
-                    at: item_of_summary("todo:2"),
-                },
-            ],
-        ),
-        (
-            r#"(retract (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
-            vec![
-                text("0"),
-                Patch::Remove {
-                    at: item_of_summary("todo:1"),
-                },
-            ],
-        ),
-    ];
-    for (change, expected) in steps {
-        write(&mut notebook, change).await?;
-        let mut driven = watched.poll(&notebook.operator).await?;
-        assert_eq!(driven, here.step(&notebook).await?, "after {change}");
-        driven.sort_by_key(|patch| format!("{patch:?}"));
-        let mut expected = expected;
-        expected.sort_by_key(|patch| format!("{patch:?}"));
-        assert_eq!(driven, expected, "after {change}");
-        assert_eq!(
-            watched.maintainer().rows(counted),
-            0,
-            "the maintainer holds no row of the counted layer"
-        );
-    }
-    assert_eq!(
-        watched.tree().hiccup(),
-        r#"[:article [:h2 "Home"] [:p "0" " open"] [:ul]] [:article [:h2 "Work"] [:p "0" " open"] [:ul]]"#,
-        "the last removed leaves the card, counting 0"
-    );
-    assert_eq!(watched.tree(), here.tree);
-    Ok(())
-}
-
-/// Where the summary card's items stand.
-fn items_of_summary() -> dialog_notation::Address {
-    let mut at = card();
-    at.push((2, Vec::new()));
-    at
-}
-
-/// Where an item of the summary card stands.
-fn item_of_summary(t: &str) -> dialog_notation::Address {
-    let mut at = items_of_summary();
-    at.push((0, vec![entity(t)]));
-    at
 }
 
 /// The forms of a document, its writes kept or not.
@@ -1291,7 +1180,7 @@ async fn it_lays_out_every_view_of_the_sketches() -> Result<()> {
             "notebook/ui: notebook-save by [n], span by [[q1]k], div by [[q2]b]",
             "notebook/directory: div by [], a by [[q1]n]",
             "notebook/index-page: tonk-notebook-index by [site], a by [[q2]n]",
-            "notebook/page: div by [site], notebook-save by [], span by [[q2]k], div by [[q3]b]",
+            "notebook/page: div by [site], notebook-save by [entity], span by [[q2]k], div by [[q3]b]",
             "table/ui: tonk-table by [t], div by [[q1]s], div by [[q2]c], div by [[q3]k], div by \
              [[q4]r]",
             "table/directory: div by [], tonk-table by [[q1]t], div by [[q2]s], div by [[q3]c], div \
@@ -1484,6 +1373,58 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
         matches!(&whole, Error::Refused(why) if why.contains("the whole of a read")),
         "{whole:?}"
     );
+    Ok(())
+}
+
+/// A value an event's binding writes is checked against the type its
+/// command declares for the field, where the view is defined: text for a
+/// number, a number for an entity, an entity for text are refused, naming
+/// the field and both types. A value of the declared type is taken, and
+/// an integer written for a `:float` field is taken as a number.
+#[dialog_common::test]
+async fn it_refuses_a_written_value_of_another_type_than_its_command_field() -> Result<()> {
+    let command = r#"
+        (concept (todo/rate todo: ?t stars: ?s note: ?n tag: ?g weight: ?w)
+          (xyz.todo.rate/todo of: ?c is: ?t as: :entity in: :control cardinality: :one)
+          (xyz.todo.rate/stars of: ?c is: ?s as: :natural in: :control cardinality: :one)
+          (xyz.todo.rate/note of: ?c is: ?n as: :text in: :control cardinality: :one)
+          (xyz.todo.rate/tag of: ?c is: ?g as: :entity in: :control cardinality: :one)
+          (xyz.todo.rate/weight of: ?c is: ?w as: :float in: :control cardinality: :one))"#;
+    let bound = |fields: &str| {
+        format!(
+            "(query (list/x ?l is: ?x) (list ?l name: ?name)
+               (view ?x [:h2 {{:on/click (todo/rate todo: ?l {fields})}} ?name]))"
+        )
+    };
+    for (fields, says) in [
+        (
+            r#"stars: "three" note: "ok" tag: :work weight: 1.5"#,
+            r#"`stars:` is declared :natural, and the event writes "three""#,
+        ),
+        (
+            r#"stars: 3 note: "ok" tag: 4 weight: 1.5"#,
+            "`tag:` is declared :entity, and the event writes 4",
+        ),
+        (
+            r#"stars: 3 note: :work tag: :work weight: 1.5"#,
+            "`note:` is declared :text, and the event writes :work",
+        ),
+    ] {
+        let text = bound(fields);
+        let error = refusal(&[CONCEPTS, command], &text);
+        assert!(
+            matches!(&error, Error::Refused(why) if why.contains(says)),
+            "{text}: {error:?}"
+        );
+    }
+    let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(&mut notebook, command).await?;
+    write(
+        &mut notebook,
+        &bound(r#"stars: 3 note: "ok" tag: :work weight: 2"#),
+    )
+    .await?;
     Ok(())
 }
 
@@ -1858,6 +1799,91 @@ async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
     assert_eq!(
         labels_read("(select (todo/least ?t is: ?line))").await?,
         r#"[:li "Buy milk" [:em "home"]]"#
+    );
+    Ok(())
+}
+
+/// The command concept `todo/rate`, its `stars:` of the type `kind`, and
+/// what witnesses that one ran: a rule that marks the rated to-do seen.
+/// A command is not kept; what a rule writes of it is.
+fn rate_declared(kind: &str) -> String {
+    format!(
+        "(concept (todo/rate todo: ?t stars: ?s)
+           (xyz.todo.rate/todo of: ?c is: ?t as: :entity in: :control cardinality: :one)
+           (xyz.todo.rate/stars of: ?c is: ?s as: :{kind} in: :control cardinality: :one))
+         (concept (todo/seen ?t by: ?b)
+           (xyz.todo.seen/by of: ?t is: ?b as: :entity cardinality: :one))
+         (rule (assert (todo/seen ?t by: ?t)) (todo/rate todo: ?t stars: _))"
+    )
+}
+
+/// What the rated rule wrote: each to-do marked seen.
+async fn seen(notebook: &mut Notebook) -> Result<Vec<String>> {
+    Ok(notebook.submit("(select (todo/seen ?t by: ?b))").await?.0)
+}
+
+/// A plan's event reads are typed by the command as it was declared when
+/// the view was defined. A command declared again since, `stars:` now
+/// `:text`, does not take a value typed by the old declaration: asserting
+/// the command checks each value against the declaration as it is now,
+/// so a `stars: 3` that `view::typed` made of a read under `:natural` is
+/// refused, and nothing is written. That check is the notation's: an
+/// embedder asserts a fired command through it, never as facts of its
+/// own.
+#[dialog_common::test]
+async fn it_refuses_a_command_typed_by_a_declaration_since_replaced() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &rate_declared("natural")).await?;
+    notebook
+        .submit("(assert (todo/rate todo: todo:9 stars: 3))")
+        .await?;
+    assert_eq!(
+        seen(&mut notebook).await?.len(),
+        1,
+        "a command that runs is seen"
+    );
+    write(&mut notebook, &rate_declared("text")).await?;
+    let refused = notebook
+        .submit("(assert (todo/rate todo: todo:1 stars: 3))")
+        .await;
+    assert!(
+        matches!(&refused, Err(error) if format!("{error:#}").contains("3 is not text")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        seen(&mut notebook).await?.len(),
+        1,
+        "nothing more is written"
+    );
+    Ok(())
+}
+
+/// A command that a fired event builds without one of its required
+/// fields, its read absent, is refused where it is asserted, and nothing
+/// is written. The refusal names the command's entity, not the field
+/// that is missing (`a write with no premise needs its entity`): that is
+/// what it says today, and a message naming the field would be better.
+#[dialog_common::test]
+async fn it_refuses_a_command_missing_a_required_field() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &rate_declared("natural")).await?;
+    notebook
+        .submit("(assert (todo/rate todo: todo:9 stars: 3))")
+        .await?;
+    assert_eq!(
+        seen(&mut notebook).await?.len(),
+        1,
+        "a command that runs is seen"
+    );
+    let refused = notebook.submit("(assert (todo/rate todo: todo:1))").await;
+    assert!(
+        matches!(&refused, Err(error) if format!("{error:#}").contains("needs its entity")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        seen(&mut notebook).await?.len(),
+        1,
+        "nothing more is written"
     );
     Ok(())
 }

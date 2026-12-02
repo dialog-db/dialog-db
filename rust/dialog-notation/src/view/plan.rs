@@ -484,7 +484,7 @@ fn chosen<'a>(
                         .map(|own| (format!("{label}:"), term, own))
                 }));
             let mut answers = true;
-            // A head's constant under a label the call does not give is
+            // A head's constant under a parameter name the call does not give is
             // left open by it.
             for (label, own) in &head.terms {
                 if matches!(own, Syntax::Constant(_)) && !wanted.terms.contains_key(label) {
@@ -572,12 +572,20 @@ impl<'a> Builder<'a> {
         let head = rename(&defined.head);
         let conditions: Vec<Syntax> = defined.required.iter().map(rename).collect();
         // What tells its instances apart: the terms of its head the call
-        // leaves free, an entry's key first.
+        // leaves free, an entry's key first, and the entity it is called
+        // for where the call gives one no place above is told apart by: a
+        // view called for another entity is another instance, removed and
+        // inserted, never the same one given the other's values.
         let mut key = Vec::new();
         let operand = head.operand().cloned().unwrap_or_default();
-        if let Some(Syntax::Map(pair)) = operand.terms.get("is")
-            && let [(Syntax::Variable(entry), _)] = pair.as_slice()
-        {
+        let entry = match operand.terms.get("is") {
+            Some(Syntax::Map(pair)) => match pair.as_slice() {
+                [(Syntax::Variable(entry), _)] => Some(entry.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(entry) = &entry {
             add(entry, &mut key);
         }
         for term in operand.items.iter().chain(
@@ -593,9 +601,29 @@ impl<'a> Builder<'a> {
                 add(variable, &mut key);
             }
         }
+        // The entity, where the call gives it and no place above is told
+        // apart by it: a row called for the entity of the row above is
+        // one per that row already.
+        if let Some(Syntax::Variable(entity)) = operand.items.first()
+            && above.contains(entity)
+            && !key.contains(entity)
+            && !self
+                .specs
+                .iter()
+                .any(|spec| path.starts_with(&spec.path) && spec.key.contains(entity))
+        {
+            key.insert(0, entity.clone());
+        }
+        // The root is told apart by the entity it is asked for, and, where
+        // it is an entry, by the entry's key: a collection's entries are
+        // its rows, in the order of their keys.
         if root {
-            key = match operand.items.first() {
-                Some(Syntax::Variable(entity)) => vec![entity.clone()],
+            key = match (operand.items.first(), entry) {
+                (Some(Syntax::Variable(entity)), Some(entry)) if *entity != entry => {
+                    vec![entity.clone(), entry]
+                }
+                (Some(Syntax::Variable(entity)), _) => vec![entity.clone()],
+                (_, Some(entry)) => vec![entry],
                 _ => Vec::new(),
             };
         }

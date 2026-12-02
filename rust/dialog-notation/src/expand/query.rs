@@ -31,9 +31,9 @@ use super::{Expander, apply, items};
 /// Where in a condition its `(distinct ?x)` stands.
 #[derive(Clone, Debug)]
 enum Place {
-    /// The part with no label at this index: the entity.
+    /// The part with no parameter name at this index: the entity.
     Item(usize),
-    /// A labelled part.
+    /// A named part.
     Term(String),
     /// None of the read's parts: the read is collected whole, each of its
     /// rows giving this item, `(distinct {?k ?b} (read …))`.
@@ -687,6 +687,19 @@ impl Expander {
             // Markup holds a query whose answer is markup, collected, or
             // a count: the whole of a read is no markup.
             let held = crate::view::variables(&node);
+            // A count a view shows is no level of the engine's nested
+            // fold yet, and the view is kept by those alone.
+            if let Some((count, shape)) = body
+                .shapes
+                .iter()
+                .find(|(target, shape)| shape.applies() == Some(COUNT) && held.contains(target))
+            {
+                return Err(Error::Unsupported(format!(
+                    "(view ?{target} …) shows ?{count}, which is {shape}: a count in a view is not \
+                     kept by the engine's frames yet (design/views/plan.md, \"Gaps of the \
+                     lowering\"); count it in a query of its own and select that"
+                )));
+            }
             if let Some(collect) = body
                 .collects
                 .iter()
@@ -737,9 +750,12 @@ impl Expander {
                 .collect();
             // The command of that name whose fields the event gives, of
             // however many there are.
-            if !commands.iter().any(|declared| declared.parameters == given)
-                && let Some(declared) = commands.first()
+            if let Some(declared) = commands
+                .iter()
+                .find(|declared| declared.parameters == given)
             {
+                self.written_typed(event, declared)?;
+            } else if let Some(declared) = commands.first() {
                 return Err(Error::Refused(format!(
                     ":on/{} posts {} with {}: an event gives every field of its command and no \
                      other, {}",
@@ -758,6 +774,131 @@ impl Expander {
         Ok(())
     }
 
+    /// Each value `event` writes, checked against the type `declared`
+    /// declares for its field: a value of another type is refused, naming
+    /// the field, the type and the value. An integer is taken for a
+    /// `:float`.
+    fn written_typed(&self, event: &crate::view::Event, declared: &Signature) -> Result<(), Error> {
+        for (label, input) in &event.fields {
+            let crate::view::Input::Value(Syntax::Constant(value)) = input else {
+                continue;
+            };
+            let Some(word) = self.declared_type(declared, label) else {
+                continue;
+            };
+            use dialog_corpus::Value;
+            let fits = matches!(
+                (word.as_str(), value),
+                ("text", Value::String(_))
+                    | ("natural", Value::UnsignedInt(_))
+                    | ("integer", Value::SignedInt(_) | Value::UnsignedInt(_))
+                    | (
+                        "float",
+                        Value::Float(_) | Value::UnsignedInt(_) | Value::SignedInt(_)
+                    )
+                    | ("boolean", Value::Boolean(_))
+                    | ("entity", Value::Entity(_))
+                    | ("bytes", Value::Bytes(_))
+                    | ("symbol", Value::Symbol(_))
+            );
+            if !fits {
+                return Err(Error::Refused(format!(
+                    ":on/{} posts {}: `{label}:` is declared :{word}, and the event writes {}",
+                    event.kind,
+                    event.command,
+                    Syntax::Constant(value.clone())
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// `template` with each path an event reads written inside the type
+    /// its command declares for the field it fills,
+    /// `stars: (natural: .detail.stars)`, so what a page reads is typed
+    /// when the event fires (`view::typed`). A path already written
+    /// inside a type is given the declared one.
+    fn typed_paths(&self, template: &Syntax) -> Result<Syntax, Error> {
+        Ok(match template {
+            Syntax::Tuple(items) => Syntax::Tuple(
+                items
+                    .iter()
+                    .map(|item| self.typed_paths(item))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| {
+                        let event =
+                            matches!(key, Syntax::Reference(name) if name.starts_with("on/"));
+                        Ok((
+                            key.clone(),
+                            match event {
+                                true => self.typed_event(value)?,
+                                false => self.typed_paths(value)?,
+                            },
+                        ))
+                    })
+                    .collect::<Result<_, Error>>()?,
+            ),
+            other => other.clone(),
+        })
+    }
+
+    /// An event's binding, `(command field: term …)`, its paths typed.
+    fn typed_event(&self, binding: &Syntax) -> Result<Syntax, Error> {
+        let (Some(name), Syntax::Application(operator, operand)) = (binding.applies(), binding)
+        else {
+            return Ok(binding.clone());
+        };
+        let given: BTreeSet<String> = operand.terms.keys().cloned().collect();
+        let Some(declared) = self
+            .commands
+            .keys()
+            .find(|signature| signature.name == name && signature.parameters == given)
+        else {
+            return Ok(binding.clone());
+        };
+        let mut terms = operand.terms.clone();
+        for (label, term) in terms.iter_mut() {
+            let path = match &*term {
+                Syntax::Reference(path) if path.starts_with('.') => term.clone(),
+                Syntax::Application(_, inner) => match inner.items.as_slice() {
+                    [path @ Syntax::Reference(_)] if inner.terms.is_empty() => path.clone(),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if let Some(word) = self.declared_type(declared, label) {
+                *term = super::wrap(&word, path)?;
+            }
+        }
+        Ok(Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: operand.items.clone(),
+                terms,
+            },
+        ))
+    }
+
+    /// The type a concept's declaration gives the field `label`, `natural`
+    /// for `as: :natural`; none where it gives none.
+    fn declared_type(&self, declared: &Signature, label: &str) -> Option<String> {
+        let rule = self
+            .syntax
+            .iter()
+            .find(|rule| rule.signature.as_ref() == Some(declared))?;
+        let Some(Syntax::Variable(variable)) = rule.pattern.operand()?.terms.get(label) else {
+            return None;
+        };
+        let super::Answer::Syntax(template) = &rule.answer else {
+            return None;
+        };
+        typed_in(template, variable)
+    }
+
     /// `(select CALL)` of a query: the query and every query it reaches,
     /// analyzed.
     fn selected(&mut self, call: &Syntax) -> Result<Syntax, Error> {
@@ -765,7 +906,7 @@ impl Expander {
         // What the call gives by value is put into the query it asks,
         // so its reads are of that and not of every answer: one card is
         // not every card. A query whose answer is markup is asked the
-        // same way: its head's labels are its parameters too.
+        // same way: its head's parameter names are its parameters too.
         // Each definition is given what the call gives by its own head.
         let written = self.queries.get(&name).cloned();
         if let Some(trees) = &written {
@@ -998,7 +1139,10 @@ impl Expander {
         if let Some((target, template)) = &body.view {
             parts.push(apply(
                 "view",
-                vec![Syntax::Variable(target.clone()), template.clone()],
+                vec![
+                    Syntax::Variable(target.clone()),
+                    self.typed_paths(template)?,
+                ],
             ));
         }
         reached.push((name.to_string(), apply("query", parts)));
@@ -1277,4 +1421,23 @@ fn functions(shape: &Syntax) -> Result<(), Error> {
         Syntax::Tuple(items) => items.iter().try_for_each(functions),
         _ => Ok(()),
     }
+}
+
+/// The type word `variable` is wrapped in somewhere in `tree`,
+/// `(natural: ?s)`.
+fn typed_in(tree: &Syntax, variable: &str) -> Option<String> {
+    let Syntax::Application(operator, operand) = tree else {
+        return None;
+    };
+    if let (Some(word), [Syntax::Variable(inner)]) = (operator.as_label(), operand.items.as_slice())
+        && inner == variable
+        && crate::primitive::TYPES.contains(&word)
+    {
+        return Some(word.to_string());
+    }
+    operand
+        .items
+        .iter()
+        .chain(operand.terms.values())
+        .find_map(|tree| typed_in(tree, variable))
 }

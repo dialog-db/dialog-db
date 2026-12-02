@@ -1,7 +1,7 @@
 //! What was written, beside what was said.
 //!
 //! A syntax tree says what a text means and nothing of how it was
-//! written: the labelled parts of an application are kept by label, a
+//! written: the named parts of an application are kept by parameter name, a
 //! number is its value, and where anything stood is gone. [`Written`]
 //! is the mapping that holds what the tree left out, a node at a time:
 //!
@@ -91,12 +91,12 @@ pub fn description<'c>(comments: impl IntoIterator<Item = &'c Comment>) -> Optio
 /// One segment of the way from a node to a node inside it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Segment {
-    /// A part with no label of an application, a member of a tuple, or
+    /// A part with no parameter name of an application, a member of a tuple, or
     /// a tree of a document, by its place.
     Item(usize),
     /// The operator of an application.
     Operator,
-    /// A labelled part of an application.
+    /// A named part of an application.
     Term(String),
     /// The key of an entry of a struct.
     Key(usize),
@@ -111,18 +111,18 @@ pub type Path = Vec<Segment>;
 /// others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
-    /// A part with no label, or the first of them written `of:`.
+    /// A part with no parameter name, or the first of them written `of:`.
     Item {
-        /// Which of the parts with no label.
+        /// Which of the parts with no parameter name.
         at: usize,
         /// Where `of:` is, when it was written.
         of: Option<Point>,
     },
-    /// A labelled part.
+    /// A named part.
     Term {
-        /// Its label.
-        label: String,
-        /// Where the label is.
+        /// Its parameter name.
+        name: String,
+        /// Where the parameter name is.
         at: Point,
     },
 }
@@ -173,7 +173,7 @@ impl Written {
     }
 
     /// The comments about the node at `path`: the lines of comment right
-    /// above it, or above its label, with no blank line between, and
+    /// above it, or above its parameter name, with no blank line between, and
     /// then the one that ends its line. A comment with a blank line
     /// under it is about no node: it is about the document, or the part
     /// of it that follows.
@@ -181,7 +181,7 @@ impl Written {
         let Some(note) = self.note(path) else {
             return Vec::new();
         };
-        // The line the node starts on, or its label when that is
+        // The line the node starts on, or its parameter name when that is
         // written on a line before it.
         let mut line = self.label(path).map_or(note.span.start.line, |label| {
             label.line.min(note.span.start.line)
@@ -200,7 +200,7 @@ impl Written {
         about
     }
 
-    /// Where the label of the node at `path` is, when it was written
+    /// Where the parameter name of the node at `path` is, when it was written
     /// under one.
     fn label(&self, path: &[Segment]) -> Option<Point> {
         let (last, parent) = path.split_last()?;
@@ -208,7 +208,7 @@ impl Written {
             .order
             .iter()
             .find_map(|slot| match (slot, last) {
-                (Slot::Term { label, at }, Segment::Term(named)) if label == named => Some(*at),
+                (Slot::Term { name, at }, Segment::Term(named)) if name == named => Some(*at),
                 (Slot::Item { at, of }, Segment::Item(item)) if at == item => *of,
                 _ => None,
             })

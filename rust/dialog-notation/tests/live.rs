@@ -302,9 +302,9 @@ async fn it_loses_nothing_of_a_selection_when_a_poll_fails() -> Result<()> {
     Ok(())
 }
 
-/// The rules a watch and a selection kept standing lay on the branch's
-/// session overlay are taken off when the last that holds them is
-/// dropped: two watches of one view share their rules, and the one left
+/// The rules a watch, once polled, and a selection kept standing lay on
+/// the branch's session overlay are taken off when the last that holds
+/// them is dropped: two watches of one view share their rules, and the one left
 /// is kept current after the other is dropped. A rule on the overlay the
 /// driver did not lay stays.
 #[dialog_common::test]
@@ -313,19 +313,25 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
     let overlay = notebook.branch.overlay().clone();
     let before = overlay.len();
     let live = Live::new(notebook.branch.clone());
-    let first = live.watch(flat()?, None)?;
+    let mut first = live.watch(flat()?, None)?;
+    assert_eq!(
+        overlay.len(),
+        before,
+        "a watch lays nothing until it is polled"
+    );
+    first.poll(&notebook.operator).await?;
     let laid = overlay.len();
-    assert!(laid > before, "a watch lays its rules");
+    assert!(laid > before, "a polled watch lays its rules");
     let rules = (0..flat()?.layers.len())
         .filter_map(|layer| flat().ok()?.query(layer, None).ok()?.rule)
         .count();
     let mut second = live.watch(flat()?, None)?;
+    second.poll(&notebook.operator).await?;
     assert_eq!(
         overlay.len(),
         laid + rules,
         "the rules two watches share are laid once, and each is held by both"
     );
-    second.poll(&notebook.operator).await?;
     drop(first);
     assert_eq!(overlay.len(), laid, "the rules the second holds stay");
     notebook.submit(CHANGE).await?;
@@ -355,7 +361,9 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
         .ok_or_else(|| anyhow::anyhow!("a layer with a rule"))?;
     overlay.assert(theirs)?;
     let with_theirs = overlay.len();
-    drop(live.watch(plan, None)?);
+    let mut theirs_watched = live.watch(plan, None)?;
+    theirs_watched.poll(&notebook.operator).await?;
+    drop(theirs_watched);
     assert_eq!(
         overlay.len(),
         with_theirs,

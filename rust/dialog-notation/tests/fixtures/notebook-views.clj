@@ -33,13 +33,13 @@
       [:tonk-notebook {:data-subject ?n
                        :data-notebook ?n
                        :title ?title
-                       :on/blockedit (block/edit subject: .currentTarget.dataset.subject
+                       :on/blockedit (block/edit subject: ?n
                                                  source: .detail.source
                                                  notebook: .detail.notebook)
-                       :on/place (block/place subject: .currentTarget.dataset.subject
+                       :on/place (block/place subject: ?n
                                               notebook: .detail.notebook
                                               key: .detail.key)
-                       :on/remove (block/remove subject: .currentTarget.dataset.subject
+                       :on/remove (block/remove subject: ?n
                                                 notebook: .detail.notebook
                                                 key: .detail.removed)
                        :on/titlechange (notebook/retitle subject: .detail.notebook
@@ -73,15 +73,18 @@
   (view ?page
     [:tonk-notebook-index {:class "notebook-index"}
       [:notebook-save {:style "display: block;"}
+        ; The draft element names its own subject, which no row holds: it
+        ; carries it in its event's detail, as a page may not read the
+        ; element's `data-` attributes back (`.currentTarget.dataset…`).
         [:tonk-notebook {:draft true
                          :with [?branch "@" ?repo]
-                         :on/blockedit (block/edit subject: .currentTarget.dataset.subject
+                         :on/blockedit (block/edit subject: .detail.subject
                                                    source: .detail.source
                                                    notebook: .detail.notebook)
-                         :on/place (block/place subject: .currentTarget.dataset.subject
+                         :on/place (block/place subject: .detail.subject
                                                 notebook: .detail.notebook
                                                 key: .detail.key)
-                         :on/remove (block/remove subject: .currentTarget.dataset.subject
+                         :on/remove (block/remove subject: .detail.subject
                                                   notebook: .detail.notebook
                                                   key: .detail.removed)
                          :on/titlechange (notebook/retitle subject: .detail.notebook

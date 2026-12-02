@@ -124,8 +124,14 @@ per target. No step is built yet.
    `it_moves_an_input_with_typed_text_and_a_selection` keeps the same
    node, its value and its selection, within a parent and across
    parents, in one commit.
-8. **[applier] Wire codec** carrying key-path edits and generations.
-   Test: `it_reuses_frame_tokens_and_rejects_skips`, restated.
+8. **[applier] Wire host, done 2026-12-01.** Not a codec of the mount's
+   edits: `dialog_html::wire::WireHost` (feature `wire`) says what
+   `HtmlMount` does to a host as serde `WireOp`s over numbered nodes, for
+   a page to apply; the edits, the generations and the policy stay in
+   the worker. A stream begins with its contract's version, and a
+   `Remove` names every id it drops. The page applier's contract is in
+   the module docs. Test: `it_draws_through_the_wire_the_page_it_draws_directly`
+   and `it_refuses_a_stream_of_another_version` (`rust/dialog-html/tests/wire.rs`).
 
 ## Step 4, as decided on 2026-12-01
 
@@ -413,8 +419,11 @@ per target. No step is built yet.
 
 ## Gaps of the lowering, each with what closes it
 
-- **A view that shows a count is refused** by `Leveled::new` with
-  `LowerError::Counted`.
+- **A view that shows a count is refused where it is defined**, as
+  `Error::Unsupported` naming the count and saying to count in a query of
+  its own (`tests/view.rs`, `it_refuses_a_view_that_shows_a_count`,
+  `it_counts_in_a_query_of_its_own`). `Leveled::new` refuses a counted
+  plan too, `LowerError::Counted`, should one reach it.
   - The adapter read the maintainer, which keeps counts, so it could
     frame such a view: this is a regression in reach, though no test
     framed one.

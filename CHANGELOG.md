@@ -14,6 +14,154 @@ says how to cut a release.
 
 ## Unreleased
 
+### A page is given an event's binding, not its command, and the mount builds the command
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909), argued in
+`design/views/event-bindings.md`. A page used to be given each event
+whole: the command, its fields and the row's values. A literal was
+printed as text and an absent value written as `""`, and nothing tied a
+post to an element still drawn. The page is now given a `Binding`: an
+id the mount issued and what to read off the event. When the event
+fires, the page gives back a `Fired`, and the mount builds the command.
+
+What this changes for you:
+
+- `HtmlNode::Element.events` is `Vec<dialog_html::Binding>` (`kind`,
+  `binding`, `reads`, `prevent_default`, `stop_propagation`), in place
+  of `Vec<Posted>`. A `Read` is one of the closed set: `Target(p)`,
+  `Current(p)`, `Key`, `Time`, `Submitter`, `Control(name)`,
+  `Detail(steps)`.
+- `HtmlMount::fired(&Fired) -> Result<Command, Refused>` builds a
+  `Command`:
+  - a row value as it is now;
+  - a literal as its `Value` (a number stays a number, an entity an
+    entity);
+  - what the page read as a `Field::Read(Datum)`;
+  - a field whose row value is absent left out.
+- A binding's id stays the same across a `Set`, so a command is built
+  from the row as it is when the event lands. It ends with its element.
+  An ended id is refused as `Refused::Stale`, one never issued as
+  `Refused::Unknown`, and reads that don't match the binding as
+  `Refused::Shape`.
+- `BrowserHost::new(root, wake)` takes a `wake` called when an event
+  fires, in place of the callback given each element's events.
+  `BrowserHost` listens itself; `take_fired()` hands out what fired, for
+  `HtmlMount::fired`, as a page's `Fired` over a wire is.
+- `wire::VERSION` is 3.
+- What a page read is typed by the type its command declares for the
+  field.
+  - The analysis writes each event path inside its field's declared
+    type, so a `Field::Read` carries it.
+  - `dialog_notation::view::typed(Command)` converts a command's fields
+    to values: a number's text to the number, `true` to the boolean, an
+    entity's text to the entity.
+  - A read that does not convert is refused as `Error::Refused`, naming
+    the field, the type and what was read. It is never guessed: text
+    that is no number is no `0`.
+  - A read of nothing is left out.
+  - `Command`, `Field` and `Datum` live in `dialog_notation::view`, and
+    `dialog_html` re-exports them.
+- The `page` feature builds `dialog_html::page::Page`, the page's side of
+  the wire, for wasm: `new Page(root, post)` applies a JSON array of ops
+  with `apply`, and posts each event that fires as a `Fired`, JSON. It
+  is built from `BrowserHost`, so the page runs the host's own rules.
+  Size, measured with `opt-level = "z"` and LTO: 126 KB of wasm (56 KB
+  gzipped) and 29 KB of JS glue (6 KB gzipped).
+
+Why: over a wire, a page given the command and the row's values is
+trusted to send them back unaltered. Given only an id and what to read,
+it can say nothing the binding did not ask, and only of an element still
+drawn.
+
+#### Compatibility and migration
+
+- A page applier of version 2 refuses a version 3 stream whole, by the
+  version check: an embedder updates its applier with this release.
+  Nothing a replica stores changes.
+
+### An event field reads only what a page gives of the event
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909), argued in
+`design/views/event-bindings.md`. A path in an event binding,
+`(block/place notebook: .detail.notebook)`, was taken whatever it named.
+What it reads is posted back as a command's field, and may be written
+and synced. So `.view.localStorage.token` (the page's window) or
+`.target.ownerDocument.cookie` let a shared view's author post what each
+viewer's page holds. A path is now one of a closed set, checked when the
+view is defined.
+
+What this changes for you:
+
+- A field reads `.target.value`, `.currentTarget.value`,
+  `.target.checked`, `.currentTarget.checked`, `.key`, `.timeStamp`,
+  `.submitter.value`, `.currentTarget.elements.<name>.value`, or
+  `.detail` and any path under it. Any other path is refused as
+  `Error::Refused`, naming the path and the set.
+- `.currentTarget.dataset.<name>` is refused with what to write instead.
+  Where the view wrote `data-<name>`, say the row's variable it wrote
+  there. Where the element sets it, have the element carry the value in
+  its event's `detail`.
+- A bare `.`, the event itself, is refused.
+- A value an event's binding writes is checked against the type its
+  command declares for the field, when the view is defined. `stars:
+  "three"` for a `:natural` field is refused as `Error::Refused`,
+  naming the field, the type and the value. An integer is taken for a
+  `:float`.
+
+Why: the fields an event posts are the page's word, and a view's author
+is not the person whose page reads them. A read that leaves the event
+reaches what that person's page holds.
+
+### A view of a collection's entries is a row per entry, in the order of their keys
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909). A view asked
+at the root for an entry, `(select (notebook/order-item ?n is: ?item))`
+of `(notebook/order-item ?n is: {?k ?item})`, was told apart by its
+entity alone: every entry of one notebook was one row, and a block
+read under `cardinality: :many` was keyed by itself, so the rows stood
+in the order of their blocks, not their positions. The root is now told
+apart by its entity and the entry's key.
+
+What this changes for you:
+
+- Rows of such a view stand in the order of their keys, then of what a
+  cardinality-many field tells apart: a position's blocks by position,
+  and two blocks put at one position in the order of their blocks.
+- Two entries of one entity at two keys are two rows, where they were
+  one row with two values for its holes.
+- A position read under `cardinality: :one` that two replicas each put a
+  block at shows one of them, on both replicas alike; the other is in no
+  row. Read under `cardinality: :many`, both show, in one order.
+
+Why: a concurrent placement places both blocks; their positions are
+derived so that two placements at one position stand apart, not that
+one hides the other.
+
+### A label is what edn calls a keyword; a parameter name names a part of a call
+
+The maintainer's vocabulary of 2026-12-01: `:done` is a label (an entity), the `state:` of a call is a parameter name, and the `:title` of `{:title "x"}` a field name. The notation's docs and messages say so, and its public names follow.
+
+What this changes for you:
+
+- Renamed, with no alias, so a caller fails to compile rather than mean something else: `Form::Keyword` is `Form::Label`, `Part::Labelled` is `Part::Named`, `Form::label()` is `Form::field_name()`, `Form::labelled()` is `Form::named()`, `Syntax::keyword()` is `Syntax::as_label()`, `Line.label` and `Key.label` are `parameter_name`, and `Slot::Term { label, .. }` is `Slot::Term { name, .. }`.
+- Messages say "parameter name" where they said "label", and "label" where they said "keyword". A test that matches a message's words may need the new ones.
+- Nothing a document writes or a replica stores changes.
+
+Why: one word for each thing, and the word edn readers know for `:x` is not the one the notation used for `k:`.
+
+### A set is written as edn writes one, `#{1 2}`
+
+The maintainer's decision of 2026-12-01: "adopt set spelling from edn instead of our cute one". A set is `#{1 2}` and the empty set `#{}`, read and printed so by the reader, a tree's and a value's printer and the document printer. `#{` opens a set and nothing else does with a `#`.
+
+What this changes for you:
+
+- `{: 1 : 2}` is `#{1 2}` and `{:}` is `#{}`. The old spelling, a map with no names, is refused by the reader (`Error::Read`), naming the new one. It is not read beside it.
+- A `#` anywhere else is refused (`Error::Read`), saying only `#{…}` is read: edn's other dispatches (`#_` discard, tagged elements such as `#inst`), `#(`, `#"`, `#[`, a `#` apart from its brace, and a word beginning with `#`. A `#` inside text is text, as before.
+- Answers that hold a set print it `#{…}`, and the empty set `#{}`.
+- Nothing stored changes: a set is the same value, however it is spelled.
+
+Why: one spelling a reader of edn knows, and the empty label that spelled a set's keys is gone from the notation.
+
 ### A key that is not text is refused, in a rule and at commit
 
 A rule that binds a keyed collection's key to a value of no text type, an integer from a line `as: :integer`, concluded nothing and said nothing; an assert of one was already refused. Such a rule is now refused when it is defined, where its premises give the key's type, and a key a fact gives as a value of no text type at commit, where the rule left its type open, fails the commit.
@@ -41,6 +189,42 @@ What this changes for you:
 - The crate builds without its `repository` feature with no warnings.
 
 Why: the key is part of what a keyed collection's row is, and written as a field it is read, written, threaded and collected as every other field is.
+
+### A view called for another entity is another row
+
+A view called with an entity the caller binds, `(doc/ui ?d is: (distinct
+?ui))` with `?d` the page's document, is keyed by that entity where no
+place above is keyed by it. Going from one document to another removes
+the one's row and inserts the other's.
+
+What this changes for you:
+
+- **A page that navigates gets a remove and an insert**, where it got
+  a set of the one row's holes: an element that reads its state when it
+  is made shows the new entity's. The two keys are other keys, so the
+  mount never takes it for a move.
+- **`Live::watch` opens its layers' subscriptions on the first
+  `Watched::poll`**, not when it is called: a view drawn from
+  `Watched::frame` alone lays no rule for its layers and subscribes to
+  none of them.
+
+Why: a view called for another entity is another instance.
+
+### A view that shows a count is refused where it is defined
+
+A view is kept by the engine's level subscriptions, and a count is no
+level of a nested fold yet (`design/views/plan.md`, "Gaps of the
+lowering"). A view whose markup shows `(is ?n (count ?x))` is refused
+with `Error::Unsupported`, naming the count.
+
+What this changes for you:
+
+- **A counted view no longer checks.** Count in a query of its own,
+  `(query (list/open ?l is: ?n) … (is ?n (count ?open)))`, and select it
+  beside the view.
+
+Why: a view kept two ways, layers for a count and frames for the rest,
+is two mechanisms; until a count is a level, a view holds none.
 
 ### A view is read under its renderer's policy; the HTML lists live in `dialog-html`
 
@@ -199,9 +383,62 @@ What this changes for you:
     percent-encoded as one component: `["/" ?p]` with `?p` the text
     `/evil.example/x` is `/%2Fevil.example%2Fx`, never another origin,
     and a `?` or `#` in a value starts no query or fragment.
+- **A view kept in a worker and drawn on a page**: with the `wire`
+  feature, `dialog_html::wire::WireHost` is an `HtmlHost` whose nodes are
+  numbers and whose operations are `WireOp`s (`Begin`, `Create`, `Set`,
+  `Place`, `Remove`), serializable with serde, for a page's applier to
+  apply as the contract in `dialog_html::wire` says. A stream begins with
+  its contract's version, `wire::VERSION`, which an applier refuses when
+  it keeps another; a `Remove` names every id under the node, for the
+  page to forget. The notation's `serde` feature derives serde for
+  `Posted` and `Given`.
+- **A view drawn once** is `Live::once(&plan, entity, env)`, its
+  places and the first frame of its chains, given to
+  `dialog_html::render(places, frame)`, which writes it as escaped HTML
+  text through `HtmlMount` and a `StringHost`: the policy and the URL
+  encoding a page gets. Nothing is laid on the branch, and nothing of it
+  stands after.
+- **An attribute a variable writes whole stands as its value says**:
+  `true` present with no value, as `:draft true` is; `false`, or no
+  value, not there. `:checked ?done` with `?done` false was drawn
+  `checked="false"`, which a page takes as checked. An attribute is
+  boolean by its value, not its name, but for an `aria-` or `data-`
+  attribute, which reads the text: a boolean is written into one as
+  `true` or `false` (`aria-pressed="false"` is a toggle that is off), and
+  only no value leaves it out. An attribute a variable writes with no
+  value is left out, where it was written empty.
+  - `HtmlNode::Element`'s `attributes` is `Vec<(String, Option<String>)>`:
+    `None` is an attribute not there.
+- **A Set removes only an attribute the view says is not there.** The
+  view's attribute names are its template's, the same at every Set; one
+  given no value is removed, and one the element or the page set on
+  itself (a custom element's `class`) is theirs and stays.
+- **The wire contract is version 2** (`wire::VERSION`): an attribute not
+  there crosses as `null`, left out by a `Create` and removed by a `Set`,
+  and an applier sets the `checked` and `selected` properties as
+  `BrowserHost` does. An applier of version 1 refuses a version 2 stream.
+- **A void element is written with no end tag** by `StringHost`
+  (`render`): `<br>`, not `<br></br>`, which a page parses as two. A
+  void element written holding something, `[:br "x"]`, is refused where
+  the view is defined.
+- **An edit of a node the page took out is refused**, as
+  `HtmlError::Detached`: an element that replaced what it held moved the
+  mount's nodes out of the page, and the edit would go to a node no one
+  sees. `BrowserHost` says it; it repairs nothing.
+- **Errors are `dialog_html::HtmlError`**, not text: a missing or
+  duplicate row, an unknown chain or repeat, a view read under another
+  policy (`Unchecked`), the page refusing an operation (`Dom`), a host
+  asked what it cannot do (`Host`). `HtmlHost`'s methods return it.
+- **A `value` the view sets reaches what an input or a text area
+  shows**, its `checked` whether an input is ticked, there or not, and
+  its `selected` whether an option is chosen, through the property as
+  well as the attribute, unless the control (or an option's select) has
+  the focus: what someone is typing stays until they leave it.
 - **An attribute's name is taken by its shape** (`Html`'s policy):
-  lowercase letters and digits joined by single hyphens; no segment
-  starting `on`; a hyphenated name only `data-…`, `aria-…` or
+  lowercase letters and digits joined by single hyphens; not a handler,
+  a first segment starting `on` or a later segment `on` itself
+  (`onclick`, Datastar's `data-on-click`, htmx's `data-hx-on`), where
+  `data-online` is taken; a hyphenated name only `data-…`, `aria-…` or
   `accept-charset`. `hx-get`, `x-data`, `x-init`, `v-bind`, `ng-click`,
   `hx-on--click`, an uppercase or namespaced name are refused as
   `Error::Unsafe`, whatever the value. A library that reads `data-…`
@@ -211,10 +448,18 @@ What this changes for you:
     repeat stands in the row above it, in key order.
   - A move places the node the host already holds.
 - **`BrowserHost`** moves a node with `moveBefore` where the page has
-  it, so the node keeps all its state. Elsewhere it takes the node out
-  and puts it back, and gives back its focus and a text field's
-  selection. `BrowserHost::without_move_before` takes that second path
-  on any page.
+  it, so the node keeps its state as far as the page does. Elsewhere it
+  takes the node out and puts it back. On either path it gives back
+  what the move lost of what a person was doing inside the node:
+  - the focus, on any focusable element;
+  - a focused text field's selection;
+  - a focused `<textarea>`'s scroll;
+  - the selection in a focused `contenteditable`, by its two ends.
+
+  Chromium 144 loses a field's selection through `moveBefore`, and
+  Chrome 158 a `contenteditable`'s. An unfocused field's selection and
+  an IME composition in progress are not given back.
+  `BrowserHost::without_move_before` takes the second path on any page.
 - **`dialog_notation::view::text`** (with `markup`) is a value as a
   view shows it.
 - **Removed:** #909's generic receiver and its frame codec
@@ -2358,16 +2603,16 @@ What this changes for you:
   before are two. A refusal and an answer name it as written,
   `(list/count-open list:home is: 3)`; only the trees compiled for
   Dialog-DB hold the hash, which `Analyzer::spelled` writes as the name.
-- A set, `{: "errand" : "home"}`, is a value: an answer that holds one
+- A set, `#{"errand" "home"}`, is a value: an answer that holds one
   reads back from its text and `Syntax::value` keeps it in the order of
   its members, refusing a member twice. A set whose members are not all
-  constants, `{: ?a : 5}`, is refused with `Error::Unsupported` where it
+  constants, `#{?a 5}`, is refused with `Error::Unsupported` where it
   would be matched or written, since a stored set is a list matched in
-  order. The empty set is written `{:}` and the empty map `{}`: a
-  collected set with no member answers `{:}`, the two read back as two
-  trees and make two values, and `{:}` is stored as the empty list and
-  found by a pattern `{:}`. A blank member of a set, `{: _}` written
-  out or `{: 1 :}`, is refused by the reader.
+  order. The empty set is written `#{}` and the empty map `{}`: a
+  collected set with no member answers `#{}`, the two read back as two
+  trees and make two values, and `#{}` is stored as the empty list and
+  found by a pattern `#{}`. A blank member of a set, `#{_}` or
+  `#{1 _}`, is refused by the reader.
 - `check(analyzer, text)` gives, form by form, what a document compiles
   to, its diagnostics, and its declarations as data
   (`Declaration::Concept`, `Declaration::Query`).

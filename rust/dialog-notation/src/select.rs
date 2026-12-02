@@ -80,7 +80,7 @@ pub const DISTINCT: &str = "distinct";
 /// A row: what each variable was bound to.
 pub type Row = BTreeMap<String, Syntax>;
 
-/// Whether a tree is a set: a map whose every key is the empty label.
+/// Whether a tree is a set: a map whose every key is the empty name.
 pub fn is_set(tree: &Syntax) -> bool {
     match tree {
         Syntax::Map(entries) => {
@@ -93,13 +93,13 @@ pub fn is_set(tree: &Syntax) -> bool {
     }
 }
 
-/// The empty set, `{:}`: a set whose one member is blank. No set of
+/// The empty set, `#{}`: a set whose one member is blank. No set of
 /// values has a blank member, so the tree says no member.
 pub fn empty_set() -> Syntax {
     Syntax::Map(vec![(Syntax::Reference(String::new()), Syntax::Blank)])
 }
 
-/// Whether a tree is the empty set, `{:}`.
+/// Whether a tree is the empty set, `#{}`.
 pub fn is_empty_set(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Map(entries) if matches!(
         entries.as_slice(),
@@ -118,7 +118,7 @@ pub fn entries_of(tree: &Syntax) -> Option<&[(Syntax, Syntax)]> {
 }
 
 /// What a collection of `entries` is: a map when `set` is not, and a
-/// set otherwise, `{:}` when it has none.
+/// set otherwise, `#{}` when it has none.
 fn collection(entries: Vec<(Syntax, Syntax)>, set: bool) -> Syntax {
     if set && entries.is_empty() {
         empty_set()
@@ -980,7 +980,7 @@ impl Evaluation<'_> {
 }
 
 /// Entries put in order, each once: a map by its keys, and a set, whose
-/// keys are all the empty label, by its members. Of two entries under
+/// keys are all the empty parameter name, by its members. Of two entries under
 /// one key the first is kept.
 fn gathered(mut entries: Vec<(Syntax, Syntax)>) -> Vec<(Syntax, Syntax)> {
     entries.sort_by(|(a, x), (b, y)| order(a, b).then_with(|| order(x, y)));
