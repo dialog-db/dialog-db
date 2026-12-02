@@ -578,9 +578,14 @@ impl<'a> Builder<'a> {
         // inserted, never the same one given the other's values.
         let mut key = Vec::new();
         let operand = head.operand().cloned().unwrap_or_default();
-        if let Some(Syntax::Map(pair)) = operand.terms.get("is")
-            && let [(Syntax::Variable(entry), _)] = pair.as_slice()
-        {
+        let entry = match operand.terms.get("is") {
+            Some(Syntax::Map(pair)) => match pair.as_slice() {
+                [(Syntax::Variable(entry), _)] => Some(entry.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(entry) = &entry {
             add(entry, &mut key);
         }
         for term in operand.items.iter().chain(
@@ -609,9 +614,16 @@ impl<'a> Builder<'a> {
         {
             key.insert(0, entity.clone());
         }
+        // The root is told apart by the entity it is asked for, and, where
+        // it is an entry, by the entry's key: a collection's entries are
+        // its rows, in the order of their keys.
         if root {
-            key = match operand.items.first() {
-                Some(Syntax::Variable(entity)) => vec![entity.clone()],
+            key = match (operand.items.first(), entry) {
+                (Some(Syntax::Variable(entity)), Some(entry)) if *entity != entry => {
+                    vec![entity.clone(), entry]
+                }
+                (Some(Syntax::Variable(entity)), _) => vec![entity.clone()],
+                (_, Some(entry)) => vec![entry],
                 _ => Vec::new(),
             };
         }

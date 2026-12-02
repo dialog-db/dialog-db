@@ -321,69 +321,6 @@ async fn it_frames_a_view_never_polled_for_patches() -> Result<()> {
     Ok(())
 }
 
-/// Two replicas each put a different block at one position of a
-/// notebook, and one pulls the other: the cell holds a claim of each,
-/// read at cardinality many. The order's row reads the cell at
-/// cardinality one, so the view shows the one block the cell elects, and
-/// the frame is not refused: a concurrent edit never blanks the page.
-#[dialog_common::test]
-async fn it_shows_the_block_a_concurrently_written_position_elects() -> Result<()> {
-    let (mut here, mut there) = Notebook::open_two().await?;
-    write(&mut here, &concepts(ORDER)?).await?;
-    write(&mut there, &concepts(ORDER)?).await?;
-    write(
-        &mut here,
-        r#"(assert (notebook/blocks nb:1 key: "N1" block: block:a))"#,
-    )
-    .await?;
-    write(
-        &mut there,
-        r#"(assert (notebook/blocks nb:1 key: "N1" block: block:b))"#,
-    )
-    .await?;
-    there
-        .branch
-        .set_upstream(&here.branch)
-        .perform(&there.operator)
-        .await?;
-    there
-        .branch
-        .pull(dialog_repository::Download::MinimalRanges)
-        .perform(&there.operator)
-        .await?;
-    let (claims, _) = there
-        .submit("(select (notebook/blocks nb:1 key: ?k block: ?b))")
-        .await?;
-    let live = Live::new(there.branch.clone());
-    let mut watched = live.watch(
-        plan_of(&format!(
-            "{ORDER}\n(select (notebook/order-item ?n is: ?item))"
-        ))?,
-        None,
-    )?;
-    let mut receiver = Receiver::new(&mut watched)?;
-    let shown = receiver.step(&mut watched, &there).await?;
-    // The cell holds both claims: read at cardinality many, it says each.
-    let (held, _) = there
-        .submit(
-            "(concept (notebook/claims ?n key: ?k block: ?b)
-               (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
-             (select (notebook/claims nb:1 key: ?k block: ?b))",
-        )
-        .await?;
-    assert_eq!(held.len(), 2, "two claims in the cell: {held:?}");
-    assert_eq!(
-        shown.lines().count(),
-        1,
-        "one row: {shown} (claims {claims:?})"
-    );
-    assert!(
-        shown.contains("block:a") ^ shown.contains("block:b"),
-        "one block, the one elected: {shown} (claims {claims:?})"
-    );
-    Ok(())
-}
-
 /// A view drawn from frames alone opens nothing of the patch path: no
 /// rule is laid on the overlay for its layers and no layer is subscribed,
 /// until a poll asks for patches; then each layer is.
@@ -479,20 +416,31 @@ async fn it_draws_a_view_called_for_another_entity_as_another_row() -> Result<()
     Ok(())
 }
 
-/// A notebook's blocks, each at a position of its order.
-const ORDER: &str = r#"
+/// A notebook's blocks, each at a position of its order, read as the
+/// notebook fixture reads them: a position holds one block.
+const ORDER_ONE: &str = r#"
     (concept (notebook/blocks ?n key: ?k block: ?b)
       (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
     (query (notebook/order-item ?n is: {?k ?item})
       (notebook/blocks ?n key: ?k block: ?b)
       (view ?item [:span {:data-block ?b :data-key ?k}]))"#;
 
-/// What `notebook` shows of the order, after it polls.
-async fn order_shown(notebook: &Notebook) -> Result<String> {
+/// The same, a position holding every block put at it: what a
+/// concurrent placement needs, as the maintainer decided (2026-12-02):
+/// "Concurrent placement should place both blocks".
+const ORDER_MANY: &str = r#"
+    (concept (notebook/blocks ?n key: ?k block: ?b)
+      (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+    (query (notebook/order-item ?n is: {?k ?item})
+      (notebook/blocks ?n key: ?k block: ?b)
+      (view ?item [:span {:data-block ?b :data-key ?k}]))"#;
+
+/// What `notebook` shows of `order`, after it polls.
+async fn shown_of(notebook: &Notebook, order: &str) -> Result<String> {
     let live = Live::new(notebook.branch.clone());
     let mut watched = live.watch(
         plan_of(&format!(
-            "{ORDER}\n(select (notebook/order-item ?n is: ?item))"
+            "{order}\n(select (notebook/order-item ?n is: ?item))"
         ))?,
         None,
     )?;
@@ -526,18 +474,20 @@ enum Sync {
     Apart,
 }
 
-/// Two replicas each put a different block at `N1`, then take each
-/// other's as `sync` says: what each then shows.
-async fn both_pulled(sync: Sync) -> Result<(String, String)> {
+/// Two replicas each put a different block at `N1` under `order`'s
+/// concepts, `block:0` at `N2` too, and take each other's as `sync`
+/// says. Each then holds both claims at `N1`.
+async fn synced(sync: Sync, order: &str) -> Result<(Notebook, Notebook)> {
     let [here, there, kept] =
         <[Notebook; 3]>::try_from(Notebook::open_branches(&["here", "there", "kept"]).await?)
             .map_err(|_| anyhow::anyhow!("three branches"))?;
     let (mut here, mut there, mut kept) = (here, there, kept);
-    write(&mut here, &concepts(ORDER)?).await?;
-    write(&mut there, &concepts(ORDER)?).await?;
+    write(&mut here, &concepts(order)?).await?;
+    write(&mut there, &concepts(order)?).await?;
     write(
         &mut here,
-        r#"(assert (notebook/blocks nb:1 key: "N1" block: block:a))"#,
+        r#"(assert (notebook/blocks nb:1 key: "N1" block: block:a))
+           (assert (notebook/blocks nb:1 key: "N2" block: block:0))"#,
     )
     .await?;
     write(
@@ -565,37 +515,76 @@ async fn both_pulled(sync: Sync) -> Result<(String, String)> {
             );
         }
     }
-    let shown = (order_shown(&here).await?, order_shown(&there).await?);
-    // Read after the view: the concept read at many is written to the
-    // branch.
-    for replica in [&mut here, &mut there] {
-        let (held, _) = replica
-            .submit(
-                "(concept (notebook/claims ?n key: ?k block: ?b)
-                   (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
-                 (select (notebook/claims nb:1 key: ?k block: ?b))",
-            )
-            .await?;
-        anyhow::ensure!(held.len() == 2, "both claims held ({sync:?}): {held:?}");
-    }
-    Ok(shown)
+    Ok((here, there))
+}
+
+/// Both claims at `N1` are held by `replica`'s cell.
+async fn both_held(replica: &mut Notebook) -> Result<()> {
+    let (held, _) = replica
+        .submit(
+            "(concept (notebook/claims ?n key: ?k block: ?b)
+               (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+             (select (notebook/claims nb:1 key: \"N1\" block: ?b))",
+        )
+        .await?;
+    anyhow::ensure!(held.len() == 2, "both claims held: {held:?}");
+    Ok(())
 }
 
 /// Two replicas each put a different block at one position and take
 /// each other's, one after the other in either order or each merging on
-/// its own: both show the same one block, and the other is in no row of
-/// the notebook's order. The block that lost is silently absent from the
-/// notebook: no row says a second block was put at `N1`.
+/// its own: both show both blocks, in one order, by position and then by
+/// block, the member breaking the tie; a block at a later position stands
+/// after them, whatever its name.
 #[dialog_common::test]
-async fn it_shows_one_block_on_both_replicas_once_each_pulls_the_other() -> Result<()> {
+async fn it_shows_both_blocks_two_replicas_put_at_one_position() -> Result<()> {
     for sync in [Sync::HereFirst, Sync::ThereFirst, Sync::Apart] {
-        let (here, there) = both_pulled(sync).await?;
-        assert_eq!(here, there, "both replicas show one block ({sync:?})");
-        assert_eq!(here.lines().count(), 1, "one row ({sync:?}): {here}");
-        assert!(
-            here.contains("block:a") ^ here.contains("block:b"),
-            "one block shown, the other absent ({sync:?}): {here}"
+        let (mut here, mut there) = synced(sync, ORDER_MANY).await?;
+        let (here_shows, there_shows) = (
+            shown_of(&here, ORDER_MANY).await?,
+            shown_of(&there, ORDER_MANY).await?,
         );
+        assert_eq!(here_shows, there_shows, "one order on both ({sync:?})");
+        assert_eq!(
+            here_shows,
+            concat!(
+                "nb:1,N1,block:a {b: block:a, k: N1}\n",
+                "nb:1,N1,block:b {b: block:b, k: N1}\n",
+                "nb:1,N2,block:0 {b: block:0, k: N2}\n",
+            ),
+            "{sync:?}"
+        );
+        both_held(&mut here).await?;
+        both_held(&mut there).await?;
+    }
+    Ok(())
+}
+
+/// Read at cardinality one, as the notebook fixture reads a position
+/// today, a position two replicas each put a block at shows one of them
+/// on both, the one the cell elects, and the other block is in no row:
+/// a concurrent placement hides a block. This is why the fixture must
+/// read a position as many.
+#[dialog_common::test]
+async fn it_hides_one_of_two_blocks_at_one_position_read_as_one() -> Result<()> {
+    for sync in [Sync::HereFirst, Sync::ThereFirst, Sync::Apart] {
+        let (mut here, mut there) = synced(sync, ORDER_ONE).await?;
+        let (here_shows, there_shows) = (
+            shown_of(&here, ORDER_ONE).await?,
+            shown_of(&there, ORDER_ONE).await?,
+        );
+        assert_eq!(here_shows, there_shows, "one block on both ({sync:?})");
+        let at = here_shows
+            .lines()
+            .filter(|line| line.contains("k: N1"))
+            .collect::<Vec<_>>();
+        assert_eq!(at.len(), 1, "one row at N1 ({sync:?}): {here_shows}");
+        assert!(
+            at[0].contains("block:a") ^ at[0].contains("block:b"),
+            "one block shown, the other absent ({sync:?}): {here_shows}"
+        );
+        both_held(&mut here).await?;
+        both_held(&mut there).await?;
     }
     Ok(())
 }

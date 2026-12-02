@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### A view of a collection's entries is a row per entry, in the order of their keys
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909). A view asked
+at the root for an entry, `(select (notebook/order-item ?n is: ?item))`
+of `(notebook/order-item ?n is: {?k ?item})`, was told apart by its
+entity alone: every entry of one notebook was one row, and a block
+read under `cardinality: :many` was keyed by itself, so the rows stood
+in the order of their blocks, not their positions. The root is now told
+apart by its entity and the entry's key.
+
+What this changes for you:
+
+- Rows of such a view stand in the order of their keys, then of what a
+  cardinality-many field tells apart: a position's blocks by position,
+  and two blocks put at one position in the order of their blocks.
+- Two entries of one entity at two keys are two rows, where they were
+  one row with two values for its holes.
+- A position read under `cardinality: :one` that two replicas each put a
+  block at shows one of them, on both replicas alike; the other is in no
+  row. Read under `cardinality: :many`, both show, in one order.
+
+Why: a concurrent placement places both blocks; their positions are
+derived so that two placements at one position stand apart, not that
+one hides the other.
+
 ### A label is what edn calls a keyword; a parameter name names a part of a call
 
 The maintainer's vocabulary of 2026-12-01: `:done` is a label (an entity), the `state:` of a call is a parameter name, and the `:title` of `{:title "x"}` a field name. The notation's docs and messages say so, and its public names follow.
