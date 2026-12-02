@@ -210,6 +210,7 @@ mod tests {
             context: None,
             region: false,
             count: None,
+            requires: Default::default(),
             signature: Vec::new(),
         };
         branch

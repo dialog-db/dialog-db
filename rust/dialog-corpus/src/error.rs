@@ -95,6 +95,14 @@ pub enum DialogCorpusError {
     #[error("Invalid revision signature: {0}")]
     InvalidSignature(String),
 
+    /// A head requires a feature this release does not know, so its tree
+    /// is not read (see `Revision::requires`)
+    #[error("The head requires the feature `{feature}`, which this release does not know")]
+    RequiresFeature {
+        /// The feature's name.
+        feature: String,
+    },
+
     /// Causal ordering could not be determined because claims for the given
     /// version have not been replicated yet
     #[error("Incomplete history: missing claims for version {0}")]

@@ -16,6 +16,7 @@
 
 use super::{Mode, Peer};
 use core::fmt::Display;
+use dialog_capability::history::HistoryError;
 use dialog_capability::{Capability, Fork, Policy, Provider, Subject};
 use dialog_common::Blake3Hash;
 use dialog_common::{ConditionalSend, ConditionalSync};
@@ -155,12 +156,22 @@ where
             // A branch points only at a revision whose signature holds and
             // whose tree this repository has: anything else points at
             // content nobody vouches for, or at nothing.
-            if revision.verify().is_err() {
-                return Err(BranchError::Refused {
-                    name,
-                    operation: "created",
-                    reason: "the revision's signature does not hold",
-                });
+            match revision.verify() {
+                Ok(()) => {}
+                Err(HistoryError::RequiresFeature { .. }) => {
+                    return Err(BranchError::Refused {
+                        name,
+                        operation: "created",
+                        reason: "the revision requires a feature this release does not know",
+                    });
+                }
+                Err(_) => {
+                    return Err(BranchError::Refused {
+                        name,
+                        operation: "created",
+                        reason: "the revision's signature does not hold",
+                    });
+                }
             }
             // The all-zero root is what releases before the tagged node
             // layout wrote for an empty tree; it names no node, and reads

@@ -34,6 +34,10 @@ dialog-varsig = { workspace = true }
 url = { workspace = true }
 
 
+[features]
+# Knows a feature only tests require, for dependents' tests.
+test-features = []
+
 [dev-dependencies]
 dialog-common = { workspace = true, features = ["helpers"] }
 dialog-credentials = { workspace = true }

@@ -335,7 +335,7 @@ mod tests {
             .perform(&worker)
             .await?;
         won.requires
-            .insert(dialog_capability::TEST_FEATURE.to_string());
+            .insert(dialog_capability::identity::TEST_FEATURE.to_string());
         won.signature = dialog_effects::authority::Attest::new(won.payload())
             .perform(&worker)
             .await?;
@@ -347,7 +347,9 @@ mod tests {
             .perform(&peer)
             .await?;
         assert!(
-            merged.requires.contains(dialog_capability::TEST_FEATURE),
+            merged
+                .requires
+                .contains(dialog_capability::identity::TEST_FEATURE),
             "{:?}",
             merged.requires
         );

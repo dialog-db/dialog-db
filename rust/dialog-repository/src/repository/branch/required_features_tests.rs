@@ -124,10 +124,13 @@ async fn it_refuses_to_merge_a_head_requiring_an_unknown_feature() -> Result<()>
     Ok(())
 }
 
-/// A push onto an upstream whose head requires a feature this release does
-/// not know: refused, and the upstream's head is not replaced.
+/// A push to an upstream on this replica reads its head as a local head,
+/// unverified, as opening a branch does: a local branch only holds a head
+/// requiring a feature if this replica took one, which pull refuses. A
+/// remote upstream's head is verified before the push acts on it
+/// (`Push`'s remote arm), with the feature check `Revision::verify` makes.
 #[dialog_common::test]
-async fn it_refuses_to_push_onto_a_head_requiring_an_unknown_feature() -> Result<()> {
+async fn it_pushes_to_a_local_upstream_without_reading_its_head_as_foreign() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let upstream = repo.branch("upstream").open().perform(&operator).await?;
@@ -135,19 +138,18 @@ async fn it_refuses_to_push_onto_a_head_requiring_an_unknown_feature() -> Result
     local.set_upstream(&upstream).perform(&operator).await?;
     commit(&local, "post:1", &operator).await?;
     local.push().perform(&operator).await?;
-    let required = require(&upstream, &[UNKNOWN], &operator).await?;
+    let upstream = repo.branch("upstream").open().perform(&operator).await?;
+    require(&upstream, &[UNKNOWN], &operator).await?;
     commit(&local, "post:2", &operator).await?;
 
     let pushed = local.push().perform(&operator).await;
     assert!(
-        matches!(
+        !matches!(
             &pushed,
-            Err(PushError::Fact(DialogCorpusError::RequiresFeature { feature })) if feature == UNKNOWN
+            Err(PushError::Fact(DialogCorpusError::RequiresFeature { .. }))
         ),
         "{pushed:?}"
     );
-    let upstream = repo.branch("upstream").open().perform(&operator).await?;
-    assert_eq!(upstream.revision(), Some(required), "nothing published");
     Ok(())
 }
 
@@ -167,7 +169,12 @@ async fn it_requires_at_a_pull_merge_what_the_upstream_required() -> Result<()> 
         .await?;
     commit(&local, "post:mine", &operator).await?;
     commit(&upstream, "post:theirs", &operator).await?;
-    require(&upstream, &[dialog_capability::TEST_FEATURE], &operator).await?;
+    require(
+        &upstream,
+        &[dialog_capability::identity::TEST_FEATURE],
+        &operator,
+    )
+    .await?;
 
     local
         .pull(Download::MinimalRanges)
@@ -175,7 +182,9 @@ async fn it_requires_at_a_pull_merge_what_the_upstream_required() -> Result<()> 
         .await?;
     let merged = local.revision().expect("a merged head");
     assert!(
-        merged.requires.contains(dialog_capability::TEST_FEATURE),
+        merged
+            .requires
+            .contains(dialog_capability::identity::TEST_FEATURE),
         "{:?}",
         merged.requires
     );

@@ -14,6 +14,52 @@ says how to cut a release.
 
 ## Unreleased
 
+### A head can require features, and a head requiring one this release does not know is refused by name
+
+A branch head (`Revision`) names the features a reader must know to read
+its tree, `Revision::requires`. A release refuses a head that requires a
+feature it does not know, by the feature's name, wherever it takes a head
+minted elsewhere: a pull (adopting, fast-forwarding or merging),
+observing a remote, and creating a branch at a revision. A push onto a
+remote verifies the remote's head through the same check
+(`Revision::verify`) before it acts on it.
+This release knows no feature, so every head it mints requires none, and
+a head requiring none is byte for byte what 0.5.0 minted. A later release
+that writes what this one would misread names a feature, and this release
+then stops at its heads with a reason instead of reading them in part.
+
+What this changes for you:
+
+- New: `Revision::requires` (a set of feature names, empty for every head
+  this release mints) and `FEATURES`, the features this release knows
+  (none). Building a `Revision` by struct literal needs the new field;
+  `Revision::new`, `advance` and `merge` set it.
+- New errors: `HistoryError::RequiresFeature { feature }`, carried as
+  `DialogCorpusError::RequiresFeature { feature }` (so a pull refuses with
+  `PullError::Fact(DialogCorpusError::RequiresFeature { .. })`, observing
+  a remote with `ObserveRemoteBranchError::Fact(..)`). Creating a branch
+  at such a revision is refused with `BranchError::Refused`, reason "the
+  revision requires a feature this release does not know". Matching these
+  enums exhaustively needs the new arms.
+- A head carries the set of the head it was minted on, and a merge
+  requires what either side required. The set is covered by the head's
+  signature when it is not empty, so stripping or extending it after
+  signing fails verification.
+- A head read back from a stack layer's in-tree revision record requires
+  none: the record does not carry the set.
+
+Why: a newer release that writes something this one would misread needs
+a way to stop it before it reads, without rewriting stored trees.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and nothing this release writes differs from
+  what 0.5.0 wrote: a head requiring no feature serializes and signs as
+  0.5.0's heads do, so 0.5.0 and this release sync as before.
+- 0.5.0 reads a head that requires a feature as a head with a bad
+  signature (`InvalidSignature`), since the set is signed and 0.5.0 does
+  not know it; this release refuses it by the feature's name.
+
 ## 0.5.0 (2026-11-19)
 
 ### A subscription's poll costs the entities it touched, not its whole answer

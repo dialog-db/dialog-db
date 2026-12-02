@@ -42,4 +42,13 @@ pub enum HistoryError {
     /// was missing from the local history.
     #[error("Incomplete history: {0}")]
     IncompleteHistory(String),
+
+    /// A head requires a feature this release does not know: the tree it
+    /// names is in a format this release would misread, so it is not
+    /// taken. Upgrading dialog reads it.
+    #[error("The head requires the feature `{feature}`, which this release does not know")]
+    RequiresFeature {
+        /// The feature's name.
+        feature: String,
+    },
 }

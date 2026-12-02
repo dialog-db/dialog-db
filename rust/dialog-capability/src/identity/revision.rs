@@ -8,6 +8,7 @@
 //! those types sit above this crate.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
 
 use base58::ToBase58;
@@ -66,6 +67,26 @@ impl From<TreeReference> for TreeHash {
         let TreeReference(hash) = value;
         hash
     }
+}
+
+/// The features this release knows: a head that requires any other is
+/// refused ([`Revision::verify`]). A feature is named when a release
+/// writes something an older one would misread, and added here by the
+/// release that reads it.
+pub const FEATURES: &[&str] = &[];
+
+/// A feature only tests know, so a head requiring a feature that a
+/// release knows can be minted and read before any feature exists.
+#[cfg(any(test, feature = "test-features"))]
+pub const TEST_FEATURE: &str = "dialog/test-feature";
+
+/// Whether this release knows `feature`.
+fn knows(feature: &str) -> bool {
+    #[cfg(any(test, feature = "test-features"))]
+    if feature == TEST_FEATURE {
+        return true;
+    }
+    FEATURES.contains(&feature)
 }
 
 /// A revision represents a concrete state of the repository at a point in time.
@@ -144,6 +165,16 @@ pub struct Revision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
 
+    /// The features a reader must know to read this head's tree, by name.
+    /// A release refuses a head that requires a feature it does not know
+    /// ([`Revision::verify`]), so a newer format stops an older reader
+    /// with a reason instead of being half read. A head carries the set
+    /// of the head it was minted on, and a merge the union of both sides.
+    /// Covered by the head signature when it is not empty; an empty set
+    /// is a head as releases before it minted, byte for byte.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub requires: BTreeSet<String>,
+
     /// The issuer's Ed25519 signature over [`Revision::payload`], with the
     /// key the issuer DID names (`did:key`). This is what binds the tree
     /// root to the issuer: the in-tree [`RevisionRecord`] signs everything
@@ -166,6 +197,7 @@ impl Revision {
             context: None,
             region: false,
             count: None,
+            requires: BTreeSet::new(),
             signature: Vec::new(),
         }
     }
@@ -192,6 +224,7 @@ impl Revision {
             context: None,
             region: false,
             count: None,
+            requires: self.requires.clone(),
             signature: Vec::new(),
         }
     }
@@ -220,6 +253,7 @@ impl Revision {
             context: None,
             region: false,
             count: None,
+            requires: self.requires.union(&upstream.requires).cloned().collect(),
             signature: Vec::new(),
         }
     }
@@ -398,6 +432,17 @@ impl Revision {
                 }
             }
         }
+        // Only a head that requires a feature says so, after everything
+        // a head said before the set existed: a head requiring nothing
+        // signs the bytes releases before it signed.
+        if !self.requires.is_empty() {
+            bytes.push(0x04);
+            bytes.extend_from_slice(&(self.requires.len() as u64).to_be_bytes());
+            for feature in &self.requires {
+                bytes.extend_from_slice(&(feature.len() as u64).to_be_bytes());
+                bytes.extend_from_slice(feature.as_bytes());
+            }
+        }
         bytes
     }
 
@@ -422,6 +467,11 @@ impl Revision {
     /// value that silently drops every future write from that origin.
     pub fn verify(&self) -> Result<(), HistoryError> {
         verify_issuer_signature(self.issuer.as_str(), &self.payload(), &self.signature)?;
+        if let Some(feature) = self.requires.iter().find(|feature| !knows(feature)) {
+            return Err(HistoryError::RequiresFeature {
+                feature: feature.clone(),
+            });
+        }
         let ceiling = |edition: &Edition, what: &str| {
             if edition.value() >= EDITION_CEILING {
                 return Err(HistoryError::InvalidReference(format!(

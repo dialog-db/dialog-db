@@ -242,6 +242,9 @@ pub(crate) async fn revision_of(
             context: None,
             region: true,
             count: None,
+            // The in-tree record does not carry the head's required
+            // features; a layer head read back from it requires none.
+            requires: Default::default(),
             signature: Vec::new(),
         });
     }
