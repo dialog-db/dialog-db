@@ -401,7 +401,7 @@ fn apply(name: &str, items: Vec<Syntax>) -> Syntax {
 }
 
 /// A formula of one part, as a type and a pick are: `(:text ?x)`.
-fn wrap(word: &str, inner: Syntax) -> Result<Syntax, Error> {
+pub(crate) fn wrap(word: &str, inner: Syntax) -> Result<Syntax, Error> {
     Ok(Syntax::Application(
         Box::new(Syntax::Constant(syntax::entity(&format!("{word}:"))?)),
         Parameters {
@@ -5174,7 +5174,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 31] = [
+        let files: [(&str, &str); 32] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5197,6 +5197,7 @@ mod tests {
             ("supplied.rs", include_str!("supplied.rs")),
             ("syntax.rs", include_str!("syntax.rs")),
             ("view.rs", include_str!("view.rs")),
+            ("view/command.rs", include_str!("view/command.rs")),
             ("view/leveled.rs", include_str!("view/leveled.rs")),
             ("view/lower.rs", include_str!("view/lower.rs")),
             ("view/markup.rs", include_str!("view/markup.rs")),

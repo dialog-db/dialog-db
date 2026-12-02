@@ -48,6 +48,19 @@ What this changes for you:
   `BrowserHost` listens itself; `take_fired()` hands out what fired, for
   `HtmlMount::fired`, as a page's `Fired` over a wire is.
 - `wire::VERSION` is 3.
+- What a page read is typed by the type its command declares for the
+  field.
+  - The analysis writes each event path inside its field's declared
+    type, so a `Field::Read` carries it.
+  - `dialog_notation::view::typed(Command)` converts a command's fields
+    to values: a number's text to the number, `true` to the boolean, an
+    entity's text to the entity.
+  - A read that does not convert is refused as `Error::Refused`, naming
+    the field, the type and what was read. It is never guessed: text
+    that is no number is no `0`.
+  - A read of nothing is left out.
+  - `Command`, `Field` and `Datum` live in `dialog_notation::view`, and
+    `dialog_html` re-exports them.
 - The `page` feature builds `dialog_html::page::Page`, the page's side of
   the wire, for wasm: `new Page(root, post)` applies a JSON array of ops
   with `apply`, and posts each event that fires as a `Fired`, JSON. It

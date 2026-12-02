@@ -993,7 +993,10 @@ fn it_builds_the_same_command_from_a_click_in_the_page_and_across_a_wire() -> Re
     assert!(
         in_page.fields.contains(&(
             "said".into(),
-            dialog_html::Field::Read(dialog_html::Datum::Text("five".into()))
+            dialog_html::Field::Read {
+                read: dialog_html::Datum::Text("five".into()),
+                typed: Some("text".into()),
+            }
         )),
         "{in_page:?}"
     );

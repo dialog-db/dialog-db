@@ -44,6 +44,8 @@
 //! here: it is safe only where the renderer sets attributes, never
 //! properties of the element by the attribute's name.
 
+#[cfg(feature = "markup")]
+mod command;
 #[cfg(feature = "repository")]
 pub mod leveled;
 #[cfg(feature = "repository")]
@@ -71,6 +73,9 @@ pub use markup::{
 #[cfg(not(feature = "markup"))]
 pub(crate) use markup::{Attribute, Element, Input, Node, Piece, events, template, variables};
 
+/// The command a view's event posts, and its typing, for a renderer.
+#[cfg(feature = "markup")]
+pub use command::{Command, Datum, Field, typed};
 /// A value as a view shows it, for a renderer filling a hole.
 #[cfg(feature = "markup")]
 pub use tree::text;

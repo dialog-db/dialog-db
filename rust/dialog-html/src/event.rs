@@ -9,7 +9,7 @@
 //! as it stands, with the row's values as they are now
 //! ([`HtmlMount::fired`](crate::HtmlMount::fired)).
 
-use dialog_corpus::Value;
+pub use dialog_notation::view::{Command, Datum, Field};
 
 /// A property of an element an event reads: its `value` or whether it
 /// is `checked`.
@@ -89,22 +89,6 @@ pub struct Binding {
     pub stop_propagation: bool,
 }
 
-/// One thing a page read off an event.
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
-pub enum Datum {
-    /// Nothing there: `undefined` or `null`.
-    Absent,
-    /// A boolean.
-    Boolean(bool),
-    /// A number.
-    Number(f64),
-    /// A string.
-    Text(String),
-    /// Something that is none of those, an object.
-    Unreadable,
-}
-
 /// What a page sends back when a bound event fires: the binding's id and
 /// what it read, in the order of the binding's reads.
 #[derive(Clone, Debug, PartialEq)]
@@ -114,26 +98,6 @@ pub struct Fired {
     pub binding: u32,
     /// What was read, one for each of the binding's reads.
     pub data: Vec<Datum>,
-}
-
-/// A field of a command built from a binding.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Field {
-    /// A row's value, or a value written in the binding, as it is.
-    Value(Value),
-    /// What the page read off the event, still to be typed by the field's
-    /// declared type.
-    Read(Datum),
-}
-
-/// The command a fired event posts: its name, and each field that has a
-/// value. A field whose row value is absent is left out.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Command {
-    /// The command's name, `todo/toggle`.
-    pub name: String,
-    /// Each field given, in the order the binding writes them.
-    pub fields: Vec<(String, Field)>,
 }
 
 /// Why a fired event builds no command. Nothing is built or applied on

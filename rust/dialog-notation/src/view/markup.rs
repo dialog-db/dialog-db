@@ -71,6 +71,12 @@ pub struct Event {
     pub command: String,
     /// Each field of the command and what fills it.
     pub fields: Vec<(String, Input)>,
+    /// The type its command declares for each field a path into the
+    /// event fills, `natural` for `as: :natural`: what the page reads is
+    /// typed by it when the event fires (`view::typed`). Given by the
+    /// analysis, which writes a path's type around it,
+    /// `stars: (natural: .detail.stars)`.
+    pub typed: Vec<(String, String)>,
 }
 
 /// What fills a field of the command an event posts.
@@ -391,10 +397,29 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
             ":on/{kind} {value}: the command an event posts takes its fields by parameter name"
         )));
     }
+    let mut types = Vec::new();
     let fields = operand
         .terms
         .iter()
         .map(|(label, term)| {
+            // A path the analysis gave its declared type, `(natural: .x)`.
+            let (term, typed) = match term {
+                Syntax::Application(operator, operand)
+                    if operand.terms.is_empty()
+                        && operator
+                            .as_label()
+                            .is_some_and(|word| crate::primitive::TYPES.contains(&word)) =>
+                {
+                    match operand.items.as_slice() {
+                        [path @ Syntax::Reference(_)] => (path, operator.as_label()),
+                        _ => (term, None),
+                    }
+                }
+                _ => (term, None),
+            };
+            if let Some(word) = typed {
+                types.push((label.clone(), word.to_string()));
+            }
             let input = match term {
                 Syntax::Variable(name) => Input::Variable(name.clone()),
                 // A path has a step between each two `.`, and reads only
@@ -424,6 +449,7 @@ fn event(kind: &str, value: &Syntax) -> Result<Event, Error> {
         kind: kind.to_string(),
         command: command.to_string(),
         fields,
+        typed: types,
     })
 }
 

@@ -813,6 +813,76 @@ impl Expander {
         Ok(())
     }
 
+    /// `template` with each path an event reads written inside the type
+    /// its command declares for the field it fills,
+    /// `stars: (natural: .detail.stars)`, so what a page reads is typed
+    /// when the event fires (`view::typed`). A path already written
+    /// inside a type is given the declared one.
+    fn typed_paths(&self, template: &Syntax) -> Result<Syntax, Error> {
+        Ok(match template {
+            Syntax::Tuple(items) => Syntax::Tuple(
+                items
+                    .iter()
+                    .map(|item| self.typed_paths(item))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| {
+                        let event =
+                            matches!(key, Syntax::Reference(name) if name.starts_with("on/"));
+                        Ok((
+                            key.clone(),
+                            match event {
+                                true => self.typed_event(value)?,
+                                false => self.typed_paths(value)?,
+                            },
+                        ))
+                    })
+                    .collect::<Result<_, Error>>()?,
+            ),
+            other => other.clone(),
+        })
+    }
+
+    /// An event's binding, `(command field: term …)`, its paths typed.
+    fn typed_event(&self, binding: &Syntax) -> Result<Syntax, Error> {
+        let (Some(name), Syntax::Application(operator, operand)) = (binding.applies(), binding)
+        else {
+            return Ok(binding.clone());
+        };
+        let given: BTreeSet<String> = operand.terms.keys().cloned().collect();
+        let Some(declared) = self
+            .commands
+            .keys()
+            .find(|signature| signature.name == name && signature.parameters == given)
+        else {
+            return Ok(binding.clone());
+        };
+        let mut terms = operand.terms.clone();
+        for (label, term) in terms.iter_mut() {
+            let path = match &*term {
+                Syntax::Reference(path) if path.starts_with('.') => term.clone(),
+                Syntax::Application(_, inner) => match inner.items.as_slice() {
+                    [path @ Syntax::Reference(_)] if inner.terms.is_empty() => path.clone(),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if let Some(word) = self.declared_type(declared, label) {
+                *term = super::wrap(&word, path)?;
+            }
+        }
+        Ok(Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: operand.items.clone(),
+                terms,
+            },
+        ))
+    }
+
     /// The type a concept's declaration gives the field `label`, `natural`
     /// for `as: :natural`; none where it gives none.
     fn declared_type(&self, declared: &Signature, label: &str) -> Option<String> {
@@ -1069,7 +1139,10 @@ impl Expander {
         if let Some((target, template)) = &body.view {
             parts.push(apply(
                 "view",
-                vec![Syntax::Variable(target.clone()), template.clone()],
+                vec![
+                    Syntax::Variable(target.clone()),
+                    self.typed_paths(template)?,
+                ],
             ));
         }
         reached.push((name.to_string(), apply("query", parts)));

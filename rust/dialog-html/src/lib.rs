@@ -586,7 +586,14 @@ impl<H: HtmlHost> HtmlMount<H> {
                     // The notation takes a constant alone as a written
                     // value.
                     Input::Value(_) => return None,
-                    Input::Path(_) => Field::Read(data.next()?.clone()),
+                    Input::Path(_) => Field::Read {
+                        read: data.next()?.clone(),
+                        typed: event
+                            .typed
+                            .iter()
+                            .find(|(typed, _)| typed == label)
+                            .map(|(_, word)| word.clone()),
+                    },
                 };
                 Some((label.clone(), field))
             })

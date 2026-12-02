@@ -203,7 +203,14 @@ fn it_builds_the_command_a_click_posts() -> Result<()> {
         field("tag"),
         Some(Field::Value(Value::Entity("work:".parse()?)))
     );
-    assert_eq!(field("said"), Some(Field::Read(Datum::Text("five".into()))));
+    assert_eq!(
+        field("said"),
+        Some(Field::Read {
+            read: Datum::Text("five".into()),
+            typed: Some("text".into()),
+        }),
+        "the read carries the type its field declares"
+    );
     Ok(())
 }
 
@@ -360,5 +367,30 @@ fn it_sends_a_page_no_command_and_no_row_value_through_an_event() -> Result<()> 
     }
     let all = serde_json::to_string(&ops)?;
     assert!(all.contains("Milk"), "the title is drawn");
+    Ok(())
+}
+
+/// A command a click builds is typed by the types its command declares:
+/// the read for a `:text` field is its text, and a read of another type
+/// is refused naming the field, never guessed.
+#[dialog_common::test]
+fn it_types_a_clicks_command_by_its_declared_fields() -> Result<()> {
+    let mut drawn = Drawn::new(vec![card("1", Some("Milk"))?])?;
+    let binding = the_binding(&drawn.ops())?;
+    let fields = dialog_notation::view::typed(drawn.html.fired(&Fired {
+        binding,
+        data: vec![Datum::Text("five".into())],
+    })?)?;
+    assert!(fields.contains(&("said".into(), Value::String("five".into()))));
+    assert!(fields.contains(&("stars".into(), Value::UnsignedInt(3))));
+    let refused = dialog_notation::view::typed(drawn.html.fired(&Fired {
+        binding,
+        data: vec![Datum::Number(5.0)],
+    })?);
+    assert!(
+        matches!(&refused, Err(dialog_notation::Error::Refused(why))
+            if why.contains("`said:` is declared :text, and the event read 5")),
+        "{refused:?}"
+    );
     Ok(())
 }
