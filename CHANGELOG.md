@@ -23,8 +23,8 @@ costs what it answers rather than the collection's length.
 `QueryLayer::keys` (on a branch's, a snapshot's or a stack's query) and
 `TransactionQuery::keys` read what a select of the same layer reads in
 reverse and stop after the count of keys. Underneath, a search tree
-walks a range from its end, a corpus scans a selector in reverse, and a
-selector can be bounded below an attribute.
+walks a range from its end and a corpus scans a selector in reverse,
+bounded below a key by the selector's `the_less_than`.
 
 What this changes for you:
 
@@ -39,13 +39,44 @@ What this changes for you:
   a staged write) is given whole, as a forward read of it is.
 - It records no demand and is no subscription: read again after a
   write.
-- New: `Selector::the_less_than(attribute)`, an exclusive upper bound on
-  the attribute; `PersistentTree::stream_range_reverse` and
+- New: `PersistentTree::stream_range_reverse` and
   `stream_range_handles_reverse`; `CorpusExt::scan_reverse`; and
   `PersistentNode::keys_by_position`.
 
 Why: a renderer deciding where its next window starts read every entry
 of a log to find its last few.
+
+### A comparison of a keyed collection's key with a constant reads only the entries in its range
+
+An entry of a keyed collection is a fact whose attribute is the
+collection's domain, a `/`, and the key, so the entries of one entity's
+collection sit side by side in the entity index in key order. A rule
+that compares the key with a constant now restates that range as a range
+of the attribute, and the scan reads the entries in it alone. Before, it
+read every entry of the collection and the comparison dropped the rest.
+The rows a query answers do not change.
+
+What this changes for you:
+
+- A window of 50 keys with constant bounds over a keyed collection, each
+  entry joined to its message, reads 200 rows over 512 entries and over
+  10,000, with its list named or free. Before, it read 1,124 and 20,100.
+  It reads two rows per entry more than the window holds, because its
+  rule's body runs once for each field of its head.
+- A collection whose key a comparison with a constant narrows costs a
+  range scan, so the planner leads with it whatever order the rule lists
+  its premises in. Before, with its holder free, it cost more than a
+  concept beside it and was planned after it.
+- `Selector` gains an attribute range: `the_at_least`,
+  `the_greater_than`, `the_at_most` and `the_less_than`, read back with
+  `attribute_lower` and `attribute_upper`. Under an entity it ranges over
+  the entity index, and with no entity over the attribute index.
+- A window whose bounds are held as facts still reads every entry: a
+  range comes only from a constant.
+
+Why: a list kept as a keyed collection, such as a channel's log, is paged
+by windows of its keys, and a window should cost its rows and not its
+list.
 
 ### A commit no command reaches does not evaluate a command's rule
 

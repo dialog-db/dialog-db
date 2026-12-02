@@ -2,6 +2,7 @@
 
 //! Domain module for the [`Selector`]
 
+use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::str::FromStr as _;
@@ -82,6 +83,44 @@ impl ValueBound {
     }
 }
 
+/// A one-sided bound on an attribute: the bounding text and whether the
+/// bound itself is included. Used for the attribute range constraints
+/// ([`Selector::the_at_least`] and friends).
+///
+/// Attributes order by their bytes, in every index. The bound is free text,
+/// not a [`Relation`]: it need not name an attribute that can be stored, so
+/// a bare `domain/` is a bound below every attribute of that domain.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AttributeBound {
+    /// The bounding attribute text.
+    pub attribute: String,
+    /// Whether the bound is inclusive (`>=` / `<=`) rather than exclusive
+    /// (`>` / `<`).
+    pub inclusive: bool,
+}
+
+/// The bounds of an attribute range, either of which may be open.
+#[derive(Debug, Clone, Default)]
+struct AttributeRange {
+    /// `>=` (or `>`, when not inclusive) this.
+    lower: Option<AttributeBound>,
+    /// `<=` (or `<`, when not inclusive) this.
+    upper: Option<AttributeBound>,
+}
+
+impl AttributeBound {
+    /// Whether an attribute, by its bytes, lies on the admitted side of
+    /// this bound: at or above it for a lower bound, at or below it for an
+    /// upper one, and never at it when the bound is exclusive.
+    pub fn admits(&self, attribute: &[u8], lower: bool) -> bool {
+        match attribute.cmp(self.attribute.as_bytes()) {
+            Ordering::Equal => self.inclusive,
+            Ordering::Greater => lower,
+            Ordering::Less => !lower,
+        }
+    }
+}
+
 /// The basic query system for selecting [`Fact`]s from a fact index.
 /// You can assign its fields directly, but for convenience and ergonomics it is
 /// also possible to construct it incrementally with the `the`, `of` and `is`
@@ -136,6 +175,15 @@ where
     /// range bytes); strict [`Name`] vocabulary enforcement is the
     /// consumer's re-check.
     name_shape: Option<NameShape>,
+    /// A range of the attribute: selected [`Fact`]s' attributes must lie
+    /// between its bounds, in the order of their bytes. Every index keys the
+    /// attribute by its raw bytes, so this is a key range bound: under one
+    /// entity it bounds the entity index to a part of that entity's facts,
+    /// which is how a scan reads a window of a keyed collection.
+    /// Exclusivity is enforced by the per-entry re-check. Boxed, so that a
+    /// selector with no range, which is nearly every one, stays as small as
+    /// it was.
+    attribute_range: Option<Box<AttributeRange>>,
     /// Prefix bound on the value: selected [`Fact`]s' values must
     /// be strings beginning with this string. The M3 value-in-key
     /// format stores the value order-preservingly in the VAE index, so
@@ -154,19 +202,6 @@ where
     /// Upper bound on the value: selected [`Fact`]s' values must be
     /// `<=` (or `<`, when not inclusive) this.
     value_upper: Option<ValueBound>,
-    /// Exclusive upper bound on the attribute: selected [`Fact`]s'
-    /// attributes must sort strictly below this text, by their bytes, the
-    /// order every index keys them in. It bounds the scan's key range from
-    /// above wherever the attribute leads the key or follows an exact
-    /// entity: under one entity, the entries of a keyed collection below
-    /// one key. The edge sits at the bound, and the per-entry re-check
-    /// drops the attribute at it.
-    ///
-    /// Boxed, so that the field takes one word: a selector is moved into
-    /// the future of every scan a query runs, and a bound held inline grew
-    /// each of those futures by 16 bytes.
-    #[allow(clippy::box_collection)]
-    attribute_below: Option<Box<String>>,
     /// The layer selected [`Fact`]s must be read from, when a read is over
     /// several. A store holding one layer ignores it; a read over several
     /// takes rows from this one alone.
@@ -193,10 +228,11 @@ struct SelectorIdentity<'a> {
     attribute_prefix: Option<&'a str>,
     attribute_name: Option<&'a Name>,
     name_shape: Option<NameShape>,
+    attribute_lower: Option<&'a AttributeBound>,
+    attribute_upper: Option<&'a AttributeBound>,
     value_prefix: Option<&'a str>,
     value_lower: Option<(Vec<u8>, bool)>,
     value_upper: Option<(Vec<u8>, bool)>,
-    attribute_below: Option<&'a str>,
     layer: Option<&'a Entity>,
 }
 
@@ -218,10 +254,11 @@ where
             attribute_prefix: self.attribute_prefix.as_deref(),
             attribute_name: self.attribute_name.as_ref(),
             name_shape: self.name_shape,
+            attribute_lower: self.attribute_lower(),
+            attribute_upper: self.attribute_upper(),
             value_prefix: self.value_prefix.as_deref(),
             value_lower: bound(&self.value_lower),
             value_upper: bound(&self.value_upper),
-            attribute_below: self.attribute_below.as_deref().map(String::as_str),
             layer: self.layer.as_ref(),
         }
     }
@@ -263,10 +300,10 @@ impl Selector<Unconstrained> {
             attribute_prefix: None,
             attribute_name: None,
             name_shape: None,
+            attribute_range: None,
             value_prefix: None,
             value_lower: None,
             value_upper: None,
-            attribute_below: None,
             layer: None,
             state_type: PhantomData,
         }
@@ -287,7 +324,7 @@ where
             && self.attribute_prefix.is_none()
             && self.attribute_name.is_none()
             && self.name_shape.is_none()
-            && self.attribute_below.is_none()
+            && self.attribute_range.is_none()
         {
             return None;
         }
@@ -299,10 +336,10 @@ where
             attribute_prefix: self.attribute_prefix.clone(),
             attribute_name: self.attribute_name.clone(),
             name_shape: self.name_shape,
+            attribute_range: self.attribute_range.clone(),
             value_prefix: None,
             value_lower: None,
             value_upper: None,
-            attribute_below: self.attribute_below.clone(),
             layer: self.layer.clone(),
             state_type: PhantomData,
         })
@@ -343,6 +380,16 @@ where
         self.name_shape
     }
 
+    /// The lower bound on attributes, if any
+    pub fn attribute_lower(&self) -> Option<&AttributeBound> {
+        self.attribute_range.as_ref()?.lower.as_ref()
+    }
+
+    /// The upper bound on attributes, if any
+    pub fn attribute_upper(&self) -> Option<&AttributeBound> {
+        self.attribute_range.as_ref()?.upper.as_ref()
+    }
+
     /// The prefix bound on values, if any
     pub fn value_prefix(&self) -> Option<&str> {
         self.value_prefix.as_deref()
@@ -356,12 +403,6 @@ where
     /// The upper bound on values, if any
     pub fn value_upper(&self) -> Option<&ValueBound> {
         self.value_upper.as_ref()
-    }
-
-    /// The exclusive upper bound on attributes, if any: see
-    /// [`the_less_than`](Selector::the_less_than).
-    pub fn attribute_below(&self) -> Option<&str> {
-        self.attribute_below.as_deref().map(String::as_str)
     }
 
     /// The layer selected [`Fact`]s are read from, when one is named.
@@ -396,8 +437,8 @@ where
             name_shape: self.name_shape,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
+            attribute_range: self.attribute_range,
             value_upper: self.value_upper,
-            attribute_below: self.attribute_below,
             layer: Some(layer),
             state_type: PhantomData,
         }
@@ -413,10 +454,10 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
-            attribute_below: self.attribute_below,
             layer: self.layer.clone(),
             state_type: PhantomData,
         }
@@ -432,10 +473,10 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
-            attribute_below: self.attribute_below,
             layer: self.layer.clone(),
             state_type: PhantomData,
         }
@@ -451,10 +492,10 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
-            attribute_below: self.attribute_below,
             layer: self.layer.clone(),
             state_type: PhantomData,
         }
@@ -528,10 +569,97 @@ where
             attribute_prefix: Some(prefix.into()),
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
-            attribute_below: self.attribute_below,
+            layer: self.layer,
+            state_type: PhantomData,
+        }
+    }
+
+    /// Constrain selected [`Fact`]s to attributes at or above
+    /// `attribute` (`>= attribute`), in the order of their bytes. A bound
+    /// is a constraint, so the resulting selector is [`Constrained`].
+    /// Beside an exact attribute set via [`Selector::the`], the
+    /// exact attribute decides the key range and the bound filters.
+    ///
+    /// Every index keys the attribute by its raw bytes, so this bounds the
+    /// scan's key range from below wherever the attribute leads the key or
+    /// follows an exact component. With an entity it bounds the entity
+    /// index to the facts of that entity from this attribute on: the
+    /// entries of a keyed collection from one key on, since an entry's
+    /// attribute is its domain, a `/`, and its key.
+    pub fn the_at_least(self, attribute: impl Into<String>) -> Selector<Constrained> {
+        self.with_attribute_lower(AttributeBound {
+            attribute: attribute.into(),
+            inclusive: true,
+        })
+    }
+
+    /// Constrain selected [`Fact`]s to attributes strictly above
+    /// `attribute` (`> attribute`).
+    pub fn the_greater_than(self, attribute: impl Into<String>) -> Selector<Constrained> {
+        self.with_attribute_lower(AttributeBound {
+            attribute: attribute.into(),
+            inclusive: false,
+        })
+    }
+
+    /// Constrain selected [`Fact`]s to attributes at or below
+    /// `attribute` (`<= attribute`). Bounds the scan's key range from
+    /// above.
+    pub fn the_at_most(self, attribute: impl Into<String>) -> Selector<Constrained> {
+        self.with_attribute_upper(AttributeBound {
+            attribute: attribute.into(),
+            inclusive: true,
+        })
+    }
+
+    /// Constrain selected [`Fact`]s to attributes strictly below
+    /// `attribute` (`< attribute`).
+    pub fn the_less_than(self, attribute: impl Into<String>) -> Selector<Constrained> {
+        self.with_attribute_upper(AttributeBound {
+            attribute: attribute.into(),
+            inclusive: false,
+        })
+    }
+
+    fn with_attribute_lower(self, bound: AttributeBound) -> Selector<Constrained> {
+        let mut range = self.attribute_range.unwrap_or_default();
+        range.lower = Some(bound);
+        Selector::<Constrained> {
+            attribute: self.attribute,
+            entity: self.entity,
+            value: self.value,
+            entity_prefix: self.entity_prefix,
+            attribute_prefix: self.attribute_prefix,
+            attribute_name: self.attribute_name,
+            name_shape: self.name_shape,
+            attribute_range: Some(range),
+            value_prefix: self.value_prefix,
+            value_lower: self.value_lower,
+            value_upper: self.value_upper,
+            layer: self.layer,
+            state_type: PhantomData,
+        }
+    }
+
+    fn with_attribute_upper(self, bound: AttributeBound) -> Selector<Constrained> {
+        let mut range = self.attribute_range.unwrap_or_default();
+        range.upper = Some(bound);
+        Selector::<Constrained> {
+            attribute: self.attribute,
+            entity: self.entity,
+            value: self.value,
+            entity_prefix: self.entity_prefix,
+            attribute_prefix: self.attribute_prefix,
+            attribute_name: self.attribute_name,
+            name_shape: self.name_shape,
+            attribute_range: Some(range),
+            value_prefix: self.value_prefix,
+            value_lower: self.value_lower,
+            value_upper: self.value_upper,
             layer: self.layer.clone(),
             state_type: PhantomData,
         }
@@ -550,10 +678,10 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
-            attribute_below: self.attribute_below,
             layer: self.layer.clone(),
             state_type: PhantomData,
         }
@@ -578,10 +706,10 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
+            attribute_range: self.attribute_range,
             value_prefix: Some(prefix.into()),
             value_lower: self.value_lower,
             value_upper: self.value_upper,
-            attribute_below: self.attribute_below,
             layer: self.layer.clone(),
             state_type: PhantomData,
         }
@@ -636,34 +764,6 @@ where
         })
     }
 
-    /// Constrain selected [`Fact`]s to attributes that sort strictly below
-    /// `attribute` (`< attribute`), by their bytes. A bound is a
-    /// constraint, so the resulting selector is [`Constrained`]. Beside an
-    /// exact attribute set via [`Selector::the`], the exact attribute
-    /// decides the key range and the bound filters.
-    ///
-    /// The bound is free text, not a [`Relation`]: under one entity, the
-    /// attribute of the entry under one key of a collection bounds the read
-    /// to the entries below that key, since an entry's attribute is its
-    /// domain, a `/`, and its key. A second bound replaces the first.
-    pub fn the_less_than(self, attribute: impl Into<String>) -> Selector<Constrained> {
-        Selector {
-            entity: self.entity,
-            attribute: self.attribute,
-            value: self.value,
-            entity_prefix: self.entity_prefix,
-            attribute_prefix: self.attribute_prefix,
-            attribute_name: self.attribute_name,
-            name_shape: self.name_shape,
-            value_prefix: self.value_prefix,
-            value_lower: self.value_lower,
-            value_upper: self.value_upper,
-            attribute_below: Some(Box::new(attribute.into())),
-            layer: self.layer,
-            state_type: PhantomData,
-        }
-    }
-
     /// Constrain selected [`Fact`]s to values in the inclusive range
     /// `[lower, upper]`.
     pub fn is_between(self, lower: Value, upper: Value) -> Selector<Constrained> {
@@ -679,10 +779,10 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: Some(bound),
             value_upper: self.value_upper,
-            attribute_below: self.attribute_below,
             layer: self.layer.clone(),
             state_type: PhantomData,
         }
@@ -697,10 +797,10 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: Some(bound),
-            attribute_below: self.attribute_below,
             layer: self.layer.clone(),
             state_type: PhantomData,
         }

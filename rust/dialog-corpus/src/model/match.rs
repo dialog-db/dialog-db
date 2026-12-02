@@ -149,14 +149,19 @@ pub fn match_selector_and_key_ref(
         }
     }
 
-    // The bound below an attribute compares the key's raw attribute
-    // bytes, the order every index keys them in. The key range ends at the
-    // bound itself, so this is what drops the attribute at the bound, and
-    // what filters a range where the attribute does not lead.
-    if let Some(bound) = selector.attribute_below()
-        && key.attribute.as_ref() >= bound.as_bytes()
-    {
-        return SelectorMatch::Excluded;
+    // Attribute bounds compare the key's raw attribute bytes, which is the
+    // order every index keys them in. The key range sets its edge at the
+    // bound itself, so this is what drops the attribute at an exclusive
+    // bound, and what filters a range where the attribute does not lead.
+    for (bound, lower) in [
+        (selector.attribute_lower(), true),
+        (selector.attribute_upper(), false),
+    ] {
+        if let Some(bound) = bound
+            && !bound.admits(key.attribute.as_ref(), lower)
+        {
+            return SelectorMatch::Excluded;
+        }
     }
 
     if let Some(name) = selector.attribute_name() {
