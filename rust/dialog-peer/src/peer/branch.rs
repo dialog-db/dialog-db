@@ -158,11 +158,11 @@ where
             // content nobody vouches for, or at nothing.
             match revision.verify() {
                 Ok(()) => {}
-                Err(HistoryError::RequiresFeature { .. }) => {
+                Err(HistoryError::NewerFormat { .. } | HistoryError::UnknownField { .. }) => {
                     return Err(BranchError::Refused {
                         name,
                         operation: "created",
-                        reason: "the revision requires a feature this release does not know",
+                        reason: "the revision is in a newer format than this release reads",
                     });
                 }
                 Err(_) => {
@@ -1009,8 +1009,7 @@ mod tests {
     /// this release reads, and it says so rather than calling the
     /// signature bad.
     #[dialog_common::test]
-    async fn it_refuses_to_create_at_a_revision_in_a_newer_format() -> anyhow::Result<()>
-    {
+    async fn it_refuses_to_create_at_a_revision_in_a_newer_format() -> anyhow::Result<()> {
         use dialog_capability::identity::{Fields, READS_UP_TO};
         use dialog_effects::authority::Attest;
 
@@ -1018,9 +1017,7 @@ mod tests {
         let repo = test_repo(&operator, &profile).await;
         let did = repo.did();
         let mut required = commit(&operator, &did, "main").await?;
-        required.format = Fields::at_level(
-            READS_UP_TO + 1,
-        );
+        required.format = Fields::at_level(READS_UP_TO + 1);
         required.signature = Attest::new(required.payload()).perform(&operator).await?;
 
         let created = Subject::from(did.clone())

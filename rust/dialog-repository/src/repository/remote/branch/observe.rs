@@ -332,9 +332,7 @@ mod tests {
             "branch:main".parse::<Entity>()?,
             operator.did(),
         );
-        head.format = Fields::at_level(
-            READS_UP_TO + 1,
-        );
+        head.format = Fields::at_level(READS_UP_TO + 1);
         head.signature = Attest::new(head.payload()).perform(&operator).await?;
         let observed = remote
             .observe(edition(&head, b"required"))

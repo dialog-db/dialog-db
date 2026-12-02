@@ -347,7 +347,7 @@ mod tests {
             .merge()
             .perform(&peer)
             .await?;
-        assert_eq!(merged.format.level(), Ok(READS_UP_TO));
+        assert_eq!(merged.format.level().ok(), Some(READS_UP_TO));
         Ok(())
     }
 

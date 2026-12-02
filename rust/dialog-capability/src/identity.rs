@@ -10,6 +10,7 @@
 
 mod entity;
 mod error;
+mod format;
 mod revision;
 mod uri;
 
@@ -18,6 +19,7 @@ mod format_tests;
 
 pub use entity::*;
 pub use error::*;
+pub use format::*;
 pub use revision::*;
 pub use uri::*;
 

@@ -188,9 +188,17 @@ async fn it_takes_the_upstream_level_at_a_pull_merge() -> Result<()> {
         .perform(&operator)
         .await?;
     let merged = local.revision().expect("a merged head");
-    assert_eq!(merged.format.level(), Ok(READS_UP_TO), "the merge takes the higher level");
+    assert_eq!(
+        merged.format.level().ok(),
+        Some(READS_UP_TO),
+        "the merge takes the higher level"
+    );
     let next = commit(&local, "post:after", &operator).await?;
-    assert_eq!(next.format.level(), Ok(READS_UP_TO), "a commit carries it on");
+    assert_eq!(
+        next.format.level().ok(),
+        Some(READS_UP_TO),
+        "a commit carries it on"
+    );
     Ok(())
 }
 
@@ -259,8 +267,7 @@ async fn it_refuses_a_local_head_at_a_newer_format_on_a_volatile_branch() -> Res
 /// pins the same there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_refuses_a_local_head_at_a_newer_format_on_a_filesystem_branch() -> Result<()>
-{
+async fn it_refuses_a_local_head_at_a_newer_format_on_a_filesystem_branch() -> Result<()> {
     use dialog_capability::Subject;
     use dialog_effects::storage::Location;
     use dialog_peer::helpers::{open_peer, test_owned, unique_name};

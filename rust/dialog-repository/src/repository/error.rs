@@ -942,13 +942,31 @@ pub enum ResolveError {
     #[error("Decode error: {0}")]
     Decode(String),
 
-    /// The branch's head requires a feature this release does not know:
-    /// a newer release wrote it, and its tree is not read here.
-    #[error("The head requires the feature `{feature}`, which this release does not know")]
-    RequiresFeature {
-        /// The feature's name.
-        feature: String,
+    /// The branch's head is at a format level past what this release
+    /// reads: a newer release wrote it, and its tree is not read here.
+    #[error(
+        "This head needs format level {level}, and this release reads up to level {reads_up_to}; upgrade dialog to read it"
+    )]
+    NewerFormat {
+        /// The head's format level.
+        level: u64,
+        /// The highest level this release reads.
+        reads_up_to: u64,
     },
+
+    /// The branch's head carries a critical format field this release
+    /// does not know.
+    #[error(
+        "This head carries the critical format field {code:#x}, which this release does not know; upgrade dialog to read it"
+    )]
+    UnknownField {
+        /// The field's code.
+        code: u64,
+    },
+
+    /// The branch's head carries format fields that do not read.
+    #[error("Malformed head: {0}")]
+    MalformedHead(String),
 }
 
 impl AuthorizationFailure for ResolveError {

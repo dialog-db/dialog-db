@@ -88,7 +88,7 @@ fn it_reads_a_head_0_5_0_signed_unchanged() {
         let bytes = unhex(stored);
         let head: Revision = serde_ipld_dagcbor::from_slice(&bytes).expect("decodes");
         head.verify().expect("verifies");
-        assert_eq!(head.format.level(), Ok(0));
+        assert_eq!(head.format.level().ok(), Some(0));
         assert_eq!(
             serde_ipld_dagcbor::to_vec(&head).expect("encodes"),
             bytes,
@@ -143,7 +143,7 @@ fn it_refuses_an_unknown_odd_field_and_ignores_an_unknown_even_one() {
 
     let hinted = carrying(field(0x02, 7));
     hinted.verify().expect("an unknown even field is read past");
-    assert_eq!(hinted.format.level(), Ok(0));
+    assert_eq!(hinted.format.level().ok(), Some(0));
     let next = hinted.advance(
         TreeReference::from([5u8; 32]),
         hinted.branch.clone(),
@@ -220,12 +220,12 @@ fn it_carries_the_level_forward_and_takes_the_higher_at_a_merge() {
     let lower = counted();
 
     let next = higher.advance(tree.clone(), branch.clone(), issuer.clone());
-    assert_eq!(next.format.level(), Ok(READS_UP_TO.max(MINTS)));
+    assert_eq!(next.format.level().ok(), Some(READS_UP_TO.max(MINTS)));
 
     for (ours, theirs) in [(&higher, &lower), (&lower, &higher)] {
         let merged = ours.merge(theirs, tree.clone(), branch.clone(), issuer.clone());
-        assert_eq!(merged.format.level(), Ok(READS_UP_TO.max(MINTS)));
+        assert_eq!(merged.format.level().ok(), Some(READS_UP_TO.max(MINTS)));
     }
     let fresh = lower.advance(tree, branch, issuer);
-    assert_eq!(fresh.format.level(), Ok(MINTS));
+    assert_eq!(fresh.format.level().ok(), Some(MINTS));
 }

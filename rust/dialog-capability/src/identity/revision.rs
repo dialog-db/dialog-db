@@ -8,7 +8,6 @@
 //! those types sit above this crate.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
 
 use base58::ToBase58;
@@ -16,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Did;
 
-use super::Entity;
+use super::{Entity, Fields};
 use crate::history::{
     Context, Edition, HistoryError, Origin, Version, Watermark, verify_issuer_signature,
 };
@@ -67,26 +66,6 @@ impl From<TreeReference> for TreeHash {
         let TreeReference(hash) = value;
         hash
     }
-}
-
-/// The features this release knows: a head that requires any other is
-/// refused ([`Revision::verify`]). A feature is named when a release
-/// writes something an older one would misread, and added here by the
-/// release that reads it.
-pub const FEATURES: &[&str] = &[];
-
-/// A feature only tests know, so a head requiring a feature that a
-/// release knows can be minted and read before any feature exists.
-#[cfg(any(test, feature = "test-features"))]
-pub const TEST_FEATURE: &str = "dialog/test-feature";
-
-/// Whether this release knows `feature`.
-fn knows(feature: &str) -> bool {
-    #[cfg(any(test, feature = "test-features"))]
-    if feature == TEST_FEATURE {
-        return true;
-    }
-    FEATURES.contains(&feature)
 }
 
 /// A revision represents a concrete state of the repository at a point in time.
@@ -165,15 +144,15 @@ pub struct Revision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
 
-    /// The features a reader must know to read this head's tree, by name.
-    /// A release refuses a head that requires a feature it does not know
-    /// ([`Revision::verify`]), so a newer format stops an older reader
-    /// with a reason instead of being half read. A head carries the set
-    /// of the head it was minted on, and a merge the union of both sides.
-    /// Covered by the head signature when it is not empty; an empty set
-    /// is a head as releases before it minted, byte for byte.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub requires: BTreeSet<String>,
+    /// The format fields this head carries about its tree: the format
+    /// level a reader must read to read it, and any field a later release
+    /// adds ([`Fields`]). A release refuses a head at a level past what it
+    /// reads, or with a critical field it does not know
+    /// ([`Revision::readable`]). Covered by the head signature when it is
+    /// not empty; a head at level 0 carries none and is a head as releases
+    /// before the fields minted, byte for byte.
+    #[serde(default, skip_serializing_if = "Fields::is_empty")]
+    pub format: Fields,
 
     /// The issuer's Ed25519 signature over [`Revision::payload`], with the
     /// key the issuer DID names (`did:key`). This is what binds the tree
@@ -197,7 +176,7 @@ impl Revision {
             context: None,
             region: false,
             count: None,
-            requires: BTreeSet::new(),
+            format: Fields::minted([]),
             signature: Vec::new(),
         }
     }
@@ -224,7 +203,7 @@ impl Revision {
             context: None,
             region: false,
             count: None,
-            requires: self.requires.clone(),
+            format: Fields::minted([&self.format]),
             signature: Vec::new(),
         }
     }
@@ -253,7 +232,7 @@ impl Revision {
             context: None,
             region: false,
             count: None,
-            requires: self.requires.union(&upstream.requires).cloned().collect(),
+            format: Fields::minted([&self.format, &upstream.format]),
             signature: Vec::new(),
         }
     }
@@ -432,16 +411,13 @@ impl Revision {
                 }
             }
         }
-        // Only a head that requires a feature says so, after everything
-        // a head said before the set existed: a head requiring nothing
+        // Only a head that carries format fields says so, after everything
+        // a head said before the fields existed: a head carrying none
         // signs the bytes releases before it signed.
-        if !self.requires.is_empty() {
+        if !self.format.is_empty() {
             bytes.push(0x04);
-            bytes.extend_from_slice(&(self.requires.len() as u64).to_be_bytes());
-            for feature in &self.requires {
-                bytes.extend_from_slice(&(feature.len() as u64).to_be_bytes());
-                bytes.extend_from_slice(feature.as_bytes());
-            }
+            bytes.extend_from_slice(&(self.format.as_bytes().len() as u64).to_be_bytes());
+            bytes.extend_from_slice(self.format.as_bytes());
         }
         bytes
     }
@@ -453,17 +429,14 @@ impl Revision {
         self.version().entity()
     }
 
-    /// Whether this release can read this head's tree: every feature the
-    /// head requires is one it knows. No signature is checked, so this is
-    /// what a head held in local storage is read through; a head minted
-    /// elsewhere is checked by [`Revision::verify`], which calls this.
+    /// Whether this release can read this head's tree: its format fields
+    /// are canonical, carry no critical field this release does not know,
+    /// and state a level it reads ([`Fields::readable`]). No signature is
+    /// checked, so this is what a head held in local storage is read
+    /// through; a head minted elsewhere is checked by
+    /// [`Revision::verify`], which calls this.
     pub fn readable(&self) -> Result<(), HistoryError> {
-        match self.requires.iter().find(|feature| !knows(feature)) {
-            Some(feature) => Err(HistoryError::RequiresFeature {
-                feature: feature.clone(),
-            }),
-            None => Ok(()),
-        }
+        self.format.readable()
     }
 
     /// Verify that the signature is the issuer's Ed25519 signature over

@@ -14,62 +14,74 @@ says how to cut a release.
 
 ## Unreleased
 
-### A head can require features, and a head requiring one this release does not know is refused by name
+### A head states its format level, and a head at a level this release does not read is refused by its level
 
-A branch head (`Revision`) names the features a reader must know to read
-its tree, `Revision::requires`. A release refuses a head that requires a
-feature it does not know, by the feature's name, wherever it takes a head
-minted elsewhere: a pull (adopting, fast-forwarding or merging),
-observing a remote, and creating a branch at a revision. A push onto a
-remote verifies the remote's head through the same check
-(`Revision::verify`) before it acts on it. A branch whose head in local
-storage requires such a feature, as a newer release writing the same
-storage leaves it, is refused when it is opened or refreshed, a commit
-does not build on such a head however its handle came to hold it, and a
-race merge that re-reads the head refuses it the same way:
-`Revision::readable`, the feature check without the signature, which
-`verify` also runs.
-This release knows no feature, so every head it mints requires none, and
-a head requiring none is byte for byte what 0.5.0 minted. A later release
-that writes what this one would misread names a feature, and this release
-then stops at its heads with a reason instead of reading them in part.
+A branch head (`Revision`) carries format fields, `Revision::format`:
+`code, length, value` integers, as a search-tree node's manifest
+carries its tree's settings. The one field is the format level, a
+number a reader compares against the highest level it reads. A release
+refuses a head at a higher level, or one carrying an odd field code it
+does not know, wherever it takes a head minted elsewhere: a pull
+(adopting, fast-forwarding or merging), observing a remote, and
+creating a branch at a revision. A push onto a remote verifies the
+remote's head through the same check (`Revision::verify`) before it
+acts on it. A branch whose head in local storage is at such a level, as
+a newer release writing the same storage leaves it, is refused when it
+is opened or refreshed, a commit does not build on such a head however
+its handle came to hold it, and a race merge that re-reads the head
+refuses it the same way: `Revision::readable`, the format check without
+the signature, which `verify` also runs.
+This release mints and reads level 0, which is what 0.5.0 wrote, so
+every head it mints carries no fields and is byte for byte what 0.5.0
+minted. A later release that writes what this one would misread mints a
+higher level, and this release then stops at its heads with a reason
+instead of reading them in part.
 
 What this changes for you:
 
-- New: `Revision::requires` (a set of feature names, empty for every head
-  this release mints) and `FEATURES`, the features this release knows
-  (none). Building a `Revision` by struct literal needs the new field;
-  `Revision::new`, `advance` and `merge` set it.
+- New: `Revision::format` (`Fields`, empty for every head this release
+  mints), `Fields::level`, `READS_UP_TO` and `MINTS` (both 0). Building a
+  `Revision` by struct literal needs the new field; `Revision::new`,
+  `advance` and `merge` set it.
 - New: `Revision::readable()`. Opening a branch (`Branch::open`),
-  `Branch::refresh`, and a commit refuse a head
-  requiring an unknown feature with `ResolveError::RequiresFeature {
-  feature }` (a commit with `CommitError::Resolve(..)` carrying it), and
-  leave the head as it was.
-- New errors: `HistoryError::RequiresFeature { feature }`, carried as
-  `DialogCorpusError::RequiresFeature { feature }` (so a pull refuses with
-  `PullError::Fact(DialogCorpusError::RequiresFeature { .. })`, observing
-  a remote with `ObserveRemoteBranchError::Fact(..)`). Creating a branch
-  at such a revision is refused with `BranchError::Refused`, reason "the
-  revision requires a feature this release does not know". Matching these
-  enums exhaustively needs the new arms.
-- A head carries the set of the head it was minted on, and a merge
-  requires what either side required. The set is covered by the head's
-  signature when it is not empty, so stripping or extending it after
-  signing fails verification.
-- A head read back from a stack layer's in-tree revision record requires
-  none: the record does not carry the set.
+  `Branch::refresh`, and a commit refuse an unreadable head with
+  `ResolveError::NewerFormat { level, reads_up_to }`,
+  `ResolveError::UnknownField { code }` or `ResolveError::MalformedHead`
+  (a commit with `CommitError::Resolve(..)` carrying it), and leave the
+  head as it was.
+- New errors: `HistoryError::NewerFormat { level, reads_up_to }` and
+  `HistoryError::UnknownField { code }`, carried as the
+  `DialogCorpusError` variants of the same names (so a pull refuses with
+  `PullError::Fact(DialogCorpusError::NewerFormat { .. })`, observing a
+  remote with `ObserveRemoteBranchError::Fact(..)`). Fields that are not
+  canonical are refused as `HistoryError::InvalidReference`. Creating a
+  branch at such a revision is refused with `BranchError::Refused`,
+  reason "the revision is in a newer format than this release reads".
+  Matching these enums exhaustively needs the new arms.
+- A head is at the level of the head it was minted on, or the level the
+  release mints if that is higher, and a merge is at the higher of its
+  two sides. An unknown even field is read past and not carried. The
+  fields are covered by the head's signature when there are any, so
+  stripping, raising or lowering the level after signing fails
+  verification.
+- A head read back from a stack layer's in-tree revision record is at
+  level 0: the record does not carry the fields.
 
 Why: a newer release that writes something this one would misread needs
-a way to stop it before it reads, without rewriting stored trees.
+a way to stop it before it reads, without rewriting stored trees. The
+level is a number compared, not a field recognized: the search tree's
+manifest shows a known field read whatever its value is a silent
+misreading, and names that only accumulate cannot say which releases
+read them.
 
 #### Compatibility and migration
 
 - Nothing is rewritten, and nothing this release writes differs from
-  what 0.5.0 wrote: a head requiring no feature serializes and signs as
-  0.5.0's heads do, so 0.5.0 and this release sync as before.
-- 0.5.0 reads a head that requires a feature as a head with a bad
-  signature (`InvalidSignature`), since the set is signed and 0.5.0 does
-  not know it; this release refuses it by the feature's name.
+  what 0.5.0 wrote: a head at level 0 serializes and signs as 0.5.0's
+  heads do, so 0.5.0 and this release sync as before.
+- 0.5.0 reads a head carrying fields as a head with a bad signature
+  (`InvalidSignature`), since the fields are signed and 0.5.0 does not
+  know them; this release refuses it by its level.
 
 ## 0.5.0 (2026-11-19)
 

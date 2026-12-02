@@ -124,14 +124,14 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod format_tests;
+#[cfg(test)]
 mod isolation_tests;
 #[cfg(all(
     test,
     any(feature = "integration-tests", feature = "web-integration-tests")
 ))]
 mod read_amplification;
-#[cfg(test)]
-mod format_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;
@@ -262,16 +262,18 @@ pub struct Branch {
 /// connections keeps, collected as a branch connects.
 pub(crate) type Answers = Arc<Mutex<HashMap<Entity, Arc<AtomicUsize>>>>;
 
-/// Refuses a head held in `cell` that requires a feature this release does
-/// not know ([`Revision::readable`]): a newer release wrote it, and its tree
-/// is not read here. Called wherever the cell is resolved, before the head
-/// is used; nothing is read or written for a refused head.
+/// Refuses a head held in `cell` that this release cannot read
+/// ([`Revision::readable`]): a newer release wrote it, and its tree is not
+/// read here. Called wherever the cell is resolved, before the head is
+/// used; nothing is read or written for a refused head.
 pub(crate) fn readable(cell: &Cell<Revision>) -> Result<(), ResolveError> {
     match cell.content().map(|head| head.readable()) {
-        Some(Err(HistoryError::RequiresFeature { feature })) => {
-            Err(ResolveError::RequiresFeature { feature })
+        Some(Err(HistoryError::NewerFormat { level, reads_up_to })) => {
+            Err(ResolveError::NewerFormat { level, reads_up_to })
         }
-        _ => Ok(()),
+        Some(Err(HistoryError::UnknownField { code })) => Err(ResolveError::UnknownField { code }),
+        Some(Err(other)) => Err(ResolveError::MalformedHead(other.to_string())),
+        Some(Ok(())) | None => Ok(()),
     }
 }
 

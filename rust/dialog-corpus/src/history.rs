@@ -102,7 +102,10 @@ impl From<HistoryError> for crate::DialogCorpusError {
             HistoryError::InvalidSignature(message) => Self::InvalidSignature(message),
             HistoryError::IncompleteHistory(message) => Self::IncompleteHistory(message),
             HistoryError::InvalidReference(message) => Self::InvalidKey(message),
-            HistoryError::RequiresFeature { feature } => Self::RequiresFeature { feature },
+            HistoryError::NewerFormat { level, reads_up_to } => {
+                Self::NewerFormat { level, reads_up_to }
+            }
+            HistoryError::UnknownField { code } => Self::UnknownField { code },
         }
     }
 }

@@ -1811,9 +1811,7 @@ async fn it_pushes_and_pulls_data_between_repos(s3: S3Address) -> Result<()> {
 /// release would publish it: Alice's pushed head, made to require a
 /// newer format and signed again by its issuer.
 #[dialog_common::test]
-async fn it_refuses_to_push_onto_a_remote_head_at_a_newer_format(
-    s3: S3Address,
-) -> Result<()> {
+async fn it_refuses_to_push_onto_a_remote_head_at_a_newer_format(s3: S3Address) -> Result<()> {
     use dialog_capability::identity::{Fields, READS_UP_TO};
     use dialog_corpus::DialogCorpusError;
     use dialog_effects::authority::Attest;
@@ -1841,9 +1839,7 @@ async fn it_refuses_to_push_onto_a_remote_head_at_a_newer_format(
     let remote = origin.branch("main").open().perform(&operator).await?;
     remote.fetch().perform(&operator).await?;
     let mut required = remote.revision().context("the remote has a head")?;
-    required.format = Fields::at_level(
-        READS_UP_TO + 1,
-    );
+    required.format = Fields::at_level(READS_UP_TO + 1);
     required.signature = Attest::new(required.payload()).perform(&operator).await?;
     remote.publish(required.clone()).perform(&operator).await?;
 
@@ -1875,9 +1871,7 @@ async fn it_refuses_to_push_onto_a_remote_head_at_a_newer_format(
 /// release reads is refused by its level when the head is verified, and
 /// nothing of it is adopted.
 #[dialog_common::test]
-async fn it_refuses_to_pull_a_remote_head_at_a_newer_format(
-    s3: S3Address,
-) -> Result<()> {
+async fn it_refuses_to_pull_a_remote_head_at_a_newer_format(s3: S3Address) -> Result<()> {
     use dialog_capability::identity::{Fields, READS_UP_TO};
     use dialog_corpus::DialogCorpusError;
     use dialog_effects::authority::Attest;
@@ -1903,9 +1897,7 @@ async fn it_refuses_to_pull_a_remote_head_at_a_newer_format(
     let remote = origin.branch("main").open().perform(&operator).await?;
     remote.fetch().perform(&operator).await?;
     let mut required = remote.revision().context("the remote has a head")?;
-    required.format = Fields::at_level(
-        READS_UP_TO + 1,
-    );
+    required.format = Fields::at_level(READS_UP_TO + 1);
     required.signature = Attest::new(required.payload()).perform(&operator).await?;
     remote.publish(required).perform(&operator).await?;
 
