@@ -1357,6 +1357,7 @@ dependencies = [
  "dialog-corpus",
  "dialog-effects",
  "dialog-peer",
+ "dialog-query",
  "dialog-repository",
  "dialog-search-tree",
  "dialog-storage",
