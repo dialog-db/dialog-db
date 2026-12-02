@@ -520,4 +520,102 @@ mod tests {
         let content = is_field.content_type().expect("content_type present");
         assert_eq!(content.as_value_type(), Some(ValueType::UnsignedInt));
     }
+
+    /// `{label: ?label, tag: tag}`, a record whose `tag` member is `tag`.
+    fn record(tag: Term<Any>) -> Pattern {
+        Pattern::map([
+            ("label".to_string(), Pattern::Term(Term::var("label"))),
+            ("tag".to_string(), Pattern::Term(tag)),
+        ])
+        .expect("a pattern")
+    }
+
+    fn labelled(tag: Option<&str>) -> Result<Match, EvaluationError> {
+        let mut candidate = Match::new();
+        candidate.bind(&Term::var("label"), Value::String("M1".into()))?;
+        match tag {
+            Some(tag) => candidate.bind(&Term::var("tag"), Value::String(tag.into()))?,
+            None => candidate.bind_absent(&Term::<Any>::var("tag"))?,
+        }
+        Ok(candidate)
+    }
+
+    /// A record built in a rule's body leaves out a member whose variable
+    /// is absent and of a kind that may be: the row stands, its record
+    /// without the member. Present, the member is in it.
+    #[dialog_common::test]
+    async fn it_builds_a_record_leaving_out_an_absent_optional_member()
+    -> Result<(), EvaluationError> {
+        let tag: Term<Any> = Term::<Option<String>>::var("tag").into();
+        let constraint = Equality::between(record(tag), Term::<Any>::var("row"));
+        for (given, built) in [
+            (None, vec![("label", "M1")]),
+            (Some("x"), vec![("label", "M1"), ("tag", "x")]),
+        ] {
+            let results: Vec<Match> = constraint
+                .clone()
+                .evaluate(labelled(given)?.seed())
+                .try_collect()
+                .await?;
+            assert_eq!(results.len(), 1, "{given:?}");
+            let expected = crate::corpus::Composite::map(built.iter().map(|(key, value)| {
+                (Value::String((*key).into()), Value::String((*value).into()))
+            }))
+            .expect("a map");
+            assert_eq!(
+                results[0].value_of("row"),
+                Some(&Value::Composite(expected)),
+                "{given:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A record whose absent member's variable is of a required kind, or
+    /// of none, is not built: the row is filtered, as before.
+    #[dialog_common::test]
+    async fn it_filters_a_record_with_an_absent_required_member() -> Result<(), EvaluationError> {
+        for tag in [
+            Term::<Any>::from(Term::<String>::var("tag")),
+            Term::<Any>::var("tag"),
+        ] {
+            let constraint = Equality::between(record(tag.clone()), Term::<Any>::var("row"));
+            let results: Vec<Match> = constraint
+                .evaluate(labelled(None)?.seed())
+                .try_collect()
+                .await?;
+            assert_eq!(results.len(), 0, "{tag:?}");
+        }
+        Ok(())
+    }
+
+    /// A record a row holds without an optional member is taken apart
+    /// with the member's variable absent.
+    #[dialog_common::test]
+    async fn it_takes_apart_a_record_without_an_optional_member() -> Result<(), EvaluationError> {
+        let tag: Term<Any> = Term::<Option<String>>::var("tag").into();
+        let constraint = Equality::between(record(tag), Term::<Any>::var("row"));
+        let mut candidate = Match::new();
+        candidate.bind(
+            &Term::var("row"),
+            Value::Composite(
+                crate::corpus::Composite::map([(
+                    Value::String("label".into()),
+                    Value::String("M1".into()),
+                )])
+                .expect("a map"),
+            ),
+        )?;
+        let results: Vec<Match> = constraint.evaluate(candidate.seed()).try_collect().await?;
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].lookup(&Term::<Any>::var("tag"))?,
+            Binding::Absent
+        );
+        assert_eq!(
+            results[0].value_of("label"),
+            Some(&Value::String("M1".into()))
+        );
+        Ok(())
+    }
 }

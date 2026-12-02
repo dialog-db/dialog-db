@@ -7,6 +7,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use super::*;
+use crate::Binding;
 use crate::attribute::{AttributeStatement, Relation};
 use crate::corpus::{Composite, CorpusRelation, Entity};
 use crate::error::TypeError;
@@ -2394,4 +2395,131 @@ fn it_keeps_a_bytes_constant_apart_from_a_composite_of_the_same_bytes() {
             ));
         }
     }
+}
+
+/// A member whose variable may be absent: `?tag`, of text or nothing.
+fn optional(name: &str) -> Pattern {
+    Pattern::Term(Term::<Option<String>>::var(name).into())
+}
+
+/// A row binding `label` to `l`, and `tag` to `t` or absent.
+fn labelled(l: &str, t: Option<&str>) -> Match {
+    let mut row = Match::new();
+    row.bind(&Term::<Any>::var("label"), text(l))
+        .expect("binds the label");
+    match t {
+        Some(t) => row
+            .bind(&Term::<Any>::var("tag"), text(t))
+            .expect("binds the tag"),
+        None => row
+            .bind_absent(&Term::<Any>::var("tag"))
+            .expect("binds the tag absent"),
+    }
+    row
+}
+
+/// A record is built without a member whose variable is absent and may
+/// be: an optional field missing is a record that does not hold it, as
+/// tonk omits an optional field that is missing. Present, the member is
+/// there.
+#[dialog_common::test]
+fn it_builds_a_record_without_an_absent_optional_member() {
+    let pattern = Pattern::Map(shape(&[("label", var("label")), ("tag", optional("tag"))]));
+    assert_eq!(
+        pattern.build(&labelled("M1", None)),
+        Some(map(&[("label", text("M1"))]))
+    );
+    assert_eq!(
+        pattern.build(&labelled("L2", Some("z"))),
+        Some(map(&[("label", text("L2")), ("tag", text("z"))]))
+    );
+}
+
+/// A member whose variable is absent and may not be builds no record:
+/// a variable of a required kind, or of none, is no optional member.
+#[dialog_common::test]
+fn it_builds_no_record_with_an_absent_required_member() {
+    let required: Term<Any> = Term::<String>::var("tag").into();
+    for member in [Pattern::Term(required), var("tag")] {
+        let pattern = Pattern::Map(shape(&[("label", var("label")), ("tag", member.clone())]));
+        assert_eq!(pattern.build(&labelled("M1", None)), None, "{member:?}");
+    }
+}
+
+/// An absent optional member is left out of a map alone: an absent item
+/// of a list, or an absent rest, is still no value.
+#[dialog_common::test]
+fn it_leaves_an_absent_member_out_of_a_map_alone() {
+    let list = Pattern::list([var("label"), optional("tag")]);
+    assert_eq!(list.build(&labelled("M1", None)), None);
+    let mut row = labelled("M1", Some("x"));
+    row.bind_absent(&Term::<Option<String>>::var("rest").into())
+        .expect("binds the rest absent");
+    let rested = Pattern::Map(
+        shape(&[("label", var("label"))]).with_rest(Term::<Option<String>>::var("rest").into()),
+    );
+    assert_eq!(rested.build(&row), None);
+}
+
+/// A record that does not hold an optional member is taken apart with
+/// that member's variable absent. A record missing a required member,
+/// or holding a key the pattern does not name, is not matched.
+#[dialog_common::test]
+fn it_takes_apart_a_record_missing_an_optional_member() {
+    let pattern = Pattern::Map(shape(&[("label", var("label")), ("tag", optional("tag"))]));
+    let row = unify(&pattern, &map(&[("label", text("M1"))])).expect("matches");
+    assert_eq!(row.value_of("label"), Some(&text("M1")));
+    assert_eq!(
+        row.lookup(&Term::<Any>::var("tag"))
+            .expect("the tag is bound"),
+        Binding::Absent
+    );
+    let row = unify(&pattern, &map(&[("label", text("L2")), ("tag", text("z"))])).expect("matches");
+    assert_eq!(row.value_of("tag"), Some(&text("z")));
+
+    let required: Term<Any> = Term::<String>::var("tag").into();
+    let strict = Pattern::Map(shape(&[
+        ("label", var("label")),
+        ("tag", Pattern::Term(required)),
+    ]));
+    assert!(unify(&strict, &map(&[("label", text("M1"))])).is_none());
+    assert!(
+        unify(
+            &pattern,
+            &map(&[
+                ("label", text("M1")),
+                ("tag", text("z")),
+                ("other", text("y"))
+            ])
+        )
+        .is_none(),
+        "a key the pattern does not name"
+    );
+    assert!(
+        unify(&pattern, &map(&[("tag", text("z"))])).is_none(),
+        "the required label is missing"
+    );
+}
+
+/// Two rows that differ only in an optional member being absent or
+/// present build two records, each its own value: neither is the other,
+/// and each is taken apart back into its own row.
+#[dialog_common::test]
+fn it_builds_two_records_of_two_rows_apart_only_in_an_absent_member() {
+    let pattern = Pattern::Map(shape(&[("label", var("label")), ("tag", optional("tag"))]));
+    let without = pattern.build(&labelled("M1", None)).expect("builds");
+    let with = pattern.build(&labelled("M1", Some("x"))).expect("builds");
+    assert_ne!(without, with);
+    assert_ne!(without.identity_key(), with.identity_key());
+    assert_eq!(
+        unify(&pattern, &without)
+            .expect("matches")
+            .lookup(&Term::<Any>::var("tag"))
+            .expect("bound"),
+        Binding::Absent
+    );
+    assert_eq!(
+        unify(&pattern, &with).expect("matches").value_of("tag"),
+        Some(&text("x"))
+    );
 }
