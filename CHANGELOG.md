@@ -408,23 +408,6 @@ Why: a renderer keeps its nodes, and the state they hold, when a view
 changes. A second renderer, a terminal's, takes the same mount layer
 without HTML.
 
-### A standing fold can keep records collected by another fold
-
-[#908](https://github.com/dialog-db/dialog-db/pull/908).
-A fold can project its group and aggregate fields into one composite
-value. Another fold can collect those values into a nested answer.
-
-What this changes for you:
-
-- Use `Fold::with_projection` to build a record from an inner fold's
-  row, then use that fold as the input of an outer `Fold`.
-- Use `Branch::subscribe_nested_fold` or `Stack::nested_fold_subscription`
-  to maintain both levels. For ordinary distinct collections, a changed
-  child refolds its group and sends the resulting delta to the affected
-  parent group.
-
-Why: a notebook can collect to-do records, each with its own collection
-of tags, with the same engine operations for a select and a subscription.
 ### A query is the union of its definitions, and a view takes an ask's constants
 
 A query written twice under one name is two ways to derive its rows, as two rules of one head are: both are kept, in one document or across several, and an ask answers the union. Each definition is answered on its own and matched by its own head, so a constant in a head selects that definition's rows and the rows of two definitions are never crossed. The maintainer, 2026-12-01: "Constraints in heads should be allowed is so common in datalog we can't not support it". Notes: `design/macros/design-row-identity.md`.
@@ -1545,6 +1528,7 @@ for entities a read should never have built.
 
 ### A standing fold can keep records collected by another fold
 
+[#908](https://github.com/dialog-db/dialog-db/pull/908).
 A fold can project its group and aggregate fields into one composite
 value, and another fold can collect those values into a nested answer.
 A fold can collect a group's distinct values as a list.
@@ -1584,10 +1568,7 @@ What this changes for you:
   values, each once by identity as `count-distinct` counts them: the
   natural 3 and the float 3.0 are listed once, as the natural. No rule's
   `reduce` spells it. It has no running value, so a standing fold builds
-  it again from the group's rows when a row of the group moves. The copy
-  on the notation branch compares values by their dag-cbor bytes and
-  lists 3 and 3.0 apart; it is replaced by this one when that branch
-  merges main.
+  it again from the group's rows when a row of the group moves.
 - `Aggregator::has_identity` says whether a fold gives a value over a
   group with no inputs.
 - `TypeError` has three new variants.
