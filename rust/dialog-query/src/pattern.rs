@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use thiserror::Error;
 
+use crate::Binding;
 use crate::Environment;
 use crate::Parameters;
 use crate::Premise;
@@ -351,10 +352,31 @@ impl Pattern {
         }
     }
 
+    /// Whether this pattern, a member of a map, is a variable of a kind
+    /// that may be absent: a member the map may not hold.
+    fn optional_member(&self) -> Option<&Term<Any>> {
+        match self {
+            Pattern::Term(term @ Term::Variable { name: Some(_), .. }) if term.is_optional() => {
+                Some(term)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this pattern, a member of a map, is an optional member
+    /// that `row` binds absent.
+    fn absent_member(&self, row: &Match) -> bool {
+        self.optional_member()
+            .is_some_and(|term| matches!(row.lookup(term), Ok(Binding::Absent)))
+    }
+
     /// The value this pattern is under `row`: `None` while a variable
     /// inside it has no value there, where it holds a blank, and where
     /// its parts make no value (a rest that is not a map, or one that
-    /// holds a key the pattern names).
+    /// holds a key the pattern names). A member of a map whose variable
+    /// is absent in `row`, and of a kind that may be (an optional
+    /// member), is left out of the map; absent anywhere else, a variable
+    /// makes no value.
     pub fn build(&self, row: &Match) -> Option<Value> {
         let leaf = |term: &Term<Any>| match term {
             Term::Constant(value) => Some(value.clone()),
@@ -368,6 +390,11 @@ impl Pattern {
             Pattern::Map(map) => {
                 let mut entries = Vec::with_capacity(map.entries.len());
                 for (key, pattern) in &map.entries {
+                    // A member whose variable is absent, and may be, is
+                    // left out: the record does not hold it.
+                    if pattern.absent_member(row) {
+                        continue;
+                    }
                     entries.push((key.clone(), pattern.build(row)?));
                 }
                 if let Some(rest) = map.rest.as_deref() {
@@ -464,17 +491,42 @@ impl Pattern {
         // pattern names it or a variable takes it.
         match (self, composite.kind()) {
             (Pattern::Map(pattern), CompositeKind::Map) => {
-                if pattern.rest.is_none() && composite.len() != pattern.entries.len() {
+                // A map without a rest holds exactly its members, an
+                // optional member it may not hold among them.
+                let required = pattern
+                    .entries
+                    .iter()
+                    .filter(|(_, part)| part.optional_member().is_none())
+                    .count();
+                if pattern.rest.is_none()
+                    && !(required..=pattern.entries.len()).contains(&composite.len())
+                {
                     return Ok(false);
                 }
+                let mut held = 0;
                 for (key, part) in &pattern.entries {
                     let values = composite.get(key);
-                    let [value] = values.as_slice() else {
-                        return Ok(false);
+                    let value = match (values.as_slice(), part.optional_member()) {
+                        ([value], _) => value,
+                        // An optional member the map does not hold is
+                        // absent: bound so, or already bound so.
+                        ([], Some(term)) => {
+                            match row.lookup(term) {
+                                Ok(Binding::Absent) => {}
+                                Ok(Binding::Present(_)) => return Ok(false),
+                                Err(_) => row.bind_absent(term)?,
+                            }
+                            continue;
+                        }
+                        _ => return Ok(false),
                     };
+                    held += 1;
                     if !part.take_apart(value, row)? {
                         return Ok(false);
                     }
+                }
+                if pattern.rest.is_none() && held != composite.len() {
+                    return Ok(false);
                 }
                 match pattern.rest.as_deref() {
                     None | Some(Term::Variable { name: None, .. }) => Ok(true),

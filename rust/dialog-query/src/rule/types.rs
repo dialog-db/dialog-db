@@ -35,7 +35,7 @@ use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, VarId, lift};
 use crate::types::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// One narrowing step recorded during inference: `premise`
 /// constrained `variable` to `to` (from `from`, or from nothing on
@@ -151,6 +151,10 @@ impl TypeEnv {
         // Checked once every premise has contributed (see
         // [`Self::check_records`]).
         let mut records: Vec<String> = Vec::new();
+        // The variables a premise declares optional, a slot whose content
+        // type admits `Nothing`: a member of a map keeps their
+        // optionality, and introduces none of its own.
+        let optional = Self::declared_optional(premises);
 
         for premise in premises {
             // Negation premises don't contribute; they filter on
@@ -184,7 +188,13 @@ impl TypeEnv {
                 // typed by its shape and its leaves, not as the
                 // variable standing for the whole.
                 if let Some(pattern) = shape {
-                    Self::infer_shape(&mut ctx, pattern, field.content_type(), &mut records)?;
+                    Self::infer_shape(
+                        &mut ctx,
+                        pattern,
+                        field.content_type(),
+                        &mut records,
+                        &optional,
+                    )?;
                     continue;
                 }
                 let Some(var_name) = param.name() else {
@@ -386,11 +396,40 @@ impl TypeEnv {
     ///   written with no type is any present value;
     /// - a rest is a map and a run is a list, so each is checked against
     ///   its corresponding composite shape.
+    /// The variables a premise of `premises` binds in a slot whose
+    /// content type admits `Nothing`: an optional attribute's value, or a
+    /// concept's optional field.
+    fn declared_optional(premises: &[Premise]) -> HashSet<String> {
+        let mut optional = HashSet::new();
+        for premise in premises {
+            let Premise::Assert(proposition) = premise else {
+                continue;
+            };
+            if matches!(proposition, Proposition::Formula(_)) {
+                continue;
+            }
+            let schema = premise.schema();
+            let params = premise.parameters();
+            for (slot_name, field) in schema.iter() {
+                let Some((param, None)) = params.slot(slot_name) else {
+                    continue;
+                };
+                if field.content_type().is_some_and(Kind::is_optional)
+                    && let Some(name) = param.name()
+                {
+                    optional.insert(name.to_string());
+                }
+            }
+        }
+        optional
+    }
+
     fn infer_shape(
         ctx: &mut Context,
         pattern: &Pattern,
         slot: Option<&Kind>,
         records: &mut Vec<String>,
+        optional: &HashSet<String>,
     ) -> Result<(), InferenceError> {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
@@ -406,13 +445,14 @@ impl TypeEnv {
                 reason: reason.to_string(),
             });
         }
-        Self::infer_leaves(ctx, pattern, records)
+        Self::infer_leaves(ctx, pattern, records, optional)
     }
 
     fn infer_leaves(
         ctx: &mut Context,
         pattern: &Pattern,
         records: &mut Vec<String>,
+        optional: &HashSet<String>,
     ) -> Result<(), InferenceError> {
         let leaf = |ctx: &mut Context, term: &Term<Any>| {
             let Some(name) = term.name() else {
@@ -431,13 +471,36 @@ impl TypeEnv {
             Pattern::Term(term) => leaf(ctx, term),
             Pattern::Map(map) => {
                 for (_, part) in map.entries() {
-                    Self::infer_leaves(ctx, part, records)?;
+                    match part {
+                        // A member of a map that declares no type, of a
+                        // variable a premise declares optional, may be
+                        // absent: a record is built without it where it
+                        // is (see [`Pattern::build`]). The member keeps
+                        // that optionality, and introduces none.
+                        Pattern::Term(term)
+                            if term.kind().is_none()
+                                && term.name().is_some_and(|name| optional.contains(name)) =>
+                        {
+                            let Some(name) = term.name() else {
+                                continue;
+                            };
+                            let var = ctx.var_for_name(name);
+                            let kind = Kind::from(Primitive::ALL).optional();
+                            ctx.unify(&lift(&kind), &Inferred::Variable(var)).map_err(
+                                |reason| InferenceError::Conflict {
+                                    variable: name.to_string(),
+                                    reason: reason.to_string(),
+                                },
+                            )?;
+                        }
+                        _ => Self::infer_leaves(ctx, part, records, optional)?,
+                    }
                 }
                 Self::infer_remainder(ctx, map.rest(), records, leaf)
             }
             Pattern::List(list) => {
                 for part in list.items() {
-                    Self::infer_leaves(ctx, part, records)?;
+                    Self::infer_leaves(ctx, part, records, optional)?;
                 }
                 Self::infer_remainder(ctx, list.run(), records, leaf)
             }

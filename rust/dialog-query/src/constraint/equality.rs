@@ -81,26 +81,22 @@ fn read(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
 }
 
 impl Equality {
-    /// This equality with each variable side that declares no type
-    /// typed as `types` infers it: what the rule proved of the variable,
-    /// a head's declared type among it, holds where the equality binds
-    /// the variable too.
+    /// This equality with each variable that declares no type, a side
+    /// or a part of a map or a list, typed as `types` infers it: what the
+    /// rule proved of the variable, a head's declared type among it,
+    /// holds where the equality binds the variable too. So a member of a
+    /// record bound by an optional field is of a kind that may be absent,
+    /// and the record is built without it where it is.
     pub(crate) fn typed(self, types: &TypeEnv) -> Self {
-        let side = |pattern: Pattern| match pattern {
-            Pattern::Term(term) if term.kind().is_none() => {
-                match term.name().and_then(|name| types.get(name)) {
-                    Some(kind) => Pattern::Term(Term::typed_var(
-                        term.name().unwrap_or_default().to_string(),
-                        kind.clone(),
-                    )),
-                    None => Pattern::Term(term),
-                }
+        let leaf = |term: &Term<Any>| match term.name().and_then(|name| types.get(name)) {
+            Some(kind) if term.kind().is_none() => {
+                Term::typed_var(term.name().unwrap_or_default().to_string(), kind.clone())
             }
-            other => other,
+            _ => term.clone(),
         };
         Self {
-            this: side(self.this),
-            is: side(self.is),
+            this: self.this.map_terms(&leaf),
+            is: self.is.map_terms(&leaf),
         }
     }
 
@@ -270,10 +266,13 @@ impl Equality {
     /// bound to nothing has no value of any shape, so the row is
     /// filtered. With neither, the equality has nothing to work with.
     fn unify(base: Match, this: &Pattern, is: &Pattern) -> Result<Option<Match>, EvaluationError> {
+        // A term absent in the row filters it, unless the term is of a
+        // kind that may be absent: as a member of a map, the record is
+        // built without it (see [`Pattern::build`]).
         let absent = |side: &Pattern| {
             side.terms()
                 .into_iter()
-                .any(|term| matches!(base.lookup(term), Ok(Binding::Absent)))
+                .any(|term| !term.is_optional() && matches!(base.lookup(term), Ok(Binding::Absent)))
         };
         if absent(this) || absent(is) {
             return Ok(None);
