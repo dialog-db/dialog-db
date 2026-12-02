@@ -387,6 +387,24 @@ pub trait Conclusion: ConditionalSend {
     fn this_uri(&self) -> &str {
         self.this().as_str()
     }
+
+    /// A hash of this conclusion, which a conclusion may give so that it
+    /// is told apart from others without comparing it with each: a
+    /// subscription compares a poll's rows of one entity with the rows it
+    /// kept for it, and a row with a fingerprint is compared only with the
+    /// rows of the same fingerprint.
+    ///
+    /// The contract: two conclusions that compare equal return the same
+    /// fingerprint, `None` included. Two that return different ones are
+    /// taken to be unequal without being compared, so a fingerprint that
+    /// breaks the contract loses rows, and one that collides costs a
+    /// comparison and nothing else. A conclusion whose equality no hash
+    /// agrees with (a float compared as `f64` compares, where `0.0` equals
+    /// `-0.0` and `NaN` equals nothing) returns `None`, the default, and
+    /// is compared with each of its entity's rows.
+    fn fingerprint(&self) -> Option<u64> {
+        None
+    }
 }
 
 #[cfg(test)]
