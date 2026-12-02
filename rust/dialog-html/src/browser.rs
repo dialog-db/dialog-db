@@ -11,7 +11,10 @@ use super::{HtmlError, HtmlHost, HtmlNode, Posted};
 ///
 /// A move places the node the page holds. Where the page has
 /// `moveBefore`, the node is moved without leaving the document, and
-/// keeps all its state. Without it, the node is taken out and put back:
+/// keeps its state as far as the page does: Chromium 144 keeps a text
+/// field's value but loses its selection, so the focus inside the node
+/// and a text field's selection are given back where the move lost them.
+/// Without `moveBefore`, the node is taken out and put back:
 /// - It stays the same node, with what it holds, and a field's value
 ///   with it.
 /// - The focus inside it and a text field's selection are given back.
@@ -82,7 +85,17 @@ fn doing(document: &Document, node: &Node) -> Option<Doing> {
     if !node.contains(Some(&focused)) {
         return None;
     }
-    let selection = if let Some(input) = focused.dyn_ref::<HtmlInputElement>() {
+    let selection = selection(&focused);
+    Some(Doing {
+        focused: focused.dyn_into().ok()?,
+        selection,
+    })
+}
+
+/// The selection of a text field, its start, end and direction; none of
+/// an element that is no text field, or an input of a kind with none.
+fn selection(focused: &Element) -> Option<(u32, u32, String)> {
+    if let Some(input) = focused.dyn_ref::<HtmlInputElement>() {
         // An input of a kind with no selection answers none.
         match (
             input.selection_start(),
@@ -107,11 +120,20 @@ fn doing(document: &Document, node: &Node) -> Option<Doing> {
         }
     } else {
         None
-    };
-    Some(Doing {
-        focused: focused.dyn_into().ok()?,
-        selection,
-    })
+    }
+}
+
+/// Give back what moving a node cost and nothing else: its focus, where
+/// it is no longer focused, and its text field's selection, where it
+/// moved. A page whose `moveBefore` kept both sees nothing set.
+fn keep(document: &Document, doing: Doing) -> Result<(), HtmlError> {
+    let focused = document
+        .active_element()
+        .is_some_and(|active| active.is_same_node(Some(&doing.focused)));
+    if focused && selection(&doing.focused) == doing.selection {
+        return Ok(());
+    }
+    restore(doing)
 }
 
 /// Give back what taking a node out cost: its focus, and the selection
@@ -303,9 +325,17 @@ impl<F> BrowserHost<F> {
             let method =
                 js_sys::Reflect::get(parent, &JsValue::from_str("moveBefore")).map_err(dom)?;
             if let Some(method) = method.dyn_ref::<js_sys::Function>() {
+                // `moveBefore` is to keep the node's state, but not every
+                // page keeps all of it: Chromium 144 keeps a text field's
+                // value and loses its selection. What it lost is given
+                // back.
+                let doing = doing(&self.document, node);
                 let before = before.map_or(JsValue::NULL, |node| JsValue::from(node.clone()));
                 method.call2(parent, node, &before).map_err(dom)?;
-                return Ok(());
+                return match doing {
+                    Some(doing) => keep(&self.document, doing),
+                    None => Ok(()),
+                };
             }
         }
         // Taken out and put back: the node and what it holds stay, and a

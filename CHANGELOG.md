@@ -392,7 +392,9 @@ What this changes for you:
     repeat stands in the row above it, in key order.
   - A move places the node the host already holds.
 - **`BrowserHost`** moves a node with `moveBefore` where the page has
-  it, so the node keeps all its state. Elsewhere it takes the node out
+  it, so the node keeps its state as far as the page does, and gives back
+  the focus and a text field's selection where the move lost them
+  (Chromium 144 loses the selection). Elsewhere it takes the node out
   and puts it back, and gives back its focus and a text field's
   selection. `BrowserHost::without_move_before` takes that second path
   on any page.

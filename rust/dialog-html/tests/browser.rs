@@ -78,7 +78,11 @@ fn row(repeat: &Repeat, name: &str, text: &str, children: Vec<LevelRow>) -> Leve
 }
 
 /// With `moveBefore` where the page has it: the node never leaves the
-/// document.
+/// document. Chromium 144 (CI's web job) keeps the input's value through
+/// `moveBefore` but not its selection, which the host gives back; Chrome
+/// 158 keeps both. Where the page has no `moveBefore` this takes the
+/// fallback, and its focus is not checked: the fallback is checked in
+/// full by the test below.
 #[wasm_bindgen_test]
 fn it_moves_an_input_keeping_what_was_typed_its_selection_and_focus() -> Result<(), JsValue> {
     let document = web_sys::window()
