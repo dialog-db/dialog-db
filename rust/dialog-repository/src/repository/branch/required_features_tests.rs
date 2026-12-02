@@ -17,7 +17,8 @@ use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::stream;
 
 use crate::helpers::test_repo;
-use crate::{Branch, Download, PullError, PushError, Revision};
+use crate::{Branch, CommitError, Download, PullError, PushError, ResolveError, Revision};
+use dialog_peer::{Peer, PeerSpace, Session};
 
 /// A feature this release does not know.
 const UNKNOWN: &str = "dialog/not-a-feature";
@@ -53,11 +54,19 @@ async fn require(branch: &Branch, features: &[&str], env: &Operator) -> Result<R
     Ok(head)
 }
 
+/// A pull refused by the feature's name: here the upstream is a branch of
+/// this replica, so it is refused when the upstream's head is loaded
+/// (`ResolveError::RequiresFeature`); a remote upstream's head is refused
+/// when it is verified (`DialogCorpusError::RequiresFeature`), which the
+/// S3 tests pin.
 fn refused_for_the_feature<T: Debug>(result: &Result<T, PullError>) -> bool {
-    matches!(
-        result,
-        Err(PullError::Fact(DialogCorpusError::RequiresFeature { feature })) if feature == UNKNOWN
-    )
+    match result {
+        Err(PullError::Fact(DialogCorpusError::RequiresFeature { feature })) => feature == UNKNOWN,
+        Err(PullError::LoadBranch(error)) => {
+            matches!(error, crate::LoadBranchError::Resolve(ResolveError::RequiresFeature { feature }) if feature == UNKNOWN)
+        }
+        _ => false,
+    }
 }
 
 /// A pull with no head of its own would adopt the upstream's: refused,
@@ -187,4 +196,86 @@ async fn it_requires_at_a_pull_merge_what_the_upstream_required() -> Result<()> 
     let next = commit(&local, "post:after", &operator).await?;
     assert_eq!(next.requires, merged.requires, "a commit carries it on");
     Ok(())
+}
+
+/// A local branch whose head requires a feature this release does not
+/// know, as a newer release writing the same storage leaves it: opening
+/// it, refreshing a handle opened before, and committing through that
+/// handle are each refused by the feature's name, and the head is left as
+/// it was.
+async fn a_local_head_requiring_an_unknown_feature_is_refused<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, profile).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    branch
+        .commit(stream::iter(vec![post("post:1")]))
+        .perform(operator)
+        .await?;
+    let stale = repo.branch("main").open().perform(operator).await?;
+
+    let mut head = branch.revision().expect("a head");
+    head.requires.insert(UNKNOWN.to_string());
+    head.signature = Attest::new(head.payload()).perform(operator).await?;
+    branch
+        .reset(head.clone())
+        .perform_unchecked(operator)
+        .await?;
+
+    let refused = |error: &ResolveError| matches!(error, ResolveError::RequiresFeature { feature } if feature == UNKNOWN);
+    let opened = repo.branch("main").open().perform(operator).await;
+    assert!(
+        matches!(&opened, Err(error) if refused(error)),
+        "open: {:?}",
+        opened.err()
+    );
+    let refreshed = stale.refresh(operator).await;
+    assert!(
+        matches!(&refreshed, Err(error) if refused(error)),
+        "refresh: {refreshed:?}"
+    );
+    let committed = stale
+        .commit(stream::iter(vec![post("post:2")]))
+        .perform(operator)
+        .await;
+    assert!(
+        matches!(&committed, Err(CommitError::Resolve(error)) if refused(error)),
+        "commit: {committed:?}"
+    );
+
+    let cell = repo.branch("main").revision();
+    cell.resolve().perform(operator).await?;
+    assert_eq!(cell.content(), Some(head), "the head is left as it was");
+    Ok(())
+}
+
+/// On the volatile provider.
+#[dialog_common::test]
+async fn it_refuses_a_local_head_requiring_an_unknown_feature_on_a_volatile_branch() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    a_local_head_requiring_an_unknown_feature_is_refused(&operator, &profile).await
+}
+
+/// On the filesystem provider. Native only: in the browser a branch is
+/// kept in IndexedDB and OPFS, and the web run of
+/// `it_refuses_a_local_head_requiring_an_unknown_feature_on_a_volatile_branch`
+/// pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_a_local_head_requiring_an_unknown_feature_on_a_filesystem_branch() -> Result<()>
+{
+    use dialog_capability::Subject;
+    use dialog_effects::storage::Location;
+    use dialog_peer::helpers::{open_peer, test_owned, unique_name};
+    use dialog_storage::provider::storage::Storage;
+
+    let storage = test_owned(Storage::temp()).await;
+    let profile = open_peer(storage, Location::profile(unique_name("requires"))).await?;
+    let operator = profile
+        .session(b"test")
+        .space(profile.state())
+        .allow(Subject::any())
+        .await?;
+    a_local_head_requiring_an_unknown_feature_is_refused(&operator, &profile).await
 }

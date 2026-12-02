@@ -453,6 +453,19 @@ impl Revision {
         self.version().entity()
     }
 
+    /// Whether this release can read this head's tree: every feature the
+    /// head requires is one it knows. No signature is checked, so this is
+    /// what a head held in local storage is read through; a head minted
+    /// elsewhere is checked by [`Revision::verify`], which calls this.
+    pub fn readable(&self) -> Result<(), HistoryError> {
+        match self.requires.iter().find(|feature| !knows(feature)) {
+            Some(feature) => Err(HistoryError::RequiresFeature {
+                feature: feature.clone(),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Verify that the signature is the issuer's Ed25519 signature over
     /// [`Revision::payload`], resolving the key from the issuer's
     /// `did:key`. This is the check a replica runs before adopting a head
@@ -467,11 +480,7 @@ impl Revision {
     /// value that silently drops every future write from that origin.
     pub fn verify(&self) -> Result<(), HistoryError> {
         verify_issuer_signature(self.issuer.as_str(), &self.payload(), &self.signature)?;
-        if let Some(feature) = self.requires.iter().find(|feature| !knows(feature)) {
-            return Err(HistoryError::RequiresFeature {
-                feature: feature.clone(),
-            });
-        }
+        self.readable()?;
         let ceiling = |edition: &Edition, what: &str| {
             if edition.value() >= EDITION_CEILING {
                 return Err(HistoryError::InvalidReference(format!(

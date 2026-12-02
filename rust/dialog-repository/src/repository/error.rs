@@ -941,6 +941,14 @@ pub enum ResolveError {
     /// Failed to decode the resolved bytes.
     #[error("Decode error: {0}")]
     Decode(String),
+
+    /// The branch's head requires a feature this release does not know:
+    /// a newer release wrote it, and its tree is not read here.
+    #[error("The head requires the feature `{feature}`, which this release does not know")]
+    RequiresFeature {
+        /// The feature's name.
+        feature: String,
+    },
 }
 
 impl AuthorizationFailure for ResolveError {

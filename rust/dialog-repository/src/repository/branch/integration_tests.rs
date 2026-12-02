@@ -1805,6 +1805,123 @@ async fn it_pushes_and_pulls_data_between_repos(s3: S3Address) -> Result<()> {
     Ok(())
 }
 
+/// A push onto a remote whose head requires a feature this release does
+/// not know is refused by the feature's name, before anything moves, and
+/// the remote keeps that head. The remote's head is planted as a newer
+/// release would publish it: Alice's pushed head, made to require a
+/// feature and signed again by its issuer.
+#[dialog_common::test]
+async fn it_refuses_to_push_onto_a_remote_head_requiring_an_unknown_feature(
+    s3: S3Address,
+) -> Result<()> {
+    use dialog_corpus::DialogCorpusError;
+    use dialog_effects::authority::Attest;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let (repo, alice) = setup_repo_with_s3_remote(&operator, &profile, &s3, "requires").await?;
+    let fact = |of: &str| {
+        Instruction::Assert(
+            Fact {
+                the: "user/name".parse().expect("an attribute"),
+                of: of.parse().expect("an entity"),
+                is: Value::String(of.into()),
+                cause: None,
+            },
+            dialog_corpus::Pick::All,
+        )
+    };
+    alice
+        .commit(stream::iter(vec![fact("user:a")]))
+        .perform(&operator)
+        .await?;
+    alice.push().perform(&operator).await?;
+
+    let origin = connect("origin", s3_site_address(&s3), repo.did(), &operator).await?;
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    let mut required = remote.revision().context("the remote has a head")?;
+    required.requires.insert("dialog/not-a-feature".to_string());
+    required.signature = Attest::new(required.payload()).perform(&operator).await?;
+    remote.publish(required.clone()).perform(&operator).await?;
+
+    alice
+        .commit(stream::iter(vec![fact("user:b")]))
+        .perform(&operator)
+        .await?;
+    let pushed = alice.push().perform(&operator).await;
+    assert!(
+        matches!(
+            &pushed,
+            Err(crate::PushError::Fact(DialogCorpusError::RequiresFeature { feature }))
+                if feature == "dialog/not-a-feature"
+        ),
+        "the push is refused: {pushed:?}"
+    );
+
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    assert_eq!(
+        remote.revision(),
+        Some(required),
+        "the remote keeps its head"
+    );
+    Ok(())
+}
+
+/// A pull of a remote whose head requires a feature this release does not
+/// know is refused by the feature's name when the head is verified, and
+/// nothing of it is adopted.
+#[dialog_common::test]
+async fn it_refuses_to_pull_a_remote_head_requiring_an_unknown_feature(
+    s3: S3Address,
+) -> Result<()> {
+    use dialog_corpus::DialogCorpusError;
+    use dialog_effects::authority::Attest;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let (repo, alice) =
+        setup_repo_with_s3_remote(&operator, &profile, &s3, "requires-pull").await?;
+    alice
+        .commit(stream::iter(vec![Instruction::Assert(
+            Fact {
+                the: "user/name".parse()?,
+                of: "user:a".parse()?,
+                is: Value::String("a".into()),
+                cause: None,
+            },
+            dialog_corpus::Pick::All,
+        )]))
+        .perform(&operator)
+        .await?;
+    alice.push().perform(&operator).await?;
+
+    let origin = connect("origin", s3_site_address(&s3), repo.did(), &operator).await?;
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    let mut required = remote.revision().context("the remote has a head")?;
+    required.requires.insert("dialog/not-a-feature".to_string());
+    required.signature = Attest::new(required.payload()).perform(&operator).await?;
+    remote.publish(required).perform(&operator).await?;
+
+    let bob = repo.branch("bob").open().perform(&operator).await?;
+    let upstream = origin.branch("main").open().perform(&operator).await?;
+    bob.set_upstream(upstream).perform(&operator).await?;
+    let pulled = bob
+        .pull(crate::Download::MinimalRanges)
+        .perform(&operator)
+        .await;
+    assert!(
+        matches!(
+            &pulled,
+            Err(crate::PullError::Fact(DialogCorpusError::RequiresFeature { feature }))
+                if feature == "dialog/not-a-feature"
+        ),
+        "the pull is refused: {pulled:?}"
+    );
+    assert_eq!(bob.revision(), None, "nothing adopted");
+    Ok(())
+}
+
 /// A push after a reset behind the sync base is refused, not taken for a
 /// fast-forward. Bob pushes B and then C; Alice pulls C, resets to B, and
 /// pushes. The remote still sits at Alice's sync base, so the tree check
