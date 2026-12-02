@@ -65,6 +65,14 @@ a relation with an empty namespace.
 
 - Nothing is rewritten. Every symbol an earlier release stored is a
   qualified symbol and reads back with the bytes it had.
+- A field declared `symbol:` whose attribute also holds text (which
+  only an untyped write could store: a typed write refuses text there,
+  in 0.5 and in this release) reads as it did: a read of the field
+  answers its symbols and never that text, and a text constant such as
+  `"admin"` finds the symbol `admin`, which 0.5 could not store, where
+  in 0.5 it found nothing. Pinned by
+  `it_reads_and_writes_a_symbol_field_beside_text_on_*_branch`, and the
+  same reads on v0.5.0.
 - A 0.5 replica cannot read an unqualified symbol. Once one is synced
   to it, its eager scans, its point reads and its cell elections over
   the rows that hold it fail with
