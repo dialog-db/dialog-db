@@ -53,7 +53,7 @@ async fn named(premises: &str) -> Result<Vec<String>> {
     let mut notebook = accounts().await?;
     Ok(notebook
         .submit(&format!(
-            "(query (named ?a name: ?n) (account ?a name: ?n ...) {premises})\n(select (named ?a name: ?n))"
+            "(query (account/named ?a is: ?n) (account ?a name: ?n ...) {premises})\n(select (account/named ?a is: ?n))"
         ))
         .await?
         .0)
@@ -108,8 +108,8 @@ async fn it_writes_an_entity_without_its_optional_field_and_reads_it_absent() ->
             .await?
             .0,
         vec![
-            r#"(xyz.account account:alice name: "alice" retired-at: "2026" label: "2026")"#,
-            r#"(xyz.account account:bob name: "bob" label: "x")"#,
+            r#"(xyz.account account:alice label: "2026" name: "alice" retired-at: "2026")"#,
+            r#"(xyz.account account:bob label: "x" name: "bob")"#,
         ]
     );
     Ok(())
@@ -124,8 +124,8 @@ async fn it_reads_a_concept_leaving_its_optional_fields_out() -> Result<()> {
             .await?
             .0,
         vec![
-            r#"(xyz.account account:alice name: "alice" label: "2026")"#,
-            r#"(xyz.account account:bob name: "bob" label: "x")"#,
+            r#"(xyz.account account:alice label: "2026" name: "alice")"#,
+            r#"(xyz.account account:bob label: "x" name: "bob")"#,
         ]
     );
     Ok(())
@@ -144,21 +144,21 @@ async fn it_reads_an_absent_variable_again_as_the_engine_does() -> Result<()> {
     // A second optional field: both absent, or both the same.
     assert_eq!(
         named("(account ?a retired-at: ?r noted-at: ?r ...)").await?,
-        vec![r#"(named account:bob name: "bob")"#]
+        vec![r#"(account/named account:bob is: "bob")"#]
     );
     // A required field: never absent.
     assert_eq!(
         named("(account ?a retired-at: ?r label: ?r ...)").await?,
-        vec![r#"(named account:alice name: "alice")"#]
+        vec![r#"(account/named account:alice is: "alice")"#]
     );
     // `==` never holds of an absent value, and `!=` always does.
     assert_eq!(
         named(r#"(account ?a retired-at: ?r ...) (== ?r is: "2026")"#).await?,
-        vec![r#"(named account:alice name: "alice")"#]
+        vec![r#"(account/named account:alice is: "alice")"#]
     );
     assert_eq!(
         named(r#"(account ?a retired-at: ?r ...) (!= ?r is: "2026")"#).await?,
-        vec![r#"(named account:bob name: "bob")"#]
+        vec![r#"(account/named account:bob is: "bob")"#]
     );
     Ok(())
 }
@@ -166,8 +166,8 @@ async fn it_reads_an_absent_variable_again_as_the_engine_does() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_an_optional_field_bound_to_a_variable_read_nowhere_else() -> Result<()> {
     let refusal = refused(
-        "(query (named ?a name: ?n) (account ?a name: ?n retired-at: ?r ...))\n\
-         (select (named ?a name: ?n))",
+        "(query (account/named ?a is: ?n) (account ?a name: ?n retired-at: ?r ...))\n\
+         (select (account/named ?a is: ?n))",
     )
     .await?;
     assert!(
@@ -192,6 +192,37 @@ async fn it_refuses_optional_other_than_true() -> Result<()> {
             .iter()
             .any(|message| message.contains("optional: true")),
         "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A head that says a variable only optional fields bind would say
+/// nothing where the field is absent, and Dialog-DB refuses such a rule
+/// (`RequiredHeadFromOptional`): a rule or a query so written is refused
+/// in the author's terms. A select reports the field where there is one.
+#[dialog_common::test]
+async fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<()> {
+    for form in ["rule", "query"] {
+        let refusal = refused(&format!(
+            "({form} (account/retired ?a is: ?r) (account ?a retired-at: ?r ...))\n\
+             (select (account/retired ?a is: ?r))"
+        ))
+        .await?;
+        assert!(
+            refusal.contains("?r") && refusal.contains("only the optional `retired-at:`"),
+            "{form}: {refusal}"
+        );
+    }
+    let mut notebook = accounts().await?;
+    assert_eq!(
+        notebook
+            .submit("(select (account ?a retired-at: ?r ...))")
+            .await?
+            .0,
+        vec![
+            r#"(xyz.account account:alice retired-at: "2026")"#,
+            "(xyz.account account:bob)",
+        ]
     );
     Ok(())
 }
