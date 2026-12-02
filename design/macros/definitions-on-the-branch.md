@@ -486,3 +486,66 @@ and nothing stored.
   command should hold its effects.
 - Open: whether a rule is skipped only when the concept it asserts is
   unbound, or also when a concept it reads was superseded.
+
+## 12. When a rule is skipped (decided 2026-12-02)
+
+Maintainer, 2026-12-02, answering section 11's open questions. This
+replaces section 9's and section 11's readings where they differ.
+
+**A name assigned to another concept does not stop the old one.** "If
+name got assigned to another concept that does not mean previously held
+rule is gone it means it's still addressable by it's entity and can
+remain active." So a superseded definition, and every rule that asserts
+it, stays live. Supersession moves a name; it retires nothing.
+
+**A retracted concept stops the rules that assert it.** "If it was
+retracted however it's different, that means it's gone now and arguably
+rules should not be asserting those concepts." He holds this less firmly
+than the rest ("One could even argue that perhaps rules that assert
+concepts should stay, but I'm less convinced of it"). Skipping, not
+retiring: a rule comes back if the concept is asserted again (section
+11).
+
+**A concept in a premise changes nothing.** "concept is just a way to
+refer to set of attributes as a group. Removing group does not mean you
+can't refer to their facts so I think such rules should not be
+affected." "Concept in premise does not really produce anything, wheres
+concept in the conclusion does."
+
+**No second phase.** The two-step shape of section 11 (a rule concludes
+a tuple, a projection writes facts) is dropped: "I'm not sure what I
+suggested really helps with anything if we already can evaluate body
+once and assert batch of facts. I suspect addressing gaps in current
+implementation is probably more effective than adding another phase".
+"Next turn" meant a round inside the same commit.
+
+**The coordinator's reading of what follows, hypothesis until built:**
+
+- "Retracted" is the retraction of the definition itself
+  (`definition:<hash>`), not of a binding. A name removed or moved
+  leaves the definition addressable and so active.
+- The skip is a premise of each rule that asserts a notation concept: a
+  read that its definition exists. It needs section 10's stored
+  definitions (piece 2), so it is a piece after that one. A rule written
+  through the engine's API or tonk's YAML has no such premise and is
+  unchanged.
+- The premise names the definition, so a rule's body, and so its
+  identity, says which definition it asserts.
+- Retracting one definition silences every rule that asserts it, on
+  every replica that sees the retraction. That is the handle for
+  retiring a library's old version: retract its definitions, not each
+  rule.
+- A definition is addressed by content, and a replica that asserts the
+  same definition concurrently with another's retraction leaves it
+  standing (a retraction retires only the versions it saw).
+- Two versions of a concept over the same attributes, both live, derive
+  into the same attributes: elections under cardinality one choose
+  between the old rules' values and the new ones'. Whoever installs the
+  new version retracts the old definition, or accepts that.
+
+Section 9's "orphan" is therefore narrower: a rule is an orphan only
+when its concept's definition was retracted, and then it is skipped. A
+rule whose concept was superseded is a live rule of an older
+definition. Section 9 (a), a spelling to retract a rule, and (b), the
+edge from a rule to its definitions, stand. Section 9 (c), update, is
+still open.
