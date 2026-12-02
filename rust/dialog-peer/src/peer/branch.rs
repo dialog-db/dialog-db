@@ -994,6 +994,44 @@ mod tests {
         Ok(())
     }
 
+    /// A branch is not created at a revision that requires a feature this
+    /// release does not know, and it says so rather than calling the
+    /// signature bad.
+    #[dialog_common::test]
+    async fn it_refuses_to_create_at_a_revision_requiring_an_unknown_feature() -> anyhow::Result<()>
+    {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let did = repo.did();
+        let mut required = commit(&operator, &did, "main").await?;
+        required.requires.insert("dialog/not-a-feature".to_string());
+        required.signature = dialog_effects::authority::Attest::new(required.payload())
+            .perform(&operator)
+            .await?;
+
+        let created = Subject::from(did.clone())
+            .writer()
+            .branches()
+            .branch("required")
+            .create()
+            .revision(required)
+            .perform(&operator)
+            .await;
+        assert!(
+            matches!(
+                &created,
+                Err(BranchError::Refused {
+                    operation: "created",
+                    reason: "the revision requires a feature this release does not know",
+                    ..
+                })
+            ),
+            "{created:?}"
+        );
+        assert_eq!(head(&operator, &did, "required").await?, None);
+        Ok(())
+    }
+
     /// A branch is created at a revision only if the repository holds its
     /// tree: one minted in another repository points at nothing here.
     #[dialog_common::test]

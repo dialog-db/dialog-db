@@ -13,6 +13,9 @@ mod error;
 mod revision;
 mod uri;
 
+#[cfg(test)]
+mod required_features_tests;
+
 pub use entity::*;
 pub use error::*;
 pub use revision::*;

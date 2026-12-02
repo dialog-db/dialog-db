@@ -314,6 +314,44 @@ mod tests {
         Ok(())
     }
 
+    /// A head that requires a feature this release does not know is refused
+    /// by the feature's name, though its signature holds, and nothing is
+    /// recorded.
+    #[dialog_common::test]
+    async fn it_refuses_a_head_requiring_an_unknown_feature() -> Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+
+        let origin = connect("origin", unreachable(), repo.did(), &operator).await?;
+        let remote = origin.branch("main").open().perform(&operator).await?;
+        let mut head = Revision::new(
+            TreeReference::from([9u8; 32]),
+            "branch:main".parse::<Entity>()?,
+            operator.did(),
+        );
+        head.requires.insert("dialog/not-a-feature".to_string());
+        head.signature = dialog_effects::authority::Attest::new(head.payload())
+            .perform(&operator)
+            .await?;
+        let observed = remote
+            .observe(edition(&head, b"required"))
+            .perform(&operator)
+            .await;
+
+        assert!(
+            matches!(
+                &observed,
+                Err(ObserveRemoteBranchError::Fact(
+                    DialogCorpusError::RequiresFeature { feature }
+                )) if feature == "dialog/not-a-feature"
+            ),
+            "{observed:?}"
+        );
+        let remote = origin.branch("main").open().perform(&operator).await?;
+        assert_eq!(remote.revision(), None);
+        Ok(())
+    }
+
     /// A remote branch is reached through more than one handle: the one a
     /// watch holds for as long as it runs, and the one each pull opens.
     /// A head recorded through one must not stop the other from recording
