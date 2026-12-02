@@ -839,3 +839,51 @@ async fn it_keeps_the_row_of_an_absent_optional_field() -> Result<()> {
     assert!(shown.contains("bob"), "bob's row stays: {shown}");
     Ok(())
 }
+
+/// An optional field that comes, goes and comes back between frames:
+/// the row stays, its hole filled, emptied and filled again, and a
+/// receiver given each frame holds what one given the snapshot holds.
+#[dialog_common::test]
+async fn it_carries_an_optional_field_absent_and_back_between_frames() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(ACCOUNTS)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (account account:ann name: "ann" retired-at: "2026"))
+           (assert (account account:bob name: "bob"))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{ACCOUNTS}\n(select (account/row ?a is: ?row))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    let bob = |shown: &str| {
+        shown
+            .lines()
+            .find(|line| line.contains("bob"))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert!(
+        !bob(&shown).is_empty() && !bob(&shown).contains("2030"),
+        "{shown}"
+    );
+    let retired =
+        r#"(xyz.account/retired-at of: account:bob is: "2030" as: :text cardinality: :one)"#;
+    write(&mut notebook, &format!("(assert {retired})")).await?;
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert!(bob(&shown).contains("2030"), "{shown}");
+    write(&mut notebook, &format!("(retract {retired})")).await?;
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert!(
+        !bob(&shown).is_empty() && !bob(&shown).contains("2030"),
+        "{shown}"
+    );
+    write(&mut notebook, &format!("(assert {retired})")).await?;
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert!(bob(&shown).contains("2030"), "{shown}");
+    Ok(())
+}
