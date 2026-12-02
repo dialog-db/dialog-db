@@ -43,6 +43,8 @@ pub mod inductive;
 mod invariants;
 /// Premises collection type.
 pub mod premises;
+#[cfg(test)]
+mod strict_tests;
 
 pub(crate) mod reference;
 /// Rules as statements: `dialog.rule/*` vocabulary and install-by-assert.
