@@ -930,10 +930,15 @@ impl Evaluation<'_> {
                         "{call} says `{label}:`, which the query {name} has no field of"
                     )));
                 };
-                // An optional parameter the answer has absent leaves the
-                // caller's variable absent too.
+                // An optional parameter the answer has absent leaves a
+                // variable of the caller's not yet bound absent too; a
+                // value the caller says, or has bound, equals no absent.
                 if matches!(value, Syntax::Variable(variable) if !answer.contains_key(variable)) {
-                    continue;
+                    match term {
+                        Syntax::Blank => continue,
+                        Syntax::Variable(variable) if !joined.contains_key(variable) => continue,
+                        _ => continue 'answers,
+                    }
                 }
                 if !unify(term, &fill(value, answer), &mut joined) {
                     continue 'answers;
