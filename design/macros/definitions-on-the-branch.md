@@ -349,6 +349,101 @@ maintainer allows this session to push.
    query or a view are one entity; the description never changes it;
    another signature is another entity; variables are named apart from
    their spelling; `(= ?v :c)` and the head constant are one entity.
+
+   *Built, 2026-12-02,* on `definitions/1-canonical` (off `242d65b13`,
+   with the labelling commits). `Definition::of(form)` takes the parsed
+   `(concept …)` or `(query …)` form, not the expander's output, so it
+   holds nothing the notation worker's rework of `expand.rs` changes.
+   What is hashed is the kind and the canonical form, normalized as a
+   stored rule's is (§14, "Labels"). Of a rule's steps
+   (`dialog-query/src/rule/canonical.rs`):
+   - *variables labelled by colour refinement and individualisation:*
+     applied, through `canonical::labelling`, the same function;
+   - *the head's fields re-keyed:* applied. Each head label is made
+     `#0`, `#1` and on in the order of the encoding of what it holds, and
+     the same map is applied wherever the definition asks for itself.
+     The labelling sees a head label as a place that says nothing apart.
+     Kept as written: `is:`, what a query answers, and `display:`, which
+     renderer a view is for (`view/policy.rs`, `display_of`), since the
+     notation reads both;
+   - *premises sorted by encoding:* applied to a concept's lines and a
+     query's conditions; a struct's entries are ordered by key;
+   - *descriptions dropped:* the description is a comment, never in the
+     form;
+   - *a premise's concept fields re-keyed by what they read (`#i` by
+     descriptor):* not applied. A call `(todo ?t title: ?x)` is hashed
+     with its name and its labels, since which line `title:` reads is
+     known only once `todo` is resolved (piece 3);
+   - *a once-used variable made a blank:* not applied. The notation
+     writes `_` for that, and making `?x` used once equal to `_` needs
+     to know that no head or caller reads it: piece 3 at the earliest.
+
+   Beyond a rule's steps: the definition's own name is `@` in its head
+   and wherever it asks for the binding it is (the same name, as many
+   items, the same labels as written, and the head's constant at each
+   label that holds one), so one definition under two names is one
+   entity; and a keyed line's key, written in the attribute's name
+   (`xyz.nb/?k`), is lifted into a variable so the labelling sees it.
+
+   The labelling had a fault this found. Refinement hashed an atom's
+   neighbours in slot order, and slots under one key are ordered by their
+   names, so atoms that repeat a key (the head's labels here, a struct's
+   entries of one shape) were labelled by their spelling. A rule's atoms
+   never repeat a key. The fix sorts only within a key, so no stored
+   rule's identity changes. It is on the labelling branch, test first.
+
+   Known limit: where one variable or constant stands under two head
+   labels and the definition asks for itself with something else under
+   one of them, which label is `#0` follows the labels' spelling.
+
+   A name the definition asks for, other than its own, is hashed as the
+   name. Piece 3 resolves it, which changes every entity a document
+   makes that asks for another name. Nothing is stored before piece 2,
+   and piece 2 is on the feature branch only, so no replica holds these
+   entities; this is said here so piece 3 does not take it for a
+   migration. Nineteen tests in `rust/dialog-notation/tests/canonical.rs`.
+
+   *Not built: `(= ?v :c)` equals the head constant.* The test, kept out
+   of the tree by the maintainer's word, so it is neither failing nor
+   ignored there:
+
+   ```rust
+   /// A body equality on a head variable says what a head constant
+   /// says: one query, one entity.
+   #[dialog_common::test]
+   fn it_makes_one_entity_of_a_head_constant_and_a_body_equality() -> Result<()> {
+       let constant = "(query (open ?t is: ?x display: :tui)
+           (todo ?t title: ?x done: false))";
+       let equality = "(query (open ?t is: ?x display: ?d)
+           (todo ?t title: ?x done: false)
+           (= ?d :tui))";
+       assert_eq!(entity(constant)?, entity(equality)?);
+       Ok(())
+   }
+   ```
+
+   It fails today: the canonical form is syntactic, and `(= ?d :tui)`
+   is a condition beside a head variable. To pass, the canonical form
+   substitutes the constant for the variable and drops the condition,
+   and that is sound only when:
+   - `=` is the built-in equality, not a name the document or the stack
+     binds, which piece 1 cannot know (piece 3 can);
+   - the other side is a constant, not a variable bound elsewhere;
+   - the variable is not compared twice, `(= ?d :tui) (= ?d :web)`,
+     which is a query with no answer and must not become either
+     constant.
+
+   The same substitution decides the signature (§10), since a binding
+   is keyed by its head constants: the two spellings must be bound
+   under one key, or the second supersedes nothing and stands beside
+   the first. So it belongs where the signature is computed, piece 2 at
+   the earliest, with the resolution of `=` from piece 3. Open: whether
+   a body equality on a field the head writes as a variable is
+   canonically a head constant at all when the query is called with a
+   variable there; under the decided model a call names a signature, so
+   a call `(open ?t is: ?x display: ?any)` asks for another binding
+   than `display: :tui`, and the two spellings answer it differently
+   until they are one.
 2. **Writing a definition.** `Step::Define` from `check` for each concept
    and query form; `apply` writes the definition, the source map and the
    binding in the document's commit; a compiled rule's source map lists
