@@ -46,17 +46,19 @@ fn named(classes: &[Vec<String>]) -> Result<BTreeMap<String, String>, Infallible
         .collect())
 }
 
-/// `atoms` under `names`, each atom its shape and its renamed slots,
-/// the atoms sorted, so the order they were given in says nothing.
+/// `atoms` under `names`, each atom its shape and its renamed slots in
+/// order, the atoms sorted, so the order they were given in says nothing.
 fn spelled(atoms: &[Atom], names: &BTreeMap<String, String>) -> Vec<String> {
     let mut spelled: Vec<String> = atoms
         .iter()
         .map(|atom| {
-            let slots: Vec<String> = atom
+            // Sorted renamed: slots under one key are in no order.
+            let mut slots: Vec<String> = atom
                 .slots
                 .iter()
                 .map(|(key, name)| format!("{key}={}", names.get(name).unwrap_or(name)))
                 .collect();
+            slots.sort();
             format!(
                 "{}({})",
                 String::from_utf8_lossy(&atom.shape),
@@ -208,7 +210,10 @@ fn it_names_variables_under_one_key_apart_from_their_spelling() {
         atom("line", &[("key", "k"), ("of", "n"), ("is", "b")]),
     ];
     let other = [
-        atom("head", &[("this", "book"), ("field", "item"), ("field", "at")]),
+        atom(
+            "head",
+            &[("this", "book"), ("field", "item"), ("field", "at")],
+        ),
         atom("line", &[("key", "at"), ("of", "book"), ("is", "item")]),
     ];
     assert_eq!(canonical(&one), canonical(&other));
