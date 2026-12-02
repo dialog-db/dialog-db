@@ -1404,10 +1404,12 @@ impl ConceptQuery {
     /// The estimate of this concept read with its entity and every field
     /// free, when one of its fields takes a range that a comparison of the
     /// surrounding rule proved, as [`bounds`](Self::bounds) admits it at
-    /// evaluation: that field's scan reads the range, and each other field
-    /// is looked up for each entity it finds. Without it, the concept costs
-    /// as a scan of a whole attribute, the same as a concept of the same
-    /// shape that nothing narrows, and the planner would order the two by
+    /// evaluation: a field's scan by a range of its value, or a collection's
+    /// by a range of its key ([`key_bound`](Self::key_bound)). That field's
+    /// scan reads the range, and each other field is looked up for each
+    /// entity it finds. Without it, the concept costs as a scan of a whole
+    /// attribute, or a collection as a scan of its whole domain, and the
+    /// planner would order it after a concept that nothing narrows, or by
     /// the order the rule lists them in.
     ///
     /// `None` when the entity or a field is bound, where
@@ -1424,10 +1426,13 @@ impl ConceptQuery {
         if bound("this") || self.predicate.with().iter().any(|(name, _)| bound(name)) {
             return None;
         }
+        let unbound = Match::new();
         let (lead, _) = self.predicate.with().iter().find(|(name, field)| {
-            self.terms
-                .get(name)
-                .is_some_and(|term| takes_bound(field, term, proved))
+            self.key_bound(name, field, &unbound, proved).is_some()
+                || self
+                    .terms
+                    .get(name)
+                    .is_some_and(|term| takes_bound(field, term, proved))
         })?;
         let mut total = CONCEPT_OVERHEAD + RANGE_SCAN_COST;
         for (name, field) in self.predicate.with().iter() {
