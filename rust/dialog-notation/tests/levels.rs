@@ -328,12 +328,6 @@ async fn it_frames_a_view_never_polled_for_patches() -> Result<()> {
 /// the frame is not refused: a concurrent edit never blanks the page.
 #[dialog_common::test]
 async fn it_shows_the_block_a_concurrently_written_position_elects() -> Result<()> {
-    const ORDER: &str = r#"
-        (concept (notebook/blocks ?n key: ?k block: ?b)
-          (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
-        (query (notebook/order-item ?n is: {?k ?item})
-          (notebook/blocks ?n key: ?k block: ?b)
-          (view ?item [:span {:data-block ?b :data-key ?k}]))"#;
     let (mut here, mut there) = Notebook::open_two().await?;
     write(&mut here, &concepts(ORDER)?).await?;
     write(&mut there, &concepts(ORDER)?).await?;
@@ -482,6 +476,127 @@ async fn it_draws_a_view_called_for_another_entity_as_another_row() -> Result<()
         "{:?}",
         &receiver.log.lines()[before..]
     );
+    Ok(())
+}
+
+/// A notebook's blocks, each at a position of its order.
+const ORDER: &str = r#"
+    (concept (notebook/blocks ?n key: ?k block: ?b)
+      (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
+    (query (notebook/order-item ?n is: {?k ?item})
+      (notebook/blocks ?n key: ?k block: ?b)
+      (view ?item [:span {:data-block ?b :data-key ?k}]))"#;
+
+/// What `notebook` shows of the order, after it polls.
+async fn order_shown(notebook: &Notebook) -> Result<String> {
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!(
+            "{ORDER}\n(select (notebook/order-item ?n is: ?item))"
+        ))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    receiver.step(&mut watched, notebook).await
+}
+
+/// `into` pulls `from`.
+async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
+    into.branch
+        .set_upstream(&from.branch)
+        .perform(&into.operator)
+        .await?;
+    into.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&into.operator)
+        .await?;
+    Ok(())
+}
+
+/// How two replicas, each holding its own block at `N1`, take each
+/// other's.
+#[derive(Clone, Copy, Debug)]
+enum Sync {
+    /// `here` pulls `there`, then `there` pulls the merge.
+    HereFirst,
+    /// `there` pulls `here`, then `here` pulls the merge.
+    ThereFirst,
+    /// Each pulls the other's own commit, so each merges on its own: a
+    /// third branch keeps `here`'s commit for `there` to pull.
+    Apart,
+}
+
+/// Two replicas each put a different block at `N1`, then take each
+/// other's as `sync` says: what each then shows.
+async fn both_pulled(sync: Sync) -> Result<(String, String)> {
+    let [here, there, kept] =
+        <[Notebook; 3]>::try_from(Notebook::open_branches(&["here", "there", "kept"]).await?)
+            .map_err(|_| anyhow::anyhow!("three branches"))?;
+    let (mut here, mut there, mut kept) = (here, there, kept);
+    write(&mut here, &concepts(ORDER)?).await?;
+    write(&mut there, &concepts(ORDER)?).await?;
+    write(
+        &mut here,
+        r#"(assert (notebook/blocks nb:1 key: "N1" block: block:a))"#,
+    )
+    .await?;
+    write(
+        &mut there,
+        r#"(assert (notebook/blocks nb:1 key: "N1" block: block:b))"#,
+    )
+    .await?;
+    match sync {
+        Sync::HereFirst => {
+            pull(&mut here, &there).await?;
+            pull(&mut there, &here).await?;
+        }
+        Sync::ThereFirst => {
+            pull(&mut there, &here).await?;
+            pull(&mut here, &there).await?;
+        }
+        Sync::Apart => {
+            pull(&mut kept, &here).await?;
+            pull(&mut here, &there).await?;
+            pull(&mut there, &kept).await?;
+            // Two merges, each its own replica's.
+            anyhow::ensure!(
+                here.branch.revision() != there.branch.revision(),
+                "each replica merged on its own"
+            );
+        }
+    }
+    let shown = (order_shown(&here).await?, order_shown(&there).await?);
+    // Read after the view: the concept read at many is written to the
+    // branch.
+    for replica in [&mut here, &mut there] {
+        let (held, _) = replica
+            .submit(
+                "(concept (notebook/claims ?n key: ?k block: ?b)
+                   (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+                 (select (notebook/claims nb:1 key: ?k block: ?b))",
+            )
+            .await?;
+        anyhow::ensure!(held.len() == 2, "both claims held ({sync:?}): {held:?}");
+    }
+    Ok(shown)
+}
+
+/// Two replicas each put a different block at one position and take
+/// each other's, one after the other in either order or each merging on
+/// its own: both show the same one block, and the other is in no row of
+/// the notebook's order. The block that lost is silently absent from the
+/// notebook: no row says a second block was put at `N1`.
+#[dialog_common::test]
+async fn it_shows_one_block_on_both_replicas_once_each_pulls_the_other() -> Result<()> {
+    for sync in [Sync::HereFirst, Sync::ThereFirst, Sync::Apart] {
+        let (here, there) = both_pulled(sync).await?;
+        assert_eq!(here, there, "both replicas show one block ({sync:?})");
+        assert_eq!(here.lines().count(), 1, "one row ({sync:?}): {here}");
+        assert!(
+            here.contains("block:a") ^ here.contains("block:b"),
+            "one block shown, the other absent ({sync:?}): {here}"
+        );
+    }
     Ok(())
 }
 
