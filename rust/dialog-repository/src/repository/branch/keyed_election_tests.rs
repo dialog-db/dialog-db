@@ -32,6 +32,7 @@ use dialog_corpus::{Entity, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
+use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{ConceptConclusion, ConceptQuery};
 use serde_json::{Value as Json, json};
 
@@ -279,17 +280,15 @@ fn stray_rule() -> Result<dialog_query::DeductiveRule> {
             "where": { "this": var("notebook"), "block": { "the": var(key), "is": var("this") } }
         })
     };
-    Ok(
-        serde_json::from_value::<dialog_query::rule::DeductiveRuleDescriptor>(json!({
-            "deduce": stray(),
-            "when": [
-                holds("first"),
-                holds("at"),
-                { "assert": "<", "where": { "of": var("first"), "with": var("at") } }
-            ]
-        }))?
-        .compile()?,
-    )
+    Ok(serde_json::from_value::<DeductiveRuleDescriptor>(json!({
+        "deduce": stray(),
+        "when": [
+            holds("first"),
+            holds("at"),
+            { "assert": "<", "where": { "of": var("first"), "with": var("at") } }
+        ]
+    }))?
+    .compile()?)
 }
 
 fn stray() -> Json {
