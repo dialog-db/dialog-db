@@ -255,3 +255,57 @@ async fn it_refuses_a_name_that_is_not_one() -> Result<()> {
     );
     Ok(())
 }
+
+/// A refresh draws only when the branch moved since the last draw: the
+/// first draws a snapshot, the next draws nothing, and a refresh after a
+/// commit draws it.
+#[dialog_common::test]
+async fn it_draws_again_once_its_branch_moves() -> Result<()> {
+    let (here, mut there) = branches().await?;
+    let mut element = ViewElement::connect(
+        &library()?,
+        &attributes(Some("there")),
+        &opener(&here, &there),
+        StringHost::default(),
+    )?;
+    assert!(element.refresh(&there.operator).await?, "a first draw");
+    assert!(
+        !element.refresh(&there.operator).await?,
+        "nothing moved, nothing drawn"
+    );
+    let (_, diagnostics) = there
+        .submit(r#"(assert (note note:1 text: "moved"))"#)
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(element.refresh(&there.operator).await?, "the branch moved");
+    assert_eq!(element.host().html(), "<p>moved</p>");
+    Ok(())
+}
+
+/// Following the branch refreshes at each tick the embedder gives, and
+/// stops when the ticks do.
+#[dialog_common::test]
+async fn it_follows_its_branch_until_the_ticks_stop() -> Result<()> {
+    let (here, mut there) = branches().await?;
+    let mut element = ViewElement::connect(
+        &library()?,
+        &attributes(Some("there")),
+        &opener(&here, &there),
+        StringHost::default(),
+    )?;
+    let (_, diagnostics) = there
+        .submit(r#"(assert (note note:1 text: "followed"))"#)
+        .await?;
+    anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
+    let mut ticks = 0;
+    let drawn = element
+        .follow(&there.operator, || {
+            ticks += 1;
+            std::future::ready(ticks <= 3)
+        })
+        .await?;
+    assert_eq!(ticks, 4, "three ticks, and the one that stopped it");
+    assert_eq!(drawn, 1, "drawn once: the branch did not move again");
+    assert_eq!(element.host().html(), "<p>followed</p>");
+    Ok(())
+}

@@ -203,8 +203,23 @@ fn name(text: &str) -> Result<&str, ElementError> {
     }
 }
 
+/// Where a branch stands: its revision and its overlay's. A refresh draws
+/// when either moved.
+type Stamp = (
+    Option<dialog_corpus::Revision>,
+    dialog_repository::EphemeralRevision,
+);
+
+fn stamp(branch: &Branch) -> Stamp {
+    (branch.revision(), branch.overlay().revision())
+}
+
 /// A view kept on a branch and drawn under one element.
 struct Mounted<H: HtmlHost> {
+    /// The branch it is kept on, to tell whether it moved.
+    branch: Branch,
+    /// Where the branch stood at the last draw, `None` before the first.
+    drawn: Option<Stamp>,
     watched: Watched,
     /// Dropped with this struct, and so with `watched`: what
     /// [`ViewElement::subscription`] hands a weak handle to. It is a
@@ -264,11 +279,13 @@ impl<H: HtmlHost> ViewElement<H> {
             })?;
         let plan = library.plan(view)?;
         let places = Places::of(&plan)?;
-        let mut watched = Live::new(branch).watch(plan, entity)?;
+        let mut watched = Live::new(branch.clone()).watch(plan, entity)?;
         let mount = Mount::new(watched.chains()?.to_vec())?;
         let html = HtmlMount::new(host, places)?;
         Ok(Self {
             held: Held::Mounted(Box::new(Mounted {
+                branch,
+                drawn: None,
                 watched,
                 alive: Arc::new(()),
                 mount,
@@ -307,10 +324,46 @@ impl<H: HtmlHost> ViewElement<H> {
         let Held::Mounted(mounted) = &mut self.held else {
             return Ok(());
         };
+        let now = stamp(&mounted.branch);
         let frame = mounted.watched.frame(env).await?;
         let edits = mounted.mount.apply(frame)?;
         mounted.html.apply(&edits)?;
+        mounted.drawn = Some(now);
         Ok(())
+    }
+
+    /// Draw if the branch moved since the last draw, or nothing has been
+    /// drawn: whether it drew. Nothing tells a page that a branch moved,
+    /// so a page calls this on a tick of its own; a tick on which the
+    /// branch stood still costs a comparison.
+    pub async fn refresh<E: Reader>(&mut self, env: &E) -> Result<bool, ElementError> {
+        let Held::Mounted(mounted) = &self.held else {
+            return Ok(false);
+        };
+        if mounted.drawn.as_ref() == Some(&stamp(&mounted.branch)) {
+            return Ok(false);
+        }
+        self.update(env).await?;
+        Ok(true)
+    }
+
+    /// Refresh at each tick `tick` gives, until it gives `false`: how many
+    /// ticks drew. The page's scheduler is the tick, a timer or an
+    /// animation frame; an error ends it, and the element is then
+    /// disconnected and connected again.
+    pub async fn follow<E, T, F>(&mut self, env: &E, mut tick: T) -> Result<usize, ElementError>
+    where
+        E: Reader,
+        T: FnMut() -> F,
+        F: std::future::Future<Output = bool>,
+    {
+        let mut drawn = 0;
+        while tick().await {
+            if self.refresh(env).await? {
+                drawn += 1;
+            }
+        }
+        Ok(drawn)
     }
 
     /// The host it draws on.
