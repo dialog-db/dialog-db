@@ -37,14 +37,23 @@ A chat page shows 50 messages of a channel that has 10,000.
 (rule (assert (chat/window ?p from: ?lo to: ?hi))
   (chat/scroll page: ?p from: ?lo to: ?hi))
 
-; 4. One standing query reads the window and the entries between its
-;    bounds. It is written once and never re-asked.
-(query (chat/line ?m page: ?p is: {?k ?line})
+; 4. The data of the window, with no markup: which entries of the open
+;    channel's log a page shows. This is the only place that reads the
+;    window, and the only place whose scan the bounds narrow. Anything
+;    can read it: a view, a count, a terminal renderer, a test.
+(rule (chat/shown ?p key: ?k message: ?m)
   (chat/page ?p channel: ?c)
   (chat/window ?p from: ?lo to: ?hi)
   (chat/log ?c key: ?k message: ?m)
   (<= ?lo : ?k)
-  (< ?k : ?hi)
+  (< ?k : ?hi))
+
+; 4b. The view of one shown message. It reads the data above and the
+;     message, and knows nothing of bounds. Its head carries the key
+;     because today a collected view stands in the order of its own
+;     head (see "Not agreed yet", 7).
+(query (chat/line ?m page: ?p is: {?k ?line})
+  (chat/shown ?p key: ?k message: ?m)
   (chat/message ?m author: ?a text: ?x ...)
   (chat/person ?a name: ?name)
   (view ?line [:li {:data-key ?k} [:span ?name] [:span ?x]]))
@@ -98,7 +107,8 @@ What happens on a scroll:
 | 7 | No custom web component draws the list; the notation's own views do. A limit or "N after k" is sound in a query because a query is terminal. | maintainer, 2026-11-26 (spike's brief; "queries are effectively views because they are terminal points therefor non monotone stuff was ok there") |
 | 8 | The acceptance is `chat.clj`: sapling's chat with threads, paging and scrolling. | maintainer, 2026-12-01: "chat.clj should basically recreate saplings chat demo with threads and paging and scrolling" |
 | 9 | An event is bound inline in the template. The options map's key for the command is `:assert`. The event key is `:onscroll`, `:onclick`: the event's name after `on`, accepted only with a binding form as its value. | maintainer, 2026-12-02: "inline version reads better to me", "I don't like :post though if anything I'd call it :assert", "I don't get why it has to be :on-click vs :onclick policy does not has to just refuse anything there but rather only support form we define" (the last is a lean, not yet a final word) |
-| 10 | Not wanted: one live query per segment with constant bounds as the target shape; a row number or offset; layout state (pixels) in the session. | claims.md (maintainer, week of 2026-11-23); paginated-views.md |
+| 10 | The data of the window (which messages are shown) is separate from the view that draws them. | maintainer, 2026-12-02: "it would be nice to separate data of chat massegase in the window from the view" |
+| 11 | Not wanted: one live query per segment with constant bounds as the target shape; a row number or offset; layout state (pixels) in the session. | claims.md (maintainer, week of 2026-11-23); paginated-views.md |
 
 ## Where the build stands against it (2026-12-02)
 
@@ -111,7 +121,8 @@ What happens on a scroll:
 | 6 | built (keyed collections on main; the key range is #950) | #950 |
 | 8 | 🔴 the fixture has no threads; its header says sapling's chat has none | `chat.clj` header |
 | 9 | not built in this spelling. The fixture writes `:on/scroll` and reads the page from `.currentTarget.dataset.page`; the sketch reads it from the row (`?p`). The post in the fixture also carries a nonce, an author and a time from `.detail`, which the sketch leaves out | `chat.clj` |
-| 10 | the fixture also carries the segment form as "form (b)", for comparison only | `chat.clj` |
+| 10 | not built: the fixture's `chat/line` reads the window and draws in one query | `chat.clj` |
+| 11 | the fixture also carries the segment form as "form (b)", for comparison only | `chat.clj` |
 
 ## Not agreed yet
 
@@ -145,3 +156,16 @@ Each is open. None blocks statement 3.
    this sketch is reopened.
 6. **Threads.** What a thread is in the data (a keyed collection of the
    parent message?) and whether it has a window of its own.
+7. **A message's view that does not know the window at all.** With the
+   data separate, `chat/line` could be `(chat/line ?m is: ?line)`, the
+   same view wherever a message is drawn, and the page would say the
+   order: "these children stand in the order of `?k`, which I bind".
+   The notation has no form for that (paginated-views.md, row 6), so
+   the sketch's `chat/line` still names the page and the key.
+8. **Whether the bounds narrow through the rule.** Hypothesis: the
+   comparisons sit in `chat/shown`'s own body beside the window premise
+   that binds them, so the run-time bound applies inside the rule, and a
+   reader of `chat/shown` with the page bound reads a window's worth.
+   Confirmed by the fixture written this way reading the same rows as
+   the one-query form; refuted if a rule between the view and the log
+   makes a poll or a move read the whole log.
