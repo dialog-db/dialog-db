@@ -214,8 +214,8 @@ pub fn column(name: &str) -> String {
 
 /// The query of the rows of `layer` of `plan`, for `entity` where it is
 /// given: the premises the layer's query compiled to
-/// ([`Query::premised`](crate::Query::premised)), and each of its columns
-/// bound under its [`column`] name, from the variable the premises bind
+/// (`Query::premised`), and each of its columns
+/// bound under its [`column()`] name, from the variable the premises bind
 /// it as. A column they do not bind is refused.
 pub fn level_query(
     plan: &Plan,
@@ -287,7 +287,7 @@ pub fn level_query(
 }
 
 /// The fields a level at `depth` of `levels` groups by: the keys of its
-/// place and of every place above it, each once, by their [`column`]
+/// place and of every place above it, each once, by their [`column()`]
 /// names.
 pub fn grouped(levels: &[Level], depth: usize) -> Vec<String> {
     let mut fields: Vec<String> = Vec::new();
