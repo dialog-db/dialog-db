@@ -612,3 +612,8 @@ not stopped, because nothing runs it: it answers only when asked, and it
 is asked by name. So nothing has to be skipped or retracted for a query
 that lost its name; it stays findable by its entity, and a stored caller
 that inlined it keeps it (section 10).
+He added: "Still around but they don't do anything unless selected or
+subscribed to". So a query whose name moved is still there and still
+answers a select or a subscription that reaches it (by its entity, or a
+subscription opened before the name moved); it only costs nothing while
+nobody asks.
