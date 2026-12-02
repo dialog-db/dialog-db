@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A poll of a subscription whose rows share one entity compares them in linear time
 
+[#951](https://github.com/dialog-db/dialog-db/pull/951).
+
 A poll compares the rows it derived with the rows it kept, one entity's
 rows at a time, and asked of each row whether the other side held one
 equal to it by scanning that side. When the rows spread over entities
@@ -42,7 +44,6 @@ What this changes for you:
 
 Why: saying that one block was added to a notebook should cost a poll
 its blocks, not their square.
-
 
 ### A comparison of a keyed collection's key with a constant reads only the entries in its range
 
