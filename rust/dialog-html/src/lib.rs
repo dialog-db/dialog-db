@@ -25,13 +25,34 @@
 //!
 //! # What the page must not load
 //!
-//! The policy refuses an attribute by its name's shape, so no script
-//! library's directive syntax (`hx-get`, `x-data`, `v-on:click`,
-//! `@click`) reaches a page. It cannot refuse a `data-…` name, which
-//! views write for data. Do not load a library that reads `data-`
-//! attributes as code (htmx, which reads `data-hx-…`; Knockout, which
-//! reads `data-bind`) on a page that mounts views: a row's values written
-//! into such an attribute would run.
+//! The policy assumes the page loads no library that reads attributes as
+//! code. Refusing names is not a boundary against one: such a library
+//! runs a value, or makes a request with the person's credentials, from
+//! any attribute its convention names, and those conventions are open.
+//!
+//! What [`Html`] does with the names such libraries read:
+//! - **Refused by its shape:**
+//!   - a hyphenated name that is not `data-…`, `aria-…` or HTML's own:
+//!     htmx's `hx-get`, `hx-post`, `hx-vals`, `hx-on`; Alpine's
+//!     `x-data`, `x-init`, `x-bind`; Vue's `v-bind`; `ng-click`;
+//!   - any name with `:`, `@` or an empty segment: `hx-on:click`,
+//!     `@click`, `data-hx-on--click`.
+//! - **Refused as a handler:** a name whose first segment starts `on`,
+//!   or with a later segment `on` itself: `onclick`, Datastar's
+//!   `data-on-click`, htmx's `data-hx-on`.
+//! - **Taken:** every other `data-…` name, since views write data in
+//!   them, and that includes names libraries read as code:
+//!   - Datastar's `data-text`, `data-show`, `data-bind`, `data-signals`,
+//!     `data-effect`, `data-computed`;
+//!   - htmx's `data-hx-get`, `data-hx-vals`;
+//!   - Alpine's `data-x-data`;
+//!   - Knockout's `data-bind`.
+//!
+//!   A row's value written into one of them runs.
+//!
+//! So a page that mounts views loads none of these libraries. An
+//! embedder whose page does gives its analyzer a policy for `ui` that
+//! wraps [`Html`] and refuses that library's prefixes.
 
 use std::collections::{BTreeMap, BTreeSet};
 

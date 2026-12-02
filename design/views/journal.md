@@ -100,3 +100,28 @@ wrapper.
 current approach in direction. Step 4 is held until the engine
 worker's spike, `research/view-as-facts`, reports. Steps 3, 6a and 7
 survive either way.
+
+## 2026-12-02, Directing: tonk's constructs in notation views
+
+**Asked.** The coordinator asked which tonk-display constructs a
+hand-ported library view cannot say, with approaches for each and the
+boundary between the two systems ([tonk-constructs](tonk-constructs.md)).
+The tonk port worker supplied the census and templates.
+
+**Learned.**
+- Three constructs are one mechanism: another branch (17 views), a view
+  named by data (9) and the renderer's states (7). Together they are a
+  mount element.
+- `html:` (11) and static facets (7) are not blocked.
+- Optional fields (11) wait only on the notation declaring them; the
+  view path already carries absence.
+- `data-on-…` is Datastar's handler syntax. So the policy's refusal of
+  it is right, and only words that start with `on` (`data-online`) are
+  false positives.
+
+**Decided.** Nothing; each section lists what is the maintainer's.
+
+**Agenda.**
+- The tonk worker's answers: `data-on…` names; typed properties without
+  `html:`; booleans tested by presence.
+- The maintainer's choices in each section.

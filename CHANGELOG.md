@@ -379,8 +379,10 @@ What this changes for you:
   well as the attribute, unless the control (or an option's select) has
   the focus: what someone is typing stays until they leave it.
 - **An attribute's name is taken by its shape** (`Html`'s policy):
-  lowercase letters and digits joined by single hyphens; no segment
-  starting `on`; a hyphenated name only `data-…`, `aria-…` or
+  lowercase letters and digits joined by single hyphens; not a handler,
+  a first segment starting `on` or a later segment `on` itself
+  (`onclick`, Datastar's `data-on-click`, htmx's `data-hx-on`), where
+  `data-online` is taken; a hyphenated name only `data-…`, `aria-…` or
   `accept-charset`. `hx-get`, `x-data`, `x-init`, `v-bind`, `ng-click`,
   `hx-on--click`, an uppercase or namespaced name are refused as
   `Error::Unsafe`, whatever the value. A library that reads `data-…`
