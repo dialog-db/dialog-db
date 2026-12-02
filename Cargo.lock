@@ -2272,6 +2272,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dialog-view"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "dialog-common",
+ "dialog-corpus",
+ "dialog-html",
+ "dialog-notation",
+ "dialog-peer",
+ "dialog-repository",
+ "dialog-storage",
+ "thiserror 2.0.18",
+ "tokio",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "diatomic-waker"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -378,6 +378,12 @@ impl<H: HtmlHost> HtmlMount<H> {
         &mut self.host
     }
 
+    /// The host, the mount given up: what a disconnected element gives
+    /// back.
+    pub fn into_host(self) -> H {
+        self.host
+    }
+
     /// The repeat a row at `path` is of.
     fn repeat(&self, path: &[Step]) -> Result<&Repeat, HtmlError> {
         let step = path.last().ok_or_else(|| missing(path))?;
