@@ -319,6 +319,7 @@ impl Display for Equality {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corpus::Composite;
     use crate::corpus::Type as ValueType;
     use futures_util::TryStreamExt;
 
@@ -557,7 +558,7 @@ mod tests {
                 .try_collect()
                 .await?;
             assert_eq!(results.len(), 1, "{given:?}");
-            let expected = crate::corpus::Composite::map(built.iter().map(|(key, value)| {
+            let expected = Composite::map(built.iter().map(|(key, value)| {
                 (Value::String((*key).into()), Value::String((*value).into()))
             }))
             .expect("a map");
@@ -598,11 +599,8 @@ mod tests {
         candidate.bind(
             &Term::var("row"),
             Value::Composite(
-                crate::corpus::Composite::map([(
-                    Value::String("label".into()),
-                    Value::String("M1".into()),
-                )])
-                .expect("a map"),
+                Composite::map([(Value::String("label".into()), Value::String("M1".into()))])
+                    .expect("a map"),
             ),
         )?;
         let results: Vec<Match> = constraint.evaluate(candidate.seed()).try_collect().await?;

@@ -4,6 +4,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use crate::corpus::Composite;
 use crate::error::TypeError;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
@@ -376,7 +377,7 @@ async fn cards(rule: DeductiveRule) -> anyhow::Result<Vec<Value>> {
 }
 
 fn card(entries: &[(&str, &str)]) -> Value {
-    crate::corpus::Composite::map(
+    Composite::map(
         entries
             .iter()
             .map(|(key, value)| (Value::String((*key).into()), Value::String((*value).into()))),
