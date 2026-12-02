@@ -207,3 +207,48 @@ Option A and B or C are not exclusive: A works now, and the in-memory `Expander`
 - Whether `InductiveRule::decode` or `DeductiveRule::decode` treats an unknown head kind in `dialog.rule/source` as inert or as an error.
 - Whether tonk's analyzer ever stores or re-reads a view's template source beyond the `xyz.tonk.view/show` facts. I read only the builtin descriptor.
 - Which pull helper the dialog test suites use for two genuinely separate replicas. I found only the same-repository upstream pattern.
+
+## 9. Redefining a concept and the rules stored from it (decided 2026-12-02)
+
+From the maintainer, 2026-12-02, in a side discussion. Nothing in this
+section was checked against code when it was written; 4a is to be
+verified before anything is built on it.
+
+**Wording.** A stored rule is never recompiled. It stays as it is until
+it is retracted. What a redefinition produces is a different rule,
+asserted in its stead. (Sections above that say a rule is "re-lowered"
+mean this: a new rule from the new lowering, and the old one retracted.)
+
+**Orphans are accepted.**
+
+- Facts an inductive rule already wrote under the old attributes stay.
+  "That is expected." There is no migration step for them.
+- Rules left stale after a sync are acceptable: a dependent installed on
+  another replica, or two replicas redefining one concept differently.
+  "They can be retracted as needed." No automatic re-run of an update
+  after a pull is required. A retraction syncs like any other change.
+
+**Caveat: an orphaned rule is not inert.** It still reads the old
+attributes, whose facts stay, so it keeps concluding into the same head
+as the new rule until someone retracts it. This differs from #947, where
+the old-form rule derived nothing. So orphans have to be findable.
+
+**The design is three pieces, in this order.**
+
+a. A notation spelling to retract a rule. None is known to exist: the
+   only `retract` in the fixtures is a rule head that retracts facts.
+   Hypothesis to verify first: the engine has a path that retracts a
+   stored rule, and it removes the rule's `dialog.rule/reads` and
+   `dialog.rule/derives` index rows with it. Needed whatever happens to
+   b and c.
+b. An edge from a stored rule to the definitions it was lowered from,
+   kept in the source map beside the compiled form. With it, "the rules
+   lowered from a superseded definition" is one query.
+c. Update, in the style of Unison's: on redefining a concept, find the
+   dependents this replica can see, lower each again, and in one commit
+   retract the old rule and assert the new one. Not specified anywhere
+   yet.
+
+**Open, for the maintainer.** Is update (c) in scope for 0.7, or does
+the migration guide say "retract and reinstall the rules that use the
+concept"? (a) and (b) are wanted either way.
