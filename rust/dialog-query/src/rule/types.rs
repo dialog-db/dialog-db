@@ -385,17 +385,6 @@ impl TypeEnv {
         Ok(())
     }
 
-    /// Contribute a map or a list of terms standing in a slot
-    /// of kind `slot`. The pattern's type follows from its shape and
-    /// its leaves:
-    ///
-    /// - a value of the shape is a composite map or list, so the slot has
-    ///   to read that shape, and one that reads only text is a conflict;
-    /// - a leaf keeps the descriptor a term has: a variable written as
-    ///   text is text wherever else the rule mentions it, and one
-    ///   written with no type is any present value;
-    /// - a rest is a map and a run is a list, so each is checked against
-    ///   its corresponding composite shape.
     /// The variables a premise of `premises` binds in a slot whose
     /// content type admits `Nothing`: an optional attribute's value, or a
     /// concept's optional field.
@@ -424,6 +413,19 @@ impl TypeEnv {
         optional
     }
 
+    /// Contribute a map or a list of terms standing in a slot
+    /// of kind `slot`. The pattern's type follows from its shape and
+    /// its leaves:
+    ///
+    /// - a value of the shape is a composite map or list, so the slot has
+    ///   to read that shape, and one that reads only text is a conflict;
+    /// - a leaf keeps the descriptor a term has: a variable written as
+    ///   text is text wherever else the rule mentions it, and one
+    ///   written with no type is any present value, or, as a member of
+    ///   a map whose variable a premise declares `optional`, any value
+    ///   or none;
+    /// - a rest is a map and a run is a list, so each is checked against
+    ///   its corresponding composite shape.
     fn infer_shape(
         ctx: &mut Context,
         pattern: &Pattern,
