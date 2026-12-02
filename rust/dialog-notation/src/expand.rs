@@ -2521,6 +2521,18 @@ impl Expander {
             primitive.extend(rules);
             return Ok(());
         }
+        // `(retract rule:…)`, a stored rule's entity alone: the rule
+        // stored under it is retracted where the document is applied.
+        // The spelling is provisional
+        // (`design/macros/definitions-on-the-branch.md`, section 10).
+        if tree.applies() == Some("retract")
+            && let Some(operand) = tree.operand()
+            && operand.terms.is_empty()
+            && let [entity @ Syntax::Constant(Value::Entity(_))] = operand.items.as_slice()
+        {
+            primitive.push(apply(crate::compile::UNRULED, vec![entity.clone()]));
+            return Ok(());
+        }
         let mut choices = Vec::new();
         loop {
             self.choices = choices;

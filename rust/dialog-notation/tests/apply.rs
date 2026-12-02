@@ -306,6 +306,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                     Did::LeftOut(left_out) => format!("left out {}", left_out.len()),
                     Did::Asked => "asked".into(),
                     Did::Repeats(earlier) => format!("same as {earlier}"),
+                    Did::Uninstalled(rule) => format!("uninstalled {rule}"),
                 })
                 .collect();
             format!(

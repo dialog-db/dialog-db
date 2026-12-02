@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A stored rule is retracted by its entity
+
+`design/macros/definitions-on-the-branch.md`, section 10, piece 0. A
+rule installed on a branch could not be taken off it from a document.
+`(retract rule:<hash>)` now retracts the rule stored under that entity:
+every `dialog.rule/*` fact it is stored as (its `source` body, its
+`conclusion` or `induces`, and its `reads`, `derives` or `on` index
+rows), each as stored. The spelling is provisional.
+
+What this changes for you:
+
+- A deductive rule retracted derives nothing, and an inductive one fires
+  no more, from the next commit, and on a branch that pulls the
+  retraction. What an inductive rule wrote stays.
+- A rule whose body is stored in an earlier format is retracted whole.
+  Retracting the rule through the engine, which encodes it again, leaves
+  such a body behind.
+- An entity no rule is stored under is refused as the new
+  `ApplyError::NotARule`, and nothing of the document is written.
+- A form's report says `Did::Uninstalled(entity)`.
+- `Step::Unrule(Entity)` is a new step.
+
+Why: a rule left by a superseded definition keeps concluding until it is
+retracted, so a rule has to be retractable by the entity it is stored
+under.
+
 ### A definition's equalities close into its head
 
 The maintainer's decision of 2026-12-02. A head parameter that the body

@@ -56,6 +56,10 @@ dialog-storage = { workspace = true }
 dialog-repository = { workspace = true, features = ["helpers"] }
 anyhow = { workspace = true }
 futures-util = { workspace = true }
+# A rule's body restamped in an earlier format, as a release before
+# this one stored it (`tests/retract_rule.rs`).
+ipld-core = { workspace = true }
+serde_ipld_dagcbor = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros", "rt"] }
 wasm-bindgen-test = { workspace = true }
 
