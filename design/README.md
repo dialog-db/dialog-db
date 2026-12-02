@@ -77,6 +77,11 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   **Designing.** Per-level changes from a nested fold, a
   renderer-neutral mount layer of key-path edits, and appliers per
   target, decided 2026-11-30; the [plan](views/plan.md) is unbuilt.
+- [A view cannot show a maintained count beside another repeat](view-counts.md):
+  **Directing.** The engine can keep the count, but a view frame has no
+  general way to put one fold's scalar into a row owned by another
+  fold. Three directions and their renderer and maintenance costs are
+  laid out for the maintainer to choose.
 - [Macros as rules](macros.md): **Designing.** A slim set of primitive forms (`rule`, two
   kinds of application, the write relations) and every other form a macro
   that is a rule. The [core forms](macros/primitive.md) are defined and
