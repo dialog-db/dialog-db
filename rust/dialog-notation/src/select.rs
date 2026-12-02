@@ -709,7 +709,7 @@ impl Selection {
             .called(&self.call, &Row::new())?
             .iter()
             .map(|row| fill(&self.call, row, &absent))
-            .collect();
+            .collect::<Result<_, _>>()?;
         answers.sort_by(order);
         answers.dedup();
         Ok(answers)
@@ -849,24 +849,33 @@ impl Evaluation<'_> {
 
     /// The answers of the query `name` whose entity is `entity`, by an
     /// index made once.
-    fn answers_of(&mut self, key: &(String, usize), head: &Syntax, entity: &Syntax) -> Vec<usize> {
-        let answers = self.done.get(key).map(Vec::as_slice).unwrap_or_default();
-        let index = self.indexed.entry(key.clone()).or_insert_with(|| {
+    fn answers_of(
+        &mut self,
+        key: &(String, usize),
+        head: &Syntax,
+        entity: &Syntax,
+    ) -> Result<Vec<usize>, Error> {
+        if !self.indexed.contains_key(key) {
+            let answers = self.done.get(key).map(Vec::as_slice).unwrap_or_default();
             let mut index: HashMap<String, Vec<usize>> = HashMap::new();
             let own = head.operand().and_then(|operand| operand.items.first());
             for (at, answer) in answers.iter().enumerate() {
-                let value = own.map(|own| fill(own, answer, &BTreeSet::new()));
+                let value = own
+                    .map(|own| fill(own, answer, &BTreeSet::new()))
+                    .transpose()?;
                 index
                     .entry(keyed(std::iter::once(value.as_ref())))
                     .or_default()
                     .push(at);
             }
-            index
-        });
-        index
-            .get(&keyed(std::iter::once(Some(entity))))
+            self.indexed.insert(key.clone(), index);
+        }
+        Ok(self
+            .indexed
+            .get(key)
+            .and_then(|index| index.get(&keyed(std::iter::once(Some(entity)))))
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     /// The rows `row` extends to where `call` holds: one for each answer
@@ -923,7 +932,7 @@ impl Evaluation<'_> {
             _ => None,
         });
         let candidates: Vec<usize> = match (&bound, given.items.first()) {
-            (Some(entity), Some(Syntax::Variable(_))) => self.answers_of(&key, head, entity),
+            (Some(entity), Some(Syntax::Variable(_))) => self.answers_of(&key, head, entity)?,
             _ => (0..self.done.get(&key).map(Vec::len).unwrap_or_default()).collect(),
         };
         let answers = self.done.get(&key).map(Vec::as_slice).unwrap_or_default();
@@ -937,7 +946,7 @@ impl Evaluation<'_> {
                         "{call} names an entity, and the query {name} answers of none"
                     )));
                 };
-                if !unify(term, &fill(value, answer, &BTreeSet::new()), &mut joined) {
+                if !unify(term, &fill(value, answer, &BTreeSet::new())?, &mut joined) {
                     continue 'answers;
                 }
             }
@@ -957,7 +966,7 @@ impl Evaluation<'_> {
                         _ => continue 'answers,
                     }
                 }
-                if !unify(term, &fill(value, answer, &BTreeSet::new()), &mut joined) {
+                if !unify(term, &fill(value, answer, &BTreeSet::new())?, &mut joined) {
                     continue 'answers;
                 }
             }
@@ -1075,12 +1084,12 @@ impl Evaluation<'_> {
         for found in &matched {
             let entry = match &collect.item {
                 Syntax::Map(pair) => match pair.as_slice() {
-                    [(key, value)] => (fill(key, found, &absent), fill(value, found, &absent)),
+                    [(key, value)] => (fill(key, found, &absent)?, fill(value, found, &absent)?),
                     _ => return Err(malformed(&collect.item)),
                 },
                 member => (
                     Syntax::Reference(String::new()),
-                    fill(member, found, &absent),
+                    fill(member, found, &absent)?,
                 ),
             };
             entries.push(entry);
@@ -1182,35 +1191,49 @@ fn unify(pattern: &Syntax, value: &Syntax, row: &mut Row) -> bool {
 }
 
 /// A tree with each variable a row binds put in by what it is bound to.
-fn fill(tree: &Syntax, row: &Row, absent: &BTreeSet<String>) -> Syntax {
-    match tree {
-        Syntax::Variable(name) => row.get(name).cloned().unwrap_or_else(|| tree.clone()),
-        // A term whose variable is an optional column the row holds no
-        // value for is left out, as a select of a concept leaves out an
-        // absent field. Any other unbound term stays, unfilled.
+/// A term whose variable is an optional column the row holds no value
+/// for is left out, as a select of a concept leaves out an absent field.
+/// Any other variable the row does not bind is refused: an answer with a
+/// variable in it would say nothing true.
+fn fill(tree: &Syntax, row: &Row, absent: &BTreeSet<String>) -> Result<Syntax, Error> {
+    Ok(match tree {
+        Syntax::Variable(name) => row.get(name).cloned().ok_or_else(|| {
+            Error::Refused(format!(
+                "an answer leaves ?{name} unbound, which no optional field binds"
+            ))
+        })?,
         Syntax::Application(operator, operand) => Syntax::Application(
-            Box::new(fill(operator, row, absent)),
+            Box::new(fill(operator, row, absent)?),
             Parameters {
-                items: operand.items.iter().map(|item| fill(item, row, absent)).collect(),
+                items: operand
+                    .items
+                    .iter()
+                    .map(|item| fill(item, row, absent))
+                    .collect::<Result<_, _>>()?,
                 terms: operand
                     .terms
                     .iter()
                     .filter(|(_, term)| {
                         !matches!(term, Syntax::Variable(name) if absent.contains(name) && !row.contains_key(name))
                     })
-                    .map(|(label, term)| (label.clone(), fill(term, row, absent)))
-                    .collect(),
+                    .map(|(label, term)| Ok((label.clone(), fill(term, row, absent)?)))
+                    .collect::<Result<_, Error>>()?,
             },
         ),
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
-                .map(|(key, value)| (fill(key, row, absent), fill(value, row, absent)))
-                .collect(),
+                .map(|(key, value)| Ok((fill(key, row, absent)?, fill(value, row, absent)?)))
+                .collect::<Result<_, Error>>()?,
         ),
-        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(|item| fill(item, row, absent)).collect()),
+        Syntax::Tuple(items) => Syntax::Tuple(
+            items
+                .iter()
+                .map(|item| fill(item, row, absent))
+                .collect::<Result<_, _>>()?,
+        ),
         other => other.clone(),
-    }
+    })
 }
 
 /// What `(is ?x shape)` binds `?x` to in `row`: a record, a function of
