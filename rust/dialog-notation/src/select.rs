@@ -163,6 +163,7 @@ struct Rows {
     columns: Vec<String>,
     /// The columns only optional fields bind: a row may have them
     /// absent.
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
     optional: BTreeSet<String>,
     /// Indices into [`Selection::queries`]; their rows are one union.
     runs: Vec<usize>,

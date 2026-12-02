@@ -1218,12 +1218,7 @@ impl Plan {
         let optional = self.optional(layer);
         let named: BTreeMap<String, Syntax> = optional
             .iter()
-            .map(|name| {
-                (
-                    name.clone(),
-                    Syntax::Variable(crate::view::lower::column_variable(name)),
-                )
-            })
+            .map(|name| (name.clone(), Syntax::Variable(column_variable(name))))
             .collect();
         let premises: Vec<Syntax> = at
             .conditions
@@ -1286,9 +1281,7 @@ impl Plan {
                                 crate::primitive::OPTIONAL
                             ))?)),
                             Parameters {
-                                items: vec![Syntax::Variable(crate::view::lower::column_variable(
-                                    name,
-                                ))],
+                                items: vec![Syntax::Variable(column_variable(name))],
                                 ..Parameters::default()
                             },
                         ),
@@ -1317,7 +1310,7 @@ impl Plan {
                 ..Parameters::default()
             },
         );
-        let mut query = match compile(&rule)?.as_slice() {
+        let query = match compile(&rule)?.as_slice() {
             [Step::Query(query)] => (**query).clone(),
             other => {
                 return Err(Error::Refused(format!(
@@ -1326,8 +1319,6 @@ impl Plan {
                 )));
             }
         };
-        // A column only optional fields bind may be absent from a row:
-        // the record leaves it out, and the hole it fills is absent.
         Ok(query)
     }
 
@@ -1533,4 +1524,11 @@ fn report(head: Syntax) -> Syntax {
 /// A tree with a variable put in by a value.
 fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
     renamed(tree, "", &BTreeMap::from([(name.to_string(), by.clone())]))
+}
+
+/// The variable a premise binds the column of `name` as, written in the
+/// notation; the compiler binds it as `?` followed by this name, which is
+/// what a level's query selects.
+pub(crate) fn column_variable(name: &str) -> String {
+    format!("[column]{name}")
 }

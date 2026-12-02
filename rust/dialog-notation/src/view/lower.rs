@@ -28,7 +28,7 @@ use thiserror::Error;
 
 use super::mount::Chain;
 use super::places::{PlaceError, Places};
-use super::plan::Plan;
+use super::plan::{Plan, column_variable};
 use crate::{Error, data};
 
 /// The deepest line [`nest`] builds: the number of fold types it knows.
@@ -210,12 +210,6 @@ pub fn collected(depth: usize) -> String {
 /// above it under one name, whatever its own rule calls it.
 pub fn column(name: &str) -> String {
     format!("?{}", column_variable(name))
-}
-
-/// The variable a premise binds the column of `name` as, written in the
-/// notation: [`column`] is the name the compiler binds it under.
-pub(crate) fn column_variable(name: &str) -> String {
-    format!("[column]{name}")
 }
 
 /// The query of the rows of `layer` of `plan`, for `entity` where it is
