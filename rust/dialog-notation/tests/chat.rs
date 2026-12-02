@@ -273,10 +273,10 @@ async fn it_measures_a_window_held_as_facts() -> Result<()> {
     Ok(())
 }
 
-/// The rows a segment reads, form (b): sapling's. Each window is a query
-/// of its own whose bounds are constants, written as the renderer writes
-/// the rule of a segment, and a scroll opens the query of the next
-/// window. Its first read is what the scroll costs.
+/// The rows a segment reads, form (b): sapling's. Each segment is a live
+/// ask of `chat/span` with its window's keys as constants, and a scroll
+/// opens the ask of the next window: its first read is what the scroll
+/// costs.
 #[dialog_common::test]
 async fn it_measures_a_segment_with_constant_bounds() -> Result<()> {
     for size in [512, 10_000] {
@@ -289,22 +289,20 @@ async fn it_measures_a_segment_with_constant_bounds() -> Result<()> {
             ("scroll by a row", lower + 1),
             ("scroll by a page", lower + WIDTH),
         ] {
-            let name = format!("chat/segment-{from}");
-            let segment = format!(
-                "(query ({name} ?c is: {{?k ?line}})
-                   (chat/log ?c key: ?k message: ?m)
-                   (<= \"{}\" : ?k)
-                   (< ?k : \"{}\")
-                   (chat/message ?m author: ?a text: ?x ...)
-                   (chat/person ?a name: ?name)
-                   (view ?line [:li {{:class \"chat-line\" :data-key ?k}} ?name ?x]))",
+            let asked = format!(
+                "(select (chat/span channel:general from: \"{}\" to: \"{}\" is: ?s))",
                 keys[from],
                 keys[from + WIDTH]
             );
-            let plan = plan_of(&[CHAT, &segment], &format!("(select ({name} ?c is: ?s))"))?;
+            let plan = plan_of(&[CHAT], &asked)?;
             let mut layers = subscribed(&notebook, &plan, &channel)?;
             let read = polled(&notebook, &mut layers).await?;
             println!("SEGMENT {size} {label} (layer, answered, read): {read:?}");
+            assert_eq!(
+                read.iter().map(|(_, answered, _)| answered).sum::<usize>(),
+                WIDTH,
+                "a segment answers its window's lines"
+            );
         }
     }
     Ok(())

@@ -177,24 +177,23 @@
                 [:span {:class "chat-text"} ?x]]))
 
 ; Paging, form (b): sapling's. The renderer keeps the window, as a cover
-; of segments, and each segment is a query of its own with constant
-; bounds. A scroll writes nothing; it opens and closes segments.
+; of segments, and each segment is a live ask of one query with
+; constant bounds. A scroll writes nothing; it opens and closes segments.
 
-; GAP: a query whose bounds are its parameters. `(chat/segment ?c from:
-; "a" to: "b" is: ?line)`, with `(<= ?lo : ?k)` in its body, is refused:
-; a comparison binds nothing, and the query's head concludes `?lo`
-; (design/macros/paged-views-spike.md, finding 2). The smallest change:
-; where an ask gives a parameter as a constant, the view plan puts the
-; constant into the query's body in place of concluding it. Until then
-; a segment is written out with its constants, as sapling's renderer
-; writes the rule of each segment; `chat/segment` below is one.
+; One query serves every segment: its bounds are its parameters, and
+; the renderer asks it once for each segment it opens, with that
+; segment's keys, `(select (chat/span channel:general from: "N1…" to:
+; "N2…" is: ?s))`. The ask's constants reach the query's body, where a
+; comparison of the key with a constant narrows the log's scan (with
+; #950, 300 rows at 512 and at 10,000; `tests/chat.rs`). The design
+; spike found this refused; on this branch it is not.
 
-; One segment of a channel's log, with constant bounds, as the renderer
-; would write it for the keys from "a" to "b".
-(query (chat/segment ?c is: {?k ?line})
+; One segment of a channel's log: the entries between two keys, each
+; drawn as a line.
+(query (chat/span ?c from: ?lo to: ?hi is: {?k ?line})
   (chat/log ?c key: ?k message: ?m)
-  (<= "a" : ?k)
-  (< ?k : "b")
+  (<= ?lo : ?k)
+  (< ?k : ?hi)
   (chat/message ?m author: ?a text: ?x ...)
   (chat/person ?a name: ?name)
   (view ?line [:li {:class "chat-line" :style "height: 20px;" :data-key ?k}
