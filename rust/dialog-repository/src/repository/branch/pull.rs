@@ -3698,6 +3698,8 @@ mod history_tests {
     /// signature — and the pull refuses it.
     #[dialog_common::test]
     async fn it_refuses_to_pull_a_forged_head() -> Result<()> {
+        use std::collections::BTreeSet;
+
         use crate::{Revision, TreeReference};
         use dialog_corpus::DialogCorpusError;
         use dialog_corpus::history::Edition;
@@ -3717,7 +3719,7 @@ mod history_tests {
             context: None,
             region: false,
             count: None,
-            requires: Default::default(),
+            requires: BTreeSet::new(),
             signature: Vec::new(),
         };
         evil.reset(forged).perform(&operator).await?;

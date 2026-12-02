@@ -6,7 +6,10 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::fmt::Debug;
+
 use anyhow::Result;
+use dialog_capability::identity::TEST_FEATURE;
 use dialog_corpus::{DialogCorpusError, Fact, Instruction, Value};
 use dialog_effects::authority::Attest;
 use dialog_peer::helpers::test_session_with_peer;
@@ -50,7 +53,7 @@ async fn require(branch: &Branch, features: &[&str], env: &Operator) -> Result<R
     Ok(head)
 }
 
-fn refused_for_the_feature<T: std::fmt::Debug>(result: &Result<T, PullError>) -> bool {
+fn refused_for_the_feature<T: Debug>(result: &Result<T, PullError>) -> bool {
     matches!(
         result,
         Err(PullError::Fact(DialogCorpusError::RequiresFeature { feature })) if feature == UNKNOWN
@@ -169,12 +172,7 @@ async fn it_requires_at_a_pull_merge_what_the_upstream_required() -> Result<()> 
         .await?;
     commit(&local, "post:mine", &operator).await?;
     commit(&upstream, "post:theirs", &operator).await?;
-    require(
-        &upstream,
-        &[dialog_capability::identity::TEST_FEATURE],
-        &operator,
-    )
-    .await?;
+    require(&upstream, &[TEST_FEATURE], &operator).await?;
 
     local
         .pull(Download::MinimalRanges)
@@ -182,9 +180,7 @@ async fn it_requires_at_a_pull_merge_what_the_upstream_required() -> Result<()> 
         .await?;
     let merged = local.revision().expect("a merged head");
     assert!(
-        merged
-            .requires
-            .contains(dialog_capability::identity::TEST_FEATURE),
+        merged.requires.contains(TEST_FEATURE),
         "{:?}",
         merged.requires
     );

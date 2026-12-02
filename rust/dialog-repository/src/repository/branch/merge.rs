@@ -325,6 +325,9 @@ mod tests {
     /// feature) is merged into a head that requires it too.
     #[dialog_common::test]
     async fn it_requires_at_a_race_merge_what_the_winner_required() -> Result<()> {
+        use dialog_capability::identity::TEST_FEATURE;
+        use dialog_effects::authority::Attest;
+
         let (worker, peer) = test_session_with_peer().await;
         let repo = test_repo(&worker, &peer).await;
         let first = repo.branch("main").open().perform(&worker).await?;
@@ -334,11 +337,8 @@ mod tests {
             .commit(stream::iter(vec![name("user:a", "Alice")?]))
             .perform(&worker)
             .await?;
-        won.requires
-            .insert(dialog_capability::identity::TEST_FEATURE.to_string());
-        won.signature = dialog_effects::authority::Attest::new(won.payload())
-            .perform(&worker)
-            .await?;
+        won.requires.insert(TEST_FEATURE.to_string());
+        won.signature = Attest::new(won.payload()).perform(&worker).await?;
         first.reset(won).perform_unchecked(&worker).await?;
 
         let merged = second
@@ -347,9 +347,7 @@ mod tests {
             .perform(&peer)
             .await?;
         assert!(
-            merged
-                .requires
-                .contains(dialog_capability::identity::TEST_FEATURE),
+            merged.requires.contains(TEST_FEATURE),
             "{:?}",
             merged.requires
         );

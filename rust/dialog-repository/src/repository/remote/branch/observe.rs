@@ -319,6 +319,8 @@ mod tests {
     /// recorded.
     #[dialog_common::test]
     async fn it_refuses_a_head_requiring_an_unknown_feature() -> Result<()> {
+        use dialog_effects::authority::Attest;
+
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
 
@@ -330,9 +332,7 @@ mod tests {
             operator.did(),
         );
         head.requires.insert("dialog/not-a-feature".to_string());
-        head.signature = dialog_effects::authority::Attest::new(head.payload())
-            .perform(&operator)
-            .await?;
+        head.signature = Attest::new(head.payload()).perform(&operator).await?;
         let observed = remote
             .observe(edition(&head, b"required"))
             .perform(&operator)

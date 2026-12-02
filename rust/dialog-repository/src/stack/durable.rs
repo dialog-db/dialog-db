@@ -24,7 +24,7 @@
 //! local commits over pulled ones: our writes win on the cells they
 //! touch, theirs stand elsewhere.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use base58::FromBase58 as _;
@@ -244,7 +244,7 @@ pub(crate) async fn revision_of(
             count: None,
             // The in-tree record does not carry the head's required
             // features; a layer head read back from it requires none.
-            requires: Default::default(),
+            requires: BTreeSet::new(),
             signature: Vec::new(),
         });
     }

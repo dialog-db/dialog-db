@@ -196,6 +196,8 @@ mod tests {
     /// path is covered with sessions in `pull::sync_base_tests`.
     #[dialog_common::test]
     async fn it_sets_revision() -> Result<()> {
+        use std::collections::BTreeSet;
+
         let provider = Volatile::new();
         let subject = Subject::from(did!("key:zBranchResetTest"));
 
@@ -210,7 +212,7 @@ mod tests {
             context: None,
             region: false,
             count: None,
-            requires: Default::default(),
+            requires: BTreeSet::new(),
             signature: Vec::new(),
         };
         branch

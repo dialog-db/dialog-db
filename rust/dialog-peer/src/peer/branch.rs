@@ -1011,14 +1011,14 @@ mod tests {
     #[dialog_common::test]
     async fn it_refuses_to_create_at_a_revision_requiring_an_unknown_feature() -> anyhow::Result<()>
     {
+        use dialog_effects::authority::Attest;
+
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let did = repo.did();
         let mut required = commit(&operator, &did, "main").await?;
         required.requires.insert("dialog/not-a-feature".to_string());
-        required.signature = dialog_effects::authority::Attest::new(required.payload())
-            .perform(&operator)
-            .await?;
+        required.signature = Attest::new(required.payload()).perform(&operator).await?;
 
         let created = Subject::from(did.clone())
             .writer()
