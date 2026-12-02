@@ -84,6 +84,11 @@ pub enum Step {
     /// A query asked: the Dialog-DB queries its rows come from, and how
     /// they are put together into its answers. Nothing of it is written.
     Select(Box<crate::select::Selection>),
+    /// A stored rule to retract, by its entity: every `dialog.rule/*`
+    /// fact stored under it, as stored. A rule is read from the branch
+    /// when the document is applied, so one stored in an earlier body
+    /// format goes whole, which encoding the rule again would not find.
+    Unrule(Entity),
 }
 
 /// A write at the top level with premises: what its premises match, and
@@ -1076,6 +1081,10 @@ fn writes_into_dialog(attribute: &str) -> bool {
 
 /// [`compile`], with no check of what `form` names and its refusals as
 /// they are made.
+/// The primitive head a stored rule's retraction expands to, from
+/// `(retract rule:…)`: no document writes it.
+pub(crate) const UNRULED: &str = crate::syntax::namespaced!("unrule");
+
 pub(crate) fn compiled(
     form: &Syntax,
     policies: &crate::view::policy::Policies,
@@ -1114,6 +1123,16 @@ pub(crate) fn compiled(
         return Ok(vec![Step::Select(Box::new(
             crate::select::Selection::compile(form)?,
         ))]);
+    }
+    if form.applies() == Some(UNRULED) {
+        return match form.operand().map(|operand| operand.items.as_slice()) {
+            Some([Syntax::Constant(dialog_corpus::Value::Entity(rule))]) => {
+                Ok(vec![Step::Unrule(rule.clone())])
+            }
+            _ => Err(Error::Refused(format!(
+                "{form}: a stored rule is retracted by its entity, `(retract rule:…)`"
+            ))),
+        };
     }
     let mut steps = Vec::new();
     for rule in retracted(Rule::parse(form)?, form)? {

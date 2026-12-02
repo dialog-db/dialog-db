@@ -1,0 +1,595 @@
+//! Retracting a stored rule by its entity, `(retract rule:<hash>)`
+//! (`design/macros/definitions-on-the-branch.md`, section 10, piece 0).
+//!
+//! A rule is kept on a branch as `dialog.rule/*` facts under its entity:
+//! its `source` body, the concept it concludes (`conclusion` or
+//! `induces`) and the indexes that find it (`reads` and `derives`, or
+//! `on`). Retracting it takes away every one of them as they are stored,
+//! so a deductive rule derives nothing and an inductive one fires no
+//! more from the next commit, on this branch and on one that pulls the
+//! retraction. What an inductive rule wrote stays. The spelling is the
+//! smallest form that takes a rule's entity, provisional until the
+//! maintainer picks one.
+
+use anyhow::Result;
+use dialog_corpus::{Entity, Value};
+use dialog_notation::apply::Writer;
+use dialog_notation::live::Live;
+use dialog_notation::{Analyzer, Answer, ApplyError, Did, Step, apply, check, compile_with, parse};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_repository::Branch;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// To-dos, a deductive rule that derives each one's loud title, and an
+/// inductive rule that marks each one seen when its title comes.
+const CONCEPTS: &str = r#"
+    (concept (todo ?t title: ?x)
+      (xyz.todo/title of: ?t is: ?x as: :text cardinality: :one))
+    (concept (todo/loud ?t title: ?x)
+      (xyz.todo.loud/title of: ?t is: ?x as: :text cardinality: :one))
+    (concept (todo/seen ?t title: ?x)
+      (xyz.todo.seen/title of: ?t is: ?x as: :text cardinality: :one))"#;
+
+const DEDUCE: &str = "(rule (todo/loud ?t title: ?x) (todo ?t title: ?x))";
+const INDUCE: &str = "(rule (assert (todo/seen ?t title: ?x)) (todo ?t title: ?x))";
+
+/// Every attribute a rule is stored under.
+const RULE_ATTRIBUTES: [&str; 6] = ["source", "conclusion", "induces", "reads", "derives", "on"];
+
+/// A document applied to `branch`, and its answers as text, sorted.
+async fn submit<E: Writer>(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    operator: &E,
+    text: &str,
+) -> Result<Vec<String>, ApplyError> {
+    let checked = check(analyzer, text);
+    let applied = apply(branch, &checked, operator).await?;
+    let mut rows = Vec::new();
+    for form in applied.answers.forms {
+        if let Ok(Answer::Rows(answered)) = form.answered {
+            rows.extend(answered.iter().map(ToString::to_string));
+        }
+    }
+    rows.sort();
+    Ok(rows)
+}
+
+/// The entity of the one rule `branch` stores under `index`
+/// (`derives` for a deductive rule, `induces` for an inductive one).
+async fn rule_of<E: Writer>(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    operator: &E,
+    index: &str,
+) -> Result<String> {
+    let rows = submit(
+        analyzer,
+        branch,
+        operator,
+        &format!("(select (dialog.rule/{index} of: ?r is: ?v))"),
+    )
+    .await?;
+    let mut rules: Vec<String> = rows
+        .iter()
+        .filter_map(|row| {
+            row.split_whitespace()
+                .find(|word| word.starts_with("rule:"))
+        })
+        .map(str::to_string)
+        .collect();
+    rules.dedup();
+    match rules.as_slice() {
+        [rule] => Ok(rule.clone()),
+        other => anyhow::bail!("one rule under {index}: {other:?} of {rows:?}"),
+    }
+}
+
+/// The `dialog.rule/*` facts stored under `rule`, by attribute.
+async fn stored<E: Writer>(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    operator: &E,
+    rule: &str,
+) -> Result<Vec<String>> {
+    let mut held = Vec::new();
+    for attribute in RULE_ATTRIBUTES {
+        for row in submit(
+            analyzer,
+            branch,
+            operator,
+            &format!("(select (dialog.rule/{attribute} of: {rule} is: ?v))"),
+        )
+        .await?
+        {
+            held.push(format!("{attribute}: {row}"));
+        }
+    }
+    Ok(held)
+}
+
+async fn loud<E: Writer>(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    operator: &E,
+) -> Result<Vec<String>> {
+    Ok(submit(
+        analyzer,
+        branch,
+        operator,
+        "(select (todo/loud ?t title: ?x))",
+    )
+    .await?)
+}
+
+async fn seen<E: Writer>(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    operator: &E,
+) -> Result<Vec<String>> {
+    Ok(submit(
+        analyzer,
+        branch,
+        operator,
+        "(select (todo/seen ?t title: ?x))",
+    )
+    .await?)
+}
+
+/// The analyzer of a branch that holds the concepts and `rules`.
+async fn installed<E: Writer>(branch: &Branch, operator: &E, rules: &str) -> Result<Analyzer> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        &format!("{CONCEPTS}\n{rules}"),
+    )
+    .await?;
+    Ok(analyzer)
+}
+
+/// A deductive rule retracted by its entity: every fact it was stored
+/// as is gone, it derives nothing from the next commit, and the report
+/// says which rule went.
+async fn retracts_a_deductive_rule<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+    let mut analyzer = installed(branch, operator, DEDUCE).await?;
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (todo todo:1 title: "milk"))"#,
+    )
+    .await?;
+    assert_eq!(
+        loud(&mut analyzer, branch, operator).await?.len(),
+        1,
+        "the rule derives"
+    );
+    let rule = rule_of(&mut analyzer, branch, operator, "derives").await?;
+    assert!(
+        !stored(&mut analyzer, branch, operator, &rule)
+            .await?
+            .is_empty()
+    );
+
+    let checked = check(&mut analyzer, &format!("(retract {rule})"));
+    let applied = apply(branch, &checked, operator).await?;
+    let entity: Entity = rule.parse()?;
+    assert!(
+        applied.report.forms.iter().any(|form| form
+            .did
+            .iter()
+            .any(|did| matches!(did, Did::Uninstalled(gone) if *gone == entity))),
+        "{:?}",
+        applied.report.forms
+    );
+    assert_eq!(
+        stored(&mut analyzer, branch, operator, &rule).await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        loud(&mut analyzer, branch, operator).await?,
+        Vec::<String>::new()
+    );
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (todo todo:2 title: "eggs"))"#,
+    )
+    .await?;
+    assert_eq!(
+        loud(&mut analyzer, branch, operator).await?,
+        Vec::<String>::new(),
+        "nor from a commit after"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_retracts_a_deductive_rule_on_a_volatile_branch() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    retracts_a_deductive_rule(&branch, &operator).await
+}
+
+/// On the filesystem provider. Native only: in the browser a peer is
+/// kept in IndexedDB and OPFS, and the web run of
+/// `it_retracts_a_deductive_rule_on_a_volatile_branch` pins it there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_retracts_a_deductive_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    retracts_a_deductive_rule(&branch, &operator).await
+}
+
+/// An inductive rule retracted fires no more from the next commit, and
+/// what it wrote before stays: no migration takes it away.
+async fn retracts_an_inductive_rule<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+    let mut analyzer = installed(branch, operator, INDUCE).await?;
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (todo todo:1 title: "milk"))"#,
+    )
+    .await?;
+    assert_eq!(
+        seen(&mut analyzer, branch, operator).await?.len(),
+        1,
+        "the rule fires"
+    );
+    let rule = rule_of(&mut analyzer, branch, operator, "induces").await?;
+
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        &format!("(retract {rule})"),
+    )
+    .await?;
+    assert_eq!(
+        stored(&mut analyzer, branch, operator, &rule).await?,
+        Vec::<String>::new()
+    );
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (todo todo:2 title: "eggs"))"#,
+    )
+    .await?;
+    assert_eq!(
+        seen(&mut analyzer, branch, operator).await?,
+        vec![r#"(xyz.todo.seen todo:1 title: "milk")"#],
+        "what it wrote stays, and it writes nothing more"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_retracts_an_inductive_rule_on_a_volatile_branch() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    retracts_an_inductive_rule(&branch, &operator).await
+}
+
+/// On the filesystem provider; see the deductive rule's for the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_retracts_an_inductive_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    retracts_an_inductive_rule(&branch, &operator).await
+}
+
+/// A standing selection over what a deductive rule derives moves when
+/// the rule is retracted: its rows go.
+#[dialog_common::test]
+async fn it_moves_a_standing_selection_over_a_retracted_rule() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = installed(&branch, &operator, DEDUCE).await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        r#"(assert (todo todo:1 title: "milk"))"#,
+    )
+    .await?;
+    let asked = format!(
+        "{CONCEPTS}\n(query (todo/shout ?t is: ?x) (todo/loud ?t title: ?x))\n\
+         (select (todo/shout ?t is: ?x))"
+    );
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(&asked)?);
+    let selection = analysis
+        .analyzed
+        .iter()
+        .find_map(|tree| {
+            match compile_with(tree, &dialog_html::policies())
+                .ok()?
+                .as_slice()
+            {
+                [Step::Select(selection)] => Some((**selection).clone()),
+                _ => None,
+            }
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no selection: {:?} {:?}",
+                analysis.diagnostics,
+                analysis
+                    .analyzed
+                    .iter()
+                    .map(|tree| compile_with(tree, &dialog_html::policies())
+                        .map(|steps| steps.len()))
+                    .collect::<Vec<_>>()
+            )
+        })?;
+    let live = Live::new(branch.clone());
+    let mut standing = live.standing(selection)?;
+    let first = standing.poll(&operator).await?.unwrap_or_default();
+    assert_eq!(first.len(), 1, "{first:?}");
+
+    let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
+    submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        &format!("(retract {rule})"),
+    )
+    .await?;
+    let moved = standing.poll(&operator).await?;
+    assert_eq!(moved, Some(Vec::new()), "the selection moves to no rows");
+    Ok(())
+}
+
+/// A branch that pulled a live rule, and then pulls its retraction,
+/// stops deriving: the retraction syncs as any change does. The second
+/// replica is a second branch of the repository, pulling from the first
+/// (`set_upstream`); no helper this crate's tests reach connects two
+/// peers without a server.
+#[dialog_common::test]
+async fn it_stops_a_rule_on_a_branch_that_pulls_its_retraction() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let here = repo.branch("main").open().perform(&operator).await?;
+    let there = repo.branch("other").open().perform(&operator).await?;
+    there.set_upstream(&here).perform(&operator).await?;
+    let pull = || async {
+        there
+            .pull(dialog_repository::Download::MinimalRanges)
+            .perform(&operator)
+            .await
+    };
+
+    let mut analyzer = installed(&here, &operator, DEDUCE).await?;
+    submit(
+        &mut analyzer,
+        &here,
+        &operator,
+        r#"(assert (todo todo:1 title: "milk"))"#,
+    )
+    .await?;
+    pull().await?;
+    let mut theirs = Analyzer::new()?.with_policies(dialog_html::policies());
+    submit(&mut theirs, &there, &operator, CONCEPTS).await?;
+    assert_eq!(
+        loud(&mut theirs, &there, &operator).await?.len(),
+        1,
+        "the pulled rule derives"
+    );
+
+    let rule = rule_of(&mut analyzer, &here, &operator, "derives").await?;
+    submit(
+        &mut analyzer,
+        &here,
+        &operator,
+        &format!("(retract {rule})"),
+    )
+    .await?;
+    pull().await?;
+    assert_eq!(
+        stored(&mut theirs, &there, &operator, &rule).await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        loud(&mut theirs, &there, &operator).await?,
+        Vec::<String>::new(),
+        "and stops once the retraction is pulled"
+    );
+    Ok(())
+}
+
+/// `bytes`, a stored body, stamped with `format` instead.
+fn restamped(bytes: &[u8], format: u64) -> Result<Vec<u8>> {
+    use ipld_core::ipld::Ipld;
+    let mut body: Ipld = serde_ipld_dagcbor::from_slice(bytes)?;
+    let Ipld::Map(envelope) = &mut body else {
+        anyhow::bail!("a body is a map");
+    };
+    envelope.insert("format".into(), Ipld::Integer(i128::from(format)));
+    Ok(serde_ipld_dagcbor::to_vec(&body)?)
+}
+
+/// A rule whose body is stored in an earlier format, 3, as a release
+/// before this one wrote it: encoding the rule again gives other bytes,
+/// so the engine's retraction of the rule, which encodes it, leaves its
+/// body behind, as this pins. `(retract rule:…)` retracts the body as it
+/// is stored, with the rest.
+async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+) -> Result<()> {
+    let mut analyzer = installed(branch, operator, DEDUCE).await?;
+    let rule = rule_of(&mut analyzer, branch, operator, "derives").await?;
+    let compiled = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(&format!("{CONCEPTS}\n{DEDUCE}"))?)
+        .analyzed
+        .iter()
+        .find_map(|tree| {
+            match compile_with(tree, &dialog_html::policies())
+                .ok()?
+                .as_slice()
+            {
+                [Step::Deduce(rule)] => Some((**rule).clone()),
+                _ => None,
+            }
+        })
+        .ok_or_else(|| anyhow::anyhow!("no deductive rule"))?;
+    assert_eq!(compiled.this().to_string(), rule);
+    let current = compiled.encode();
+    let earlier = restamped(&current, 3)?;
+    assert_ne!(earlier, current);
+    let source = |bytes: Vec<u8>| dialog_query::AttributeStatement {
+        the: dialog_query::attribute::Relation::from(dialog_query::rule::statement::source_attr()),
+        of: compiled.this(),
+        is: Value::Bytes(bytes),
+        cause: None,
+        cardinality: Some(dialog_query::Cardinality::Many),
+    };
+    branch
+        .transact(|transaction| {
+            let (current, earlier) = (current.clone(), earlier.clone());
+            async move {
+                Ok::<_, dialog_repository::CommitError>(
+                    transaction.retract(source(current)).assert(source(earlier)),
+                )
+            }
+        })
+        .perform(operator)
+        .await?;
+    let held = stored(&mut analyzer, branch, operator, &rule).await?;
+    assert_eq!(
+        held.iter().filter(|row| row.starts_with("source:")).count(),
+        1,
+        "one body, the earlier one: {held:?}"
+    );
+
+    // The engine's retraction of the rule, by encoding it, leaves the
+    // earlier body: the bytes it retracts are not the ones stored.
+    branch
+        .transact(|transaction| {
+            let compiled = compiled.clone();
+            async move { Ok::<_, dialog_repository::CommitError>(transaction.retract(compiled)) }
+        })
+        .perform(operator)
+        .await?;
+    let left = stored(&mut analyzer, branch, operator, &rule).await?;
+    assert!(
+        matches!(left.as_slice(), [only] if only.starts_with("source:")),
+        "the earlier body is left behind: {left:?}"
+    );
+
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        &format!("(retract {rule})"),
+    )
+    .await?;
+    assert_eq!(
+        stored(&mut analyzer, branch, operator, &rule).await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_retracts_a_rule_stored_in_an_earlier_format_on_a_volatile_branch() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    retracts_a_rule_stored_in_an_earlier_format(&branch, &operator).await
+}
+
+/// On the filesystem provider; see the deductive rule's for the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_retracts_a_rule_stored_in_an_earlier_format_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    retracts_a_rule_stored_in_an_earlier_format(&branch, &operator).await
+}
+
+/// Retracting an entity no rule is stored under is refused as
+/// `ApplyError::NotARule`, naming it: an entity of other facts, and a
+/// rule's entity once its rule is gone. The document it is in writes
+/// nothing, its other forms included.
+async fn refuses_what_is_no_rule<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+    let mut analyzer = installed(branch, operator, DEDUCE).await?;
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (todo todo:1 title: "milk"))"#,
+    )
+    .await?;
+    let rule = rule_of(&mut analyzer, branch, operator, "derives").await?;
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        &format!("(retract {rule})"),
+    )
+    .await?;
+
+    for gone in ["todo:1".to_string(), rule] {
+        let refused = submit(
+            &mut analyzer,
+            branch,
+            operator,
+            &format!(r#"(assert (todo todo:9 title: "kept out")) (retract {gone})"#),
+        )
+        .await;
+        let entity: Entity = gone.parse()?;
+        assert!(
+            matches!(&refused, Err(ApplyError::NotARule(named)) if *named == entity),
+            "{gone}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        submit(
+            &mut analyzer,
+            branch,
+            operator,
+            "(select (todo ?t title: ?x))"
+        )
+        .await?,
+        vec![r#"(xyz.todo todo:1 title: "milk")"#],
+        "nothing of either document is written, and todo:1 is untouched"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_to_retract_what_is_no_rule_on_a_volatile_branch() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    refuses_what_is_no_rule(&branch, &operator).await
+}
+
+/// On the filesystem provider; see the deductive rule's for the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_to_retract_what_is_no_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    refuses_what_is_no_rule(&branch, &operator).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod support {
+    pub mod filesystem;
+}

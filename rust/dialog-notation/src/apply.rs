@@ -116,6 +116,11 @@ pub enum ApplyError {
     /// The commit failed: nothing of the document was applied.
     #[error(transparent)]
     Commit(#[from] CommitError),
+    /// A rule's retraction names an entity no rule is stored under: an
+    /// entity of other facts, or a rule's that was retracted. Nothing of
+    /// the document was applied.
+    #[error("no rule is stored under {0}: `(retract rule:…)` names a stored rule's entity")]
+    NotARule(Entity),
 }
 
 mod sealed {
@@ -214,6 +219,9 @@ pub enum Did {
     /// A rule, a concept or a query written again: it is the same as the
     /// one the form named here came to, installed once, at that form.
     Repeats(usize),
+    /// A stored rule retracted, by its entity: every fact it was stored
+    /// as, as stored.
+    Uninstalled(Entity),
 }
 
 /// What a form installed.
@@ -343,6 +351,35 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
                 did.push(Did::Asked);
                 transaction
             }
+            // Read through the transaction, so a rule installed by a form
+            // before it in the document is found too.
+            Step::Unrule(rule) => {
+                let stored = transaction.read(rule_facts(rule), &[], env).await?;
+                let facts: Vec<_> = stored
+                    .rows
+                    .into_iter()
+                    .filter(|claim| claim.the().to_string().starts_with(RULE_FACTS))
+                    .collect();
+                if !facts.iter().any(|claim| {
+                        *claim.the()
+                            == dialog_query::Relation::from(
+                                dialog_query::rule::statement::source_attr(),
+                            )
+                    }) {
+                        return Err(ApplyError::NotARule(rule.clone()));
+                    }
+                for claim in facts {
+                    transaction = transaction.retract(dialog_query::AttributeStatement {
+                        the: claim.the.clone(),
+                        of: claim.of.clone(),
+                        is: claim.is.clone(),
+                        cause: None,
+                        cardinality: Some(dialog_query::Cardinality::Many),
+                    });
+                }
+                did.push(Did::Uninstalled(rule.clone()));
+                transaction
+            }
         };
         if let Some(report) = forms.get_mut(*at) {
             report.did.extend(did);
@@ -355,6 +392,20 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
             diagnostics: left,
         },
     ))
+}
+
+/// The namespace of the facts a rule is stored as.
+const RULE_FACTS: &str = "dialog.rule/";
+
+/// Every fact stored under `rule`, whatever its attribute.
+fn rule_facts(rule: &Entity) -> dialog_query::attribute::query::all::AttributeQueryAll {
+    use dialog_query::Term;
+    dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::var("the"),
+        Term::from(rule.clone()),
+        Term::var("is"),
+        Term::var("cause"),
+    )
 }
 
 /// How many forms `checked` read: every form a step, a refusal, a repeat
