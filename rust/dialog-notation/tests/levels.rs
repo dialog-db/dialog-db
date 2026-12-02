@@ -464,7 +464,7 @@ async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
 /// How two replicas, each holding its own block at `N1`, take each
 /// other's.
 #[derive(Clone, Copy, Debug)]
-enum Sync {
+enum Merging {
     /// `here` pulls `there`, then `there` pulls the merge.
     HereFirst,
     /// `there` pulls `here`, then `here` pulls the merge.
@@ -477,7 +477,7 @@ enum Sync {
 /// Two replicas each put a different block at `N1` under `order`'s
 /// concepts, `block:0` at `N2` too, and take each other's as `sync`
 /// says. Each then holds both claims at `N1`.
-async fn synced(sync: Sync, order: &str) -> Result<(Notebook, Notebook)> {
+async fn synced(sync: Merging, order: &str) -> Result<(Notebook, Notebook)> {
     let [here, there, kept] =
         <[Notebook; 3]>::try_from(Notebook::open_branches(&["here", "there", "kept"]).await?)
             .map_err(|_| anyhow::anyhow!("three branches"))?;
@@ -496,15 +496,15 @@ async fn synced(sync: Sync, order: &str) -> Result<(Notebook, Notebook)> {
     )
     .await?;
     match sync {
-        Sync::HereFirst => {
+        Merging::HereFirst => {
             pull(&mut here, &there).await?;
             pull(&mut there, &here).await?;
         }
-        Sync::ThereFirst => {
+        Merging::ThereFirst => {
             pull(&mut there, &here).await?;
             pull(&mut here, &there).await?;
         }
-        Sync::Apart => {
+        Merging::Apart => {
             pull(&mut kept, &here).await?;
             pull(&mut here, &there).await?;
             pull(&mut there, &kept).await?;
@@ -538,7 +538,7 @@ async fn both_held(replica: &mut Notebook) -> Result<()> {
 /// after them, whatever its name.
 #[dialog_common::test]
 async fn it_shows_both_blocks_two_replicas_put_at_one_position() -> Result<()> {
-    for sync in [Sync::HereFirst, Sync::ThereFirst, Sync::Apart] {
+    for sync in [Merging::HereFirst, Merging::ThereFirst, Merging::Apart] {
         let (mut here, mut there) = synced(sync, ORDER_MANY).await?;
         let (here_shows, there_shows) = (
             shown_of(&here, ORDER_MANY).await?,
@@ -567,7 +567,7 @@ async fn it_shows_both_blocks_two_replicas_put_at_one_position() -> Result<()> {
 /// read a position as many.
 #[dialog_common::test]
 async fn it_hides_one_of_two_blocks_at_one_position_read_as_one() -> Result<()> {
-    for sync in [Sync::HereFirst, Sync::ThereFirst, Sync::Apart] {
+    for sync in [Merging::HereFirst, Merging::ThereFirst, Merging::Apart] {
         let (mut here, mut there) = synced(sync, ORDER_ONE).await?;
         let (here_shows, there_shows) = (
             shown_of(&here, ORDER_ONE).await?,
@@ -593,7 +593,7 @@ async fn it_hides_one_of_two_blocks_at_one_position_read_as_one() -> Result<()> 
 /// `block:p` at `N1` and `block:q` at `N2`, with `dialog/position`, and
 /// take each other's as `sync` says. The order is `order`'s.
 async fn inserted(
-    sync: Sync,
+    sync: Merging,
     order: &str,
     here_inserts: &str,
     there_inserts: &str,
@@ -620,15 +620,15 @@ async fn inserted(
         .await?;
     }
     match sync {
-        Sync::HereFirst => {
+        Merging::HereFirst => {
             pull(&mut here, &there).await?;
             pull(&mut there, &here).await?;
         }
-        Sync::ThereFirst => {
+        Merging::ThereFirst => {
             pull(&mut there, &here).await?;
             pull(&mut here, &there).await?;
         }
-        Sync::Apart => {
+        Merging::Apart => {
             pull(&mut kept, &here).await?;
             pull(&mut here, &there).await?;
             pull(&mut there, &kept).await?;
@@ -645,7 +645,7 @@ async fn inserted(
 #[dialog_common::test]
 async fn it_shows_both_blocks_two_replicas_insert_between_the_same_neighbours() -> Result<()> {
     for order in [ORDER_ONE, ORDER_MANY] {
-        for sync in [Sync::HereFirst, Sync::ThereFirst, Sync::Apart] {
+        for sync in [Merging::HereFirst, Merging::ThereFirst, Merging::Apart] {
             let (here, there) = inserted(sync, order, "block:a", "block:b").await?;
             let (here_shows, there_shows) = (
                 shown_of(&here, order).await?,

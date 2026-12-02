@@ -79,11 +79,28 @@ term.
 keeps each frame a function of one branch's state, and is the same
 element #5 and #6 need.
 
-**Open (asked of the tonk worker for the maintainer):** "we don't really
-use it" against the census's 17 views. The 17 are being sorted into:
-- (a) app chrome that picks the branch for a whole page;
-- (b) a list whose rows each sit on a different branch;
-- (c) anything else.
+**Where the 17 stand (fact, tonk worker, tonk main `7748919`, by each
+template's open-element stack):**
+- **(a) App chrome that picks the branch for a whole page: 15.** The five
+  routes, the workspace shell, the two notebook routes, the inspector
+  route, the tasks and version-control consoles, `tonk:space/chrome`,
+  and four views whose only `with` is the profile branch for the bar
+  (`tonk:hub`, `join/route`, `seed/route`, `not-found`). Several write
+  one value on many elements (the version-control console six times),
+  because tonk's cascade reaches only a display's own descendants.
+- **(b) A list whose rows each sit on a different branch: 0.** The
+  nearest, the hub's space list (`space`, directory, profile.yaml:359),
+  takes each card's name from the profile's own mirror, not from the
+  space's branch.
+- **(c) Other: 2.**
+  - `tonk:blob` hands its host's `with` to `<tonk-blob-media>`, whose
+    script builds a blob URL from it.
+  - `space` (directory) puts the literal `main@profile:tonk` on its list
+    container, once.
+
+So the maintainer's "we don't really use it" holds for queries, and the
+mount element as it stands serves all 17: every one is once per page,
+none per row.
 
 **Translation.** Not trivial. A `with` value of the form `{a}@{b}`
 becomes two attributes, and a literal `main@profile:tonk`
