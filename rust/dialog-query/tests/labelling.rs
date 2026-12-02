@@ -1,0 +1,198 @@
+//! The labelling a rule's canonical spelling is made by, given atoms of
+//! a caller's own: anything that names variables apart from their
+//! spelling, as the notation's stored definitions do, gets the names a
+//! rule of the same structure would.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+
+use dialog_query::rule::canonical::{Atom, labelling};
+
+/// An atom of `shape` naming `slots`, each a key and the variable
+/// under it.
+fn atom(shape: &str, slots: &[(&str, &str)]) -> Atom {
+    let mut slots: Vec<(String, String)> = slots
+        .iter()
+        .map(|(key, name)| (key.to_string(), name.to_string()))
+        .collect();
+    slots.sort();
+    Atom {
+        shape: shape.as_bytes().to_vec(),
+        slots,
+    }
+}
+
+/// The variables `atoms` name, each once, in name order.
+fn locals(atoms: &[Atom]) -> Vec<String> {
+    let mut locals: Vec<String> = atoms
+        .iter()
+        .flat_map(|atom| atom.slots.iter().map(|(_, name)| name.clone()))
+        .collect();
+    locals.sort();
+    locals.dedup();
+    locals
+}
+
+/// Names in class order: `v0`, `v1`, ...
+fn named(classes: &[Vec<String>]) -> Result<BTreeMap<String, String>, Infallible> {
+    Ok(classes
+        .iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, local)| (local.clone(), format!("v{index}")))
+        .collect())
+}
+
+/// `atoms` under `names`, each atom its shape and its renamed slots,
+/// the atoms sorted, so the order they were given in says nothing.
+fn spelled(atoms: &[Atom], names: &BTreeMap<String, String>) -> Vec<String> {
+    let mut spelled: Vec<String> = atoms
+        .iter()
+        .map(|atom| {
+            let slots: Vec<String> = atom
+                .slots
+                .iter()
+                .map(|(key, name)| format!("{key}={}", names.get(name).unwrap_or(name)))
+                .collect();
+            format!(
+                "{}({})",
+                String::from_utf8_lossy(&atom.shape),
+                slots.join(",")
+            )
+        })
+        .collect();
+    spelled.sort();
+    spelled
+}
+
+/// The canonical spelling of `atoms`: labelled, then spelled.
+fn canonical(atoms: &[Atom]) -> Vec<String> {
+    let locals = locals(atoms);
+    let names = labelling(&locals, atoms, named, |names| {
+        Ok::<_, Infallible>(spelled(atoms, names).join(";").into_bytes())
+    })
+    .unwrap_or_else(|never: Infallible| match never {});
+    spelled(atoms, &names)
+}
+
+/// Two spellings of one structure, its variables named apart and its
+/// atoms in another order, are spelled alike.
+#[dialog_common::test]
+fn it_names_variables_apart_from_their_spelling() {
+    let one = [
+        atom("person", &[("this", "p"), ("name", "n")]),
+        atom("manages", &[("this", "p"), ("of", "q")]),
+        atom("person", &[("this", "q"), ("name", "m")]),
+    ];
+    let other = [
+        atom("person", &[("this", "boss"), ("name", "x")]),
+        atom("person", &[("this", "worker"), ("name", "y")]),
+        atom("manages", &[("this", "boss"), ("of", "worker")]),
+    ];
+    assert_eq!(canonical(&one), canonical(&other));
+}
+
+/// Structures that connect their variables differently are spelled
+/// apart.
+#[dialog_common::test]
+fn it_tells_apart_structures_that_connect_their_variables_differently() {
+    let chain = [
+        atom("edge", &[("from", "a"), ("to", "b")]),
+        atom("edge", &[("from", "b"), ("to", "c")]),
+    ];
+    let fork = [
+        atom("edge", &[("from", "a"), ("to", "b")]),
+        atom("edge", &[("from", "a"), ("to", "c")]),
+    ];
+    assert_ne!(canonical(&chain), canonical(&fork));
+}
+
+/// A symmetric structure, whose variables refinement cannot tell apart,
+/// is spelled the same whichever names it was written with.
+#[dialog_common::test]
+fn it_breaks_symmetric_ties_the_same_way_for_every_spelling() {
+    let spellings = [["a", "b", "c"], ["c", "a", "b"], ["b", "c", "a"]];
+    let spelled: Vec<Vec<String>> = spellings
+        .iter()
+        .map(|[x, y, z]| {
+            canonical(&[
+                atom("edge", &[("from", x), ("to", y)]),
+                atom("edge", &[("from", y), ("to", z)]),
+                atom("edge", &[("from", z), ("to", x)]),
+            ])
+        })
+        .collect();
+    assert!(
+        spelled.windows(2).all(|pair| pair[0] == pair[1]),
+        "every spelling of a cycle is spelled alike: {spelled:?}"
+    );
+}
+
+/// With no variable, nothing is renamed and the caller's functions are
+/// not asked.
+#[dialog_common::test]
+fn it_renames_nothing_where_there_is_no_variable() {
+    let names = labelling(
+        &[],
+        &[atom("ground", &[])],
+        |_| -> Result<BTreeMap<String, String>, &'static str> { Err("not asked") },
+        |_| -> Result<Vec<u8>, &'static str> { Err("not asked") },
+    );
+    assert_eq!(names, Ok(BTreeMap::new()));
+}
+
+/// An error the caller's spelling gives ends the labelling with that
+/// error.
+#[dialog_common::test]
+fn it_ends_with_the_error_its_spelling_gives() {
+    let atoms = [atom("edge", &[("from", "a"), ("to", "b")])];
+    let result = labelling(
+        &locals(&atoms),
+        &atoms,
+        |classes| named(classes).map_err(|never| match never {}),
+        |_| -> Result<Vec<u8>, &'static str> { Err("cannot spell") },
+    );
+    assert_eq!(result, Err("cannot spell"));
+}
+
+/// An error the caller's naming gives ends the labelling with that
+/// error.
+#[dialog_common::test]
+fn it_ends_with_the_error_its_naming_gives() {
+    let atoms = [atom("edge", &[("from", "a"), ("to", "b")])];
+    let result = labelling(
+        &locals(&atoms),
+        &atoms,
+        |_| -> Result<BTreeMap<String, String>, &'static str> { Err("cannot name") },
+        |_| -> Result<Vec<u8>, &'static str> { Ok(Vec::new()) },
+    );
+    assert_eq!(result, Err("cannot name"));
+}
+
+/// A name an atom holds that is not among the locals is fixed: it is
+/// not renamed, and it tells apart the locals that sit beside it, as
+/// `this` does in a rule.
+#[dialog_common::test]
+fn it_keeps_a_name_not_among_the_locals_fixed() {
+    let atoms = [
+        atom("person", &[("this", "this"), ("name", "n")]),
+        atom("person", &[("this", "q"), ("name", "m")]),
+    ];
+    let locals: Vec<String> = ["m", "n", "q"]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let names = labelling(&locals, &atoms, named, |names| {
+        Ok::<_, Infallible>(spelled(&atoms, names).join(";").into_bytes())
+    })
+    .unwrap_or_else(|never: Infallible| match never {});
+    assert!(!names.contains_key("this"), "a fixed name is not renamed");
+    assert_ne!(
+        names.get("n"),
+        names.get("m"),
+        "the name beside the fixed one is told apart from the other"
+    );
+}
