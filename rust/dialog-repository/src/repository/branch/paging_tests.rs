@@ -571,8 +571,8 @@ async fn it_pins_the_rows_a_window_reads_over_a_keyed_collection() -> Result<()>
     pin(
         Shape::Keyed,
         &[
-            (MODEL, 512, 200, 1_130, 2_767),
-            (MODEL, 10_000, 200, 20_106, 40_719),
+            (MODEL, 512, 100, 565, 2_517),
+            (MODEL, 10_000, 100, 10_053, 40_469),
         ],
     )
     .await
@@ -617,8 +617,8 @@ async fn it_pins_the_rows_a_window_reads_over_an_induced_collection() -> Result<
     pin(
         Shape::Induced,
         &[
-            (MODEL, 512, 200, 1_130, 2_767),
-            (MODEL, 10_000, 200, 20_106, 40_719),
+            (MODEL, 512, 100, 565, 2_517),
+            (MODEL, 10_000, 100, 10_053, 40_469),
         ],
     )
     .await

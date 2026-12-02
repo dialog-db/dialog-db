@@ -885,6 +885,70 @@ impl ConceptQuery {
                 return;
             }
 
+            // The covering rule of a concept of several fields whose body
+            // can yield an entity several rows: its body runs once for each
+            // entity the caller names (once when it names none), not once
+            // for each field, and the answer is formed from its rows (see
+            // `Answers`). A field the caller binds is joined after, never
+            // seeded into the body: the other fields' values come from every
+            // row of the entity, whichever value the bound field holds.
+            if let Some(exact) = rules.exact()
+                && app.predicate.attribute_field().is_none()
+                && !widen
+                && app.election(&rules).is_none()
+                && app.binds_no_field(&first)
+                && stored_absent(&exact.attributes, env).await?
+            {
+                let mut seeds = Parameters::new();
+                if let Some(this) = app.terms.get("this") {
+                    seeds.insert("this".to_string(), this.clone());
+                }
+                if let Some(plan) = rules.plan_exact(&seeds, &first) {
+                    // An entity the body gives two values of a field that
+                    // elects one reads that field through its relation, as
+                    // the plan of each field does: the body's rows hold no
+                    // standing to elect by.
+                    let fields = rules.plan(&app.seeds(false), &first);
+                    let mut answers = Answers::new(&app.predicate);
+                    let rows = stream::iter([Ok(first)]).chain(selection);
+                    for await each in rows {
+                        let input = each?;
+                        let key = match app.terms.get("this").map(|this| input.lookup(this)) {
+                            Some(Ok(Binding::Present(this))) => entity_key(&this)?,
+                            _ => Vec::new(),
+                        };
+                        if !answers.has(&key) {
+                            let inner = extract_parameters(&input, &seeds)
+                                .map_err(|e| EvaluationError::Store(e.to_string()))?;
+                            let caller = Arc::new(input.clone());
+                            let seeded = stream::iter([Ok(inner.within(caller))]);
+                            let mut evaluated = Vec::new();
+                            for await result in plan.clone().evaluate(seeded, env) {
+                                let mut result = result?;
+                                result.take_caller();
+                                evaluated.push(result);
+                            }
+                            answers.insert(key.clone(), evaluated)?;
+                        }
+                        let Some(rows) = answers.of(&key) else {
+                            let single = stream::iter([Ok(input)]);
+                            for await merged in app.through(&fields, single, env, None, false, None) {
+                                yield merged?;
+                            }
+                            continue;
+                        };
+                        for row in rows {
+                            if let Some(merged) = merge_parameters(&input, row, &app.terms)
+                                .map_err(|e| EvaluationError::Store(e.to_string()))?
+                            {
+                                yield merged;
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+
             // An attribute concept some rule derives: candidates from the
             // stored scan, every head and every fold are elected per
             // entity and one row is built per winner.
@@ -1338,6 +1402,20 @@ impl ConceptQuery {
             seeds.remove(&The::key_operand(ConceptDescriptor::VALUE));
         }
         seeds
+    }
+
+    /// Whether `row` binds none of this concept's operands but `this`: a
+    /// caller that binds a field's value reads it through the plans that
+    /// take it as bound, so a body that would run without it does not run.
+    fn binds_no_field(&self, row: &Match) -> bool {
+        self.terms.iter().all(|(name, term)| {
+            name == "this"
+                || match term {
+                    Term::Constant(_) => false,
+                    Term::Variable { name: None, .. } => true,
+                    Term::Variable { .. } => row.lookup(term).is_err(),
+                }
+        })
     }
 
     /// Whether this query reads its attribute concept set-widened: the
@@ -2041,6 +2119,160 @@ fn cell(entity: &[u8], key: &[u8]) -> Vec<u8> {
 
 /// `input` extended with the query's value bound `Absent`: the row a
 /// set-widened read yields where nothing matched.
+/// What a concept of several fields answers for each entity, from one
+/// evaluation of the body of the rule that covers it.
+///
+/// A concept's answer is, for each entity, every combination of the values
+/// each field holds: the rule derives one relation per field, and a read of
+/// the concept joins them on the entity. So two rows of one entity answer
+/// the product of their fields' values, not the two rows. Where an entity's
+/// distinct rows already are that product (one row an entity, or rows that
+/// differ in one field only) they are kept as the body yielded them, with
+/// what they cite; otherwise each combination is a row built from the
+/// values. A keyed field's key and value are one value of the field.
+struct Answers {
+    /// The operands of each field: the field, and its key when it has one.
+    fields: Vec<Vec<String>>,
+    /// Whether each field elects one of its values: its cardinality is one,
+    /// or it picks.
+    elects: Vec<bool>,
+    /// The rows of each evaluation, by the entity it was evaluated for
+    /// (empty for one with none): `None` when it gave an entity two values
+    /// of a field that elects.
+    rows: HashMap<Vec<u8>, Option<Vec<Match>>>,
+}
+
+impl Answers {
+    fn new(predicate: &ConceptDescriptor) -> Self {
+        let fields = predicate
+            .with()
+            .iter()
+            .map(|(name, field)| {
+                let mut operands = vec![name.to_string()];
+                if let The::Collection { .. } = field.the() {
+                    operands.push(The::key_operand(name));
+                }
+                operands
+            })
+            .collect();
+        let elects = predicate
+            .with()
+            .iter()
+            .map(|(_, field)| field.cardinality() == Cardinality::One || field.pick().is_some())
+            .collect();
+        Self {
+            fields,
+            elects,
+            rows: HashMap::new(),
+        }
+    }
+
+    fn has(&self, key: &[u8]) -> bool {
+        self.rows.contains_key(key)
+    }
+
+    /// The rows answered under `key`: `None` when the evaluation gave an
+    /// entity two values of a field that elects.
+    fn of(&self, key: &[u8]) -> Option<&[Match]> {
+        self.rows.get(key)?.as_deref()
+    }
+
+    /// The value `row` binds to `operand`: `None` when it is absent or
+    /// unbound.
+    fn value(row: &Match, operand: &str) -> Option<Value> {
+        match row.lookup(&Term::<Any>::var(operand)) {
+            Ok(Binding::Present(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Keep what the rows of one evaluation answer, under `key`.
+    fn insert(&mut self, key: Vec<u8>, evaluated: Vec<Match>) -> Result<(), EvaluationError> {
+        type Unit = Vec<Option<Value>>;
+        let mut entities: Vec<Vec<u8>> = Vec::new();
+        let mut by_entity: HashMap<Vec<u8>, Vec<(Vec<Unit>, Match)>> = HashMap::new();
+        for row in evaluated {
+            let Some(this) = Self::value(&row, "this") else {
+                continue;
+            };
+            let entity = entity_key(&this)?;
+            let units: Vec<Unit> = self
+                .fields
+                .iter()
+                .map(|operands| {
+                    operands
+                        .iter()
+                        .map(|operand| Self::value(&row, operand))
+                        .collect()
+                })
+                .collect();
+            let rows = by_entity.entry(entity.clone()).or_insert_with(|| {
+                entities.push(entity.clone());
+                Vec::new()
+            });
+            if !rows.iter().any(|(held, _)| *held == units) {
+                rows.push((units, row));
+            }
+        }
+        let mut answered = Vec::new();
+        for entity in entities {
+            let rows = by_entity.remove(&entity).unwrap_or_default();
+            // Each field's distinct values, in the order the rows hold them.
+            let mut values: Vec<Vec<Unit>> = vec![Vec::new(); self.fields.len()];
+            for (units, _) in &rows {
+                for (field, unit) in units.iter().enumerate() {
+                    if !values[field].contains(unit) {
+                        values[field].push(unit.clone());
+                    }
+                }
+            }
+            if values
+                .iter()
+                .zip(&self.elects)
+                .any(|(values, elects)| *elects && values.len() > 1)
+            {
+                self.rows.insert(key, None);
+                return Ok(());
+            }
+            let combinations: usize = values.iter().map(Vec::len).product();
+            if combinations == rows.len() {
+                answered.extend(rows.into_iter().map(|(_, row)| row));
+                continue;
+            }
+            let Some((_, first)) = rows.first() else {
+                continue;
+            };
+            let this = Self::value(first, "this");
+            let mut combination = vec![0usize; values.len()];
+            'combinations: loop {
+                let mut row = Match::new();
+                if let Some(this) = &this {
+                    row.bind(&Term::var("this"), this.clone())?;
+                }
+                for (field, at) in combination.iter().enumerate() {
+                    for (operand, value) in self.fields[field].iter().zip(&values[field][*at]) {
+                        match value {
+                            Some(value) => row.bind(&Term::var(operand.as_str()), value.clone())?,
+                            None => row.bind_absent(&Term::var(operand.as_str()))?,
+                        }
+                    }
+                }
+                answered.push(row);
+                for field in (0..combination.len()).rev() {
+                    combination[field] += 1;
+                    if combination[field] < values[field].len() {
+                        continue 'combinations;
+                    }
+                    combination[field] = 0;
+                }
+                break;
+            }
+        }
+        self.rows.insert(key, Some(answered));
+        Ok(())
+    }
+}
+
 fn widened(input: &Match, terms: &Parameters) -> Result<Match, EvaluationError> {
     let mut widened = input.clone();
     if let Some(term) = terms.get(ConceptDescriptor::VALUE) {
