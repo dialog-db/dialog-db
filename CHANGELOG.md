@@ -1026,6 +1026,34 @@ Why: #858 ranks `max` and `min` over a listed type by the listing and
 deprecates `top`; the notation does not keep a spelling the engine is
 taking away.
 
+### A commit no command reaches does not evaluate a command's rule
+
+[#943](https://github.com/dialog-db/dialog-db/pull/943), argued in
+[research/commit-side-gaps.md](research/commit-side-gaps.md), section (a).
+
+An inductive rule is evaluated whole, not seeded, in a round where a
+premise it reads changed through a deductive rule. A rule that reads a
+command (a transient concept) beside such a premise was evaluated whole on
+every commit that moved the derived relation, though the command had no
+row and the rule could conclude nothing. A round now evaluates alone each
+of such a rule's premises over a transient concept, to its first row, and
+skips the whole evaluation when one has none.
+
+What this changes for you:
+
+- A commit that writes what a derived relation reads, and dispatches no
+  command, no longer reads that relation for a rule premised on a
+  command. In a notebook kept as a linked list with a recursive position
+  relation, a move read 513 rows at 512 blocks and reads none.
+- An insert by command reads the relation once instead of twice: the
+  round after the command, whose stimulus is the rule's own write, finds
+  the command gone. 1029 rows at 512 blocks, now 515.
+- Rules conclude what they concluded before: the skipped evaluations had
+  no row to conclude from.
+
+Why: a structural commit in an app keeping a recursive relation over its
+documents read the whole relation for nothing.
+
 ### A label is an entity, read as written
 
 A label is what edn calls a keyword. An entity whose text is `name:` or
