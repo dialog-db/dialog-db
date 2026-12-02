@@ -47,6 +47,7 @@ use crate::primitive::{
 use crate::syntax::{self, Parameters, Signature, Syntax};
 use crate::written::{Path, Segment};
 
+mod closure;
 mod query;
 
 /// The core forms, written in the primitive forms.
