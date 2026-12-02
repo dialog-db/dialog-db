@@ -77,6 +77,86 @@ a relation with an empty namespace.
 - Nothing marks a space that holds an unqualified symbol, so a 0.5 peer
   is not stopped from syncing it.
 
+### A label is an entity, read as written
+
+A label is what edn calls a keyword. An entity whose text is `name:` or
+`ns/name:`, exactly one `:` and that `:` last, is a label. It is read and
+stored as written, never through `url::Url`: its case is kept, and no URL
+scheme rule rewrites or refuses it. Its bytes are what a scheme-only
+URI's were, so `done:` stored by 0.5 is the label `done`, with no new
+type or variant.
+
+What this changes for you:
+
+- New: `Entity::label(name)` builds `name:`; `Entity::is_label()` and
+  `Entity::as_label()` (the name without its `:`), also on `Uri`.
+- A name is one or two parts split by one `/`, each of ASCII
+  alphanumerics and `* + ! - _ ' ? < > = .`, not starting with a digit
+  (edn's keyword grammar, with no `:` inside). Text in a label's shape
+  that breaks this (`1st:`, `/x:`, `x/:`, `a/b/c:`) is refused with the
+  new `IdentityError::InvalidLabel` (`DialogCorpusError::InvalidLabel`
+  through the corpus), and read back from storage as a corrupt entry
+  that scans skip. Matching `IdentityError` or `DialogCorpusError`
+  exhaustively needs the new arm.
+- Results that differ: `Foo:` is `Foo:`, where it was lowercased to
+  `foo:`; `file:` is `file:`, where it became `file:///`; `http:`,
+  `https:` and the other special schemes alone are labels, where they
+  were refused; `on/click:` and `a_b:` are entities, where they were
+  refused. Text with two or more colons is a URI as before (`a:b:`).
+- Untagged deserialization of a `Value` still tries an entity first, so
+  JSON text in a label's shape decodes as a label entity: `"Note:"` is
+  the label `Note`, where it was the URI `note:`. Pinned by
+  `it_deserializes_label_shaped_text_as_a_label_entity`; this release
+  does not change which way such text decodes.
+
+Why: 0.6 uses labels as entities (names, `on/click`), and reading them
+through browser URL rules lowercased some and refused others.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A label 0.5 could store (lowercase, no `/`, not
+  a special scheme, such as `done:`) is stored and read with the same
+  bytes by both releases.
+- 0.5 reads a label outside that subset (`Foo:`, `on/click:`, `file:`,
+  `http:`) as a corrupt entry and skips it in scans: a replica on 0.5
+  does not see facts about, or holding, such labels that this release
+  wrote.
+
+### A rule body in format 4 or 5 holding a key this release does not know is undecodable
+
+[#936](https://github.com/dialog-db/dialog-db/pull/936), fixes [#918](https://github.com/dialog-db/dialog-db/issues/918)
+
+A stored rule body was read by decoders that skip a key they do not
+know, so a body holding one ran as the rule without the key, under the
+same entity: a key a later release or another implementation gave a
+meaning was dropped, and the rule answered something else with nothing
+said. A body in a format this release writes, 4 or 5, is now read
+strictly. A key anywhere in it that this release does not know refuses
+it as `Undecodable`, the key named: beside the rule, in its head, in a
+head field, in a premise, in a concept premise's concept or field, in a
+binding of a field the concept does not have, or in a term. A body in
+an earlier format is read as the release that wrote it read it.
+
+What this changes for you:
+
+- `DeductiveRule::read`, `InductiveRule::read` and every path that
+  reads a stored body (a branch's rules, a commit's judgment, the rule
+  cache) refuse a format 4 or 5 body holding an unknown key with
+  `BodyError::Undecodable`, whose reason names the key, the format and
+  the path to the key. Such a body is inert where it is read, answered
+  under `dialog.rule/error`, and refused at commit.
+- A format 3 or earlier body reads as it did: a key in a struct is
+  dropped, and a binding of a name its concept does not have is read
+  as absent, as #932 reads it.
+- A rule written through the notation or the API is not affected: only
+  stored bodies are read strictly.
+- New dependency: `serde_ignored`, which reports the keys a decode
+  skipped.
+
+Why: a body whose meaning this release cannot read in full should not
+run as another rule. The format number guards a change a writer stamps;
+this guards one it did not.
+
 ### A comparison with a constant narrows a concept's scan whatever order the rule lists its premises in
 
 Fixes what [#924](https://github.com/dialog-db/dialog-db/pull/924)
@@ -2545,6 +2625,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A rule body in format 4 or 5 read strictly: one holding a key this
+  release does not know is `Undecodable`. 0.5.0 wrote format 3, which
+  reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased
+  builds between 0.5.0 and #932 wrote, for a premise leaving an optional
+  field blank, a format 4 or 5 body that still binds the field: it is
+  refused as `Undecodable`, `upgrade_rules` reports it undecodable, and
+  its rule has to be installed again.
 - A credential, site secret or certificate save on the filesystem:
   nothing stored is rewritten and the layout is unchanged. Each file
   holds the same bytes as before; only how it gets there changes. A save

@@ -1300,10 +1300,12 @@ fn stamped<T: serde::Serialize>(format: Option<u64>, rule: &T) -> Result<Vec<u8>
 
 /// A body that holds a pattern under a format below 5 is no body a
 /// release wrote, deductive or inductive, and is judged no rule. Under
-/// format 4 each reader refuses it, and the judgement names the other
-/// reader's refusal: the deductive body's is the inductive reading's
-/// missing head, the inductive body's the deductive reading's missing
-/// `deduce`. Under an older format, or bare, it is judged older, for
+/// format 4 each reader refuses it as undecodable, and the judgement
+/// names the deductive reading's refusal: for the deductive body, that
+/// format 4 writes no pattern; for the inductive body, its missing
+/// `deduce`. A format 4 body holds only keys this release knows, so the
+/// inductive reading refuses the deductive body's `deduce` rather than
+/// reading past it to a missing head. Under an older format, or bare, it is judged older, for
 /// `upgrade_rules` to read. The same rule under format 5 is judged the
 /// rule it is. Pinned as it stands so that reading each body's format
 /// once changes none of it.
@@ -1316,7 +1318,7 @@ fn a_pattern_under_an_earlier_format_is_judged_by_that_format() -> Result<()> {
     let four = stamped(Some(4), &deductive.canonical_descriptor())?;
     let judged = judge(&deductive.this(), &four);
     assert!(
-        matches!(&judged, Err(RuleError::IllTyped { reason }) if reason.contains("must have an `assert!` or `retract!` head")),
+        matches!(&judged, Err(RuleError::Undecodable { reason }) if reason.contains("in format 4, which writes no pattern")),
         "{judged:?}"
     );
     let four = stamped(Some(4), &inductive.canonical_descriptor())?;

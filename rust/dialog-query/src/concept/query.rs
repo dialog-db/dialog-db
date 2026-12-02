@@ -302,11 +302,17 @@ impl<'de> Deserialize<'de> for ConceptQuery {
         let raw = ConceptQueryIn::deserialize(deserializer)?;
         let mut terms = Parameters::new();
         for (name, Buffered(value)) in raw.terms {
-            // A body an earlier release wrote may bind a name its concept
-            // does not have (see `body::reading_earlier`): it reads nothing,
-            // and is read as absent. An author's premise is refused for one.
-            if body::reading_earlier() && !raw.assert.binds(&name) {
-                continue;
+            // A binding of a name its concept does not have (not its entity,
+            // a field, a field's key or a layer a field reads): a body an
+            // earlier release wrote may hold one, which reads nothing and is
+            // read as absent (see `body::reading_earlier`); in a body in a
+            // format this release writes it is a key it does not know. An
+            // author's premise is refused for one as it compiles.
+            if !raw.assert.binds(&name) {
+                if body::reading_earlier() {
+                    continue;
+                }
+                body::unknown(|| format!("where.{name}"));
             }
             let collection = raw.assert.collections().any(|(field, _)| field == name);
             // An entry object carries `the`/`is` and no `?`, and is
@@ -320,9 +326,9 @@ impl<'de> Deserialize<'de> for ConceptQuery {
                             && (map.contains_key("the") || map.contains_key("is")))
                 });
             let bound: Bound = if entry {
-                serde_json::from_value(value).map_err(D::Error::custom)?
+                body::from_value(value).map_err(D::Error::custom)?
             } else {
-                Bound::Term(serde_json::from_value(value).map_err(D::Error::custom)?)
+                Bound::Term(body::from_value(value).map_err(D::Error::custom)?)
             };
             match bound {
                 Bound::Entry { the, is } => {

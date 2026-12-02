@@ -45,6 +45,10 @@ pub enum DialogCorpusError {
     #[error("Could not parse as URI: {0}")]
     InvalidUri(String),
 
+    /// Text in a label's shape that breaks a label's grammar.
+    #[error("Not a label: {0}")]
+    InvalidLabel(String),
+
     /// Raw bytes could not be interpreted as a typed value
     #[error("Could not convert bytes into value: {0}")]
     InvalidValue(String),
@@ -180,6 +184,7 @@ impl From<IdentityError> for DialogCorpusError {
     fn from(error: IdentityError) -> Self {
         match error {
             IdentityError::InvalidUri(reason) => Self::InvalidUri(reason),
+            IdentityError::InvalidLabel(reason) => Self::InvalidLabel(reason),
             IdentityError::InvalidEntity(reason) => Self::InvalidEntity(reason),
             IdentityError::CorruptEntry(reason) => Self::CorruptEntry(reason),
         }

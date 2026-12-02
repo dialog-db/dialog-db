@@ -2269,6 +2269,33 @@ mod deserialize_tests {
             );
         }
     }
+
+    /// Untagged JSON text in a label's shape decodes as that label
+    /// entity, its case kept: `"Note:"` is the label `Note`, where the
+    /// release before decoded it as the URI `note:`, lowercased. Text that
+    /// is no label and no URI is still text. This pins the behaviour;
+    /// it is not chosen here.
+    #[dialog_common::test]
+    fn it_deserializes_label_shaped_text_as_a_label_entity() {
+        for (text, label) in [
+            ("Note:", "Note"),
+            ("done:", "done"),
+            ("on/click:", "on/click"),
+        ] {
+            let json = serde_json::to_string(text).expect("serialize");
+            let value: Value = serde_json::from_str(&json).expect("deserialize");
+            let Value::Entity(entity) = &value else {
+                panic!("{text:?} should decode as a label entity, got {value:?}");
+            };
+            assert_eq!(entity.as_str(), text, "{text:?}: case kept");
+            assert_eq!(entity.as_label(), Some(label), "{text:?}");
+        }
+        for text in ["1st:", "a b:", "Note"] {
+            let json = serde_json::to_string(text).expect("serialize");
+            let value: Value = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(value, Value::String(text.to_string()), "{text:?}");
+        }
+    }
 }
 
 /// What a value's encoding keeps of its type. Bare, variants that share
