@@ -155,6 +155,8 @@ mod storable_rule_tests;
 #[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
+mod stray_entry_tests;
+#[cfg(test)]
 mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;

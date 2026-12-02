@@ -1,9 +1,9 @@
 use crate::Cardinality;
+use crate::Term;
 use crate::attribute::AttributeDescriptor;
-use crate::attribute::CardinalityName;
-use crate::attribute::The;
+use crate::attribute::{As, CardinalityName, OneOrMany, The};
 use crate::concept::descriptor::ConceptDescriptor;
-use crate::corpus::Type;
+use crate::corpus::{Entity, Type};
 use crate::error::TypeError;
 use crate::memo::Memo;
 use crate::selective::{Ranking, Selective};
@@ -42,7 +42,7 @@ fn is_not_optional(optional: &bool) -> bool {
 /// A required field omits `optional`, so it is byte-identical to the
 /// pre-optionality encoding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "FieldWire", into = "FieldWire")]
+#[serde(try_from = "FieldRead", into = "FieldWire")]
 pub struct ConceptFieldDescriptor {
     descriptor: AttributeDescriptor,
     /// Whether this field is optional (set-widened) within the
@@ -137,24 +137,64 @@ impl PickName {
 /// one the pick can read: `many` beside `last` keeps every claim and
 /// reads the newest, and `one` beside any other pick is refused. On the
 /// way out a cardinality its pick implies is not written.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct FieldWire {
     #[serde(flatten)]
     descriptor: AttributeDescriptor,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     cardinality: Option<CardinalityName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pick: Option<PickName>,
-    #[serde(default, skip_serializing_if = "is_not_optional")]
+    #[serde(skip_serializing_if = "is_not_optional")]
     optional: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     conforms: Option<Box<ConceptDescriptor>>,
 }
 
-impl TryFrom<FieldWire> for ConceptFieldDescriptor {
+/// A [`FieldWire`] as it is read: the attribute's keys beside the
+/// field's, in one map. They are read as one struct, not as an
+/// attribute flattened into the field, so a key neither knows is skipped
+/// where the decoder sees it, and a body in a format this release writes
+/// is refused for it. The attribute's own `cardinality` and `pick` are
+/// the field's.
+#[derive(Deserialize)]
+struct FieldRead {
+    the: OneOrMany<The>,
+    #[serde(default)]
+    description: String,
+    #[serde(rename = "as", default)]
+    content: Option<As>,
+    #[serde(default)]
+    select: Option<IgnoredAny>,
+    #[serde(rename = "in", default)]
+    layer: Option<Term<Entity>>,
+    #[serde(default)]
+    cardinality: Option<CardinalityName>,
+    #[serde(default)]
+    pick: Option<PickName>,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default)]
+    conforms: Option<Box<ConceptDescriptor>>,
+}
+
+impl TryFrom<FieldRead> for ConceptFieldDescriptor {
     type Error = String;
 
-    fn try_from(wire: FieldWire) -> Result<Self, Self::Error> {
+    fn try_from(read: FieldRead) -> Result<Self, Self::Error> {
+        let wire = FieldWire {
+            descriptor: AttributeDescriptor::of_field(
+                read.the,
+                read.description,
+                read.content,
+                read.select,
+                read.layer,
+            )?,
+            cardinality: read.cardinality,
+            pick: read.pick,
+            optional: read.optional,
+            conforms: read.conforms,
+        };
         let cardinality = wire
             .cardinality
             .map(Cardinality::from)
