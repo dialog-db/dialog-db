@@ -61,7 +61,8 @@ use super::{HtmlError, HtmlHost, HtmlNode};
 
 /// The version of the contract a stream is in: what [`WireOp::Begin`]
 /// names. Version 2 gives an attribute no value where it is not there,
-/// to be removed by a `Set`.
+/// to be removed by a `Set`; a boolean in an `aria-` or `data-`
+/// attribute crosses as the text `true` or `false`.
 pub const VERSION: u32 = 2;
 
 /// One thing a page does to its tree: see the module docs for each.

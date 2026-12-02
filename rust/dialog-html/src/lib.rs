@@ -204,6 +204,13 @@ fn shown(holes: &Holes, field: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Whether an attribute reads a boolean as its text, `true` or `false`,
+/// rather than by being there: ARIA's states and a page's data.
+fn textual(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("aria-") || name.starts_with("data-")
+}
+
 /// `text` as one component of a URL: every byte but a letter, a digit
 /// and `-._~` percent-encoded, so a value written after a URL's fixed
 /// start stays inside the component it was written into. `/evil.org`
@@ -231,9 +238,10 @@ fn component(text: &str) -> String {
 /// constant does (`:draft true`): `true` present with no value, `false`
 /// or no value not there, since a page takes `checked="false"` as
 /// checked. An attribute is boolean by the value it is given, not by its
-/// name, so `:aria-expanded ?open` is left out where `?open` is false; a
-/// view that wants the text `false` writes it as a part,
-/// `:aria-expanded ["" ?open]`.
+/// name, but for an `aria-` or `data-` attribute, which reads the text:
+/// `aria-pressed="false"` is a toggle that is off, and absent is no
+/// toggle. A boolean is written into one as `true` or `false`, and only
+/// no value leaves it out.
 ///
 /// It follows tonk-display's rule in deciding by the value's type, not
 /// by a name list, and differs from it where that rule loses the page's
@@ -275,7 +283,11 @@ fn local(element: &Element, holes: &Holes) -> HtmlNode {
                     Attribute::Text(text) => Some(text.clone()),
                     Attribute::Value(value) => Some(value.to_string()),
                     Attribute::Variable(field) => match holes.get(field).cloned().flatten() {
-                        None | Some(Value::Boolean(false)) => None,
+                        None => None,
+                        // `aria-pressed="false"` is a toggle that is off:
+                        // these read the text.
+                        Some(Value::Boolean(on)) if textual(name) => Some(on.to_string()),
+                        Some(Value::Boolean(false)) => None,
                         Some(Value::Boolean(true)) => Some(String::new()),
                         Some(value) => Some(shown_as(&value)),
                     },
