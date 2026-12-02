@@ -44,6 +44,20 @@
 //! checked as a name and an entity parsed as an entity, and neither is
 //! read as source.
 //!
+//! Nothing tells a page that a branch moved. A branch's level
+//! subscriptions, the ones `Live` keeps, are pulled. The pushes
+//! `dialog-repository` has do not reach them:
+//! - `Stack::subscribe`, whose reader's `next` waits for `Stack::settle`,
+//!   which a stack's dispatch runs after its writes;
+//! - a stack channel's `landed`;
+//! - a remote branch's `watch` of upstream heads.
+//!
+//! So a page refreshes ([`ViewElement::refresh`]) on its own scheduler,
+//! one tick for every element on it, never a timer per element: N elements
+//! cost N comparisons of two stamps a tick while their branches stand
+//! still. Keeping a view on a stack instead, its subscription settled by
+//! the stack, is the route to a push.
+//!
 //! Each connect parses and analyzes the whole library's text again
 //! ([`Library`]): a cost that must go before more than a handful of
 //! elements mount, by compiling a library once and asking it by name.
@@ -55,7 +69,7 @@
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod browser;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use browser::{define, sleep};
+pub use browser::{define, schedulers, set_tick, sleep};
 
 use std::str::FromStr;
 use std::sync::{Arc, Weak};

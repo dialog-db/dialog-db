@@ -1,7 +1,8 @@
 //! The view element on a page: a custom element that mounts the view its
 //! attributes name, on its branch, and follows the branch; mounts again
 //! when an attribute changes; waits while a part is absent; and stops
-//! once taken out of the page.
+//! once taken out of the page. Every element on a page is refreshed by
+//! the page's one tick.
 //!
 //! Browser only: it needs a DOM. The element's logic is tested natively
 //! in `tests/element.rs`.
@@ -10,7 +11,7 @@
 use dialog_html::HtmlError;
 use dialog_notation::view::Posted;
 use dialog_repository::Branch;
-use dialog_view::{Library, define};
+use dialog_view::{Library, define, schedulers, set_tick};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_test::wasm_bindgen_test;
 use web_sys::Element;
@@ -89,9 +90,9 @@ async fn it_mounts_follows_remounts_waits_and_stops() -> Result<(), JsValue> {
         branches,
         there.operator.clone(),
         |_: &Element, _: Vec<Posted>| -> Result<(), HtmlError> { Ok(()) },
-        10,
     )
     .map_err(failed)?;
+    set_tick(10);
 
     let document = web_sys::window()
         .and_then(|window| window.document())
@@ -107,14 +108,32 @@ async fn it_mounts_follows_remounts_waits_and_stops() -> Result<(), JsValue> {
         element.set_attribute(name, value)?;
     }
     body.append_child(&element)?;
+    // A second element, on the other branch: both are refreshed by the
+    // page's one tick.
+    let other = document.create_element("dialog-view-test")?;
+    for (name, value) in [
+        ("name", "note/card"),
+        ("entity", "note:1"),
+        ("repo", "notes"),
+        ("branch", "here"),
+    ] {
+        other.set_attribute(name, value)?;
+    }
+    body.append_child(&other)?;
     until("there's text drawn", || {
         element.inner_html() == "<p>there</p>"
+    })
+    .await?;
+    until("here's text drawn beside it", || {
+        other.inner_html() == "<p>here</p>"
     })
     .await?;
     assert_eq!(
         element.get_attribute("data-state").as_deref(),
         Some("ready")
     );
+    assert_eq!(schedulers(), 1, "one tick for the page");
+    other.remove();
 
     // The branch moves: the element follows it.
     submit(&mut there, r#"(assert (note note:1 text: "moved"))"#).await?;
@@ -151,5 +170,6 @@ async fn it_mounts_follows_remounts_waits_and_stops() -> Result<(), JsValue> {
         "<p>moved</p>",
         "a stopped element draws nothing"
     );
+    until("the tick ends with no element left", || schedulers() == 0).await?;
     Ok(())
 }

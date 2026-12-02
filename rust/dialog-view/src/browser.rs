@@ -3,21 +3,35 @@
 //! [`define`] defines a custom element by its tag. Each element of it:
 //! - mounts the view its `name`, `entity`, `branch` and `repo` attributes
 //!   name, over a [`BrowserHost`] on itself;
-//! - follows the branch, refreshing every `every` milliseconds;
+//! - follows the branch;
 //! - mounts again, from a snapshot, when one of those attributes changes;
 //! - stops once taken out of the page, dropping its subscription.
 //!
-//! It says where it stands in its own `data-state` attribute, which the
-//! outer view does not write:
+//! **One tick for the page.** Nothing tells a page that a branch moved:
+//! a branch's level subscriptions are pulled, and no notification in
+//! `dialog-repository` reaches them. So every element on the page is
+//! refreshed by the page's one scheduler, a loop that sleeps
+//! [`set_tick`]'s period and then refreshes each element in turn. A
+//! refresh of an element whose branch stood still is a comparison of two
+//! stamps, so N elements cost N comparisons a tick. There is never a
+//! timer per element.
+//!
+//! The page's callbacks only say what they want, a connect or a
+//! disconnect, and the loop applies it between refreshes. So an element
+//! is never mounted twice at once, nor cleared while a refresh draws
+//! into it. A connect or a disconnect takes effect at the next tick. The
+//! loop ends when no element is left, and starts again with the next.
+//!
+//! An element says where it stands in its own `data-state` attribute,
+//! which the outer view does not write:
 //! - `waiting`: a part it needs is absent;
 //! - `ready`: mounted and drawn;
 //! - `stopped`: taken out of the page;
 //! - `error`: a frame failed, said on the console.
-//!
-//! A mount that starts again waits for the one it replaces to finish, so
-//! two never draw under one element.
 
 use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 
 use dialog_html::{BrowserHost, HtmlError};
@@ -61,70 +75,178 @@ pub async fn sleep(milliseconds: i32) -> Result<(), JsValue> {
     JsFuture::from(promise).await.map(|_| ())
 }
 
-/// What every element of one tag is given.
-struct Setup<B, E, F> {
-    library: Library,
-    branches: B,
-    env: E,
-    events: F,
-    every: i32,
+/// A mounted element as the loop holds it, its environment erased.
+trait Refresh {
+    fn refresh(&mut self) -> Pin<Box<dyn Future<Output = Result<bool, ElementError>> + '_>>;
 }
 
-/// A mount running under an element: told to stop, and saying when it
-/// has.
-struct Run {
-    element: Element,
-    stop: Rc<Cell<bool>>,
-    done: Rc<Cell<bool>>,
+/// One element's view and what it reads through.
+struct Mounted<E, F>
+where
+    E: Reader,
+    F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>,
+{
+    view: ViewElement<BrowserHost<F>>,
+    setup: Rc<Setup<E>>,
+}
+
+impl<E, F> Refresh for Mounted<E, F>
+where
+    E: Reader + 'static,
+    F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError> + 'static,
+{
+    fn refresh(&mut self) -> Pin<Box<dyn Future<Output = Result<bool, ElementError>> + '_>> {
+        Box::pin(self.view.refresh(&self.setup.env))
+    }
+}
+
+/// What every element of one tag reads through.
+struct Setup<E> {
+    env: E,
+}
+
+/// Connect an element of one tag: its mounted view, `None` while it
+/// waits.
+type Connector = Rc<dyn Fn(&Element) -> Result<Option<Box<dyn Refresh>>, ElementError>>;
+
+/// What a page's callback asks of the loop.
+enum Wanted {
+    Connect(Connector),
+    Disconnect,
 }
 
 thread_local! {
-    static RUNNING: RefCell<Vec<Run>> = const { RefCell::new(Vec::new()) };
+    /// What the callbacks asked since the loop last looked, in order.
+    static WANTED: RefCell<Vec<(Element, Wanted)>> = const { RefCell::new(Vec::new()) };
+    /// How many loops run: one at most.
+    static RUNNING: Cell<usize> = const { Cell::new(0) };
+    /// The page's tick, in milliseconds.
+    static TICK: Cell<i32> = const { Cell::new(100) };
 }
 
-/// Tell the mount under `element` to stop, if one runs: what says when
-/// it has.
-fn stop(element: &Element) -> Option<Rc<Cell<bool>>> {
-    RUNNING.with(|running| {
-        let mut running = running.borrow_mut();
-        let at = running
-            .iter()
-            .position(|run| run.element.is_same_node(Some(element)))?;
-        let run = running.remove(at);
-        run.stop.set(true);
-        Some(run.done)
-    })
+/// Set the page's one tick: how long the loop sleeps between refreshes
+/// of every element. 100 milliseconds unless set.
+pub fn set_tick(milliseconds: i32) {
+    TICK.with(|tick| tick.set(milliseconds.max(0)));
+}
+
+/// How many loops refresh the page's elements: one while any element is
+/// connected or wanted, none otherwise.
+pub fn schedulers() -> usize {
+    RUNNING.with(Cell::get)
+}
+
+/// Ask the loop for `wanted` under `element`, starting the loop if it
+/// is not running.
+fn want(element: Element, wanted: Wanted) {
+    WANTED.with(|asked| asked.borrow_mut().push((element, wanted)));
+    start();
+}
+
+/// Start the page's loop, unless one runs.
+fn start() {
+    if RUNNING.with(Cell::get) == 0 {
+        RUNNING.with(|running| running.set(1));
+        spawn_local(run());
+    }
+}
+
+/// The page's loop: at each tick, apply what was asked, then refresh
+/// every mounted element in turn. It ends when no element is left.
+async fn run() {
+    let mut mounted: Vec<(Element, Box<dyn Refresh>)> = Vec::new();
+    loop {
+        let tick = TICK.with(Cell::get);
+        if sleep(tick).await.is_err() {
+            break;
+        }
+        for (element, wanted) in WANTED.with(|asked| std::mem::take(&mut *asked.borrow_mut())) {
+            // What it held goes first, its subscription with it.
+            mounted.retain(|(held, _)| !held.is_same_node(Some(&element)));
+            match wanted {
+                Wanted::Disconnect => say(&element, "stopped"),
+                Wanted::Connect(connector) => match connector(&element) {
+                    Ok(Some(view)) => mounted.push((element, view)),
+                    Ok(None) => say(&element, "waiting"),
+                    Err(error) => failed(&element, &error),
+                },
+            }
+        }
+        let mut kept = Vec::with_capacity(mounted.len());
+        for (element, mut view) in mounted {
+            match view.refresh().await {
+                Ok(drew) => {
+                    if drew {
+                        say(&element, "ready");
+                    }
+                    kept.push((element, view));
+                }
+                Err(error) => failed(&element, &error),
+            }
+        }
+        mounted = kept;
+        let asked = WANTED.with(|asked| !asked.borrow().is_empty());
+        if mounted.is_empty() && !asked {
+            break;
+        }
+    }
+    RUNNING.with(|running| running.set(running.get().saturating_sub(1)));
+    // A callback that asked after the last look starts the loop again.
+    if WANTED.with(|asked| !asked.borrow().is_empty()) {
+        start();
+    }
+}
+
+fn say(element: &Element, state: &str) {
+    let _ = element.set_attribute("data-state", state);
+}
+
+fn failed(element: &Element, error: &ElementError) {
+    web_sys::console::error_1(&JsValue::from_str(&error.to_string()));
+    say(element, "error");
 }
 
 /// Define the custom element `tag`, whose elements mount views of
 /// `library` on `branches`, read through `env`, posting their events to
-/// `events`, and refreshing every `every` milliseconds. A tag already
-/// defined is refused.
+/// `events`. Every element is refreshed by the page's one tick
+/// ([`set_tick`]). A tag already defined is refused.
 pub fn define<B, E, F>(
     tag: &str,
     library: Library,
     branches: B,
     env: E,
     events: F,
-    every: i32,
 ) -> Result<(), ElementError>
 where
     B: Branches + 'static,
     E: Reader + 'static,
     F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError> + Clone + 'static,
 {
-    let setup = Rc::new(Setup {
-        library,
-        branches,
-        env,
-        events,
-        every,
+    let setup = Rc::new(Setup { env });
+    let connector: Connector = Rc::new(move |element: &Element| {
+        // Its subtree is its own: what a mount it replaces drew goes.
+        element.set_text_content(None);
+        let attributes = Attributes {
+            view: element.get_attribute("name"),
+            entity: element.get_attribute("entity"),
+            branch: element.get_attribute("branch"),
+            repo: element.get_attribute("repo"),
+        };
+        let host = BrowserHost::new(element.clone(), events.clone())?;
+        let view = ViewElement::connect(&library, &attributes, &branches, host)?;
+        if !view.mounted() {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(Mounted {
+            view,
+            setup: setup.clone(),
+        }) as Box<dyn Refresh>))
     });
     let connected = Closure::<dyn FnMut(Element)>::new(move |element: Element| {
-        connect(element, setup.clone());
+        want(element, Wanted::Connect(connector.clone()));
     });
     let disconnected = Closure::<dyn FnMut(Element)>::new(|element: Element| {
-        stop(&element);
+        want(element, Wanted::Disconnect);
     });
     if !define_element(tag, &connected, &disconnected) {
         return Err(ElementError::Html(HtmlError::Host(format!(
@@ -135,80 +257,4 @@ where
     connected.forget();
     disconnected.forget();
     Ok(())
-}
-
-/// Start a mount under `element`, once the one it replaces has finished.
-fn connect<B, E, F>(element: Element, setup: Rc<Setup<B, E, F>>)
-where
-    B: Branches + 'static,
-    E: Reader + 'static,
-    F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError> + Clone + 'static,
-{
-    let previous = stop(&element);
-    let halt = Rc::new(Cell::new(false));
-    let done = Rc::new(Cell::new(false));
-    RUNNING.with(|running| {
-        running.borrow_mut().push(Run {
-            element: element.clone(),
-            stop: halt.clone(),
-            done: done.clone(),
-        });
-    });
-    spawn_local(async move {
-        if let Some(previous) = previous {
-            while !previous.get() {
-                if sleep(0).await.is_err() {
-                    break;
-                }
-            }
-        }
-        if !halt.get() {
-            let state = match run(&element, &setup, &halt).await {
-                Ok(state) => state,
-                Err(error) => {
-                    web_sys::console::error_1(&JsValue::from_str(&error.to_string()));
-                    "error"
-                }
-            };
-            let _ = element.set_attribute("data-state", state);
-        }
-        done.set(true);
-    });
-}
-
-/// Mount the view under `element` and follow its branch until told to
-/// stop: the state it ends in.
-async fn run<B, E, F>(
-    element: &Element,
-    setup: &Setup<B, E, F>,
-    halt: &Rc<Cell<bool>>,
-) -> Result<&'static str, ElementError>
-where
-    B: Branches,
-    E: Reader,
-    F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError> + Clone + 'static,
-{
-    // Its subtree is its own: what a mount it replaces drew goes.
-    element.set_text_content(None);
-    let attributes = Attributes {
-        view: element.get_attribute("name"),
-        entity: element.get_attribute("entity"),
-        branch: element.get_attribute("branch"),
-        repo: element.get_attribute("repo"),
-    };
-    let host = BrowserHost::new(element.clone(), setup.events.clone())?;
-    let mut view = ViewElement::connect(&setup.library, &attributes, &setup.branches, host)?;
-    if !view.mounted() {
-        return Ok("waiting");
-    }
-    view.refresh(&setup.env).await?;
-    let _ = element.set_attribute("data-state", "ready");
-    let every = setup.every;
-    view.follow(&setup.env, || {
-        let halt = halt.clone();
-        async move { sleep(every).await.is_ok() && !halt.get() }
-    })
-    .await?;
-    drop(view.disconnect());
-    Ok("stopped")
 }
