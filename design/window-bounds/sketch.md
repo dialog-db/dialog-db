@@ -99,6 +99,62 @@ What happens on a scroll:
                                nothing syncs)            the window's row carries
 ```
 
+## The size of what is not drawn
+
+Missing from the sketch above (maintainer, 2026-12-02: "This does not
+handle virtual size of the chat which needs to be updating size of the
+scrollable element as you scroll, which I believe sapling does").
+
+What sapling does (fact: dialog-db/sapling, `project/design/PDD018
+Ordered and Virtualized Views.md`, "Virtualization", "Spacers", "How the
+Rows in View Hold Still"; `rust/sapling-renderer/src/plan/spacers.rs`):
+
+- All of it is in the display, the element that draws the list. No
+  query, rule or fact holds a size. "A template holds no script, so a
+  view cannot bring a virtualizer of its own. So the display keeps the
+  whole job."
+- A spacer before the drawn rows and one after stand for the rows not
+  drawn. A spacer's size is the measured sizes of rows it has seen, and
+  the mean measured size for each place it has not.
+- The display knows only the places it has met: the rows it holds, and
+  for each segment it closed, its last count. It does not know the
+  list's length. So the scrollable size grows as the person scrolls.
+- The spacer above keeps extra room (16 times the list's box) so a
+  segment loading above has somewhere to go, and takes up differences
+  while a scroll is under way so the rows in view hold still. Scroll
+  anchoring of the browser is turned off for rows and spacers.
+- The author may give the spacer's element, and style it by
+  `--sapling-spacer-virtual-size` and `--sapling-spacer-virtual-rows`,
+  with a loading attribute for a skeleton.
+- A count shown to a person (a channel's `head`) is a field a rule
+  keeps. It is not what sizes the scrollbar.
+
+What this means for the sketch, none of it agreed:
+
+```
+ in the data (the sketch above)        in the host's page applier, switched on by an attribute
+ which keys are shown (chat/window)    measures each drawn row
+ the rows between them (chat/shown)    keeps a spacer before and after, sized from what it measured
+ their markup (chat/line)              remembers the keys and sizes of rows that left
+                                       holds the rows in view still while rows arrive above
+                                       decides the next from/to and fires the event the view binds
+```
+
+- The view's part is one attribute on the list element and one event
+  binding. The fixture writes `:data-virtualize true`; the name and what
+  it promises are not decided.
+- The window is one range here, not sapling's cover of up to 16
+  segments. What the spacers stand for is then the rows that left the
+  window, by their remembered sizes, plus room. Hypothesis: that is
+  enough for the scrollable size to grow as sapling's does. Not built.
+- A size from the data (a count of entries before and after the window)
+  would need a row's rank, which the search tree cannot give exactly
+  (paged-views-spike.md, "what cannot work"). The tree's estimate of a
+  subtree's size could give an approximate one. Not explored.
+- This is the measuring and event-emitting behaviour "Not agreed yet",
+  2, asks about. It adds to the page applier, measured today at 62 KB
+  gzipped without it.
+
 ## What is agreed
 
 | # | statement | from |
