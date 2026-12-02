@@ -589,6 +589,101 @@ async fn it_hides_one_of_two_blocks_at_one_position_read_as_one() -> Result<()> 
     Ok(())
 }
 
+/// Two replicas each insert a block between the same two neighbours,
+/// `block:p` at `N1` and `block:q` at `N2`, with `dialog/position`, and
+/// take each other's as `sync` says. The order is `order`'s.
+async fn inserted(
+    sync: Sync,
+    order: &str,
+    here_inserts: &str,
+    there_inserts: &str,
+) -> Result<(Notebook, Notebook)> {
+    let [here, there, kept] =
+        <[Notebook; 3]>::try_from(Notebook::open_branches(&["here", "there", "kept"]).await?)
+            .map_err(|_| anyhow::anyhow!("three branches"))?;
+    let (mut here, mut there, mut kept) = (here, there, kept);
+    for (replica, block) in [(&mut here, here_inserts), (&mut there, there_inserts)] {
+        write(replica, &concepts(order)?).await?;
+        write(
+            replica,
+            r#"(assert (notebook/blocks nb:1 key: "N1" block: block:p))
+               (assert (notebook/blocks nb:1 key: "N2" block: block:q))"#,
+        )
+        .await?;
+        write(
+            replica,
+            &format!(
+                r#"(assert (notebook/blocks nb:1 key: ?at block: {block})
+                     (dialog/position {block} after: "N1" before: "N2" is: ?at))"#
+            ),
+        )
+        .await?;
+    }
+    match sync {
+        Sync::HereFirst => {
+            pull(&mut here, &there).await?;
+            pull(&mut there, &here).await?;
+        }
+        Sync::ThereFirst => {
+            pull(&mut there, &here).await?;
+            pull(&mut here, &there).await?;
+        }
+        Sync::Apart => {
+            pull(&mut kept, &here).await?;
+            pull(&mut here, &there).await?;
+            pull(&mut there, &kept).await?;
+        }
+    }
+    Ok((here, there))
+}
+
+/// Two replicas insert two different blocks between the same
+/// neighbours: each block's position carries a bias from the block, so
+/// the two take two keys and both show, between the neighbours, in one
+/// order on both replicas, read as one or as many. The same insert made
+/// on both converges on one key: the block shows once.
+#[dialog_common::test]
+async fn it_shows_both_blocks_two_replicas_insert_between_the_same_neighbours() -> Result<()> {
+    for order in [ORDER_ONE, ORDER_MANY] {
+        for sync in [Sync::HereFirst, Sync::ThereFirst, Sync::Apart] {
+            let (here, there) = inserted(sync, order, "block:a", "block:b").await?;
+            let (here_shows, there_shows) = (
+                shown_of(&here, order).await?,
+                shown_of(&there, order).await?,
+            );
+            assert_eq!(here_shows, there_shows, "one order on both ({sync:?})");
+            let blocks: Vec<&str> = here_shows
+                .lines()
+                .filter_map(|line| line.split("b: ").nth(1)?.split(',').next())
+                .collect();
+            assert_eq!(blocks.len(), 4, "{here_shows}");
+            assert_eq!(
+                (blocks[0], blocks[3]),
+                ("block:p", "block:q"),
+                "between the neighbours ({sync:?}): {here_shows}"
+            );
+            assert!(
+                blocks[1..3].contains(&"block:a") && blocks[1..3].contains(&"block:b"),
+                "both inserted blocks ({sync:?}): {here_shows}"
+            );
+
+            let (here, there) = inserted(sync, order, "block:a", "block:a").await?;
+            let (here_shows, there_shows) = (
+                shown_of(&here, order).await?,
+                shown_of(&there, order).await?,
+            );
+            assert_eq!(here_shows, there_shows, "one order on both ({sync:?})");
+            assert_eq!(
+                here_shows.matches("b: block:a").count(),
+                1,
+                "the same insert is one row ({sync:?}): {here_shows}"
+            );
+            assert_eq!(here_shows.lines().count(), 3, "{here_shows}");
+        }
+    }
+    Ok(())
+}
+
 /// The paged list: the window moved, the rows it leaves go and the rows
 /// it reaches come, each a row of the list's one chain.
 #[dialog_common::test]
