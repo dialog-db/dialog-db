@@ -239,6 +239,9 @@ fn it_carries_the_level_forward_and_takes_the_higher_at_a_merge() {
     assert_eq!(fresh.format.level().ok(), Some(MINTS));
 }
 
+/// Why a head is unreadable, its fields, and the error that says so.
+type Case = (&'static str, Vec<u8>, fn(&HistoryError) -> bool);
+
 /// A head is never minted over one this release does not read: advancing
 /// it, or merging with it on either side, is refused with the error
 /// reading it gives, never minted at level 0 as if its fields were
@@ -253,7 +256,7 @@ fn it_refuses_to_mint_over_a_head_it_does_not_read() {
         Err(error) => error,
         Ok(head) => panic!("{why}: minted at {:?}", head.format.level()),
     };
-    let cases: [(&str, Vec<u8>, fn(&HistoryError) -> bool); 3] = [
+    let cases: [Case; 3] = [
         (
             "a level past what it reads",
             field(0x01, READS_UP_TO + 1),
