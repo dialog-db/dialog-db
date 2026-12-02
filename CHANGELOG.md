@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### A rule that files an entry under a key its collection cannot hold is refused with `CommitError::Key`
 
+[#955](https://github.com/dialog-db/dialog-db/pull/955).
+
 An inductive rule whose head writes an entry of a keyed collection under
 a key of the wrong shape (an uppercase name into a dictionary, a
 lowercase name or text that is no base62 position into a sequence) was
