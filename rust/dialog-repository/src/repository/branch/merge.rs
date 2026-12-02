@@ -322,11 +322,11 @@ mod tests {
         Ok(())
     }
 
-    /// A commit that lost the race to a head requiring a feature (the test
-    /// feature) is merged into a head that requires it too.
+    /// A commit that lost the race to a head at a higher format level (the test
+    /// level) is merged into a head at that level.
     #[dialog_common::test]
-    async fn it_requires_at_a_race_merge_what_the_winner_required() -> Result<()> {
-        use dialog_capability::identity::TEST_FEATURE;
+    async fn it_takes_the_winner_level_at_a_race_merge() -> Result<()> {
+        use dialog_capability::identity::{Fields, READS_UP_TO};
         use dialog_effects::authority::Attest;
 
         let (worker, peer) = test_session_with_peer().await;
@@ -338,7 +338,7 @@ mod tests {
             .commit(stream::iter(vec![name("user:a", "Alice")?]))
             .perform(&worker)
             .await?;
-        won.requires.insert(TEST_FEATURE.to_string());
+        won.format = Fields::at_level(READS_UP_TO);
         won.signature = Attest::new(won.payload()).perform(&worker).await?;
         first.reset(won).perform_unchecked(&worker).await?;
 
@@ -347,11 +347,7 @@ mod tests {
             .merge()
             .perform(&peer)
             .await?;
-        assert!(
-            merged.requires.contains(TEST_FEATURE),
-            "{:?}",
-            merged.requires
-        );
+        assert_eq!(merged.format.level(), Ok(READS_UP_TO));
         Ok(())
     }
 

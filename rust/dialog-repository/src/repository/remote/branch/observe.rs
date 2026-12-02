@@ -314,11 +314,12 @@ mod tests {
         Ok(())
     }
 
-    /// A head that requires a feature this release does not know is refused
-    /// by the feature's name, though its signature holds, and nothing is
+    /// A head at a format level past what this release reads is refused by
+    /// its level, though its signature holds, and nothing is
     /// recorded.
     #[dialog_common::test]
-    async fn it_refuses_a_head_requiring_an_unknown_feature() -> Result<()> {
+    async fn it_refuses_a_head_at_a_newer_format() -> Result<()> {
+        use dialog_capability::identity::{Fields, READS_UP_TO};
         use dialog_effects::authority::Attest;
 
         let (operator, profile) = test_session_with_peer().await;
@@ -331,7 +332,9 @@ mod tests {
             "branch:main".parse::<Entity>()?,
             operator.did(),
         );
-        head.requires.insert("dialog/not-a-feature".to_string());
+        head.format = Fields::at_level(
+            READS_UP_TO + 1,
+        );
         head.signature = Attest::new(head.payload()).perform(&operator).await?;
         let observed = remote
             .observe(edition(&head, b"required"))
@@ -342,8 +345,8 @@ mod tests {
             matches!(
                 &observed,
                 Err(ObserveRemoteBranchError::Fact(
-                    DialogCorpusError::RequiresFeature { feature }
-                )) if feature == "dialog/not-a-feature"
+                    DialogCorpusError::NewerFormat { level, .. }
+                )) if *level == READS_UP_TO + 1
             ),
             "{observed:?}"
         );

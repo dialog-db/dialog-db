@@ -1005,19 +1005,22 @@ mod tests {
         Ok(())
     }
 
-    /// A branch is not created at a revision that requires a feature this
-    /// release does not know, and it says so rather than calling the
+    /// A branch is not created at a revision at a format level past what
+    /// this release reads, and it says so rather than calling the
     /// signature bad.
     #[dialog_common::test]
-    async fn it_refuses_to_create_at_a_revision_requiring_an_unknown_feature() -> anyhow::Result<()>
+    async fn it_refuses_to_create_at_a_revision_in_a_newer_format() -> anyhow::Result<()>
     {
+        use dialog_capability::identity::{Fields, READS_UP_TO};
         use dialog_effects::authority::Attest;
 
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let did = repo.did();
         let mut required = commit(&operator, &did, "main").await?;
-        required.requires.insert("dialog/not-a-feature".to_string());
+        required.format = Fields::at_level(
+            READS_UP_TO + 1,
+        );
         required.signature = Attest::new(required.payload()).perform(&operator).await?;
 
         let created = Subject::from(did.clone())
@@ -1033,7 +1036,7 @@ mod tests {
                 &created,
                 Err(BranchError::Refused {
                     operation: "created",
-                    reason: "the revision requires a feature this release does not know",
+                    reason: "the revision is in a newer format than this release reads",
                     ..
                 })
             ),

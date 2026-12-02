@@ -1,7 +1,7 @@
-//! A head that requires a feature this release does not know is refused
+//! A head at a format level past what this release reads is refused
 //! wherever a head minted elsewhere is taken (pull, in every arm, and
-//! push), by the feature's name, and nothing of it is adopted or
-//! published. A merge requires what either side required.
+//! push), by its level, and nothing of it is adopted or published. A merge
+//! takes the higher level of its two sides.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -9,7 +9,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::fmt::Debug;
 
 use anyhow::Result;
-use dialog_capability::identity::TEST_FEATURE;
+use dialog_capability::identity::{Fields, READS_UP_TO};
 use dialog_corpus::{DialogCorpusError, Fact, Instruction, Value};
 use dialog_effects::authority::Attest;
 use dialog_peer::helpers::test_session_with_peer;
@@ -20,8 +20,8 @@ use crate::helpers::test_repo;
 use crate::{Branch, CommitError, Download, PullError, PushError, ResolveError, Revision};
 use dialog_peer::{Peer, PeerSpace, Session};
 
-/// A feature this release does not know.
-const UNKNOWN: &str = "dialog/not-a-feature";
+/// A level past what this release reads.
+const PAST: u64 = READS_UP_TO + 1;
 
 fn post(of: &str) -> Instruction {
     Instruction::Assert(
@@ -44,26 +44,26 @@ async fn commit(branch: &Branch, of: &str, env: &Operator) -> Result<Revision> {
         .await?)
 }
 
-/// `branch`'s head made to require `features`, signed again by its issuer
+/// `branch`'s head made to be at `level`, signed again by its issuer
 /// and planted as the head.
-async fn require(branch: &Branch, features: &[&str], env: &Operator) -> Result<Revision> {
+async fn at_level(branch: &Branch, level: u64, env: &Operator) -> Result<Revision> {
     let mut head = branch.revision().expect("a head");
-    head.requires = features.iter().map(|feature| feature.to_string()).collect();
+    head.format = Fields::at_level(level);
     head.signature = Attest::new(head.payload()).perform(env).await?;
     branch.reset(head.clone()).perform_unchecked(env).await?;
     Ok(head)
 }
 
-/// A pull refused by the feature's name: here the upstream is a branch of
+/// A pull refused by the head's level: here the upstream is a branch of
 /// this replica, so it is refused when the upstream's head is loaded
-/// (`ResolveError::RequiresFeature`); a remote upstream's head is refused
-/// when it is verified (`DialogCorpusError::RequiresFeature`), which the
+/// (`ResolveError::NewerFormat`); a remote upstream's head is refused
+/// when it is verified (`DialogCorpusError::NewerFormat`), which the
 /// S3 tests pin.
-fn refused_for_the_feature<T: Debug>(result: &Result<T, PullError>) -> bool {
+fn refused_for_its_level<T: Debug>(result: &Result<T, PullError>) -> bool {
     match result {
-        Err(PullError::Fact(DialogCorpusError::RequiresFeature { feature })) => feature == UNKNOWN,
+        Err(PullError::Fact(DialogCorpusError::NewerFormat { level, .. })) => *level == PAST,
         Err(PullError::LoadBranch(error)) => {
-            matches!(error, crate::LoadBranchError::Resolve(ResolveError::RequiresFeature { feature }) if feature == UNKNOWN)
+            matches!(error, crate::LoadBranchError::Resolve(ResolveError::NewerFormat { level, .. }) if *level == PAST)
         }
         _ => false,
     }
@@ -72,17 +72,17 @@ fn refused_for_the_feature<T: Debug>(result: &Result<T, PullError>) -> bool {
 /// A pull with no head of its own would adopt the upstream's: refused,
 /// and nothing adopted.
 #[dialog_common::test]
-async fn it_refuses_to_adopt_a_head_requiring_an_unknown_feature() -> Result<()> {
+async fn it_refuses_to_adopt_a_head_at_a_newer_format() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let upstream = repo.branch("upstream").open().perform(&operator).await?;
     commit(&upstream, "post:1", &operator).await?;
-    require(&upstream, &[UNKNOWN], &operator).await?;
+    at_level(&upstream, PAST, &operator).await?;
 
     let local = repo.branch("local").open().perform(&operator).await?;
     local.set_upstream(&upstream).perform(&operator).await?;
     let pulled = local.pull(Download::MinimalRanges).perform(&operator).await;
-    assert!(refused_for_the_feature(&pulled), "{pulled:?}");
+    assert!(refused_for_its_level(&pulled), "{pulled:?}");
     assert_eq!(local.revision(), None, "nothing adopted");
     Ok(())
 }
@@ -90,7 +90,7 @@ async fn it_refuses_to_adopt_a_head_requiring_an_unknown_feature() -> Result<()>
 /// A pull that would fast-forward to the upstream's head: refused, and the
 /// local head stays where it was.
 #[dialog_common::test]
-async fn it_refuses_to_fast_forward_to_a_head_requiring_an_unknown_feature() -> Result<()> {
+async fn it_refuses_to_fast_forward_to_a_head_at_a_newer_format() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let upstream = repo.branch("upstream").open().perform(&operator).await?;
@@ -104,9 +104,9 @@ async fn it_refuses_to_fast_forward_to_a_head_requiring_an_unknown_feature() -> 
     let before = local.revision();
 
     commit(&upstream, "post:2", &operator).await?;
-    require(&upstream, &[UNKNOWN], &operator).await?;
+    at_level(&upstream, PAST, &operator).await?;
     let pulled = local.pull(Download::MinimalRanges).perform(&operator).await;
-    assert!(refused_for_the_feature(&pulled), "{pulled:?}");
+    assert!(refused_for_its_level(&pulled), "{pulled:?}");
     assert_eq!(local.revision(), before, "the local head stays");
     Ok(())
 }
@@ -114,7 +114,7 @@ async fn it_refuses_to_fast_forward_to_a_head_requiring_an_unknown_feature() -> 
 /// A pull that would merge, the local branch having its own commit:
 /// refused, and the local head stays where it was.
 #[dialog_common::test]
-async fn it_refuses_to_merge_a_head_requiring_an_unknown_feature() -> Result<()> {
+async fn it_refuses_to_merge_a_head_at_a_newer_format() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let upstream = repo.branch("upstream").open().perform(&operator).await?;
@@ -129,18 +129,18 @@ async fn it_refuses_to_merge_a_head_requiring_an_unknown_feature() -> Result<()>
     let before = local.revision();
 
     commit(&upstream, "post:theirs", &operator).await?;
-    require(&upstream, &[UNKNOWN], &operator).await?;
+    at_level(&upstream, PAST, &operator).await?;
     let pulled = local.pull(Download::MinimalRanges).perform(&operator).await;
-    assert!(refused_for_the_feature(&pulled), "{pulled:?}");
+    assert!(refused_for_its_level(&pulled), "{pulled:?}");
     assert_eq!(local.revision(), before, "the local head stays");
     Ok(())
 }
 
 /// A push to an upstream on this replica reads its head as a local head,
 /// unverified, as opening a branch does: a local branch only holds a head
-/// requiring a feature if this replica took one, which pull refuses. A
+/// at a newer format if this replica took one, which pull refuses. A
 /// remote upstream's head is verified before the push acts on it
-/// (`Push`'s remote arm), with the feature check `Revision::verify` makes.
+/// (`Push`'s remote arm), with the level check `Revision::verify` makes.
 #[dialog_common::test]
 async fn it_pushes_to_a_local_upstream_without_reading_its_head_as_foreign() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -151,24 +151,24 @@ async fn it_pushes_to_a_local_upstream_without_reading_its_head_as_foreign() -> 
     commit(&local, "post:1", &operator).await?;
     local.push().perform(&operator).await?;
     let upstream = repo.branch("upstream").open().perform(&operator).await?;
-    require(&upstream, &[UNKNOWN], &operator).await?;
+    at_level(&upstream, PAST, &operator).await?;
     commit(&local, "post:2", &operator).await?;
 
     let pushed = local.push().perform(&operator).await;
     assert!(
         !matches!(
             &pushed,
-            Err(PushError::Fact(DialogCorpusError::RequiresFeature { .. }))
+            Err(PushError::Fact(DialogCorpusError::NewerFormat { .. }))
         ),
         "{pushed:?}"
     );
     Ok(())
 }
 
-/// A pull that merges a head requiring a feature this release knows (the
-/// test feature) mints a merge that requires it too.
+/// A pull that merges a head at the level this release reads up to (the
+/// test level) mints a merge at that level.
 #[dialog_common::test]
-async fn it_requires_at_a_pull_merge_what_the_upstream_required() -> Result<()> {
+async fn it_takes_the_upstream_level_at_a_pull_merge() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let upstream = repo.branch("upstream").open().perform(&operator).await?;
@@ -181,29 +181,25 @@ async fn it_requires_at_a_pull_merge_what_the_upstream_required() -> Result<()> 
         .await?;
     commit(&local, "post:mine", &operator).await?;
     commit(&upstream, "post:theirs", &operator).await?;
-    require(&upstream, &[TEST_FEATURE], &operator).await?;
+    at_level(&upstream, READS_UP_TO, &operator).await?;
 
     local
         .pull(Download::MinimalRanges)
         .perform(&operator)
         .await?;
     let merged = local.revision().expect("a merged head");
-    assert!(
-        merged.requires.contains(TEST_FEATURE),
-        "{:?}",
-        merged.requires
-    );
+    assert_eq!(merged.format.level(), Ok(READS_UP_TO), "the merge takes the higher level");
     let next = commit(&local, "post:after", &operator).await?;
-    assert_eq!(next.requires, merged.requires, "a commit carries it on");
+    assert_eq!(next.format.level(), Ok(READS_UP_TO), "a commit carries it on");
     Ok(())
 }
 
-/// A local branch whose head requires a feature this release does not
-/// know, as a newer release writing the same storage leaves it: opening
+/// A local branch whose head is at a format level past what this release
+/// reads, as a newer release writing the same storage leaves it: opening
 /// it, refreshing a handle opened before, and committing through that
-/// handle are each refused by the feature's name, and the head is left as
+/// handle are each refused by the head's level, and the head is left as
 /// it was.
-async fn a_local_head_requiring_an_unknown_feature_is_refused<S: PeerSpace>(
+async fn a_local_head_at_a_newer_format_is_refused<S: PeerSpace>(
     operator: &Peer<S, Session>,
     profile: &Peer<S>,
 ) -> Result<()> {
@@ -216,14 +212,14 @@ async fn a_local_head_requiring_an_unknown_feature_is_refused<S: PeerSpace>(
     let stale = repo.branch("main").open().perform(operator).await?;
 
     let mut head = branch.revision().expect("a head");
-    head.requires.insert(UNKNOWN.to_string());
+    head.format = Fields::at_level(PAST);
     head.signature = Attest::new(head.payload()).perform(operator).await?;
     branch
         .reset(head.clone())
         .perform_unchecked(operator)
         .await?;
 
-    let refused = |error: &ResolveError| matches!(error, ResolveError::RequiresFeature { feature } if feature == UNKNOWN);
+    let refused = |error: &ResolveError| matches!(error, ResolveError::NewerFormat { level, .. } if *level == PAST);
     let opened = repo.branch("main").open().perform(operator).await;
     assert!(
         matches!(&opened, Err(error) if refused(error)),
@@ -252,18 +248,18 @@ async fn a_local_head_requiring_an_unknown_feature_is_refused<S: PeerSpace>(
 
 /// On the volatile provider.
 #[dialog_common::test]
-async fn it_refuses_a_local_head_requiring_an_unknown_feature_on_a_volatile_branch() -> Result<()> {
+async fn it_refuses_a_local_head_at_a_newer_format_on_a_volatile_branch() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
-    a_local_head_requiring_an_unknown_feature_is_refused(&operator, &profile).await
+    a_local_head_at_a_newer_format_is_refused(&operator, &profile).await
 }
 
 /// On the filesystem provider. Native only: in the browser a branch is
 /// kept in IndexedDB and OPFS, and the web run of
-/// `it_refuses_a_local_head_requiring_an_unknown_feature_on_a_volatile_branch`
+/// `it_refuses_a_local_head_at_a_newer_format_on_a_volatile_branch`
 /// pins the same there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_refuses_a_local_head_requiring_an_unknown_feature_on_a_filesystem_branch() -> Result<()>
+async fn it_refuses_a_local_head_at_a_newer_format_on_a_filesystem_branch() -> Result<()>
 {
     use dialog_capability::Subject;
     use dialog_effects::storage::Location;
@@ -271,11 +267,11 @@ async fn it_refuses_a_local_head_requiring_an_unknown_feature_on_a_filesystem_br
     use dialog_storage::provider::storage::Storage;
 
     let storage = test_owned(Storage::temp()).await;
-    let profile = open_peer(storage, Location::profile(unique_name("requires"))).await?;
+    let profile = open_peer(storage, Location::profile(unique_name("format"))).await?;
     let operator = profile
         .session(b"test")
         .space(profile.state())
         .allow(Subject::any())
         .await?;
-    a_local_head_requiring_an_unknown_feature_is_refused(&operator, &profile).await
+    a_local_head_at_a_newer_format_is_refused(&operator, &profile).await
 }

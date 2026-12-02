@@ -131,7 +131,7 @@ mod isolation_tests;
 ))]
 mod read_amplification;
 #[cfg(test)]
-mod required_features_tests;
+mod format_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;
