@@ -887,89 +887,44 @@ const BLOCKS: &str = r#"
       (blk ?b label: ?l tag: ?t)
       (view ?item [:span {:data-block ?b :title ?t} ?l]))"#;
 
-/// The blocks of a notebook, each with an optional tag, watched while a
-/// label and a tag change in one write and a tag is retracted, then a
-/// block is added and the tag put back: each block's label and tag stay
-/// together, the retracted tag is absent, and every frame holds what a
-/// view watched afresh holds.
+/// The blocks of a notebook, each with an optional tag: a view of an
+/// optional field of an entity it reaches through a `:many` read is
+/// refused when the view's select compiles, before anything is watched,
+/// naming the field and the view. A level would lose the row of a block
+/// without the tag, as a record holds no absent member yet; the watched
+/// sequence that pins the drawing once it is built is in the history of
+/// this test (58654f3ee).
 #[dialog_common::test]
-async fn it_keeps_an_optional_field_of_each_entity_a_many_read_reaches() -> Result<()> {
+async fn it_refuses_an_optional_field_of_each_entity_a_many_read_reaches() -> Result<()> {
+    let error = plan_of(&format!("{BLOCKS}\n(select (nb/item ?n is: ?item))"))
+        .expect_err("the view is refused");
+    let refusal = error.downcast_ref::<dialog_notation::Error>();
+    assert!(
+        matches!(
+            refusal,
+            Some(dialog_notation::Error::Unsupported(why))
+                if why.contains("tag:") && why.contains("nb/item")
+        ),
+        "{error:#}"
+    );
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, &concepts(BLOCKS)?).await?;
     write(
         &mut notebook,
         r#"(assert (nb nb:1 block: blk:1))
-           (assert (nb nb:1 block: blk:2))
-           (assert (blk blk:1 label: "L1" tag: "x"))
-           (assert (blk blk:2 label: "L2" tag: "y"))"#,
+           (assert (blk blk:1 label: "L1"))"#,
     )
     .await?;
-    let live = Live::new(notebook.branch.clone());
-    let plan = plan_of(&format!("{BLOCKS}\n(select (nb/item ?n is: ?item))"))?;
-    let mut watched = live.watch(plan.clone(), None)?;
-    let mut receiver = Receiver::new(&mut watched)?;
-    let line = |shown: &str, label: &str| {
-        shown
-            .lines()
-            .find(|line| line.contains(label))
-            .map(str::to_string)
-            .unwrap_or_default()
-    };
-    let check = async |watched: &mut Watched,
-                       receiver: &mut Receiver,
-                       notebook: &Notebook|
-           -> Result<String> {
-        let shown = receiver.step(watched, notebook).await?;
-        let mut afresh = live.watch(plan.clone(), None)?;
-        let mut other = Receiver::new(&mut afresh)?;
-        assert_eq!(other.step(&mut afresh, notebook).await?, shown);
-        Ok(shown)
-    };
-    let shown = check(&mut watched, &mut receiver, &notebook).await?;
+    let refused = notebook
+        .submit(&format!("{BLOCKS}\n(select (nb/item ?n is: ?item))"))
+        .await;
     assert!(
-        line(&shown, "L1").contains("x") && !line(&shown, "L1").contains("y"),
-        "{shown}"
+        matches!(
+            refused.as_ref().map_err(|error| error.downcast_ref::<dialog_notation::Error>()),
+            Err(Some(dialog_notation::Error::Unsupported(why))) if why.contains("tag:")
+        ),
+        "{refused:?}"
     );
-    assert!(
-        line(&shown, "L2").contains("y") && !line(&shown, "L2").contains("x"),
-        "{shown}"
-    );
-    write(
-        &mut notebook,
-        r#"(assert (xyz.blk/label of: blk:1 is: "M1" as: :text cardinality: :one))
-           (assert (xyz.blk/tag of: blk:2 is: "z" as: :text cardinality: :one))
-           (retract (xyz.blk/tag of: blk:1 is: "x" as: :text cardinality: :one))"#,
-    )
-    .await?;
-    let shown = check(&mut watched, &mut receiver, &notebook).await?;
-    assert_eq!(
-        shown.lines().filter(|line| line.contains("blk:")).count(),
-        2,
-        "{shown}"
-    );
-    let m1 = line(&shown, "M1");
-    assert!(
-        !m1.is_empty()
-            && !["x", "y", "z"]
-                .iter()
-                .any(|t| m1.contains(&format!(": {t}"))),
-        "{shown}"
-    );
-    assert!(
-        line(&shown, "L2").contains(": z") && !line(&shown, "L2").contains(": y"),
-        "{shown}"
-    );
-    write(
-        &mut notebook,
-        r#"(assert (nb nb:1 block: blk:3))
-           (assert (blk blk:3 label: "L3" tag: "w"))
-           (assert (xyz.blk/tag of: blk:1 is: "x" as: :text cardinality: :one))"#,
-    )
-    .await?;
-    let shown = check(&mut watched, &mut receiver, &notebook).await?;
-    assert!(line(&shown, "M1").contains(": x"), "{shown}");
-    assert!(line(&shown, "L2").contains(": z"), "{shown}");
-    assert!(line(&shown, "L3").contains(": w"), "{shown}");
     Ok(())
 }
 
