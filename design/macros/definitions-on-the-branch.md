@@ -549,3 +549,39 @@ rule whose concept was superseded is a live rule of an older
 definition. Section 9 (a), a spelling to retract a rule, and (b), the
 edge from a rule to its definitions, stand. Section 9 (c), update, is
 still open.
+
+## 14. What a concept is (maintainer, 2026-12-02)
+
+In answer to the coordinator's "two versions of a concept":
+
+"Two versions of the concept is not a thing, concept should be defined
+in terms of attribute relations agnostic of spelling or naming. Giving
+same concept two names is totally fine. If you changes relation in the
+concept that's not a second version it's different concept that may take
+over a name if signature and name stayed same. That doesn't remove
+concept or stops rules. If you retract concept concept (attribute
+holding it's definition) then rules stop".
+
+So:
+
+- A concept's identity is its attribute relations. Its name is not part
+  of it, and neither is how it was spelled.
+- One concept may be bound under several names.
+- Changing a relation makes another concept. It may take over the name
+  (same name and signature). The earlier concept is not removed and the
+  rules that assert it keep running.
+- Retracting the concept, that is the fact that holds its definition,
+  stops the rules that assert it.
+
+This withdraws the coordinator's question whether installing a library
+should retract what it "supersedes": taking over a name retires nothing,
+by decision. Two concepts that share attributes each derive into them,
+as any two rules over shared attributes do.
+
+**Open, asked of the maintainer:** whether a field's label is naming.
+If it is, `(todo ?t title: ?x)` and `(task ?t name: ?x)` over the same
+attribute lines are one concept under two names, the definition's
+identity carries no labels, and the labels live with the binding. The
+engine's own concept entity already leaves field names out
+(`concept/descriptor.rs` ~297-318). Until he answers, piece 1 keeps the
+two separable.
