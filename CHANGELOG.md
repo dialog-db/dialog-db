@@ -45,6 +45,51 @@ What this changes for you:
 Why: a rule over a notebook's blocks paid for the whole notebook on each
 block it probed.
 
+### A label is an entity, read as written
+
+A label is what edn calls a keyword. An entity whose text is `name:` or
+`ns/name:`, exactly one `:` and that `:` last, is a label. It is read and
+stored as written, never through `url::Url`: its case is kept, and no URL
+scheme rule rewrites or refuses it. Its bytes are what a scheme-only
+URI's were, so `done:` stored by 0.5 is the label `done`, with no new
+type or variant.
+
+What this changes for you:
+
+- New: `Entity::label(name)` builds `name:`; `Entity::is_label()` and
+  `Entity::as_label()` (the name without its `:`), also on `Uri`.
+- A name is one or two parts split by one `/`, each of ASCII
+  alphanumerics and `* + ! - _ ' ? < > = .`, not starting with a digit
+  (edn's keyword grammar, with no `:` inside). Text in a label's shape
+  that breaks this (`1st:`, `/x:`, `x/:`, `a/b/c:`) is refused with the
+  new `IdentityError::InvalidLabel` (`DialogCorpusError::InvalidLabel`
+  through the corpus), and read back from storage as a corrupt entry
+  that scans skip. Matching `IdentityError` or `DialogCorpusError`
+  exhaustively needs the new arm.
+- Results that differ: `Foo:` is `Foo:`, where it was lowercased to
+  `foo:`; `file:` is `file:`, where it became `file:///`; `http:`,
+  `https:` and the other special schemes alone are labels, where they
+  were refused; `on/click:` and `a_b:` are entities, where they were
+  refused. Text with two or more colons is a URI as before (`a:b:`).
+- Untagged deserialization of a `Value` still tries an entity first, so
+  JSON text in a label's shape decodes as a label entity: `"Note:"` is
+  the label `Note`, where it was the URI `note:`. Pinned by
+  `it_deserializes_label_shaped_text_as_a_label_entity`; this release
+  does not change which way such text decodes.
+
+Why: 0.6 uses labels as entities (names, `on/click`), and reading them
+through browser URL rules lowercased some and refused others.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A label 0.5 could store (lowercase, no `/`, not
+  a special scheme, such as `done:`) is stored and read with the same
+  bytes by both releases.
+- 0.5 reads a label outside that subset (`Foo:`, `on/click:`, `file:`,
+  `http:`) as a corrupt entry and skips it in scans: a replica on 0.5
+  does not see facts about, or holding, such labels that this release
+  wrote.
+
 ### A rule body in format 4 or 5 holding a key this release does not know is undecodable
 
 [#936](https://github.com/dialog-db/dialog-db/pull/936), fixes [#918](https://github.com/dialog-db/dialog-db/issues/918)
