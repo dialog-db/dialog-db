@@ -134,6 +134,49 @@ limited to the page's origin.
 - The renderer is the one place where peer CSS can be filtered.
 - Scoping fixes the leaks tonk lives with by convention.
 
+**Today tonk ships peer CSS unfiltered** (fact: `<style>` sits in the
+light DOM of the page rendering the view, census §2). So B without a
+filter is parity with tonk, and B with `@scope` is already better.
+
+**How B's filter would be done.** Not by matching the text. The renderer
+lets the page's own CSS parser read the sheet, and walks what it built:
+
+1. **Parse.** `new CSSStyleSheet()` and `replaceSync(text)`. A
+   constructed sheet never loads `@import`: the parser drops it.
+2. **Walk** `cssRules` through the CSSOM, recursing into grouping
+   rules:
+   - Keep `CSSStyleRule`, `CSSMediaRule`, `CSSSupportsRule`,
+     `CSSKeyframesRule` and `CSSLayerBlockRule`.
+   - Drop every other rule: `@import`, `@namespace`, `@font-face`
+     (a font with a `src` comes from the page's own CSS), `@page` and
+     anything the walk does not know.
+3. **Per declaration** of a kept rule, read the parsed value from
+   `CSSStyleDeclaration`, never the author's text. Drop the declaration
+   when:
+   - its value holds `url(`, `image-set(` or `src(` in the browser's
+     serialization, which writes every URL as `url("…")`; or
+   - it is `position: fixed`, which escapes the mount's box to cover
+     other views; or
+   - it is a custom property (`--x`) whose value holds a function or an
+     escape. A custom property's value is kept as authored tokens and
+     re-read where `var()` substitutes it, so `--x: u\72 l(…)` would
+     become a URL there.
+4. **Scope.** Make a second sheet holding only
+   `@scope ([data-dialog-view="<id>"]) {}`, and `insertRule` each kept
+   rule's `cssText` into that `CSSScopeRule`. `insertRule` parses exactly
+   one rule and throws on more, so a sheet's text cannot close the
+   scope's brace and escape it.
+5. **Attach** the scoped sheet with `adoptedStyleSheets`.
+
+What it refuses, in short: loading anything, a URL of any origin
+(fonts and images come from the page's CSS), covering the page, and
+styling outside the mount.
+
+Its size is a hypothesis: about 100 lines of `web_sys` in
+`dialog-html`'s browser host, plus a browser test per refusal.
+Confirmed or refuted by building it. On a page without `@scope` (Firefox
+before 128) the sheet is not attached: refused, not unscoped.
+
 **Script is gone (recommendation):**
 - All three scripts define custom elements, and a custom element is the
   page's (the policy's rule for any custom element).
@@ -225,6 +268,22 @@ row is used only by a renderer playing the part, in the paged spike
 **Recommendation (opinion):** C for 0.6: it is #1's element, with a name
 from a row. B is the general mechanism for a closed set, and is worth
 building after, since `display:` needs the same per-row choice.
+
+**What C costs per row.** A mount element is a subscription of its own,
+which is the nesting the notation views were built to avoid.
+- **One per page:** C costs one subscription per element.
+- **One per row of a list of N:** C costs N standing queries, each
+  holding the engine's state for its levels, so N snapshots on the first
+  frame and N to keep on every commit. The union form (B) is one
+  subscription whose levels hold every row.
+- So C is the right cost only where the data-chosen view stands once
+  per page.
+- Whether each of the nine is per page or per row is asked of the tonk
+  worker. The ones seen so far are once per page:
+  - `tonk:site` (core.yaml:1808) stands once at the route;
+  - `tonk:_` (core.yaml:42) is one carousel item per entity shown.
+- A per-row one would take B, or a C made to share one subscription
+  across its rows. That second option is the nesting fold again.
 
 **Not ported:** the `?field=v` filters. Tonk parses them but never
 applies them (element.rs:1442, `phase2_query` has no caller) (fact, tonk
@@ -341,24 +400,35 @@ which are data.
 So "a `data-on` name is data" is not true in general. The coordinator's
 premise holds for `data-online`, not for `data-on-…`.
 
-**Proposed narrower rule:**
+**The narrower rule, built (2026-12-02, approved by the coordinator):**
 - Refuse a name whose first segment starts with `on`: `onclick`, `on`.
 - Refuse any later segment that is exactly `on`: `data-on-click`,
-  `data-hx-on`.
+  `data-hx-on`, `aria-on`.
 - Take a later segment that merely starts with `on`: `data-online`,
-  `data-one`.
+  `data-one`, `data-only`.
 
 The colon and double-hyphen forms (`hx-on:click`, `data-hx-on--click`)
-are refused already by the name's shape.
+are refused already by the name's shape. Pinned by
+`it_refuses_a_handler_segment_but_takes_a_word_starting_on`
+(`rust/dialog-html/src/policy.rs`).
 
-**The test that would pin it:**
-`it_refuses_a_handler_segment_but_takes_a_word_starting_on`. It
-refuses `onclick`, `data-on-click`, `data-hx-on` and `aria-on`, with
-`Error::Unsafe`, and takes `data-online`, `data-one` and `data-only`.
+**The larger hole: a page that loads such a library.** Refusing names is
+not the boundary against a library that reads attributes as code:
+- Datastar evaluates `data-text`, `data-show`, `data-bind`,
+  `data-signals`, `data-effect` and `data-computed`;
+- htmx makes requests with the person's credentials from
+  `hx-get`/`hx-post`, also as `data-hx-get`;
+- Alpine evaluates `x-data` and `x-init`, also as `data-x-data`.
 
-**Open:** which `data-on…` names the library uses, and how many views
-(asked of the tonk worker). The policy is not changed until the
-coordinator has read this.
+The policy refuses the unprefixed forms by their shape. It takes every
+`data-` form but `data-…-on-…`, because views write data there. The
+crate's doc now states the assumption: a page that mounts views loads no
+such library, or its embedder's `ui` policy wraps `Html` and refuses that
+library's prefixes.
+
+Whether any tonk page loads one is asked of the tonk worker. If one
+does, that goes to the coordinator before any tonk view is drawn from
+synced data; `Html` is not changed for it.
 
 ## Claims
 
@@ -374,4 +444,7 @@ coordinator has read this.
 | B (mount element) is the smallest form for #1, #5 and #6 together | opinion | this worker, 2026-12-02 | - |
 | per-mount branch over cascade | opinion | this worker, 2026-12-02 | - |
 | which `html:` fields are booleans tested by presence | hypothesis | asked of the tonk worker | open |
+| no tonk page loads a library that reads attributes as code | hypothesis | asked of the tonk worker; refuted by any htmx, Datastar, Alpine or Knockout load | open |
+| each of the nine data-chosen displays stands once per page | hypothesis | asked of the tonk worker; refuted by one inside a repeat | open |
+| the CSSOM filter is about 100 lines | hypothesis | building it | open |
 | how many views hand a typed property without `html:` | hypothesis | asked of the tonk worker | open |

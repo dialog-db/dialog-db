@@ -366,7 +366,14 @@ fn named(name: &str) -> Result<(), &'static str> {
              namespace's or a script library's",
         );
     }
-    if segments.iter().any(|segment| segment.starts_with("on")) {
+    // A handler: `onclick`, or a later segment that is `on` itself, as
+    // Datastar's `data-on-click` and htmx's `data-hx-on`. A word that
+    // only starts with it, `data-online`, is data.
+    let handler = segments
+        .first()
+        .is_some_and(|first| first.starts_with("on"))
+        || segments.iter().skip(1).any(|segment| *segment == "on");
+    if handler {
         return Err("an attribute named on… is a handler: an event is :on/<type>");
     }
     if segments.len() > 1 && !matches!(segments[0], "data" | "aria") && !HYPHENATED.contains(&name)
@@ -693,6 +700,26 @@ mod tests {
             "[:td {:colspan 2 :rowspan ?n}]",
         ] {
             assert!(read(text).is_ok(), "{text}: {:?}", read(text));
+        }
+    }
+
+    /// A handler is a name whose first segment starts `on`, or a later
+    /// segment that is `on` itself: Datastar's `data-on-click` and htmx
+    /// 1.9's `data-hx-on` run their value. A word that only starts with
+    /// `on`, `data-online`, is data.
+    #[test]
+    fn it_refuses_a_handler_segment_but_takes_a_word_starting_on() {
+        for name in ["onclick", "on", "data-on-click", "data-hx-on", "aria-on"] {
+            let text = format!("[:div {{:{name} ?v}}]");
+            let read = read(&text);
+            assert!(
+                matches!(&read, Err(Error::Unsafe(said)) if said.contains(name)),
+                "{text}: {read:?}"
+            );
+        }
+        for name in ["data-online", "data-one", "data-only", "aria-onward"] {
+            let text = format!("[:div {{:{name} ?v}}]");
+            assert!(read(&text).is_ok(), "{text}: {:?}", read(&text));
         }
     }
 
