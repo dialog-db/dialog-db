@@ -41,12 +41,28 @@
 //!   with everything under it, and forget each id of `dropped`, `id` and
 //!   every node under it.
 //!
-//! An event is a listener of its `kind` that posts `command` with its
-//! `fields` back to where the view is kept: a `Value` as it is, a
-//! `Written` text as it is, and a `Path` read from the event object, one
-//! property after another (`["detail", "sheetName"]` is
-//! `event.detail.sheetName`). The page evaluates nothing: no attribute,
-//! text or field is run as code, and no markup is parsed.
+//! An event is a [`Binding`](crate::Binding): a listener of its `kind`
+//! that, when it fires, reads each of its `reads` off the event, in
+//! order, and sends back one [`Fired`](crate::Fired) with the binding's
+//! id and what it read: a string, a number or a boolean as it is,
+//! `undefined` or `null` as `Absent`, anything else as `Unreadable`. It
+//! calls `preventDefault` and `stopPropagation` where the binding says.
+//! A `Set` gives an element's bindings again: take the listeners it had
+//! off first. A binding's id stays the same while its element is drawn,
+//! and ends with it. The page is given no command, no field name and no
+//! row value through an event; where the view is kept, the command is
+//! built from the binding ([`HtmlMount::fired`](crate::HtmlMount::fired)).
+//!
+//! What each read is:
+//! - `Target(p)` and `Current(p)`: the `value` or `checked` of
+//!   `event.target` or `event.currentTarget`;
+//! - `Key`: `event.key`; `Time`: `event.timeStamp`;
+//! - `Submitter`: `event.submitter.value`;
+//! - `Control(name)`: `event.currentTarget.elements[name].value`;
+//! - `Detail(steps)`: `event.detail`, then each step's property of it.
+//!
+//! The page evaluates nothing: no attribute, text or field is run as
+//! code, and no markup is parsed.
 //!
 //! What a page receives has been checked already: every attribute was
 //! read under the `ui` policy where the view was defined, and every value
@@ -62,8 +78,10 @@ use super::{HtmlError, HtmlHost, HtmlNode};
 /// The version of the contract a stream is in: what [`WireOp::Begin`]
 /// names. Version 2 gives an attribute no value where it is not there,
 /// to be removed by a `Set`; a boolean in an `aria-` or `data-`
-/// attribute crosses as the text `true` or `false`.
-pub const VERSION: u32 = 2;
+/// attribute crosses as the text `true` or `false`. Version 3 gives an
+/// element's events as bindings, an id and what to read, and the page
+/// sends back what it read as a [`Fired`](crate::Fired).
+pub const VERSION: u32 = 3;
 
 /// One thing a page does to its tree: see the module docs for each.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

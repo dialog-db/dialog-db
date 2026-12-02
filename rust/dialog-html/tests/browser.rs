@@ -129,7 +129,7 @@ fn moved(move_before: bool, focus: bool) -> Result<(), JsValue> {
         .ok_or("a document")?;
     let root = document.create_element("div")?;
     document.body().ok_or("a body")?.append_child(&root)?;
-    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
     let host = match move_before {
         true => host,
         false => host.without_move_before(),
@@ -255,7 +255,7 @@ fn it_sets_an_inputs_value_unless_someone_is_typing_in_it() -> Result<(), JsValu
         .ok_or("a document")?;
     let root = document.create_element("div")?;
     document.body().ok_or("a body")?.append_child(&root)?;
-    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
     let mut html = HtmlMount::new(host, places).map_err(failed)?;
     let edits = mount
         .apply(vec![Broadcast::Snapshot(LevelSnapshot {
@@ -348,7 +348,7 @@ fn it_leaves_an_attribute_the_view_did_not_write() -> Result<(), JsValue> {
         .ok_or("a document")?;
     let root = document.create_element("div")?;
     document.body().ok_or("a body")?.append_child(&root)?;
-    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
     let mut html = HtmlMount::new(host, places).map_err(failed)?;
     let edits = mount
         .apply(vec![Broadcast::Snapshot(LevelSnapshot {
@@ -435,7 +435,7 @@ fn it_refuses_to_edit_a_node_the_page_took_out() -> Result<(), JsValue> {
         .ok_or("a document")?;
     let root = document.create_element("div")?;
     document.body().ok_or("a body")?.append_child(&root)?;
-    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
     let mut html = HtmlMount::new(host, places).map_err(failed)?;
     let edits = mount
         .apply(vec![Broadcast::Snapshot(LevelSnapshot {
@@ -542,7 +542,7 @@ fn it_draws_once_as_text_the_tree_the_page_draws() -> Result<(), JsValue> {
     };
     let text = dialog_html::render(places.clone(), frame()).map_err(failed)?;
     let (document, root) = mount_root()?;
-    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
     let mut html = HtmlMount::new(host, places.clone()).map_err(failed)?;
     let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
     html.apply(&mount.apply(frame()).map_err(failed)?)
@@ -593,7 +593,7 @@ fn ticked(touched: bool) -> Result<(), JsValue> {
             .collect()
     };
     let (_, root) = mount_root()?;
-    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
     let mut html = HtmlMount::new(host, places.clone()).map_err(failed)?;
     let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
     let edits = mount
@@ -672,7 +672,7 @@ fn move_card(
         .ok_or("a document")?;
     let root = document.create_element("div")?;
     document.body().ok_or("a body")?.append_child(&root)?;
-    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let host = BrowserHost::new(root.clone(), || {}).map_err(failed)?;
     let host = match move_before {
         true => host,
         false => host.without_move_before(),
@@ -854,5 +854,149 @@ fn it_moves_a_focused_button_keeping_its_focus() -> Result<(), JsValue> {
         assert!(focused_on(&button)?, "its focus ({move_before})");
         root.remove();
     }
+    Ok(())
+}
+
+/// A card whose button rates it, as `tests/events.rs` draws it.
+#[cfg(feature = "wire")]
+const RATED: &str = r#"
+    (concept (card ?c title: ?title)
+      (xyz.card/title of: ?c is: ?title as: :text cardinality: :one))
+    (concept (card/rate card: ?c title: ?t stars: ?s said: ?x)
+      (xyz.card.rate/card of: ?r is: ?c as: :entity in: :control cardinality: :one)
+      (xyz.card.rate/title of: ?r is: ?t as: :text in: :control cardinality: :one)
+      (xyz.card.rate/stars of: ?r is: ?s as: :natural in: :control cardinality: :one)
+      (xyz.card.rate/said of: ?r is: ?x as: :text in: :control cardinality: :one))
+    (query (card/item ?c is: ?item)
+      (card ?c title: ?title)
+      (view ?item
+        [:button {:title ?title
+                  :on/click (card/rate card: ?c title: ?title stars: 3 said: .target.value)}
+          ?title]))
+    (select (card/item ?c is: ?item))"#;
+
+/// One click on a page builds the command a page across a wire builds
+/// from the same read: the in-page host and the wire host share the
+/// binding table and the build step, so the embedder has one path.
+#[cfg(feature = "wire")]
+#[wasm_bindgen_test]
+fn it_builds_the_same_command_from_a_click_in_the_page_and_across_a_wire() -> Result<(), JsValue> {
+    use dialog_html::wire::{WireHost, WireOp};
+    use dialog_html::{Fired, HtmlNode};
+
+    let snapshot = |places: &Places| -> Result<Vec<Broadcast>, JsValue> {
+        let [chain] = places.chains() else {
+            return Err(failed("one chain"));
+        };
+        let card = Value::Entity("card:1".parse().map_err(failed)?);
+        Ok(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.id.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![LevelRow {
+                key: RowKey::new([("c", Some(card.clone()))]),
+                holes: [
+                    ("c".to_string(), Some(card)),
+                    ("title".to_string(), Some(Value::String("Milk".into()))),
+                ]
+                .into_iter()
+                .collect(),
+                children: Vec::new(),
+            }],
+        })])
+    };
+    let places = Places::of(&plan_of(RATED)?).map_err(failed)?;
+
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let woken = std::rc::Rc::new(std::cell::Cell::new(0));
+    let wake = woken.clone();
+    let host = BrowserHost::new(root.clone(), move || wake.set(wake.get() + 1)).map_err(failed)?;
+    let mut page = HtmlMount::new(host, places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    page.apply(&mount.apply(snapshot(&places)?).map_err(failed)?)
+        .map_err(failed)?;
+    let button: HtmlElement = root
+        .query_selector("button")?
+        .ok_or("the button")?
+        .dyn_into()?;
+    button.set_attribute("value", "five")?;
+    button.click();
+    assert_eq!(woken.get(), 1, "the embedder is woken once");
+    let [fired] = page
+        .host_mut()
+        .take_fired()
+        .try_into()
+        .map_err(|all: Vec<Fired>| failed(format!("one fired: {all:?}")))?;
+    let in_page = page.fired(&fired).map_err(failed)?;
+    // A `Set` gives the button its binding again: its old listener is
+    // taken off, so a click after it fires once, under the same id.
+    let [chain] = places.chains() else {
+        return Err(failed("one chain"));
+    };
+    page.apply(
+        &mount
+            .apply(vec![Broadcast::Batch(LevelBatch {
+                chain: chain.id.clone(),
+                from: 0,
+                to: 1,
+                from_lineage: None,
+                lineage: None,
+                changes: vec![LevelChange::Changed {
+                    parents: Vec::new(),
+                    key: RowKey::new([(
+                        "c",
+                        Some(Value::Entity("card:1".parse().map_err(failed)?)),
+                    )]),
+                    holes: [("title".to_string(), Some(Value::String("Oat milk".into())))]
+                        .into_iter()
+                        .collect(),
+                }],
+            })])
+            .map_err(failed)?,
+    )
+    .map_err(failed)?;
+    assert_eq!(button.get_attribute("title").as_deref(), Some("Oat milk"));
+    button.click();
+    let again = page.host_mut().take_fired();
+    assert_eq!(again.len(), 1, "one listener after the set: {again:?}");
+    assert_eq!(again[0].binding, fired.binding);
+
+    let mut wired = HtmlMount::new(WireHost::new(), places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    wired
+        .apply(&mount.apply(snapshot(&places)?).map_err(failed)?)
+        .map_err(failed)?;
+    let binding = wired
+        .host_mut()
+        .take()
+        .into_iter()
+        .find_map(|op| match op {
+            WireOp::Create {
+                node: HtmlNode::Element { tag, events, .. },
+                ..
+            } if tag == "button" => events.first().map(|event| event.binding),
+            _ => None,
+        })
+        .ok_or("the button's binding")?;
+    let across = wired
+        .fired(&Fired {
+            binding,
+            data: fired.data.clone(),
+        })
+        .map_err(failed)?;
+
+    assert_eq!(in_page, across);
+    assert!(
+        in_page.fields.contains(&(
+            "said".into(),
+            dialog_html::Field::Read(dialog_html::Datum::Text("five".into()))
+        )),
+        "{in_page:?}"
+    );
+    root.remove();
     Ok(())
 }

@@ -14,6 +14,80 @@ says how to cut a release.
 
 ## Unreleased
 
+### A page is given an event's binding, not its command, and the mount builds the command
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909), argued in
+`design/views/event-bindings.md`. A page used to be given each event
+whole: the command, its fields and the row's values. A literal was
+printed as text and an absent value written as `""`, and nothing tied a
+post to an element still drawn. The page is now given a `Binding`: an
+id the mount issued and what to read off the event. When the event
+fires, the page gives back a `Fired`, and the mount builds the command.
+
+What this changes for you:
+
+- `HtmlNode::Element.events` is `Vec<dialog_html::Binding>` (`kind`,
+  `binding`, `reads`, `prevent_default`, `stop_propagation`), in place
+  of `Vec<Posted>`. A `Read` is one of the closed set: `Target(p)`,
+  `Current(p)`, `Key`, `Time`, `Submitter`, `Control(name)`,
+  `Detail(steps)`.
+- `HtmlMount::fired(&Fired) -> Result<Command, Refused>` builds a
+  `Command`:
+  - a row value as it is now;
+  - a literal as its `Value` (a number stays a number, an entity an
+    entity);
+  - what the page read as a `Field::Read(Datum)`;
+  - a field whose row value is absent left out.
+- A binding's id stays the same across a `Set`, so a command is built
+  from the row as it is when the event lands. It ends with its element.
+  An ended id is refused as `Refused::Stale`, one never issued as
+  `Refused::Unknown`, and reads that don't match the binding as
+  `Refused::Shape`.
+- `BrowserHost::new(root, wake)` takes a `wake` called when an event
+  fires, in place of the callback given each element's events.
+  `BrowserHost` listens itself; `take_fired()` hands out what fired, for
+  `HtmlMount::fired`, as a page's `Fired` over a wire is.
+- `wire::VERSION` is 3.
+
+Why: over a wire, a page given the command and the row's values is
+trusted to send them back unaltered. Given only an id and what to read,
+it can say nothing the binding did not ask, and only of an element still
+drawn.
+
+#### Compatibility and migration
+
+- A page applier of version 2 refuses a version 3 stream whole, by the
+  version check: an embedder updates its applier with this release.
+  Nothing a replica stores changes.
+
+### An event field reads only what a page gives of the event
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909), argued in
+`design/views/event-bindings.md`. A path in an event binding,
+`(block/place notebook: .detail.notebook)`, was taken whatever it named.
+What it reads is posted back as a command's field, and may be written
+and synced. So `.view.localStorage.token` (the page's window) or
+`.target.ownerDocument.cookie` let a shared view's author post what each
+viewer's page holds. A path is now one of a closed set, checked when the
+view is defined.
+
+What this changes for you:
+
+- A field reads `.target.value`, `.currentTarget.value`,
+  `.target.checked`, `.currentTarget.checked`, `.key`, `.timeStamp`,
+  `.submitter.value`, `.currentTarget.elements.<name>.value`, or
+  `.detail` and any path under it. Any other path is refused as
+  `Error::Refused`, naming the path and the set.
+- `.currentTarget.dataset.<name>` is refused with what to write instead.
+  Where the view wrote `data-<name>`, say the row's variable it wrote
+  there. Where the element sets it, have the element carry the value in
+  its event's `detail`.
+- A bare `.`, the event itself, is refused.
+
+Why: the fields an event posts are the page's word, and a view's author
+is not the person whose page reads them. A read that leaves the event
+reaches what that person's page holds.
+
 ### A view or a query keeps the row an optional field is absent from
 
 A variable only optional fields bind is a column a row may have absent. A query's head may say one: the row is answered with that term left out, as a select of the concept leaves an absent field out. A view's template may show one: the row is drawn, the hole empty and an attribute it writes whole left out, and it fills, empties and fills again as the field comes and goes. An empty text value is there, and draws an empty attribute.

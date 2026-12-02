@@ -1,13 +1,23 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::{
-    Document, Element, HtmlElement, HtmlInputElement, HtmlOptionElement, HtmlTextAreaElement, Node,
+    Document, Element, Event, HtmlElement, HtmlInputElement, HtmlOptionElement,
+    HtmlTextAreaElement, Node,
 };
 
-use super::{HtmlError, HtmlHost, HtmlNode, Posted};
+use super::{Binding, Datum, Fired, HtmlError, HtmlHost, HtmlNode, Property, Read};
 
 /// Mounts trusted notation view edits into a real browser element.
-/// The supplied callback reconciles notation event bindings with the
-/// application's command dispatcher.
+///
+/// Each event an element binds is listened for here. When it fires, what
+/// its binding reads is read off the event and queued as a [`Fired`],
+/// and the `wake` the host was made with is called. The embedder takes
+/// the queue with [`take_fired`](Self::take_fired) and gives each to
+/// [`HtmlMount::fired`](crate::HtmlMount::fired), as it would each
+/// `Fired` a page sent over a wire: one path either way.
 ///
 /// A move places the node the page holds. Where the page has
 /// `moveBefore`, the node is moved without leaving the document, and
@@ -47,10 +57,13 @@ use super::{HtmlError, HtmlHost, HtmlNode, Posted};
 /// - the scroll position of anything else that scrolls inside the node.
 ///
 /// What is given back is tested on both paths (`tests/browser.rs`).
-pub struct BrowserHost<F> {
+pub struct BrowserHost {
     root: Element,
     document: Document,
-    events: F,
+    /// What fired and was not taken yet.
+    fired: Rc<RefCell<Vec<Fired>>>,
+    /// Called when something fired.
+    wake: Rc<dyn Fn()>,
     /// Whether a move uses `moveBefore` where the page has it.
     move_in_place: bool,
     /// The nodes made and not yet under the root: a row being built, and
@@ -59,9 +72,10 @@ pub struct BrowserHost<F> {
     fresh: Vec<Node>,
 }
 
-impl<F> BrowserHost<F> {
-    /// Use an empty element as the mount point.
-    pub fn new(root: Element, events: F) -> Result<Self, HtmlError> {
+impl BrowserHost {
+    /// Use an empty element as the mount point; `wake` is called each
+    /// time a bound event fires.
+    pub fn new(root: Element, wake: impl Fn() + 'static) -> Result<Self, HtmlError> {
         if root.has_child_nodes() {
             return Err(HtmlError::Host("mount on a root that is not empty".into()));
         }
@@ -71,7 +85,8 @@ impl<F> BrowserHost<F> {
         Ok(Self {
             root,
             document,
-            events,
+            fired: Rc::new(RefCell::new(Vec::new())),
+            wake: Rc::new(wake),
             move_in_place: true,
             fresh: Vec::new(),
         })
@@ -83,6 +98,114 @@ impl<F> BrowserHost<F> {
     pub fn without_move_before(mut self) -> Self {
         self.move_in_place = false;
         self
+    }
+
+    /// What fired since the last take, in the order it fired.
+    pub fn take_fired(&mut self) -> Vec<Fired> {
+        std::mem::take(&mut *self.fired.borrow_mut())
+    }
+
+    /// Listen for `element`'s events as `bindings` say, the listeners it
+    /// had taken off first. The listeners are kept on the element, under
+    /// a property of the host's own.
+    fn listen(&self, element: &Element, bindings: Vec<Binding>) -> Result<(), HtmlError> {
+        let key = JsValue::from_str(LISTENERS);
+        let had = js_sys::Reflect::get(element, &key).map_err(dom)?;
+        if let Some(had) = had.dyn_ref::<js_sys::Array>() {
+            for pair in had.iter() {
+                let pair: js_sys::Array = pair.unchecked_into();
+                let (Some(kind), Some(listener)) = (
+                    pair.get(0).as_string(),
+                    pair.get(1).dyn_ref::<js_sys::Function>().cloned(),
+                ) else {
+                    continue;
+                };
+                element
+                    .remove_event_listener_with_callback(&kind, &listener)
+                    .map_err(dom)?;
+            }
+        }
+        let listening = js_sys::Array::new();
+        for binding in bindings {
+            let fired = self.fired.clone();
+            let wake = self.wake.clone();
+            let kind = binding.kind.clone();
+            let listener = Closure::<dyn Fn(Event)>::new(move |event: Event| {
+                if binding.prevent_default {
+                    event.prevent_default();
+                }
+                if binding.stop_propagation {
+                    event.stop_propagation();
+                }
+                let data = binding
+                    .reads
+                    .iter()
+                    .map(|read| datum(&event, read))
+                    .collect();
+                fired.borrow_mut().push(Fired {
+                    binding: binding.binding,
+                    data,
+                });
+                wake();
+            });
+            // The page holds the listener, and lets it go when it is taken
+            // off and the element is gone.
+            let listener: js_sys::Function = listener.into_js_value().unchecked_into();
+            element
+                .add_event_listener_with_callback(&kind, &listener)
+                .map_err(dom)?;
+            listening.push(&js_sys::Array::of2(&JsValue::from_str(&kind), &listener));
+        }
+        js_sys::Reflect::set(element, &key, &listening).map_err(dom)?;
+        Ok(())
+    }
+}
+
+/// The property an element's listeners are kept under.
+const LISTENERS: &str = "__dialogListeners";
+
+/// `name` of `value`, or `undefined` where `value` is no object.
+fn property(value: &JsValue, name: &str) -> JsValue {
+    match value.is_object() {
+        true => js_sys::Reflect::get(value, &JsValue::from_str(name)).unwrap_or(JsValue::UNDEFINED),
+        false => JsValue::UNDEFINED,
+    }
+}
+
+/// What `read` reads off `event`.
+fn datum(event: &Event, read: &Read) -> Datum {
+    let event = JsValue::from(event.clone());
+    let named = |property: &Property| match property {
+        Property::Value => "value",
+        Property::Checked => "checked",
+    };
+    let value = match read {
+        Read::Target(of) => property(&property(&event, "target"), named(of)),
+        Read::Current(of) => property(&property(&event, "currentTarget"), named(of)),
+        Read::Key => property(&event, "key"),
+        Read::Time => property(&event, "timeStamp"),
+        Read::Submitter => property(&property(&event, "submitter"), "value"),
+        Read::Control(name) => property(
+            &property(
+                &property(&property(&event, "currentTarget"), "elements"),
+                name,
+            ),
+            "value",
+        ),
+        Read::Detail(steps) => steps
+            .iter()
+            .fold(property(&event, "detail"), |at, step| property(&at, step)),
+    };
+    if value.is_undefined() || value.is_null() {
+        Datum::Absent
+    } else if let Some(on) = value.as_bool() {
+        Datum::Boolean(on)
+    } else if let Some(number) = value.as_f64() {
+        Datum::Number(number)
+    } else if let Some(text) = value.as_string() {
+        Datum::Text(text)
+    } else {
+        Datum::Unreadable
     }
 }
 
@@ -234,7 +357,7 @@ fn dom(error: JsValue) -> HtmlError {
     HtmlError::Dom(error.as_string().unwrap_or_else(|| format!("{error:?}")))
 }
 
-impl<F> BrowserHost<F> {
+impl BrowserHost {
     /// What a person sees of a form control follows the view, as its
     /// attribute does, but for the control they are in. Once someone has
     /// typed into an input, its `value` attribute no longer drives what
@@ -286,7 +409,7 @@ impl<F> BrowserHost<F> {
     }
 }
 
-impl<F> BrowserHost<F> {
+impl BrowserHost {
     /// Refuse an edit of a node the mount holds that is no longer under
     /// its root, nor one being built: the page took it out, as an element
     /// that replaces what it holds does. An edit of it would go to a node
@@ -301,7 +424,7 @@ impl<F> BrowserHost<F> {
     }
 }
 
-impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>> HtmlHost for BrowserHost<F> {
+impl HtmlHost for BrowserHost {
     type Node = Node;
 
     fn create(&mut self, value: HtmlNode) -> Result<Node, HtmlError> {
@@ -357,7 +480,7 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>> HtmlHost for Brow
                     }
                 }
                 self.live(element, &attributes);
-                (self.events)(element, events)
+                self.listen(element, events)
             }
         }
     }
@@ -393,7 +516,7 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>> HtmlHost for Brow
     }
 }
 
-impl<F> BrowserHost<F> {
+impl BrowserHost {
     /// Put `node` under `parent` before `before`, moving it in place where
     /// the page can.
     fn place_in(&self, node: &Node, parent: &Node, before: Option<&Node>) -> Result<(), HtmlError> {
