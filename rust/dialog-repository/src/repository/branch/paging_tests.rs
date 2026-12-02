@@ -67,6 +67,9 @@ enum Shape {
 enum Held {
     /// Constants of the window's rule.
     Constant,
+    /// Constants of the window's rule, which names no list: it reads the
+    /// window of every list, and the branch holds one.
+    ConstantAnyList,
     /// Facts of a window entity, which the window's rule joins.
     Fact,
 }
@@ -291,6 +294,12 @@ impl List {
                 self.constant(lower),
                 self.constant(upper),
             ),
+            Held::ConstantAnyList => (
+                vec![],
+                variable("list"),
+                self.constant(lower),
+                self.constant(upper),
+            ),
             Held::Fact => (
                 vec![json!({
                     "assert": { "with": {
@@ -451,7 +460,7 @@ async fn window(model: &str, shape: Shape, held: Held, size: u64) -> Result<Read
     let answered = positions(&first.asserted)?;
     let first = rows_read(&subscription)?;
     let moved = match held {
-        Held::Constant => None,
+        Held::Constant | Held::ConstantAnyList => None,
         Held::Fact => {
             list.bound(&branch, &operator, lower + 1, upper + 1).await?;
             let delta = polled(&mut subscription, &operator).await?;
@@ -573,21 +582,34 @@ async fn it_pins_the_rows_a_window_reads_over_a_keyed_collection() -> Result<()>
 /// reads a window's worth: as many rows over 10,000 entries as over 512.
 /// The entries of one list sit side by side in the entity index in key
 /// order, so a comparison of the key with a constant ranges over them.
-/// It reads the same under two namespaces, so the order the rule's spelling
-/// lists its premises in does not decide it. It reads four rows for each
-/// row of the window, one more than the same
-/// window over a field (three a row, 150): where the fourth comes from is
-/// not known yet.
+/// It reads the same under two namespaces, and with the list named or free.
+/// With the list free, the log's entries and each message's body are both
+/// concepts that nothing binds, and the collection is planned first because
+/// its key's range makes it the cheaper scan, not because the rule lists it
+/// first: the rule's canonical spelling lists the body first under every
+/// namespace tried.
+///
+/// It reads four rows for each row of the window: the rule's body runs
+/// twice, once for each field of the head (the key and the body), and each
+/// run reads the window's entries and the body of each message. The message
+/// is the value of its entry, so a run with the message bound cannot narrow
+/// the scan of the log, and the second field runs the body free again. Over
+/// a field the message is the entity of each read, and the second field
+/// costs a lookup (three a row, 150). Running the body once for a head that
+/// names the key is sapling's 88f67a75a, beside 4bb71eb16 for a head that
+/// follows from its entity; neither is on main.
 #[dialog_common::test]
 async fn it_reads_a_window_s_worth_of_a_keyed_collection_under_constant_bounds() -> Result<()> {
     for model in [MODEL, "test.paging.l7"] {
-        let small = window(model, Shape::Keyed, Held::Constant, 512).await?;
-        let large = window(model, Shape::Keyed, Held::Constant, 10_000).await?;
-        assert_eq!(
-            (small.first, large.first),
-            (4 * WIDTH as usize, 4 * WIDTH as usize),
-            "rows read by a constant window of {WIDTH} under {model}, over 512 and over 10,000"
-        );
+        for held in [Held::Constant, Held::ConstantAnyList] {
+            let small = window(model, Shape::Keyed, held, 512).await?;
+            let large = window(model, Shape::Keyed, held, 10_000).await?;
+            assert_eq!(
+                (small.first, large.first),
+                (4 * WIDTH as usize, 4 * WIDTH as usize),
+                "rows read by a constant window of {WIDTH} under {model}, {held:?}, over 512 and over 10,000"
+            );
+        }
     }
     Ok(())
 }
@@ -670,3 +692,4 @@ async fn it_filters_a_signed_key_by_a_bound_of_no_sign() -> Result<()> {
     }
     Ok(())
 }
+

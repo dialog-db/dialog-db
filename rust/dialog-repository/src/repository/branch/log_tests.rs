@@ -256,14 +256,15 @@ async fn opened(keyed: Keyed, counts: &[u64]) -> Result<(Branch, Operator, Keys)
 
 /// What a first read of a window reads: its rows, and how many rows of the
 /// store it took to find them.
+///
+/// The window's rule is laid in the branch's overlay for this read and
+/// retracted after it: two rules with one head both answer, so a rule left
+/// from an earlier read would answer for this one.
 async fn first_read(
     branch: &Branch,
     operator: &Operator,
     window: Window<'_>,
 ) -> Result<(Vec<ConceptConclusion>, usize)> {
-    // The rule stands in the overlay for this read alone, so that the
-    // windows of one test conclude the same head without answering for
-    // each other.
     let rule = window.rule()?;
     branch.overlay().assert(rule.clone())?;
     let mut subscription = branch.subscribe(window.query()?).counting();
