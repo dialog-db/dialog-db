@@ -1062,6 +1062,97 @@ mod plan_ordering {
         }
     }
 
+    /// The premises of a window over a keyed collection with its holder
+    /// free: the entries of every list's log, each joined to its message's
+    /// body, and, when `compare`, the key compared with two constants.
+    fn keyed_window_premises(compare: bool) -> (Vec<Premise>, Arc<TypeEnv>) {
+        let mut when = vec![
+            serde_json::json!({
+                "assert": { "with": { "log": {
+                    "the": { "domain": "test.window.log", "keyed": "dictionary" },
+                    "as": "entity:",
+                    "pick": "all"
+                }}},
+                "where": {
+                    "this": { "?": { "name": "list" } },
+                    "log": { "the": { "?": { "name": "key" } }, "is": { "?": { "name": "this" } } }
+                }
+            }),
+            serde_json::json!({
+                "assert": { "with": {
+                    "body": { "the": "test.window/body", "as": "text:" }
+                }},
+                "where": { "this": { "?": { "name": "this" } }, "body": { "?": { "name": "body" } } }
+            }),
+        ];
+        if compare {
+            when.push(serde_json::json!({
+                "assert": ">=", "where": { "of": { "?": { "name": "key" } }, "with": { "text:": "n00256" } }
+            }));
+            when.push(serde_json::json!({
+                "assert": "<", "where": { "of": { "?": { "name": "key" } }, "with": { "text:": "n00306" } }
+            }));
+        }
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "key": { "the": "test.page/key", "as": "text:" },
+                "body": { "the": "test.page/body", "as": "text:" }
+            }},
+            "when": when
+        }))
+        .expect("the keyed window rule reads");
+        let rule = rule.compile().expect("the keyed window rule compiles");
+        let premises = rule.analysis().premises().cloned().collect();
+        (premises, rule.analysis().types.clone())
+    }
+
+    /// The log and body premises of `premises`, log first or body first,
+    /// followed by the rest as given.
+    fn ordered_keyed(premises: &[Premise], log_first: bool) -> Vec<Premise> {
+        let reads = |premise: &Premise, field: &str| matches!(premise, Premise::Assert(Proposition::Concept(query)) if query.predicate.with().iter().any(|(name, _)| name == field));
+        let log = premises
+            .iter()
+            .find(|p| reads(p, "log"))
+            .cloned()
+            .expect("a log concept");
+        let body = premises
+            .iter()
+            .find(|p| reads(p, "body"))
+            .cloned()
+            .expect("a body concept");
+        let rest = premises
+            .iter()
+            .filter(|p| !reads(p, "log") && !reads(p, "body"))
+            .cloned();
+        let mut ordered = if log_first {
+            vec![log, body]
+        } else {
+            vec![body, log]
+        };
+        ordered.extend(rest);
+        ordered
+    }
+
+    /// A keyed collection whose key a comparison with a constant narrows is
+    /// planned before a concept of the same cost that nothing narrows,
+    /// whichever the rule lists first: its scan reads the range of the key,
+    /// as `ConceptQuery::key_bound` admits it at evaluation.
+    #[dialog_common::test]
+    fn it_plans_a_collection_narrowed_by_its_key_before_one_that_is_not() {
+        let (premises, types) = keyed_window_premises(true);
+        for log_first in [true, false] {
+            let plan = Planner::with_types(ordered_keyed(&premises, log_first), types.clone())
+                .plan(&Environment::new())
+                .unwrap();
+            assert_eq!(
+                concept_order(&plan),
+                vec!["log".to_string(), "body".to_string()],
+                "listed {}, the collection narrowed by its key is planned first",
+                if log_first { "log first" } else { "body first" }
+            );
+        }
+    }
+
     /// With no comparison, the two concepts of the window estimate as they
     /// did, so the tie goes to the premise listed first: the narrowed
     /// estimate changes no plan of a rule that proves no range.
