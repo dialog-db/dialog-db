@@ -213,9 +213,18 @@ fn query_identity(definition: &str) -> Result<String> {
     let rules: Vec<String> = checked
         .steps()
         .iter()
-        .filter_map(|step| match step {
-            Step::Query(query) => query.rule.as_ref().map(|rule| rule.this().to_string()),
-            _ => None,
+        .flat_map(|step| match step {
+            Step::Select(selection) => selection
+                .queries
+                .iter()
+                .filter_map(|query| query.rule.as_ref().map(|rule| rule.this().to_string()))
+                .collect(),
+            Step::Query(query) => query
+                .rule
+                .iter()
+                .map(|rule| rule.this().to_string())
+                .collect(),
+            _ => Vec::new(),
         })
         .collect();
     anyhow::ensure!(rules.len() == 1, "one rule: {rules:?}");
