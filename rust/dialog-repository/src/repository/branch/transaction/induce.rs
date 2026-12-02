@@ -342,6 +342,10 @@ where
                     .collect(),
             );
 
+        // Tests measure what a round reads, through a counting cover.
+        #[cfg(test)]
+        let view = view.with_demand(crate::Demand::counting_into(oracle::rows_counter()));
+
         // Close the touched set over derivation: a base-fact write
         // reaches inductive rules premised on the derived concepts it
         // (transitively) supports through deductive rules.
@@ -402,6 +406,15 @@ where
                 || replace_attrs
                     .iter()
                     .any(|a| unless.iter().any(|u| u.covers(a)));
+            // A firing in full reads the whole body, and a premise over a
+            // command with no row this round ends it with nothing: skip it.
+            if full
+                && dispatch
+                    .without_command(&rule, &overlay, &view, env)
+                    .await?
+            {
+                continue;
+            }
             if full {
                 fire(
                     &rule,
@@ -901,6 +914,71 @@ impl<'a> Dispatch<'a> {
         Ok(verdict)
     }
 
+    /// Whether a positive premise of `rule` over a transient concept (a
+    /// command) has no row in the round view `view`, so the rule cannot
+    /// conclude anything this round.
+    ///
+    /// Each such premise is evaluated alone, as the body reads it, against
+    /// the view the body reads, until its first row. A conjunction one of
+    /// whose members has no row has no row, and binding the member's
+    /// variables to the rest of the body only removes rows, so a premise
+    /// found empty here is empty in every evaluation of the body. That
+    /// holds whatever the premise reads: transience only chooses which
+    /// premises to look at, the ones that are empty in every round but the
+    /// one a command is dispatched in, and cheap to look at. A transient
+    /// concept that still holds durable rows, or that a deductive rule
+    /// derives, is evaluated as it is and found to have them.
+    async fn without_command<'v, Env>(
+        &self,
+        rule: &InductiveRule,
+        overlay: &OverlayTriggers,
+        view: &QueryEnv<'v>,
+        env: &Env,
+    ) -> Result<bool, CommitError>
+    where
+        Env: Provider<BlobRead>
+            + Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + dialog_common::Holds
+            + ConditionalSync
+            + 'static,
+    {
+        for premise in &rule.analysis().premises {
+            let Premise::Assert(Proposition::Concept(query)) = premise else {
+                continue;
+            };
+            if !self
+                .is_transient(&query.predicate.this(), overlay, env)
+                .await?
+            {
+                continue;
+            }
+            let plan = Planner::with_types(vec![premise.clone()], rule.analysis().types.clone())
+                .plan(&Environment::new())
+                .map_err(|error| CommitError::Induction(format!("command premise: {error}")))?;
+            let mut rows = Box::pin(plan.evaluate(Match::new().seed(), view));
+            let first = rows
+                .try_next()
+                .await
+                .map_err(|error| CommitError::Induction(format!("command premise: {error}")))?;
+            if first.is_none() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The committed `dialog.rule/source` bytes for a rule entity, if any.
     async fn source_bytes<Env>(
         &self,
@@ -1144,6 +1222,8 @@ async fn fire<'a>(
     held_claims: &mut Changes,
     transients: &mut Changes,
 ) -> Result<(), CommitError> {
+    #[cfg(test)]
+    oracle::fired_in_full();
     let plan = rule.plan(&Environment::new());
     let matches: Vec<Match> = plan
         .evaluate(Match::new().seed(), view)
@@ -1227,6 +1307,9 @@ async fn fire_seeded<'a>(
         )
         .await?;
     }
+    // The oracle's own reads are not the firing's.
+    #[cfg(test)]
+    let read = oracle::rows_read();
     #[cfg(test)]
     oracle::agrees(
         rule,
@@ -1240,6 +1323,8 @@ async fn fire_seeded<'a>(
         transients,
     )
     .await?;
+    #[cfg(test)]
+    oracle::forget_rows(oracle::rows_read() - read);
     Ok(())
 }
 
@@ -1965,10 +2050,47 @@ mod oracle {
     use crate::CommitError;
     use dialog_corpus::{Changes, Entity, Fact};
     use std::cell::Cell;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     // Per thread: the test runtime drives each test on one thread.
     thread_local! {
         static EVALUATIONS: Cell<usize> = const { Cell::new(0) };
+        static FULL: Cell<usize> = const { Cell::new(0) };
+        static ROWS: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
+    }
+
+    /// The count the round views of this thread add the rows they read
+    /// to.
+    pub(super) fn rows_counter() -> Arc<AtomicUsize> {
+        ROWS.with(Arc::clone)
+    }
+
+    /// The rows the round views of this thread read so far.
+    pub(super) fn rows_read() -> usize {
+        ROWS.with(|rows| rows.load(Ordering::Relaxed))
+    }
+
+    /// Takes `n` rows back off the count: reads the oracle made.
+    pub(super) fn forget_rows(n: usize) {
+        ROWS.with(|rows| rows.fetch_sub(n, Ordering::Relaxed));
+    }
+
+    /// The rows the round views of this thread read since the last
+    /// call, the oracle's own reads not among them.
+    pub(super) fn take_rows_read() -> usize {
+        ROWS.with(|rows| rows.swap(0, Ordering::Relaxed))
+    }
+
+    /// Notes a rule body evaluated in full on this thread.
+    pub(super) fn fired_in_full() {
+        FULL.with(|full| full.set(full.get() + 1));
+    }
+
+    /// The rule bodies evaluated in full on this thread since the last
+    /// call.
+    pub(super) fn take_full_firings() -> usize {
+        FULL.with(|full| full.replace(0))
     }
 
     /// Notes `n` evaluations of grouped seeding on this thread.
@@ -2037,6 +2159,9 @@ mod self_feeding_tests;
 
 #[cfg(test)]
 mod retract_assert_tests;
+
+#[cfg(test)]
+mod derived_premise_tests;
 
 #[cfg(test)]
 mod tests {
