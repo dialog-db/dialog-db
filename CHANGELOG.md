@@ -709,6 +709,154 @@ Why: #858 ranks `max` and `min` over a listed type by the listing and
 deprecates `top`; the notation does not keep a spelling the engine is
 taking away.
 
+### A label is an entity, read as written
+
+A label is what edn calls a keyword. An entity whose text is `name:` or
+`ns/name:`, exactly one `:` and that `:` last, is a label. It is read and
+stored as written, never through `url::Url`: its case is kept, and no URL
+scheme rule rewrites or refuses it. Its bytes are what a scheme-only
+URI's were, so `done:` stored by 0.5 is the label `done`, with no new
+type or variant.
+
+What this changes for you:
+
+- New: `Entity::label(name)` builds `name:`; `Entity::is_label()` and
+  `Entity::as_label()` (the name without its `:`), also on `Uri`.
+- A name is one or two parts split by one `/`, each of ASCII
+  alphanumerics and `* + ! - _ ' ? < > = .`, not starting with a digit
+  (edn's keyword grammar, with no `:` inside). Text in a label's shape
+  that breaks this (`1st:`, `/x:`, `x/:`, `a/b/c:`) is refused with the
+  new `IdentityError::InvalidLabel` (`DialogCorpusError::InvalidLabel`
+  through the corpus), and read back from storage as a corrupt entry
+  that scans skip. Matching `IdentityError` or `DialogCorpusError`
+  exhaustively needs the new arm.
+- Results that differ: `Foo:` is `Foo:`, where it was lowercased to
+  `foo:`; `file:` is `file:`, where it became `file:///`; `http:`,
+  `https:` and the other special schemes alone are labels, where they
+  were refused; `on/click:` and `a_b:` are entities, where they were
+  refused. Text with two or more colons is a URI as before (`a:b:`).
+- Untagged deserialization of a `Value` still tries an entity first, so
+  JSON text in a label's shape decodes as a label entity: `"Note:"` is
+  the label `Note`, where it was the URI `note:`. Pinned by
+  `it_deserializes_label_shaped_text_as_a_label_entity`; this release
+  does not change which way such text decodes.
+
+Why: 0.6 uses labels as entities (names, `on/click`), and reading them
+through browser URL rules lowercased some and refused others.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A label 0.5 could store (lowercase, no `/`, not
+  a special scheme, such as `done:`) is stored and read with the same
+  bytes by both releases.
+- 0.5 reads a label outside that subset (`Foo:`, `on/click:`, `file:`,
+  `http:`) as a corrupt entry and skips it in scans: a replica on 0.5
+  does not see facts about, or holding, such labels that this release
+  wrote.
+
+### A rule body in format 4 or 5 holding a key this release does not know is undecodable
+
+[#936](https://github.com/dialog-db/dialog-db/pull/936), fixes [#918](https://github.com/dialog-db/dialog-db/issues/918)
+
+A stored rule body was read by decoders that skip a key they do not
+know, so a body holding one ran as the rule without the key, under the
+same entity: a key a later release or another implementation gave a
+meaning was dropped, and the rule answered something else with nothing
+said. A body in a format this release writes, 4 or 5, is now read
+strictly. A key anywhere in it that this release does not know refuses
+it as `Undecodable`, the key named: beside the rule, in its head, in a
+head field, in a premise, in a concept premise's concept or field, in a
+binding of a field the concept does not have, or in a term. A body in
+an earlier format is read as the release that wrote it read it.
+
+What this changes for you:
+
+- `DeductiveRule::read`, `InductiveRule::read` and every path that
+  reads a stored body (a branch's rules, a commit's judgment, the rule
+  cache) refuse a format 4 or 5 body holding an unknown key with
+  `BodyError::Undecodable`, whose reason names the key, the format and
+  the path to the key. Such a body is inert where it is read, answered
+  under `dialog.rule/error`, and refused at commit.
+- A format 3 or earlier body reads as it did: a key in a struct is
+  dropped, and a binding of a name its concept does not have is read
+  as absent, as #932 reads it.
+- A rule written through the notation or the API is not affected: only
+  stored bodies are read strictly.
+- New dependency: `serde_ignored`, which reports the keys a decode
+  skipped.
+
+Why: a body whose meaning this release cannot read in full should not
+run as another rule. The format number guards a change a writer stamps;
+this guards one it did not.
+
+### A comparison with a constant narrows a concept's scan whatever order the rule lists its premises in
+
+Fixes what [#924](https://github.com/dialog-db/dialog-db/pull/924)
+shipped.
+
+#924's narrowing took effect only when the rule's stored premise order
+happened to put the ranged concept first. With nothing bound, the ranged
+concept and the one beside it both cost a scan of a whole attribute, and
+the planner took whichever the canonical spelling listed first; that
+order follows the rule's whole encoding, its attribute names and its
+constants included. Listed second, the ranged concept was looked up once
+for each row of the other's whole scan, and its range was never read. A
+concept whose field takes a range that a comparison with a constant
+proves now costs a range scan, so it is planned first. The rows a query
+answers do not change.
+
+What this changes for you:
+
+- A window of 50 positions with constant bounds, over messages that
+  each hold a position and a body, reads 150 rows under every
+  namespace. Before, it read 150 or 1,024 rows over 512 messages, and
+  150 or 20,000 over 10,000, depending on the names of its attributes.
+- A rule that compares nothing with a constant plans as before.
+- The planner cannot see that a rule derives a concept, so a derived
+  field costs as narrowed though no range reaches its rows, as every
+  concept estimate already prices a scan a derived concept lacks; its
+  answers do not change.
+
+Why: whether a window paid for 50 rows or for its whole list should not
+follow the names of its attributes.
+
+### A credential, site secret or certificate read while another opener saves it is absent or whole
+
+[#929](https://github.com/dialog-db/dialog-db/pull/929)
+
+On the filesystem, a key credential, a site secret and a delegation's
+certificate were saved with a plain write: the file was created, or
+truncated, then written. A second opener of the same directory reading
+it in between found the file empty. A credential then failed to load
+with `unrecognized credential format: length=0`, a site secret loaded as
+zero bytes, and a certificate already held vanished from a listing while
+the same delegation was saved again. Each is now staged beside its file
+and renamed into place, as archive blocks and memory cells already were.
+A certificate file that already holds its certificate whole is left as
+it is when its delegation is saved again. An atomic rename was not
+enough for a listing: btrfs gives a name renamed over a new directory
+index, so a listing running meanwhile can miss it (ext4 rewrites the
+entry in place).
+
+What this changes for you:
+
+- Loading a credential or a site secret while another process saves it
+  finds it absent, the old value or the new one. It no longer fails as
+  corrupted or reads as empty.
+- Listing or exporting certificates while a delegation the store
+  already holds is saved again lists each certificate once. A
+  certificate saved for the first time is absent until its save lands,
+  and a listing running during that save may or may not include it;
+  every other certificate lists. A save's staging file, named `*.tmp`,
+  is not read as a certificate.
+- A `Prove` racing the first save of the delegation it needs may not
+  find it, as if it ran before the save; one after `save` returns does.
+  A re-save of a delegation already held never hides it from a `Prove`.
+
+Why: two processes open one profile directory (tonk's tests did, in
+parallel), and a save that a reader can see half done fails that reader
+for no reason it can act on.
+
 ### A standing nested fold can report each change at the level it happened
 
 [#939](https://github.com/dialog-db/dialog-db/pull/939)
@@ -3284,6 +3432,21 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A rule body in format 4 or 5 read strictly: one holding a key this
+  release does not know is `Undecodable`. 0.5.0 wrote format 3, which
+  reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased
+  builds between 0.5.0 and #932 wrote, for a premise leaving an optional
+  field blank, a format 4 or 5 body that still binds the field: it is
+  refused as `Undecodable`, `upgrade_rules` reports it undecodable, and
+  its rule has to be installed again.
+- A credential, site secret or certificate save on the filesystem:
+  nothing stored is rewritten and the layout is unchanged. Each file
+  holds the same bytes as before; only how it gets there changes. A save
+  that dies before its rename can leave a `*.tmp` file beside the
+  credential or certificate, which every read ignores. A certificate
+  file an older release left partial is rewritten whole by the next save
+  of its delegation. An older release reads what this one writes, and
+  the other way round. Nothing for an embedder to run.
 - An entity holding whitespace or a control character: nothing stored is
   rewritten. A claim another writer stored with one, as its entity or as
   its entity value, is passed over by every read of this release, where
