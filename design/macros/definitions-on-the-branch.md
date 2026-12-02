@@ -444,3 +444,45 @@ release's; kept delivery by bundles; asked piece 4 to build on the
 window worker's fix to `Live`; added the test that the orphan query
 returns the loser's dependents; and agreed the primary as a binding's
 default layer.
+
+## 11. Skipping a rule whose concept is not bound, and rules that conclude concepts (under discussion, 2026-12-02)
+
+Not decided. Recorded so the next sitting starts here.
+
+**Maintainer, on stale rules:** "it makes sense to deactivate rules when
+concept they assert gets retracted or superseded ... better yet we can do
+it on write which is when concepts would be firing and if their rule is
+no longer bound maybe they can be retired or simply skipped. Skipping has
+benefit of rules coming back online if concept is reasserted again
+later."
+
+**Maintainer, on what rules conclude:** "Perhaps deducing / inducing
+concepts that in turn deduce facts is the better approach", clarified as
+a procedural step, not a change to what is stored: "concepts would be
+derived in first turn and then have facts derived from it next turn.
+This way inductive rules would still have deductive concept deriviations
+which will have inductive fact deriviations".
+
+**Decided the same day, and assigned:** a rule's body is evaluated once
+per rule, not once per head field ("Lets fix it ? Seems like a win
+either way"). Branch `perf/body-once-per-rule`. It changes no answer
+and nothing stored.
+
+**The coordinator's reading, all of it hypothesis:**
+
+- Skipping needs no name in the engine if it is a premise: a read of
+  the binding, "this name and signature still points at this
+  definition". It fails when the binding moves and holds again when it
+  moves back. It depends on section 10's stored bindings.
+- The two-step shape puts that premise in one place per concept. A rule
+  concludes a tuple of the concept; one projection per concept turns
+  tuples into facts, and it is the projection that reads the binding.
+  The chat fixture already writes this by hand: `xyz.chat.posted` is
+  derived once, and four rules read it and assert facts.
+- The tuple has to be one value (a record), or it is split per field
+  again, and with it the body.
+- Open: whether "next turn" is a later round of the same commit or the
+  next commit. A command lives for one tick, and a commit that holds a
+  command should hold its effects.
+- Open: whether a rule is skipped only when the concept it asserts is
+  unbound, or also when a concept it reads was superseded.
