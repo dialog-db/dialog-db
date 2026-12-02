@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### The greatest keys of a collection are read from its end
 
+[#954](https://github.com/dialog-db/dialog-db/pull/954).
+
 A reader that pages a keyed collection from its end (a chat log keyed by
 position, shown a window at a time) can ask for the greatest keys of
 one entity's collection, below a key it has already shown, and the read
