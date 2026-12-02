@@ -585,3 +585,21 @@ identity carries no labels, and the labels live with the binding. The
 engine's own concept entity already leaves field names out
 (`concept/descriptor.rs` ~297-318). Until he answers, piece 1 keeps the
 two separable.
+
+**Shared attributes (maintainer, 2026-12-02).** "two concepts derived
+with shared attributes do derive either same values and converge or we
+pick winner deterministically and I believe there's already logic for
+that in place". The logic he means, as the concurrency worker read it
+(not re-verified by the coordinator): under cardinality one a reader
+elects by standing, and a derived row's standing is the greatest
+standing among the facts its match cites (`notes/attribute-heads.md`,
+election over the union); under cardinality many every value stands. So
+the winner is the same on every replica that holds the same facts, and
+it is chosen per entity by the facts cited, not by which concept was
+defined later.
+
+**Labels (maintainer, 2026-12-02).** "Compiled definition should do same
+normalization trick as rules to have canonical entities". Labels are
+naming: a definition's entity comes from its canonical form as a stored
+rule's does, and the author's labels live with the binding. This closes
+the question above.
