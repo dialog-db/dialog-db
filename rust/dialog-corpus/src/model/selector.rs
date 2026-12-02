@@ -99,6 +99,15 @@ pub struct AttributeBound {
     pub inclusive: bool,
 }
 
+/// The bounds of an attribute range, either of which may be open.
+#[derive(Debug, Clone, Default)]
+struct AttributeRange {
+    /// `>=` (or `>`, when not inclusive) this.
+    lower: Option<AttributeBound>,
+    /// `<=` (or `<`, when not inclusive) this.
+    upper: Option<AttributeBound>,
+}
+
 impl AttributeBound {
     /// Whether an attribute, by its bytes, lies on the admitted side of
     /// this bound: at or above it for a lower bound, at or below it for an
@@ -166,17 +175,15 @@ where
     /// range bytes); strict [`Name`] vocabulary enforcement is the
     /// consumer's re-check.
     name_shape: Option<NameShape>,
-    /// Lower bound on the attribute: selected [`Fact`]s' attributes
-    /// must be `>=` (or `>`, when not inclusive) this, in the order of
-    /// their bytes. Every index keys the attribute by its raw bytes, so
-    /// this is a key range bound: under one entity it bounds the entity
-    /// index to a part of that entity's facts, which is how a scan reads a
-    /// window of a keyed collection. Exclusivity is enforced by the
-    /// per-entry re-check.
-    attribute_lower: Option<AttributeBound>,
-    /// Upper bound on the attribute: selected [`Fact`]s' attributes
-    /// must be `<=` (or `<`, when not inclusive) this.
-    attribute_upper: Option<AttributeBound>,
+    /// A range of the attribute: selected [`Fact`]s' attributes must lie
+    /// between its bounds, in the order of their bytes. Every index keys the
+    /// attribute by its raw bytes, so this is a key range bound: under one
+    /// entity it bounds the entity index to a part of that entity's facts,
+    /// which is how a scan reads a window of a keyed collection.
+    /// Exclusivity is enforced by the per-entry re-check. Boxed, so that a
+    /// selector with no range, which is nearly every one, stays as small as
+    /// it was.
+    attribute_range: Option<Box<AttributeRange>>,
     /// Prefix bound on the value: selected [`Fact`]s' values must
     /// be strings beginning with this string. The M3 value-in-key
     /// format stores the value order-preservingly in the VAE index, so
@@ -247,8 +254,8 @@ where
             attribute_prefix: self.attribute_prefix.as_deref(),
             attribute_name: self.attribute_name.as_ref(),
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower.as_ref(),
-            attribute_upper: self.attribute_upper.as_ref(),
+            attribute_lower: self.attribute_lower(),
+            attribute_upper: self.attribute_upper(),
             value_prefix: self.value_prefix.as_deref(),
             value_lower: bound(&self.value_lower),
             value_upper: bound(&self.value_upper),
@@ -293,8 +300,7 @@ impl Selector<Unconstrained> {
             attribute_prefix: None,
             attribute_name: None,
             name_shape: None,
-            attribute_lower: None,
-            attribute_upper: None,
+            attribute_range: None,
             value_prefix: None,
             value_lower: None,
             value_upper: None,
@@ -318,8 +324,7 @@ where
             && self.attribute_prefix.is_none()
             && self.attribute_name.is_none()
             && self.name_shape.is_none()
-            && self.attribute_lower.is_none()
-            && self.attribute_upper.is_none()
+            && self.attribute_range.is_none()
         {
             return None;
         }
@@ -331,8 +336,7 @@ where
             attribute_prefix: self.attribute_prefix.clone(),
             attribute_name: self.attribute_name.clone(),
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower.clone(),
-            attribute_upper: self.attribute_upper.clone(),
+            attribute_range: self.attribute_range.clone(),
             value_prefix: None,
             value_lower: None,
             value_upper: None,
@@ -378,12 +382,12 @@ where
 
     /// The lower bound on attributes, if any
     pub fn attribute_lower(&self) -> Option<&AttributeBound> {
-        self.attribute_lower.as_ref()
+        self.attribute_range.as_ref()?.lower.as_ref()
     }
 
     /// The upper bound on attributes, if any
     pub fn attribute_upper(&self) -> Option<&AttributeBound> {
-        self.attribute_upper.as_ref()
+        self.attribute_range.as_ref()?.upper.as_ref()
     }
 
     /// The prefix bound on values, if any
@@ -433,8 +437,7 @@ where
             name_shape: self.name_shape,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
-            attribute_lower: self.attribute_lower,
-            attribute_upper: self.attribute_upper,
+            attribute_range: self.attribute_range,
             value_upper: self.value_upper,
             layer: Some(layer),
             state_type: PhantomData,
@@ -451,8 +454,7 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower,
-            attribute_upper: self.attribute_upper,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
@@ -471,8 +473,7 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower,
-            attribute_upper: self.attribute_upper,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
@@ -491,8 +492,7 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower,
-            attribute_upper: self.attribute_upper,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
@@ -569,8 +569,7 @@ where
             attribute_prefix: Some(prefix.into()),
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower,
-            attribute_upper: self.attribute_upper,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
@@ -627,6 +626,8 @@ where
     }
 
     fn with_attribute_lower(self, bound: AttributeBound) -> Selector<Constrained> {
+        let mut range = self.attribute_range.unwrap_or_default();
+        range.lower = Some(bound);
         Selector::<Constrained> {
             attribute: self.attribute,
             entity: self.entity,
@@ -635,8 +636,7 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
-            attribute_lower: Some(bound),
-            attribute_upper: self.attribute_upper,
+            attribute_range: Some(range),
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
@@ -646,6 +646,8 @@ where
     }
 
     fn with_attribute_upper(self, bound: AttributeBound) -> Selector<Constrained> {
+        let mut range = self.attribute_range.unwrap_or_default();
+        range.upper = Some(bound);
         Selector::<Constrained> {
             attribute: self.attribute,
             entity: self.entity,
@@ -654,8 +656,7 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower,
-            attribute_upper: Some(bound),
+            attribute_range: Some(range),
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
@@ -677,8 +678,7 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower,
-            attribute_upper: self.attribute_upper,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: self.value_upper,
@@ -706,8 +706,7 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower,
-            attribute_upper: self.attribute_upper,
+            attribute_range: self.attribute_range,
             value_prefix: Some(prefix.into()),
             value_lower: self.value_lower,
             value_upper: self.value_upper,
@@ -780,8 +779,7 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower,
-            attribute_upper: self.attribute_upper,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: Some(bound),
             value_upper: self.value_upper,
@@ -799,8 +797,7 @@ where
             attribute_prefix: self.attribute_prefix,
             attribute_name: self.attribute_name,
             name_shape: self.name_shape,
-            attribute_lower: self.attribute_lower,
-            attribute_upper: self.attribute_upper,
+            attribute_range: self.attribute_range,
             value_prefix: self.value_prefix,
             value_lower: self.value_lower,
             value_upper: Some(bound),
