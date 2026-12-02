@@ -603,3 +603,12 @@ normalization trick as rules to have canonical entities". Labels are
 naming: a definition's entity comes from its canonical form as a stored
 rule's does, and the author's labels live with the binding. This closes
 the question above.
+
+**Queries (maintainer, 2026-12-02).** "Similar thing for queries except
+without names they're kind if inert". A query's, and so a view's,
+definition is canonical and nameless as a concept's is, and may be bound
+under several names. A query whose name moved to another definition is
+not stopped, because nothing runs it: it answers only when asked, and it
+is asked by name. So nothing has to be skipped or retracted for a query
+that lost its name; it stays findable by its entity, and a stored caller
+that inlined it keeps it (section 10).
