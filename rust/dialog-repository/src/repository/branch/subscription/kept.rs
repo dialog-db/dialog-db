@@ -1,6 +1,6 @@
 //! A subscription's kept answer, indexed by the entity each row is about.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,6 +45,11 @@ pub(super) struct Kept<T> {
     /// that a poll reads only the rows of the entities it re-derived.
     #[cfg(test)]
     pub(super) reads: AtomicUsize,
+    /// How many pairs of rows comparisons have told equal or not, kept and
+    /// new alike, for the tests that pin that a comparison grows with the
+    /// rows it compares and not with their square.
+    #[cfg(test)]
+    compared: AtomicUsize,
 }
 
 impl<T> Default for Kept<T> {
@@ -56,6 +61,8 @@ impl<T> Default for Kept<T> {
             slice: OnceLock::new(),
             #[cfg(test)]
             reads: AtomicUsize::new(0),
+            #[cfg(test)]
+            compared: AtomicUsize::new(0),
         }
     }
 }
@@ -80,11 +87,6 @@ where
             .inspect(|_| self.read())
     }
 
-    /// Whether a row equal to `row` is kept.
-    fn holds(&self, row: &T) -> bool {
-        self.of(row.this()).any(|kept| kept == row)
-    }
-
     /// Keep `row` after every row kept so far.
     fn push(&mut self, row: T) {
         let sequence = self.next;
@@ -100,25 +102,54 @@ where
     /// rows of `rows` not kept before, in their order, and the rows kept
     /// before that `rows` does not hold, in the order they were kept.
     pub(super) fn replace(&mut self, rows: Vec<T>) -> Delta<T> {
-        let mut next: BTreeMap<&Entity, Vec<&T>> = BTreeMap::new();
-        for row in &rows {
-            next.entry(row.this()).or_default().push(row);
+        // The positions of each entity's rows in `rows`, in order.
+        let mut next: BTreeMap<&Entity, Vec<usize>> = BTreeMap::new();
+        for (position, row) in rows.iter().enumerate() {
+            next.entry(row.this()).or_default().push(position);
+        }
+        // Which rows of `rows` are kept, and the sequences of the kept rows
+        // `rows` does not hold.
+        let mut held = vec![false; rows.len()];
+        let mut gone = BTreeSet::new();
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        let (mut before_held, mut after_held) = (Vec::new(), Vec::new());
+        for (entity, sequences) in &self.entities {
+            let Some(positions) = next.get(entity) else {
+                gone.extend(sequences.iter().copied());
+                continue;
+            };
+            before.clear();
+            before.extend(sequences.iter().map(|sequence| {
+                self.read();
+                &self.rows[sequence]
+            }));
+            after.clear();
+            after.extend(positions.iter().map(|&position| &rows[position]));
+            self.align(&before, &after, &mut before_held, &mut after_held);
+            for (sequence, kept) in sequences.iter().zip(&before_held) {
+                if !kept {
+                    gone.insert(*sequence);
+                }
+            }
+            for (&position, &kept) in positions.iter().zip(&after_held) {
+                held[position] = kept;
+            }
         }
         let asserted = rows
             .iter()
-            .filter(|row| !self.holds(row))
-            .cloned()
+            .zip(&held)
+            .filter(|(_, kept)| !**kept)
+            .map(|(row, _)| row.clone())
             .collect();
         let retracted = self
             .rows
-            .values()
-            .filter(|row| !next.get(row.this()).is_some_and(|kept| kept.contains(row)))
-            .cloned()
+            .iter()
+            .filter(|(sequence, _)| gone.contains(*sequence))
+            .map(|(_, row)| row.clone())
             .collect();
-        *self = Kept {
-            next: self.next,
-            ..Kept::default()
-        };
+        self.rows.clear();
+        self.entities.clear();
+        self.slice = OnceLock::new();
         for row in rows {
             self.push(row);
         }
@@ -140,13 +171,16 @@ where
         retracted: &mut Vec<T>,
     ) {
         let before: Vec<&T> = self.of(entity).collect();
-        for row in &after {
-            if !before.contains(&row) {
+        let derived: Vec<&T> = after.iter().collect();
+        let (mut before_held, mut after_held) = (Vec::new(), Vec::new());
+        self.align(&before, &derived, &mut before_held, &mut after_held);
+        for (row, kept) in after.iter().zip(&after_held) {
+            if !kept {
                 asserted.push(row.clone());
             }
         }
-        for row in &before {
-            if !after.contains(row) {
+        for (row, kept) in before.iter().zip(&before_held) {
+            if !kept {
                 retracted.push((*row).clone());
             }
         }
@@ -159,6 +193,76 @@ where
             self.push(row);
         }
         self.slice = OnceLock::new();
+    }
+
+    /// Mark in `before_held` each row of `before` equal to some row of
+    /// `after`, and in `after_held` each row of `after` equal to some row
+    /// of `before`: one entity's rows as they were kept and as they are
+    /// now.
+    ///
+    /// Rows are told apart by equality alone, which a conclusion owes
+    /// (a typed concept's field may be a float, with no order or hash that
+    /// agrees with its equality), so a row's membership is a scan of the
+    /// other side. A poll mostly keeps an entity's rows in their order and
+    /// changes a few in one place: a row added to a sequence, one removed,
+    /// one edited. The rows the two lists open and close with alike are
+    /// paired by position, an equal pair holding both of its rows, and
+    /// only the rows between are scanned for. One row added to `n` costs
+    /// about `n` comparisons instead of `n` squared; changes scattered
+    /// through the rows cost what scanning for each row did.
+    fn align(
+        &self,
+        before: &[&T],
+        after: &[&T],
+        before_held: &mut Vec<bool>,
+        after_held: &mut Vec<bool>,
+    ) {
+        before_held.clear();
+        before_held.resize(before.len(), false);
+        after_held.clear();
+        after_held.resize(after.len(), false);
+        let mut start = 0;
+        while start < before.len() && start < after.len() && self.same(before[start], after[start])
+        {
+            before_held[start] = true;
+            after_held[start] = true;
+            start += 1;
+        }
+        // The pair the opening run stopped at is unequal, and is not
+        // compared again.
+        let unequal = start < before.len() && start < after.len();
+        let compared = |b: usize, a: usize| unequal && b == start && a == start;
+        let (mut b, mut a) = (before.len(), after.len());
+        while b > start
+            && a > start
+            && !compared(b - 1, a - 1)
+            && self.same(before[b - 1], after[a - 1])
+        {
+            b -= 1;
+            a -= 1;
+            before_held[b] = true;
+            after_held[a] = true;
+        }
+        for index in start..a {
+            after_held[index] = before
+                .iter()
+                .enumerate()
+                .any(|(other, row)| !compared(other, index) && self.same(row, after[index]));
+        }
+        for index in start..b {
+            before_held[index] = after
+                .iter()
+                .enumerate()
+                .any(|(other, row)| !compared(index, other) && self.same(before[index], row));
+        }
+    }
+
+    /// Whether `a` and `b` are equal, counted as one comparison.
+    #[inline(always)]
+    fn same(&self, a: &T, b: &T) -> bool {
+        #[cfg(test)]
+        self.compared.fetch_add(1, Ordering::Relaxed);
+        a == b
     }
 
     /// Count one kept row read by a comparison.
@@ -178,12 +282,13 @@ mod tests {
     use crate::repository::branch::subscription::Delta;
     use dialog_corpus::Entity;
     use dialog_query::Conclusion;
+    use std::sync::atomic::Ordering;
 
     /// A row about an entity, with a value to tell its rows apart.
     #[derive(Clone, Debug, PartialEq)]
     struct Row {
         this: Entity,
-        value: u8,
+        value: u32,
     }
 
     impl Conclusion for Row {
@@ -270,7 +375,7 @@ mod tests {
                         this: entity
                             .cloned()
                             .unwrap_or_else(|| entities[below(entities.len())].clone()),
-                        value: below(3) as u8,
+                        value: below(3) as u32,
                     })
                     .collect::<Vec<Row>>()
             };
@@ -296,6 +401,98 @@ mod tests {
             }
         }
         assert_eq!(kept.rows(), listed.0.as_slice());
+        Ok(())
+    }
+
+    /// Rows of one entity, valued `0..count`.
+    fn rows_of(entity: &Entity, count: u32) -> Vec<Row> {
+        (0..count)
+            .map(|value| Row {
+                this: entity.clone(),
+                value,
+            })
+            .collect()
+    }
+
+    /// The comparisons a recompute and a re-derivation make when every
+    /// row is about one entity and one row is added: `n` rows are kept,
+    /// and each keeps the same `n` rows and one more.
+    fn comparisons_of_one_entity(n: u32) -> anyhow::Result<(usize, usize)> {
+        let entity: Entity = "id:notebook".parse()?;
+        let added = rows_of(&entity, n + 1)[n as usize].clone();
+
+        let mut kept = Kept::default();
+        kept.replace(rows_of(&entity, n));
+        let before = kept.compared.load(Ordering::Relaxed);
+        let delta = kept.replace(rows_of(&entity, n + 1));
+        let replaced = kept.compared.load(Ordering::Relaxed) - before;
+        assert_eq!(delta.asserted, vec![added.clone()]);
+        assert!(delta.retracted.is_empty());
+
+        let mut kept = Kept::default();
+        kept.replace(rows_of(&entity, n));
+        let before = kept.compared.load(Ordering::Relaxed);
+        let (mut asserted, mut retracted) = (Vec::new(), Vec::new());
+        kept.rederive(
+            &entity,
+            rows_of(&entity, n + 1),
+            &mut asserted,
+            &mut retracted,
+        );
+        let rederived = kept.compared.load(Ordering::Relaxed) - before;
+        assert_eq!(asserted, vec![added]);
+        assert!(retracted.is_empty());
+        Ok((replaced, rederived))
+    }
+
+    /// A subscription whose rows are all about one entity (a sequence kept
+    /// under one entity's field) compares a poll's rows with the kept ones
+    /// in comparisons that grow with the rows, not with their square: one
+    /// row added to 128, 256 and 512 rows makes at most four comparisons
+    /// a row.
+    #[dialog_common::test]
+    fn it_compares_the_rows_of_one_entity_in_linear_time() -> anyhow::Result<()> {
+        let counts = [128, 256, 512]
+            .into_iter()
+            .map(|n| comparisons_of_one_entity(n).map(|count| (n, count)))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        for &(n, (replaced, rederived)) in &counts {
+            let rows = n as usize + 1;
+            assert!(
+                replaced <= 4 * rows && rederived <= 4 * rows,
+                "one row added to {n} rows of one entity: {replaced} comparisons \
+                 to recompute and {rederived} to re-derive, more than four a row \
+                 (n, (recompute, re-derive)): {counts:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Rows spread over entities, one each, compare in comparisons that
+    /// grow with the rows.
+    #[dialog_common::test]
+    fn it_compares_rows_spread_over_entities_in_linear_time() -> anyhow::Result<()> {
+        for n in [128u32, 512] {
+            let rows = (0..=n)
+                .map(|index| {
+                    Ok(Row {
+                        this: format!("id:entity-{index}").parse()?,
+                        value: index,
+                    })
+                })
+                .collect::<anyhow::Result<Vec<Row>>>()?;
+            let mut kept = Kept::default();
+            kept.replace(rows[..n as usize].to_vec());
+            let before = kept.compared.load(Ordering::Relaxed);
+            let delta = kept.replace(rows.clone());
+            let compared = kept.compared.load(Ordering::Relaxed) - before;
+            assert_eq!(delta.asserted, vec![rows[n as usize].clone()]);
+            assert!(delta.retracted.is_empty());
+            assert!(
+                compared <= 4 * (n as usize + 1),
+                "{n} rows over as many entities: {compared} comparisons"
+            );
+        }
         Ok(())
     }
 }

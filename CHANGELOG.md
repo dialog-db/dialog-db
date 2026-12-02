@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A poll of a subscription whose rows share one entity compares them in linear time
+
+A poll compares the rows it derived with the rows it kept, one entity's
+rows at a time, and asked of each row whether the other side held one
+equal to it by scanning that side. When the rows spread over entities
+that is cheap, but a subscription whose rows all share one entity (a
+sequence kept under one entity's field) paid the rows squared on every
+poll: a row added to 512 took 263,168 comparisons, and now takes 1,024.
+The rows the two sides open and close with alike are now paired by
+position, and only the rows between are scanned for, so a row added,
+removed or edited in one place costs about two comparisons a row.
+
+What this changes for you:
+
+- A poll is faster. The rows it asserts and retracts, their order and
+  how duplicate rows are reported do not change.
+- Changes scattered through one entity's rows cost what they did.
+
+Why: a notebook of a few hundred blocks should not cost a poll a tenth of
+a second to say one block was added.
+
 ### A label is an entity, read as written
 
 A label is what edn calls a keyword. An entity whose text is `name:` or
