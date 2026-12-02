@@ -77,22 +77,30 @@
 ; text apart. Its key comes after the channel's newest, with nothing
 ; after it.
 
-; The message a post makes.
-(rule (assert (chat/message ?m channel: ?c author: ?a time: ?t text: ?x))
+; CHANGED: sapling's four rules each name the message by hashing the post.
+; Here `id` may name only the entity of its own rule's head ("?m is the
+; entity of no head" is refused for the rules whose head is the channel),
+; so one derived rule names the message a post makes, and the four read
+; it. The command and the derived message hold for the same tick.
+
+; The message a post makes, named by what the post says.
+(rule (xyz.chat.posted ?m channel: ?c text: ?x author: ?a time: ?t)
   (chat/post channel: ?c text: ?x page: ?p nonce: ?n author: ?a time: ?t)
   (id ?m channel: ?c page: ?p nonce: ?n text: ?x))
 
+; The message.
+(rule (assert (chat/message ?m channel: ?c author: ?a time: ?t text: ?x))
+  (xyz.chat.posted ?m channel: ?c text: ?x author: ?a time: ?t))
+
 ; The message's entry, after the channel's newest.
 (rule (assert (chat/log ?c key: ?k message: ?m))
-  (chat/post channel: ?c text: ?x page: ?p nonce: ?n author: ?a time: ?t)
-  (id ?m channel: ?c page: ?p nonce: ?n text: ?x)
+  (xyz.chat.posted ?m channel: ?c ...)
   (chat/channel ?c last: ?last ...)
   (dialog/position ?m after: ?last before: "" is: ?k))
 
 ; The channel's newest key is the entry's.
 (rule (assert (xyz.chat.channel/last of: ?c is: ?k as: :text cardinality: :one))
-  (chat/post channel: ?c text: ?x page: ?p nonce: ?n author: ?a time: ?t)
-  (id ?m channel: ?c page: ?p nonce: ?n text: ?x)
+  (xyz.chat.posted ?m channel: ?c ...)
   (chat/channel ?c last: ?last ...)
   (dialog/position ?m after: ?last before: "" is: ?k))
 
@@ -111,25 +119,25 @@
 ; CHANGED: the system message's author and text are not in the
 ; inventory; `chat:system` and "created" stand in.
 
-; The channel a create makes.
-(rule (assert (chat/channel ?c name: ?name head: 0 last: ?k))
+; The system's message a create makes, for a channel with no count yet.
+(rule (xyz.chat.created ?m channel: ?c name: ?name)
   (chat/create channel: ?c name: ?name)
   (unless (chat/channel ?c ...))
-  (id ?m channel: ?c created: ?name)
+  (id ?m channel: ?c created: ?name))
+
+; The channel a create makes.
+(rule (assert (chat/channel ?c name: ?name head: 0 last: ?k))
+  (xyz.chat.created ?m channel: ?c name: ?name)
   (dialog/position ?m after: "" before: "" is: ?k))
 
 ; Its first entry.
 (rule (assert (chat/log ?c key: ?k message: ?m))
-  (chat/create channel: ?c name: ?name)
-  (unless (chat/channel ?c ...))
-  (id ?m channel: ?c created: ?name)
+  (xyz.chat.created ?m channel: ?c ...)
   (dialog/position ?m after: "" before: "" is: ?k))
 
 ; The system's message in it.
 (rule (assert (chat/message ?m channel: ?c author: chat:system time: 0 text: "created"))
-  (chat/create channel: ?c name: ?name)
-  (unless (chat/channel ?c ...))
-  (id ?m channel: ?c created: ?name))
+  (xyz.chat.created ?m channel: ?c ...))
 
 ; Opening a channel shows it on the page.
 (rule (assert (chat/page ?p channel: ?c))
