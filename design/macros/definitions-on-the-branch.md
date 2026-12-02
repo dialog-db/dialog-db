@@ -252,3 +252,195 @@ c. Update, in the style of Unison's: on redefining a concept, find the
 **Open, for the maintainer.** Is update (c) in scope for 0.7, or does
 the migration guide say "retract and reinstall the rules that use the
 concept"? (a) and (b) are wanted either way.
+
+## 10. The build plan (accepted 2026-12-02)
+
+Planned on 2026-12-02 by the session that builds it, and accepted by the
+coordinating session with the changes listed at the end. Read at engine
+`9c219a967` (main), notation `56653e0e2` (`feat/notation-poc`), and tonk
+`d687864` through the tonk worker. Nothing here is built yet.
+
+### What is stored, per definition
+
+- **The definition.** `definition:<hash>` of its canonical form, with
+  `syntax.definition/is` (the compiled form, a record) and
+  `syntax.definition/kind` (`concept` or `query`; a view is a query). It
+  is immutable and holds no name.
+- **Its source map.** `syntax.source/{definition, form, references}`:
+  the form as written, and `[{name, entity}]` for each reference. For a
+  compiled rule, the references list each definition it was lowered
+  from. That is §9's edge (b): "the rules lowered from definition D" is
+  one query of the source maps.
+- **Its binding.** `binding:<hash of name and signature>`, with
+  `syntax.binding/{name, signature}` (text) and
+  `syntax.binding/definition` of cardinality one. One key holds one
+  definition, and a new definition under the same key supersedes the
+  old (the maintainer's "last write wins", 2026-12-02). Different
+  signatures under one name are different keys and stand side by side;
+  a reference picks by the labels it writes. A binding is written to
+  the primary unless the document names a layer.
+
+**The signature is computed in one place, `Signature::of`
+(`syntax.rs`).** Today it holds the name, the subject and the
+parameter names; the notation worker's reversal of the query union
+adds the head constants, with a body equality `(= ?v :c)` normalized
+to a head constant. The canonical form is hashed from the tree after
+that same normalization, so the two spellings give one key and one
+entity. One test pins the two together.
+
+**What this avoids of tonk.** tonk's "last write wins" holds per field
+(`db.concept.with/*`, each of cardinality one, `tonk-schema/src/concept.rs`):
+a concurrent redefinition of a pinned concept can merge two shapes, and
+an unpinned one leaves the old concept listed with no name. Here a
+definition is one record behind one binding claim, so an election picks
+a whole definition, and listing goes through the bindings.
+
+### Concurrency
+
+- When two replicas bind one name and signature concurrently, both
+  claims of `syntax.binding/definition` are in the cell after a merge.
+  Readers elect the claim of greatest standing (`dialog-corpus`
+  `model/fact.rs`, `Fact::standing`): a claim whose cause holds the
+  other's version supersedes it (`history/causality.rs`, tiers 1 and 2);
+  among concurrent claims, the greater `(edition, hash of the version)`
+  wins. The edition is causal depth, not wall-clock time, and the hash
+  breaks a tie.
+- The winner is deterministic, the same on every replica holding both
+  claims, and silent: nobody is refused or warned.
+- The loser's definition is kept: `definition:<hash>` stays with its
+  source map, which records the name it was written under. It is found
+  by its entity, and by a query of the definitions that the source maps
+  name under a name and that `syntax.binding/definition` no longer
+  points at.
+- A dependent compiled against the loser keeps what it was compiled
+  with, since nothing stored follows a name. A stored rule lowered from
+  it is §9's orphan: it keeps evaluating until it is retracted, and (b)
+  finds it.
+
+### The pieces, in order
+
+Each is a branch off `feat/notation-poc`, tests first, merged into it by
+the notation worker. Branches are delivered as bundles until the
+maintainer allows this session to push.
+
+0. **`definitions/0-retract`: retracting a stored rule (§9 a).** It needs
+   no stored definitions. A step reads the rule's stored
+   `dialog.rule/source` by its entity, decodes it, and retracts that
+   value, since the engine retracts a rule by value
+   (`dialog-query/src/rule/statement.rs`, `Statement::retract`). It is
+   built and tested through the rule's entity; the spelling waits for
+   the maintainer. Tests, on the volatile and the filesystem providers:
+   - the rule's rows are gone;
+   - a deductive rule derives nothing, and an inductive one fires no
+     more, from the next commit;
+   - a named subscription over the rule moves;
+   - a live rule retracted on one replica stops on a replica that pulls
+     the retraction (no engine test pins this today);
+   - a rule stored in an older body format, retracted without upgrading
+     first: what happens is pinned, a refusal with a specific error
+     being acceptable.
+1. **The canonical form and entity**, for today's syntax: concepts, and
+   queries with labels, sets, struct sugar, optional fields, keys as
+   head fields, head constants and `(view …)`. The wip `definition.rs`
+   (`127abc55f` on `wip/engine-fold`), ported without its namespace
+   model. Making `canonical::labelling` public in dialog-query is its
+   own small pull request to main. Tests: two spellings of a concept, a
+   query or a view are one entity; the description never changes it;
+   another signature is another entity; variables are named apart from
+   their spelling; `(= ?v :c)` and the head constant are one entity.
+2. **Writing a definition.** `Step::Define` from `check` for each concept
+   and query form; `apply` writes the definition, the source map and the
+   binding in the document's commit; a compiled rule's source map lists
+   the definitions it was lowered from. Tests: a document writes all
+   three; submitting it again changes nothing; the same signature
+   supersedes the binding, and the old definition stays and is found by
+   query; another signature stands beside it; a refused document writes
+   nothing. Both providers.
+3. **Analysis from the stack.** For each name a document applies and does
+   not define, a round reads its bindings in `session:` and then the
+   primary (`Selector::in_layer`); the session's shadows the primary's
+   per key. The definitions are decoded and given to the expander as
+   resolved, so no further names are needed. `notation/analyze` does the
+   same through the `Facts` it is handed, replacing its temporary
+   in-memory analysis (`supplied.rs`). The prelude's command warning
+   answers from stored `dialog.rule/reads`. Tests:
+   - a fresh analyzer on the same branch answers, on both providers;
+   - a second replica answers after a pull;
+   - two replicas binding one name and signature concurrently both
+     resolve to the election's winner, the test computing which from the
+     standings, and the loser is still found;
+   - after that merge, the loser's dependents are what the orphan query
+     returns;
+   - the session shadows the primary;
+   - no false "no rule reads this command".
+   It waits for the notation worker's reversal of the query union, which
+   changes how `expand.rs` finds a query's definitions.
+4. **Stored queries and views.** A query is resolved where it is defined,
+   its callees inlined and named by entity; a view's template is kept
+   inside as syntax. `select` and `Live` read a stored query, and
+   layout reads the template under the reader's policy, never trusting
+   the writer's check. Tests: a fresh analyzer renders a stored view; a
+   template the writer's policy accepted and the reader's refuses is
+   refused at layout with the specific error, and nothing is mounted;
+   `display: :ui` and `display: :tui` stand as two queries; a caller
+   keeps its callee's earlier meaning after the callee is redefined;
+   `Live` over a stored view moves on a write. A view kept by
+   `Live::new(branch)` does not see the stack's `session:` layer (shown
+   by the tonk worker on 2026-12-02); the window worker is sizing that
+   fix, and this piece builds on it rather than around it.
+
+### Deferred, and what each deferral leaves broken
+
+- **Macros (stored).** A library's macros are not stored, so a fresh
+  analyzer meets a document that uses one as an unknown form. The
+  prelude's macros are compiled in and still work.
+- **Names by layer and authority** (`gaps.md` row 58). Anyone who can
+  write the primary can rebind any name, and no reference reaches
+  another repository's definitions.
+- **Removing a binding.** A name can be repointed and never deleted.
+  Orphan definitions stay, unnamed, found by their entity and listed by
+  nothing.
+- **Update (§9 c).** A sketch: on a redefinition, find this replica's
+  dependents through the source maps; lower each again; and in one
+  commit retract the old rule (piece 0) and assert the new one. Until it
+  exists, dependents keep the old meaning, and orphan rules conclude
+  into the same head until someone retracts them. Copies on other
+  replicas, or not yet pulled, need their own retraction: a retraction
+  retires only the versions its replica had seen
+  (`dialog-repository/src/repository/branch/transaction/migration/convergence.rs`,
+  module doc).
+- **Concurrency** gives a silent winner, as above.
+
+### How tonk lists a space's concepts
+
+tonk's `concept:` is its built-in `AnonymousConceptQuery`
+(`tonk-schema/src/concept.rs`). It reads every entity carrying
+`db.meta/concept = db:concept`, rebuilds `source` from
+`db.concept.with/*`, and names each through the reverse of
+`db.name/referent`. From what this plan stores, a listing reads every
+`syntax.binding` whose `syntax.definition/kind` is `concept`, takes the
+name and signature from the binding, and the fields from the decoded
+definition. The notation's prelude can offer it as a query,
+`(dialog/concepts ?d name: ?n signature: ?s)`, for tonk's agent guide to
+ask in place of `concept:`; or tonk's `concept:` reads it. That is a
+change on tonk's side. Until it is made, `concept:` lists only tonk's
+old `db.meta/concept` entities, and the migration that rewrites them into
+definitions, which is the notation release's, needs pieces 2 and 4.
+
+### Open
+
+- The spelling for retracting a rule (piece 0). The coordinating session
+  leans to naming the rule's entity, since the orphan case needs it: a
+  rule written out again lowers to a different rule once its concept
+  was redefined.
+- Whether update (§9 c) is in scope for the notation release.
+
+### Changes on acceptance, 2026-12-02
+
+The coordinating session moved rule retraction first, as piece 0 and
+independent of the rest; put `canonical::labelling` in its own pull
+request to main; named the migration of tonk's concepts the notation
+release's; kept delivery by bundles; asked piece 4 to build on the
+window worker's fix to `Live`; added the test that the orphan query
+returns the loser's dependents; and agreed the primary as a binding's
+default layer.
