@@ -52,6 +52,11 @@
 //! stands once on a page; a view chosen per row of a list takes the
 //! union of definitions told apart by a head constant instead.
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod browser;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use browser::{define, sleep};
+
 use std::str::FromStr;
 use std::sync::{Arc, Weak};
 

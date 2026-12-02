@@ -16,6 +16,13 @@ dialog-corpus = { workspace = true }
 dialog-repository = { workspace = true }
 thiserror = { workspace = true }
 
+# The custom element, in a page.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+web-sys = { workspace = true, features = ["console", "Document", "Element", "Node", "Window"] }
+
 [dev-dependencies]
 dialog-notation = { path = "../dialog-notation", features = ["inspect"] }
 dialog-common = { workspace = true, features = ["helpers"] }
@@ -25,6 +32,10 @@ dialog-repository = { workspace = true, features = ["helpers"] }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros", "rt"] }
 wasm-bindgen-test = { workspace = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "Node", "Window"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("web-integration-tests"))'] }
