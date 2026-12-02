@@ -9,6 +9,8 @@
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::ptr;
+
 use base58::ToBase58 as _;
 use bijoux::Encode as _;
 use ed25519_dalek::Signer as _;
@@ -297,4 +299,21 @@ fn it_refuses_to_mint_over_a_head_it_does_not_read() {
             assert!(expected(&merged), "{why}, merged: {merged:?}");
         }
     }
+}
+
+/// A head is cloned wherever it is read, so cloning one shares its
+/// fields' bytes rather than copying them, and fields at their default
+/// hold nothing: on a release that mints a non-empty level, a clone of a
+/// head allocates no more than it did when every head was at level 0.
+#[dialog_common::test]
+fn it_shares_the_fields_of_a_cloned_head() {
+    let head = carrying(field(0x01, READS_UP_TO));
+    let clone = head.clone();
+    assert_eq!(clone.format, head.format);
+    assert!(
+        ptr::eq(head.format.as_bytes(), clone.format.as_bytes()),
+        "the clone shares the bytes"
+    );
+    assert_eq!(Fields::default().as_bytes(), &[] as &[u8]);
+    assert!(Fields::from_bytes(Vec::new()).is_empty());
 }

@@ -34,6 +34,8 @@
 //! higher of its two sides.
 
 use bijoux::{Decode as _, Encode as _};
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::history::HistoryError;
@@ -59,10 +61,24 @@ const _: () = assert!(MINTS <= READS_UP_TO);
 
 /// The format fields of a head, as its canonical bytes. They are held as
 /// read, so a head re-encodes and verifies byte for byte, and checked
-/// when the head is read ([`Fields::level`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Fields(#[serde(with = "serde_bytes")] Vec<u8>);
+/// when the head is read ([`Fields::level`]). A head is cloned wherever
+/// it is read, so the bytes are shared, and no fields hold nothing: a
+/// clone allocates nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fields(Option<Arc<Vec<u8>>>);
+
+impl Serialize for Fields {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.as_bytes())
+    }
+}
+
+impl<'de> Deserialize<'de> for Fields {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let bytes = serde_bytes::ByteBuf::deserialize(deserializer)?;
+        Ok(Fields::from_bytes(bytes.into_vec()))
+    }
+}
 
 impl Fields {
     /// The fields of a head at `level`: none at level 0.
@@ -76,22 +92,26 @@ impl Fields {
         LEVEL.encode(&mut bytes);
         (value.len() as u64).encode(&mut bytes);
         bytes.extend_from_slice(&value);
-        Fields(bytes)
+        Fields::from_bytes(bytes)
     }
 
     /// Fields as stored, unchecked: [`Fields::level`] checks them.
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
-        Fields(bytes)
+        if bytes.is_empty() {
+            Fields(None)
+        } else {
+            Fields(Some(Arc::new(bytes)))
+        }
     }
 
     /// The fields' bytes.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        self.0.as_deref().map_or(&[], Vec::as_slice)
     }
 
     /// Whether the head carries no field.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_none()
     }
 
     /// The format level these fields state, checking them as a reader
@@ -101,7 +121,7 @@ impl Fields {
         let malformed =
             |what: &str| HistoryError::InvalidReference(format!("malformed head format: {what}"));
         let mut level = 0;
-        let mut rest = self.0.as_slice();
+        let mut rest = self.as_bytes();
         let mut previous: Option<u64> = None;
         while !rest.is_empty() {
             let (code, read) = u64::decode(rest).map_err(|_| malformed("a field code"))?;
