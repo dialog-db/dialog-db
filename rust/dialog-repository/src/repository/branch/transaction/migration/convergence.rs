@@ -295,17 +295,6 @@ async fn a_rule_reading_a_definition_fires_in_the_migration_commit_against_the_n
     Ok(())
 }
 
-/// A session on a fresh peer kept on the filesystem under `root`.
-#[cfg(not(target_arch = "wasm32"))]
-async fn on_disk(
-    root: &std::path::Path,
-) -> Result<(
-    Peer<dialog_storage::provider::storage::NativeSpace, Session>,
-    Peer<dialog_storage::provider::storage::NativeSpace>,
-)> {
-    crate::helpers::filesystem_session_with_peer(root).await
-}
-
 /// On the volatile provider.
 #[dialog_common::test]
 async fn an_old_form_written_unseen_survives_the_upgrade_on_a_volatile_branch() -> Result<()> {
@@ -320,8 +309,10 @@ async fn an_old_form_written_unseen_survives_the_upgrade_on_a_volatile_branch() 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn an_old_form_written_unseen_survives_the_upgrade_on_a_filesystem_branch() -> Result<()> {
+    use crate::helpers::filesystem_session_with_peer;
+
     let root = tempfile::tempdir()?;
-    let (session, peer) = on_disk(root.path()).await?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     an_old_form_written_unseen_survives_the_upgrade(&session, &peer).await
 }
 
@@ -338,8 +329,10 @@ async fn an_old_form_a_stale_replica_writes_again_is_inert_on_a_volatile_branch(
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn an_old_form_a_stale_replica_writes_again_is_inert_on_a_filesystem_branch() -> Result<()> {
+    use crate::helpers::filesystem_session_with_peer;
+
     let root = tempfile::tempdir()?;
-    let (session, peer) = on_disk(root.path()).await?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     an_old_form_a_stale_replica_writes_again_is_inert_until_the_next_upgrade(&session, &peer).await
 }
 
@@ -359,8 +352,10 @@ async fn a_rule_reading_a_definition_fires_in_the_migration_commit_on_a_volatile
 #[dialog_common::test]
 async fn a_rule_reading_a_definition_fires_in_the_migration_commit_on_a_filesystem_branch()
 -> Result<()> {
+    use crate::helpers::filesystem_session_with_peer;
+
     let root = tempfile::tempdir()?;
-    let (session, peer) = on_disk(root.path()).await?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     a_rule_reading_a_definition_fires_in_the_migration_commit_against_the_new_form(&session, &peer)
         .await
 }
