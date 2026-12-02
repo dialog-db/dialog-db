@@ -46,6 +46,37 @@ What this changes for you:
 Why: a renderer deciding where its next window starts read every entry
 of a log to find its last few.
 
+### A poll of a subscription whose rows share one entity compares them in linear time
+
+[#951](https://github.com/dialog-db/dialog-db/pull/951).
+
+A poll compares the rows it derived with the rows it kept, one entity's
+rows at a time, and asked of each row whether the other side held one
+equal to it by scanning that side. When the rows spread over entities
+that is cheap, but a subscription whose rows all share one entity (a
+sequence kept under one entity's field) paid the rows squared on every
+poll: a row added to 512 took 263,168 comparisons, and now takes about
+1,024, in whatever order the poll answers the rows. A conclusion can now
+give a fingerprint, a hash that equal conclusions share, and a row is
+compared only with the rows of its fingerprint. A concept's rows give
+one.
+
+What this changes for you:
+
+- A poll is faster. The rows it asserts and retracts, their order and
+  how duplicate rows are reported do not change.
+- `Conclusion` has a new method, `fingerprint`, which returns `None`
+  unless a conclusion gives one. A type that implements `Conclusion` by
+  hand needs no change. One that gives a fingerprint must give equal
+  conclusions the same one, or a poll misses rows.
+- A typed concept (`#[derive(Concept)]`) gives no fingerprint. Its rows
+  of one entity are compared in linear time when a poll answers them in
+  the order they were kept, apart from one change, and as before
+  otherwise.
+
+Why: saying that one block was added to a notebook should cost a poll
+its blocks, not their square.
+
 ### A comparison of a keyed collection's key with a constant reads only the entries in its range
 
 An entry of a keyed collection is a fact whose attribute is the
