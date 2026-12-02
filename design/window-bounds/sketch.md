@@ -155,6 +155,61 @@ What this means for the sketch, none of it agreed:
   2, asks about. It adds to the page applier, measured today at 62 KB
   gzipped without it.
 
+## Proposal: spacers in the view, a window that grows, counts from the data
+
+Maintainer, 2026-12-02, after reading the section above. Not decided;
+the consequences below are the coordinator's reading and are
+hypotheses.
+
+His words: "in the view we can place spacers and give them approximate
+row sizes if nothing else. Also we could be increasing page size to
+cover more rows instead of just moving the window when you scroll and at
+some point we may also stop increasing window size and start sliding it
+so we don't hold way too many records." And: "maybe size estimates
+could be done in the rules but if not at least we can estimate number of
+rows we don't see and renderer could extrapolate from rendered lines,
+that might require some custom web component but it's job will be very
+limited".
+
+What it changes against sapling's way:
+
+| | sapling | this proposal |
+|---|---|---|
+| the spacers | made and sized by the display | elements the view writes, before and after the lines |
+| what a spacer stands for | the places the display has met | a number of rows the data gives: rows not shown above, rows not shown below |
+| pixels | measured by the display | the one thing left to the page: rows times a row's size, a fixed estimate from the view or the mean of the drawn lines |
+| a scroll | opens and closes segments | first makes the window larger, and past a cap slides it |
+| script on the page | the whole display | a small element that sizes a spacer and says when it comes into view |
+
+Consequences to check before any of it is taken as the design:
+
+1. **The window is an edge and a count, not two keys.** "Increase the
+   page size" is a count. A window said as "the `n` entries before key
+   `end`" grows by arithmetic in a rule, with no read of keys by the
+   page or by a rule. That would close "Not agreed yet", 1. It needs a
+   read that stops after a count, in key order, backward: sound only in
+   a query (terminal), not in a rule, so `chat/shown` would be a query
+   with no view, not a rule. The reverse walk is `feat/reverse-key-read`;
+   a count-limited premise in a query is not built.
+2. **Sliding needs a key, and the page has it.** When the window slides,
+   its new edge is the key of a row that is drawn (`data-key`), which
+   the event can carry. Hypothesis: the edge is always a drawn row's
+   key, in both directions.
+3. **Rows not shown need a count.** A list with a counter a rule keeps
+   (the chat's `head`) gives the total; the window gives how many it
+   shows; the rows dropped by sliding are counted as they are dropped.
+   A counter is low by the posts that collided across replicas
+   (sapling, "Counts"), which an estimate can bear. A list with no
+   counter has no cheap count: the search tree's subtree estimate is the
+   unexplored source.
+4. **Holding the view still.** When real rows replace part of a spacer
+   their sizes differ from the estimate. The browser's scroll anchoring
+   may take up the difference where it exists; sapling turns it off and
+   does it by hand, for reasons its document gives. Not checked for a
+   window that grows.
+5. **This gives a scrollbar for the whole list**, which sapling's does
+   not: its scrollable size is only what the display has met.
+
 ## What is agreed
 
 | # | statement | from |
