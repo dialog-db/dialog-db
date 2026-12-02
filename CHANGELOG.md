@@ -83,6 +83,11 @@ What this changes for you:
   there. Where the element sets it, have the element carry the value in
   its event's `detail`.
 - A bare `.`, the event itself, is refused.
+- A value an event's binding writes is checked against the type its
+  command declares for the field, when the view is defined. `stars:
+  "three"` for a `:natural` field is refused as `Error::Refused`,
+  naming the field, the type and the value. An integer is taken for a
+  `:float`.
 
 Why: the fields an event posts are the page's word, and a view's author
 is not the person whose page reads them. A read that leaves the event

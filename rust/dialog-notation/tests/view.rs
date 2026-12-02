@@ -1376,6 +1376,58 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
     Ok(())
 }
 
+/// A value an event's binding writes is checked against the type its
+/// command declares for the field, where the view is defined: text for a
+/// number, a number for an entity, an entity for text are refused, naming
+/// the field and both types. A value of the declared type is taken, and
+/// an integer written for a `:float` field is taken as a number.
+#[dialog_common::test]
+async fn it_refuses_a_written_value_of_another_type_than_its_command_field() -> Result<()> {
+    let command = r#"
+        (concept (todo/rate todo: ?t stars: ?s note: ?n tag: ?g weight: ?w)
+          (xyz.todo.rate/todo of: ?c is: ?t as: :entity in: :control cardinality: :one)
+          (xyz.todo.rate/stars of: ?c is: ?s as: :natural in: :control cardinality: :one)
+          (xyz.todo.rate/note of: ?c is: ?n as: :text in: :control cardinality: :one)
+          (xyz.todo.rate/tag of: ?c is: ?g as: :entity in: :control cardinality: :one)
+          (xyz.todo.rate/weight of: ?c is: ?w as: :float in: :control cardinality: :one))"#;
+    let bound = |fields: &str| {
+        format!(
+            "(query (list/x ?l is: ?x) (list ?l name: ?name)
+               (view ?x [:h2 {{:on/click (todo/rate todo: ?l {fields})}} ?name]))"
+        )
+    };
+    for (fields, says) in [
+        (
+            r#"stars: "three" note: "ok" tag: :work weight: 1.5"#,
+            r#"`stars:` is declared :natural, and the event writes "three""#,
+        ),
+        (
+            r#"stars: 3 note: "ok" tag: 4 weight: 1.5"#,
+            "`tag:` is declared :entity, and the event writes 4",
+        ),
+        (
+            r#"stars: 3 note: :work tag: :work weight: 1.5"#,
+            "`note:` is declared :text, and the event writes :work",
+        ),
+    ] {
+        let text = bound(fields);
+        let error = refusal(&[CONCEPTS, command], &text);
+        assert!(
+            matches!(&error, Error::Refused(why) if why.contains(says)),
+            "{text}: {error:?}"
+        );
+    }
+    let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
+    write(&mut notebook, CONCEPTS).await?;
+    write(&mut notebook, command).await?;
+    write(
+        &mut notebook,
+        &bound(r#"stars: 3 note: "ok" tag: :work weight: 2"#),
+    )
+    .await?;
+    Ok(())
+}
+
 /// How far tonk's notebook and table, written in the notation, get,
 /// form by form: how many forms are read, how many are refused, and how
 /// many compile to a step. Alone, the notebook's four uses of what core

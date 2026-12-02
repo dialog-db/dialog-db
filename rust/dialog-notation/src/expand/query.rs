@@ -750,9 +750,12 @@ impl Expander {
                 .collect();
             // The command of that name whose fields the event gives, of
             // however many there are.
-            if !commands.iter().any(|declared| declared.parameters == given)
-                && let Some(declared) = commands.first()
+            if let Some(declared) = commands
+                .iter()
+                .find(|declared| declared.parameters == given)
             {
+                self.written_typed(event, declared)?;
+            } else if let Some(declared) = commands.first() {
                 return Err(Error::Refused(format!(
                     ":on/{} posts {} with {}: an event gives every field of its command and no \
                      other, {}",
@@ -769,6 +772,61 @@ impl Expander {
             }
         }
         Ok(())
+    }
+
+    /// Each value `event` writes, checked against the type `declared`
+    /// declares for its field: a value of another type is refused, naming
+    /// the field, the type and the value. An integer is taken for a
+    /// `:float`.
+    fn written_typed(&self, event: &crate::view::Event, declared: &Signature) -> Result<(), Error> {
+        for (label, input) in &event.fields {
+            let crate::view::Input::Value(Syntax::Constant(value)) = input else {
+                continue;
+            };
+            let Some(word) = self.declared_type(declared, label) else {
+                continue;
+            };
+            use dialog_corpus::Value;
+            let fits = matches!(
+                (word.as_str(), value),
+                ("text", Value::String(_))
+                    | ("natural", Value::UnsignedInt(_))
+                    | ("integer", Value::SignedInt(_) | Value::UnsignedInt(_))
+                    | (
+                        "float",
+                        Value::Float(_) | Value::UnsignedInt(_) | Value::SignedInt(_)
+                    )
+                    | ("boolean", Value::Boolean(_))
+                    | ("entity", Value::Entity(_))
+                    | ("bytes", Value::Bytes(_))
+                    | ("symbol", Value::Symbol(_))
+            );
+            if !fits {
+                return Err(Error::Refused(format!(
+                    ":on/{} posts {}: `{label}:` is declared :{word}, and the event writes {}",
+                    event.kind,
+                    event.command,
+                    Syntax::Constant(value.clone())
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The type a concept's declaration gives the field `label`, `natural`
+    /// for `as: :natural`; none where it gives none.
+    fn declared_type(&self, declared: &Signature, label: &str) -> Option<String> {
+        let rule = self
+            .syntax
+            .iter()
+            .find(|rule| rule.signature.as_ref() == Some(declared))?;
+        let Some(Syntax::Variable(variable)) = rule.pattern.operand()?.terms.get(label) else {
+            return None;
+        };
+        let super::Answer::Syntax(template) = &rule.answer else {
+            return None;
+        };
+        typed_in(template, variable)
     }
 
     /// `(select CALL)` of a query: the query and every query it reaches,
@@ -1290,4 +1348,23 @@ fn functions(shape: &Syntax) -> Result<(), Error> {
         Syntax::Tuple(items) => items.iter().try_for_each(functions),
         _ => Ok(()),
     }
+}
+
+/// The type word `variable` is wrapped in somewhere in `tree`,
+/// `(natural: ?s)`.
+fn typed_in(tree: &Syntax, variable: &str) -> Option<String> {
+    let Syntax::Application(operator, operand) = tree else {
+        return None;
+    };
+    if let (Some(word), [Syntax::Variable(inner)]) = (operator.as_label(), operand.items.as_slice())
+        && inner == variable
+        && crate::primitive::TYPES.contains(&word)
+    {
+        return Some(word.to_string());
+    }
+    operand
+        .items
+        .iter()
+        .chain(operand.terms.values())
+        .find_map(|tree| typed_in(tree, variable))
 }
