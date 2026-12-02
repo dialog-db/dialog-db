@@ -669,21 +669,21 @@ Options, not decided:
 I lean to option 2: §12's "skipping, not retiring" reads as resuming,
 not catching up. It is the maintainer's call.
 
-### Two live versions of a concept over the same attributes
+### Two concepts over the same attributes
 
-A definition that is superseded and not retracted keeps its rules live
-(§12). The old and the new version's rules then derive into the same
-attributes:
+A concept whose name another took over, and that is not retracted, keeps
+its rules live (§12, §14). Its rules and the other concept's then derive
+into the same attributes, as any two rules over shared attributes do:
 
 - Under cardinality many, both values are there.
 - Under cardinality one, readers elect among them by standing. A derived
   row's standing is the greatest standing among the facts its match
   cites (`notes/attribute-heads.md`, election over the union). So the
   winner per entity is the rule whose premises read the newer facts,
-  not the newer definition.
+  not the concept defined later.
 
-Whoever installs the new version retracts the old definition, or
-accepts that.
+Whoever takes over the name and wants the earlier concept's rules to
+stop retracts its definition.
 
 ### Tests
 
@@ -704,7 +704,7 @@ Written first, on the volatile and the filesystem providers:
    asserted the same definition concurrently, unseen, leaves it standing
    after the sync.
 6. The guard is the first step of the rule's plan.
-7. Two live versions over one attribute of cardinality one: the elected
+7. Two concepts over one attribute of cardinality one: the elected
    value follows the standing of the facts cited, as above.
 8. A subscription over a guarded deductive rule moves on the retraction,
    and again on the re-assertion.
@@ -716,3 +716,66 @@ Written first, on the volatile and the filesystem providers:
   as piece 0's spelling for retracting a rule.
 - Which function in `expand.rs` the guard is added in, to be found when
   this piece is built.
+
+## 14. What a concept is (maintainer, 2026-12-02)
+
+In answer to the coordinator's "two versions of a concept":
+
+"Two versions of the concept is not a thing, concept should be defined
+in terms of attribute relations agnostic of spelling or naming. Giving
+same concept two names is totally fine. If you changes relation in the
+concept that's not a second version it's different concept that may take
+over a name if signature and name stayed same. That doesn't remove
+concept or stops rules. If you retract concept concept (attribute
+holding it's definition) then rules stop".
+
+So:
+
+- A concept's identity is its attribute relations. Its name is not part
+  of it, and neither is how it was spelled.
+- One concept may be bound under several names.
+- Changing a relation makes another concept. It may take over the name
+  (same name and signature). The earlier concept is not removed and the
+  rules that assert it keep running.
+- Retracting the concept, that is the fact that holds its definition,
+  stops the rules that assert it.
+
+This withdraws the coordinator's question whether installing a library
+should retract what it "supersedes": taking over a name retires nothing,
+by decision. Two concepts that share attributes each derive into them,
+as any two rules over shared attributes do.
+
+**Shared attributes (maintainer, 2026-12-02).** "two concepts derived
+with shared attributes do derive either same values and converge or we
+pick winner deterministically and I believe there's already logic for
+that in place". The logic he means, as the concurrency worker read it
+(not re-verified by the coordinator): under cardinality one a reader
+elects by standing, and a derived row's standing is the greatest
+standing among the facts its match cites (`notes/attribute-heads.md`,
+election over the union); under cardinality many every value stands. So
+the winner is the same on every replica that holds the same facts, and
+it is chosen per entity by the facts cited, not by which concept was
+defined later.
+
+**Labels (maintainer, 2026-12-02).** "Compiled definition should do same
+normalization trick as rules to have canonical entities". Labels are
+naming: a definition's entity comes from its canonical form as a stored
+rule's does, and the author's labels live with the binding. So
+`(todo ?t title: ?x)` and `(task ?t name: ?x)` over the same attribute
+lines are one concept under two names; the engine's own concept entity
+already leaves field names out (`concept/descriptor.rs` ~297-318).
+Piece 1 does this (§10, piece 1).
+
+**Queries (maintainer, 2026-12-02).** "Similar thing for queries except
+without names they're kind if inert". A query's, and so a view's,
+definition is canonical and nameless as a concept's is, and may be bound
+under several names. A query whose name moved to another definition is
+not stopped, because nothing runs it: it answers only when asked, and it
+is asked by name. So nothing has to be skipped or retracted for a query
+that lost its name; it stays findable by its entity, and a stored caller
+that inlined it keeps it (section 10).
+He added: "Still around but they don't do anything unless selected or
+subscribed to". So a query whose name moved is still there and still
+answers a select or a subscription that reaches it (by its entity, or a
+subscription opened before the name moved); it only costs nothing while
+nobody asks.
