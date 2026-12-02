@@ -196,13 +196,15 @@ async fn it_refuses_optional_other_than_true() -> Result<()> {
     Ok(())
 }
 
-/// A head that says a variable only optional fields bind would say
-/// nothing where the field is absent, and Dialog-DB refuses such a rule
-/// (`RequiredHeadFromOptional`): a rule or a query so written is refused
-/// in the author's terms. A select reports the field where there is one.
+/// A stored rule's head that says a variable only optional fields bind
+/// would conclude nothing where the field is absent, and Dialog-DB
+/// refuses such a rule (`RequiredHeadFromOptional`): it is refused in
+/// the author's terms. A query so written keeps the row instead
+/// (`it_keeps_the_row_of_a_query_saying_an_absent_value`). A select
+/// reports the field where there is one.
 #[dialog_common::test]
 async fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<()> {
-    for form in ["rule", "query"] {
+    for form in ["rule"] {
         let refusal = refused(&format!(
             "({form} (account/retired ?a is: ?r) (account ?a retired-at: ?r ...))\n\
              (select (account/retired ?a is: ?r))"
@@ -225,4 +227,175 @@ async fn it_refuses_a_head_saying_what_only_an_optional_field_binds() -> Result<
         ]
     );
     Ok(())
+}
+
+/// A view template reads what it says: a hole, an attribute's value, a
+/// field an event posts. A variable bound by an optional field and said
+/// in the template is read, and the definition stands.
+#[dialog_common::test]
+fn it_counts_what_a_view_template_says_as_read() {
+    let text = format!(
+        "{ACCOUNTS}\n(query (account/row ?a is: ?row)\n  \
+         (account ?a name: ?n retired-at: ?r ...)\n  \
+         (view ?row [:li {{:title ?r}} ?n]))\n"
+    );
+    let checked = check(&mut Analyzer::new().expect("the prelude"), &text);
+    let refused: Vec<String> = checked
+        .refusals()
+        .map(|refusal| refusal.message.clone())
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
+/// A template reads only its own query's variables: another query's
+/// template saying a variable of the same name reads nothing of this one.
+#[dialog_common::test]
+async fn it_counts_no_other_querys_template_as_read() -> Result<()> {
+    let refusal = refused(
+        "(query (account/shown ?a is: ?row)\n  \
+           (account ?a label: ?r ...)\n  \
+           (view ?row [:li ?r]))\n\
+         (query (account/named ?a is: ?n) (account ?a name: ?n retired-at: ?r ...))\n\
+         (select (account/named ?a is: ?n))",
+    )
+    .await?;
+    assert!(
+        refusal.contains("?r") && refusal.contains("retired-at"),
+        "{refusal}"
+    );
+    Ok(())
+}
+
+/// What a query's head says that only optional fields bind is an
+/// optional column: the row stays, the value absent, as a select of the
+/// concept leaves the field out. A required premise binding it too makes
+/// it required again.
+#[dialog_common::test]
+async fn it_keeps_the_row_of_a_query_saying_an_absent_value() -> Result<()> {
+    let mut notebook = accounts().await?;
+    assert_eq!(
+        notebook
+            .submit(
+                "(query (account/retired ?a is: ?r) (account ?a retired-at: ?r ...))\n\
+                 (select (account/retired ?a is: ?r))"
+            )
+            .await?
+            .0,
+        vec![
+            r#"(account/retired account:alice is: "2026")"#,
+            "(account/retired account:bob)",
+        ]
+    );
+    assert_eq!(
+        notebook
+            .submit(
+                "(query (account/same ?a is: ?r) (account ?a retired-at: ?r label: ?r ...))\n\
+                 (select (account/same ?a is: ?r))"
+            )
+            .await?
+            .0,
+        vec![r#"(account/same account:alice is: "2026")"#]
+    );
+    Ok(())
+}
+
+/// A query of two definitions has a parameter optional when either binds
+/// it only optionally: the rows of both, the absent one kept.
+#[dialog_common::test]
+async fn it_keeps_the_absent_row_of_a_union() -> Result<()> {
+    let mut notebook = accounts().await?;
+    assert_eq!(
+        notebook
+            .submit(
+                "(query (account/note ?a is: ?x) (account ?a name: ?x ...))\n\
+                 (query (account/note ?a is: ?x) (account ?a retired-at: ?x ...))\n\
+                 (select (account/note ?a is: ?x))"
+            )
+            .await?
+            .0,
+        vec![
+            r#"(account/note account:alice is: "2026")"#,
+            r#"(account/note account:alice is: "alice")"#,
+            "(account/note account:bob)",
+            r#"(account/note account:bob is: "bob")"#,
+        ]
+    );
+    Ok(())
+}
+
+/// The calls of a query that exposes an optional field, two deep: a
+/// caller reads its parameter as optional, and says it as an optional
+/// column. The same whichever is defined first.
+#[dialog_common::test]
+async fn it_carries_an_optional_parameter_through_a_call_in_either_order() -> Result<()> {
+    let callee = "(query (account/retired ?a is: ?r) (account ?a retired-at: ?r ...))";
+    let caller = "(query (account/later ?a is: ?x) (account/retired ?a is: ?x))";
+    let ask = "(select (account/later ?a is: ?x))";
+    for (first, second) in [(callee, caller), (caller, callee)] {
+        let mut notebook = accounts().await?;
+        assert_eq!(
+            notebook
+                .submit(&format!("{first}\n{second}\n{ask}"))
+                .await?
+                .0,
+            vec![
+                r#"(account/later account:alice is: "2026")"#,
+                "(account/later account:bob)",
+            ],
+            "{first} then {second}"
+        );
+    }
+    Ok(())
+}
+
+/// A caller that binds an optional parameter and reads it nowhere else
+/// is refused, as a read of an optional field is.
+#[dialog_common::test]
+async fn it_refuses_a_call_binding_an_optional_parameter_once() -> Result<()> {
+    let refusal = refused(
+        "(query (account/retired ?a is: ?r) (account ?a retired-at: ?r ...))\n\
+         (query (account/called ?a is: ?n) (account ?a name: ?n ...) (account/retired ?a is: ?x))\n\
+         (select (account/called ?a is: ?n))",
+    )
+    .await?;
+    assert!(refusal.contains("?x"), "{refusal}");
+    Ok(())
+}
+
+/// A row is keyed by its entity, and nothing keys no row: an entity only
+/// an optional field binds is refused, naming the field.
+#[dialog_common::test]
+async fn it_refuses_a_row_keyed_by_an_absent_value() -> Result<()> {
+    let refusal = refused(
+        "(query (account/by ?r is: ?n) (account ?a name: ?n retired-at: ?r ...))\n\
+         (select (account/by ?r is: ?n))",
+    )
+    .await?;
+    assert!(
+        refusal.contains("?r") && refusal.contains("retired-at"),
+        "{refusal}"
+    );
+    Ok(())
+}
+
+/// The query asked says which of its columns are optional, so a reader
+/// of its plan sees a parameter that can be absent.
+#[dialog_common::test]
+fn it_says_which_columns_a_query_answers_optionally() {
+    let text = format!(
+        "{ACCOUNTS}\n(query (account/retired ?a is: ?r) (account ?a retired-at: ?r ...))\n\
+         (select (account/retired ?a is: ?r))\n"
+    );
+    let checked = check(&mut Analyzer::new().expect("the prelude"), &text);
+    let optional: Vec<String> = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            dialog_notation::Step::Select(selection) => Some(selection),
+            _ => None,
+        })
+        .flat_map(|selection| selection.queries.iter())
+        .flat_map(|query| query.optional())
+        .collect();
+    assert_eq!(optional, ["is"], "{:?}", checked.diagnostics());
 }

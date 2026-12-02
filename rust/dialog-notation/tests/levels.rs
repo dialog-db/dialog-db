@@ -805,3 +805,37 @@ async fn it_folds_a_shared_level_once_per_sibling_chain() -> Result<()> {
     }
     Ok(())
 }
+
+/// Accounts, one of them retired: `retired-at` is an optional field.
+const ACCOUNTS: &str = r#"
+    (concept (account ?a name: ?n retired-at: ?r)
+      (xyz.account/name of: ?a is: ?n as: :text cardinality: :one)
+      (xyz.account/retired-at of: ?a is: ?r as: :text cardinality: :one optional: true))
+    (query (account/row ?a is: ?row)
+      (account ?a name: ?n retired-at: ?r)
+      (view ?row [:li {:title ?r} ?n [:span ?r]]))"#;
+
+/// A view over an optional field keeps the row of an entity that has no
+/// value for it: its hole is absent, not the row.
+#[dialog_common::test]
+async fn it_keeps_the_row_of_an_absent_optional_field() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(ACCOUNTS)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (account account:ann name: "ann" retired-at: "2026"))
+           (assert (account account:bob name: "bob"))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{ACCOUNTS}\n(select (account/row ?a is: ?row))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert_eq!(shown.lines().count(), 2, "both rows: {shown}");
+    assert!(shown.contains("ann") && shown.contains("2026"), "{shown}");
+    assert!(shown.contains("bob"), "bob's row stays: {shown}");
+    Ok(())
+}

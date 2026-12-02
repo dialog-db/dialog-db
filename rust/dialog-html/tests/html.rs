@@ -543,3 +543,34 @@ async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<
     );
     Ok(())
 }
+
+/// An optional field with no value draws as nothing: empty text, and an
+/// attribute it writes whole left out. The row stays.
+#[dialog_common::test]
+async fn it_draws_an_absent_optional_field_as_nothing() -> Result<()> {
+    const ACCOUNTS: &str = r#"
+        (concept (account ?a name: ?n retired-at: ?r)
+          (xyz.account/name of: ?a is: ?n as: :text cardinality: :one)
+          (xyz.account/retired-at of: ?a is: ?r as: :text cardinality: :one optional: true))
+        (query (account/row ?a is: ?row)
+          (account ?a name: ?n retired-at: ?r)
+          (view ?row [:li {:title ?r} ?n [:span ?r]]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(ACCOUNTS)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (account account:ann name: "ann" retired-at: "2026"))
+           (assert (account account:bob name: "bob"))"#,
+    )
+    .await?;
+    let plan = plan_of(ACCOUNTS, "(select (account/row ?a is: ?row))")?;
+    let live = Live::new(notebook.branch.clone());
+    let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
+    let drawn = dialog_html::render(places, frame)?;
+    assert!(
+        drawn.contains(r#"<li title="2026">ann<span>2026</span></li>"#),
+        "{drawn}"
+    );
+    assert!(drawn.contains("<li>bob<span></span></li>"), "{drawn}");
+    Ok(())
+}
