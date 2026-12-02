@@ -34,6 +34,8 @@ pub struct BrowserHost<F> {
     events: F,
     /// Whether a move uses `moveBefore` where the page has it.
     move_in_place: bool,
+    /// The nodes made and not yet under the root: a row being built.
+    fresh: Vec<Node>,
 }
 
 impl<F> BrowserHost<F> {
@@ -50,6 +52,7 @@ impl<F> BrowserHost<F> {
             document,
             events,
             move_in_place: true,
+            fresh: Vec::new(),
         })
     }
 
@@ -169,21 +172,40 @@ impl<F> BrowserHost<F> {
     }
 }
 
+impl<F> BrowserHost<F> {
+    /// Refuse an edit of a node the mount holds that is no longer under
+    /// its root, nor one being built: the page took it out, as an element
+    /// that replaces what it holds does. An edit of it would go to a node
+    /// no one sees, so it is said, never repaired.
+    fn held(&self, node: &Node) -> Result<(), HtmlError> {
+        if self.root.contains(Some(node))
+            || self.fresh.iter().any(|made| made.is_same_node(Some(node)))
+        {
+            return Ok(());
+        }
+        Err(HtmlError::Detached)
+    }
+}
+
 impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>> HtmlHost for BrowserHost<F> {
     type Node = Node;
 
     fn create(&mut self, value: HtmlNode) -> Result<Node, HtmlError> {
         let node = match &value {
-            HtmlNode::Text(text) => return Ok(self.document.create_text_node(text).into()),
+            HtmlNode::Text(text) => Node::from(self.document.create_text_node(text)),
             HtmlNode::Element { tag, .. } => {
                 Node::from(self.document.create_element(tag).map_err(dom)?)
             }
         };
-        self.set(&node, value)?;
+        self.fresh.push(node.clone());
+        if let HtmlNode::Element { .. } = value {
+            self.set(&node, value)?;
+        }
         Ok(node)
     }
 
     fn set(&mut self, node: &Node, value: HtmlNode) -> Result<(), HtmlError> {
+        self.held(node)?;
         match value {
             HtmlNode::Text(text) if node.node_type() == Node::TEXT_NODE => {
                 node.set_node_value(Some(&text));
@@ -222,7 +244,31 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>> HtmlHost for Brow
         parent: Option<&Node>,
         before: Option<&Node>,
     ) -> Result<(), HtmlError> {
-        let parent = parent.unwrap_or(self.root.as_ref());
+        self.held(node)?;
+        if let Some(parent) = parent {
+            self.held(parent)?;
+        }
+        let placed = self.place_in(node, parent.unwrap_or(self.root.as_ref()), before);
+        // What is under the root now is no longer being built.
+        let root = self.root.clone();
+        self.fresh.retain(|made| !root.contains(Some(made)));
+        placed
+    }
+
+    fn remove(&mut self, node: &Node) -> Result<(), HtmlError> {
+        self.held(node)?;
+        node.parent_node()
+            .ok_or_else(|| HtmlError::Host("remove a node with no parent".into()))?
+            .remove_child(node)
+            .map(|_| ())
+            .map_err(dom)
+    }
+}
+
+impl<F> BrowserHost<F> {
+    /// Put `node` under `parent` before `before`, moving it in place where
+    /// the page can.
+    fn place_in(&self, node: &Node, parent: &Node, before: Option<&Node>) -> Result<(), HtmlError> {
         let moving = node.parent_node().is_some();
         if moving && self.move_in_place && node.is_connected() == parent.is_connected() {
             let method =
@@ -245,13 +291,5 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>> HtmlHost for Brow
             Some(doing) => restore(doing),
             None => Ok(()),
         }
-    }
-
-    fn remove(&mut self, node: &Node) -> Result<(), HtmlError> {
-        node.parent_node()
-            .ok_or_else(|| HtmlError::Host("remove a node with no parent".into()))?
-            .remove_child(node)
-            .map(|_| ())
-            .map_err(dom)
     }
 }

@@ -112,6 +112,15 @@ pub enum HtmlError {
     /// changed, a root that is not empty.
     #[error("the host cannot: {0}")]
     Host(String),
+    /// A node the mount holds is no longer under its root: the page took
+    /// it out, as an element that replaces what it holds does. Its edits
+    /// would go to a node no one sees; discard the mount and start again
+    /// from a snapshot, or leave the element's content to it.
+    #[error(
+        "a node the mount holds is no longer under its root: the page took it out, as an \
+         element that replaces what it holds does"
+    )]
+    Detached,
     /// The frame did not apply to the mount.
     #[error(transparent)]
     Mount(#[from] dialog_notation::view::mount::MountError),

@@ -585,7 +585,30 @@ impl Live {
     /// The tree's maintainer is given the fold's counts and no row of
     /// that layer.
     pub fn watch(&self, plan: Plan, entity: Option<Value>) -> Result<Watched, LiveError> {
-        let mut maintainer = Maintainer::new(plan.clone(), entity.clone());
+        let layers = plan.layers.len();
+        Ok(Watched {
+            delivered: vec![0; layers],
+            taken: (0..layers).map(|_| Taken::default()).collect(),
+            maintainer: Maintainer::new(plan.clone(), entity.clone()),
+            plan,
+            entity,
+            layers: Vec::new(),
+            polled: false,
+            live: self.clone(),
+            leveled: None,
+            lease: None,
+        })
+    }
+
+    /// What keeps each layer of a watched view for its patches: its rules
+    /// laid and a subscription of each layer's query, or, for a count
+    /// Dialog-DB keeps, [`Plan::folds`], a standing fold.
+    fn layers(
+        &self,
+        plan: &Plan,
+        entity: Option<&Value>,
+        maintainer: &mut Maintainer,
+    ) -> Result<(Vec<Option<Feed>>, Lease), LiveError> {
         let mut lease = self.lease();
         let mut folds: BTreeMap<usize, FoldedCount> = BTreeMap::new();
         for folded in plan.folds() {
@@ -605,23 +628,12 @@ impl Live {
                 layers.push(Some(Feed::Counted(Box::new((folded, feed)))));
                 continue;
             }
-            let query = plan.query(layer, entity.as_ref())?;
+            let query = plan.query(layer, entity)?;
             self.lay(&mut lease, &query.rule, query.derives.as_ref())?;
             let feed = self.branch.subscribe(query.select.clone());
             layers.push(Some(Feed::Rows(Box::new((query, feed)))));
         }
-        Ok(Watched {
-            delivered: vec![0; layers.len()],
-            taken: (0..layers.len()).map(|_| Taken::default()).collect(),
-            maintainer,
-            plan,
-            entity,
-            layers,
-            polled: false,
-            branch: self.branch.clone(),
-            leveled: None,
-            _lease: lease,
-        })
+        Ok((layers, lease))
     }
 }
 
@@ -849,12 +861,13 @@ pub struct Watched {
     taken: Vec<Taken>,
     polled: bool,
     /// The branch it is kept on.
-    branch: Branch,
+    live: Live,
     /// The engine's level subscriptions of its chains, once its chains or
     /// a frame are asked for.
     leveled: Option<Leveled>,
-    /// The rules it holds on the overlay.
-    _lease: Lease,
+    /// The rules its layers hold on the overlay, once
+    /// [`poll`](Watched::poll) has opened them.
+    lease: Option<Lease>,
 }
 
 /// What a layer's subscription reported, by its kind.
@@ -945,7 +958,7 @@ impl Watched {
     fn leveled(&mut self) -> Result<&mut Leveled, LiveError> {
         let leveled = match self.leveled.take() {
             Some(leveled) => leveled,
-            None => Leveled::new(&self.branch, &self.plan, self.entity.as_ref())?,
+            None => Leveled::new(&self.live.branch, &self.plan, self.entity.as_ref())?,
         };
         Ok(self.leveled.insert(leveled))
     }
@@ -1002,6 +1015,15 @@ impl Watched {
     /// A row the plan cannot read fails every poll after it, and the view
     /// is watched again.
     pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Vec<Patch>, LiveError> {
+        // The layers' subscriptions are opened by the first poll: a view
+        // drawn from frames alone never opens them.
+        if self.lease.is_none() {
+            let (layers, lease) =
+                self.live
+                    .layers(&self.plan, self.entity.as_ref(), &mut self.maintainer)?;
+            self.layers = layers;
+            self.lease = Some(lease);
+        }
         // Take what every layer reports first, keeping it: a layer that
         // fails leaves what the others took for the next poll.
         for (at, taken) in self.layers.iter_mut().zip(&mut self.taken) {

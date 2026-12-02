@@ -389,3 +389,86 @@ fn it_leaves_an_attribute_the_view_did_not_write() -> Result<(), JsValue> {
     root.remove();
     Ok(())
 }
+
+/// An element that replaces what it holds takes the mount's nodes out
+/// of the page: the next edit of one is refused as detached, not applied
+/// to a node no one sees.
+#[wasm_bindgen_test]
+fn it_refuses_to_edit_a_node_the_page_took_out() -> Result<(), JsValue> {
+    let analysis = Analyzer::new()
+        .map_err(failed)?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(VALUED).map_err(failed)?);
+    let mut plan = None;
+    for tree in &analysis.analyzed {
+        if let [Step::View(found)] = compile_with(tree, &dialog_html::policies())
+            .map_err(failed)?
+            .as_slice()
+        {
+            plan = Some((**found).clone());
+        }
+    }
+    let places = Places::of(&plan.ok_or("a view")?).map_err(failed)?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let section = places.get(&chain, 0).ok_or("the section")?.clone();
+    let card = places.get(&chain, 1).ok_or("the card")?.clone();
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![row(
+                &section,
+                "home",
+                "Home",
+                vec![row(&card, "milk", "Buy milk", vec![])],
+            )],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    root.query_selector("section")?
+        .ok_or("the section")?
+        .set_inner_html("<p>the element's own</p>");
+    let holes: Holes = card
+        .holes
+        .iter()
+        .map(|hole| {
+            (
+                hole.field.clone(),
+                Some(Value::String("Buy oat milk".into())),
+            )
+        })
+        .collect();
+    let edits = mount
+        .apply(vec![Broadcast::Batch(LevelBatch {
+            chain,
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Changed {
+                parents: vec![key("home")],
+                key: key("milk"),
+                holes,
+            }],
+        })])
+        .map_err(failed)?;
+    let refused = html.apply(&edits);
+    assert!(
+        matches!(refused, Err(dialog_html::HtmlError::Detached)),
+        "{refused:?}"
+    );
+    root.remove();
+    Ok(())
+}

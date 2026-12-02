@@ -67,6 +67,26 @@ What this changes for you:
 
 Why: the key is part of what a keyed collection's row is, and written as a field it is read, written, threaded and collected as every other field is.
 
+### A view called for another entity is another row
+
+A view called with an entity the caller binds, `(doc/ui ?d is: (distinct
+?ui))` with `?d` the page's document, is keyed by that entity where no
+place above is keyed by it. Going from one document to another removes
+the one's row and inserts the other's.
+
+What this changes for you:
+
+- **A page that navigates gets a remove and an insert**, where it got
+  a set of the one row's holes: an element that reads its state when it
+  is made shows the new entity's. The two keys are other keys, so the
+  mount never takes it for a move.
+- **`Live::watch` opens its layers' subscriptions on the first
+  `Watched::poll`**, not when it is called: a view drawn from
+  `Watched::frame` alone lays no rule for its layers and subscribes to
+  none of them.
+
+Why: a view called for another entity is another instance.
+
 ### A view that shows a count is refused where it is defined
 
 A view is kept by the engine's level subscriptions, and a count is no
@@ -255,6 +275,13 @@ What this changes for you:
   text through `HtmlMount` and a `StringHost`: the policy and the URL
   encoding a page gets. Nothing is laid on the branch, and nothing of it
   stands after.
+- **A Set removes no attribute.** The view's attribute names are its
+  template's, the same at every Set; one the element or the page set on
+  itself (a custom element's `class`) is theirs and stays.
+- **An edit of a node the page took out is refused**, as
+  `HtmlError::Detached`: an element that replaced what it held moved the
+  mount's nodes out of the page, and the edit would go to a node no one
+  sees. `BrowserHost` says it; it repairs nothing.
 - **Errors are `dialog_html::HtmlError`**, not text: a missing or
   duplicate row, an unknown chain or repeat, a view read under another
   policy (`Unchecked`), the page refusing an operation (`Dom`), a host

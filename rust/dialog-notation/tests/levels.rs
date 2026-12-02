@@ -390,6 +390,101 @@ async fn it_shows_the_block_a_concurrently_written_position_elects() -> Result<(
     Ok(())
 }
 
+/// A view drawn from frames alone opens nothing of the patch path: no
+/// rule is laid on the overlay for its layers and no layer is subscribed,
+/// until a poll asks for patches; then each layer is.
+#[dialog_common::test]
+async fn it_opens_the_patch_path_only_when_patches_are_asked_for() -> Result<()> {
+    let mut notebook = authored().await?;
+    let overlay = notebook.branch.overlay().revision().sequence;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{AUTHORED}\n(select (todo/byline ?t is: ?line))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    receiver.log.apply(
+        &receiver
+            .mount
+            .apply(watched.frame(&notebook.operator).await?)?,
+    )?;
+    write(
+        &mut notebook,
+        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+    )
+    .await?;
+    receiver.log.apply(
+        &receiver
+            .mount
+            .apply(watched.frame(&notebook.operator).await?)?,
+    )?;
+    assert_eq!(
+        receiver.log.render(),
+        "todo:1 {title: Buy milk}\n  Ann {name: Ann}\n"
+    );
+    assert!(watched.recomputes().is_empty(), "no layer is subscribed");
+    assert_eq!(
+        notebook.branch.overlay().revision().sequence,
+        overlay,
+        "no rule is laid for the layers"
+    );
+    watched.poll(&notebook.operator).await?;
+    assert_eq!(watched.recomputes().len(), watched.plan().layers.len());
+    Ok(())
+}
+
+/// A view called for the entity a page is at, `(doc/ui ?d …)` with `?d`
+/// the site's: going to another document is another instance of the
+/// called view, its row removed and the other's inserted, not the one row
+/// given the other's values, which an element reading its state when it
+/// is made would show stale; and never a move, its key being another.
+#[dialog_common::test]
+async fn it_draws_a_view_called_for_another_entity_as_another_row() -> Result<()> {
+    const PAGE: &str = r#"
+        (concept (site ?s at: ?d)
+          (xyz.site/at of: ?s is: ?d as: :entity cardinality: :one))
+        (concept (doc ?d title: ?t)
+          (xyz.doc/title of: ?d is: ?t as: :text cardinality: :one))
+        (query (doc/ui ?d is: ?v)
+          (doc ?d title: ?t)
+          (view ?v [:article ?t]))
+        (query (site/page ?s is: ?p)
+          (site ?s at: ?d)
+          (doc/ui ?d is: (distinct ?ui))
+          (view ?p [:main ?ui]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(PAGE)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (doc doc:1 title: "One"))
+           (assert (doc doc:2 title: "Two"))
+           (assert (site site:1 at: doc:1))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{PAGE}\n(select (site/page ?s is: ?p))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    receiver.step(&mut watched, &notebook).await?;
+    let before = receiver.log.lines().len();
+    write(&mut notebook, r#"(assert (site site:1 at: doc:2))"#).await?;
+    let shown = receiver.step(&mut watched, &notebook).await?;
+    assert!(shown.contains("Two") && !shown.contains("One"), "{shown}");
+    let edits: Vec<&str> = receiver.log.lines()[before..]
+        .iter()
+        .map(|line| line.split_whitespace().next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        edits,
+        ["remove", "insert"],
+        "{:?}",
+        &receiver.log.lines()[before..]
+    );
+    Ok(())
+}
+
 /// The paged list: the window moved, the rows it leaves go and the rows
 /// it reaches come, each a row of the list's one chain.
 #[dialog_common::test]
