@@ -21,19 +21,27 @@ rows at a time, and asked of each row whether the other side held one
 equal to it by scanning that side. When the rows spread over entities
 that is cheap, but a subscription whose rows all share one entity (a
 sequence kept under one entity's field) paid the rows squared on every
-poll: a row added to 512 took 263,168 comparisons, and now takes 1,024.
-The rows the two sides open and close with alike are now paired by
-position, and only the rows between are scanned for, so a row added,
-removed or edited in one place costs about two comparisons a row.
+poll: a row added to 512 took 263,168 comparisons, and now takes about
+1,024, in whatever order the poll answers the rows. A conclusion can now
+give a fingerprint, a hash that equal conclusions share, and a row is
+compared only with the rows of its fingerprint. A concept's rows give
+one.
 
 What this changes for you:
 
 - A poll is faster. The rows it asserts and retracts, their order and
   how duplicate rows are reported do not change.
-- Changes scattered through one entity's rows cost what they did.
+- `Conclusion` has a new method, `fingerprint`, which returns `None`
+  unless a conclusion gives one. A type that implements `Conclusion` by
+  hand needs no change. One that gives a fingerprint must give equal
+  conclusions the same one, or a poll misses rows.
+- A typed concept (`#[derive(Concept)]`) gives no fingerprint. Its rows
+  of one entity are compared in linear time when a poll answers them in
+  the order they were kept, apart from one change, and as before
+  otherwise.
 
-Why: a notebook of a few hundred blocks should not cost a poll a tenth of
-a second to say one block was added.
+Why: saying that one block was added to a notebook should cost a poll
+its blocks, not their square.
 
 ### A label is an entity, read as written
 

@@ -1,6 +1,6 @@
 //! A subscription's kept answer, indexed by the entity each row is about.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -102,14 +102,15 @@ where
     /// rows of `rows` not kept before, in their order, and the rows kept
     /// before that `rows` does not hold, in the order they were kept.
     ///
-    /// This is not a general linear diff. Each entity's rows are compared
-    /// through [`align`](Self::align): linear when `rows` lists an entity's
-    /// rows in the order they were kept, apart from one run of rows added,
-    /// removed or changed in one place, as an evaluation of the same query
-    /// does. Rows outside the run each scan the other side, so changes
-    /// scattered through an entity's rows, or rows answered in another
-    /// order, cost what scanning for every row did: the entity's rows
-    /// squared. What is reported is the same either way.
+    /// Each entity's rows are compared through [`align`](Self::align).
+    /// Rows that give a [fingerprint](Conclusion::fingerprint) are compared
+    /// in linear time in whatever order `rows` lists them. Rows that give
+    /// none are compared in linear time only where `rows` lists them in
+    /// the order they were kept, apart from one run of rows added, removed
+    /// or changed in one place; elsewhere each scans its entity's rows,
+    /// and an entity's rows cost their square, as they did before. No
+    /// order is relied on for what is reported, which is the same either
+    /// way.
     pub(super) fn replace(&mut self, rows: Vec<T>) -> Delta<T> {
         // The positions of each entity's rows in `rows`, in order.
         let mut next: BTreeMap<&Entity, Vec<usize>> = BTreeMap::new();
@@ -211,16 +212,16 @@ where
     /// of `before`: one entity's rows as they were kept and as they are
     /// now.
     ///
-    /// Rows are told apart by equality alone, which a conclusion owes
-    /// (a typed concept's field may be a float, with no order or hash that
-    /// agrees with its equality), so a row's membership is a scan of the
-    /// other side. A poll mostly keeps an entity's rows in their order and
-    /// changes a few in one place: a row added to a sequence, one removed,
-    /// one edited. The rows the two lists open and close with alike are
-    /// paired by position, an equal pair holding both of its rows, and
-    /// only the rows between are scanned for. One row added to `n` costs
-    /// about `n` comparisons instead of `n` squared; changes scattered
-    /// through the rows cost what scanning for each row did.
+    /// The rows the two lists open and close with alike are paired by
+    /// position first, an equal pair holding both of its rows: that costs
+    /// a comparison a row, and when a poll answers an entity's rows in the
+    /// order they were kept apart from one change, it is all there is to
+    /// do. No poll is owed that order, so the rows between are then looked
+    /// for on the whole other side, among the rows of their fingerprint
+    /// (equal rows give one, see [`Conclusion::fingerprint`]): about one
+    /// comparison a row in any order. A conclusion that gives no
+    /// fingerprint (a typed concept may hold a float, whose equality no
+    /// hash agrees with) is compared with each row that gives none.
     fn align(
         &self,
         before: &[&T],
@@ -254,17 +255,35 @@ where
             before_held[b] = true;
             after_held[a] = true;
         }
+        // The rows between are looked for on the whole other side: through
+        // its fingerprints when there are more than a few to look for, by
+        // a scan otherwise.
+        let looked = |count: usize| count > SCANNED;
+        let before_prints = looked(a - start).then(|| Prints::of(before));
+        let after_prints = looked(b - start).then(|| Prints::of(after));
         for index in start..a {
-            after_held[index] = before
-                .iter()
-                .enumerate()
-                .any(|(other, row)| !compared(other, index) && self.same(row, after[index]));
+            let row = after[index];
+            after_held[index] = match &before_prints {
+                Some(prints) => prints
+                    .like(row)
+                    .any(|other| !compared(other, index) && self.same(before[other], row)),
+                None => before
+                    .iter()
+                    .enumerate()
+                    .any(|(other, kept)| !compared(other, index) && self.same(kept, row)),
+            };
         }
         for index in start..b {
-            before_held[index] = after
-                .iter()
-                .enumerate()
-                .any(|(other, row)| !compared(index, other) && self.same(before[index], row));
+            let row = before[index];
+            before_held[index] = match &after_prints {
+                Some(prints) => prints
+                    .like(row)
+                    .any(|other| !compared(index, other) && self.same(row, after[other])),
+                None => after
+                    .iter()
+                    .enumerate()
+                    .any(|(other, new)| !compared(index, other) && self.same(row, new)),
+            };
         }
     }
 
@@ -284,6 +303,36 @@ where
     }
 }
 
+/// How many of one entity's rows between the run a poll shares with the
+/// kept ones are looked for by scanning the other side; more are looked
+/// for by their fingerprints. A scan reads the other side's rows once
+/// each, as hashing them would.
+const SCANNED: usize = 2;
+
+/// The positions of one entity's rows, under the fingerprint each gives.
+struct Prints(HashMap<Option<u64>, Vec<usize>>);
+
+impl Prints {
+    fn of<T: Conclusion>(rows: &[&T]) -> Self {
+        let mut prints: HashMap<Option<u64>, Vec<usize>> = HashMap::new();
+        for (position, row) in rows.iter().enumerate() {
+            prints.entry(row.fingerprint()).or_default().push(position);
+        }
+        Prints(prints)
+    }
+
+    /// The positions of the rows that may equal `row`: those that give its
+    /// fingerprint, since equal rows give one fingerprint (and rows that
+    /// give none are compared with each other).
+    fn like<'p, T: Conclusion>(&'p self, row: &T) -> impl Iterator<Item = usize> + 'p {
+        self.0
+            .get(&row.fingerprint())
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
@@ -293,18 +342,51 @@ mod tests {
     use crate::repository::branch::subscription::Delta;
     use dialog_corpus::Entity;
     use dialog_query::Conclusion;
+    use std::hash::{DefaultHasher, Hash, Hasher};
     use std::sync::atomic::Ordering;
 
-    /// A row about an entity, with a value to tell its rows apart.
-    #[derive(Clone, Debug, PartialEq)]
+    /// The fingerprint a [`Row`] gives.
+    #[derive(Clone, Copy, Debug)]
+    enum Print {
+        /// None: its rows are compared with each.
+        Unprinted,
+        /// A hash of its entity and value.
+        Exact,
+        /// One for every row: every row collides with every other.
+        Colliding,
+    }
+
+    /// A row about an entity, with a value to tell its rows apart, and
+    /// the fingerprint it gives, which its equality does not read.
+    #[derive(Clone, Debug)]
     struct Row {
         this: Entity,
         value: u32,
+        print: Print,
+    }
+
+    impl PartialEq for Row {
+        fn eq(&self, other: &Self) -> bool {
+            self.this == other.this && self.value == other.value
+        }
     }
 
     impl Conclusion for Row {
         fn this(&self) -> &Entity {
             &self.this
+        }
+
+        fn fingerprint(&self) -> Option<u64> {
+            match self.print {
+                Print::Unprinted => None,
+                Print::Exact => {
+                    let mut hasher = DefaultHasher::new();
+                    self.this.hash(&mut hasher);
+                    self.value.hash(&mut hasher);
+                    Some(hasher.finish())
+                }
+                Print::Colliding => Some(0),
+            }
         }
     }
 
@@ -364,9 +446,17 @@ mod tests {
     /// Whatever recomputes and re-derivations a subscription runs, the
     /// indexed answer reads in the order the list did, and reports the
     /// same rows asserted and retracted in the same order, duplicate rows
-    /// included.
+    /// included: rows with no fingerprint, an exact one, and one that
+    /// collides with every row.
     #[dialog_common::test]
     fn it_keeps_the_order_and_the_deltas_of_a_list() -> anyhow::Result<()> {
+        for print in [Print::Unprinted, Print::Exact, Print::Colliding] {
+            keeps_the_order_and_the_deltas_of_a_list(print)?;
+        }
+        Ok(())
+    }
+
+    fn keeps_the_order_and_the_deltas_of_a_list(print: Print) -> anyhow::Result<()> {
         let entities = (0..6)
             .map(|index| format!("id:entity-{index}").parse())
             .collect::<Result<Vec<Entity>, _>>()?;
@@ -387,6 +477,7 @@ mod tests {
                             .cloned()
                             .unwrap_or_else(|| entities[below(entities.len())].clone()),
                         value: below(3) as u32,
+                        print,
                     })
                     .collect::<Vec<Row>>()
             };
@@ -395,7 +486,7 @@ mod tests {
                 assert_eq!(
                     kept.replace(next.clone()),
                     listed.replace(next),
-                    "round {round}: a recompute's delta"
+                    "{print:?} round {round}: a recompute's delta"
                 );
             } else {
                 let (mut ours, mut theirs) = ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()));
@@ -405,104 +496,199 @@ mod tests {
                     kept.rederive(&entity, after.clone(), &mut ours.0, &mut ours.1);
                     listed.rederive(&entity, after, &mut theirs.0, &mut theirs.1);
                 }
-                assert_eq!(ours, theirs, "round {round}: a maintained poll's delta");
+                assert_eq!(
+                    ours, theirs,
+                    "{print:?} round {round}: a maintained poll's delta"
+                );
             }
             if below(2) == 0 {
-                assert_eq!(kept.rows(), listed.0.as_slice(), "round {round}: the rows");
+                assert_eq!(
+                    kept.rows(),
+                    listed.0.as_slice(),
+                    "{print:?} round {round}: the rows"
+                );
             }
         }
         assert_eq!(kept.rows(), listed.0.as_slice());
         Ok(())
     }
 
-    /// Rows of one entity, valued `0..count`.
-    fn rows_of(entity: &Entity, count: u32) -> Vec<Row> {
+    /// Rows of one entity, valued `0..count`, giving `print`.
+    fn rows_of(entity: &Entity, count: u32, print: Print) -> Vec<Row> {
         (0..count)
             .map(|value| Row {
                 this: entity.clone(),
                 value,
+                print,
             })
             .collect()
     }
 
+    /// `rows` in an order no poll keeps: a fixed shuffle.
+    fn shuffled(mut rows: Vec<Row>) -> Vec<Row> {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for index in (1..rows.len()).rev() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            rows.swap(index, (state % (index as u64 + 1)) as usize);
+        }
+        rows
+    }
+
     /// The comparisons a recompute and a re-derivation make when every
-    /// row is about one entity and one row is added: `n` rows are kept,
-    /// and each keeps the same `n` rows and one more.
-    fn comparisons_of_one_entity(n: u32) -> anyhow::Result<(usize, usize)> {
+    /// row is about one entity and one row is added: `n` rows giving
+    /// `print` are kept, and each keeps the same `n` rows and one more,
+    /// in the order kept or `shuffle`d.
+    fn comparisons_of_one_entity(
+        n: u32,
+        print: Print,
+        shuffle: bool,
+    ) -> anyhow::Result<(usize, usize)> {
         let entity: Entity = "id:notebook".parse()?;
-        let added = rows_of(&entity, n + 1)[n as usize].clone();
+        let added = rows_of(&entity, n + 1, print)[n as usize].clone();
+        let next = || {
+            let rows = rows_of(&entity, n + 1, print);
+            if shuffle { shuffled(rows) } else { rows }
+        };
 
         let mut kept = Kept::default();
-        kept.replace(rows_of(&entity, n));
+        kept.replace(rows_of(&entity, n, print));
         let before = kept.compared.load(Ordering::Relaxed);
-        let delta = kept.replace(rows_of(&entity, n + 1));
+        let delta = kept.replace(next());
         let replaced = kept.compared.load(Ordering::Relaxed) - before;
         assert_eq!(delta.asserted, vec![added.clone()]);
         assert!(delta.retracted.is_empty());
+        assert_eq!(kept.rows(), next().as_slice());
 
         let mut kept = Kept::default();
-        kept.replace(rows_of(&entity, n));
+        kept.replace(rows_of(&entity, n, print));
         let before = kept.compared.load(Ordering::Relaxed);
         let (mut asserted, mut retracted) = (Vec::new(), Vec::new());
-        kept.rederive(
-            &entity,
-            rows_of(&entity, n + 1),
-            &mut asserted,
-            &mut retracted,
-        );
+        kept.rederive(&entity, next(), &mut asserted, &mut retracted);
         let rederived = kept.compared.load(Ordering::Relaxed) - before;
         assert_eq!(asserted, vec![added]);
         assert!(retracted.is_empty());
+        assert_eq!(kept.rows(), next().as_slice());
         Ok((replaced, rederived))
     }
 
-    /// A subscription whose rows are all about one entity (a sequence kept
-    /// under one entity's field) compares a poll's rows with the kept ones
-    /// in comparisons that grow with the rows, not with their square: one
-    /// row added to 128, 256 and 512 rows makes at most four comparisons
-    /// a row.
-    #[dialog_common::test]
-    fn it_compares_the_rows_of_one_entity_in_linear_time() -> anyhow::Result<()> {
+    /// The comparisons of one row added to 128, 256 and 512 rows of one
+    /// entity, at most four a row.
+    fn assert_linear(print: Print, shuffle: bool) -> anyhow::Result<()> {
         let counts = [128, 256, 512]
             .into_iter()
-            .map(|n| comparisons_of_one_entity(n).map(|count| (n, count)))
+            .map(|n| comparisons_of_one_entity(n, print, shuffle).map(|count| (n, count)))
             .collect::<anyhow::Result<Vec<_>>>()?;
         for &(n, (replaced, rederived)) in &counts {
             let rows = n as usize + 1;
             assert!(
                 replaced <= 4 * rows && rederived <= 4 * rows,
-                "one row added to {n} rows of one entity: {replaced} comparisons \
-                 to recompute and {rederived} to re-derive, more than four a row \
-                 (n, (recompute, re-derive)): {counts:?}"
+                "{print:?}, shuffled {shuffle}: one row added to {n} rows of one \
+                 entity: {replaced} comparisons to recompute and {rederived} to \
+                 re-derive, more than four a row (n, (recompute, re-derive)): {counts:?}"
             );
         }
         Ok(())
     }
 
-    /// Rows spread over entities, one each, compare in comparisons that
-    /// grow with the rows.
+    /// A subscription whose rows are all about one entity (a sequence kept
+    /// under one entity's field) compares a poll's rows with the kept ones
+    /// in comparisons that grow with the rows, not with their square, in
+    /// whatever order the poll answers them, when they give fingerprints.
+    #[dialog_common::test]
+    fn it_compares_fingerprinted_rows_of_one_entity_in_linear_time_in_any_order()
+    -> anyhow::Result<()> {
+        assert_linear(Print::Exact, false)?;
+        assert_linear(Print::Exact, true)
+    }
+
+    /// Rows with no fingerprint that a poll answers in the order they were
+    /// kept, apart from one row added, are compared in linear time too.
+    #[dialog_common::test]
+    fn it_compares_unprinted_rows_of_one_entity_answered_in_order_in_linear_time()
+    -> anyhow::Result<()> {
+        assert_linear(Print::Unprinted, false)
+    }
+
+    /// A row with no fingerprint is told kept by its own equality: a
+    /// typed row holding an `f64`, whose `0.0` equals `-0.0` and whose
+    /// `NaN` equals nothing, keeps exactly the rows that equality keeps.
+    #[dialog_common::test]
+    fn it_compares_a_row_with_no_fingerprint_by_its_own_equality() -> anyhow::Result<()> {
+        #[derive(Clone, Debug, PartialEq)]
+        struct Measured {
+            this: Entity,
+            value: f64,
+        }
+
+        impl Conclusion for Measured {
+            fn this(&self) -> &Entity {
+                &self.this
+            }
+        }
+
+        let entity: Entity = "id:gauge".parse()?;
+        let row = |value: f64| Measured {
+            this: entity.clone(),
+            value,
+        };
+        let kept_rows: Vec<Measured> = [1.0, f64::NAN, 0.0, 4.0, 5.0, 6.0]
+            .into_iter()
+            .map(row)
+            .collect();
+        let next: Vec<Measured> = [6.0, f64::NAN, -0.0, 1.0, 2.0, 5.0, 4.0]
+            .into_iter()
+            .map(row)
+            .collect();
+
+        let mut kept = Kept::default();
+        kept.replace(kept_rows.clone());
+        let delta = kept.replace(next.clone());
+        let values = |rows: &[Measured]| {
+            rows.iter()
+                .map(|row| row.value.to_bits())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values(&delta.asserted), values(&[row(f64::NAN), row(2.0)]));
+        assert_eq!(values(&delta.retracted), values(&[row(f64::NAN)]));
+
+        let mut kept = Kept::default();
+        kept.replace(kept_rows);
+        let (mut asserted, mut retracted) = (Vec::new(), Vec::new());
+        kept.rederive(&entity, next, &mut asserted, &mut retracted);
+        assert_eq!(values(&asserted), values(&[row(f64::NAN), row(2.0)]));
+        assert_eq!(values(&retracted), values(&[row(f64::NAN)]));
+        Ok(())
+    }
+
+    /// Rows spread over entities, one each, compare one comparison a row,
+    /// with fingerprints or without.
     #[dialog_common::test]
     fn it_compares_rows_spread_over_entities_in_linear_time() -> anyhow::Result<()> {
-        for n in [128u32, 512] {
-            let rows = (0..=n)
-                .map(|index| {
-                    Ok(Row {
-                        this: format!("id:entity-{index}").parse()?,
-                        value: index,
+        for print in [Print::Unprinted, Print::Exact] {
+            for n in [128u32, 512] {
+                let rows = (0..=n)
+                    .map(|index| {
+                        Ok(Row {
+                            this: format!("id:entity-{index}").parse()?,
+                            value: index,
+                            print,
+                        })
                     })
-                })
-                .collect::<anyhow::Result<Vec<Row>>>()?;
-            let mut kept = Kept::default();
-            kept.replace(rows[..n as usize].to_vec());
-            let before = kept.compared.load(Ordering::Relaxed);
-            let delta = kept.replace(rows.clone());
-            let compared = kept.compared.load(Ordering::Relaxed) - before;
-            assert_eq!(delta.asserted, vec![rows[n as usize].clone()]);
-            assert!(delta.retracted.is_empty());
-            assert!(
-                compared <= 4 * (n as usize + 1),
-                "{n} rows over as many entities: {compared} comparisons"
-            );
+                    .collect::<anyhow::Result<Vec<Row>>>()?;
+                let mut kept = Kept::default();
+                kept.replace(rows[..n as usize].to_vec());
+                let before = kept.compared.load(Ordering::Relaxed);
+                let delta = kept.replace(rows.clone());
+                let compared = kept.compared.load(Ordering::Relaxed) - before;
+                assert_eq!(delta.asserted, vec![rows[n as usize].clone()]);
+                assert!(delta.retracted.is_empty());
+                assert!(
+                    compared <= n as usize,
+                    "{print:?}: {n} rows over as many entities: {compared} comparisons"
+                );
+            }
         }
         Ok(())
     }

@@ -3,13 +3,18 @@
 //!
 //! A notebook holds its blocks as a sequence (`doc.block/<position>`),
 //! read pick-all, so every row of the subscription is about the
-//! notebook. A poll tells which rows it kept by pairing the rows the
-//! kept answer and the re-evaluated one open and close with alike (see
-//! `Kept::replace`), which holds only while a re-evaluation answers the
-//! notebook's rows in the order it kept them, apart from the change.
+//! notebook: the shape whose polls compared every row with every other.
 //! These tests add a block at the end, insert one between two by
-//! position, and remove one, and pin that each poll reports that one
-//! row and compares a few times the rows, not their square.
+//! position, and remove one, and pin the cost of each poll in that
+//! shape: it reports the one row, and compares a few times the rows,
+//! not their square. They pin a cost, not an order: no poll is owed the
+//! order the rows were kept in, and the rows of a concept give
+//! fingerprints, which `Kept` compares in any order (see
+//! `Kept::replace`).
+//!
+//! A position drops its trailing `0` digits (`N00010` is `N0001`), so
+//! positions written with a fixed width collide unless each ends in
+//! another digit.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
