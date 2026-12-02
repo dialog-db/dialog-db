@@ -234,6 +234,24 @@ fn component(text: &str) -> String {
 /// name, so `:aria-expanded ?open` is left out where `?open` is false; a
 /// view that wants the text `false` writes it as a part,
 /// `:aria-expanded ["" ?open]`.
+///
+/// It follows tonk-display's rule in deciding by the value's type, not
+/// by a name list, and differs from it where that rule loses the page's
+/// state:
+/// - tonk-display assigns a non-text value as a property alone, so
+///   `checked={done}` never reflects to the attribute and the two drift
+///   apart. Here a boolean is the attribute there or not, and the host
+///   sets the live property of `checked` and `selected` as well, the only
+///   ones whose attribute stops driving what the page shows.
+/// - tonk-display assigns text as a property where the element has one,
+///   so the text `false` reaching `hidden` turns it on. Here text is an
+///   attribute, and only the `value` property is set from it: only a
+///   boolean `false` takes an attribute off.
+/// - Removing an attribute after a person ticked a box leaves it ticked
+///   there; here the host sets the property too.
+/// - A part with no value in an attribute written as parts is written
+///   empty here; tonk-display leaves the attribute as it was until the
+///   part comes.
 fn local(element: &Element, holes: &Holes) -> HtmlNode {
     let pieces = |name: &str, pieces: &[Piece]| {
         let url = policy::takes_url(name);
