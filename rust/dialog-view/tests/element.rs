@@ -91,7 +91,8 @@ async fn it_mounts_a_view_by_name_on_its_own_branch() -> Result<()> {
 }
 
 /// Disconnected, the element gives its host back and holds no
-/// subscription; nothing it opened stays laid on the branch.
+/// subscription: the handle that lives as long as the subscription it
+/// holds is gone, and nothing it opened stays laid on the branch.
 #[dialog_common::test]
 async fn it_holds_nothing_once_disconnected() -> Result<()> {
     let (here, there) = branches().await?;
@@ -103,7 +104,12 @@ async fn it_holds_nothing_once_disconnected() -> Result<()> {
         StringHost::default(),
     )?;
     element.update(&there.operator).await?;
+    let held = element
+        .subscription()
+        .ok_or_else(|| anyhow::anyhow!("a mounted element holds a subscription"))?;
+    assert!(held.upgrade().is_some(), "held while connected");
     let host = element.disconnect();
+    assert!(held.upgrade().is_none(), "the subscription is dropped");
     assert_eq!(host.html(), "<p>there</p>", "the host it was given");
     assert_eq!(
         there.branch.overlay().revision().sequence,
@@ -199,6 +205,10 @@ async fn it_waits_while_its_branch_is_absent() -> Result<()> {
         StringHost::default(),
     )?;
     assert!(!element.mounted(), "waits for its branch");
+    assert!(
+        element.subscription().is_none(),
+        "and holds no subscription"
+    );
     element.update(&there.operator).await?;
     assert_eq!(element.host().html(), "");
     Ok(())

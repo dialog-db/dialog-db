@@ -2,21 +2,40 @@
 //! element of a page: the mount element of `design/views/tonk-constructs.md`
 //! (#1, #5), a prototype.
 //!
+//! # The gap every installed library depends on
+//!
+//! The views an element can name come from the embedder's [`Library`],
+//! as text. The notation reads no stored view back from a branch: a
+//! view's query is stored as a rule, but its markup is compiled from the
+//! document text the analyzer is given, never from the branch. So a
+//! library installed in a space cannot be named until this closes.
+//! Closing it needs:
+//! - a view's definition stored whole, its template with its query, as
+//!   any rule is stored and synced;
+//! - an analyzer that reads definitions from a branch, so that
+//!   `(select (note/card ?e is: ?x))` resolves `note/card` from what the
+//!   branch holds;
+//! - each definition read under the reading replica's policies, since a
+//!   synced view was checked only where it was written (open in
+//!   `design/views/facets.md`).
+//!
+//! # What it does
+//!
 //! An outer view writes `[:dialog-view {:name "note/card" :entity ?n
 //! :branch ?b :repo ?r}]` and gives it no children. The view is named by
 //! `name`: a template reads an attribute `view` as a view nested by
-//! reference, and refuses it. The page's element
-//! reads its attributes into [`Attributes`] and connects a
-//! [`ViewElement`] over a host on itself. The element:
-//! - asks `(select (<view> ?e is: ?x))` of the views its [`Library`]
-//!   defines;
+//! reference, and refuses it.
+//!
+//! The page's element reads its attributes into [`Attributes`] and
+//! connects a [`ViewElement`] over a host on itself. The element:
+//! - asks `(select (<name> ?e is: ?x))` of its [`Library`];
 //! - watches it on the branch its attributes name;
 //! - draws each frame under itself.
 //!
 //! Its subtree is its own: the outer mount writes the element and its
 //! attributes, never its children.
 //!
-//! While its view, branch or repository is absent, as an outer frame
+//! While its name, branch or repository is absent, as an outer frame
 //! leaves an attribute out when its hole has no value, it waits and
 //! mounts nothing. Disconnected, it holds nothing; connected again, it
 //! starts from a snapshot.
@@ -25,13 +44,12 @@
 //! checked as a name and an entity parsed as an entity, and neither is
 //! read as source.
 //!
-//! Gaps, as a prototype:
-//! - The views come from the embedder's [`Library`], as text: the
-//!   notation reads no stored view back from a branch yet.
-//! - Each element is a subscription of its own, which fits a view that
-//!   stands once on a page, not once per row of a list.
+//! Each element is a subscription of its own. That fits a view that
+//! stands once on a page; a view chosen per row of a list takes the
+//! union of definitions told apart by a head constant instead.
 
 use std::str::FromStr;
+use std::sync::{Arc, Weak};
 
 use dialog_corpus::{Entity, Value};
 use dialog_html::{HtmlError, HtmlHost, HtmlMount};
@@ -179,6 +197,9 @@ fn name(text: &str) -> Result<&str, ElementError> {
 /// A view kept on a branch and drawn under one element.
 struct Mounted<H: HtmlHost> {
     watched: Watched,
+    /// Lives exactly as long as `watched`: what
+    /// [`ViewElement::subscription`] hands a weak handle to.
+    alive: Arc<()>,
     mount: Mount,
     html: HtmlMount<H>,
 }
@@ -239,10 +260,21 @@ impl<H: HtmlHost> ViewElement<H> {
         Ok(Self {
             held: Held::Mounted(Box::new(Mounted {
                 watched,
+                alive: Arc::new(()),
                 mount,
                 html,
             })),
         })
+    }
+
+    /// A handle that lives exactly as long as the subscription the
+    /// element holds, `None` while it waits: a test that disconnect drops
+    /// it, and that nothing keeps it after.
+    pub fn subscription(&self) -> Option<Weak<()>> {
+        match &self.held {
+            Held::Waiting(_) => None,
+            Held::Mounted(mounted) => Some(Arc::downgrade(&mounted.alive)),
+        }
     }
 
     /// Whether a view is mounted: false while the element waits.
