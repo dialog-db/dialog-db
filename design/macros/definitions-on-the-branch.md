@@ -313,9 +313,10 @@ a whole definition, and listing goes through the bindings.
   name under a name and that `syntax.binding/definition` no longer
   points at.
 - A dependent compiled against the loser keeps what it was compiled
-  with, since nothing stored follows a name. A stored rule lowered from
-  it is §9's orphan: it keeps evaluating until it is retracted, and (b)
-  finds it.
+  with, since nothing stored follows a name. The loser is a live
+  definition, and the rules lowered from it are live rules: losing a
+  name retires nothing (§12). (b) finds them. Corrected 2026-12-02: this
+  paragraph called them §9's orphans.
 
 ### The pieces, in order
 
@@ -398,13 +399,14 @@ maintainer allows this session to push.
   write the primary can rebind any name, and no reference reaches
   another repository's definitions.
 - **Removing a binding.** A name can be repointed and never deleted.
-  Orphan definitions stay, unnamed, found by their entity and listed by
-  nothing.
+  A definition no name points at stays live, found by its entity and
+  listed by nothing, and so do the rules lowered from it (§12).
 - **Update (§9 c).** A sketch: on a redefinition, find this replica's
   dependents through the source maps; lower each again; and in one
   commit retract the old rule (piece 0) and assert the new one. Until it
-  exists, dependents keep the old meaning, and orphan rules conclude
-  into the same head until someone retracts them. Copies on other
+  exists, dependents keep the old meaning, and the rules of the earlier
+  definition, which are live (§12), conclude into the same head until
+  its definition is retracted (section 13) or they are. Copies on other
   replicas, or not yet pulled, need their own retraction: a retraction
   retires only the versions its replica had seen
   (`dialog-repository/src/repository/branch/transaction/migration/convergence.rs`,
@@ -549,3 +551,168 @@ rule whose concept was superseded is a live rule of an older
 definition. Section 9 (a), a spelling to retract a rule, and (b), the
 edge from a rule to its definitions, stand. Section 9 (c), update, is
 still open.
+
+## 13. The plan for skipping a rule whose concept was retracted (planned 2026-12-02)
+
+Planned on 2026-12-02 for §12, by the session that builds section 10.
+Nothing in it is built yet. It was read at engine `cc1785c33` (main)
+and notation `242d65b13` (`feat/notation-poc`). Each claim that the
+code shows names its file. Each choice is marked as one, and each open
+question as open.
+
+### The piece
+
+It comes after section 10's piece 2, stored definitions. Each rule that
+asserts a notation concept gets one more premise, its guard: a read
+that the concept's definition is stored.
+
+- **What it reads.** The fact `syntax.definition/kind` of
+  `definition:<hash>`, with the value `"concept"`. Entity, attribute and
+  value are all constant. A choice: it reads `kind` and not
+  `syntax.definition/is`, since `is` is the compiled form, a record,
+  and the guard needs only to know that the fact is there.
+- **Where it is added.** In the expander, where a rule's head applies a
+  notation concept and is expanded to the primitive read of its lines.
+  The guard is added to the rule's body there. By the time `compile.rs`
+  lowers the rule (`ruled`, around line 1126), its head is a read of
+  attributes, and nothing says which concept it came from.
+- **Which rules get it.** Only a rule whose head (`derive`, `assert`,
+  `retract`, or the issuing `hold`) applies a notation concept with a
+  stored definition. A rule that names a concept only in a premise gets
+  none (§12: "concept in premise does not really produce anything").
+  Neither does a rule written through the engine's API or tonk's YAML.
+  The exact function in `expand.rs` is not yet found.
+- **It is in the rule's identity.** The rule's canonical form keeps its
+  premises with their constants (`dialog-query/src/rule/canonical.rs`).
+  So the definition's hash is part of the rule's entity. One
+  consequence: two definitions over the same attributes now lower to
+  two rules where they lowered to one, since a definition's labels or
+  description can differ while its attributes do not.
+- **What it costs.** A premise with constant entity, attribute and value
+  is estimated as a point lookup, `LOOKUP_COST` (100), the least an
+  attribute premise costs. The greedy planner takes the cheapest
+  feasible premise first, so the guard is evaluated first: one point
+  lookup per evaluation of the rule, and nothing else when it fails.
+  `estimate_reflects_binding_and_cardinality`
+  (`dialog-query/src/planner/feasibility.rs`) pins the estimate. A
+  test of the piece asserts the order in the rule's plan.
+
+### What a retraction and a re-assertion do
+
+A definition is retracted by retracting its facts. The notation has no
+spelling for it yet: the same open question as piece 0's.
+
+- **A deductive rule.** It derives when read. With the guard failing, it
+  derives nothing from the next read on, and its derived answers are
+  gone, since none is stored (`branch/session.rs`,
+  `it_invalidates_discovery_when_a_rule_is_retracted`, for the rule's
+  own retraction). When the definition is asserted again, it derives
+  again.
+- **An inductive rule.** It fires at commit. With the guard failing, it
+  fires no more from the next commit on. What it already wrote stays,
+  as it does for a retracted rule (`transaction/induce.rs`,
+  `it_stops_firing_a_retracted_rule`).
+- **Subscriptions.** A subscription over a deductive rule reads the guard
+  as part of its demand, so the retraction moves it, and its rows go.
+  Over what an inductive rule wrote, nothing moves, since those facts
+  stay.
+- **A replica that pulls the retraction.** It skips the rule from its
+  next evaluation. A definition is addressed by content. One replica
+  retracting it while another asserts the same definition unseen leaves
+  it standing after a sync, since a retraction retires only the
+  versions it saw (`transaction/migration/convergence.rs`, module doc).
+
+### A hazard the guard brings: it is a trigger
+
+Every attribute a rule's premises name is in its trigger index:
+- `dialog.rule/on` for an inductive rule;
+- `dialog.rule/reads` for a deductive one.
+
+Both are built from `when` and `unless` alike
+(`dialog-query/src/rule/statement.rs`, `on_entities`,
+`reads_entities`). So the guard makes `syntax.definition/kind` a
+trigger of every guarded rule:
+
+- **Re-asserting a definition fires its inductive rules over every
+  current match.** Dispatch evaluates a candidate seeded by the row that
+  touched it (`transaction/induce.rs`, module doc). The guard's row
+  binds only the constant definition, so the rest of the body is
+  evaluated in full. "Coming back online" is then a catch-up: one
+  firing for every match that holds now, including matches that arose
+  while the rule was skipped. The novelty check keeps a head already
+  present from being written twice, but a head that was never written
+  is written then.
+- **Writing a definition touches every guarded rule.** Any definition
+  written touches the attribute, of every definition. So every guarded
+  inductive rule is a candidate in that commit. Every guarded deductive
+  rule's conclusions count as touched through derivation, and inductive
+  rules reading those are evaluated in full (`induce.rs`, the cases
+  listed in its module doc). Piece 2 writes definitions when a library
+  is installed, and on each document submitted if it writes them again.
+
+Options, not decided:
+
+1. **Keep the guard a trigger.** Accept the catch-up on re-assertion,
+   and have piece 2 write a definition only when it is not already
+   stored. The cost then falls on each install and re-assertion.
+2. **Keep the guard out of the trigger indexes.** It would be evaluated
+   when the rule is evaluated, but no write to a definition would
+   trigger it. A retraction then stops the rule from its next
+   evaluation, and a re-assertion resumes it from the next commit that
+   triggers it otherwise, with no catch-up. This is an engine change:
+   the rule body has to mark the premise, and that is a format and
+   identity change to stored rules (a CHANGELOG compatibility entry).
+3. **Make the guard a built-in the engine knows,** in place of a premise:
+   "this rule asserts definition D". This is also an engine change, and
+   it gives the engine a notion of a definition it has avoided so far.
+
+I lean to option 2: §12's "skipping, not retiring" reads as resuming,
+not catching up. It is the maintainer's call.
+
+### Two live versions of a concept over the same attributes
+
+A definition that is superseded and not retracted keeps its rules live
+(§12). The old and the new version's rules then derive into the same
+attributes:
+
+- Under cardinality many, both values are there.
+- Under cardinality one, readers elect among them by standing. A derived
+  row's standing is the greatest standing among the facts its match
+  cites (`notes/attribute-heads.md`, election over the union). So the
+  winner per entity is the rule whose premises read the newer facts,
+  not the newer definition.
+
+Whoever installs the new version retracts the old definition, or
+accepts that.
+
+### Tests
+
+Written first, on the volatile and the filesystem providers:
+
+1. A retracted definition: a guarded deductive rule derives nothing at
+   the next read, a guarded inductive rule fires no more at the next
+   commit, and the retraction writes nothing else. The test checks
+   that no other fact changed.
+2. The definition asserted again: the deductive rule derives again, and
+   the inductive rule fires again. Under option 1 the test pins the
+   catch-up firing; under option 2, that there is none.
+3. A rule that only reads the concept in a premise is unaffected by the
+   retraction.
+4. A rule whose concept's name moved to another definition (the binding
+   superseded, the definition not retracted) is unaffected.
+5. A replica that pulls the retraction skips the rule. A replica that
+   asserted the same definition concurrently, unseen, leaves it standing
+   after the sync.
+6. The guard is the first step of the rule's plan.
+7. Two live versions over one attribute of cardinality one: the elected
+   value follows the standing of the facts cited, as above.
+8. A subscription over a guarded deductive rule moves on the retraction,
+   and again on the re-assertion.
+
+### Open
+
+- Option 1, 2 or 3 above.
+- The spelling for retracting a definition, which is the same question
+  as piece 0's spelling for retracting a rule.
+- Which function in `expand.rs` the guard is added in, to be found when
+  this piece is built.
