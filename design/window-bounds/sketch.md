@@ -41,6 +41,11 @@ A chat page shows 50 messages of a channel that has 10,000.
 ;    channel's log a page shows. This is the only place that reads the
 ;    window, and the only place whose scan the bounds narrow. Anything
 ;    can read it: a view, a count, a terminal renderer, a test.
+;    Its concept is a keyed collection of the page, derived and never
+;    stored: the same shape as the log it is a part of.
+(concept (chat/shown ?p key: ?k message: ?m)
+  (xyz.chat.shown/?k of: ?p is: ?m as: :entity cardinality: :many by: :position))
+
 (rule (chat/shown ?p key: ?k message: ?m)
   (chat/page ?p channel: ?c)
   (chat/window ?p from: ?lo to: ?hi)
@@ -169,3 +174,10 @@ Each is open. None blocks statement 3.
    Confirmed by the fixture written this way reading the same rows as
    the one-query form; refuted if a rule between the view and the log
    makes a poll or a move read the whole log.
+9. **`chat/shown` as a derived keyed collection.** Hypothesis: a
+   deductive rule can conclude entries of a keyed collection with
+   `cardinality: :many` and a reader gets one row per key. direction.md
+   records an open defect for derived entries under cardinality one
+   (elected per entity, not per key); whether `:many` avoids it is not
+   checked. Refuted if the fixture written this way loses or merges
+   rows.
