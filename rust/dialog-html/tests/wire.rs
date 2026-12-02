@@ -330,7 +330,8 @@ fn count(page: &Page, nodes: &[usize]) -> usize {
 }
 
 /// An attribute the view says is not there crosses as no value, `null`,
-/// and the page's `Set` takes it off: a box ticked, then not.
+/// and the page's `Set` takes it off: a box ticked, then not. Its
+/// `aria-checked` crosses as the text `false`, not taken off.
 #[dialog_common::test]
 fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
     const DONE: &str = r#"
@@ -338,7 +339,7 @@ fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
           (xyz.todo/done of: ?t is: ?done as: :boolean cardinality: :one))
         (query (todo/item ?t is: ?item)
           (todo ?t done: ?done)
-          (view ?item [:input {:type "checkbox" :checked ?done}]))
+          (view ?item [:input {:type "checkbox" :checked ?done :aria-checked ?done}]))
         (select (todo/item ?t is: ?item))"#;
     let analysis = Analyzer::new()?
         .with_policies(dialog_html::policies())
@@ -403,8 +404,8 @@ fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
     assert_eq!(
         shown,
         [
-            r#"<input type="checkbox" checked=""></input>"#,
-            r#"<input type="checkbox"></input>"#
+            r#"<input type="checkbox" checked="" aria-checked="true"></input>"#,
+            r#"<input type="checkbox" aria-checked="false"></input>"#
         ]
     );
     assert!(sent[1].contains(r#"["checked",null]"#), "{}", sent[1]);

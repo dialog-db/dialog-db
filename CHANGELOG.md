@@ -304,10 +304,11 @@ What this changes for you:
   `true` present with no value, as `:draft true` is; `false`, or no
   value, not there. `:checked ?done` with `?done` false was drawn
   `checked="false"`, which a page takes as checked. An attribute is
-  boolean by its value, not its name: `:aria-expanded ?open` is left out
-  where `?open` is false, and a view that wants the text writes it as a
-  part, `:aria-expanded ["" ?open]`. An attribute a variable writes with
-  no value is left out too, where it was written empty.
+  boolean by its value, not its name, but for an `aria-` or `data-`
+  attribute, which reads the text: a boolean is written into one as
+  `true` or `false` (`aria-pressed="false"` is a toggle that is off), and
+  only no value leaves it out. An attribute a variable writes with no
+  value is left out, where it was written empty.
   - `HtmlNode::Element`'s `attributes` is `Vec<(String, Option<String>)>`:
     `None` is an attribute not there.
 - **A Set removes only an attribute the view says is not there.** The

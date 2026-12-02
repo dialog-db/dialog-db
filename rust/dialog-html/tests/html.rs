@@ -509,3 +509,37 @@ async fn it_leaves_out_an_attribute_whose_value_is_false() -> Result<()> {
     );
     Ok(())
 }
+
+/// An `aria-` or `data-` attribute reads `"false"` apart from absent:
+/// `aria-pressed="false"` marks a toggle that is off. A boolean written
+/// into one is its text, `true` or `false`, never left out for being
+/// false; no value at all still leaves it out.
+#[dialog_common::test]
+async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<()> {
+    const PRESSED: &str = r#"
+        (concept (toggle ?t title: ?title on: ?on)
+          (xyz.toggle/title of: ?t is: ?title as: :text cardinality: :one)
+          (xyz.toggle/on of: ?t is: ?on as: :boolean cardinality: :one))
+        (query (toggle/item ?t is: ?item)
+          (toggle ?t title: ?title on: ?on)
+          (view ?item [:button {:aria-pressed ?on :data-active ?on :hidden ?on} ?title]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(PRESSED)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (toggle toggle:1 title: "Bold" on: false))
+           (assert (toggle toggle:2 title: "Italic" on: true))"#,
+    )
+    .await?;
+    let plan = plan_of(PRESSED, "(select (toggle/item ?t is: ?item))")?;
+    let live = Live::new(notebook.branch.clone());
+    let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        concat!(
+            r#"<button aria-pressed="false" data-active="false">Bold</button>"#,
+            r#"<button aria-pressed="true" data-active="true" hidden="">Italic</button>"#
+        )
+    );
+    Ok(())
+}
