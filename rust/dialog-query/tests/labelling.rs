@@ -196,3 +196,20 @@ fn it_keeps_a_name_not_among_the_locals_fixed() {
         "the name beside the fixed one is told apart from the other"
     );
 }
+
+/// Two slots of one atom under one key, as a caller gives for places
+/// that say nothing apart (the entries of a set), are told apart by
+/// what sits beside them, not by how they are spelled: two spellings of
+/// one structure are spelled alike.
+#[dialog_common::test]
+fn it_names_variables_under_one_key_apart_from_their_spelling() {
+    let one = [
+        atom("head", &[("this", "n"), ("field", "k"), ("field", "b")]),
+        atom("line", &[("key", "k"), ("of", "n"), ("is", "b")]),
+    ];
+    let other = [
+        atom("head", &[("this", "book"), ("field", "item"), ("field", "at")]),
+        atom("line", &[("key", "at"), ("of", "book"), ("is", "item")]),
+    ];
+    assert_eq!(canonical(&one), canonical(&other));
+}
