@@ -28,7 +28,7 @@ inspect = ["markup"]
 # binds (`Posted`, `Given`), for `dialog-html`'s wire host.
 serde = ["dep:serde"]
 # The tests that provision a service: two peers syncing definitions
-# through a local S3 server (`tests/definitions.rs`). Native only.
+# through a local S3 server (`tests/support/s3.rs`). Native only.
 integration-tests = ["dialog-common/integration-tests"]
 
 [dependencies]
