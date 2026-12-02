@@ -216,6 +216,7 @@ mod check;
 mod compile;
 mod data;
 mod declare;
+pub mod definition;
 mod diagnostic;
 mod expand;
 mod form;
