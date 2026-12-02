@@ -144,3 +144,26 @@ no command and no row value, with alternatives, before the build
 **Decided.** Nothing; the note lists what is the maintainer's.
 
 **Agenda.** The tests in the note, once the coordinator has read it.
+
+## 2026-12-02, Deciding: event bindings after tonk's mechanism
+
+**Asked.** The maintainer: "View template should contain mapping from
+event to fields of the concept it needs to build which it can then build
+and dispatch. Check how tonk does it." The coordinator read tonk's
+`event!:` declarations and asked for the note to be revised against
+them.
+
+**Learned.**
+- The notation already checks a binding's completeness when the view
+  is defined: a declared command, every field of it and no other.
+- A template here is already the renderer's own. Tonk's argument that
+  named declarations give platform differences one home is weaker for
+  us.
+- `.currentTarget.dataset.subject` in the draft notebook reads what the
+  element set itself, not a row value. The refusal names both routes.
+
+**Decided.** The closed set of reads (built, at the coordinator's
+ruling). Everything else in the note is recommended, not decided.
+
+**Agenda.** The maintainer's choices: inline or named mapping, the
+syntax of event options, who builds the command.
