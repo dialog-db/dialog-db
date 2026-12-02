@@ -132,9 +132,9 @@ mod head_type_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
-mod symbol_field_tests;
-#[cfg(test)]
 mod keyed_probe_tests;
+#[cfg(test)]
+mod log_tests;
 #[cfg(test)]
 mod optional_field_tests;
 #[cfg(test)]
@@ -162,6 +162,8 @@ mod stray_entry_tests;
 mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;
+#[cfg(test)]
+mod symbol_field_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
