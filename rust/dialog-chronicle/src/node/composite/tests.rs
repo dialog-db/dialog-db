@@ -994,7 +994,7 @@ impl Random {
             3 => Value::Float(self.below(100) as f64 / 8.0),
             4 => Value::Boolean(self.below(2) == 0),
             5 => Value::Bytes((0..self.below(6)).map(|n| n as u8).collect()),
-            6 => Value::Symbol(attribute(["test/a", "test/b"][self.below(2) as usize])),
+            6 => Value::Symbol(attribute(["test/a", "test/b"][self.below(2) as usize]).into()),
             _ => Value::Entity(entity(["a", "b"][self.below(2) as usize])),
         }
     }

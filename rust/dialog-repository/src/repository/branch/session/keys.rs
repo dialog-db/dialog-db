@@ -31,7 +31,7 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::FactStream;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{DialogCorpusError, Entity, Name, NameShape, Selector, Symbol};
+use dialog_corpus::{DialogCorpusError, Entity, Name, NameShape, Segment, Selector};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
@@ -71,7 +71,7 @@ pub(crate) struct KeysRequest {
     /// The entity that holds the collection.
     pub(crate) of: Entity,
     /// The domain of the collection's attributes.
-    pub(crate) domain: Symbol,
+    pub(crate) domain: Segment,
     /// Whether the collection is keyed by positions or by symbols.
     pub(crate) keyed: Keyed,
     /// Only keys strictly below this one, when given.
@@ -86,7 +86,7 @@ impl KeysRequest {
     /// would bound nothing.
     pub(crate) fn new(
         of: Entity,
-        domain: Symbol,
+        domain: Segment,
         keyed: Keyed,
         below: Option<Name>,
         count: usize,
@@ -208,7 +208,7 @@ impl<'a> QueryLayer<'a> {
     pub fn keys(
         &self,
         of: Entity,
-        domain: Symbol,
+        domain: Segment,
         keyed: Keyed,
         below: Option<Name>,
         count: usize,

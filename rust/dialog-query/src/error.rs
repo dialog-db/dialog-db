@@ -712,6 +712,13 @@ pub enum EvaluationError {
         actual: Type,
     },
 
+    /// An unqualified symbol where a relation (`ns/name`) was asked for.
+    #[error("An unqualified symbol is no relation: {symbol}")]
+    UnqualifiedSymbol {
+        /// The symbol's text.
+        symbol: String,
+    },
+
     /// Two concrete values do not match.
     #[error("Value mismatch: expected {expected:?}, got {actual:?}")]
     ValueMismatch {
@@ -932,8 +939,14 @@ impl From<Infallible> for EvaluationError {
 
 impl From<CorpusTypeError> for EvaluationError {
     fn from(error: CorpusTypeError) -> Self {
-        let CorpusTypeError::TypeMismatch(expected, actual) = error;
-        EvaluationError::TypeMismatch { expected, actual }
+        match error {
+            CorpusTypeError::TypeMismatch(expected, actual) => {
+                EvaluationError::TypeMismatch { expected, actual }
+            }
+            CorpusTypeError::UnqualifiedSymbol(symbol) => {
+                EvaluationError::UnqualifiedSymbol { symbol }
+            }
+        }
     }
 }
 

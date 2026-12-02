@@ -655,7 +655,7 @@ mod tests {
         for value in [
             Value::String("foo:".into()),
             Value::Entity(entity),
-            Value::Symbol(symbol.into()),
+            Value::Symbol(dialog_corpus::Relation::from(symbol).into()),
             Value::Boolean(true),
             Value::UnsignedInt(5),
             Value::SignedInt(-5),

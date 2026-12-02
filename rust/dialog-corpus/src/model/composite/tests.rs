@@ -64,7 +64,7 @@ fn scalar_value(random: &mut Seeded) -> Value {
                 .collect(),
         ),
         7 => Value::Record(vec![0xA1, random.below(9) as u8]),
-        8 => Value::Symbol(relation(ATTRIBUTES[random.below(ATTRIBUTES.len())])),
+        8 => Value::Symbol(relation(ATTRIBUTES[random.below(ATTRIBUTES.len())]).into()),
         _ => Value::Entity(
             format!("id:e{}", random.below(30))
                 .parse()
@@ -75,7 +75,7 @@ fn scalar_value(random: &mut Seeded) -> Value {
 
 fn key(random: &mut Seeded, record: bool) -> Value {
     if record || random.below(2) == 0 {
-        Value::Symbol(relation(ATTRIBUTES[random.below(ATTRIBUTES.len())]))
+        Value::Symbol(relation(ATTRIBUTES[random.below(ATTRIBUTES.len())]).into())
     } else {
         scalar_value(random)
     }
@@ -379,7 +379,7 @@ fn it_tells_a_record_by_its_keys() {
     let map = Composite::map([(text("lat"), Value::Float(1.0))]).unwrap();
     assert!(map.is_map() && !map.is_record());
     let mixed = Composite::map([
-        (Value::Symbol(relation("geo/lat")), Value::Float(1.0)),
+        (Value::Symbol(relation("geo/lat").into()), Value::Float(1.0)),
         (text("note"), text("x")),
     ])
     .unwrap();
@@ -1281,8 +1281,8 @@ fn it_is_one_value_built_as_a_map_or_as_a_record() {
     ])
     .unwrap();
     let map = Composite::map([
-        (Value::Symbol(relation("geo/lon")), Value::Float(2.0)),
-        (Value::Symbol(relation("geo/lat")), Value::Float(1.0)),
+        (Value::Symbol(relation("geo/lon").into()), Value::Float(2.0)),
+        (Value::Symbol(relation("geo/lat").into()), Value::Float(1.0)),
     ])
     .unwrap();
     assert_eq!(map, record);

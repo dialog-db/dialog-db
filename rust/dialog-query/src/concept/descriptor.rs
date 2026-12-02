@@ -2660,8 +2660,9 @@ mod tests {
     /// the same one. Every pair of rows of two entities, each holding two
     /// operands drawn from values of every kind (floats that compare
     /// unequal as `f64` would not, and equal where `f64` would not,
-    /// composites, records, symbols, entities, absent), is checked; the
-    /// values are listed twice, so equal rows built apart are among them.
+    /// composites, records, qualified and unqualified symbols, entities,
+    /// absent), is checked; the values are listed twice, so equal rows
+    /// built apart are among them.
     #[dialog_common::test]
     fn equal_conclusions_have_one_fingerprint() -> Result<(), Box<dyn Error>> {
         let composite = |items: Vec<Value>| -> Result<Value, Box<dyn Error>> {
@@ -2681,8 +2682,9 @@ mod tests {
             Some(Value::Bytes(vec![3])),
             Some(Value::Record(vec![0xA1, 3])),
             Some(Value::Symbol(
-                "pair/left".parse::<dialog_corpus::Relation>()?,
+                "pair/left".parse::<dialog_corpus::Relation>()?.into(),
             )),
+            Some(Value::Symbol("left".parse()?)),
             Some(Value::Entity("id:pair-a".parse()?)),
             Some(composite(vec![Value::UnsignedInt(3), Value::Float(3.0)])?),
             Some(composite(vec![Value::Float(-0.0)])?),

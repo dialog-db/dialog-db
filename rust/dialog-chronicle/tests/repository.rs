@@ -599,7 +599,7 @@ async fn it_reads_the_greatest_keys_through_nodes_served_in_place() -> anyhow::R
     let (operator, branch) = open!(at, peer, name);
     let archive = Chronicle::open(directory.path().join(&name).join(FILE_NAME))?;
     let before = archive.stats().served;
-    let domain = dialog_corpus::Symbol::from_str("todo.list")?;
+    let domain = dialog_corpus::Segment::from_str("todo.list")?;
     let greatest = branch
         .query()
         .keys(

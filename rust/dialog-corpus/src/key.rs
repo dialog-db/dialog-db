@@ -697,7 +697,7 @@ mod tests {
             Value::SignedInt(-1),
             Value::Float(1783112056217.0),
             Value::Record(vec![1, 2, 3]),
-            Value::Symbol(Relation::from_str("open/status")?),
+            Value::Symbol(Relation::from_str("open/status")?.into()),
             Value::Composite(crate::Composite::new([
                 (Relation::from_str("geo/lat")?, Value::Float(37.77)),
                 (Relation::from_str("geo/lon")?, Value::Float(-122.42)),
@@ -810,7 +810,7 @@ mod tests {
             Value::Float(-0.0),
             Value::Float(1783112056217.0),
             Value::Record(vec![1, 2, 3]),
-            Value::Symbol(Relation::from_str("open/status")?),
+            Value::Symbol(Relation::from_str("open/status")?.into()),
             Value::Composite(crate::Composite::new([
                 (Relation::from_str("geo/lat")?, Value::Float(37.77)),
                 (Relation::from_str("geo/lon")?, Value::Float(-122.42)),

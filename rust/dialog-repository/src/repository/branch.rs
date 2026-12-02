@@ -165,6 +165,8 @@ mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;
 #[cfg(test)]
+mod symbol_field_tests;
+#[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]
 mod undecodable_tests;

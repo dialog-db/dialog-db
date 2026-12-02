@@ -8,7 +8,7 @@ use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::types::Type;
-use dialog_corpus::{NameShape, Symbol};
+use dialog_corpus::{NameShape, Segment};
 
 use crate::identity::{self, ATTRIBUTE, field};
 use base58::ToBase58;
@@ -62,7 +62,7 @@ pub enum The {
     /// Every entry of one domain, keyed by name.
     Collection {
         /// The domain the entries share, without a trailing separator.
-        domain: Symbol,
+        domain: Segment,
         /// Which half of the domain: symbol-named entries
         /// (a dictionary) or position-named members (a sequence).
         keyed: Keyed,
@@ -90,7 +90,7 @@ impl From<Keyed> for NameShape {
 
 impl The {
     /// A collection of `domain`, keyed as `keyed`.
-    pub fn collection(domain: Symbol, keyed: Keyed) -> Self {
+    pub fn collection(domain: Segment, keyed: Keyed) -> Self {
         The::Collection { domain, keyed }
     }
 
@@ -255,7 +255,7 @@ impl FromStr for The {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         if let Some((domain, name)) = text.split_once('/')
             && let Some(keyed) = Keyed::from_bracketed(name)
-            && let Ok(domain) = Symbol::from_str(domain)
+            && let Ok(domain) = Segment::from_str(domain)
         {
             return Ok(The::Collection { domain, keyed });
         }
@@ -1416,8 +1416,8 @@ mod collection_tests {
     use dialog_corpus::NameShape;
     use std::str::FromStr;
 
-    fn domain() -> Symbol {
-        Symbol::from_str("todo.list").expect("a valid domain")
+    fn domain() -> Segment {
+        Segment::from_str("todo.list").expect("a valid domain")
     }
 
     fn collection(keyed: Keyed) -> AttributeDescriptor {
@@ -1434,7 +1434,7 @@ mod collection_tests {
     #[dialog_common::test]
     fn it_spells_and_parses_a_relation() {
         let sequence = The::collection(
-            Symbol::from_str("todo.list").expect("a valid domain"),
+            Segment::from_str("todo.list").expect("a valid domain"),
             Keyed::Sequence,
         );
         assert_eq!(sequence.to_string(), "todo.list/[position]");
@@ -1443,7 +1443,7 @@ mod collection_tests {
         assert_eq!(
             parse("todo.list/[symbol]"),
             The::collection(
-                Symbol::from_str("todo.list").expect("a valid domain"),
+                Segment::from_str("todo.list").expect("a valid domain"),
                 Keyed::Dictionary
             )
         );

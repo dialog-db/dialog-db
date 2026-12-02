@@ -61,6 +61,15 @@ pub enum DialogCorpusError {
     #[error("Invalid attribute: {0}")]
     InvalidRelation(String),
 
+    /// Text that is no symbol: an unqualified one outside edn's symbol
+    /// grammar, or a qualified one that is no relation
+    #[error("Not a symbol: {0}")]
+    InvalidSymbol(String),
+
+    /// An unqualified symbol, where a relation (`ns/name`) was asked for
+    #[error("An unqualified symbol is no relation: {0}")]
+    UnqualifiedSymbol(String),
+
     /// The attribute belongs to the reserved `dialog.` namespace, which
     /// only version-control machinery may write
     #[error("Reserved attribute (the dialog. namespace is reserved): {0}")]
@@ -162,6 +171,9 @@ pub enum TypeError {
     /// Expected type and actual type mismatch.
     #[error("Type mismatch: expected {0}, got {1}")]
     TypeMismatch(ValueDataType, ValueDataType),
+    /// A symbol value with no namespace, where a relation was asked for.
+    #[error("An unqualified symbol is no relation: {0}")]
+    UnqualifiedSymbol(String),
 }
 
 /// Flattened, not nested: the corrupt-entry path matches on

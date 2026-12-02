@@ -288,8 +288,11 @@ impl FormulaQuery {
             Err(EvaluationError::Conflict { .. })
             | Err(EvaluationError::Absent { .. })
             // A row value outside an input's type is a row-local
-            // non-match (a scalar slot filters), same as at a scan.
-            | Err(EvaluationError::TypeMismatch { .. }) => Ok(vec![]),
+            // non-match (a scalar slot filters), same as at a scan:
+            // an unqualified symbol given an input that takes a
+            // relation among them.
+            | Err(EvaluationError::TypeMismatch { .. })
+            | Err(EvaluationError::UnqualifiedSymbol { .. }) => Ok(vec![]),
             Err(e) => Err(e),
         }
     }

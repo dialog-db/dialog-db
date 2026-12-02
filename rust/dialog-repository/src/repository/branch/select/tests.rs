@@ -21,8 +21,8 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{Blake3Hash, ConditionalSync};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Exporter, Fact, Instruction, NameShape, Relation, Selector,
-    Symbol, Update as _, Value, encode_value_owned,
+    Changes, DialogCorpusError, Entity, Exporter, Fact, Instruction, NameShape, Relation, Segment,
+    Selector, Update as _, Value, encode_value_owned,
 };
 use dialog_credentials::Credential;
 use dialog_effects::archive::{Get, Put};
@@ -439,7 +439,7 @@ async fn it_selects_by_domain_and_name() -> Result<()> {
     )
     .await?;
 
-    let person: Symbol = "person".parse()?;
+    let person: Segment = "person".parse()?;
     let selected = select(&branch, Selector::new().with_domain(&person), &operator).await?;
     assert_eq!(selected.len(), 2, "two entries under the person domain");
     assert!(
@@ -449,7 +449,7 @@ async fn it_selects_by_domain_and_name() -> Result<()> {
 
     // A name filter alone applies across domains (here anchored by the
     // entity to keep the scan constrained).
-    let name: Symbol = "name".parse()?;
+    let name: Segment = "name".parse()?;
     let named = select(
         &branch,
         Selector::new().of(alice).with_name(name.clone()),
@@ -498,7 +498,7 @@ async fn it_selects_domain_halves_by_name_shape() -> Result<()> {
     .collect::<Result<Vec<_>>>()?;
     assert_all(&branch, data, &operator).await?;
 
-    let domain: Symbol = "todo.list".parse()?;
+    let domain: Segment = "todo.list".parse()?;
     let members = select(
         &branch,
         Selector::new()
@@ -2025,5 +2025,73 @@ async fn it_can_export_to_and_import_from_a_branch() -> Result<()> {
     actual.sort();
     assert_eq!(expected.len(), 8);
     assert_eq!(expected, actual);
+    Ok(())
+}
+
+/// Symbols stored through a branch read back as written, qualified and
+/// unqualified: `/name` and `name` are two values, each found by itself
+/// alone, and a range over symbols takes them in byte order.
+#[dialog_common::test]
+async fn it_stores_and_selects_qualified_and_unqualified_symbols() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let texts = ["a/z", "b", "b/a", "name", "/name", "name/x"];
+    let mut facts = Vec::new();
+    for (index, text) in texts.iter().enumerate() {
+        facts.push(fact(
+            "item/kind",
+            format!("item:{index}").parse()?,
+            Value::Symbol(text.parse()?),
+        )?);
+    }
+    assert_all(&branch, facts, &operator).await?;
+
+    let kinds = |facts: Vec<Fact>| {
+        let mut kinds: Vec<String> = facts
+            .into_iter()
+            .map(|fact| match fact.is {
+                Value::Symbol(symbol) => symbol.as_str().to_string(),
+                other => panic!("not a symbol: {other:?}"),
+            })
+            .collect();
+        kinds.sort();
+        kinds
+    };
+    let all = select(
+        &branch,
+        Selector::new().the("item/kind".parse()?),
+        &operator,
+    )
+    .await?;
+    assert_eq!(
+        kinds(all),
+        vec!["/name", "a/z", "b", "b/a", "name", "name/x"],
+        "each symbol reads back as written"
+    );
+    for text in ["name", "/name"] {
+        let found = select(
+            &branch,
+            Selector::new()
+                .the("item/kind".parse()?)
+                .is(Value::Symbol(text.parse()?)),
+            &operator,
+        )
+        .await?;
+        assert_eq!(kinds(found), vec![text], "{text:?} finds itself alone");
+    }
+    let from_b = select(
+        &branch,
+        Selector::new()
+            .the("item/kind".parse()?)
+            .is_at_least(Value::Symbol("b".parse()?)),
+        &operator,
+    )
+    .await?;
+    assert_eq!(
+        kinds(from_b),
+        vec!["b", "b/a", "name", "name/x"],
+        "a range over symbols takes them in byte order"
+    );
     Ok(())
 }

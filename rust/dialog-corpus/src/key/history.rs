@@ -318,7 +318,7 @@ mod tests {
             crate::Value::String("text".into()),
             crate::Value::Bytes(vec![1, 2, 3]),
             crate::Value::Entity(Entity::from_str("test:other")?),
-            crate::Value::Symbol(Relation::from_str("some/symbol")?),
+            crate::Value::Symbol(Relation::from_str("some/symbol")?.into()),
             crate::Value::Record(vec![9, 9]),
         ] {
             let key = coverage_key(&version(2, 7), &of, &the, &value);

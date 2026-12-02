@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::str::FromStr as _;
 
-use crate::{Entity, Name, NameShape, Relation, Symbol, Value, ValueDataType};
+use crate::{Entity, Name, NameShape, Relation, Segment, Value, ValueDataType};
 
 /// A marker type that represents a totally open-ended [`Selector`]
 #[derive(Clone)]
@@ -507,7 +507,7 @@ where
     /// prefix scan) and the entries arrive ordered by name: symbol
     /// names lexicographically, fractional positions in list order
     /// (see [`crate::position`]).
-    pub fn with_domain(self, domain: &Symbol) -> Selector<Constrained> {
+    pub fn with_domain(self, domain: &Segment) -> Selector<Constrained> {
         let selector = self.the_starting_with(format!("{domain}/"));
         // A name recorded before the domain arrived can now be
         // tightened to an exact attribute.
@@ -530,7 +530,7 @@ where
                 .attribute_prefix
                 .as_deref()
                 .and_then(|prefix| prefix.strip_suffix('/'))
-            && let Ok(domain) = Symbol::from_str(domain)
+            && let Ok(domain) = Segment::from_str(domain)
             && let Ok(composed) = Relation::compose(&domain, name.clone())
         {
             // The domain plus an exact name is an exact attribute — a

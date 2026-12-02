@@ -7,7 +7,7 @@
 //! syntactically disjoint shapes (see [`Name`]), and each shape has a
 //! matching collection:
 //!
-//! - [`Directory`] — a [`Symbol`]-keyed dictionary: one entry per
+//! - [`Directory`] — a [`Segment`]-keyed dictionary: one entry per
 //!   named predicate, iterated in lexicographic name order.
 //! - [`Sequence`] — a [`Position`]-keyed ordered relation: one entry
 //!   per member, iterated in list order (fractional positions sort by
@@ -41,13 +41,13 @@ use std::collections::btree_map;
 use ::serde::{Deserialize, Serialize};
 
 use crate::position::Position;
-use crate::{Name, Relation, Symbol};
+use crate::{Name, Relation, Segment};
 
-/// A [`Symbol`]-keyed dictionary of `T` values: the named entries of
+/// A [`Segment`]-keyed dictionary of `T` values: the named entries of
 /// one domain.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Directory<T>(BTreeMap<Symbol, T>);
+pub struct Directory<T>(BTreeMap<Segment, T>);
 
 impl<T> Directory<T> {
     /// Construct an empty directory.
@@ -56,7 +56,7 @@ impl<T> Directory<T> {
     }
 
     /// Construct a single-entry directory.
-    pub fn entry(key: Symbol, value: T) -> Self {
+    pub fn entry(key: Segment, value: T) -> Self {
         let mut map = BTreeMap::new();
         map.insert(key, value);
         Self(map)
@@ -64,12 +64,12 @@ impl<T> Directory<T> {
 
     /// Insert a `(key, value)` pair, returning the previous value for
     /// `key` if any.
-    pub fn insert(&mut self, key: Symbol, value: T) -> Option<T> {
+    pub fn insert(&mut self, key: Segment, value: T) -> Option<T> {
         self.0.insert(key, value)
     }
 
     /// The value associated with `key`, if any.
-    pub fn get(&self, key: &Symbol) -> Option<&T> {
+    pub fn get(&self, key: &Segment) -> Option<&T> {
         self.0.get(key)
     }
 
@@ -83,13 +83,13 @@ impl<T> Directory<T> {
         self.0.len()
     }
 
-    /// Iterate over `(key, value)` entries in [`Symbol`] order.
-    pub fn iter(&self) -> btree_map::Iter<'_, Symbol, T> {
+    /// Iterate over `(key, value)` entries in [`Segment`] order.
+    pub fn iter(&self) -> btree_map::Iter<'_, Segment, T> {
         self.0.iter()
     }
 
     /// Admit a scanned claim into this directory: inserts when the
-    /// attribute's name half is a [`Symbol`] (an ordinary named
+    /// attribute's name half is a [`Segment`] (an ordinary named
     /// predicate) and reports whether it was admitted. Position-named
     /// entries — an ordered relation's members — belong to a
     /// [`Sequence`] instead, and attributes outside the strict
@@ -113,8 +113,8 @@ impl<T> Default for Directory<T> {
 }
 
 impl<T> IntoIterator for Directory<T> {
-    type Item = (Symbol, T);
-    type IntoIter = btree_map::IntoIter<Symbol, T>;
+    type Item = (Segment, T);
+    type IntoIter = btree_map::IntoIter<Segment, T>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
@@ -122,16 +122,16 @@ impl<T> IntoIterator for Directory<T> {
 }
 
 impl<'a, T> IntoIterator for &'a Directory<T> {
-    type Item = (&'a Symbol, &'a T);
-    type IntoIter = btree_map::Iter<'a, Symbol, T>;
+    type Item = (&'a Segment, &'a T);
+    type IntoIter = btree_map::Iter<'a, Segment, T>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
     }
 }
 
-impl<T> FromIterator<(Symbol, T)> for Directory<T> {
-    fn from_iter<I: IntoIterator<Item = (Symbol, T)>>(iter: I) -> Self {
+impl<T> FromIterator<(Segment, T)> for Directory<T> {
+    fn from_iter<I: IntoIterator<Item = (Segment, T)>>(iter: I) -> Self {
         Self(iter.into_iter().collect())
     }
 }
@@ -255,8 +255,8 @@ mod tests {
     /// nothing into both.
     #[dialog_common::test]
     fn it_classifies_a_mixed_domain_scan() {
-        let domain: Symbol = "todo.list".parse().unwrap();
-        let title = Relation::compose(&domain, Symbol::from_str("title").unwrap()).unwrap();
+        let domain: Segment = "todo.list".parse().unwrap();
+        let title = Relation::compose(&domain, Segment::from_str("title").unwrap()).unwrap();
         let first = insert(&Bias::derive(b"milk"), ..).unwrap();
         let second = insert(&Bias::derive(b"bread"), &first..).unwrap();
         let head = Relation::compose(&domain, first.clone()).unwrap();
@@ -312,7 +312,7 @@ mod tests {
         let mut directory: Directory<u32> = Directory::new();
         directory.insert("bravo".parse().unwrap(), 2);
         directory.insert("alpha".parse().unwrap(), 1);
-        let keys: Vec<&Symbol> = directory.iter().map(|(key, _)| key).collect();
+        let keys: Vec<&Segment> = directory.iter().map(|(key, _)| key).collect();
         assert_eq!(
             keys.iter().map(|key| key.as_str()).collect::<Vec<_>>(),
             ["alpha", "bravo"]

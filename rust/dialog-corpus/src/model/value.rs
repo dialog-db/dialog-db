@@ -15,7 +15,8 @@ use std::{
 
 use crate::Blake3Hash;
 use crate::{
-    Cause, Composite, CompositeKind, DialogCorpusError, Entity, Relation, TypeError, make_reference,
+    Cause, Composite, CompositeKind, DialogCorpusError, Entity, Relation, Symbol, TypeError,
+    make_reference,
 };
 use base58::{FromBase58, ToBase58};
 use dialog_number::Number;
@@ -60,8 +61,9 @@ pub enum Value {
     Float(f64),
     /// TBD structured data (flatbuffers?)
     Record(Vec<u8>),
-    /// A symbol type, used to distinguish attributes from other strings
-    Symbol(Relation),
+    /// A symbol: qualified (`ns/name`, a relation, as an attribute is) or
+    /// unqualified (`name`). See [`Symbol`].
+    Symbol(Symbol),
     /// A map or a list of values (see [`Composite`]).
     Composite(Composite),
 }
@@ -81,7 +83,7 @@ enum Bare<'a> {
     SignedInt(i128),
     Float(f64),
     Record(&'a Vec<u8>),
-    Symbol(&'a Relation),
+    Symbol(&'a Symbol),
     Composite(&'a Composite),
 }
 
@@ -96,7 +98,7 @@ impl Value {
             Value::SignedInt(integer) => Bare::SignedInt(*integer),
             Value::Float(float) => Bare::Float(*float),
             Value::Record(record) => Bare::Record(record),
-            Value::Symbol(relation) => Bare::Symbol(relation),
+            Value::Symbol(symbol) => Bare::Symbol(symbol),
             Value::Composite(composite) => Bare::Composite(composite),
         }
     }
@@ -320,17 +322,17 @@ impl Value {
                 Ok(entity) => Value::Entity(entity),
                 Err(_) => Value::String(text),
             },
-            (Value::String(text), ValueDataType::Symbol) => match Relation::from_str(&text) {
-                Ok(relation) => Value::Symbol(relation),
+            (Value::String(text), ValueDataType::Symbol) => match Symbol::from_str(&text) {
+                Ok(symbol) => Value::Symbol(symbol),
                 Err(_) => Value::String(text),
             },
             (Value::Entity(entity), ValueDataType::Symbol) => {
                 match Relation::from_str(&entity.to_string()) {
-                    Ok(relation) => Value::Symbol(relation),
+                    Ok(relation) => Value::Symbol(relation.into()),
                     Err(_) => Value::Entity(entity),
                 }
             }
-            (Value::Symbol(relation), ValueDataType::String) => Value::String(relation.to_string()),
+            (Value::Symbol(symbol), ValueDataType::String) => Value::String(symbol.to_string()),
             (Value::UnsignedInt(natural), ValueDataType::SignedInt) => {
                 match i128::try_from(natural) {
                     Ok(integer) => Value::SignedInt(integer),
@@ -773,7 +775,7 @@ impl FromStr for Value {
                 Value::Float(float)
             }
             "record" => Value::Record(value.from_base58().map_err(to_dialog_error_debug)?),
-            "attribute" => Value::Symbol(Relation::from_str(value)?),
+            "attribute" => Value::Symbol(Symbol::from_str(value)?),
             "composite" => Value::Composite(Composite::from_bytes(
                 &value.from_base58().map_err(to_dialog_error_debug)?,
             )?),
@@ -880,7 +882,7 @@ impl TryFrom<(ValueDataType, Vec<u8>)> for Value {
                 value
             }
             ValueDataType::Symbol => match String::from_utf8(value) {
-                Ok(value) => Value::Symbol(Relation::try_from(
+                Ok(value) => Value::Symbol(Symbol::from_stored(
                     value.split('\u{0000}').take(1).collect::<String>(),
                 )?),
                 Err(error) => {
@@ -898,7 +900,10 @@ impl TryFrom<Value> for Relation {
 
     fn try_from(value: Value) -> Result<Self, Self::Error> {
         match value {
-            Value::Symbol(attribute) => Ok(attribute),
+            Value::Symbol(symbol) => match symbol.relation() {
+                Some(relation) => Ok(relation.clone()),
+                None => Err(TypeError::UnqualifiedSymbol(symbol.to_string())),
+            },
             _ => Err(TypeError::TypeMismatch(
                 ValueDataType::Symbol,
                 value.data_type(),
@@ -1292,6 +1297,12 @@ impl From<f32> for Value {
 
 impl From<Relation> for Value {
     fn from(value: Relation) -> Self {
+        Value::Symbol(value.into())
+    }
+}
+
+impl From<Symbol> for Value {
+    fn from(value: Symbol) -> Self {
         Value::Symbol(value)
     }
 }
@@ -1320,7 +1331,7 @@ impl PartialEq<Value> for Entity {
 impl PartialEq<Value> for Relation {
     fn eq(&self, other: &Value) -> bool {
         match other {
-            Value::Symbol(attr) => self == attr,
+            Value::Symbol(symbol) => symbol == self,
             _ => false,
         }
     }

@@ -852,7 +852,12 @@ impl Refinement {
             return false;
         }
         if let Some(shape) = self.name_shape {
-            let Value::Symbol(attribute) = value else {
+            // A name shape is the shape of an attribute's name half:
+            // an unqualified symbol has none.
+            let Some(attribute) = (match value {
+                Value::Symbol(symbol) => symbol.relation(),
+                _ => None,
+            }) else {
                 return false;
             };
             let shaped = attribute.split().is_ok_and(|(_, name)| match shape {

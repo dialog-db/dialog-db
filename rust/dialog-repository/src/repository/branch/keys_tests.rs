@@ -18,8 +18,8 @@ use anyhow::Result;
 use dialog_corpus::position::{self, Bias, Position};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Name, Relation as CorpusRelation, Selector, Statement as _,
-    Symbol, Update as _, Value,
+    Changes, DialogCorpusError, Entity, Name, Relation as CorpusRelation, Segment, Selector,
+    Statement as _, Update as _, Value,
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -41,7 +41,7 @@ fn list() -> Result<Entity> {
 }
 
 /// The domain of the collection, as a symbol.
-fn domain() -> Result<Symbol> {
+fn domain() -> Result<Segment> {
     Ok(DOMAIN.parse()?)
 }
 

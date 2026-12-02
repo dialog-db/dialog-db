@@ -49,7 +49,7 @@ impl<'a> From<&'a Value> for ValueView<'a> {
             Value::SignedInt(number) => ValueView::SignedInt(*number),
             Value::Float(number) => ValueView::Float(*number),
             Value::Record(bytes) => ValueView::Record(Cow::Borrowed(bytes)),
-            Value::Symbol(relation) => ValueView::Symbol(Cow::Borrowed(relation.as_str())),
+            Value::Symbol(symbol) => ValueView::Symbol(Cow::Borrowed(symbol.as_str())),
             Value::Composite(composite) => ValueView::Composite(composite.clone()),
         }
     }
@@ -85,7 +85,7 @@ impl ValueView<'_> {
             ValueView::SignedInt(number) => Value::SignedInt(*number),
             ValueView::Float(number) => Value::Float(*number),
             ValueView::Record(bytes) => Value::Record(bytes.to_vec()),
-            ValueView::Symbol(name) => Value::Symbol(name.to_string().try_into()?),
+            ValueView::Symbol(name) => Value::Symbol(crate::Symbol::from_stored(name.to_string())?),
             ValueView::Composite(composite) => Value::Composite(composite.clone()),
         })
     }
@@ -155,7 +155,7 @@ pub fn decode_value_view(
         }
         ValueDataType::Symbol => {
             let name = inline_text(bytes)?;
-            check_relation(&name)?;
+            crate::Symbol::check_stored(&name)?;
             ValueView::Symbol(name)
         }
         _ => {
@@ -208,9 +208,7 @@ pub fn spilled_value_view(
                 .map_err(|error| corrupt(format!("{error}")))?;
             match value {
                 Value::Entity(entity) => ValueView::Entity(Cow::Owned(entity.as_str().to_owned())),
-                Value::Symbol(relation) => {
-                    ValueView::Symbol(Cow::Owned(relation.as_str().to_owned()))
-                }
+                Value::Symbol(symbol) => ValueView::Symbol(Cow::Owned(symbol.as_str().to_owned())),
                 Value::UnsignedInt(number) => ValueView::UnsignedInt(number),
                 Value::SignedInt(number) => ValueView::SignedInt(number),
                 Value::Float(number) => ValueView::Float(number),

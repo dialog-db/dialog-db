@@ -168,7 +168,7 @@ impl<'a> TransactionQuery<'a> {
     pub fn keys(
         self,
         of: dialog_corpus::Entity,
-        domain: dialog_corpus::Symbol,
+        domain: dialog_corpus::Segment,
         keyed: dialog_query::Keyed,
         below: Option<dialog_corpus::Name>,
         count: usize,

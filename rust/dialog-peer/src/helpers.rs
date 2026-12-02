@@ -194,7 +194,7 @@ pub fn generate_data(entity_count: usize) -> Result<Vec<Fact>> {
         data.push(Fact {
             the: item_pointer_attribute.clone(),
             of: entity.clone(),
-            is: Value::Symbol(parent_attribute.clone()),
+            is: Value::Symbol(parent_attribute.clone().into()),
             cause: None,
         });
 

@@ -12,7 +12,7 @@ use std::{
 
 use ::serde::{Deserialize, Serialize};
 
-use crate::{DialogCorpusError, Name, RELATION_LENGTH, Symbol};
+use crate::{DialogCorpusError, Name, RELATION_LENGTH, Segment};
 
 /// A [`Relation`] is the predicate part of a semantic triple. [`Relation`]s
 /// in this crate may be a maximum of 64 bytes, and must be formated as
@@ -78,17 +78,17 @@ impl Relation {
     }
 
     /// Split this relation into its typed halves: the domain as a
-    /// [`Symbol`] and the name as a [`Name`] (a [`Symbol`] when it
+    /// [`Segment`] and the name as a [`Name`] (a [`Segment`] when it
     /// starts lowercase, a fractional position when it starts with an
     /// uppercase major).
     ///
     /// Fallible: relation construction validates only the coarse
     /// shape (`domain/name`, length, no NUL), so relations exist
-    /// whose halves do not conform to the stricter [`Symbol`] /
+    /// whose halves do not conform to the stricter [`Segment`] /
     /// [`Name`] vocabulary — those return an error here rather than
     /// misclassify.
-    pub fn split(&self) -> Result<(Symbol, Name), DialogCorpusError> {
-        let domain = Symbol::try_from(self.domain().to_owned())?;
+    pub fn split(&self) -> Result<(Segment, Name), DialogCorpusError> {
+        let domain = Segment::try_from(self.domain().to_owned())?;
         let name = Name::try_from(self.name())?;
         Ok((domain, name))
     }
@@ -96,7 +96,7 @@ impl Relation {
     /// Compose a relation from its typed halves. The halves are
     /// individually valid by construction; this checks only the joint
     /// budget (`domain + '/' + name` must fit [`RELATION_LENGTH`]).
-    pub fn compose(domain: &Symbol, name: impl Into<Name>) -> Result<Self, DialogCorpusError> {
+    pub fn compose(domain: &Segment, name: impl Into<Name>) -> Result<Self, DialogCorpusError> {
         Relation::try_from(format!("{domain}/{}", name.into()))
     }
 }

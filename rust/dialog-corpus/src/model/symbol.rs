@@ -1,348 +1,242 @@
-//! [`Symbol`] is a constrained-character-set identifier, and [`Name`]
-//! is the name half of an attribute: either a [`Symbol`] or a
-//! fractional [`Position`].
-//!
-//! An attribute is a `domain/name` pair separated by a `/` byte. The
-//! domain half is always a [`Symbol`]; the name half is a [`Name`],
-//! which admits two syntactically disjoint shapes discriminated by
-//! their first byte:
-//!
-//! - a [`Symbol`] — an ordinary named predicate — starts with a
-//!   lowercase letter, and
-//! - a [`Position`] — the sort key of an ordered relation's member
-//!   (see [`crate::position`]) — starts with an uppercase major.
-//!
-//! The `/` byte is reserved and cannot appear within either shape.
-//! Joint length validation against the [`RELATION_LENGTH`] budget
-//! happens at the layer that composes the halves into an attribute
-//! ([`crate::Relation::compose`]), not here.
+//! [`Symbol`] is a symbol value, as edn has them: qualified (`ns/name`)
+//! or unqualified (`name`).
 
-use std::{
-    fmt::{Display, Formatter, Result as FmtResult},
-    str::FromStr,
-};
+use std::cmp::Ordering;
+use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
+use std::hash::{Hash, Hasher};
+use std::str::FromStr;
+use std::sync::Arc;
 
-use ::serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
-use crate::position::Position;
-use crate::{DialogCorpusError, RELATION_LENGTH};
+use crate::{DialogCorpusError, RELATION_LENGTH, Relation};
 
-/// Maximum length in bytes for a single [`Symbol`].
+/// A symbol value: qualified, `ns/name`, or unqualified, `name`.
 ///
-/// One byte less than the full attribute slot, reserving room for the
-/// delimiter when a symbol is joined with a name into an attribute.
-/// The joint budget (`domain + 1 + name <= RELATION_LENGTH`) is
-/// enforced at the attribute composition site.
-pub const MAX_SYMBOL_LENGTH: usize = RELATION_LENGTH - 1;
-
-/// A validated identifier with a restricted character set.
+/// A qualified symbol is a [`Relation`], and admits what a relation
+/// admits: text of at most [`RELATION_LENGTH`] bytes that holds a `/`
+/// and no NUL. That is wider than edn's grammar, so every symbol an
+/// earlier release stored reads back, and its bytes are the relation's.
+/// `/name` is a qualified symbol whose namespace is empty; it is not
+/// `name`.
 ///
-/// Rules (matching the formal-notation identifier shape):
-/// - Non-empty, at most [`MAX_SYMBOL_LENGTH`] bytes.
-/// - Characters: lowercase letters (`a`-`z`), digits (`0`-`9`),
-///   hyphens (`-`), and dots (`.`). No `/`.
-/// - Must start with a lowercase letter.
-/// - Must not end with a hyphen or a dot.
+/// An unqualified symbol holds no `/` and follows edn's grammar for a
+/// symbol: at most [`RELATION_LENGTH`] bytes of ASCII alphanumerics and
+/// `. * + ! - _ ? $ % & = < >`, with `:` and `#` after the first byte;
+/// it does not start with a digit, and when it starts with `-`, `+` or
+/// `.`, its second byte is no digit. It is stored as its name.
 ///
-/// Starting lowercase is what keeps symbols syntactically disjoint
-/// from fractional [`Position`]s, whose first byte is always an
-/// uppercase major — so the name half of an attribute discriminates
-/// by its first byte alone (see [`Name`]).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
+/// Symbols compare, order and hash by their text, which is the order of
+/// their bytes in an index: `b` sorts after `a/z` and before `b/a`.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
-pub struct Symbol(String);
+pub struct Symbol(Inner);
+
+#[derive(Clone)]
+enum Inner {
+    Qualified(Relation),
+    Unqualified(Arc<str>),
+}
 
 impl Symbol {
-    /// The string value of this symbol.
+    /// The symbol's text, `ns/name` or `name`.
     pub fn as_str(&self) -> &str {
-        &self.0
+        match &self.0 {
+            Inner::Qualified(relation) => relation.as_str(),
+            Inner::Unqualified(name) => name,
+        }
     }
 
-    /// The bytes of this symbol, suitable for direct encoding into an
-    /// index key slot. No padding or terminator.
-    pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
+    /// Whether the symbol has a namespace part, that is, a `/`.
+    pub fn is_qualified(&self) -> bool {
+        matches!(self.0, Inner::Qualified(_))
     }
 
-    /// Validate a candidate symbol string.
-    fn validate(value: &str) -> Result<(), &'static str> {
-        let bytes = value.as_bytes();
-
-        if bytes.is_empty() {
-            return Err("Symbol must not be empty");
+    /// The relation a qualified symbol is; `None` for an unqualified one.
+    pub fn relation(&self) -> Option<&Relation> {
+        match &self.0 {
+            Inner::Qualified(relation) => Some(relation),
+            Inner::Unqualified(_) => None,
         }
-        if bytes.len() > MAX_SYMBOL_LENGTH {
-            return Err("Symbol exceeds maximum length");
-        }
+    }
 
-        let first = bytes[0];
-        if !first.is_ascii_lowercase() {
-            return Err("Symbol must start with a lowercase letter");
-        }
-
-        let last = bytes[bytes.len() - 1];
-        if last == b'-' || last == b'.' {
-            return Err("Symbol must not end with a hyphen or dot");
-        }
-
-        for &b in bytes {
-            let ok = b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.';
-            if !ok {
-                return Err("Symbol must contain only lowercase letters, digits, hyphens, or dots");
+    /// The bytes the symbol takes in a stored value: its text, padded
+    /// with zeros to [`RELATION_LENGTH`].
+    pub fn key_bytes(&self) -> [u8; RELATION_LENGTH] {
+        match &self.0 {
+            Inner::Qualified(relation) => *relation.key_bytes(),
+            Inner::Unqualified(name) => {
+                let mut bytes = [0; RELATION_LENGTH];
+                bytes[..name.len()].copy_from_slice(name.as_bytes());
+                bytes
             }
         }
+    }
 
-        Ok(())
+    /// Reads a symbol from what a store holds. A qualified one is read as
+    /// a relation is; an unqualified one that breaks the grammar is a
+    /// corrupt entry.
+    pub(crate) fn from_stored(text: String) -> Result<Self, DialogCorpusError> {
+        if text.contains('/') {
+            return Ok(Symbol(Inner::Qualified(Relation::try_from(text)?)));
+        }
+        Self::check_stored(&text)?;
+        Ok(Symbol(Inner::Unqualified(text.into())))
+    }
+
+    /// What [`from_stored`](Self::from_stored) checks, on borrowed text,
+    /// with every failure a corrupt entry: a qualified symbol is checked
+    /// as a stored relation is, an unqualified one against the grammar.
+    pub(crate) fn check_stored(text: &str) -> Result<(), DialogCorpusError> {
+        if text.contains('/') {
+            return super::view::check_relation(text);
+        }
+        unqualified(text).map_err(|reason| {
+            DialogCorpusError::CorruptEntry(format!("stored symbol {text:?} {reason}"))
+        })
+    }
+}
+
+/// Checks an unqualified symbol against edn's grammar, saying what is
+/// wrong when it is not one.
+fn unqualified(text: &str) -> Result<(), &'static str> {
+    let bytes = text.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return Err("is empty");
+    };
+    if bytes.len() > RELATION_LENGTH {
+        return Err("is longer than a symbol can be");
+    }
+    if first.is_ascii_digit() {
+        return Err("starts with a digit");
+    }
+    if matches!(first, b'-' | b'+' | b'.') && bytes.get(1).is_some_and(u8::is_ascii_digit) {
+        return Err("reads as a number");
+    }
+    if matches!(first, b':' | b'#') {
+        return Err("starts with a byte edn reserves");
+    }
+    if !bytes.iter().all(|byte| SYMBOL[usize::from(*byte)]) {
+        return Err("holds a byte no symbol holds");
+    }
+    Ok(())
+}
+
+/// The bytes an unqualified symbol may hold.
+static SYMBOL: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        table[byte] = (byte as u8).is_ascii_alphanumeric();
+        byte += 1;
+    }
+    let others = b".*+!-_?$%&=<>:#";
+    let mut index = 0;
+    while index < others.len() {
+        table[others[index] as usize] = true;
+        index += 1;
+    }
+    table
+};
+
+impl From<Relation> for Symbol {
+    fn from(relation: Relation) -> Self {
+        Symbol(Inner::Qualified(relation))
+    }
+}
+
+impl TryFrom<Symbol> for Relation {
+    type Error = DialogCorpusError;
+
+    fn try_from(symbol: Symbol) -> Result<Self, Self::Error> {
+        match symbol.0 {
+            Inner::Qualified(relation) => Ok(relation),
+            Inner::Unqualified(name) => Err(DialogCorpusError::UnqualifiedSymbol(name.to_string())),
+        }
     }
 }
 
 impl TryFrom<String> for Symbol {
     type Error = DialogCorpusError;
 
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Symbol::validate(&value).map_err(|reason| {
-            DialogCorpusError::InvalidRelation(format!("Invalid symbol \"{value}\": {reason}"))
-        })?;
-        Ok(Self(value))
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.contains('/') {
+            return Relation::try_from(text)
+                .map(Symbol::from)
+                .map_err(|error| DialogCorpusError::InvalidSymbol(error.to_string()));
+        }
+        match unqualified(&text) {
+            Ok(()) => Ok(Symbol(Inner::Unqualified(text.into()))),
+            Err(reason) => Err(DialogCorpusError::InvalidSymbol(format!(
+                "{text:?} {reason}"
+            ))),
+        }
     }
 }
 
 impl FromStr for Symbol {
     type Err = DialogCorpusError;
 
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Symbol::try_from(s.to_owned())
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Symbol::try_from(text.to_owned())
     }
 }
 
 impl From<Symbol> for String {
-    fn from(value: Symbol) -> Self {
-        value.0
+    fn from(symbol: Symbol) -> Self {
+        match symbol.0 {
+            Inner::Qualified(relation) => relation.into(),
+            Inner::Unqualified(name) => name.to_string(),
+        }
     }
 }
 
 impl From<&Symbol> for String {
-    fn from(value: &Symbol) -> Self {
-        value.0.clone()
+    fn from(symbol: &Symbol) -> Self {
+        symbol.as_str().to_owned()
+    }
+}
+
+impl PartialEq for Symbol {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Symbol {}
+
+impl PartialOrd for Symbol {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Symbol {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl Hash for Symbol {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl PartialEq<Relation> for Symbol {
+    fn eq(&self, other: &Relation) -> bool {
+        self.relation() == Some(other)
+    }
+}
+
+impl Debug for Symbol {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_tuple("Symbol").field(&self.as_str()).finish()
     }
 }
 
 impl Display for Symbol {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "{}", self.0)
-    }
-}
-
-/// The name half of an attribute: a named predicate ([`Symbol`]) or
-/// an ordered-relation sort key ([`Position`]).
-///
-/// The two shapes are syntactically disjoint by their first byte —
-/// symbols start with a lowercase letter, positions with an uppercase
-/// major — so parsing discriminates without a tag and a scan over a
-/// domain can classify every entry from the name alone.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Name {
-    /// A named predicate.
-    Symbol(Symbol),
-    /// A fractional position: the sort key of an ordered relation's
-    /// member.
-    Position(Position),
-}
-
-impl Name {
-    /// The string form of this name.
-    pub fn as_str(&self) -> &str {
-        match self {
-            Name::Symbol(symbol) => symbol.as_str(),
-            Name::Position(position) => position.as_str(),
-        }
-    }
-
-    /// The symbol, when this name is a named predicate.
-    pub fn symbol(&self) -> Option<&Symbol> {
-        match self {
-            Name::Symbol(symbol) => Some(symbol),
-            Name::Position(_) => None,
-        }
-    }
-
-    /// The position, when this name is an ordered-relation sort key.
-    pub fn position(&self) -> Option<&Position> {
-        match self {
-            Name::Symbol(_) => None,
-            Name::Position(position) => Some(position),
-        }
-    }
-}
-
-impl TryFrom<&str> for Name {
-    type Error = DialogCorpusError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        match value.as_bytes().first() {
-            Some(first) if first.is_ascii_lowercase() => Symbol::from_str(value).map(Name::Symbol),
-            Some(first) if first.is_ascii_uppercase() => Position::try_from(value)
-                .map(Name::Position)
-                .map_err(|error| {
-                    DialogCorpusError::InvalidRelation(format!(
-                        "Invalid position name \"{value}\": {error}"
-                    ))
-                }),
-            _ => Err(DialogCorpusError::InvalidRelation(format!(
-                "Name must start with a letter (lowercase for a symbol, \
-                 uppercase for a position), but got \"{value}\""
-            ))),
-        }
-    }
-}
-
-impl TryFrom<String> for Name {
-    type Error = DialogCorpusError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Name::try_from(value.as_str())
-    }
-}
-
-impl FromStr for Name {
-    type Err = DialogCorpusError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Name::try_from(s)
-    }
-}
-
-impl From<Symbol> for Name {
-    fn from(symbol: Symbol) -> Self {
-        Name::Symbol(symbol)
-    }
-}
-
-impl From<Position> for Name {
-    fn from(position: Position) -> Self {
-        Name::Position(position)
-    }
-}
-
-impl Display for Name {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "{}", self.as_str())
-    }
-}
-
-/// The shape of a [`Name`] — its discriminant without its content.
-///
-/// Because the shapes are disjoint by their first byte AND the byte
-/// classes are contiguous (`A`–`Z` for positions below `a`–`z` for
-/// symbols), a shape is more than a filter: within a domain each
-/// shape occupies one contiguous key range, so a shape-constrained
-/// scan narrows to the matching half of the domain instead of
-/// sweeping all of it (see `apply_prefix_bounds`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NameShape {
-    /// The name half is a [`Symbol`]: a named predicate.
-    Symbol,
-    /// The name half is a fractional [`Position`]: an
-    /// ordered-relation member's sort key.
-    Position,
-}
-
-impl NameShape {
-    /// Classify a name by its first byte alone: uppercase begins a
-    /// position, lowercase begins a symbol, anything else is
-    /// neither. This is the *coarse* classification the byte-range
-    /// machinery shares (scan bounds and per-key filters must agree
-    /// on the same class); it admits strings the strict [`Name`]
-    /// vocabulary rejects, and callers owing strictness re-check
-    /// via [`Name::try_from`] / [`crate::Relation::split`].
-    pub fn classify(first: u8) -> Option<NameShape> {
-        if first.is_ascii_uppercase() {
-            Some(NameShape::Position)
-        } else if first.is_ascii_lowercase() {
-            Some(NameShape::Symbol)
-        } else {
-            None
-        }
-    }
-
-    /// The contiguous first-byte class this shape occupies, inclusive
-    /// on both ends. Position majors span all of `A`–`Z` (`A`–`M`
-    /// negative, `N`–`Z` positive); symbols start `a`–`z`.
-    pub fn first_byte_class(&self) -> (u8, u8) {
-        match self {
-            NameShape::Symbol => (b'a', b'z'),
-            NameShape::Position => (b'A', b'Z'),
-        }
-    }
-}
-
-impl Name {
-    /// This name's shape.
-    pub fn shape(&self) -> NameShape {
-        match self {
-            Name::Symbol(_) => NameShape::Symbol,
-            Name::Position(_) => NameShape::Position,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(unexpected_cfgs)]
-
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
-
-    use super::*;
-    use crate::position::{Bias, insert};
-
-    #[dialog_common::test]
-    fn it_parses_valid_symbols() {
-        for valid in ["foo", "dialog.concept.with", "ingredient-name", "web3", "a"] {
-            let symbol: Symbol = valid.parse().expect(valid);
-            assert_eq!(symbol.as_str(), valid);
-        }
-    }
-
-    #[dialog_common::test]
-    fn it_rejects_invalid_symbols() {
-        for invalid in [
-            "", "foo/bar", "3foo", "-foo", ".foo", "foo-", "foo.", "Foo", "foo Bar", "foo_bar",
-        ] {
-            assert!(invalid.parse::<Symbol>().is_err(), "{invalid:?}");
-        }
-    }
-
-    #[dialog_common::test]
-    fn it_enforces_symbol_length_budget() {
-        assert!("a".repeat(MAX_SYMBOL_LENGTH).parse::<Symbol>().is_ok());
-        assert!("a".repeat(MAX_SYMBOL_LENGTH + 1).parse::<Symbol>().is_err());
-    }
-
-    #[dialog_common::test]
-    fn it_round_trips_symbol_through_serde() {
-        let symbol: Symbol = "person.name".parse().unwrap();
-        let json = serde_json::to_string(&symbol).unwrap();
-        assert_eq!(json, "\"person.name\"");
-        let restored: Symbol = serde_json::from_str(&json).unwrap();
-        assert_eq!(symbol, restored);
-    }
-
-    /// A name discriminates by its first byte: lowercase parses as a
-    /// symbol, uppercase as a position, anything else is invalid.
-    #[dialog_common::test]
-    fn it_discriminates_names_by_first_byte() {
-        let name: Name = "display-name".parse().expect("symbol name parses");
-        assert!(name.symbol().is_some());
-        assert!(name.position().is_none());
-
-        let position = insert(&Bias::derive(b"member"), ..).expect("position derives");
-        let name: Name = position.as_str().parse().expect("position name parses");
-        assert_eq!(name.position(), Some(&position));
-        assert!(name.symbol().is_none());
-
-        assert!("3nope".parse::<Name>().is_err());
-        assert!("".parse::<Name>().is_err());
+        f.write_str(self.as_str())
     }
 }

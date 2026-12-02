@@ -708,7 +708,9 @@ fn parse_value(value_type: &str, raw: &str) -> Option<Value> {
         "integer" => raw.parse().ok().map(Value::SignedInt),
         "float" => raw.parse().ok().map(Value::Float),
         "boolean" => bool::from_str(raw).ok().map(Value::Boolean),
-        "attribute" => CorpusRelation::from_str(raw).ok().map(Value::Symbol),
+        "attribute" => CorpusRelation::from_str(raw)
+            .ok()
+            .map(|relation| Value::Symbol(relation.into())),
         _ => None,
     }
 }

@@ -965,11 +965,11 @@ async fn it_reads_max_and_min_over_a_listing_of_an_unordered_type() -> anyhow::R
 #[dialog_common::test]
 fn it_refuses_a_pick_over_a_keyed_collection() {
     use crate::attribute::{Keyed, The};
-    use dialog_corpus::Symbol;
+    use dialog_corpus::Segment;
     use std::str::FromStr as _;
     for keyed in [Keyed::Dictionary, Keyed::Sequence] {
         let entries = AttributeDescriptor::over(
-            The::collection(Symbol::from_str("xyz.display").expect("a domain"), keyed),
+            The::collection(Segment::from_str("xyz.display").expect("a domain"), keyed),
             "the display's entries",
             Cardinality::Many,
             Some(Type::String),

@@ -531,7 +531,7 @@ impl AttributeQueryAll {
         // selector already ranged over.
         if let Some(kind) = self.the.kind()
             && kind.refinement().is_some()
-            && !kind.admits(&Value::Symbol(fact.the.clone()))
+            && !kind.admits(&Value::Symbol(fact.the.clone().into()))
         {
             return false;
         }
@@ -1331,9 +1331,9 @@ mod tests {
             .expect("symbol is textual")
             .with_name_shape(NameShape::Symbol)
             .expect("shapes compose with prefixes")
-            .with_interval(&Value::Symbol(lower.clone()), true, true)
+            .with_interval(&Value::Symbol(lower.clone().into()), true, true)
             .expect("an attribute admits an interval")
-            .with_interval(&Value::Symbol(upper), false, false)
+            .with_interval(&Value::Symbol(upper.into()), false, false)
             .expect("an attribute admits an interval");
         let query = AttributeQueryAll::new(
             Term::<Relation>::var("a").with_kind(kind),
@@ -1357,7 +1357,7 @@ mod tests {
 
         // One side alone pushes that side alone.
         let kind = Kind::from(Type::Symbol)
-            .with_interval(&Value::Symbol(lower.clone()), false, true)
+            .with_interval(&Value::Symbol(lower.clone().into()), false, true)
             .expect("an attribute admits an interval");
         let query = AttributeQueryAll::new(
             Term::<Relation>::var("a").with_kind(kind),
