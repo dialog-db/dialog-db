@@ -2081,16 +2081,16 @@ mod tests {
     /// written in the struct.
     #[test]
     fn it_says_where_a_struct_call_is_refused_as_written() {
-        let text = "(todo {:of ?t :state :http})";
+        let text = "(todo {:of ?t :state :1st})";
         let parsed = crate::parse_document(text);
         let span = parsed
             .diagnostics
             .iter()
             .find_map(|diagnostic| diagnostic.span)
             .expect("the refusal says where");
-        let at = text.find(":http").expect("written") as u32;
+        let at = text.find(":1st").expect("written") as u32;
         assert_eq!((span.start.line, span.start.column), (0, at));
-        assert_eq!(span.end.column, at + ":http".len() as u32);
+        assert_eq!(span.end.column, at + ":1st".len() as u32);
     }
 
     #[test]
