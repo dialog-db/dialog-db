@@ -881,6 +881,13 @@ where
         self.results.reads.load(Ordering::Relaxed)
     }
 
+    /// How many pairs of rows the comparisons of re-derived entities and
+    /// recomputes have told equal or not so far.
+    #[cfg(test)]
+    fn kept_comparisons(&self) -> usize {
+        self.results.compared.load(Ordering::Relaxed)
+    }
+
     /// Re-derive at most `window` touched entities at once; 1 is the
     /// one-at-a-time order the window replaced.
     #[cfg(test)]
@@ -6195,6 +6202,8 @@ mod tests {
 
 #[cfg(test)]
 mod invariants;
+#[cfg(test)]
+mod sequence_tests;
 
 mod fold;
 pub use fold::{
