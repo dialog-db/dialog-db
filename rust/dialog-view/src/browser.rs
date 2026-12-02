@@ -17,10 +17,13 @@
 //! timer per element.
 //!
 //! The page's callbacks only say what they want, a connect or a
-//! disconnect, and the loop applies it between refreshes. So an element
-//! is never mounted twice at once, nor cleared while a refresh draws
-//! into it. A connect or a disconnect takes effect at the next tick. The
-//! loop ends when no element is left, and starts again with the next.
+//! disconnect, and wake the loop, which applies it between refreshes. So
+//! an element is never mounted twice at once, nor cleared while a
+//! refresh draws into it. What a callback asks is applied on the next
+//! microtask, after the script that asked, and what it mounts is drawn
+//! then: a new element paints at once, and only a refresh of what was
+//! mounted before waits for the tick. The loop ends when no element is
+//! left, and starts again with the next.
 //!
 //! An element says where it stands in its own `data-state` attribute,
 //! which the outer view does not write:
@@ -130,6 +133,8 @@ thread_local! {
     static RUNNING: Cell<usize> = const { Cell::new(0) };
     /// The page's tick, in milliseconds.
     static TICK: Cell<i32> = const { Cell::new(100) };
+    /// What ends the loop's wait early, while it waits.
+    static WAKE: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
     /// How many connects the loop has run.
     static CONNECTS: Cell<usize> = const { Cell::new(0) };
 }
@@ -165,6 +170,7 @@ fn asked() -> Vec<(Element, Wanted)> {
 /// of every element. 100 milliseconds unless set.
 pub fn set_tick(milliseconds: i32) {
     TICK.with(|tick| tick.set(milliseconds.max(0)));
+    wake();
 }
 
 /// How many loops refresh the page's elements: one while any element is
@@ -178,6 +184,7 @@ pub fn schedulers() -> usize {
 fn want(element: Element, wanted: Wanted) {
     WANTED.with(|asked| asked.borrow_mut().push((element, wanted)));
     start();
+    wake();
 }
 
 /// Start the page's loop, unless one runs.
@@ -195,11 +202,12 @@ async fn run() {
     // Elements whose branch is named but not open yet, tried again each
     // tick.
     let mut retrying: Vec<(Element, Connector)> = Vec::new();
+    let mut ticked = js_sys::Date::now();
     loop {
-        let tick = TICK.with(Cell::get);
-        if sleep(tick).await.is_err() {
-            break;
-        }
+        let due = js_sys::Date::now() - ticked >= f64::from(TICK.with(Cell::get));
+        // What was asked is applied at once, and what it mounts drawn at
+        // once; only a refresh of what was mounted before waits for the
+        // tick.
         let mut connecting: Vec<(Element, Connector)> = Vec::new();
         for (element, wanted) in asked() {
             // What it held goes first, its subscription with it.
@@ -210,10 +218,13 @@ async fn run() {
                 Wanted::Connect(connector) => connecting.push((element, connector)),
             }
         }
-        connecting.append(&mut retrying);
+        if due {
+            connecting.append(&mut retrying);
+        }
+        let mut fresh: Vec<(Element, Box<dyn Refresh>)> = Vec::new();
         for (element, connector) in connecting {
             match connect(&connector, &element) {
-                Ok(Some(view)) => mounted.push((element, view)),
+                Ok(Some(view)) => fresh.push((element, view)),
                 Ok(None) => say(&element, "waiting"),
                 Err(ElementError::NoBranch { .. }) => {
                     say(&element, "waiting");
@@ -222,22 +233,18 @@ async fn run() {
                 Err(error) => failed(&element, &error),
             }
         }
-        let mut kept = Vec::with_capacity(mounted.len());
-        for (element, mut view) in mounted {
-            match view.refresh().await {
-                Ok(drew) => {
-                    if drew {
-                        let _ = element.remove_attribute("data-error");
-                        say(&element, "ready");
-                    }
-                    kept.push((element, view));
-                }
-                Err(error) => failed(&element, &error),
-            }
+        let mut drawn = refresh(fresh).await;
+        if due {
+            mounted = refresh(mounted).await;
+            ticked = js_sys::Date::now();
         }
-        mounted = kept;
+        mounted.append(&mut drawn);
         let asked = WANTED.with(|asked| !asked.borrow().is_empty());
         if mounted.is_empty() && retrying.is_empty() && !asked {
+            break;
+        }
+        let left = ticked + f64::from(TICK.with(Cell::get)) - js_sys::Date::now();
+        if wait(left.max(0.0) as i32).await.is_err() {
             break;
         }
     }
@@ -245,6 +252,52 @@ async fn run() {
     // A callback that asked after the last look starts the loop again.
     if WANTED.with(|asked| !asked.borrow().is_empty()) {
         start();
+    }
+}
+
+/// Refresh each of `mounted` in turn: those that did not fail.
+async fn refresh(mounted: Vec<(Element, Box<dyn Refresh>)>) -> Vec<(Element, Box<dyn Refresh>)> {
+    let mut kept = Vec::with_capacity(mounted.len());
+    for (element, mut view) in mounted {
+        match view.refresh().await {
+            Ok(drew) => {
+                if drew {
+                    let _ = element.remove_attribute("data-error");
+                    say(&element, "ready");
+                }
+                kept.push((element, view));
+            }
+            Err(error) => failed(&element, &error),
+        }
+    }
+    kept
+}
+
+/// Wait `milliseconds`, or until a callback asks something of the loop
+/// ([`wake`]), whichever comes first.
+async fn wait(milliseconds: i32) -> Result<(), JsValue> {
+    if WANTED.with(|asked| !asked.borrow().is_empty()) {
+        return Ok(());
+    }
+    let window = web_sys::window().ok_or("no window")?;
+    let mut scheduled = Ok(0);
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        scheduled =
+            window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, milliseconds);
+        WAKE.with(|wake| *wake.borrow_mut() = Some(resolve));
+    });
+    scheduled?;
+    let waited = JsFuture::from(promise).await.map(|_| ());
+    WAKE.with(|wake| wake.borrow_mut().take());
+    waited
+}
+
+/// End the loop's wait now: it runs on the next microtask, after the
+/// script that asked, so what that script asks together is applied
+/// together.
+fn wake() {
+    if let Some(resolve) = WAKE.with(|wake| wake.borrow_mut().take()) {
+        let _ = resolve.call0(&JsValue::NULL);
     }
 }
 

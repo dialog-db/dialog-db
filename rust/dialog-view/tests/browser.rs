@@ -399,3 +399,41 @@ async fn it_hands_each_events_binding_to_the_page() -> Result<(), JsValue> {
     element.remove();
     Ok(())
 }
+
+/// A new element is mounted and drawn at once, not at the next tick: with
+/// a tick of five seconds, it paints well within one.
+#[wasm_bindgen_test]
+async fn it_draws_a_new_element_without_waiting_for_the_tick() -> Result<(), JsValue> {
+    let (here, there) = notebooks().await?;
+    let open: Open = Rc::default();
+    open.borrow_mut()
+        .insert("there".into(), there.branch.clone());
+    define(
+        "dialog-view-six",
+        library()?,
+        opener(&open),
+        here.operator.clone(),
+        no_events(),
+    )
+    .map_err(failed)?;
+    // No loop left from another test, still on a short tick.
+    until("no loop running", || schedulers() == 0).await?;
+    set_tick(5000);
+    let started = js_sys::Date::now();
+    let element = put(
+        "dialog-view-six",
+        &[
+            ("name", "note/card"),
+            ("entity", "note:1"),
+            ("repo", "notes"),
+            ("branch", "there"),
+        ],
+    )?;
+    let drawn = until("drawn", || element.inner_html() == "<p>there</p>").await;
+    let took = js_sys::Date::now() - started;
+    set_tick(10);
+    drawn?;
+    assert!(took < 1000.0, "drawn in {took} ms, the tick being 5000");
+    element.remove();
+    Ok(())
+}
