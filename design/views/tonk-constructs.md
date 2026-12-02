@@ -69,12 +69,21 @@ url.rs:35-42):
 | dialog-html and policy | none | a host that runs a nested mount under an element whose children the outer mount never writes (the template gives it none); the policy takes `dialog-view` as it takes any custom element | none |
 | absent branch | ? a premise on an absent branch reads no rows | an absent `?b` leaves the attribute out (a lone variable), and the renderer mounts nothing until both are there: no `{` placeholder needed, the frame alone says it | - |
 
-**Recommendation (opinion, this worker):** B for 0.6, with A recorded as
-a gap in the general mechanism.
-- B needs no engine work, keeps each frame a function of one branch's
-  state, and is the same element #5 and #6 need.
-- A is the general answer the principle asks for, but it is engine work
-  of its own: a query over two replicas.
+**A is out (the maintainer, via the coordinator, 2026-12-02):** "Query on
+another branch can be left out. We don't really use it & when needed we
+could use layers." So A is not a gap to close. If reading another
+branch is ever needed, the route is dialog's layers, not a new premise
+term.
+
+**Recommendation (opinion, this worker):** B, which needs no engine work,
+keeps each frame a function of one branch's state, and is the same
+element #5 and #6 need.
+
+**Open (asked of the tonk worker for the maintainer):** "we don't really
+use it" against the census's 17 views. The 17 are being sorted into:
+- (a) app chrome that picks the branch for a whole page;
+- (b) a list whose rows each sit on a different branch;
+- (c) anything else.
 
 **Translation.** Not trivial. A `with` value of the form `{a}@{b}`
 becomes two attributes, and a literal `main@profile:tonk`
@@ -209,18 +218,30 @@ goes where the sheet goes; its relative `url()` is same-origin.
 
 **Translation:** drop the prefix (trivial).
 
-**Behaviour that changes (open, asked of the tonk worker):**
-- A boolean in a `data-` attribute. Tonk's `html:data-pinned={pinned}`
-  removes the attribute when the value is false. `dialog-html` writes
-  `data-pinned="false"`: the maintainer's decision (via the coordinator,
+**Behaviour that changes (fact, tonk worker, tonk main `7748919`):**
+- **A boolean in a `data-` attribute.** Tonk's forced write removes the
+  attribute when false (template.rs:420-423). `dialog-html` writes
+  `"false"`: the maintainer's decision (via the coordinator,
   2026-12-02), because `aria-pressed="false"` is a toggle that is off.
-- A selector testing presence, `[data-pinned]`, must become
-  `[data-pinned="true"]`. Which of the 11 bind booleans, and which
-  selectors test presence, is asked.
-- Tonk's rule 3 assigns a lone non-text value as a typed JS property
-  without `html:`. `dialog-html` never does that, so a custom element
-  that reads a property it was handed (an array, an object, a bool) gets
-  an attribute instead. How many library views do this is asked.
+  - Two of the 11 bind a boolean: `html:data-pinned={pinned}`
+    (profile.yaml:1010) and `html:data-active={active}`
+    (profile.yaml:2051).
+  - Four readers test presence and must change when ported:
+    - profile.yaml:503 and :505, CSS on `[data-active]`;
+    - profile.yaml:2700 and :2770, `hasAttribute('data-pinned')`.
+  - No CSS tests `[data-pinned]` or `[data-opened]`.
+- **Tonk's rule 3.** Without `html:`, tonk assigns a lone non-text value
+  as a JS property, never an attribute. Two views do so, and both are
+  bugs in tonk today that `dialog-html`'s real attributes fix:
+  - `space` (profile.yaml:1036) gives `<space-remove>` the number
+    `data-space-founded`, which its script reads through `dataset`
+    (:6646) and never sees. So a local-only space is never offered
+    "delete-local".
+  - `tonk:profile/row` (profile.yaml:2056) gives a `<button>` the boolean
+    `data-active`, read as `dataset.active === 'true'` (:7973), which is
+    never true.
+
+  No view passes a list or a map this way.
 
 ## 4. An absent optional field shown as a gap (11 views)
 
@@ -283,12 +304,29 @@ which is the nesting the notation views were built to avoid.
   subscription whose levels hold every row.
 - So C is the right cost only where the data-chosen view stands once
   per page.
-- Whether each of the nine is per page or per row is asked of the tonk
-  worker. The ones seen so far are once per page:
-  - `tonk:site` (core.yaml:1808) stands once at the route;
-  - `tonk:_` (core.yaml:42) is one carousel item per entity shown.
-- A per-row one would take B, or a C made to share one subscription
-  across its rows. That second option is the nesting fold again.
+
+Where the nine stand (fact, tonk worker, tonk main `7748919`). Tonk pays
+about 3-4 live subscriptions per nested display (element.rs:1365,
+1373-1381, 1508-1512).
+- **Once per page (5):**
+  - `tonk:site` (core.yaml:1808), and its identical second declaration
+    (profile.yaml:1732);
+  - `directory/route` (core.yaml:2077);
+  - `artifact/route` (core.yaml:2106);
+  - `adhoc/route` (core.yaml:2140), which also takes `view={view}` from
+    data.
+- **Per row (4):**
+  - `tonk:_` (core.yaml:42): the generic directory fallback, one per
+    entity of any model, so unbounded;
+  - `tonk:member` (core.yaml:881): one per member of a space, a handful;
+  - `prose` (prose-editor.yaml:177): one per prose document, few;
+  - `table` (table.yaml:543): one per workbook, few.
+
+**Recommendation (decided by the coordinator, 2026-12-02):** the mount
+element only where the view stands once per page; the union by head
+constant (B) where it stands per row. So the five routes take the mount
+element, and the four lists take B. `tonk:_`, unbounded, is the one that
+B must serve first.
 
 **Not ported:** the `?field=v` filters. Tonk parses them but never
 applies them (element.rs:1442, `phase2_query` has no caller) (fact, tonk
@@ -431,9 +469,18 @@ crate's doc now states the assumption: a page that mounts views loads no
 such library, or its embedder's `ui` policy wraps `Html` and refuses that
 library's prefixes.
 
-Whether any tonk page loads one is asked of the tonk worker. If one
-does, that goes to the coordinator before any tonk view is drawn from
-synced data; `Html` is not changed for it.
+**No tonk page loads one** (fact, tonk worker, 2026-12-02). They searched
+the repository for htmx, Datastar, Alpine, Knockout, petite-vue, Vue,
+Stimulus, hyperscript and Unpoly, read package.json, and read
+`rust/tonk-ui/index.html`'s scripts (fabb.js, posthog, the Web Awesome
+loader). None was found. Web Awesome is Lit, with typed converters and no
+`eval`. The only attribute run as code is the page's own `onload` on its
+stylesheet links.
+
+**The library's names (fact):** one name has a segment starting with
+`on`: `data-signed-out-only` (`tonk:space/chrome`, profile.yaml:4616-4665,
+tested by CSS at :4489). The narrower rule takes it; the old one refused
+it. No library view uses `data-on…` or an `onclick`-style attribute.
 
 ## Claims
 
@@ -446,10 +493,11 @@ synced data; `Html` is not changed for it.
 | a view over an optional field keeps its row | hypothesis | a view test once the notation declares optional fields; refuted if the level query drops the row | open |
 | a view's union definitions with `unless` lay out | hypothesis | a view test; refuted if the plan refuses one | open |
 | CSS synced from a peer can read and cover the page | fact | the attribute-selector exfiltration and overlay classes | holds |
-| B (mount element) is the smallest form for #1, #5 and #6 together | opinion | this worker, 2026-12-02 | - |
+| B (mount element) is the smallest form for #1, #5 and #6 together | opinion | this worker, 2026-12-02; for #5 only where once per page (coordinator) | - |
+| a query on another branch is not needed; layers would serve | opinion | the maintainer, 2026-12-02 | decides A out |
 | per-mount branch over cascade | opinion | this worker, 2026-12-02 | - |
-| which `html:` fields are booleans tested by presence | hypothesis | asked of the tonk worker | open |
-| no tonk page loads a library that reads attributes as code | hypothesis | asked of the tonk worker; refuted by any htmx, Datastar, Alpine or Knockout load | open |
-| each of the nine data-chosen displays stands once per page | hypothesis | asked of the tonk worker; refuted by one inside a repeat | open |
+| which `html:` fields are booleans tested by presence | fact | two booleans, four presence readers (tonk worker, 2026-12-02) | holds |
+| no tonk page loads a library that reads attributes as code | fact | tonk worker's search, tonk main `7748919`, 2026-12-02 | holds |
+| each of the nine data-chosen displays stands once per page | hypothesis | tonk worker, 2026-12-02: five once per page, four per row | refuted |
 | the CSSOM filter is about 100 lines | hypothesis | building it | open |
-| how many views hand a typed property without `html:` | hypothesis | asked of the tonk worker | open |
+| how many views hand a typed property without `html:` | fact | two, both bugs in tonk today (tonk worker, 2026-12-02) | holds |
