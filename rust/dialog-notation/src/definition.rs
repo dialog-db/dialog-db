@@ -6,6 +6,11 @@
 //! - where its own name stands, in its head and wherever it asks for
 //!   itself, [`SELF`] stands: a name is where a definition is bound, not
 //!   what it is;
+//! - its head's labels are naming too, as a rule's head fields are: each
+//!   is made `#0`, `#1` and on in the order of what it holds, and so is
+//!   each label wherever the definition asks for itself. A label the
+//!   notation reads is kept: `is:`, what a query answers, and
+//!   `display:`, which renderer a view is for;
 //! - its lines, for a concept, and its conditions, for a query, are a
 //!   set, whose order says nothing;
 //! - a struct's entries are in the order of their keys;
@@ -18,10 +23,18 @@
 //! form, so it is no part of the entity either.
 //!
 //! A name a definition asks for, other than its own, is kept as the name
-//! it is: what it resolves to is not yet part of the entity.
+//! it is, with the labels it is asked with: what it resolves to is not
+//! yet part of the entity, so neither is which of its fields a label
+//! names.
+//!
+//! Where one variable or one constant stands under two of a head's
+//! labels, and the definition asks for itself with something else under
+//! one of them, which label is `#0` follows the labels' spelling: the
+//! two spellings that swap those labels are two entities.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
+use std::iter;
 use std::str::FromStr;
 
 use base58::ToBase58;
@@ -128,8 +141,8 @@ impl Definition {
 }
 
 /// The canonical form of the definition `form`: its own name [`SELF`],
-/// its lines or conditions in the order of their encoding, and its
-/// variables named by the labelling.
+/// its head's labels positional, its lines or conditions in the order
+/// of their encoding, and its variables named by the labelling.
 ///
 /// Refused as [`Error::Refused`] for a form that is not a `concept` or a
 /// `query` form, or one with no head.
@@ -151,12 +164,123 @@ pub fn canonical(form: &Syntax) -> Result<Syntax, Error> {
         },
     );
     let parts: Vec<Syntax> = parts.iter().map(|part| selfed(part, &own)).collect();
-    let (mut fixed, set) = canonical_parts(&[frame], &parts)?;
-    let mut frame = fixed.pop().ok_or_else(refused)?;
+    let (mut frame, set) = canonical_parts(&frame, &parts)?;
     if let Syntax::Application(_, operand) = &mut frame {
         operand.items.extend(set);
     }
     Ok(frame)
+}
+
+/// Whether a head's `label` says what a definition is rather than names
+/// one of its fields: `is:`, what a query answers, and `display:`, which
+/// renderer a view is for (`view::policy::display_of`).
+fn read(label: &str) -> bool {
+    matches!(label, "is" | "display")
+}
+
+/// The positional label each naming label of `head` is made under
+/// `names`: `#0`, `#1` and on, in the order of the encoding of what each
+/// holds, renamed.
+fn positions(
+    head: &Parameters,
+    names: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, Error> {
+    let mut held = head
+        .terms
+        .iter()
+        .filter(|(label, _)| !read(label))
+        .map(|(label, term)| Ok((encoded(&renamed(term, names))?, label)))
+        .collect::<Result<Vec<_>, Error>>()?;
+    held.sort();
+    Ok(held
+        .into_iter()
+        .enumerate()
+        .map(|(index, (_, label))| (label.clone(), format!("#{index}")))
+        .collect())
+}
+
+/// `tree` with the labels of every application of [`SELF`] made the
+/// positions `labels` gives.
+fn positional(tree: &Syntax, labels: &BTreeMap<String, String>) -> Syntax {
+    match tree {
+        Syntax::Application(operator, operand) => {
+            let own = matches!(&**operator, Syntax::Reference(name) if name == SELF);
+            Syntax::Application(
+                Box::new(positional(operator, labels)),
+                Parameters {
+                    items: operand
+                        .items
+                        .iter()
+                        .map(|item| positional(item, labels))
+                        .collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| {
+                            let label = match labels.get(label) {
+                                Some(position) if own => position.clone(),
+                                _ => label.clone(),
+                            };
+                            (label, positional(term, labels))
+                        })
+                        .collect(),
+                },
+            )
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (positional(key, labels), positional(value, labels)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| positional(item, labels)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// `tree` with no naming label: every application of [`SELF`] holds
+/// what its naming labels held as one more item, a tuple in the order of
+/// their shapes. What the labelling sees of a part's shape.
+fn unlabelled(tree: &Syntax) -> Result<Syntax, Error> {
+    Ok(match tree {
+        Syntax::Application(operator, operand) => {
+            let own = matches!(&**operator, Syntax::Reference(name) if name == SELF);
+            let mut items = operand
+                .items
+                .iter()
+                .map(unlabelled)
+                .collect::<Result<Vec<_>, Error>>()?;
+            let mut terms = BTreeMap::new();
+            let mut held = Vec::new();
+            for (label, term) in &operand.terms {
+                let term = unlabelled(term)?;
+                if own && !read(label) {
+                    held.push((encoded(&holed(&term))?, term));
+                } else {
+                    terms.insert(label.clone(), term);
+                }
+            }
+            if own {
+                held.sort_by(|a, b| a.0.cmp(&b.0));
+                items.push(Syntax::Tuple(
+                    held.into_iter().map(|(_, term)| term).collect(),
+                ));
+            }
+            Syntax::Application(Box::new(unlabelled(operator)?), Parameters { items, terms })
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| Ok((unlabelled(key)?, unlabelled(value)?)))
+                .collect::<Result<_, Error>>()?,
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(unlabelled).collect::<Result<_, _>>()?)
+        }
+        other => other.clone(),
+    })
 }
 
 /// Whether `tree` asks for the definition whose head applies `name` to
@@ -235,36 +359,40 @@ const HOLE: &str = "?";
 /// The prefix of a canonical variable's name.
 const CANONICAL: &str = "v";
 
-/// The canonical form of a definition's parts: `fixed`, whose order is
-/// theirs, and `set`, whose order says nothing. Every variable is
-/// renamed by the engine's labelling, and `set` is sorted by encoding.
-fn canonical_parts(fixed: &[Syntax], set: &[Syntax]) -> Result<(Vec<Syntax>, Vec<Syntax>), Error> {
-    let fixed = &fixed
-        .iter()
-        .map(ordered)
-        .collect::<Result<Vec<_>, Error>>()?;
+/// The canonical form of a definition's parts: `frame`, its kind and
+/// its head, and `set`, whose order says nothing. Every variable is
+/// renamed by the engine's labelling, the head's naming labels are made
+/// positional, and `set` is sorted by encoding.
+fn canonical_parts(frame: &Syntax, set: &[Syntax]) -> Result<(Syntax, Vec<Syntax>), Error> {
+    let frame = &ordered(frame)?;
     let set = &set.iter().map(ordered).collect::<Result<Vec<_>, Error>>()?;
+    let head = frame
+        .operand()
+        .and_then(|operand| operand.items.first())
+        .and_then(Syntax::operand)
+        .ok_or_else(|| Error::Refused(format!("{frame} has no head")))?;
     let mut locals = Vec::new();
-    for part in fixed.iter().chain(set) {
+    for part in iter::once(frame).chain(set) {
         part.variables(&mut locals);
     }
     locals.sort();
     locals.dedup();
-    let mut atoms = Vec::with_capacity(fixed.len() + set.len());
-    for (index, part) in fixed.iter().enumerate() {
-        atoms.push(atom(format!("fixed {index} ").into_bytes(), part)?);
-    }
+    let mut atoms = Vec::with_capacity(1 + set.len());
+    atoms.push(atom(b"frame ".to_vec(), frame)?);
     for part in set {
         atoms.push(atom(b"set ".to_vec(), part)?);
     }
+    let spelled =
+        |part: &Syntax, names: &BTreeMap<String, String>, labels: &BTreeMap<String, String>| {
+            positional(&renamed(part, names), labels)
+        };
     let spell = |names: &BTreeMap<String, String>| -> Result<Vec<u8>, Error> {
+        let labels = positions(head, names)?;
         let mut bytes = Vec::new();
-        for part in fixed {
-            framed(&mut bytes, encoded(&renamed(part, names))?);
-        }
+        framed(&mut bytes, encoded(&spelled(frame, names, &labels))?);
         let mut sorted = set
             .iter()
-            .map(|part| encoded(&renamed(part, names)))
+            .map(|part| encoded(&spelled(part, names, &labels)))
             .collect::<Result<Vec<_>, Error>>()?;
         sorted.sort();
         for part in sorted {
@@ -281,22 +409,25 @@ fn canonical_parts(fixed: &[Syntax], set: &[Syntax]) -> Result<(Vec<Syntax>, Vec
             .collect())
     };
     let names = labelling(&locals, &atoms, name, spell)?;
-    let fixed = fixed.iter().map(|part| renamed(part, &names)).collect();
+    let labels = positions(head, &names)?;
     let mut keyed = set
         .iter()
         .map(|part| {
-            let part = renamed(part, &names);
+            let part = spelled(part, &names, &labels);
             Ok((encoded(&part)?, part))
         })
         .collect::<Result<Vec<_>, Error>>()?;
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok((fixed, keyed.into_iter().map(|(_, part)| part).collect()))
+    Ok((
+        spelled(frame, &names, &labels),
+        keyed.into_iter().map(|(_, part)| part).collect(),
+    ))
 }
 
 /// `part` as an atom of the labelling: `prefix` and its shape with every
 /// variable a hole, and each variable where it stands.
 fn atom(mut shape: Vec<u8>, part: &Syntax) -> Result<Atom, Error> {
-    shape.extend(encoded(&holed(part))?);
+    shape.extend(encoded(&holed(&unlabelled(part)?))?);
     let mut slots = Vec::new();
     slotted(part, &mut String::new(), &mut slots);
     slots.sort();
@@ -317,6 +448,7 @@ fn slotted(tree: &Syntax, at: &mut String, into: &mut Vec<(String, String)>) {
     match tree {
         Syntax::Variable(name) => into.push((at.clone(), name.clone())),
         Syntax::Application(operator, operand) => {
+            let own = matches!(&**operator, Syntax::Reference(name) if name == SELF);
             at.push_str(".o");
             slotted(operator, at, into);
             at.truncate(mark);
@@ -326,7 +458,13 @@ fn slotted(tree: &Syntax, at: &mut String, into: &mut Vec<(String, String)>) {
                 at.truncate(mark);
             }
             for (label, term) in &operand.terms {
-                at.push_str(&format!(".{label}:"));
+                // A naming label is placed by what it holds, as a map's
+                // entry is by its key.
+                if own && !read(label) {
+                    at.push_str(&format!(".f[{}]", holed(term)));
+                } else {
+                    at.push_str(&format!(".{label}:"));
+                }
                 slotted(term, at, into);
                 at.truncate(mark);
             }
