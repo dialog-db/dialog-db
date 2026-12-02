@@ -1245,3 +1245,34 @@ pub fn unknown_function(shape: &Syntax) -> Error {
          size of the set; `count-distinct`, `sum`, `min`, `max` and `avg` are not there yet"
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{Row, Syntax, fill};
+    use crate::parse;
+
+    fn call(text: &str) -> Syntax {
+        parse(text).unwrap().remove(0)
+    }
+
+    /// `fill` leaves out a term whose variable the row lacks only when
+    /// that variable is an optional column; any other unbound term stays
+    /// in the answer, unfilled, for the reader to see.
+    #[test]
+    fn it_leaves_out_only_an_optional_term_a_row_lacks() {
+        let tree = call("(account/retired ?a is: ?r)");
+        let mut row = Row::new();
+        row.insert("a".into(), call("account:bob"));
+        let optional = BTreeSet::from(["r".to_string()]);
+        assert_eq!(
+            fill(&tree, &row, &optional).to_string(),
+            "(account/retired account:bob)"
+        );
+        assert_eq!(
+            fill(&tree, &row, &BTreeSet::new()).to_string(),
+            "(account/retired account:bob is: ?r)"
+        );
+    }
+}

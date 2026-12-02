@@ -840,6 +840,40 @@ async fn it_keeps_the_row_of_an_absent_optional_field() -> Result<()> {
     Ok(())
 }
 
+/// A view whose read says a value of an optional field draws no row of
+/// an entity that has the field absent: an absent value equals no value.
+/// A view cannot call a query instead (refused, "a view of one is not
+/// built yet"), so this is the read the call
+/// `it_matches_no_said_value_to_an_absent_answer_of_a_call` pins in a
+/// select stands for.
+#[dialog_common::test]
+async fn it_draws_no_row_its_read_says_a_value_of_that_is_absent() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(ACCOUNTS)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (account account:ann name: "ann" retired-at: "2026"))
+           (assert (account account:bob name: "bob"))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    for (year, lines) in [("1999", 0), ("2026", 1)] {
+        let text = format!(
+            "{ACCOUNTS}\n\
+             (query (account/then ?a is: ?row)\n  \
+               (account ?a name: ?n retired-at: \"{year}\")\n  \
+               (view ?row [:li ?n]))\n\
+             (select (account/then ?a is: ?row))"
+        );
+        let mut watched = live.watch(plan_of(&text)?, None)?;
+        let mut receiver = Receiver::new(&mut watched)?;
+        let shown = receiver.step(&mut watched, &notebook).await?;
+        assert_eq!(shown.lines().count(), lines, "{year}: {shown}");
+        assert!(!shown.contains("bob"), "{year}: {shown}");
+    }
+    Ok(())
+}
+
 /// An optional field that comes, goes and comes back between frames:
 /// the row stays, its hole filled, emptied and filled again, and a
 /// receiver given each frame holds what one given the snapshot holds.
