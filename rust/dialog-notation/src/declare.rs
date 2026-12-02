@@ -70,6 +70,9 @@ pub struct Line {
     /// and is `many`, since such a read takes every claim.
     /// None only where the line does not compile.
     pub cardinality: Option<String>,
+    /// `optional: true`: a read binds the field present or absent, and a
+    /// write may leave it out.
+    pub optional: bool,
     /// `in:`, the layer: a label's name, `control` for `:control`, or
     /// a variable as written, `?layer`.
     pub layer: Option<String>,
@@ -141,6 +144,7 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
             is,
             kind: operand.terms.get("as").cloned(),
             cardinality: keyword(operand.terms.get("cardinality")),
+            optional: false,
             layer: operand.terms.get("in").map(|layer| {
                 layer
                     .as_label()
@@ -178,6 +182,7 @@ fn lines_of(part: &Syntax, description: Option<String>) -> Result<Vec<Line>, Err
                 is: wrapped.inner.clone(),
                 kind: wrapped.cases.or(wrapped.kind.map(|(_, written)| written)),
                 cardinality,
+                optional: false,
                 layer: wrapped.layer.as_ref().map(|layer| {
                     crate::primitive::written_layer(layer)
                         .trim_start_matches(':')
