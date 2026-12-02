@@ -1277,15 +1277,15 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{Row, Syntax, fill};
-    use crate::parse;
+    use crate::{Error, parse};
 
     fn call(text: &str) -> Syntax {
         parse(text).unwrap().remove(0)
     }
 
     /// `fill` leaves out a term whose variable the row lacks only when
-    /// that variable is an optional column; any other unbound term stays
-    /// in the answer, unfilled, for the reader to see.
+    /// that variable is an optional column; any other unbound term is
+    /// refused, never handed on as an answer.
     #[test]
     fn it_leaves_out_only_an_optional_term_a_row_lacks() {
         let tree = call("(account/retired ?a is: ?r)");
@@ -1293,12 +1293,16 @@ mod tests {
         row.insert("a".into(), call("account:bob"));
         let optional = BTreeSet::from(["r".to_string()]);
         assert_eq!(
-            fill(&tree, &row, &optional).to_string(),
+            fill(&tree, &row, &optional).unwrap().to_string(),
             "(account/retired account:bob)"
         );
-        assert_eq!(
-            fill(&tree, &row, &BTreeSet::new()).to_string(),
-            "(account/retired account:bob is: ?r)"
-        );
+        assert!(matches!(
+            fill(&tree, &row, &BTreeSet::new()),
+            Err(Error::Refused(message)) if message.contains("?r")
+        ));
+        assert!(matches!(
+            fill(&call("(account/retired ?b is: ?r)"), &row, &optional),
+            Err(Error::Refused(message)) if message.contains("?b")
+        ));
     }
 }
