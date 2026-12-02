@@ -6,11 +6,12 @@
 use dialog_notation::view::mount::{Frame, Mount};
 use dialog_notation::view::places::Places;
 
-use super::{HtmlError, HtmlHost, HtmlMount, HtmlNode};
+use super::{HtmlError, HtmlHost, HtmlMount, HtmlNode, policy};
 
 /// A host that keeps a tree, each node's children in order, and writes
-/// it as HTML text: every text and attribute value escaped, events left
-/// out, since text holds no listener.
+/// it as HTML text: every text and attribute value escaped, a void
+/// element (`br`, `img`, `input`) with no end tag, and events left out,
+/// since text holds no listener.
 #[derive(Debug, Default)]
 pub struct StringHost {
     nodes: Vec<(HtmlNode, Vec<usize>)>,
@@ -44,6 +45,11 @@ impl StringHost {
                     into.push('"');
                 }
                 into.push('>');
+                // A void element has no end tag, and holds nothing: the
+                // policy refuses one written holding something.
+                if policy::void(tag) {
+                    return;
+                }
                 for child in children {
                     self.write(*child, into);
                 }

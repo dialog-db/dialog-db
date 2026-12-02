@@ -472,3 +472,76 @@ fn it_refuses_to_edit_a_node_the_page_took_out() -> Result<(), JsValue> {
     root.remove();
     Ok(())
 }
+
+/// The view of `source`'s `select`, and where each chain stands in it.
+fn places_of(source: &str) -> Result<Places, JsValue> {
+    let analysis = Analyzer::new()
+        .map_err(failed)?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(source).map_err(failed)?);
+    for tree in &analysis.analyzed {
+        if let [Step::View(found)] = compile_with(tree, &dialog_html::policies())
+            .map_err(failed)?
+            .as_slice()
+        {
+            return Places::of(found).map_err(failed);
+        }
+    }
+    Err(failed(format!("no view: {:?}", analysis.diagnostics)))
+}
+
+/// An empty element under the page's body, to mount on.
+fn mount_root() -> Result<(web_sys::Document, Element), JsValue> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("a document")?;
+    let root = document.create_element("div")?;
+    document.body().ok_or("a body")?.append_child(&root)?;
+    Ok((document, root))
+}
+
+/// A view drawn once as text, parsed by the page, is the tree a page
+/// draws of it: a void element, `br`, `img`, `input`, is written with no
+/// end tag, so the parse holds no second `br` and nothing out of place.
+#[wasm_bindgen_test]
+fn it_draws_once_as_text_the_tree_the_page_draws() -> Result<(), JsValue> {
+    const VOID: &str = r#"
+        (concept (note ?n text: ?text)
+          (xyz.note/text of: ?n is: ?text as: :text cardinality: :one))
+        (query (note/item ?n is: ?item)
+          (note ?n text: ?text)
+          (view ?item [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))
+        (select (note/item ?n is: ?item))"#;
+    let places = places_of(VOID)?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let note = places.get(&chain, 0).ok_or("the note")?.clone();
+    let frame = || {
+        vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![row(&note, "n1", "hi", vec![])],
+        })]
+    };
+    let text = dialog_html::render(places.clone(), frame()).map_err(failed)?;
+    let (document, root) = mount_root()?;
+    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    html.apply(&mount.apply(frame()).map_err(failed)?)
+        .map_err(failed)?;
+    let parsed = document.create_element("div")?;
+    parsed.set_inner_html(&text);
+    let p = parsed.query_selector("p")?.ok_or("the parsed p")?;
+    // Text, `br`, `img`, `input`, text: no `br` the end tag made.
+    let children = js_sys::Reflect::get(&p, &JsValue::from_str("childNodes"))?;
+    let count = js_sys::Reflect::get(&children, &JsValue::from_str("length"))?;
+    assert_eq!(count.as_f64(), Some(5.0), "{text}");
+    assert_eq!(parsed.child_element_count(), 1, "{text}");
+    assert_eq!(parsed.inner_html(), root.inner_html());
+    root.remove();
+    Ok(())
+}

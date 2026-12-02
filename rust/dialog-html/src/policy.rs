@@ -34,6 +34,12 @@ pub struct Html;
 impl Policy for Html {
     fn element(&self, tag: &str, tree: &Syntax) -> Result<(), Error> {
         if made(tag) {
+            if void(tag) && holds(tree) {
+                return Err(Error::Refused(format!(
+                    "{tree}: [:{tag} …] holds nothing: a page reads it with no end tag, so \
+                     what is written in it would stand after it"
+                )));
+            }
             return Ok(());
         }
         let said = format!(
@@ -247,6 +253,30 @@ fn made(tag: &str) -> bool {
     ELEMENTS.contains(&tag.as_str()) || custom
 }
 
+/// The elements a page parses with no end tag, which hold nothing.
+const VOID: [&str; 13] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+
+/// Whether `tag` names a void element: one written with no end tag,
+/// holding nothing.
+pub(crate) fn void(tag: &str) -> bool {
+    VOID.contains(&tag.trim().to_ascii_lowercase().as_str())
+}
+
+/// Whether an element's tree holds anything past its tag and its
+/// attributes.
+fn holds(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Tuple(items) => match items.get(1) {
+            Some(Syntax::Map(_)) => items.len() > 2,
+            _ => items.len() > 1,
+        },
+        _ => false,
+    }
+}
+
 /// The attributes whose value is a URL a browser follows or loads, older
 /// HTML's among them.
 const URLS: [&str; 19] = [
@@ -425,6 +455,27 @@ mod tests {
     /// A template read for the `ui` display under this policy.
     fn read(text: &str) -> Result<Node, Error> {
         template(&dialog_notation::parse(text)?.remove(0), UI, &policies())
+    }
+
+    /// A void element, which a page parses with no end tag, holds
+    /// nothing: one written holding something is refused, since the page's
+    /// parse of the text would not hold it where the DOM does.
+    #[test]
+    fn it_refuses_a_void_element_that_holds_something() {
+        for text in [
+            "[:br \"x\"]",
+            "[:img {:alt \"a\"} [:span]]",
+            "[:input ?title]",
+        ] {
+            let refused = read(text);
+            assert!(
+                matches!(&refused, Err(Error::Refused(said)) if said.contains("holds nothing")),
+                "{text}: {refused:?}"
+            );
+        }
+        for text in ["[:br]", "[:img {:alt \"a\"}]", "[:input {:value ?title}]"] {
+            assert!(read(text).is_ok(), "{text}");
+        }
     }
 
     /// An element a view does not make is refused saying so; only one

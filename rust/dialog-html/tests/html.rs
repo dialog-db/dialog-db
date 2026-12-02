@@ -448,3 +448,28 @@ async fn it_draws_a_view_once_as_a_page_draws_it() -> Result<()> {
     );
     Ok(())
 }
+
+/// The elements a page parses with no end tag, `br`, `img` and `input`,
+/// are written with none: `</br>` is read as a second `<br>`, and an end
+/// tag of the others is a parse error. A browser's parse of the text is
+/// checked in `tests/browser.rs`.
+#[dialog_common::test]
+async fn it_writes_a_void_element_with_no_end_tag() -> Result<()> {
+    const VOID: &str = r#"
+        (concept (note ?n text: ?text)
+          (xyz.note/text of: ?n is: ?text as: :text cardinality: :one))
+        (query (note/item ?n is: ?item)
+          (note ?n text: ?text)
+          (view ?item [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(VOID)?).await?;
+    write(&mut notebook, r#"(assert (note note:1 text: "hi"))"#).await?;
+    let plan = plan_of(VOID, "(select (note/item ?n is: ?item))")?;
+    let live = Live::new(notebook.branch.clone());
+    let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        r#"<p>hi<br><img src="/a.png" alt="hi"><input value="hi">end</p>"#
+    );
+    Ok(())
+}
