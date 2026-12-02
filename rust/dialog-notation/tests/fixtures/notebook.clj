@@ -50,7 +50,7 @@
 ; A notebook's block sequence, as standalone entries.
 (concept (notebook/blocks ?n key: ?k block: ?b)
   ; The notebook's blocks, in document order.
-  (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
+  (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
 
 ; Where a block sits, whatever the source of that position: a block already
 ; in the sequence, a block whose position this commit derives, and the
