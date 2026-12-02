@@ -12,6 +12,7 @@ use dialog_effects::blob::BlobError;
 use dialog_effects::memory::{Current, MemoryError, Version};
 use dialog_effects::peer::PeerError as ContactError;
 use dialog_effects::storage::StorageError;
+use dialog_query::error::FieldTypeError;
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_storage::DialogStorageError;
 use std::io;
@@ -605,6 +606,21 @@ pub enum CommitError {
     /// Evaluating or loading an inductive rule during commit failed.
     #[error("Commit-time induction failed: {0}")]
     Induction(String),
+
+    /// A rule's head wrote an entry of a keyed collection under a key
+    /// that is not one of that collection's: no name for a dictionary,
+    /// no position for a sequence
+    /// ([`FieldTypeError::KeyShape`]).
+    #[error("the rule {rule} files an entry under a key its collection cannot hold: {error}")]
+    Key {
+        /// The rule's identity ([`InductiveRule::this`](dialog_query::rule::InductiveRule::this)).
+        /// A stored rule runs in its canonical spelling, which keeps none
+        /// of its author's field names; the collection's domain, in
+        /// `error`, says which field it was.
+        rule: Entity,
+        /// Why the key is not the collection's.
+        error: FieldTypeError,
+    },
 
     /// A write succeeding a claim under cardinality one could not
     /// read the claims of its cell to elect the one it succeeds.

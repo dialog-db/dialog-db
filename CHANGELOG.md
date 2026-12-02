@@ -1169,6 +1169,27 @@ Why: #858 ranks `max` and `min` over a listed type by the listing and
 deprecates `top`; the notation does not keep a spelling the engine is
 taking away.
 
+### A rule that files an entry under a key its collection cannot hold is refused with `CommitError::Key`
+
+[#955](https://github.com/dialog-db/dialog-db/pull/955).
+
+An inductive rule whose head writes an entry of a keyed collection under
+a key of the wrong shape (an uppercase name into a dictionary, a
+lowercase name or text that is no base62 position into a sequence) was
+refused with `CommitError::Induction`, a message. It is now refused with
+`CommitError::Key { rule, error }`: `rule` is the rule's identity, and
+`error` is the `FieldTypeError::KeyShape` naming the collection's domain,
+the key and the collection's kind. The commit still writes nothing.
+
+What this changes for you:
+
+- New variant `CommitError::Key`. Matching `CommitError` exhaustively
+  needs the new arm, and a caller that matched `CommitError::Induction`
+  for this refusal matches `CommitError::Key`.
+
+Why: a caller can tell a key it should fix from an induction that
+failed, without reading a message.
+
 ### The greatest keys of a collection are read from its end
 
 [#954](https://github.com/dialog-db/dialog-db/pull/954).
@@ -3640,7 +3661,6 @@ dropping that scope.
   to run.
 - Nothing stored or synced changes.
 
-
 ### A stored rule that reads a collection entry with its key and value blank reads back
 
 [#835](https://github.com/dialog-db/dialog-db/pull/835), reported in
@@ -3668,7 +3688,6 @@ form of an entry, so a rule that compiled had a body nothing could read.
 - Nothing is rewritten and no rule's bytes or identity change: bodies an
   earlier release stored with `{}` already hold what this one reads.
   An earlier release cannot read such a body, as it could not before.
-
 
 ### A read that names a derived value no longer fails with an unbound variable
 
