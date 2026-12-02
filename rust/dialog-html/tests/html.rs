@@ -72,7 +72,9 @@ impl Page {
             } => {
                 let attributes: String = attributes
                     .iter()
-                    .map(|(name, value)| format!(" {name}=\"{value}\""))
+                    .filter_map(|(name, value)| {
+                        value.as_ref().map(|value| format!(" {name}=\"{value}\""))
+                    })
                     .collect();
                 let inner: String = children.iter().map(|child| self.html(*child)).collect();
                 format!("<{tag}{attributes}>{inner}</{tag}>")
@@ -470,6 +472,40 @@ async fn it_writes_a_void_element_with_no_end_tag() -> Result<()> {
     assert_eq!(
         dialog_html::render(places, frame)?,
         r#"<p>hi<br><img src="/a.png" alt="hi"><input value="hi">end</p>"#
+    );
+    Ok(())
+}
+
+/// An attribute a variable writes whole stands as its value says: `true`
+/// present with no value, as `:draft true` is, and `false`, or no value,
+/// not there, as an attribute a template leaves out is. `checked="false"`
+/// would be taken as checked.
+#[dialog_common::test]
+async fn it_leaves_out_an_attribute_whose_value_is_false() -> Result<()> {
+    const DONE: &str = r#"
+        (concept (todo ?t title: ?title done: ?done)
+          (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one)
+          (xyz.todo/done of: ?t is: ?done as: :boolean cardinality: :one))
+        (query (todo/item ?t is: ?item)
+          (todo ?t title: ?title done: ?done)
+          (view ?item [:input {:type "checkbox" :checked ?done :title ?title}]))"#;
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(DONE)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (todo todo:1 title: "Buy milk" done: false))
+           (assert (todo todo:2 title: "Call mum" done: true))"#,
+    )
+    .await?;
+    let plan = plan_of(DONE, "(select (todo/item ?t is: ?item))")?;
+    let live = Live::new(notebook.branch.clone());
+    let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        concat!(
+            r#"<input type="checkbox" title="Buy milk">"#,
+            r#"<input type="checkbox" checked="" title="Call mum">"#
+        )
     );
     Ok(())
 }

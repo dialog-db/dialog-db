@@ -545,3 +545,92 @@ fn it_draws_once_as_text_the_tree_the_page_draws() -> Result<(), JsValue> {
     root.remove();
     Ok(())
 }
+
+/// A box the view ticks, unticks and ticks again follows it, its
+/// `checked` attribute there or not and what the page shows with it:
+/// on a box no one touched, whose attribute drives it, and on one someone
+/// ticked, whose attribute no longer does.
+#[wasm_bindgen_test]
+fn it_ticks_and_unticks_a_box_as_the_view_says() -> Result<(), JsValue> {
+    for touched in [false, true] {
+        ticked(touched)?;
+    }
+    Ok(())
+}
+
+fn ticked(touched: bool) -> Result<(), JsValue> {
+    const DONE: &str = r#"
+        (concept (todo ?t done: ?done)
+          (xyz.todo/done of: ?t is: ?done as: :boolean cardinality: :one))
+        (query (todo/item ?t is: ?item)
+          (todo ?t done: ?done)
+          (view ?item [:input {:type "checkbox" :checked ?done}]))
+        (select (todo/item ?t is: ?item))"#;
+    let places = places_of(DONE)?;
+    let [chain] = places.chains() else {
+        return Err(failed(format!("one chain: {:?}", places.chains())));
+    };
+    let chain = chain.id.clone();
+    let item = places.get(&chain, 0).ok_or("the item")?.clone();
+    let done = |value: bool| -> Holes {
+        item.holes
+            .iter()
+            .map(|hole| (hole.field.clone(), Some(Value::Boolean(value))))
+            .collect()
+    };
+    let (_, root) = mount_root()?;
+    let host = BrowserHost::new(root.clone(), |_: &Element, _| Ok(())).map_err(failed)?;
+    let mut html = HtmlMount::new(host, places.clone()).map_err(failed)?;
+    let mut mount = Mount::new(places.chains().to_vec()).map_err(failed)?;
+    let edits = mount
+        .apply(vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![LevelRow {
+                key: key("milk"),
+                holes: done(true),
+                children: vec![],
+            }],
+        })])
+        .map_err(failed)?;
+    html.apply(&edits).map_err(failed)?;
+    let input: HtmlInputElement = root.query_selector("input")?.ok_or("the box")?.dyn_into()?;
+    assert!(input.checked(), "ticked (touched: {touched})");
+    if touched {
+        // Unticked and ticked again by hand: its attribute no longer
+        // drives it.
+        input.click();
+        input.click();
+        assert!(input.checked());
+    }
+    for (generation, value) in [(0, false), (1, true)] {
+        let edits = mount
+            .apply(vec![Broadcast::Batch(LevelBatch {
+                chain: chain.clone(),
+                from: generation,
+                to: generation + 1,
+                from_lineage: None,
+                lineage: None,
+                changes: vec![LevelChange::Changed {
+                    parents: vec![],
+                    key: key("milk"),
+                    holes: done(value),
+                }],
+            })])
+            .map_err(failed)?;
+        html.apply(&edits).map_err(failed)?;
+        assert_eq!(
+            input.checked(),
+            value,
+            "shown as the view says (touched: {touched})"
+        );
+        assert_eq!(
+            input.has_attribute("checked"),
+            value,
+            "its attribute there or not (touched: {touched})"
+        );
+    }
+    root.remove();
+    Ok(())
+}

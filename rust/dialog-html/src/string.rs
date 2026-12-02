@@ -38,6 +38,9 @@ impl StringHost {
                 into.push('<');
                 into.push_str(tag);
                 for (name, value) in attributes {
+                    let Some(value) = value else {
+                        continue;
+                    };
                     into.push(' ');
                     into.push_str(name);
                     into.push_str("=\"");

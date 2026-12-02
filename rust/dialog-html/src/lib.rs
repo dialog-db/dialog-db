@@ -35,6 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dialog_corpus::Value;
 use dialog_notation::view::mount::{Edit, Holes, Path, Step};
 use dialog_notation::view::places::{Lands, Places, Repeat};
 use dialog_notation::view::policy::UI;
@@ -63,8 +64,10 @@ pub enum HtmlNode {
     Element {
         /// HTML tag name.
         tag: String,
-        /// HTML attributes.
-        attributes: Vec<(String, String)>,
+        /// HTML attributes, each by its name: its value, or `None` where
+        /// the view says it is not there, a variable written whole being
+        /// `false` or having no value.
+        attributes: Vec<(String, Option<String>)>,
         /// Notation command bindings on the element.
         events: Vec<Posted>,
     },
@@ -135,9 +138,9 @@ pub trait HtmlHost {
     fn create(&mut self, value: HtmlNode) -> Result<Self::Node, HtmlError>;
     /// Change local content without replacing the node or its children.
     /// `value` lists the same attribute names as the node's `create`, a
-    /// template's names being fixed: set each, and remove none, since
-    /// an attribute not listed was set by the element or the page and is
-    /// theirs.
+    /// template's names being fixed: set each that has a value, remove
+    /// each that has none, and touch no other, since an attribute not
+    /// listed was set by the element or the page and is theirs.
     fn set(&mut self, node: &Self::Node, value: HtmlNode) -> Result<(), HtmlError>;
     /// Insert or move a handle. A missing parent denotes the mount root.
     fn place(
@@ -223,6 +226,14 @@ fn component(text: &str) -> String {
 /// attribute that takes a URL is percent-encoded as one component of it
 /// ([`component`]): the policy took the URL for its fixed start, and the
 /// value must not move what that start settled.
+///
+/// An attribute a variable writes whole stands as its value says, as a
+/// constant does (`:draft true`): `true` present with no value, `false`
+/// or no value not there, since a page takes `checked="false"` as
+/// checked. An attribute is boolean by the value it is given, not by its
+/// name, so `:aria-expanded ?open` is left out where `?open` is false; a
+/// view that wants the text `false` writes it as a part,
+/// `:aria-expanded ["" ?open]`.
 fn local(element: &Element, holes: &Holes) -> HtmlNode {
     let pieces = |name: &str, pieces: &[Piece]| {
         let url = policy::takes_url(name);
@@ -243,11 +254,15 @@ fn local(element: &Element, holes: &Holes) -> HtmlNode {
             .iter()
             .map(|(name, attribute)| {
                 let value = match attribute {
-                    Attribute::Text(text) => text.clone(),
-                    Attribute::Value(value) => value.to_string(),
-                    Attribute::Variable(field) => shown(holes, field),
-                    Attribute::Parts(parts) => pieces(name, parts),
-                    Attribute::Present => String::new(),
+                    Attribute::Text(text) => Some(text.clone()),
+                    Attribute::Value(value) => Some(value.to_string()),
+                    Attribute::Variable(field) => match holes.get(field).cloned().flatten() {
+                        None | Some(Value::Boolean(false)) => None,
+                        Some(Value::Boolean(true)) => Some(String::new()),
+                        Some(value) => Some(shown_as(&value)),
+                    },
+                    Attribute::Parts(parts) => Some(pieces(name, parts)),
+                    Attribute::Present => Some(String::new()),
                 };
                 (name.clone(), value)
             })

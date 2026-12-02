@@ -275,9 +275,28 @@ What this changes for you:
   text through `HtmlMount` and a `StringHost`: the policy and the URL
   encoding a page gets. Nothing is laid on the branch, and nothing of it
   stands after.
-- **A Set removes no attribute.** The view's attribute names are its
-  template's, the same at every Set; one the element or the page set on
+- **An attribute a variable writes whole stands as its value says**:
+  `true` present with no value, as `:draft true` is; `false`, or no
+  value, not there. `:checked ?done` with `?done` false was drawn
+  `checked="false"`, which a page takes as checked. An attribute is
+  boolean by its value, not its name: `:aria-expanded ?open` is left out
+  where `?open` is false, and a view that wants the text writes it as a
+  part, `:aria-expanded ["" ?open]`. An attribute a variable writes with
+  no value is left out too, where it was written empty.
+  - `HtmlNode::Element`'s `attributes` is `Vec<(String, Option<String>)>`:
+    `None` is an attribute not there.
+- **A Set removes only an attribute the view says is not there.** The
+  view's attribute names are its template's, the same at every Set; one
+  given no value is removed, and one the element or the page set on
   itself (a custom element's `class`) is theirs and stays.
+- **The wire contract is version 2** (`wire::VERSION`): an attribute not
+  there crosses as `null`, left out by a `Create` and removed by a `Set`,
+  and an applier sets the `checked` and `selected` properties as
+  `BrowserHost` does. An applier of version 1 refuses a version 2 stream.
+- **A void element is written with no end tag** by `StringHost`
+  (`render`): `<br>`, not `<br></br>`, which a page parses as two. A
+  void element written holding something, `[:br "x"]`, is refused where
+  the view is defined.
 - **An edit of a node the page took out is refused**, as
   `HtmlError::Detached`: an element that replaced what it held moved the
   mount's nodes out of the page, and the edit would go to a node no one
@@ -287,9 +306,10 @@ What this changes for you:
   policy (`Unchecked`), the page refusing an operation (`Dom`), a host
   asked what it cannot do (`Host`). `HtmlHost`'s methods return it.
 - **A `value` the view sets reaches what an input or a text area
-  shows**, and a `checked` whether an input is ticked, through the
-  property as well as the attribute, unless the control has the focus:
-  what someone is typing stays until they leave it.
+  shows**, its `checked` whether an input is ticked, there or not, and
+  its `selected` whether an option is chosen, through the property as
+  well as the attribute, unless the control (or an option's select) has
+  the focus: what someone is typing stays until they leave it.
 - **An attribute's name is taken by its shape** (`Html`'s policy):
   lowercase letters and digits joined by single hyphens; no segment
   starting `on`; a hyphenated name only `data-…`, `aria-…` or

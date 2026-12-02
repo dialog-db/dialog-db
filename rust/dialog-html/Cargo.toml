@@ -10,13 +10,15 @@ license.workspace = true
 # What a renderer takes of the notation: the mount, the places and the
 # checked template tree, with no repository.
 dialog-notation = { path = "../dialog-notation", default-features = false, features = ["markup"] }
+# A hole's value, read for whether an attribute is there.
+dialog-corpus = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
-web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "Node", "Text"] }
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlOptionElement", "HtmlTextAreaElement", "Node", "Text"] }
 
 [features]
 # A host that says its operations as serializable ops, for a page that
@@ -27,7 +29,6 @@ wire = ["dep:serde", "dialog-notation/serde"]
 serde_json = { workspace = true }
 # The tests draw views a real branch keeps, through the notation's driver.
 dialog-notation = { path = "../dialog-notation", features = ["inspect"] }
-dialog-corpus = { workspace = true }
 dialog-common = { workspace = true, features = ["helpers"] }
 dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-storage = { workspace = true }

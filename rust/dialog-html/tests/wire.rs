@@ -60,7 +60,9 @@ impl Page {
             } => {
                 let attributes: String = attributes
                     .iter()
-                    .map(|(name, value)| format!(" {name}=\"{value}\""))
+                    .filter_map(|(name, value)| {
+                        value.as_ref().map(|value| format!(" {name}=\"{value}\""))
+                    })
                     .collect();
                 let inner: String = children.iter().map(|child| self.html(*child)).collect();
                 format!("<{tag}{attributes}>{inner}</{tag}>")
@@ -325,4 +327,86 @@ fn count(page: &Page, nodes: &[usize]) -> usize {
         .iter()
         .map(|node| 1 + count(page, &page.nodes[*node].1))
         .sum()
+}
+
+/// An attribute the view says is not there crosses as no value, `null`,
+/// and the page's `Set` takes it off: a box ticked, then not.
+#[dialog_common::test]
+fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
+    const DONE: &str = r#"
+        (concept (todo ?t done: ?done)
+          (xyz.todo/done of: ?t is: ?done as: :boolean cardinality: :one))
+        (query (todo/item ?t is: ?item)
+          (todo ?t done: ?done)
+          (view ?item [:input {:type "checkbox" :checked ?done}]))
+        (select (todo/item ?t is: ?item))"#;
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(DONE)?);
+    let mut found = None;
+    for tree in &analysis.analyzed {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
+            found = Some((**plan).clone());
+        }
+    }
+    let places = Places::of(&found.ok_or_else(|| anyhow::anyhow!("no view"))?)?;
+    let [chain] = places.chains() else {
+        anyhow::bail!("one chain: {:?}", places.chains());
+    };
+    let chain = chain.id.clone();
+    let item = places
+        .get(&chain, 0)
+        .ok_or_else(|| anyhow::anyhow!("item"))?
+        .clone();
+    let done = |value: bool| -> Holes {
+        item.holes
+            .iter()
+            .map(|hole| (hole.field.clone(), Some(Value::Boolean(value))))
+            .collect()
+    };
+    let frames: Vec<Frame> = vec![
+        vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![LevelRow {
+                key: key("milk"),
+                holes: done(true),
+                children: vec![],
+            }],
+        })],
+        vec![Broadcast::Batch(LevelBatch {
+            chain: chain.clone(),
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Changed {
+                parents: vec![],
+                key: key("milk"),
+                holes: done(false),
+            }],
+        })],
+    ];
+    let mut mount = Mount::new(places.chains().to_vec())?;
+    let mut wired = HtmlMount::new(WireHost::new(), places)?;
+    let mut applier = Applier::default();
+    let mut shown = Vec::new();
+    let mut sent = Vec::new();
+    for frame in frames {
+        wired.apply(&mount.apply(frame)?)?;
+        let json = serde_json::to_string(&wired_ops(&mut wired))?;
+        applier.apply(&serde_json::from_str::<Vec<WireOp>>(&json)?)?;
+        shown.push(applier.page.render());
+        sent.push(json);
+    }
+    assert_eq!(
+        shown,
+        [
+            r#"<input type="checkbox" checked=""></input>"#,
+            r#"<input type="checkbox"></input>"#
+        ]
+    );
+    assert!(sent[1].contains(r#"["checked",null]"#), "{}", sent[1]);
+    Ok(())
 }

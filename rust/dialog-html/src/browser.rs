@@ -1,5 +1,7 @@
 use wasm_bindgen::{JsCast as _, JsValue};
-use web_sys::{Document, Element, HtmlElement, HtmlInputElement, HtmlTextAreaElement, Node};
+use web_sys::{
+    Document, Element, HtmlElement, HtmlInputElement, HtmlOptionElement, HtmlTextAreaElement, Node,
+};
 
 use super::{HtmlError, HtmlHost, HtmlNode, Posted};
 
@@ -34,7 +36,9 @@ pub struct BrowserHost<F> {
     events: F,
     /// Whether a move uses `moveBefore` where the page has it.
     move_in_place: bool,
-    /// The nodes made and not yet under the root: a row being built.
+    /// The nodes made and not yet under the root: a row being built, and
+    /// until the next node is placed under the root, what a draw that
+    /// failed made.
     fresh: Vec<Node>,
 }
 
@@ -135,39 +139,50 @@ impl<F> BrowserHost<F> {
     /// What a person sees of a form control follows the view, as its
     /// attribute does, but for the control they are in. Once someone has
     /// typed into an input, its `value` attribute no longer drives what
-    /// it shows, nor `checked` whether it is ticked: the property does.
-    /// So a `value` the view writes sets the property of an input or a
-    /// text area too, and a `checked` it writes ticks an input, unless the
-    /// control has the focus: what someone is typing or
+    /// it shows; once they have ticked it, nor `checked` whether it is
+    /// ticked; once they have chosen in a select, nor an option's
+    /// `selected` whether it is chosen: the property does. So the view's
+    /// `value` sets the property of an input or a text area too, its
+    /// `checked` an input's, there or not, and its `selected` an option's,
+    /// unless the control has the focus: what someone is typing or
     /// ticking now is theirs until they leave it, and the attribute keeps
-    /// the view's value meanwhile.
-    fn live(&self, element: &Element, attributes: &[(String, String)]) {
-        let focused = self
-            .document
-            .active_element()
-            .is_some_and(|active| active.is_same_node(Some(element)));
+    /// the view's value meanwhile. `disabled` needs no property: its
+    /// attribute is what the page reads.
+    fn live(&self, element: &Element, attributes: &[(String, Option<String>)]) {
+        // The control focused, or the select its option is in. With
+        // nothing focused, the page's body is, which holds every node.
+        let focused = self.document.active_element().is_some_and(|active| {
+            active.is_same_node(Some(element))
+                || (active.local_name() == "select" && active.contains(Some(element)))
+        });
         if focused {
             return;
         }
-        let value = attributes
-            .iter()
-            .find(|(name, _)| name == "value")
-            .map(|(_, value)| value.as_str());
-        let checked = attributes.iter().any(|(name, _)| name == "checked");
+        let given = |name: &str| {
+            attributes
+                .iter()
+                .find(|(held, _)| held == name)
+                .map(|(_, value)| value.as_deref())
+        };
         if let Some(input) = element.dyn_ref::<HtmlInputElement>() {
-            if let Some(value) = value
+            if let Some(Some(value)) = given("value")
                 && input.value() != value
             {
                 input.set_value(value);
             }
-            if checked {
-                input.set_checked(true);
+            if let Some(checked) = given("checked") {
+                input.set_checked(checked.is_some());
             }
-        } else if let Some(area) = element.dyn_ref::<HtmlTextAreaElement>()
-            && let Some(value) = value
-            && area.value() != value
+        } else if let Some(area) = element.dyn_ref::<HtmlTextAreaElement>() {
+            if let Some(Some(value)) = given("value")
+                && area.value() != value
+            {
+                area.set_value(value);
+            }
+        } else if let Some(option) = element.dyn_ref::<HtmlOptionElement>()
+            && let Some(selected) = given("selected")
         {
-            area.set_value(value);
+            option.set_selected(selected.is_some());
         }
     }
 }
@@ -223,13 +238,23 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>> HtmlHost for Brow
                 if !element.local_name().eq_ignore_ascii_case(&tag) {
                     return Err(HtmlError::Host("change an element's tag".into()));
                 }
-                // Only what the view writes is set. An attribute the
-                // element or the page set on itself is theirs, and stays:
-                // the view's attributes are the template's, the same names
-                // at every Set, so none of its own is ever to be removed.
+                // Only what the view writes is set, or removed where its
+                // value says it is not there. An attribute the element or
+                // the page set on itself is theirs, and stays: the view's
+                // attributes are the template's, the same names at every
+                // Set, and no other name is touched.
                 for (key, value) in &attributes {
-                    if element.get_attribute(key).as_deref() != Some(value.as_str()) {
-                        element.set_attribute(key, value).map_err(dom)?;
+                    match value {
+                        Some(value) => {
+                            if element.get_attribute(key).as_deref() != Some(value.as_str()) {
+                                element.set_attribute(key, value).map_err(dom)?;
+                            }
+                        }
+                        None => {
+                            if element.has_attribute(key) {
+                                element.remove_attribute(key).map_err(dom)?;
+                            }
+                        }
                     }
                 }
                 self.live(element, &attributes);
@@ -248,11 +273,15 @@ impl<F: FnMut(&Element, Vec<Posted>) -> Result<(), HtmlError>> HtmlHost for Brow
         if let Some(parent) = parent {
             self.held(parent)?;
         }
-        let placed = self.place_in(node, parent.unwrap_or(self.root.as_ref()), before);
-        // What is under the root now is no longer being built.
-        let root = self.root.clone();
-        self.fresh.retain(|made| !root.contains(Some(made)));
-        placed
+        self.place_in(node, parent.unwrap_or(self.root.as_ref()), before)?;
+        // A row is built under its own node, which is placed under the
+        // root last: once a node is under the root, no row is being
+        // built, and a node made and not under it is one a failed draw
+        // left. None is held.
+        if self.root.contains(Some(node)) {
+            self.fresh.clear();
+        }
+        Ok(())
     }
 
     fn remove(&mut self, node: &Node) -> Result<(), HtmlError> {

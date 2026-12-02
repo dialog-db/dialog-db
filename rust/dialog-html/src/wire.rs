@@ -17,14 +17,22 @@
 //!   root.
 //! - **`Create { id, node }`**: make a detached node under `id`. A text
 //!   node's text is set as text; an element is made by its tag, each
-//!   attribute set with `setAttribute`, never written as markup, and each
-//!   of its `events` attached as below.
+//!   attribute with a value set with `setAttribute`, never written as
+//!   markup, one with none (`null`) left out, and each of its `events`
+//!   attached as below.
 //! - **`Set { id, node }`**: give the node `id` new content: a text its
-//!   text; an element each of its attributes, set, and its events, the
-//!   listeners it had taken off first. It lists the attribute names its
-//!   `Create` did; remove no attribute, since one not listed was set by
-//!   the element or the page and is theirs. Its tag never changes, and its
-//!   children are not touched.
+//!   text; an element each of its attributes, set where it has a value
+//!   and removed where it has none, and its events, the listeners it had
+//!   taken off first. It lists the attribute names its `Create` did;
+//!   touch no other, since one not listed was set by the element or the
+//!   page and is theirs. Its tag never changes, and its children are not
+//!   touched.
+//! - Of a form control that is not focused, nor in a focused one: the
+//!   `value` property of an input or a text area is set to its `value`,
+//!   an input's `checked` property to whether `checked` has a value, and
+//!   an option's `selected` property to whether `selected` has one,
+//!   since once someone has typed, ticked or chosen, the attribute no
+//!   longer drives what they see.
 //! - **`Place { id, parent, before }`**: put the node `id` under
 //!   `parent`, or under the mount root where it is `None`, before the
 //!   node `before`, or last where it is `None`. A node already placed is
@@ -52,8 +60,9 @@ use serde::{Deserialize, Serialize};
 use super::{HtmlError, HtmlHost, HtmlNode};
 
 /// The version of the contract a stream is in: what [`WireOp::Begin`]
-/// names.
-pub const VERSION: u32 = 1;
+/// names. Version 2 gives an attribute no value where it is not there,
+/// to be removed by a `Set`.
+pub const VERSION: u32 = 2;
 
 /// One thing a page does to its tree: see the module docs for each.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
