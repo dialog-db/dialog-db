@@ -299,3 +299,107 @@ async fn under_unless_an_optional_field_bound_once_tests_the_concept_without_it(
     }
     Ok(())
 }
+
+/// A rule concluding `probe.view/card`, a record of a person's name and
+/// their optional `retired-at`, built in its body:
+/// `card == {name: ?name, retired: ?retired}`.
+fn card_rule() -> DeductiveRule {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "card": { "the": "probe.view/card", "cardinality": "many" } } },
+        "when": [
+            {
+                "assert": { "with": {
+                    "name": { "the": "probe/name", "as": "text:" },
+                    "retired-at": { "the": "probe/retired-at", "as": "text:", "optional": true }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "name": { "?": { "name": "name" } },
+                    "retired-at": { "?": { "name": "retired" } }
+                }
+            },
+            {
+                "assert": "==",
+                "where": {
+                    "this": { "match": { "map": [
+                        [{ "text:": "name" }, { "?": { "name": "name" } }],
+                        [{ "text:": "retired" }, { "?": { "name": "retired" } }]
+                    ] } },
+                    "is": { "?": { "name": "card" } }
+                }
+            }
+        ]
+    }))
+    .expect("a rule descriptor");
+    descriptor.compile().expect("the rule compiles")
+}
+
+/// The cards `rule` concludes, over a branch where alice retired in 2026
+/// and bob has not, and carol has two names, one of which retired.
+async fn cards(rule: DeductiveRule) -> anyhow::Result<Vec<Value>> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let alice = Entity::new()?;
+    let bob = Entity::new()?;
+    branch
+        .transaction()
+        .assert(the!("probe/name").of(alice.clone()).is("alice".to_string()))
+        .assert(the!("probe/retired-at").of(alice).is("2026".to_string()))
+        .assert(the!("probe/name").of(bob).is("bob".to_string()))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let mut registry = RuleRegistry::new();
+    registry.register(rule)?;
+    let source = TestEnv::new(&branch, &operator, registry);
+    let head: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "card": { "the": "probe.view/card", "cardinality": "many" } }
+    }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("card".into(), Term::var("card"));
+    let rows = ConceptQuery {
+        terms,
+        predicate: head,
+    }
+    .evaluate(Match::new().seed(), &source)
+    .try_vec()
+    .await?;
+    let mut cards = Vec::new();
+    for row in rows {
+        cards.push(row.lookup(&Term::<Any>::var("card"))?.content()?);
+    }
+    cards.sort_by_key(|card| format!("{card:?}"));
+    Ok(cards)
+}
+
+fn card(entries: &[(&str, &str)]) -> Value {
+    crate::corpus::Composite::map(
+        entries
+            .iter()
+            .map(|(key, value)| (Value::String((*key).into()), Value::String((*value).into()))),
+    )
+    .expect("a map")
+    .into()
+}
+
+/// A rule builds a record of an optional field: an entity without the
+/// field concludes a record that does not hold it, as tonk omits a
+/// missing optional field, and one with it a record that does. The two
+/// are two values, neither superseding the other. Read back from its
+/// stored body, the rule concludes the same.
+#[dialog_common::test]
+async fn a_rule_builds_a_record_without_an_absent_optional_field() -> anyhow::Result<()> {
+    let compiled = card_rule();
+    let decoded = DeductiveRule::decode(&compiled.encode()).map_err(anyhow::Error::msg)?;
+    let mut expected = vec![
+        card(&[("name", "alice"), ("retired", "2026")]),
+        card(&[("name", "bob")]),
+    ];
+    expected.sort_by_key(|card| format!("{card:?}"));
+    assert_eq!(cards(compiled).await?, expected, "as compiled");
+    assert_eq!(cards(decoded).await?, expected, "as read back");
+    Ok(())
+}
