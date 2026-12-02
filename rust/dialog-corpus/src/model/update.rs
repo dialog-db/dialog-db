@@ -1390,6 +1390,44 @@ mod tests {
         );
     }
 
+    /// A listed-domain violation is validation metadata held only by the
+    /// in-memory batch. `Changes::serialize` deliberately emits only facts,
+    /// assets and layers, so the marker reaches neither storage nor the wire.
+    #[dialog_common::test]
+    fn it_drops_an_unlisted_value_marker_at_the_serialization_boundary() {
+        let mut changes = Changes::new();
+        changes.associate(
+            name_attr(),
+            alice(),
+            Value::String("Alice".into()),
+            crate::Cardinality::Many,
+        );
+        changes.value_not_listed(
+            None,
+            name_attr(),
+            alice(),
+            Value::String("forbidden".into()),
+            vec![Value::String("allowed".into())],
+        );
+        assert!(
+            changes.unlisted().is_some(),
+            "the live batch holds the marker"
+        );
+
+        let json = serde_json::to_string(&changes).expect("encode changes as json");
+        assert!(
+            !json.contains("forbidden") && !json.contains("allowed"),
+            "the json wire shape omits the marker: {json}"
+        );
+        let decoded_json: Changes = serde_json::from_str(&json).expect("decode changes from json");
+        assert!(decoded_json.unlisted().is_none());
+
+        let bytes = serde_ipld_dagcbor::to_vec(&changes).expect("encode changes as dag-cbor");
+        let decoded_cbor: Changes =
+            serde_ipld_dagcbor::from_slice(&bytes).expect("decode changes from dag-cbor");
+        assert!(decoded_cbor.unlisted().is_none());
+    }
+
     /// A batch carried as bytes writes the values it was given: an
     /// integer stays an integer, text shaped like a URI stays text, and a
     /// symbol stays a symbol.

@@ -737,7 +737,8 @@ async fn it_reads_the_same_claim_under_top_and_min() -> anyhow::Result<()> {
 /// `max` and `min` as under `top`, and a cell holding no listed value
 /// reads its newest claim." A task claiming `urgent` beside `low` reads
 /// `low` under all three; a task claiming only unlisted values reads
-/// the one claimed last.
+/// the one claimed last. These are raw relation writes: a write through a
+/// listed descriptor is refused before it reaches this read path.
 #[dialog_common::test]
 async fn it_ranks_an_unlisted_value_below_every_listed_one() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
