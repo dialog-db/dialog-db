@@ -44,6 +44,10 @@
 //! checked as a name and an entity parsed as an entity, and neither is
 //! read as source.
 //!
+//! Each connect parses and analyzes the whole library's text again
+//! ([`Library`]): a cost that must go before more than a handful of
+//! elements mount, by compiling a library once and asking it by name.
+//!
 //! Each element is a subscription of its own. That fits a view that
 //! stands once on a page; a view chosen per row of a list takes the
 //! union of definitions told apart by a head constant instead.
@@ -180,6 +184,11 @@ impl Library {
 /// `-` or `.`, starting with a letter. Anything else, a space or a
 /// paren among them, is refused, so a name is never read as more
 /// notation than a name.
+///
+/// This is narrower than a name the notation takes, which may hold an
+/// uppercase letter, `_`, `*` or any other character but a space, a `?`
+/// and a misplaced `/`. No view of the notation's fixtures, the tonk
+/// port's included, has a name this refuses.
 fn name(text: &str) -> Result<&str, ElementError> {
     let worded = text.split(['/', '-', '.']).all(|word| {
         !word.is_empty()
@@ -197,8 +206,9 @@ fn name(text: &str) -> Result<&str, ElementError> {
 /// A view kept on a branch and drawn under one element.
 struct Mounted<H: HtmlHost> {
     watched: Watched,
-    /// Lives exactly as long as `watched`: what
-    /// [`ViewElement::subscription`] hands a weak handle to.
+    /// Dropped with this struct, and so with `watched`: what
+    /// [`ViewElement::subscription`] hands a weak handle to. It is a
+    /// token beside the subscription, not inside it.
     alive: Arc<()>,
     mount: Mount,
     html: HtmlMount<H>,
@@ -267,9 +277,17 @@ impl<H: HtmlHost> ViewElement<H> {
         })
     }
 
-    /// A handle that lives exactly as long as the subscription the
-    /// element holds, `None` while it waits: a test that disconnect drops
-    /// it, and that nothing keeps it after.
+    /// A handle on a token the element holds beside its subscription,
+    /// `None` while it waits. The token is dropped with the struct that
+    /// owns the subscription, so a test that it is gone after
+    /// [`disconnect`](Self::disconnect) proves the element let go of
+    /// what it held.
+    ///
+    /// It does not prove that the subscription released what it held on
+    /// the branch: the token sits beside the subscription, not inside
+    /// what `Live::watch` returns. A level subscription is pulled and
+    /// registers nothing on the branch; what the patch path lays there is
+    /// checked by the overlay's revision.
     pub fn subscription(&self) -> Option<Weak<()>> {
         match &self.held {
             Held::Waiting(_) => None,

@@ -90,9 +90,11 @@ async fn it_mounts_a_view_by_name_on_its_own_branch() -> Result<()> {
     Ok(())
 }
 
-/// Disconnected, the element gives its host back and holds no
-/// subscription: the handle that lives as long as the subscription it
-/// holds is gone, and nothing it opened stays laid on the branch.
+/// Disconnected, the element gives its host back and lets go of what it
+/// held: the token held beside its subscription is gone, and nothing it
+/// opened stays laid on the branch. That the subscription released
+/// anything on the branch itself is not proven here: a level
+/// subscription registers nothing there.
 #[dialog_common::test]
 async fn it_holds_nothing_once_disconnected() -> Result<()> {
     let (here, there) = branches().await?;
@@ -219,12 +221,9 @@ async fn it_waits_while_its_branch_is_absent() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_name_that_is_not_one() -> Result<()> {
     let (here, there) = branches().await?;
-    for (view, entity) in [
-        ("note/card ?n is: ?x)) (assert (note", "note:1"),
-        ("Note/Card", "note:1"),
-        ("note/card", "not an entity"),
-    ] {
-        let connected = ViewElement::connect(
+    use dialog_view::ElementError;
+    let refused = |view: &str, entity: &str| {
+        ViewElement::connect(
             &library()?,
             &Attributes {
                 view: Some(view.into()),
@@ -234,15 +233,25 @@ async fn it_refuses_a_name_that_is_not_one() -> Result<()> {
             },
             &opener(&here, &there),
             StringHost::default(),
-        );
-        assert!(
-            matches!(
-                &connected,
-                Err(dialog_view::ElementError::Name(_) | dialog_view::ElementError::Entity(_))
-            ),
-            "{view} {entity}: {:?}",
-            connected.as_ref().err()
-        );
-    }
+        )
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("{view} {entity}: connected"))
+    };
+    // An injected name is refused as a name, its entity being one.
+    let injected = refused("note/card ?n is: ?x)) (assert (note", "note:1")?;
+    assert!(
+        matches!(&injected, ElementError::Name(name) if name.contains("assert")),
+        "{injected:?}"
+    );
+    let upper = refused("Note/Card", "note:1")?;
+    assert!(
+        matches!(&upper, ElementError::Name(name) if name == "Note/Card"),
+        "{upper:?}"
+    );
+    let entity = refused("note/card", "not an entity")?;
+    assert!(
+        matches!(&entity, ElementError::Entity(text) if text == "not an entity"),
+        "{entity:?}"
+    );
     Ok(())
 }
