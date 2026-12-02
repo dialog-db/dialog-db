@@ -57,13 +57,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
+use dialog_notation::Syntax;
 use dialog_notation::view::mount::{Edit, Holes, Path, Step};
 use dialog_notation::view::places::{Lands, Places, Repeat};
 use dialog_notation::view::policy::UI;
 use dialog_notation::view::text as shown_as;
-use dialog_notation::view::{Attribute, Element, Given, Input, Node, Piece, Posted};
+use dialog_notation::view::{Attribute, Element, Input, Node, Piece};
 
+mod event;
 pub mod policy;
+pub use event::{Binding, Command, Datum, Field, Fired, Property, Read, Refused};
 pub use policy::{Html, policies};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -89,8 +92,9 @@ pub enum HtmlNode {
         /// the view says it is not there, a variable written whole being
         /// `false` or having no value.
         attributes: Vec<(String, Option<String>)>,
-        /// Notation command bindings on the element.
-        events: Vec<Posted>,
+        /// The events the element binds: what to read off each, under the
+        /// id the mount issued for it. No command and no row value.
+        events: Vec<Binding>,
     },
 }
 
@@ -183,6 +187,10 @@ struct Row<N> {
     elements: BTreeMap<Vec<usize>, N>,
     /// Each child that is text, by its element's path and its index.
     texts: BTreeMap<(Vec<usize>, usize), N>,
+    /// The ids of each element's events, by its path, in the order the
+    /// element writes them: issued when it is drawn and kept across a
+    /// `Set`.
+    bindings: BTreeMap<Vec<usize>, Vec<u32>>,
 }
 
 /// Applies a mount's edits to an HTML host: each row is drawn from its
@@ -194,6 +202,11 @@ pub struct HtmlMount<H: HtmlHost> {
     host: H,
     places: Places,
     rows: BTreeMap<Path, Row<H::Node>>,
+    /// Each binding drawn and not yet ended: the row it is in, its
+    /// element's path there, and the event's index on the element.
+    bound: BTreeMap<u32, (Path, Vec<usize>, usize)>,
+    /// The next id to issue: every id below it was issued.
+    next: u32,
 }
 
 /// Where a row's node goes: the node it stands under, `None` for the
@@ -281,7 +294,11 @@ fn component(text: &str) -> String {
 /// - A part with no value in an attribute written as parts is written
 ///   empty here; tonk-display leaves the attribute as it was until the
 ///   part comes.
-fn local(element: &Element, holes: &Holes) -> HtmlNode {
+///
+/// Each of the element's events is bound under the id of `ids` at its
+/// index: the page is told what to read off it, and nothing of the
+/// command.
+fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, HtmlError> {
     let pieces = |name: &str, pieces: &[Piece]| {
         let url = policy::takes_url(name);
         pieces
@@ -294,7 +311,7 @@ fn local(element: &Element, holes: &Holes) -> HtmlNode {
             })
             .collect::<String>()
     };
-    HtmlNode::Element {
+    Ok(HtmlNode::Element {
         tag: element.tag.clone(),
         attributes: element
             .attributes
@@ -321,27 +338,31 @@ fn local(element: &Element, holes: &Holes) -> HtmlNode {
         events: element
             .events
             .iter()
-            .map(|event| Posted {
-                kind: event.kind.clone(),
-                command: event.command.clone(),
-                fields: event
+            .zip(ids)
+            .map(|(event, id)| {
+                let reads = event
                     .fields
                     .iter()
-                    .map(|(name, input)| {
-                        let given = match input {
-                            Input::Variable(field) => match holes.get(field).cloned().flatten() {
-                                Some(value) => Given::Value(value),
-                                None => Given::Written(String::new()),
-                            },
-                            Input::Value(value) => Given::Written(value.to_string()),
-                            Input::Path(steps) => Given::Path(steps.clone()),
-                        };
-                        (name.clone(), given)
+                    .filter_map(|(_, input)| match input {
+                        Input::Path(steps) => Some(Read::of(steps).ok_or_else(|| {
+                            HtmlError::Host(format!(
+                                "read `.{}` off an event, which is no read a page gives",
+                                steps.join(".")
+                            ))
+                        })),
+                        _ => None,
                     })
-                    .collect(),
+                    .collect::<Result<_, _>>()?;
+                Ok(Binding {
+                    kind: event.kind.clone(),
+                    binding: *id,
+                    reads,
+                    prevent_default: false,
+                    stop_propagation: false,
+                })
             })
-            .collect(),
-    }
+            .collect::<Result<_, HtmlError>>()?,
+    })
 }
 
 impl<H: HtmlHost> HtmlMount<H> {
@@ -365,6 +386,8 @@ impl<H: HtmlHost> HtmlMount<H> {
             host,
             places,
             rows: BTreeMap::new(),
+            bound: BTreeMap::new(),
+            next: 0,
         })
     }
 
@@ -466,12 +489,22 @@ impl<H: HtmlHost> HtmlMount<H> {
     /// children where a repeat below stands.
     fn draw(
         &mut self,
+        path: &Path,
         element: &Element,
         at: Vec<usize>,
         cut: &[(Vec<usize>, usize)],
         row: &mut Row<H::Node>,
     ) -> Result<H::Node, HtmlError> {
-        let node = self.host.create(local(element, &row.holes))?;
+        let ids: Vec<u32> = (0..element.events.len())
+            .map(|index| {
+                let id = self.next;
+                self.next += 1;
+                self.bound.insert(id, (path.clone(), at.clone(), index));
+                id
+            })
+            .collect();
+        let node = self.host.create(local(element, &row.holes, &ids)?)?;
+        row.bindings.insert(at.clone(), ids);
         for (index, child) in element.children.iter().enumerate() {
             if cut
                 .iter()
@@ -483,7 +516,7 @@ impl<H: HtmlHost> HtmlMount<H> {
                 Node::Element(child) => {
                     let mut below = at.clone();
                     below.push(index);
-                    self.draw(child, below, cut, row)?
+                    self.draw(path, child, below, cut, row)?
                 }
                 Node::Text(text) => {
                     let text = self.host.create(HtmlNode::Text(text.clone()))?;
@@ -507,6 +540,61 @@ impl<H: HtmlHost> HtmlMount<H> {
         Ok(node)
     }
 
+    /// The command a fired event posts, built from its binding as it
+    /// stands: the row's values as they are now, a value the binding
+    /// writes as it is, and what the page read in the order of the
+    /// binding's reads. A field whose row value is absent is left out.
+    ///
+    /// A binding whose element is gone is refused as
+    /// [`Refused::Stale`], and one never issued as [`Refused::Unknown`]:
+    /// neither builds anything, for that element or another.
+    pub fn fired(&self, fired: &Fired) -> Result<Command, Refused> {
+        let stale = Refused::Stale(fired.binding);
+        let Some((path, at, index)) = self.bound.get(&fired.binding) else {
+            return Err(match fired.binding < self.next {
+                true => stale,
+                false => Refused::Unknown(fired.binding),
+            });
+        };
+        let row = self.rows.get(path).ok_or_else(|| stale.clone())?;
+        let repeat = self.repeat(path).map_err(|_| stale.clone())?;
+        let event = element_at(&repeat.markup, at)
+            .and_then(|element| element.events.get(*index))
+            .ok_or_else(|| stale.clone())?;
+        let reads = event
+            .fields
+            .iter()
+            .filter(|(_, input)| matches!(input, Input::Path(_)))
+            .count();
+        if reads != fired.data.len() {
+            return Err(Refused::Shape {
+                binding: fired.binding,
+                reads,
+                sent: fired.data.len(),
+            });
+        }
+        let mut data = fired.data.iter();
+        let fields = event
+            .fields
+            .iter()
+            .filter_map(|(label, input)| {
+                let field = match input {
+                    Input::Variable(name) => Field::Value(row.holes.get(name).cloned().flatten()?),
+                    Input::Value(Syntax::Constant(value)) => Field::Value(value.clone()),
+                    // The notation takes a constant alone as a written
+                    // value.
+                    Input::Value(_) => return None,
+                    Input::Path(_) => Field::Read(data.next()?.clone()),
+                };
+                Some((label.clone(), field))
+            })
+            .collect();
+        Ok(Command {
+            name: event.command.clone(),
+            fields,
+        })
+    }
+
     /// Apply a mount's edits, in order. An edit that names a row not
     /// held is refused; the edits before it stay applied.
     pub fn apply(&mut self, edits: &[Edit]) -> Result<(), HtmlError> {
@@ -527,8 +615,9 @@ impl<H: HtmlHost> HtmlMount<H> {
                         holes: holes.clone(),
                         elements: BTreeMap::new(),
                         texts: BTreeMap::new(),
+                        bindings: BTreeMap::new(),
                     };
-                    let node = self.draw(&repeat.markup, Vec::new(), &cut, &mut row)?;
+                    let node = self.draw(path, &repeat.markup, Vec::new(), &cut, &mut row)?;
                     let (parent, before) = self.position(path)?;
                     self.host.place(&node, parent.as_ref(), before.as_ref())?;
                     self.rows.insert(path.clone(), row);
@@ -563,7 +652,8 @@ impl<H: HtmlHost> HtmlMount<H> {
                         else {
                             continue;
                         };
-                        self.host.set(node, local(element, &row.holes))?;
+                        let ids = row.bindings.get(&at).map(Vec::as_slice).unwrap_or_default();
+                        self.host.set(node, local(element, &row.holes, ids)?)?;
                     }
                 }
                 Edit::Move { from, to, .. } => {
@@ -580,6 +670,12 @@ impl<H: HtmlHost> HtmlMount<H> {
                         if let Some(row) = self.rows.remove(&held) {
                             let mut now = to.clone();
                             now.extend_from_slice(&held[from.len()..]);
+                            // Its bindings move with it, and keep their ids.
+                            for id in row.bindings.values().flatten() {
+                                if let Some(bound) = self.bound.get_mut(id) {
+                                    bound.0 = now.clone();
+                                }
+                            }
                             self.rows.insert(now, row);
                         }
                     }
@@ -605,7 +701,12 @@ impl<H: HtmlHost> HtmlMount<H> {
                         .map(|(held, _)| held.clone())
                         .collect();
                     for held in gone {
-                        self.rows.remove(&held);
+                        // Its bindings end with it.
+                        if let Some(row) = self.rows.remove(&held) {
+                            for id in row.bindings.values().flatten() {
+                                self.bound.remove(id);
+                            }
+                        }
                     }
                 }
             }

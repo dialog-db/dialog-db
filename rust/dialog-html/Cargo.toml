@@ -18,7 +18,7 @@ serde = { workspace = true, features = ["derive"], optional = true }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
-web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlOptionElement", "HtmlTextAreaElement", "Node", "Selection", "Text"] }
+web-sys = { workspace = true, features = ["Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlInputElement", "HtmlOptionElement", "HtmlTextAreaElement", "Node", "Selection", "Text"] }
 
 [features]
 # A host that says its operations as serializable ops, for a page that

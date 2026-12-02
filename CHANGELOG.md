@@ -14,6 +14,52 @@ says how to cut a release.
 
 ## Unreleased
 
+### A page is given an event's binding, not its command, and the mount builds the command
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909), argued in
+`design/views/event-bindings.md`. A page used to be given each event
+whole: the command, its fields and the row's values. A literal was
+printed as text and an absent value written as `""`, and nothing tied a
+post to an element still drawn. The page is now given a `Binding`: an
+id the mount issued and what to read off the event. When the event
+fires, the page gives back a `Fired`, and the mount builds the command.
+
+What this changes for you:
+
+- `HtmlNode::Element.events` is `Vec<dialog_html::Binding>` (`kind`,
+  `binding`, `reads`, `prevent_default`, `stop_propagation`), in place
+  of `Vec<Posted>`. A `Read` is one of the closed set: `Target(p)`,
+  `Current(p)`, `Key`, `Time`, `Submitter`, `Control(name)`,
+  `Detail(steps)`.
+- `HtmlMount::fired(&Fired) -> Result<Command, Refused>` builds a
+  `Command`:
+  - a row value as it is now;
+  - a literal as its `Value` (a number stays a number, an entity an
+    entity);
+  - what the page read as a `Field::Read(Datum)`;
+  - a field whose row value is absent left out.
+- A binding's id stays the same across a `Set`, so a command is built
+  from the row as it is when the event lands. It ends with its element.
+  An ended id is refused as `Refused::Stale`, one never issued as
+  `Refused::Unknown`, and reads that don't match the binding as
+  `Refused::Shape`.
+- `BrowserHost::new(root, wake)` takes a `wake` called when an event
+  fires, in place of the callback given each element's events.
+  `BrowserHost` listens itself; `take_fired()` hands out what fired, for
+  `HtmlMount::fired`, as a page's `Fired` over a wire is.
+- `wire::VERSION` is 3.
+
+Why: over a wire, a page given the command and the row's values is
+trusted to send them back unaltered. Given only an id and what to read,
+it can say nothing the binding did not ask, and only of an element still
+drawn.
+
+#### Compatibility and migration
+
+- A page applier of version 2 refuses a version 3 stream whole, by the
+  version check: an embedder updates its applier with this release.
+  Nothing a replica stores changes.
+
 ### An event field reads only what a page gives of the event
 
 [#909](https://github.com/dialog-db/dialog-db/pull/909), argued in
