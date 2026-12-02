@@ -33,6 +33,68 @@ What this changes for you:
 Why: a caller can tell a key it should fix from an induction that
 failed, without reading a message.
 
+### A poll of a subscription whose rows share one entity compares them in linear time
+
+[#951](https://github.com/dialog-db/dialog-db/pull/951).
+
+A poll compares the rows it derived with the rows it kept, one entity's
+rows at a time, and asked of each row whether the other side held one
+equal to it by scanning that side. When the rows spread over entities
+that is cheap, but a subscription whose rows all share one entity (a
+sequence kept under one entity's field) paid the rows squared on every
+poll: a row added to 512 took 263,168 comparisons, and now takes about
+1,024, in whatever order the poll answers the rows. A conclusion can now
+give a fingerprint, a hash that equal conclusions share, and a row is
+compared only with the rows of its fingerprint. A concept's rows give
+one.
+
+What this changes for you:
+
+- A poll is faster. The rows it asserts and retracts, their order and
+  how duplicate rows are reported do not change.
+- `Conclusion` has a new method, `fingerprint`, which returns `None`
+  unless a conclusion gives one. A type that implements `Conclusion` by
+  hand needs no change. One that gives a fingerprint must give equal
+  conclusions the same one, or a poll misses rows.
+- A typed concept (`#[derive(Concept)]`) gives no fingerprint. Its rows
+  of one entity are compared in linear time when a poll answers them in
+  the order they were kept, apart from one change, and as before
+  otherwise.
+
+Why: saying that one block was added to a notebook should cost a poll
+its blocks, not their square.
+
+### A comparison of a keyed collection's key with a constant reads only the entries in its range
+
+An entry of a keyed collection is a fact whose attribute is the
+collection's domain, a `/`, and the key, so the entries of one entity's
+collection sit side by side in the entity index in key order. A rule
+that compares the key with a constant now restates that range as a range
+of the attribute, and the scan reads the entries in it alone. Before, it
+read every entry of the collection and the comparison dropped the rest.
+The rows a query answers do not change.
+
+What this changes for you:
+
+- A window of 50 keys with constant bounds over a keyed collection, each
+  entry joined to its message, reads 200 rows over 512 entries and over
+  10,000, with its list named or free. Before, it read 1,124 and 20,100.
+  It reads two rows per entry more than the window holds, because its
+  rule's body runs once for each field of its head.
+- A collection whose key a comparison with a constant narrows costs a
+  range scan, so the planner leads with it whatever order the rule lists
+  its premises in. Before, with its holder free, it cost more than a
+  concept beside it and was planned after it.
+- `Selector` gains an attribute range: `the_at_least`,
+  `the_greater_than`, `the_at_most` and `the_less_than`, read back with
+  `attribute_lower` and `attribute_upper`. Under an entity it ranges over
+  the entity index, and with no entity over the attribute index.
+- A window whose bounds are held as facts still reads every entry: a
+  range comes only from a constant.
+
+Why: a list kept as a keyed collection, such as a channel's log, is paged
+by windows of its keys, and a window should cost its rows and not its
+list.
 ### A commit no command reaches does not evaluate a command's rule
 
 [#943](https://github.com/dialog-db/dialog-db/pull/943), argued in
