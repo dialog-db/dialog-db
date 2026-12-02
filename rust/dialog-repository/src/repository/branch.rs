@@ -124,6 +124,8 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod body_once_tests;
+#[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
 mod entity_column_tests;

@@ -589,15 +589,9 @@ async fn it_pins_the_rows_a_window_reads_over_a_keyed_collection() -> Result<()>
 /// first: the rule's canonical spelling lists the body first under every
 /// namespace tried.
 ///
-/// It reads four rows for each row of the window: the rule's body runs
-/// twice, once for each field of the head (the key and the body), and each
-/// run reads the window's entries and the body of each message. The message
-/// is the value of its entry, so a run with the message bound cannot narrow
-/// the scan of the log, and the second field runs the body free again. Over
-/// a field the message is the entity of each read, and the second field
-/// costs a lookup (three a row, 150). Running the body once for a head that
-/// names the key is sapling's 88f67a75a, beside 4bb71eb16 for a head that
-/// follows from its entity; neither is on main.
+/// It reads two rows for each row of the window: the rule's body runs once
+/// for the rule, not once for each field of the head (the key and the
+/// body), and reads the window's entries and the body of each message.
 #[dialog_common::test]
 async fn it_reads_a_window_s_worth_of_a_keyed_collection_under_constant_bounds() -> Result<()> {
     for model in [MODEL, "test.paging.l7"] {
@@ -606,7 +600,7 @@ async fn it_reads_a_window_s_worth_of_a_keyed_collection_under_constant_bounds()
             let large = window(model, Shape::Keyed, held, 10_000).await?;
             assert_eq!(
                 (small.first, large.first),
-                (4 * WIDTH as usize, 4 * WIDTH as usize),
+                (2 * WIDTH as usize, 2 * WIDTH as usize),
                 "rows read by a constant window of {WIDTH} under {model}, {held:?}, over 512 and over 10,000"
             );
         }
