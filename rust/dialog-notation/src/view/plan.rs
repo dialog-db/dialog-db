@@ -1212,6 +1212,19 @@ impl Plan {
             .get(layer)
             .ok_or_else(|| Error::Refused(format!("the view has no layer {layer}")))?;
         let given = entity.map(|value| Syntax::Constant(value.clone()));
+        // A column only optional fields bind is bound under its column's
+        // own name, so a level selects it as it is: an equality would hold
+        // of no absent value, and drop the row.
+        let optional = self.optional(layer);
+        let named: BTreeMap<String, Syntax> = optional
+            .iter()
+            .map(|name| {
+                (
+                    name.clone(),
+                    Syntax::Variable(crate::view::lower::column_variable(name)),
+                )
+            })
+            .collect();
         let premises: Vec<Syntax> = at
             .conditions
             .iter()
@@ -1221,6 +1234,7 @@ impl Plan {
                 }
                 _ => condition.premise.clone(),
             })
+            .map(|premise| renamed(&premise, "", &named))
             .collect();
         let row = self.columns(layer, entity.is_some())?;
         let mut items = Vec::new();
@@ -1246,9 +1260,13 @@ impl Plan {
             // and its values as one record, so they stay together: a
             // record is one value, and two rows of one entity are two
             // values, never crossed.
+            // A column only optional fields bind is kept out of the
+            // record, whose every member is a value, and reported beside
+            // it as an optional field, which a row may have absent.
             let record = Syntax::Map(
                 row.iter()
                     .enumerate()
+                    .filter(|(_, name)| !optional.contains(*name))
                     .map(|(at, name)| {
                         (
                             Syntax::Reference(format!("c{at}")),
@@ -1257,6 +1275,26 @@ impl Plan {
                     })
                     .collect(),
             );
+            let mut terms = BTreeMap::from([(ROW_FIELD.to_string(), record)]);
+            for (at, name) in row.iter().enumerate() {
+                if optional.contains(name) {
+                    terms.insert(
+                        format!("c{at}"),
+                        Syntax::Application(
+                            Box::new(Syntax::Constant(crate::syntax::entity(&format!(
+                                "{}:",
+                                crate::primitive::OPTIONAL
+                            ))?)),
+                            Parameters {
+                                items: vec![Syntax::Variable(crate::view::lower::column_variable(
+                                    name,
+                                ))],
+                                ..Parameters::default()
+                            },
+                        ),
+                    );
+                }
+            }
             let subject = about(&premises).or(given.clone()).ok_or_else(|| {
                 Error::Refused(format!(
                     "layer {layer} of the query {} reads no entity",
@@ -1267,7 +1305,7 @@ impl Plan {
                 Box::new(Syntax::Reference(LAYER.into())),
                 Parameters {
                     items: vec![subject],
-                    terms: BTreeMap::from([(ROW_FIELD.to_string(), record)]),
+                    terms,
                 },
             )));
             items.extend(premises);
@@ -1279,13 +1317,40 @@ impl Plan {
                 ..Parameters::default()
             },
         );
-        match compile(&rule)?.as_slice() {
-            [Step::Query(query)] => Ok((**query).clone()),
-            other => Err(Error::Refused(format!(
-                "layer {layer} compiles to {} steps, not one query",
-                other.len()
-            ))),
+        let mut query = match compile(&rule)?.as_slice() {
+            [Step::Query(query)] => (**query).clone(),
+            other => {
+                return Err(Error::Refused(format!(
+                    "layer {layer} compiles to {} steps, not one query",
+                    other.len()
+                )));
+            }
+        };
+        // A column only optional fields bind may be absent from a row:
+        // the record leaves it out, and the hole it fills is absent.
+        Ok(query)
+    }
+
+    /// The variables of layer `layer`'s row that only optional fields of
+    /// its conditions bind: a row may have them absent.
+    pub(crate) fn optional(&self, layer: usize) -> BTreeSet<String> {
+        let Some(at) = self.layers.get(layer) else {
+            return BTreeSet::new();
+        };
+        let premises: Vec<Syntax> = at
+            .conditions
+            .iter()
+            .map(|condition| condition.premise.clone())
+            .filter(|premise| premise.applies() != Some("unless"))
+            .collect();
+        let mut found = Vec::new();
+        for premise in &premises {
+            crate::expand::optional_fields(premise, &mut found);
         }
+        crate::expand::optional_only(&premises, &found)
+            .into_iter()
+            .filter(|name| at.row.contains(name))
+            .collect()
     }
 
     /// The variables a layer's query reports, the entity left out where
@@ -1327,16 +1392,27 @@ impl Plan {
             })?),
             None => None,
         };
+        let optional = self.optional(layer);
         let mut row = BTreeMap::new();
         for (at, name) in names.iter().enumerate() {
             let label = format!("c{at}");
             let value = match &record {
-                Some(record) => crate::data::field(record, &label).cloned(),
+                Some(record) => crate::data::field(record, &label)
+                    .cloned()
+                    .or_else(|| values.get(&label).cloned()),
                 None => values.get(&label).cloned(),
             };
-            let value = value.ok_or_else(|| {
-                Error::Refused(format!("a match of layer {layer} binds no {name}"))
-            })?;
+            // An optional column the match holds absent is no value of
+            // the row: its hole is absent.
+            let value = match value {
+                Some(value) => value,
+                None if optional.contains(name) => continue,
+                None => {
+                    return Err(Error::Refused(format!(
+                        "a match of layer {layer} binds no {name}"
+                    )));
+                }
+            };
             row.insert(name.clone(), value);
         }
         if let Some(entity) = entity

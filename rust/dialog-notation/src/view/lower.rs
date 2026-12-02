@@ -209,6 +209,12 @@ pub fn collected(depth: usize) -> String {
 /// which no author writes: every level of a chain binds a key of a place
 /// above it under one name, whatever its own rule calls it.
 pub fn column(name: &str) -> String {
+    format!("?{}", column_variable(name))
+}
+
+/// The variable a premise binds the column of `name` as, written in the
+/// notation: [`column`] is the name the compiler binds it under.
+pub(crate) fn column_variable(name: &str) -> String {
     format!("[column]{name}")
 }
 
@@ -234,8 +240,18 @@ pub fn level_query(
     // The premises, the variable each of the form's is bound as, and the
     // one the entity is, which the engine restricts a change to.
     let (mut premises, variables, about) = query.premised();
+    let optional = plan.optional(layer);
     let mut selected = Vec::new();
     for name in &columns {
+        // An optional column is bound under its column's name already
+        // (`Plan::query`): selected as it is, absent where it is.
+        if optional.contains(name)
+            && variables.get(&column_variable(name)).map(String::as_str)
+                == Some(column(name).as_str())
+        {
+            selected.push(column(name));
+            continue;
+        }
         let Some(bound) = variables.get(name) else {
             return Err(Error::Refused(format!(
                 "layer {layer} of the view {} binds no ?{name} in its premises",

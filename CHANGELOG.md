@@ -14,6 +14,20 @@ says how to cut a release.
 
 ## Unreleased
 
+### A view or a query keeps the row an optional field is absent from
+
+A variable only optional fields bind is a column a row may have absent. A query's head may say one: the row is answered with that term left out, as a select of the concept leaves an absent field out. A view's template may show one: the row is drawn, the hole empty and an attribute it writes whole left out, and it fills, empties and fills again as the field comes and goes. An empty text value is there, and draws an empty attribute.
+
+What this changes for you:
+
+- A view template, and a query's `is` shapes, read the variables they say, so a variable only a template shows is no longer refused as bound once.
+- A query whose head says a variable only optional fields bind is answered, the row kept; it was refused. A stored rule's head saying one is still refused, and so is a row keyed by one, naming the field.
+- A query is optional in a parameter where any of its definitions binds it only optionally, and a call of it reads that parameter as an optional field, worked out from every definition when asked. New: `Selection::optional`.
+- In a report row and a view layer's row, an optional column is a field beside the row's record, not a member of it. No wire change: `dialog-html` leaves out an attribute with no value, as it did.
+- Nothing stored changes.
+
+Why: an optional field is present or absent, and dropping or refusing the row of an absent one was the wrong answer (tonk's library views read eleven such fields).
+
 ### A concept's field may be optional, `optional: true` on its line
 
 A line says `optional: true` to make its field optional, as the engine has it since #932 (the maintainer's decision of 2026-12-01): binding an optional field to a variable means present or absent. It lowers to `"optional": true` on the concept's field, so the concept has the identity the engine gives the same JSON descriptor.

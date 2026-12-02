@@ -1103,7 +1103,7 @@ fn optional_variable(term: &Syntax) -> Option<&str> {
 /// Each field of a read in `tree`, wherever it stands, whose value is a
 /// variable written under `(:optional …)`: its parameter name and the
 /// variable.
-fn optional_fields(tree: &Syntax, found: &mut Vec<(String, String)>) {
+pub(crate) fn optional_fields(tree: &Syntax, found: &mut Vec<(String, String)>) {
     if let Syntax::Application(operator, operand) = tree {
         optional_fields(operator, found);
         for item in &operand.items {
@@ -1120,7 +1120,7 @@ fn optional_fields(tree: &Syntax, found: &mut Vec<(String, String)>) {
 
 /// The variables of `trees` that stand nowhere but as the value of one
 /// of the optional fields `found` among them.
-fn optional_only(trees: &[Syntax], found: &[(String, String)]) -> BTreeSet<String> {
+pub(crate) fn optional_only(trees: &[Syntax], found: &[(String, String)]) -> BTreeSet<String> {
     let mut all = Vec::new();
     for tree in trees {
         tree.variables(&mut all);
