@@ -1835,8 +1835,9 @@ fn written_heads(
                     let Ok(Binding::Present(Value::String(key))) = matched.lookup(&key) else {
                         continue;
                     };
-                    relation.entry(&key).map_err(|error| {
-                        CommitError::Induction(format!("head field {name}: {error}"))
+                    relation.entry(&key).map_err(|error| CommitError::Key {
+                        rule: rule.this(),
+                        error,
                     })?
                 }
             };
@@ -5045,7 +5046,7 @@ mod tests {
         use dialog_query::attribute::Keyed;
         use dialog_query::error::FieldTypeError;
 
-        for (domain, keyed, name, shape) in [
+        for (domain, keyed_as, name, shape) in [
             ("todo.named", "dictionary", "Milk", Keyed::Dictionary),
             ("todo.ordered", "sequence", "milk", Keyed::Sequence),
             ("todo.ordered", "sequence", "N!", Keyed::Sequence),
@@ -5055,7 +5056,7 @@ mod tests {
             let branch = repo.branch("main").open().perform(&operator).await?;
             branch
                 .transaction()
-                .assert(filing(domain, keyed)?)
+                .assert(filing(domain, keyed_as)?)
                 .commit()
                 .publish()
                 .perform(&operator)
@@ -5085,11 +5086,14 @@ mod tests {
                 matches!(
                     &result,
                     Err(CommitError::Key {
-                        field,
-                        error: FieldTypeError::KeyShape { key, keyed, .. },
-                    }) if field == "entry" && key == name && *keyed == shape
+                        rule,
+                        error: FieldTypeError::KeyShape { domain: refused, key, keyed },
+                    }) if *rule == filing(domain, keyed_as)?.this()
+                        && refused == domain
+                        && key == name
+                        && *keyed == shape
                 ),
-                "{name:?} is no {keyed} key: {result:?}"
+                "{name:?} is no {keyed_as} key: {result:?}"
             );
 
             branch.refresh(&operator).await?;

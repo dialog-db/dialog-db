@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule that files an entry under a key its collection cannot hold is refused with `CommitError::Key`
+
+An inductive rule whose head writes an entry of a keyed collection under
+a key of the wrong shape (an uppercase name into a dictionary, a
+lowercase name or text that is no base62 position into a sequence) was
+refused with `CommitError::Induction`, a message. It is now refused with
+`CommitError::Key { rule, error }`: `rule` is the rule's identity, and
+`error` is the `FieldTypeError::KeyShape` naming the collection's domain,
+the key and the collection's kind. The commit still writes nothing.
+
+What this changes for you:
+
+- New variant `CommitError::Key`. Matching `CommitError` exhaustively
+  needs the new arm, and a caller that matched `CommitError::Induction`
+  for this refusal matches `CommitError::Key`.
+
+Why: a caller can tell a key it should fix from an induction that
+failed, without reading a message.
+
 ### A label is an entity, read as written
 
 A label is what edn calls a keyword. An entity whose text is `name:` or
