@@ -19,7 +19,7 @@ use dialog_corpus::Value;
 use dialog_notation::view::Slot;
 use dialog_notation::{
     Analyzer, Change, Content, Error, Maintainer, Patch, Plan, Query, Rendered, Row, Shown, Step,
-    compile, parse, render,
+    compile_with, parse, render,
 };
 use dialog_query::query::Output as _;
 use dialog_query::{ConceptConclusion, ConceptQuery};
@@ -58,7 +58,9 @@ const CARD: &str = r#"
 /// The plan `asked` compiles to, after `documents`.
 fn plan_of(documents: &[&str], asked: &str) -> Result<Plan> {
     let text = format!("{}\n{asked}", documents.join("\n"));
-    let analysis = Analyzer::new()?.analyze(&parse(&text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(&text)?);
     let refused: Vec<String> = analysis
         .diagnostics
         .iter()
@@ -66,7 +68,7 @@ fn plan_of(documents: &[&str], asked: &str) -> Result<Plan> {
         .collect();
     assert!(refused.is_empty(), "{refused:?}");
     for tree in &analysis.analyzed {
-        if let [Step::View(plan)] = compile(tree)?.as_slice() {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
             return Ok((**plan).clone());
         }
     }
@@ -80,6 +82,7 @@ fn refusal(documents: &[&str], asked: &str) -> Error {
     let text = format!("{}\n{asked}", documents.join("\n"));
     let analysis = Analyzer::new()
         .expect("an analyzer")
+        .with_policies(dialog_html::policies())
         .analyze(&parse(&text).expect("forms"));
     let told = |error: Error| {
         // What a view's author is told names only what they wrote.
@@ -94,7 +97,7 @@ fn refusal(documents: &[&str], asked: &str) -> Error {
         return told(error);
     }
     for tree in &analysis.analyzed {
-        if let Err(error) = compile(tree) {
+        if let Err(error) = compile_with(tree, &dialog_html::policies()) {
             return told(error);
         }
     }
@@ -939,162 +942,51 @@ const SUMMARY: &str = r#"
           [:p ?count " open"]
           [:ul ?items]]))"#;
 
-/// The list card with a count of what is open: `0 open` and an empty
-/// `ul` for a list with nothing on it. Adding a to-do is one insert under
-/// the `ul` and the count's text set.
+/// A view that shows a count is refused where it is defined: a count is
+/// no level of the engine's nested fold yet, and a view is kept by those
+/// alone (`design/views/plan.md`, "Gaps of the lowering"). The refusal
+/// names the count and says what to do instead.
 #[dialog_common::test]
-async fn it_counts_what_a_card_collects() -> Result<()> {
-    let counted = SUMMARY;
+fn it_refuses_a_view_that_shows_a_count() {
+    let refused = refusal(&[CONCEPTS, SUMMARY], "(select (list/summary ?l is: ?card))");
+    assert!(
+        matches!(&refused, Error::Unsupported(why)
+            if why.contains("?count") && why.contains("count it in a query of its own")),
+        "{refused:?}"
+    );
+}
+
+/// What the refusal says to do: the count in a query of its own,
+/// selected beside the view, is kept and answered, `0` for a list with
+/// nothing open and `1` once a to-do is open.
+#[dialog_common::test]
+async fn it_counts_in_a_query_of_its_own() -> Result<()> {
+    const OPEN: &str = r#"
+        (query (list/open ?l is: ?n)
+          (list ?l name: ?name)
+          (todo (distinct ?open) list: ?l state: :open ...)
+          (is ?n (count ?open)))"#;
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, CONCEPTS).await?;
-    write(&mut notebook, r#"(assert (list list:home name: "Home"))"#).await?;
-    let plan = plan_of(&[CONCEPTS, counted], "(select (list/summary ?l is: ?card))")?;
-    let mut card_of = Driven::new(&notebook, plan, entity("list:home"), How::Subscribed).await?;
-    card_of.step(&notebook).await?;
-    assert_eq!(
-        card_of.tree.hiccup(),
-        r#"[:article [:h2 "Home"] [:p "0" " open"] [:ul]]"#
-    );
+    write(
+        &mut notebook,
+        &format!("{OPEN}\n(assert (list list:home name: \"Home\"))"),
+    )
+    .await?;
+    let (answers, _) = notebook
+        .submit("(select (list/open list:home is: ?n))")
+        .await?;
+    assert_eq!(answers, ["(list/open list:home is: 0)"]);
     write(
         &mut notebook,
         r#"(assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
     )
     .await?;
-    let mut patches = card_of.step(&notebook).await?;
-    patches.sort_by_key(|patch| format!("{patch:?}"));
-    let mut count = card();
-    count.push((1, Vec::new()));
-    let mut list = card();
-    list.push((2, Vec::new()));
-    assert_eq!(
-        patches,
-        [
-            Patch::Insert {
-                parent: list,
-                slot: 0,
-                index: 0,
-                instance: li("todo:1", "Buy milk", "open"),
-            },
-            Patch::SetText {
-                at: count,
-                slot: 0,
-                text: "1".into(),
-            },
-        ]
-    );
-    assert_eq!(
-        card_of.tree.hiccup(),
-        r#"[:article [:h2 "Home"] [:p "1" " open"] [:ul [:li {:class "open"} "Buy milk"]]]"#
-    );
+    let (answers, _) = notebook
+        .submit("(select (list/open list:home is: ?n))")
+        .await?;
+    assert_eq!(answers, ["(list/open list:home is: 1)"]);
     Ok(())
-}
-
-/// The card's count kept by the driver, `Live::watch`, on a fold of
-/// Dialog-DB's, beside the layers driven by this file, whose count the
-/// maintainer counts from the rows of its layer: through a member added,
-/// a member removed, and the last member removed, the driver gives the
-/// patches driven here give. The last removed leaves the card, counting
-/// 0. The driver's maintainer is given no row of the counted layer, and
-/// a list with nothing open counts 0 from its first render.
-#[dialog_common::test]
-async fn it_keeps_a_views_count_on_a_fold() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, CONCEPTS).await?;
-    write(
-        &mut notebook,
-        r#"(assert (list list:home name: "Home"))
-           (assert (list list:work name: "Work"))
-           (assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
-    )
-    .await?;
-    let plan = plan_of(&[CONCEPTS, SUMMARY], "(select (list/summary ?l is: ?card))")?;
-    let counted = plan.elements[plan.counts[0].place].layer;
-    let mut here = Driven::new(&notebook, plan.clone(), None, How::Subscribed).await?;
-    let live = dialog_notation::live::Live::new(notebook.branch.clone());
-    let mut watched = live.watch(plan, None)?;
-    assert_eq!(watched.folded(), [counted], "the count is on a fold");
-    assert_eq!(
-        watched.poll(&notebook.operator).await?,
-        here.step(&notebook).await?
-    );
-    assert_eq!(
-        watched.tree().hiccup(),
-        r#"[:article [:h2 "Home"] [:p "1" " open"] [:ul [:li {:class "open"} "Buy milk"]]] [:article [:h2 "Work"] [:p "0" " open"] [:ul]]"#
-    );
-    let mut count = card();
-    count.push((1, Vec::new()));
-    let text = |text: &str| Patch::SetText {
-        at: count.clone(),
-        slot: 0,
-        text: text.into(),
-    };
-    let steps: Vec<(&str, Vec<Patch>)> = vec![
-        (
-            r#"(assert (todo todo:2 list: list:home title: "Call mum" state: :open))"#,
-            vec![
-                text("2"),
-                Patch::Insert {
-                    parent: items_of_summary(),
-                    slot: 0,
-                    index: 1,
-                    instance: li("todo:2", "Call mum", "open"),
-                },
-            ],
-        ),
-        (
-            r#"(retract (todo todo:2 list: list:home title: "Call mum" state: :open))"#,
-            vec![
-                text("1"),
-                Patch::Remove {
-                    at: item_of_summary("todo:2"),
-                },
-            ],
-        ),
-        (
-            r#"(retract (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
-            vec![
-                text("0"),
-                Patch::Remove {
-                    at: item_of_summary("todo:1"),
-                },
-            ],
-        ),
-    ];
-    for (change, expected) in steps {
-        write(&mut notebook, change).await?;
-        let mut driven = watched.poll(&notebook.operator).await?;
-        assert_eq!(driven, here.step(&notebook).await?, "after {change}");
-        driven.sort_by_key(|patch| format!("{patch:?}"));
-        let mut expected = expected;
-        expected.sort_by_key(|patch| format!("{patch:?}"));
-        assert_eq!(driven, expected, "after {change}");
-        assert_eq!(
-            watched.maintainer().rows(counted),
-            0,
-            "the maintainer holds no row of the counted layer"
-        );
-    }
-    assert_eq!(
-        watched.tree().hiccup(),
-        r#"[:article [:h2 "Home"] [:p "0" " open"] [:ul]] [:article [:h2 "Work"] [:p "0" " open"] [:ul]]"#,
-        "the last removed leaves the card, counting 0"
-    );
-    assert_eq!(watched.tree(), here.tree);
-    Ok(())
-}
-
-/// Where the summary card's items stand.
-fn items_of_summary() -> dialog_notation::Address {
-    let mut at = card();
-    at.push((2, Vec::new()));
-    at
-}
-
-/// Where an item of the summary card stands.
-fn item_of_summary(t: &str) -> dialog_notation::Address {
-    let mut at = items_of_summary();
-    at.push((0, vec![entity(t)]));
-    at
 }
 
 /// The forms of a document, its writes kept or not.
@@ -1288,7 +1180,7 @@ async fn it_lays_out_every_view_of_the_sketches() -> Result<()> {
             "notebook/ui: notebook-save by [n], span by [[q1]k], div by [[q2]b]",
             "notebook/directory: div by [], a by [[q1]n]",
             "notebook/index-page: tonk-notebook-index by [site], a by [[q2]n]",
-            "notebook/page: div by [site], span by [[q1]k], div by [[q2]b]",
+            "notebook/page: div by [site], span by [n [q1]k], div by [[q2]b]",
             "table/ui: tonk-table by [t], div by [[q1]s], div by [[q2]c], div by [[q3]k], div by \
              [[q4]r]",
             "table/directory: div by [], tonk-table by [[q1]t], div by [[q2]s], div by [[q3]c], div \
@@ -1378,78 +1270,25 @@ async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
     Ok(())
 }
 
-/// The source of a query not found names each field of the concept,
-/// whatever the fields are labelled: a field named `key` beside the
-/// field that holds a collection's key is shown with its own value.
+/// A view whose markup collects a query no document defines is refused
+/// where it is defined, naming the read and the query: markup holds a
+/// query whose answer is markup. Until 2026-12-01 it was drawn as its
+/// source, `[:view-source "(todo todo:1 …)"]`, a path of views alone
+/// (`design/views/audit.md`, item 6). A read of `todo/missing` is
+/// otherwise what it is anywhere: a derived attribute of `todo`.
 #[dialog_common::test]
-async fn it_shows_a_field_labelled_key_beside_a_collections_key_apart() -> Result<()> {
-    let concepts = r#"
-        (concept (room ?r name: ?n)
-          (xyz.room/name of: ?r is: ?n as: :text cardinality: :one))
-        (concept (shelf ?s room: ?r key: ?k at: ?i item: ?b)
-          (xyz.shelf/room of: ?s is: ?r as: :entity cardinality: :one)
-          (xyz.shelf/key of: ?s is: ?k as: :text cardinality: :one)
-          (xyz.shelf.item/?i of: ?s is: ?b as: :entity cardinality: :many by: :position))"#;
-    let board = r#"
-        (query (room/board ?r is: ?board)
-          (room ?r name: ?name)
-          (shelf/missing _ room: ?r is: (distinct ?shelves))
-          (view ?board [:article [:h2 ?name] ?shelves]))"#;
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, concepts).await?;
-    write(
-        &mut notebook,
-        r#"(assert (room room:1 name: "Den"))
-           (assert (shelf shelf:1 room: room:1 key: "K1" at: "A" item: book:a))"#,
-    )
-    .await?;
-    let plan = plan_of(&[concepts, board], "(select (room/board ?r is: ?board))")?;
-    let mut shown = Driven::new(&notebook, plan, entity("room:1"), How::Subscribed).await?;
-    shown.step(&notebook).await?;
-    assert_eq!(
-        shown.tree.hiccup(),
-        r#"[:article [:h2 "Den"] [:view-source "(shelf shelf:1 at: \"A\" item: book:a key: \"K1\" room: room:1)"]]"#
-    );
-    Ok(())
-}
-
-/// A query named under a declared concept and defined by no document is
-/// shown as its source: the concept applied to the entity with its
-/// fields, narrowed by what the call gives. It follows a field.
-#[dialog_common::test]
-async fn it_shows_a_query_not_found_as_its_source() -> Result<()> {
+fn it_refuses_markup_that_collects_a_query_no_document_defines() {
     let board = r#"
         (query (list/board ?l is: ?board)
           (list ?l name: ?name)
           (todo/missing _ list: ?l is: (distinct ?items))
           (view ?board [:article [:h2 ?name] ?items]))"#;
-    let mut notebook = Notebook::open().await?;
-    write(&mut notebook, CONCEPTS).await?;
-    write(
-        &mut notebook,
-        r#"(assert (list list:home name: "Home"))
-           (assert (todo todo:1 list: list:home title: "Buy milk" state: :open))"#,
-    )
-    .await?;
-    let plan = plan_of(&[CONCEPTS, board], "(select (list/board ?l is: ?board))")?;
-    let mut shown_of = Driven::new(&notebook, plan, entity("list:home"), How::Subscribed).await?;
-    shown_of.step(&notebook).await?;
-    assert_eq!(
-        shown_of.tree.hiccup(),
-        r#"[:article [:h2 "Home"] [:view-source "(todo todo:1 list: list:home state: :open title: \"Buy milk\")"]]"#
-    );
-    write(
-        &mut notebook,
-        r#"(assert (todo todo:1 list: list:home title: "Buy oat milk" state: :open))"#,
-    )
-    .await?;
-    let patches = shown_of.step(&notebook).await?;
+    let refused = refusal(&[CONCEPTS], board);
     assert!(
-        matches!(patches.as_slice(), [Patch::SetText { text, .. }]
-            if text == r#"(todo todo:1 list: list:home state: :open title: "Buy oat milk")"#),
-        "{patches:?}"
+        matches!(&refused, Error::Refused(said)
+            if said.contains("todo/missing") && said.contains("no document defines")),
+        "{refused:?}"
     );
-    Ok(())
 }
 
 /// A query whose answer is markup, asked with `select`, is rendered once
@@ -1531,7 +1370,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
          (select (list/x ?l is: ?x))",
     );
     assert!(
-        matches!(&whole, Error::Unsupported(why) if why.contains("the whole of a read")),
+        matches!(&whole, Error::Refused(why) if why.contains("the whole of a read")),
         "{whole:?}"
     );
     Ok(())
@@ -1548,7 +1387,10 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
 fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let measure = |documents: &[&str]| -> Result<(usize, usize, usize)> {
         let text = documents.join("\n");
-        let checked = dialog_notation::check_forms(&mut Analyzer::new()?, &text);
+        let checked = dialog_notation::check_forms(
+            &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+            &text,
+        );
         for refused in checked.refusals() {
             session::spoken(&text, &refused.message);
         }
@@ -1565,5 +1407,346 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     assert_eq!(measure(&[notebook, notebook_views])?, (61, 4, 33));
     assert_eq!(measure(&[core, notebook, notebook_views])?, (66, 0, 37));
     assert_eq!(measure(&[core, table, table_views])?, (55, 0, 25));
+    Ok(())
+}
+
+/// To-dos with a title and authors of many values, each view holding the
+/// author in its own markup: no query collected repeats it.
+const AUTHORED: &str = r#"
+    (concept (todo ?t title: ?title)
+      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+    (concept (todo/author ?t name: ?name)
+      (xyz.todo/author of: ?t is: ?name as: :text cardinality: :many))
+
+    ; Only the span holds the author: the span repeats.
+    (query (todo/byline ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/author ?t name: ?name)
+      (view ?line [:li ?title [:span ?name]]))
+
+    ; The li holds it too, in an attribute: the li repeats.
+    (query (todo/each ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/author ?t name: ?name)
+      (view ?line [:li {:data-for ?name} ?title [:span ?name]]))
+
+    ; Two places apart hold it: each repeats, the li once.
+    (query (todo/apart ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/author ?t name: ?name)
+      (view ?line [:li [:b ?name] [:i ?name]]))"#;
+
+/// A branch with the authored concepts, and "Buy milk" by `authors`,
+/// written in that order, one commit each.
+async fn authored(authors: &[&str]) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(
+        &mut notebook,
+        &dialog_notation::read(AUTHORED)?
+            .iter()
+            .filter(|form| form.head() == Some("concept"))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .await?;
+    write(&mut notebook, r#"(assert (todo todo:1 title: "Buy milk"))"#).await?;
+    for author in authors {
+        write(
+            &mut notebook,
+            &format!(r#"(assert (todo/author todo:1 name: "{author}"))"#),
+        )
+        .await?;
+    }
+    Ok(notebook)
+}
+
+/// The view `asked` of the authored to-do, maintained from subscriptions.
+async fn authored_view(notebook: &Notebook, asked: &str) -> Result<Driven> {
+    let plan = plan_of(&[AUTHORED], asked)?;
+    let mut view = Driven::new(notebook, plan, None, How::Subscribed).await?;
+    view.step(notebook).await?;
+    Ok(view)
+}
+
+/// An author is a field of cardinality many and only the `span` holds
+/// it: the `span` repeats, one per author in the order of their names,
+/// under one `li`. An author retracted is one remove of its `span`.
+#[dialog_common::test]
+async fn it_repeats_a_span_per_author() -> Result<()> {
+    let mut notebook = authored(&["Bo", "Ann"]).await?;
+    let mut view = authored_view(&notebook, "(select (todo/byline ?t is: ?line))").await?;
+    assert_eq!(
+        view.tree.hiccup(),
+        r#"[:li "Buy milk" [:span "Ann"] [:span "Bo"]]"#
+    );
+    write(
+        &mut notebook,
+        r#"(retract (todo/author todo:1 name: "Bo"))"#,
+    )
+    .await?;
+    let patches = view.step(&notebook).await?;
+    assert!(
+        matches!(patches.as_slice(), [Patch::Remove { .. }]),
+        "{patches:?}"
+    );
+    assert_eq!(view.tree.hiccup(), r#"[:li "Buy milk" [:span "Ann"]]"#);
+    Ok(())
+}
+
+/// The `li` holds the author in an attribute and the `span` in its text:
+/// the lowest place holding both is the `li`, so the `li` repeats, one
+/// for each author, each with its one `span`.
+#[dialog_common::test]
+async fn it_repeats_the_li_per_author_when_its_attribute_names_one() -> Result<()> {
+    let notebook = authored(&["Ann", "Bo"]).await?;
+    let view = authored_view(&notebook, "(select (todo/each ?t is: ?line))").await?;
+    assert_eq!(
+        view.tree.hiccup(),
+        r#"[:li {:data-for "Ann"} "Buy milk" [:span "Ann"]] [:li {:data-for "Bo"} "Buy milk" [:span "Bo"]]"#
+    );
+    Ok(())
+}
+
+/// The `b` and the `i` each hold the author and neither stands in the
+/// other: each repeats on its own, and the `li` above both stands once.
+#[dialog_common::test]
+async fn it_repeats_disjoint_holes_apart() -> Result<()> {
+    let notebook = authored(&["Ann", "Bo"]).await?;
+    let view = authored_view(&notebook, "(select (todo/apart ?t is: ?line))").await?;
+    assert_eq!(
+        view.tree.hiccup(),
+        r#"[:li [:b "Ann"] [:b "Bo"] [:i "Ann"] [:i "Bo"]]"#
+    );
+    Ok(())
+}
+
+/// Two authors never render as one: through each author added and
+/// retracted, every author is shown once and no other is.
+#[dialog_common::test]
+async fn it_never_shows_one_author_for_several() -> Result<()> {
+    let mut notebook = authored(&["Mia"]).await?;
+    let mut view = authored_view(&notebook, "(select (todo/byline ?t is: ?line))").await?;
+    let mut authors = vec!["Mia"];
+    for (change, name, added) in [
+        ("assert", "Zed", true),
+        ("assert", "Ann", true),
+        ("retract", "Mia", false),
+        ("assert", "Kim", true),
+    ] {
+        write(
+            &mut notebook,
+            &format!(r#"({change} (todo/author todo:1 name: "{name}"))"#),
+        )
+        .await?;
+        view.step(&notebook).await?;
+        if added {
+            authors.push(name);
+        } else {
+            authors.retain(|author| *author != name);
+        }
+        authors.sort();
+        let spans: String = authors
+            .iter()
+            .map(|author| format!(r#" [:span "{author}"]"#))
+            .collect();
+        assert_eq!(view.tree.hiccup(), format!(r#"[:li "Buy milk"{spans}]"#));
+    }
+    Ok(())
+}
+
+/// The authors written in either order render one tree: the order of
+/// the `span`s is the order of the names, not of the commits.
+#[dialog_common::test]
+async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> {
+    let forward = authored(&["Ann", "Bo"]).await?;
+    let backward = authored(&["Bo", "Ann"]).await?;
+    let one = authored_view(&forward, "(select (todo/byline ?t is: ?line))").await?;
+    let other = authored_view(&backward, "(select (todo/byline ?t is: ?line))").await?;
+    assert_eq!(one.tree, other.tree);
+    assert_eq!(
+        one.tree.hiccup(),
+        r#"[:li "Buy milk" [:span "Ann"] [:span "Bo"]]"#
+    );
+    // The rows of the one layer, in either order, render alike.
+    let plan = plan_of(&[AUTHORED], "(select (todo/byline ?t is: ?line))")?;
+    let query = plan.query(0, None)?;
+    let rows = ask(&forward, &plan, 0, &query, None).await?;
+    let mut reversed = rows.clone();
+    reversed.reverse();
+    assert_eq!(
+        render(&plan, None, &[rows]),
+        render(&plan, None, &[reversed])
+    );
+    Ok(())
+}
+
+/// To-dos by authors who are entities with a name each, a field written
+/// with no cardinality, and a title read as one where two are stored.
+const PEOPLE: &str = r#"
+    (concept (todo ?t title: ?title)
+      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+    (concept (todo/by ?t author: ?a)
+      (xyz.todo/by of: ?t is: ?a as: :entity cardinality: :many))
+    (concept (person ?p name: ?name)
+      (xyz.person/name of: ?p is: ?name as: :text cardinality: :one))
+    (concept (todo/label ?t label: ?label)
+      (xyz.todo/label of: ?t is: ?label as: :text cardinality: :many))
+    (concept (todo/titles ?t title: ?title)
+      (xyz.todo/title of: ?t is: ?title as: :text cardinality: :many))
+
+    ; The author is another entity, and the span shows its name.
+    (query (todo/credits ?t is: ?line)
+      (todo ?t title: ?title)
+      (todo/by ?t author: ?a)
+      (person ?a name: ?name)
+      (view ?line [:li ?title [:span ?name]]))
+
+    ; A label read by its line, its cardinality not written.
+    (query (todo/labels ?t is: ?line)
+      (todo ?t title: ?title)
+      (xyz.todo/label of: ?t is: ?label as: :text)
+      (view ?line [:li ?title [:em ?label]]))
+
+    ; The same line, its value elected: one label, the greatest.
+    (query (todo/top ?t is: ?line)
+      (todo ?t title: ?title)
+      (xyz.todo/label of: ?t is: (max ?label) as: :text)
+      (view ?line [:li ?title [:em ?label]]))
+
+    ; And the least.
+    (query (todo/least ?t is: ?line)
+      (todo ?t title: ?title)
+      (xyz.todo/label of: ?t is: (min ?label) as: :text)
+      (view ?line [:li ?title [:em ?label]]))"#;
+
+async fn people(text: &str) -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    write(
+        &mut notebook,
+        &dialog_notation::read(PEOPLE)?
+            .iter()
+            .filter(|form| form.head() == Some("concept"))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .await?;
+    write(&mut notebook, text).await?;
+    Ok(notebook)
+}
+
+/// Two authors, each an entity with its own name: two `span`s, each
+/// with its author's name, never every name under every author. The
+/// repeat is of the author, so two authors of one name are two `span`s.
+#[dialog_common::test]
+async fn it_repeats_a_span_per_author_entity_with_its_own_name() -> Result<()> {
+    let notebook = people(
+        r#"(assert (todo todo:1 title: "Buy milk"))
+           (assert (todo/by todo:1 author: person:1))
+           (assert (todo/by todo:1 author: person:2))
+           (assert (todo/by todo:1 author: person:3))
+           (assert (person person:1 name: "Ann"))
+           (assert (person person:2 name: "Bob"))
+           (assert (person person:3 name: "Ann"))"#,
+    )
+    .await?;
+    let plan = plan_of(&[PEOPLE], "(select (todo/credits ?t is: ?line))")?;
+    let mut view = Driven::new(&notebook, plan, None, How::Subscribed).await?;
+    view.step(&notebook).await?;
+    assert_eq!(
+        view.tree.hiccup(),
+        r#"[:li "Buy milk" [:span "Ann"] [:span "Bob"] [:span "Ann"]]"#
+    );
+    Ok(())
+}
+
+/// A field whose cardinality is not written, which only a line read in
+/// a query can be (a concept writes one), is read as many, as the
+/// engine reads it: two labels are two `em`s.
+#[dialog_common::test]
+async fn it_repeats_a_field_whose_cardinality_is_not_written() -> Result<()> {
+    let notebook = people(
+        r#"(assert (todo todo:1 title: "Buy milk"))
+           (assert (todo/label todo:1 label: "home"))
+           (assert (todo/label todo:1 label: "soon"))"#,
+    )
+    .await?;
+    let plan = plan_of(&[PEOPLE], "(select (todo/labels ?t is: ?line))")?;
+    let mut view = Driven::new(&notebook, plan, None, How::Subscribed).await?;
+    view.step(&notebook).await?;
+    assert_eq!(
+        view.tree.hiccup(),
+        r#"[:li "Buy milk" [:em "home"] [:em "soon"]]"#
+    );
+    Ok(())
+}
+
+/// A field read under cardinality one where the store holds two values
+/// (written through a concept that reads it as many): the read gives
+/// one, the cell's newest claim, so the view shows one `li` with one
+/// title. Which of two claims of one commit is the newer is the engine's
+/// to say, not the view's.
+#[dialog_common::test]
+async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
+    let notebook = people(
+        r#"(assert (todo/titles todo:1 title: "Buy milk"))
+           (assert (todo/titles todo:1 title: "Buy bread"))
+           (assert (todo/label todo:1 label: "home"))"#,
+    )
+    .await?;
+    let plan = plan_of(&[PEOPLE], "(select (todo/labels ?t is: ?line))")?;
+    let mut view = Driven::new(&notebook, plan, None, How::Subscribed).await?;
+    view.step(&notebook).await?;
+    let shown = view.tree.hiccup();
+    assert!(
+        [
+            r#"[:li "Buy milk" [:em "home"]]"#,
+            r#"[:li "Buy bread" [:em "home"]]"#
+        ]
+        .contains(&shown.as_str()),
+        "{shown}"
+    );
+    Ok(())
+}
+
+/// Three labels, read three ways. Read plainly, they give one `em` each.
+/// Read through `(max ?label)` or `(min ?label)` on the value, they give
+/// one `em`, with the greatest or the least. The selector does not
+/// redeclare the attribute, which stays many; the view only knows that
+/// the read yields one row, so nothing repeats.
+async fn labels_read(asked: &str) -> Result<String> {
+    let notebook = people(
+        r#"(assert (todo todo:1 title: "Buy milk"))
+           (assert (todo/label todo:1 label: "soon"))
+           (assert (todo/label todo:1 label: "home"))
+           (assert (todo/label todo:1 label: "work"))"#,
+    )
+    .await?;
+    let plan = plan_of(&[PEOPLE], asked)?;
+    let mut view = Driven::new(&notebook, plan, None, How::Subscribed).await?;
+    view.step(&notebook).await?;
+    Ok(view.tree.hiccup())
+}
+
+#[dialog_common::test]
+async fn it_shows_one_value_of_a_field_read_by_max() -> Result<()> {
+    assert_eq!(
+        labels_read("(select (todo/labels ?t is: ?line))").await?,
+        r#"[:li "Buy milk" [:em "home"] [:em "soon"] [:em "work"]]"#
+    );
+    assert_eq!(
+        labels_read("(select (todo/top ?t is: ?line))").await?,
+        r#"[:li "Buy milk" [:em "work"]]"#
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
+    assert_eq!(
+        labels_read("(select (todo/least ?t is: ?line))").await?,
+        r#"[:li "Buy milk" [:em "home"]]"#
+    );
     Ok(())
 }

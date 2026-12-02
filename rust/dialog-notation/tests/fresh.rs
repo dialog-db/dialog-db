@@ -4,7 +4,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use anyhow::Result;
-use dialog_notation::{Parameters, Step, Syntax, compile, parse};
+use dialog_notation::{Parameters, Step, Syntax, compile_with, parse};
 
 /// A rule that derives `list/label`, as an analyzer anywhere writes it,
 /// built here by hand as an embedder that stored it would rebuild it:
@@ -26,7 +26,7 @@ fn it_compiles_an_analyzed_tree_it_did_not_analyze() -> Result<()> {
             terms: Default::default(),
         },
     );
-    let steps = compile(&rule)?;
+    let steps = compile_with(&rule, &dialog_html::policies())?;
     assert!(matches!(steps.as_slice(), [Step::Deduce(_)]), "{steps:?}");
     Ok(())
 }

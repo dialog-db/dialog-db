@@ -14,30 +14,40 @@ default = ["repository"]
 repository = [
     "dep:dialog-repository",
     "dep:dialog-capability",
-    "dep:dialog-common",
     "dep:dialog-effects",
     "dep:dialog-search-tree",
+    "markup",
 ]
+# A renderer's input, with no repository: a view's checked template
+# tree, and where each chain of a view stands in it (`view::places`).
+markup = []
 # What the tests look into: the maintainer of a view's tree and the
 # counts of what a driver evaluated. Not part of the crate's surface.
-inspect = []
+inspect = ["markup"]
+# Serde for what a renderer hands across a process: the events a row
+# binds (`Posted`, `Given`), for `dialog-html`'s wire host.
+serde = ["dep:serde"]
 
 [dependencies]
 dialog-corpus = { workspace = true }
 dialog-repository = { workspace = true, optional = true }
 dialog-capability = { workspace = true, optional = true }
-dialog-common = { workspace = true, optional = true }
+dialog-common = { workspace = true }
 dialog-effects = { workspace = true, optional = true }
 dialog-search-tree = { workspace = true, optional = true }
 dialog-query = { workspace = true }
 merkle-reference = { workspace = true }
 base58 = { workspace = true }
 serde_json = { workspace = true }
+serde = { workspace = true, features = ["derive"], optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 # The integration tests look into the driver and the maintainer.
 dialog-notation = { path = ".", features = ["inspect"] }
+# A `ui` view is read only under its renderer's policy: the tests check
+# and draw views under the HTML renderer's.
+dialog-html = { path = "../dialog-html" }
 # The tests run documents against a real branch, which only the
 # repository's helpers build.
 dialog-common = { workspace = true, features = ["helpers"] }

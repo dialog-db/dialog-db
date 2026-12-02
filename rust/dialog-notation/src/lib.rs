@@ -240,7 +240,7 @@ pub use apply::{
     answer, apply, stage,
 };
 pub use check::{Checked, check, check_forms};
-pub use compile::{Premised, Query, Step, Write, compile};
+pub use compile::{Premised, Query, Step, Write, compile, compile_with};
 pub use declare::{Concept, Declaration, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity};
 pub use form::{Form, Part, read};
@@ -254,13 +254,13 @@ pub use syntax::{Parameters, Syntax};
 pub use view::plan::Plan;
 /// A view's plan, its parts: for the tests.
 #[cfg(feature = "inspect")]
-pub use view::plan::{Condition, Count, FoldedCount, Layer, Place, Placed, Source, Why};
+pub use view::plan::{Condition, Count, FoldedCount, Layer, Place, Placed, Why};
 pub use view::tree::{Address, Content, Given, Patch, Posted, Rendered, Shown};
 #[cfg(feature = "inspect")]
 pub use view::tree::{Change, Counts, Maintainer, Row, render};
-/// A template's tree: for the tests.
-#[cfg(feature = "inspect")]
-pub use view::{Attribute, CALLED, Element, Event, Input, Node, Piece};
+/// A view's checked template tree, as a renderer walks it.
+#[cfg(feature = "markup")]
+pub use view::{Attribute, Element, Event, Input, Node, Piece};
 pub use written::{Comment, Note, Path, Point, Segment, Slot, Span, Written};
 
 /// For tests only: how many characters of a site's reference name the
@@ -331,6 +331,7 @@ impl Error {
             Error::Reserved(a) => Error::Reserved(a),
             Error::Clash(a, b, c) => Error::Clash(say(&a), say(&b), say(&c)),
             Error::Unsafe(a) => Error::Unsafe(say(&a)),
+            Error::Unchecked(a) => Error::Unchecked(a),
             Error::Twice(a, b, c) => Error::Twice(say(&a), say(&b), say(&c)),
             Error::Cycle(a, through) => {
                 Error::Cycle(say(&a), through.iter().map(|part| say(part)).collect())
@@ -391,6 +392,15 @@ pub enum Error {
     /// variable writes whole.
     #[error("{0}: a value of a row could reach script there")]
     Unsafe(String),
+    /// A template of the display given was read with no policy of its
+    /// renderer: no template is read unchecked. An embedder that renders
+    /// HTML gives the analyzer `dialog_html::policies()`, and a renderer
+    /// of another display its own (`view::policy`).
+    #[error(
+        "a `{0}` view is read only under its renderer's policy, and the analyzer was given none \
+         for `{0}`: give it the renderer's, `Analyzer::new()?.with_policies(dialog_html::policies())`"
+    )]
+    Unchecked(String),
     /// One document defines one name twice, by the two forms given: what
     /// it means would depend on the order they are written in.
     #[error("{0} is defined twice in one document, by {1} and by {2}")]

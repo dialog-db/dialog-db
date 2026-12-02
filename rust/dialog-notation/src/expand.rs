@@ -1784,6 +1784,8 @@ pub struct Expander {
     /// Whether the prelude has been read: what is installed after it is
     /// a document's.
     prelude_read: bool,
+    /// What each display's renderer accepts of a view's template.
+    pub(crate) policies: crate::view::policy::Policies,
 }
 
 impl Expander {
@@ -1904,30 +1906,6 @@ impl Expander {
                 .unwrap_or_default();
             !self.fitting(name, &labels, true).is_empty()
         })
-    }
-
-    /// The concepts under `name` a use written with `labels` fits, each
-    /// as `said` to name them in a refusal.
-    fn ambiguous(said: String, fitting: &[&Signature]) -> Error {
-        Error::Ambiguous(
-            said,
-            fitting
-                .iter()
-                .map(|signature| {
-                    format!(
-                        "({} {})",
-                        signature.name,
-                        signature
-                            .parameters
-                            .iter()
-                            .map(|label| format!("{label}:"))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" | "),
-        )
     }
 
     /// A walker that knows the core forms.
@@ -5510,7 +5488,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 26] = [
+        let files: [(&str, &str); 31] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5533,7 +5511,12 @@ mod tests {
             ("supplied.rs", include_str!("supplied.rs")),
             ("syntax.rs", include_str!("syntax.rs")),
             ("view.rs", include_str!("view.rs")),
+            ("view/leveled.rs", include_str!("view/leveled.rs")),
+            ("view/lower.rs", include_str!("view/lower.rs")),
             ("view/markup.rs", include_str!("view/markup.rs")),
+            ("view/mount.rs", include_str!("view/mount.rs")),
+            ("view/places.rs", include_str!("view/places.rs")),
+            ("view/policy.rs", include_str!("view/policy.rs")),
             ("view/plan.rs", include_str!("view/plan.rs")),
             ("view/tree.rs", include_str!("view/tree.rs")),
             ("written.rs", include_str!("written.rs")),

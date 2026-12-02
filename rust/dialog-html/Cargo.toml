@@ -1,0 +1,49 @@
+[package]
+name = "dialog-html"
+version.workspace = true
+edition = "2024"
+authors.workspace = true
+description = "The HTML applier for Dialog-DB views: the notation's mount edits applied to a page"
+license.workspace = true
+
+[dependencies]
+# What a renderer takes of the notation: the mount, the places and the
+# checked template tree, with no repository.
+dialog-notation = { path = "../dialog-notation", default-features = false, features = ["markup"] }
+# A hole's value, read for whether an attribute is there.
+dialog-corpus = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlOptionElement", "HtmlTextAreaElement", "Node", "Text"] }
+
+[features]
+# A host that says its operations as serializable ops, for a page that
+# draws a view kept in a worker (`wire`).
+wire = ["dep:serde", "dialog-notation/serde"]
+
+[dev-dependencies]
+serde_json = { workspace = true }
+# The tests draw views a real branch keeps, through the notation's driver.
+dialog-notation = { path = "../dialog-notation", features = ["inspect"] }
+dialog-common = { workspace = true, features = ["helpers"] }
+dialog-peer = { workspace = true, features = ["helpers"] }
+dialog-storage = { workspace = true }
+dialog-repository = { workspace = true, features = ["helpers"] }
+anyhow = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros", "rt"] }
+wasm-bindgen-test = { workspace = true }
+
+# The browser test drives a page's DOM.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "Node", "Window"] }
+
+[lints.rust]
+# `dialog_common::test` asks whether its caller runs web integration
+# tests. This crate has none.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("web-integration-tests"))'] }

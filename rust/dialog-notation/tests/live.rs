@@ -19,7 +19,7 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Plan, Selection, Step, compile, parse};
+use dialog_notation::{Analyzer, Plan, Selection, Step, compile_with, parse};
 use dialog_repository::RemoteSite;
 use dialog_search_tree::{DialogSearchTreeError, nodes};
 
@@ -149,9 +149,11 @@ const TAGGED: &str = r#"
 /// The one step `asked` compiles to.
 fn step(asked: &str) -> Result<Step> {
     let text = format!("{TAGGED}\n{asked}");
-    let analysis = Analyzer::new()?.analyze(&parse(&text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(&text)?);
     for tree in &analysis.analyzed {
-        if let [step] = compile(tree)?.as_slice()
+        if let [step] = compile_with(tree, &dialog_html::policies())?.as_slice()
             && matches!(step, Step::View(_) | Step::Select(_))
         {
             return Ok(step.clone());
@@ -300,9 +302,9 @@ async fn it_loses_nothing_of_a_selection_when_a_poll_fails() -> Result<()> {
     Ok(())
 }
 
-/// The rules a watch and a selection kept standing lay on the branch's
-/// session overlay are taken off when the last that holds them is
-/// dropped: two watches of one view share their rules, and the one left
+/// The rules a watch, once polled, and a selection kept standing lay on
+/// the branch's session overlay are taken off when the last that holds
+/// them is dropped: two watches of one view share their rules, and the one left
 /// is kept current after the other is dropped. A rule on the overlay the
 /// driver did not lay stays.
 #[dialog_common::test]
@@ -311,19 +313,25 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
     let overlay = notebook.branch.overlay().clone();
     let before = overlay.len();
     let live = Live::new(notebook.branch.clone());
-    let first = live.watch(flat()?, None)?;
+    let mut first = live.watch(flat()?, None)?;
+    assert_eq!(
+        overlay.len(),
+        before,
+        "a watch lays nothing until it is polled"
+    );
+    first.poll(&notebook.operator).await?;
     let laid = overlay.len();
-    assert!(laid > before, "a watch lays its rules");
+    assert!(laid > before, "a polled watch lays its rules");
     let rules = (0..flat()?.layers.len())
         .filter_map(|layer| flat().ok()?.query(layer, None).ok()?.rule)
         .count();
     let mut second = live.watch(flat()?, None)?;
+    second.poll(&notebook.operator).await?;
     assert_eq!(
         overlay.len(),
         laid + rules,
         "the rules two watches share are laid once, and each is held by both"
     );
-    second.poll(&notebook.operator).await?;
     drop(first);
     assert_eq!(overlay.len(), laid, "the rules the second holds stay");
     notebook.submit(CHANGE).await?;
@@ -353,7 +361,9 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
         .ok_or_else(|| anyhow::anyhow!("a layer with a rule"))?;
     overlay.assert(theirs)?;
     let with_theirs = overlay.len();
-    drop(live.watch(plan, None)?);
+    let mut theirs_watched = live.watch(plan, None)?;
+    theirs_watched.poll(&notebook.operator).await?;
+    drop(theirs_watched);
     assert_eq!(
         overlay.len(),
         with_theirs,
@@ -636,7 +646,7 @@ async fn it_refuses_a_row_of_a_layer_the_plan_has_not() -> Result<()> {
 async fn it_tells_an_evaluation_error_in_the_authors_terms() -> Result<()> {
     let notebook = Notebook::open().await?;
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "(concept (list ?l name: ?n)
            (xyz.list/name of: ?l is: ?n as: :text cardinality: :one))
          (rule (list/label ?l ?n) (list ?l name: ?n))
@@ -681,13 +691,20 @@ async fn it_tells_an_evaluation_error_of_a_view_in_the_authors_terms() -> Result
          (rule (list/label ?l ?n) (list ?l name: ?n))
          (query (list/chip ?l is: ?chip) (list/label ?l ?n) (view ?chip [:span ?n]))
          (select (list/chip ?l is: ?chip))";
-    let analysis = Analyzer::new()?.analyze(&parse(text)?);
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(text)?);
     let plan = analysis
         .analyzed
         .iter()
-        .find_map(|tree| match compile(tree).ok()?.as_slice() {
-            [Step::View(plan)] => Some((**plan).clone()),
-            _ => None,
+        .find_map(|tree| {
+            match compile_with(tree, &dialog_html::policies())
+                .ok()?
+                .as_slice()
+            {
+                [Step::View(plan)] => Some((**plan).clone()),
+                _ => None,
+            }
         })
         .ok_or_else(|| anyhow::anyhow!("a view: {:?}", analysis.diagnostics))?;
     let hash = format!("{plan:?}")
@@ -715,7 +732,7 @@ async fn it_tells_an_evaluation_error_of_a_view_in_the_authors_terms() -> Result
 /// a check of a document that derives it shows it in its steps.
 fn derived_hash(concept: &str, field: &str) -> Result<String> {
     let checked = dialog_notation::check(
-        &mut Analyzer::new()?,
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
             "(concept ({concept} ?l name: ?n)
                (xyz.probe/name of: ?l is: ?n as: :text cardinality: :one))
@@ -737,7 +754,7 @@ fn derived_hash(concept: &str, field: &str) -> Result<String> {
 async fn it_keeps_a_selection_standing_through_a_retract_of_every_claim() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let checked = dialog_notation::check(
-        &mut Analyzer::new()?,
+        &mut Analyzer::new()?.with_policies(dialog_html::policies()),
         "(concept (p ?t n: ?n) (xyz.p/n of: ?t is: ?n as: :text cardinality: :one))
          (query (p/name ?t is: ?n) (p ?t n: ?n))
          (select (p/name ?t is: ?n))",

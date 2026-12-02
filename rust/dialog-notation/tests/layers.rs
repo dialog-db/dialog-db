@@ -67,7 +67,7 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
     branch: &Branch,
     operator: &E,
 ) -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     answers(&mut analyzer, branch, operator, CONCEPTS).await?;
     // One stack: the session layer is the stack's own, minted when it
     // opens and gone with it.
@@ -159,6 +159,95 @@ async fn it_writes_into_a_named_layer_and_reads_the_layer_back_on_a_filesystem_s
     writes_into_a_named_layer_and_reads_the_layer_back(&branch, &operator).await
 }
 
+/// A view of a draft, for what the live driver shows of one.
+const DRAFT_VIEW: &str = r#"
+    (query (draft/line ?d is: ?line)
+      (draft ?d text: ?x)
+      (view ?line [:p ?x]))"#;
+
+/// A write `in: :session` through a bare branch, with no stack, lands in
+/// the branch's own overlay. The maintainer decided on 2026-12-01 that
+/// this is intended, and not refused. The overlay's sequence moves and
+/// the branch's revision does not. A read of the primary, `in: :memory`,
+/// finds nothing. The live driver, which subscribes through the branch,
+/// shows the draft.
+async fn writes_into_session_through_a_bare_branch<E>(branch: &Branch, operator: &E) -> Result<()>
+where
+    E: Writer + dialog_notation::live::Reader,
+{
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    answers(&mut analyzer, branch, operator, CONCEPTS).await?;
+    let revision = branch.revision();
+    let sequence = branch.overlay().revision().sequence;
+    answers(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (draft draft:1 text: "hi"))"#,
+    )
+    .await?;
+    assert!(
+        branch.overlay().revision().sequence > sequence,
+        "the write is an instant of the branch's overlay"
+    );
+    assert_eq!(branch.revision(), revision, "nothing is committed");
+    assert_eq!(
+        answers(
+            &mut analyzer,
+            branch,
+            operator,
+            "(select (xyz.draft/text of: ?d is: ?x cardinality: :one in: :memory))",
+        )
+        .await?,
+        Vec::<String>::new(),
+        "the primary holds no draft"
+    );
+
+    let text = format!("{CONCEPTS}{DRAFT_VIEW}\n(select (draft/line ?d is: ?line))");
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&dialog_notation::parse(&text)?);
+    let mut plan = None;
+    for tree in &analysis.analyzed {
+        if let [dialog_notation::Step::View(found)] =
+            dialog_notation::compile_with(tree, &dialog_html::policies())?.as_slice()
+        {
+            plan = Some((**found).clone());
+        }
+    }
+    let plan = plan.ok_or_else(|| anyhow::anyhow!("the draft's view compiles"))?;
+    let mut watched = dialog_notation::live::Live::new(branch.clone()).watch(plan, None)?;
+    watched.poll(operator).await?;
+    assert_eq!(
+        watched.tree().hiccup(),
+        r#"[:p "hi"]"#,
+        "the driver shows it"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_into_session_through_a_bare_branch_on_a_volatile_branch() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    writes_into_session_through_a_bare_branch(&branch, &operator).await
+}
+
+/// On the filesystem provider.
+///
+/// Native only: the filesystem provider is the native one. In the
+/// browser the web run of
+/// `it_writes_into_session_through_a_bare_branch_on_a_volatile_branch`
+/// pins the same overlay there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_into_session_through_a_bare_branch_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    writes_into_session_through_a_bare_branch(&branch, &operator).await
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
@@ -173,7 +262,7 @@ async fn it_refuses_a_write_into_a_layer_nothing_binds() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let repo = test_repo(&operator, &peer).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     answers(&mut analyzer, &branch, &operator, CONCEPTS).await?;
     for text in [
         r#"(assert (xyz.note/text of: x:1 is: "x" in: ?l))"#,

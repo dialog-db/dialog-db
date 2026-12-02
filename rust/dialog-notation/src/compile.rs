@@ -29,7 +29,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::{Entity, Relation, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::formula::entity::derive;
-use dialog_query::query::{PremiseQuery, PremiseRow};
+use dialog_query::query::PremiseQuery;
+#[cfg(feature = "repository")]
+use dialog_query::query::PremiseRow;
 use dialog_query::supplied::NotationReadQuery;
 use dialog_query::{
     Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, DeductiveRule,
@@ -596,7 +598,7 @@ impl Query {
 
     /// What `slot` is in a row of [`asked`](Self::asked): the entity the
     /// row carries, or the value of the variable the slot is bound to.
-    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
+    #[cfg(feature = "repository")]
     fn asked_value(row: &PremiseRow, slot: &Slot) -> Result<Value, Error> {
         match slot {
             Slot::Is(Syntax::Constant(value)) => Ok(value.clone()),
@@ -618,22 +620,18 @@ impl Query {
 
     /// The values of a row of [`asked`](Self::asked): each field's, from
     /// the variable its slot is bound to.
-    #[cfg(feature = "inspect")]
+    #[cfg(all(feature = "inspect", feature = "repository"))]
     pub fn asked_values(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
         self.asked_fields(row)
     }
 
     /// See the `inspect` build's `asked_values`.
-    #[cfg(not(feature = "inspect"))]
-    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
+    #[cfg(all(not(feature = "inspect"), feature = "repository"))]
     pub(crate) fn asked_values(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
         self.asked_fields(row)
     }
 
-    #[cfg_attr(
-        not(any(feature = "repository", feature = "inspect")),
-        allow(dead_code)
-    )]
+    #[cfg(feature = "repository")]
     fn asked_fields(&self, row: &PremiseRow) -> Result<BTreeMap<String, Value>, Error> {
         self.fields
             .iter()
@@ -643,7 +641,7 @@ impl Query {
 
     /// A row of [`asked`](Self::asked), as the head the query reports
     /// with its variables replaced by what they were bound to.
-    #[cfg_attr(not(feature = "repository"), allow(dead_code))]
+    #[cfg(feature = "repository")]
     pub(crate) fn asked_row(&self, row: &PremiseRow) -> Result<Syntax, Error> {
         self.filled(|slot: &Slot| match slot {
             Slot::Is(form) => Ok(Some(form.clone())),
@@ -899,13 +897,23 @@ pub const ONCE_WRITE: &str = crate::syntax::namespaced!("once.write");
 /// Plumbing: an embedder applies a document with [`stage`](crate::stage)
 /// and [`answer`](crate::answer), and should prefer them over this.
 pub fn compile(form: &Syntax) -> Result<Vec<Step>, Error> {
+    compile_with(form, &crate::view::policy::Policies::new())
+}
+
+/// [`compile`], reading a view's templates under `policies`, each
+/// display's renderer's: a `ui` view compiled with none is refused as
+/// [`Error::Unchecked`]. For HTML, `dialog_html::policies()`.
+pub fn compile_with(
+    form: &Syntax,
+    policies: &crate::view::policy::Policies,
+) -> Result<Vec<Step>, Error> {
     // What is said of the tree is said by the names it was written with.
     let names = crate::syntax::derived_names(form);
     let told = |text: &str| crate::syntax::told_with(text, &names);
     if let Some(refused) = write_refusal(form) {
         return Err(refused.said(&told));
     }
-    let mut steps = compiled(form).map_err(|error| error.said(&told))?;
+    let mut steps = compiled(form, policies).map_err(|error| error.said(&told))?;
     for step in &mut steps {
         step.name_reads(&names);
     }
@@ -1068,13 +1076,16 @@ fn writes_into_dialog(attribute: &str) -> bool {
 
 /// [`compile`], with no check of what `form` names and its refusals as
 /// they are made.
-pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
+pub(crate) fn compiled(
+    form: &Syntax,
+    policies: &crate::view::policy::Policies,
+) -> Result<Vec<Step>, Error> {
     // A query whose answer is markup is laid out in layers, each a query
     // of its own, and maintained where it is rendered: nothing of it is
     // folded, and nothing of it is written. It compiles when every
     // layer's query does.
     if form.applies() == Some(crate::select::SELECTED) && crate::view::plan::is_markup(form) {
-        let plan = crate::view::plan::Plan::of(form)?;
+        let plan = crate::view::plan::Plan::of(form, policies)?;
         for layer in 0..plan.layers.len() {
             if plan.layers[layer].conditions.is_empty() {
                 continue;

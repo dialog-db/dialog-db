@@ -56,6 +56,31 @@ What this changes for you:
 
 Why: the call is sugar for the struct, as the reader's docs have said since 2026-11-11; now either spelling means the one tree.
 
+### A view of a collection's entries is a row per entry, in the order of their keys
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909). A view asked
+at the root for an entry, `(select (notebook/order-item ?n is: ?item))`
+of `(notebook/order-item ?n is: {?k ?item})`, was told apart by its
+entity alone: every entry of one notebook was one row, and a block
+read under `cardinality: :many` was keyed by itself, so the rows stood
+in the order of their blocks, not their positions. The root is now told
+apart by its entity and the entry's key.
+
+What this changes for you:
+
+- Rows of such a view stand in the order of their keys, then of what a
+  cardinality-many field tells apart: a position's blocks by position,
+  and two blocks put at one position in the order of their blocks.
+- Two entries of one entity at two keys are two rows, where they were
+  one row with two values for its holes.
+- A position read under `cardinality: :one` that two replicas each put a
+  block at shows one of them, on both replicas alike; the other is in no
+  row. Read under `cardinality: :many`, both show, in one order.
+
+Why: a concurrent placement places both blocks; their positions are
+derived so that two placements at one position stand apart, not that
+one hides the other.
+
 ### A label is what edn calls a keyword; a parameter name names a part of a call
 
 The maintainer's vocabulary of 2026-12-01: `:done` is a label (an entity), the `state:` of a call is a parameter name, and the `:title` of `{:title "x"}` a field name. The notation's docs and messages say so, and its public names follow.
@@ -109,6 +134,296 @@ What this changes for you:
 
 Why: the key is part of what a keyed collection's row is, and written as a field it is read, written, threaded and collected as every other field is.
 
+### A view called for another entity is another row
+
+A view called with an entity the caller binds, `(doc/ui ?d is: (distinct
+?ui))` with `?d` the page's document, is keyed by that entity where no
+place above is keyed by it. Going from one document to another removes
+the one's row and inserts the other's.
+
+What this changes for you:
+
+- **A page that navigates gets a remove and an insert**, where it got
+  a set of the one row's holes: an element that reads its state when it
+  is made shows the new entity's. The two keys are other keys, so the
+  mount never takes it for a move.
+- **`Live::watch` opens its layers' subscriptions on the first
+  `Watched::poll`**, not when it is called: a view drawn from
+  `Watched::frame` alone lays no rule for its layers and subscribes to
+  none of them.
+
+Why: a view called for another entity is another instance.
+
+### A view that shows a count is refused where it is defined
+
+A view is kept by the engine's level subscriptions, and a count is no
+level of a nested fold yet (`design/views/plan.md`, "Gaps of the
+lowering"). A view whose markup shows `(is ?n (count ?x))` is refused
+with `Error::Unsupported`, naming the count.
+
+What this changes for you:
+
+- **A counted view no longer checks.** Count in a query of its own,
+  `(query (list/open ?l is: ?n) … (is ?n (count ?open)))`, and select it
+  beside the view.
+
+Why: a view kept two ways, layers for a count and frames for the rest,
+is two mechanisms; until a count is a level, a view holds none.
+
+### A view is read under its renderer's policy; the HTML lists live in `dialog-html`
+
+[Design note](design/views/facets.md). Within a display, a view's tags
+and attributes are data. The renderer of the display says which names
+it accepts, through a policy the analyzer is given. The HTML lists the
+notation applied to every view (the elements made, the shapes that
+reach script) are now the HTML renderer's policy, in `dialog-html`,
+unchanged. The maintainer: "I would imagine renderrer chooses what to
+accept and what to reject".
+
+**What an embedder that renders HTML writes, to keep today's
+behaviour:**
+
+```rust
+let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+```
+
+Without it, every view whose head says `display: :ui`, or no display,
+is refused where it is defined, with `Error::Unchecked("ui")`:
+
+    a `ui` view is read only under its renderer's policy, and the analyzer was given none
+    for `ui`: give it the renderer's, `Analyzer::new()?.with_policies(dialog_html::policies())`
+
+What this changes for you:
+
+- **`Analyzer::new()` reads views under no policy.** A `ui` view is
+  refused as `Error::Unchecked`, never accepted unchecked.
+  `Analyzer::with_policies` gives it the renderer's.
+- **The policy consulted for a view is its display's:**
+  - the constant of `display:` in its head;
+  - `ui` where the head says none (the maintainer's to confirm);
+  - the ask's display where the head takes it as a variable, read where
+    the view is laid out.
+
+  A display with no policy is refused as `Error::Unchecked` too,
+  whatever its name: a terminal renderer gives its own, `tui`, for
+  `[:line …]` to be read.
+- **A plan says which displays it was read under**, `Plan::displays`
+  and `Places::displays`. `HtmlMount::new` refuses a view any of whose
+  templates was read under another display's policy than `ui`: a page
+  draws only what its own policy read.
+- **New in the notation:**
+  - `view::policy::{Policy, Policies, UI}`;
+  - `view::attribute`;
+  - `compile_with(form, &Policies)`, where `compile(form)` reads views
+    under no policy.
+- **Breaking signatures:**
+  - `view::template(tree, display, &Policies)`;
+  - `Plan::of(tree, &Policies)`.
+- **New in `dialog-html`:** `dialog_html::{Html, policies}`.
+
+Why: a page and a terminal draw different elements, and only the
+renderer knows which of its names a row's values could abuse. The
+notation keeps no HTML.
+
+### Markup that collects a query no document defines is refused, not drawn as its source
+
+[Audit](design/views/audit.md), item 6. A view whose markup holds the
+whole of a read is refused where it is defined: a collect that calls no
+query, such as `(todo/missing _ list: ?l is: (distinct ?items))` with
+`?items` in the template. The refusal names the read and says that no
+document defines a query of that name, or that the name is a concept.
+Until now a query named under a declared concept and defined by no
+document was drawn as its source, `[:view-source "(todo todo:1 …)"]`, a
+path only views had. Read anywhere else, `todo/missing` is what it was:
+a derived attribute of `todo`.
+
+What this changes for you:
+
+- A view that collected an undefined query is refused at check with
+  `Error::Refused`, where it was drawn with a `view-source` element.
+- A view whose markup holds a concept's collected read is refused at
+  check with `Error::Refused`, where it was refused when compiled with
+  `Error::Unsupported`.
+- Removed: `Plan::sources`, `Source`, `Why::Source` and
+  `dialog_notation::CALLED`, and the `missing` form of the analyzed
+  tree.
+
+Why: a view is an ordinary query, and a read of an undefined name means
+what it means everywhere. That a view's markup cannot hold a read is
+said as a diagnostic.
+
+### A renderer can turn a view's per-level changes into edits, and find where each lands
+
+[Plan](design/views/plan.md), step 4. A view's changes arrive per
+chain and level. The mount layer turns them into edits addressed by
+key path, and `Places` says where in the template each chain's levels
+and each row's holes stand. Both are renderer-neutral, so every
+applier reads the same mapping.
+
+What this changes for you:
+
+- `dialog_notation::view::mount::Mount` applies a frame of
+  `LevelBatch`es and `LevelSnapshot`s and gives back `Edit`s (`Insert`,
+  `Set`, `Move`, `Remove`). A frame that does not apply is refused
+  whole, with a `MountError`.
+- `dialog_notation::view::places::Places::of(&plan)` gives the chains
+  `Mount::new` takes. It also gives each `(ChainId, level)`'s `Repeat`:
+  its slot in the enclosing row, the markup of one row, and where each
+  `Hole` lands. A plan it cannot place is a `PlaceError`.
+- A row moved out of a row removed in the same frame is moved before
+  that row is removed.
+- `Watched::frame` says a watched view's changes as such frames, after
+  each `Watched::poll`. `Watched::snapshot` says every chain whole, for
+  a receiver that holds nothing, and `Watched::chains` gives what
+  `Mount::new` takes. A temporary adapter over the view's layers
+  produces them, until the engine does.
+- The new `markup` feature, which needs no repository, makes the
+  checked template tree public (`Element`, `Node`, `Attribute`, `Piece`,
+  `Event`, `Input`, `view::template`) along with `view::places`.
+  `repository` and `inspect` imply it.
+
+Why: a renderer for HTML and one for a terminal should not each work
+out, separately, where a row of a view stands.
+
+### A field of cardinality many repeats the markup that holds it
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773).
+[Design note](design/views.md). A view repeats what holds a field read
+under cardinality many: the outermost places of the template that hold
+the variable, in text, an attribute or an event. Before, an instance
+showed one of its rows, the least, and the others were not shown.
+
+What this changes for you:
+
+- `[:li ?title [:span ?name]]` for a to-do with two authors renders one
+  `li` with a `span` for each author, in the order of their names. It
+  rendered one `span`.
+- `[:li {:data-for ?name} ?title [:span ?name]]` renders an `li` for
+  each author, since the `li` holds the author too.
+- `[:li [:b ?name] [:i ?name]]` repeats the `b` and the `i` each, and the
+  `li` once.
+- A field whose cardinality is not written repeats, as the engine reads
+  it as many. A field under `:one`, or under a pick of one value
+  (`:last`, `:max`, `:min`), does not.
+
+Why: a field of several values was shown as one of them, picked by
+order, and the rest were lost. This is the rule tonk's templates use.
+
+### A page applies a view's changes through the `dialog-html` crate
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909).
+[Design note](design/views.md). The HTML applier is a crate of its own,
+`dialog-html`. It takes from `dialog-notation` only the mount layer's
+edits, the view's `Places` and the checked template tree (its `markup`
+feature). Nothing in the notation depends on it.
+
+What this changes for you:
+
+- **`dialog_html::HtmlMount`** applies the mount layer's `Edit`s to an
+  `HtmlHost`, `BrowserHost` in Wasm. `HtmlMount::new` takes the view's
+  `Places`, and refuses one not read under the `ui` policy alone.
+  `apply` takes `&[Edit]`.
+  - A value written after a URL attribute's fixed start is
+    percent-encoded as one component: `["/" ?p]` with `?p` the text
+    `/evil.example/x` is `/%2Fevil.example%2Fx`, never another origin,
+    and a `?` or `#` in a value starts no query or fragment.
+- **A view kept in a worker and drawn on a page**: with the `wire`
+  feature, `dialog_html::wire::WireHost` is an `HtmlHost` whose nodes are
+  numbers and whose operations are `WireOp`s (`Begin`, `Create`, `Set`,
+  `Place`, `Remove`), serializable with serde, for a page's applier to
+  apply as the contract in `dialog_html::wire` says. A stream begins with
+  its contract's version, `wire::VERSION`, which an applier refuses when
+  it keeps another; a `Remove` names every id under the node, for the
+  page to forget. The notation's `serde` feature derives serde for
+  `Posted` and `Given`.
+- **A view drawn once** is `Live::once(&plan, entity, env)`, its
+  places and the first frame of its chains, given to
+  `dialog_html::render(places, frame)`, which writes it as escaped HTML
+  text through `HtmlMount` and a `StringHost`: the policy and the URL
+  encoding a page gets. Nothing is laid on the branch, and nothing of it
+  stands after.
+- **An attribute a variable writes whole stands as its value says**:
+  `true` present with no value, as `:draft true` is; `false`, or no
+  value, not there. `:checked ?done` with `?done` false was drawn
+  `checked="false"`, which a page takes as checked. An attribute is
+  boolean by its value, not its name: `:aria-expanded ?open` is left out
+  where `?open` is false, and a view that wants the text writes it as a
+  part, `:aria-expanded ["" ?open]`. An attribute a variable writes with
+  no value is left out too, where it was written empty.
+  - `HtmlNode::Element`'s `attributes` is `Vec<(String, Option<String>)>`:
+    `None` is an attribute not there.
+- **A Set removes only an attribute the view says is not there.** The
+  view's attribute names are its template's, the same at every Set; one
+  given no value is removed, and one the element or the page set on
+  itself (a custom element's `class`) is theirs and stays.
+- **The wire contract is version 2** (`wire::VERSION`): an attribute not
+  there crosses as `null`, left out by a `Create` and removed by a `Set`,
+  and an applier sets the `checked` and `selected` properties as
+  `BrowserHost` does. An applier of version 1 refuses a version 2 stream.
+- **A void element is written with no end tag** by `StringHost`
+  (`render`): `<br>`, not `<br></br>`, which a page parses as two. A
+  void element written holding something, `[:br "x"]`, is refused where
+  the view is defined.
+- **An edit of a node the page took out is refused**, as
+  `HtmlError::Detached`: an element that replaced what it held moved the
+  mount's nodes out of the page, and the edit would go to a node no one
+  sees. `BrowserHost` says it; it repairs nothing.
+- **Errors are `dialog_html::HtmlError`**, not text: a missing or
+  duplicate row, an unknown chain or repeat, a view read under another
+  policy (`Unchecked`), the page refusing an operation (`Dom`), a host
+  asked what it cannot do (`Host`). `HtmlHost`'s methods return it.
+- **A `value` the view sets reaches what an input or a text area
+  shows**, its `checked` whether an input is ticked, there or not, and
+  its `selected` whether an option is chosen, through the property as
+  well as the attribute, unless the control (or an option's select) has
+  the focus: what someone is typing stays until they leave it.
+- **An attribute's name is taken by its shape** (`Html`'s policy):
+  lowercase letters and digits joined by single hyphens; no segment
+  starting `on`; a hyphenated name only `data-…`, `aria-…` or
+  `accept-charset`. `hx-get`, `x-data`, `x-init`, `v-bind`, `ng-click`,
+  `hx-on--click`, an uppercase or namespaced name are refused as
+  `Error::Unsafe`, whatever the value. A library that reads `data-…`
+  names as code (htmx's `data-hx-…`) is the page's to not load: no
+  name list can tell.
+  - It draws each row from its repeat's markup and places it where that
+    repeat stands in the row above it, in key order.
+  - A move places the node the host already holds.
+- **`BrowserHost`** moves a node with `moveBefore` where the page has
+  it, so the node keeps all its state. Elsewhere it takes the node out
+  and puts it back, and gives back its focus and a text field's
+  selection. `BrowserHost::without_move_before` takes that second path
+  on any page.
+- **`dialog_notation::view::text`** (with `markup`) is a value as a
+  view shows it.
+- **Removed:** #909's generic receiver and its frame codec
+  (`dialog_notation::edits::{EditedTree, TreeEdit, …}`,
+  `edits::wire::{EditEncoder, EditDecoder}`) and
+  `HtmlNode::encode`/`decode`. The mount layer's `Edit`s replace them,
+  and nothing used them.
+- **Dependencies:** `dialog-notation` no longer depends on `js-sys`,
+  `wasm-bindgen` or `web-sys`.
+
+Why: a renderer keeps its nodes, and the state they hold, when a view
+changes. A second renderer, a terminal's, takes the same mount layer
+without HTML.
+
+### A standing fold can keep records collected by another fold
+
+[#908](https://github.com/dialog-db/dialog-db/pull/908).
+A fold can project its group and aggregate fields into one composite
+value. Another fold can collect those values into a nested answer.
+
+What this changes for you:
+
+- Use `Fold::with_projection` to build a record from an inner fold's
+  row, then use that fold as the input of an outer `Fold`.
+- Use `Branch::subscribe_nested_fold` or `Stack::nested_fold_subscription`
+  to maintain both levels. For ordinary distinct collections, a changed
+  child refolds its group and sends the resulting delta to the affected
+  parent group.
+
+Why: a notebook can collect to-do records, each with its own collection
+of tags, with the same engine operations for a select and a subscription.
 ### A query is the union of its definitions, and a view takes an ask's constants
 
 A query written twice under one name is two ways to derive its rows, as two rules of one head are: both are kept, in one document or across several, and an ask answers the union. Each definition is answered on its own and matched by its own head, so a constant in a head selects that definition's rows and the rows of two definitions are never crossed. The maintainer, 2026-12-01: "Constraints in heads should be allowed is so common in datalog we can't not support it". Notes: `design/macros/design-row-identity.md`.
@@ -120,7 +435,7 @@ What this changes for you:
 - A query and a concept of one name are still refused naming both.
 - A query with a `(view ...)` is asked as any query is: an ask's constant on a head label selects (it was dropped, so two windows asked apart answered alike), and a head label the body only compares is bound by the ask (it was refused).
 - An ask's constant on a field the body builds, `(is ?d :tui)`, is checked against what was built; it was put into the body, and `(is :tui :tui)` was refused.
-- New refusal, `Error::Unsupported`: a view reaching a query of more than one definition. Its layers are planned from one definition of each query, and a union of them is not laid out yet.
+- A view reaching a query of more than one definition is laid out from the one definition whose head answers its call: the ask for the root, the caller's call for a view collected. A head's constant answers an equal constant and no other. Where the call leaves such a term free, a variable, `_` or no term at all, the choice is open, and since a place holds one template it is refused as `Error::Ambiguous`, naming the term that would choose (`display:`). A call no definition answers is `Error::Unknown`, naming what was asked.
 - Not yet: two rules (not queries) of one head for one entity still cross where a head constant should tell their rows apart (`head_constants.rs`, the two rule tests, failing). Which fields identify a rule's row is a decision pending with the maintainer.
 
 Why: in Datalog a query is a rule, and several rules of one head are a union; a head constant is how one definition is told from another.

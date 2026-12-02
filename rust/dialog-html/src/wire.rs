@@ -1,0 +1,221 @@
+//! A host that says what it does as ops, for a view kept in one place
+//! (a worker) and drawn in another (a page).
+//!
+//! [`WireHost`] is an [`HtmlHost`] whose nodes are numbers. Each thing
+//! [`HtmlMount`](crate::HtmlMount) asks of it is recorded as a
+//! [`WireOp`], which [`WireHost::take`] hands out to be sent, serialized
+//! with serde. The page applies them in order to its own tree.
+//!
+//! # The contract a page's applier keeps
+//!
+//! Its version is [`VERSION`]. A stream starts with [`WireOp::Begin`],
+//! and an applier that does not know the version it names refuses the
+//! stream whole, applying none of it: an applier built for another
+//! contract never guesses.
+//!
+//! - **`Begin { version }`**: forget every node, and empty the mount
+//!   root.
+//! - **`Create { id, node }`**: make a detached node under `id`. A text
+//!   node's text is set as text; an element is made by its tag, each
+//!   attribute with a value set with `setAttribute`, never written as
+//!   markup, one with none (`null`) left out, and each of its `events`
+//!   attached as below.
+//! - **`Set { id, node }`**: give the node `id` new content: a text its
+//!   text; an element each of its attributes, set where it has a value
+//!   and removed where it has none, and its events, the listeners it had
+//!   taken off first. It lists the attribute names its `Create` did;
+//!   touch no other, since one not listed was set by the element or the
+//!   page and is theirs. Its tag never changes, and its children are not
+//!   touched.
+//! - Of a form control that is not focused, nor in a focused one: the
+//!   `value` property of an input or a text area is set to its `value`,
+//!   an input's `checked` property to whether `checked` has a value, and
+//!   an option's `selected` property to whether `selected` has one,
+//!   since once someone has typed, ticked or chosen, the attribute no
+//!   longer drives what they see.
+//! - **`Place { id, parent, before }`**: put the node `id` under
+//!   `parent`, or under the mount root where it is `None`, before the
+//!   node `before`, or last where it is `None`. A node already placed is
+//!   moved, keeping what it holds.
+//! - **`Remove { id, dropped }`**: take the node `id` out of the page,
+//!   with everything under it, and forget each id of `dropped`, `id` and
+//!   every node under it.
+//!
+//! An event is a listener of its `kind` that posts `command` with its
+//! `fields` back to where the view is kept: a `Value` as it is, a
+//! `Written` text as it is, and a `Path` read from the event object, one
+//! property after another (`["detail", "sheetName"]` is
+//! `event.detail.sheetName`). The page evaluates nothing: no attribute,
+//! text or field is run as code, and no markup is parsed.
+//!
+//! What a page receives has been checked already: every attribute was
+//! read under the `ui` policy where the view was defined, and every value
+//! written into a URL was encoded where the row was drawn. The applier
+//! sets what it is given, as given.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::{HtmlError, HtmlHost, HtmlNode};
+
+/// The version of the contract a stream is in: what [`WireOp::Begin`]
+/// names. Version 2 gives an attribute no value where it is not there,
+/// to be removed by a `Set`.
+pub const VERSION: u32 = 2;
+
+/// One thing a page does to its tree: see the module docs for each.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum WireOp {
+    /// Forget every node, empty the mount root; the stream is in this
+    /// version of the contract.
+    Begin {
+        /// The contract's version, [`VERSION`].
+        version: u32,
+    },
+    /// Make a detached node.
+    Create {
+        /// Its id.
+        id: u32,
+        /// What it is.
+        node: HtmlNode,
+    },
+    /// Give a node new content, not its children.
+    Set {
+        /// Its id.
+        id: u32,
+        /// What it is now.
+        node: HtmlNode,
+    },
+    /// Put a node under a parent, before a sibling.
+    Place {
+        /// Its id.
+        id: u32,
+        /// The parent; the mount root where `None`.
+        parent: Option<u32>,
+        /// The sibling it stands before; last where `None`.
+        before: Option<u32>,
+    },
+    /// Take a node out with everything under it.
+    Remove {
+        /// Its id.
+        id: u32,
+        /// Every id to forget: `id`'s and each node's under it.
+        dropped: Vec<u32>,
+    },
+}
+
+/// A host whose nodes are numbers and whose operations are ops to send.
+#[derive(Debug)]
+pub struct WireHost {
+    next: u32,
+    /// Each node's children, in order; the mount root's under `None`.
+    children: BTreeMap<Option<u32>, Vec<u32>>,
+    /// Each placed node's parent.
+    parents: BTreeMap<u32, Option<u32>>,
+    ops: Vec<WireOp>,
+}
+
+impl Default for WireHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WireHost {
+    /// A host whose first op begins the stream, in [`VERSION`].
+    pub fn new() -> Self {
+        Self {
+            next: 0,
+            children: BTreeMap::new(),
+            parents: BTreeMap::new(),
+            ops: vec![WireOp::Begin { version: VERSION }],
+        }
+    }
+
+    /// The ops recorded since the last take, in order.
+    pub fn take(&mut self) -> Vec<WireOp> {
+        std::mem::take(&mut self.ops)
+    }
+
+    fn detach(&mut self, id: u32) {
+        if let Some(parent) = self.parents.remove(&id)
+            && let Some(siblings) = self.children.get_mut(&parent)
+        {
+            siblings.retain(|held| *held != id);
+        }
+    }
+
+    /// `id` and every node under it.
+    fn subtree(&self, id: u32) -> Vec<u32> {
+        let mut found = vec![id];
+        let mut at = 0;
+        while let Some(node) = found.get(at).copied() {
+            if let Some(children) = self.children.get(&Some(node)) {
+                found.extend(children);
+            }
+            at += 1;
+        }
+        found
+    }
+}
+
+impl HtmlHost for WireHost {
+    type Node = u32;
+
+    fn create(&mut self, value: HtmlNode) -> Result<u32, HtmlError> {
+        let id = self.next;
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or_else(|| HtmlError::Host("number a node past u32::MAX".into()))?;
+        self.ops.push(WireOp::Create { id, node: value });
+        Ok(id)
+    }
+
+    fn set(&mut self, node: &u32, value: HtmlNode) -> Result<(), HtmlError> {
+        self.ops.push(WireOp::Set {
+            id: *node,
+            node: value,
+        });
+        Ok(())
+    }
+
+    fn place(
+        &mut self,
+        node: &u32,
+        parent: Option<&u32>,
+        before: Option<&u32>,
+    ) -> Result<(), HtmlError> {
+        self.detach(*node);
+        let siblings = self.children.entry(parent.copied()).or_default();
+        let at = match before {
+            Some(before) => siblings
+                .iter()
+                .position(|held| held == before)
+                .ok_or_else(|| {
+                    HtmlError::Host("place before a node not under that parent".into())
+                })?,
+            None => siblings.len(),
+        };
+        siblings.insert(at, *node);
+        self.parents.insert(*node, parent.copied());
+        self.ops.push(WireOp::Place {
+            id: *node,
+            parent: parent.copied(),
+            before: before.copied(),
+        });
+        Ok(())
+    }
+
+    fn remove(&mut self, node: &u32) -> Result<(), HtmlError> {
+        let dropped = self.subtree(*node);
+        self.detach(*node);
+        for id in &dropped {
+            self.children.remove(&Some(*id));
+            self.parents.remove(id);
+        }
+        self.ops.push(WireOp::Remove { id: *node, dropped });
+        Ok(())
+    }
+}

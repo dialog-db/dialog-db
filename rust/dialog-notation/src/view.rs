@@ -44,23 +44,36 @@
 //! here: it is safe only where the renderer sets attributes, never
 //! properties of the element by the attribute's name.
 
+#[cfg(feature = "repository")]
+pub mod leveled;
+#[cfg(feature = "repository")]
+pub mod lower;
 mod markup;
+pub mod mount;
+#[cfg(feature = "markup")]
+pub mod places;
 pub(crate) mod plan;
+#[cfg(feature = "markup")]
+pub mod policy;
+#[cfg(not(feature = "markup"))]
+pub(crate) mod policy;
 pub(crate) mod tree;
 
-/// A template's tree and the reading of one: for the tests. An embedder
-/// renders a view with [`answer`](crate::answer) or keeps one with
-/// [`Live::watch`](crate::live::Live::watch).
-#[cfg(feature = "inspect")]
+pub(crate) use markup::shape;
+/// A template's checked tree and the reading of one, for a renderer,
+/// with the `markup` feature; it walks it from [`places`]. An embedder
+/// renders a view with `answer` or keeps one with `Live::watch`, with
+/// the `repository` feature.
+#[cfg(feature = "markup")]
 pub use markup::{
-    Attribute, CALLED, Element, Event, Input, Node, Piece, events, template, variables,
+    Attribute, Element, Event, Input, Node, Piece, attribute, events, template, variables,
 };
-#[cfg(not(feature = "inspect"))]
-#[cfg_attr(not(feature = "repository"), allow(unused_imports))]
-pub(crate) use markup::{
-    Attribute, CALLED, Element, Event, Input, Node, Piece, events, template, variables,
-};
+#[cfg(not(feature = "markup"))]
+pub(crate) use markup::{Attribute, Element, Input, Node, Piece, events, template, variables};
 
+/// A value as a view shows it, for a renderer filling a hole.
+#[cfg(feature = "markup")]
+pub use tree::text;
 pub use tree::{Address, Content, Given, Patch, Posted, Rendered, Shown, Slot};
 /// What keeps a view's tree from rows handed to it, for a driver of its
 /// own and for the tests; [`Live::watch`](crate::live::Live::watch)

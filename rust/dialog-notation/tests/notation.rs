@@ -682,7 +682,10 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
     let (rows, diagnostics) = notebook.submit(document).await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(rows, vec![r#"[:li "Buy milk"]"#]);
-    let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, document);
+    let checked = dialog_notation::check(
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+        document,
+    );
     let plans: Vec<&dialog_notation::Plan> = checked
         .steps()
         .iter()
@@ -717,7 +720,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
 /// descriptor a read of it compiles to.
 #[dialog_common::test]
 async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
-    let mut analyzer = dialog_notation::Analyzer::new()?;
+    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = dialog_notation::check(&mut analyzer, include_str!("fixtures/todo.clj"));
     assert_eq!(checked.refusals().count(), 0);
     let concepts: Vec<&dialog_notation::Concept> = checked
@@ -790,7 +793,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     // A line's description is the comment above it. A query is declared
     // beside the concepts, with whether its answer is markup.
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "; A note.
 (concept (note ?n text: ?x)
   ; What it says.
@@ -1350,7 +1353,7 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
     // written.
     let mut notebook = open().await?;
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &[kind, rule].join("\n"),
     );
     let refusals: Vec<_> = checked.refusals().collect();
@@ -1494,7 +1497,7 @@ async fn it_shows_no_hash_of_a_derived_attribute() -> Result<()> {
     assert_eq!(asked, vec![r#"(list/label list:home is: "Home")"#]);
     // Kept standing, through a query that reads it.
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
             "{concepts}
              (query (list/card ?l is: ?card) (list/label ?l ?n) (is ?card {{:label ?n}}))
@@ -1521,7 +1524,7 @@ async fn it_shows_no_hash_of_a_derived_attribute() -> Result<()> {
         include_str!("fixtures/table.clj"),
     ] {
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!("{}\n{fixture}", include_str!("fixtures/core.clj")),
         );
         said.extend(
@@ -1538,7 +1541,10 @@ async fn it_shows_no_hash_of_a_derived_attribute() -> Result<()> {
         format!("{concepts} (rule (list/count-open ?l (count ?t)) (xyz.todo ?t list: ?l))"),
         include_str!("fixtures/notebook.clj").to_string(),
     ] {
-        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, &text);
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            &text,
+        );
         said.extend(
             checked
                 .diagnostics()
@@ -1865,11 +1871,13 @@ async fn it_says_an_unbound_head_variable_as_the_author_wrote_it() -> Result<()>
         assert!(session::leaks(&said).is_empty(), "{text}: {said}");
     }
     let text = format!("{list} (rule (list/count-open ?l (count ?t)) (xyz.todo ?t list: ?l))");
-    let analysis = dialog_notation::Analyzer::new()?.analyze(&dialog_notation::parse(&text)?);
+    let analysis = dialog_notation::Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&dialog_notation::parse(&text)?);
     let refused: Vec<String> = analysis
         .analyzed
         .iter()
-        .filter_map(|tree| dialog_notation::compile(tree).err())
+        .filter_map(|tree| dialog_notation::compile_with(tree, &dialog_html::policies()).err())
         .map(|error| error.to_string())
         .collect();
     assert!(!refused.is_empty(), "nothing refused");
@@ -1940,7 +1948,7 @@ async fn it_refuses_concepts_that_read_each_other_round_in_any_order() -> Result
 /// concept.
 #[dialog_common::test]
 async fn it_keeps_no_derived_use_of_a_form_that_was_refused() -> Result<()> {
-    let mut analyzer = dialog_notation::Analyzer::new()?;
+    let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = dialog_notation::check_forms(
         &mut analyzer,
         "(concept (todo ?t title: ?x)
@@ -1986,7 +1994,7 @@ async fn it_names_a_derived_attribute_under_the_concept_before_its_last_slash() 
         vec![r#"(nb/blocks/count b:1 is: "blocks")"#]
     );
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!("{nb} (rule (nb/blocks/count ?l ?n) (nb ?l name: ?n))"),
     );
     assert!(
@@ -2016,8 +2024,14 @@ async fn it_refuses_a_name_the_notation_writes_at_every_way_in() -> Result<()> {
             );
         }
         for checked in [
-            check(&mut Analyzer::new()?, &text),
-            check_forms(&mut Analyzer::new()?, &text),
+            check(
+                &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+                &text,
+            ),
+            check_forms(
+                &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+                &text,
+            ),
         ] {
             let refused: Vec<_> = checked.refusals().collect();
             assert!(
@@ -3392,7 +3406,10 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    dialog_notation::supplied::supply(&notebook.operator, &dialog_notation::Analyzer::new()?);
+    dialog_notation::supplied::supply(
+        &notebook.operator,
+        &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+    );
     notebook
         .submit(
             r#"(assert (xyz.note note:1 form: '(todo ?t title: "x")))
@@ -3973,7 +3990,7 @@ async fn it_concludes_and_reads_a_derived_attribute_with_labels() -> Result<()> 
         "(rule (dialog.n.c/list/tag ?l is: ?n other: ?n) (xyz.list ?l name: ?n))",
     )?
     .remove(0);
-    let compiled = dialog_notation::compile(&tree);
+    let compiled = dialog_notation::compile_with(&tree, &dialog_html::policies());
     assert!(compiled.is_ok(), "{compiled:?}");
     Ok(())
 }
@@ -4024,7 +4041,10 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
              or hyphens",
         ),
     ] {
-        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            text,
+        );
         let written = read(text)?;
         assert_eq!(
             checked.diagnostics().len(),
@@ -4335,7 +4355,7 @@ async fn it_refuses_the_writes_into_dialog_that_dialog_db_refuses() -> Result<()
         let engine =
             matches!(&committed, Err(error) if format!("{error:?}").contains("ReservedRelation"));
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!(r#"(assert ({domain} x:1 {field}: "v"))"#),
         );
         let refusals: Vec<_> = checked
@@ -4369,7 +4389,10 @@ fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result<()> {
         r#"(retract (dialog.anything x:1 v: 1))"#,
         r#"(rule (retract (dialog.meta ?t description: ?n)) (xyz.t ?t n: ?n))"#,
     ] {
-        let checked = dialog_notation::check(&mut dialog_notation::Analyzer::new()?, text);
+        let checked = dialog_notation::check(
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
+            text,
+        );
         assert_eq!(
             checked.refusals().count(),
             1,
@@ -4378,7 +4401,7 @@ fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result<()> {
         );
     }
     let read = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "(select (dialog.rule ?r invalid: ?why))",
     );
     assert!(read.refusals().next().is_none(), "{:?}", read.diagnostics());
@@ -4624,7 +4647,7 @@ async fn it_refuses_a_pick_on_a_concept_read() -> Result<()> {
         ("(select (n ?t v: ?v w: (:min ?w)))", "min"),
     ] {
         let checked = dialog_notation::check(
-            &mut dialog_notation::Analyzer::new()?,
+            &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!("{concept} {read}"),
         );
         let refused: Vec<_> = checked
@@ -4640,7 +4663,7 @@ async fn it_refuses_a_pick_on_a_concept_read() -> Result<()> {
         );
     }
     let checked = dialog_notation::check(
-        &mut dialog_notation::Analyzer::new()?,
+        &mut dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!("{concept} (select (xyz.n/w of: ?t is: (max ?w)) (xyz.n/w of: ?t is: (max ?w)))"),
     );
     assert!(

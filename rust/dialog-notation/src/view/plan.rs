@@ -16,6 +16,13 @@
 //! declared concept, stands as its source: the concept applied to the
 //! entity with its fields.
 //!
+//! A field read under cardinality many repeats what holds it, as tonk
+//! decides it: the outermost places of its layer that hold the variable,
+//! in their text, an attribute or an event, each one instance per value.
+//! `[:li ?title [:span ?name]]` with two authors is one `li` with two
+//! `span`s; `[:li {:data-for ?name} …]` is two `li`s. A field whose
+//! cardinality is not written is read as many, as the engine reads it.
+//!
 //! A layer whose conditions do not bind a key of an element above it
 //! takes the conditions of that element's layer too, so that each of its
 //! rows is under one instance: the whole of a read collected with `_` for
@@ -34,6 +41,7 @@ use crate::Error;
 use crate::compile::{Query, Step, compile};
 use crate::select::{COLLECT, COUNT, Folded, ROW, SELECTED, Selection};
 use crate::syntax::{Parameters, Syntax};
+use crate::view::policy::{Policies, UI, display_of};
 use crate::view::{Attribute, Element, Input, Node, Piece};
 
 /// What stands at a place in the template.
@@ -77,8 +85,6 @@ pub enum Why {
     Required,
     /// It is the read a query collects and counts.
     Counted,
-    /// It reads a query no document defines, as its source.
-    Source,
     /// It is a condition of a layer above, taken so that a row binds the
     /// key of an element above.
     Joined,
@@ -119,23 +125,6 @@ pub struct Count {
     pub place: usize,
 }
 
-/// A query no document defines, shown as its source: the concept it is
-/// named under applied to the entity with its fields, as the notation
-/// writes it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Source {
-    /// The place that shows it, a `view-source` element.
-    pub place: usize,
-    /// The variable its text is held under.
-    pub text: String,
-    /// The concept.
-    pub concept: String,
-    /// The entity, a variable or a value.
-    pub entity: Syntax,
-    /// Each field and its term.
-    pub fields: Vec<(String, Syntax)>,
-}
-
 /// A query whose answer is markup, laid out in layers: what a back end
 /// that maintains it walks.
 #[derive(Clone, Debug, PartialEq)]
@@ -172,14 +161,13 @@ pub struct Plan {
     pub counts: Vec<Count>,
     #[cfg(not(feature = "inspect"))]
     pub(crate) counts: Vec<Count>,
-    /// The queries not found, shown as their source.
-    #[cfg(feature = "inspect")]
-    pub sources: Vec<Source>,
-    #[cfg(not(feature = "inspect"))]
-    pub(crate) sources: Vec<Source>,
     /// The entity the question names, where it names one by its value:
     /// `(select (todo/row todo:1 is: ?row))`.
     pub given: Option<Value>,
+    /// The displays its templates were read under, each by its
+    /// renderer's policy: a renderer draws a plan read under its own
+    /// alone.
+    pub displays: BTreeSet<String>,
     /// The conditions of the query asked and the reads it counts in its
     /// own markup, as a selection is compiled from them: what
     /// [`Plan::folds`] lowers to the folds Dialog-DB keeps the counts by.
@@ -204,9 +192,6 @@ pub struct FoldedCount {
     /// The field of a folded row that holds the count.
     pub field: String,
 }
-
-/// The tag a query not found, shown as its source, is wrapped in.
-pub const SOURCE_TAG: &str = "view-source";
 
 /// The relation a layer's rows are reported in.
 const LAYER: &str = crate::syntax::namespaced!("view.layer");
@@ -330,18 +315,13 @@ enum From {
     Rows(Vec<Syntax>),
     /// A query called.
     Call(Syntax),
-    /// A query no document defines.
-    Missing {
-        concept: String,
-        entity: Syntax,
-        fields: Vec<(String, Syntax)>,
-        premises: Vec<Syntax>,
-    },
 }
 
 /// A query, as its analyzed tree says it.
 #[derive(Clone, Debug)]
 struct Defined {
+    /// The definition as analysis gave it.
+    tree: Syntax,
     head: Syntax,
     required: Vec<Syntax>,
     calls: Vec<Syntax>,
@@ -357,6 +337,7 @@ impl Defined {
         };
         let name = head.applies().ok_or_else(|| malformed(head))?.to_string();
         let mut defined = Defined {
+            tree: tree.clone(),
             head: head.clone(),
             required: Vec::new(),
             calls: Vec::new(),
@@ -372,27 +353,6 @@ impl Defined {
                     let from = match (source.applies(), items(source)) {
                         (Some("rows"), [_, rules @ ..]) => From::Rows(premises(rules)?),
                         (Some("call"), [call]) => From::Call(call.clone()),
-                        (
-                            Some("missing"),
-                            [
-                                Syntax::Reference(concept),
-                                entity,
-                                Syntax::Map(fields),
-                                _,
-                                rules @ ..,
-                            ],
-                        ) => From::Missing {
-                            concept: concept.clone(),
-                            entity: entity.clone(),
-                            fields: fields
-                                .iter()
-                                .filter_map(|(label, term)| match label {
-                                    Syntax::Reference(label) => Some((label.clone(), term.clone())),
-                                    _ => None,
-                                })
-                                .collect(),
-                            premises: premises(rules)?,
-                        },
                         _ => return Err(malformed(source)),
                     };
                     defined.collects.push((target.clone(), item.clone(), from));
@@ -489,31 +449,113 @@ struct Counted {
 }
 
 /// A query's template, each query it collects into it put in its place.
+/// The definition of `name`, of those in `defined`, whose head answers
+/// `call`: the ask for the root, the caller's call for a view collected.
+/// A head's constant answers a call's equal constant and no other; a
+/// call that leaves a term free there, a variable or `_`, leaves the
+/// choice open. A place holds one template, so exactly one definition
+/// must answer: none is the call unknown, several the call ambiguous,
+/// naming the terms of the heads that would have chosen.
+fn chosen<'a>(
+    defined: &'a BTreeMap<String, Vec<Defined>>,
+    name: &str,
+    call: &Syntax,
+) -> Result<&'a Defined, Error> {
+    let definitions = defined
+        .get(name)
+        .ok_or_else(|| Error::Unknown(name.to_string()))?;
+    if let [one] = definitions.as_slice() {
+        return Ok(one);
+    }
+    let wanted = call.operand().cloned().unwrap_or_default();
+    let mut open: BTreeSet<String> = BTreeSet::new();
+    let answering: Vec<&Defined> = definitions
+        .iter()
+        .filter(|definition| {
+            let head = definition.head.operand().cloned().unwrap_or_default();
+            let pairs = wanted
+                .items
+                .iter()
+                .zip(&head.items)
+                .map(|(term, own)| (String::new(), term, own))
+                .chain(wanted.terms.iter().filter_map(|(label, term)| {
+                    head.terms
+                        .get(label)
+                        .map(|own| (format!("{label}:"), term, own))
+                }));
+            let mut answers = true;
+            // A head's constant under a parameter name the call does not give is
+            // left open by it.
+            for (label, own) in &head.terms {
+                if matches!(own, Syntax::Constant(_)) && !wanted.terms.contains_key(label) {
+                    open.insert(format!("`{label}:`"));
+                }
+            }
+            for (label, term, own) in pairs {
+                match (own, term) {
+                    (Syntax::Constant(own), Syntax::Constant(term)) if own != term => {
+                        answers = false;
+                    }
+                    (Syntax::Constant(_), Syntax::Constant(_)) => {}
+                    (Syntax::Constant(_), _) => {
+                        open.insert(match label.is_empty() {
+                            true => "the entity".to_string(),
+                            false => format!("`{label}`"),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            answers
+        })
+        .collect();
+    match answering.as_slice() {
+        [one] => Ok(one),
+        [] => Err(Error::Unknown(call.to_string())),
+        several => Err(Error::Ambiguous(
+            call.to_string(),
+            format!(
+                "{} definitions of {name} answer it, and a place holds one template: {}",
+                several.len(),
+                match open.is_empty() {
+                    true => "their heads overlap".to_string(),
+                    false => format!(
+                        "{} would choose one, and the call gives it no value",
+                        open.into_iter().collect::<Vec<_>>().join(", ")
+                    ),
+                }
+            ),
+        )),
+    }
+}
+
 struct Builder<'a> {
-    defined: &'a BTreeMap<String, Defined>,
+    defined: &'a BTreeMap<String, Vec<Defined>>,
+    /// The policies a template is read under, by the display its head
+    /// says once the call's constants are in it.
+    policies: &'a Policies,
+    /// The displays its templates were read under.
+    displays: BTreeSet<String>,
     specs: Vec<Spec>,
     counted: Vec<Counted>,
-    sources: Vec<(Vec<usize>, Source)>,
     fresh: usize,
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
     /// The template of the query `name`, its variables named apart by
     /// `prefix` but for those `given`, standing at `path`: its layer, and
     /// those of what it collects, are noted.
+    #[allow(clippy::too_many_arguments)]
     fn instantiate(
         &mut self,
         name: &str,
+        defined: &'a Defined,
         prefix: &str,
         given: &BTreeMap<String, Syntax>,
         path: Vec<usize>,
         above: &BTreeSet<String>,
         root: bool,
     ) -> Result<Node, Error> {
-        let defined = self
-            .defined
-            .get(name)
-            .ok_or_else(|| Error::Unknown(name.to_string()))?;
         let Some((_, template)) = &defined.view else {
             return Err(Error::Refused(format!(
                 "the query {name} is collected into markup, and its answer is not markup: it \
@@ -530,12 +572,20 @@ impl Builder<'_> {
         let head = rename(&defined.head);
         let conditions: Vec<Syntax> = defined.required.iter().map(rename).collect();
         // What tells its instances apart: the terms of its head the call
-        // leaves free, an entry's key first.
+        // leaves free, an entry's key first, and the entity it is called
+        // for where the call gives one no place above is told apart by: a
+        // view called for another entity is another instance, removed and
+        // inserted, never the same one given the other's values.
         let mut key = Vec::new();
         let operand = head.operand().cloned().unwrap_or_default();
-        if let Some(Syntax::Map(pair)) = operand.terms.get("is")
-            && let [(Syntax::Variable(entry), _)] = pair.as_slice()
-        {
+        let entry = match operand.terms.get("is") {
+            Some(Syntax::Map(pair)) => match pair.as_slice() {
+                [(Syntax::Variable(entry), _)] => Some(entry.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(entry) = &entry {
             add(entry, &mut key);
         }
         for term in operand.items.iter().chain(
@@ -551,9 +601,29 @@ impl Builder<'_> {
                 add(variable, &mut key);
             }
         }
+        // The entity, where the call gives it and no place above is told
+        // apart by it: a row called for the entity of the row above is
+        // one per that row already.
+        if let Some(Syntax::Variable(entity)) = operand.items.first()
+            && above.contains(entity)
+            && !key.contains(entity)
+            && !self
+                .specs
+                .iter()
+                .any(|spec| path.starts_with(&spec.path) && spec.key.contains(entity))
+        {
+            key.insert(0, entity.clone());
+        }
+        // The root is told apart by the entity it is asked for, and, where
+        // it is an entry, by the entry's key: a collection's entries are
+        // its rows, in the order of their keys.
         if root {
-            key = match operand.items.first() {
-                Some(Syntax::Variable(entity)) => vec![entity.clone()],
+            key = match (operand.items.first(), entry) {
+                (Some(Syntax::Variable(entity)), Some(entry)) if *entity != entry => {
+                    vec![entity.clone(), entry]
+                }
+                (Some(Syntax::Variable(entity)), _) => vec![entity.clone()],
+                (_, Some(entry)) => vec![entry],
                 _ => Vec::new(),
             };
         }
@@ -578,20 +648,6 @@ impl Builder<'_> {
             let from = match from {
                 From::Rows(premises) => From::Rows(premises.iter().map(rename).collect()),
                 From::Call(call) => From::Call(rename(call)),
-                From::Missing {
-                    concept,
-                    entity,
-                    fields,
-                    premises,
-                } => From::Missing {
-                    concept: concept.clone(),
-                    entity: rename(entity),
-                    fields: fields
-                        .iter()
-                        .map(|(label, term)| (label.clone(), rename(term)))
-                        .collect(),
-                    premises: premises.iter().map(rename).collect(),
-                },
             };
             collected.insert(
                 named(&rename(&Syntax::Variable(target.clone()))),
@@ -616,7 +672,12 @@ impl Builder<'_> {
                 }
             }
         }
-        let node = crate::view::template(&rename(template))?;
+        // Read under the policy of the display its head says, the call's
+        // constants put in: the ask's display reaches a view that takes
+        // it as a variable. A head that says none is `ui`'s.
+        let display = display_of(&head).unwrap_or_else(|| UI.to_string());
+        let node = crate::view::template(&rename(template), &display, self.policies)?;
+        self.displays.insert(display);
         self.walk(node, path, &bound, &collected, &counts)
     }
 
@@ -663,7 +724,6 @@ impl Builder<'_> {
             let child = match child {
                 Node::Variable(name) => match collected.get(&name) {
                     Some((item, From::Call(call))) => self.called(call, item, below, bound)?,
-                    Some((_, From::Missing { .. })) => self.missing(&name, collected, below)?,
                     Some((_, From::Rows(_))) => {
                         return Err(Error::Unsupported(format!(
                             "?{name} in markup is the whole of a read: markup holds the whole \
@@ -689,10 +749,7 @@ impl Builder<'_> {
         bound: &BTreeSet<String>,
     ) -> Result<Node, Error> {
         let name = call.applies().ok_or_else(|| malformed(call))?.to_string();
-        let defined = self
-            .defined
-            .get(&name)
-            .ok_or_else(|| Error::Unknown(name.clone()))?;
+        let defined = chosen(self.defined, &name, call)?;
         let (Some(head), Some(wanted)) = (defined.head.operand(), call.operand()) else {
             return Err(malformed(call));
         };
@@ -732,88 +789,7 @@ impl Builder<'_> {
         }
         self.fresh += 1;
         let prefix = format!("[q{}]", self.fresh);
-        self.instantiate(&name, &prefix, &given, path, bound, false)
-    }
-
-    /// A query no document defines, shown as its source.
-    fn missing(
-        &mut self,
-        name: &str,
-        collected: &BTreeMap<String, (Syntax, From)>,
-        path: Vec<usize>,
-    ) -> Result<Node, Error> {
-        let Some((
-            _,
-            From::Missing {
-                concept,
-                entity,
-                fields,
-                premises,
-            },
-        )) = collected.get(name)
-        else {
-            return Err(Error::Unknown(name.to_string()));
-        };
-        self.fresh += 1;
-        let prefix = format!("[q{}]", self.fresh);
-        // Only the source's own variables are named apart: those of the
-        // query it stands in are bound above.
-        let own: BTreeSet<String> = premises
-            .iter()
-            .flat_map(|premise| {
-                let mut names = Vec::new();
-                premise.variables(&mut names);
-                names
-            })
-            .filter(|variable| variable.starts_with("[source") || variable == crate::view::CALLED)
-            .collect();
-        let given: BTreeMap<String, Syntax> = premises
-            .iter()
-            .flat_map(|premise| {
-                let mut names = Vec::new();
-                premise.variables(&mut names);
-                names
-            })
-            .filter(|variable| !own.contains(variable))
-            .map(|variable| (variable.clone(), Syntax::Variable(variable)))
-            .collect();
-        let named = |tree: &Syntax| renamed(tree, &prefix, &given);
-        let entity = named(entity);
-        let text = format!("{prefix}view-source");
-        let key = match &entity {
-            Syntax::Variable(variable) => vec![variable.clone()],
-            _ => Vec::new(),
-        };
-        self.specs.push(Spec {
-            path: path.clone(),
-            conditions: premises
-                .iter()
-                .map(|premise| Condition {
-                    premise: named(premise),
-                    why: Why::Source,
-                })
-                .collect(),
-            key,
-        });
-        self.sources.push((
-            path,
-            Source {
-                place: 0,
-                text: text.clone(),
-                concept: concept.clone(),
-                entity,
-                fields: fields
-                    .iter()
-                    .map(|(label, term)| (label.clone(), named(term)))
-                    .collect(),
-            },
-        ));
-        Ok(Node::Element(Element {
-            tag: SOURCE_TAG.into(),
-            attributes: Vec::new(),
-            events: Vec::new(),
-            children: vec![Node::Variable(text)],
-        }))
+        self.instantiate(&name, defined, &prefix, &given, path, bound, false)
     }
 }
 
@@ -838,10 +814,106 @@ fn places(node: &Node, path: Vec<usize>, parent: Option<usize>, into: &mut Vec<P
     }
 }
 
+/// The variables a premise reads as a set of rows: the fields whose
+/// values can be several for one entity. A field read under cardinality
+/// one is not one. Nor is a field read through a selector on its value,
+/// `(max ?t)`: the selector does not redeclare the attribute, but the
+/// read yields one row. A field whose cardinality is not written is
+/// read as many, as the engine reads it.
+fn many(premise: &Syntax) -> Vec<String> {
+    let Some(operand) = premise.operand() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for term in operand.terms.values() {
+        let Ok(wrapped) = crate::primitive::wrapped(term) else {
+            continue;
+        };
+        let several = wrapped.cardinality.as_deref() != Some("one")
+            && matches!(wrapped.pick.as_deref(), None | Some("all"));
+        if several && let Syntax::Variable(name) = wrapped.inner {
+            add(name, &mut found);
+        }
+    }
+    found
+}
+
+/// Which places repeat for a field of cardinality many, as tonk decides
+/// it: a variable a layer's own conditions read under cardinality many
+/// repeats the outermost places of that layer that hold it, each one
+/// instance per value under its parent's. A place holding it inside
+/// another that does is in that one's instance; two that hold it apart
+/// each repeat, and the place above both stands once. Where the variable
+/// is an entity, a place holding what is read of it holds it too: the
+/// author's name repeats with the author, keyed by the author. A
+/// variable a place above already tells its instances apart by repeats
+/// nothing more.
+fn repeat(elements: &mut [Place], layers: &[Layer]) {
+    for (index, layer) in layers.iter().enumerate() {
+        if elements
+            .get(layer.element)
+            .is_some_and(|place| matches!(place.placed, Placed::Count(_)))
+        {
+            continue;
+        }
+        let mut several = Vec::new();
+        for condition in &layer.conditions {
+            for name in many(&condition.premise) {
+                add(&name, &mut several);
+            }
+        }
+        for name in several {
+            // What is read of the entity it is, when it is one: an
+            // author's name repeats with the author.
+            let mut shown = vec![name.clone()];
+            let mut grew = true;
+            while grew {
+                grew = false;
+                for condition in &layer.conditions {
+                    let Some(Syntax::Variable(entity)) = items(&condition.premise).first() else {
+                        continue;
+                    };
+                    if !shown.contains(entity) {
+                        continue;
+                    }
+                    for read in info(&condition.premise).binds {
+                        if !shown.contains(&read) {
+                            shown.push(read);
+                            grew = true;
+                        }
+                    }
+                }
+            }
+            let hosts: Vec<usize> = (0..elements.len())
+                .filter(|at| {
+                    elements[*at].layer == index
+                        && elements[*at].holds.iter().any(|held| shown.contains(held))
+                })
+                .collect();
+            let outermost: Vec<usize> = hosts
+                .iter()
+                .copied()
+                .filter(|host| {
+                    !hosts
+                        .iter()
+                        .any(|other| other != host && above(elements, *other, *host))
+                })
+                .collect();
+            for host in outermost {
+                let told = std::iter::successors(Some(host), |at| elements[*at].parent)
+                    .any(|at| elements[at].key.contains(&name));
+                if !told {
+                    elements[host].key.push(name.clone());
+                }
+            }
+        }
+    }
+}
+
 impl Plan {
     /// The plan of an analyzed `(dialog.n.select CALL QUERY…)` whose query
     /// answers with markup.
-    pub fn of(tree: &Syntax) -> Result<Plan, Error> {
+    pub fn of(tree: &Syntax, policies: &Policies) -> Result<Plan, Error> {
         let [call, queries @ ..] = items(tree) else {
             return Err(malformed(tree));
         };
@@ -850,22 +922,16 @@ impl Plan {
             .iter()
             .map(Defined::read)
             .collect::<Result<_, _>>()?;
-        // A view's layers are planned from one definition of each query
-        // it reaches; the union of several is answered by a select, and
-        // not laid out yet. Refused, never one of them chosen.
-        let mut defined: BTreeMap<String, Defined> = BTreeMap::new();
+        // Every definition of each query it reaches, by name: a place is
+        // laid out from the one whose head answers its call.
+        let mut defined: BTreeMap<String, Vec<Defined>> = BTreeMap::new();
         for (query, definition) in read {
-            if defined.contains_key(&query) {
-                return Err(Error::Unsupported(format!(
-                    "the view {name} reaches the query {query}, which has more than one \
-                     definition: a view of a union of definitions is not laid out yet"
-                )));
-            }
-            defined.insert(query, definition);
+            defined.entry(query).or_default().push(definition);
         }
-        let entity = defined
-            .get(&name)
-            .and_then(|query| query.head.operand())
+        let own = chosen(&defined, &name, call)?;
+        let entity = own
+            .head
+            .operand()
             .and_then(|operand| operand.items.first())
             .map(|entity| match entity {
                 Syntax::Variable(variable) => variable.clone(),
@@ -874,13 +940,15 @@ impl Plan {
             .unwrap_or_default();
         let mut builder = Builder {
             defined: &defined,
+            policies,
+            displays: BTreeSet::new(),
             specs: Vec::new(),
             counted: Vec::new(),
-            sources: Vec::new(),
             fresh: 0,
         };
         let template = builder.instantiate(
             &name,
+            own,
             "",
             &BTreeMap::new(),
             Vec::new(),
@@ -912,6 +980,7 @@ impl Plan {
                 }
             }
         }
+        repeat(&mut elements, &layers);
         let mut counts = Vec::new();
         for (index, counted) in builder.counted.into_iter().enumerate() {
             let Some(host) = elements.iter().position(|place| place.path == counted.host) else {
@@ -948,20 +1017,14 @@ impl Plan {
                 place,
             });
         }
-        let sources = builder
-            .sources
-            .into_iter()
-            .filter_map(|(path, mut source)| {
-                source.place = elements.iter().position(|place| place.path == path)?;
-                Some(source)
-            })
-            .collect();
+
         let given = match call.operand().and_then(|operand| operand.items.first()) {
             Some(Syntax::Constant(value)) => Some(value.clone()),
             _ => None,
         };
-        let folding = folding(call, &name, queries, &defined, &elements, &counts);
+        let folding = folding(call, own, &elements, &counts);
         let mut plan = Plan {
+            displays: builder.displays.clone(),
             folding,
             given,
             name,
@@ -970,7 +1033,6 @@ impl Plan {
             elements,
             layers,
             counts,
-            sources,
         };
         plan.join();
         plan.rows();
@@ -1123,19 +1185,6 @@ impl Plan {
                     }
                 }
             }
-            for source in &self.sources {
-                if self.elements[source.place].layer == index {
-                    for (_, term) in &source.fields {
-                        let mut names = Vec::new();
-                        term.variables(&mut names);
-                        for name in names {
-                            if own.contains(&name) {
-                                add(&name, &mut row);
-                            }
-                        }
-                    }
-                }
-            }
             self.layers[index].row = row;
         }
     }
@@ -1241,7 +1290,7 @@ impl Plan {
 
     /// The variables a layer's query reports, the entity left out where
     /// it is given.
-    fn columns(&self, layer: usize, given: bool) -> Result<Vec<String>, Error> {
+    pub(crate) fn columns(&self, layer: usize, given: bool) -> Result<Vec<String>, Error> {
         let layer = self.layers.get(layer).ok_or_else(|| {
             Error::Refused(format!(
                 "a plan of {} layers has no layer {layer}",
@@ -1327,15 +1376,7 @@ impl Plan {
 /// what its own markup counts: its conditions every answer needs, and each
 /// read collected that a count of [`Plan::counts`] counts. `None` where
 /// there is none.
-fn folding(
-    call: &Syntax,
-    name: &str,
-    queries: &[Syntax],
-    defined: &BTreeMap<String, Defined>,
-    elements: &[Place],
-    counts: &[Count],
-) -> Option<Syntax> {
-    let own = defined.get(name)?;
+fn folding(call: &Syntax, own: &Defined, elements: &[Place], counts: &[Count]) -> Option<Syntax> {
     let wholes: BTreeSet<&String> = counts
         .iter()
         .filter(|count| elements[count.host].layer == 0)
@@ -1349,10 +1390,7 @@ fn folding(
     if wholes.is_empty() {
         return None;
     }
-    let query = queries
-        .iter()
-        .find(|query| items(query).first().and_then(Syntax::applies) == Some(name))?;
-    let [head, parts @ ..] = items(query) else {
+    let [head, parts @ ..] = items(&own.tree) else {
         return None;
     };
     let mut kept = vec![head.clone()];

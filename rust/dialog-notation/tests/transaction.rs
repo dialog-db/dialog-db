@@ -50,7 +50,7 @@ async fn compare(stored: &str, document: &str, read: &str) -> Result<(Vec<String
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let mut analyzer = Analyzer::new()?;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     steps(&mut analyzer, CONCEPT);
     staged(&branch, steps(&mut analyzer, stored))
         .commit()

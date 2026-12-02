@@ -87,7 +87,10 @@ async fn it_answers_each_fixture_query_through_its_premises() -> Result<()> {
         notebook.submit(&format!("{definitions}\n{views}")).await?;
         for head in heads(views) {
             let text = format!("{definitions}\n{views}\n{}", select(&head));
-            let checked = dialog_notation::check(&mut Analyzer::new()?, &text);
+            let checked = dialog_notation::check(
+                &mut Analyzer::new()?.with_policies(dialog_html::policies()),
+                &text,
+            );
             // A select of a query is the Dialog-DB queries it needs; of a
             // query whose answer is markup, the plan of its view, each
             // layer's query compiled as a view maintains it.
