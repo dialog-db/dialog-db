@@ -55,6 +55,7 @@ use dialog_capability::Fork;
 
 use crate::placement::{Pointer, branch_revision_attr, branch_tree_attr, tree_value};
 use crate::repository::branch::transaction::induction_ignores;
+use crate::repository::branch::unreadable;
 use crate::repository::source::{Caches, Live, Source, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
 use crate::{Mint, Outcome};
@@ -253,7 +254,7 @@ fn revision_from(record: RevisionRecord, pointed: &Pointed) -> Result<Revision, 
     let issuer: Did = record.issuer.parse().map_err(|_| {
         CommitError::Induction(format!("revision {version} names an issuer that is no DID"))
     })?;
-    Ok(Revision {
+    let revision = Revision {
         edition: record.edition(),
         branch: record.branch,
         issuer,
@@ -261,8 +262,14 @@ fn revision_from(record: RevisionRecord, pointed: &Pointed) -> Result<Revision, 
         context: None,
         region: true,
         count: None,
+        format: record.head_format,
         signature: Vec::new(),
-    })
+    };
+    // A layer head is read back from its record, not from a cell, so it is
+    // checked here as a head read from a cell is: one a newer release
+    // wrote is refused, never read as if it carried no fields.
+    revision.readable().map_err(unreadable)?;
+    Ok(revision)
 }
 
 /// The record of the revision named `entity`, among the ops still
@@ -829,3 +836,6 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
     .assert(&mut changes);
     Ok(changes)
 }
+
+#[cfg(test)]
+mod format_tests;

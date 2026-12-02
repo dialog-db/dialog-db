@@ -45,6 +45,7 @@ impl OpenBranch {
 
         let revision = self.branch.revision();
         revision.resolve().perform(env).await?;
+        super::readable(&revision)?;
 
         let tracking = self.branch.tracking();
         tracking.resolve().perform(env).await?;

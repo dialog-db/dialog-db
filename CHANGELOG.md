@@ -14,6 +14,68 @@ says how to cut a release.
 
 ## Unreleased
 
+### A head states its format level, and this release mints level 1, which a release reading level 0 alone refuses
+
+A branch head (`Revision`) carries format fields, `Revision::format`:
+`code, length, value` integers, as a search-tree node's manifest
+carries its tree's settings. The one field is the format level, a
+number a reader compares against the highest level it reads
+(`READS_UP_TO`). A head at a higher level, or one carrying an odd field
+code the reader does not know, is refused wherever a head is taken: a
+pull (adopting, fast-forwarding or merging), observing a remote,
+creating a branch at a revision, a push onto a remote (whose head is
+verified first), opening or refreshing a branch, a commit's base, a race
+merge's re-read, and a stack layer's head read back from its revision
+record. A head is never minted over one this release does not read.
+This release mints level 1 and reads up to level 1. Level 0 is what
+0.5.0 wrote, a head carrying no fields; level 1 is what a release
+reading level 0 alone would misread, such as a label outside the subset
+0.5 stores, which it skips as a corrupt entry. Every head this release
+mints is at level 1, including one minted over a level-0 head, and a
+merge is at the higher of its two sides.
+
+What this changes for you:
+
+- New: `Revision::format` (`Fields`), `Fields::level`, `READS_UP_TO`
+  and `MINTS` (both 1), and `Revision::readable()`. Building a
+  `Revision` by struct literal needs the new field.
+- Changed: `Revision::advance` and `Revision::merge` return
+  `Result<Revision, HistoryError>`, refusing to mint over a head this
+  release does not read.
+- New errors: `HistoryError::NewerFormat { level, reads_up_to }` and
+  `HistoryError::UnknownField { code }`, carried as the
+  `DialogCorpusError` variants of the same names; `ResolveError::NewerFormat`,
+  `ResolveError::UnknownField` and `ResolveError::MalformedHead` for a
+  local head (`Branch::open`, `Branch::refresh`, a commit). Creating a
+  branch at such a revision is refused with `BranchError::Refused`.
+  Matching these enums exhaustively needs the new arms.
+- New: `RevisionRecord::head_format`, the head's format fields in its
+  in-tree record, so a stack layer's head read back from it keeps its
+  level.
+
+Why: a release that writes what an older one would misread needs a way
+to stop the older one before it reads, without rewriting stored trees.
+The level is a number compared, not a field recognized: a known field
+read whatever its value is a silent misreading, as the search tree's
+manifest showed with `value_encoding`.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. Heads and records an older release stored read
+  as level 0, and the first commit on a branch mints level 1 over them.
+- Every head this release mints carries the level-1 field, signed. 0.5.0
+  reads such a head as a head with a bad signature (`InvalidSignature`),
+  since it does not know the field; the release cut from release/0.5
+  refuses it by its level (`NewerFormat { level: 1, reads_up_to: 0 }`).
+  Neither reads it in part. So once this release commits to a branch,
+  replicas on those releases stop syncing it until they upgrade.
+- A revision record of a level-1 head carries `head_format`. A release
+  without the field drops it when it re-encodes the record to check the
+  signature, so the record does not verify there: its history read
+  fails with the signature error, and a stack layer read skips the
+  record. An older release reaches such a record only through the
+  level-1 head that names it, which it refuses first.
+
 ### A rule that files an entry under a key its collection cannot hold is refused with `CommitError::Key`
 
 [#955](https://github.com/dialog-db/dialog-db/pull/955).

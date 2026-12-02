@@ -183,6 +183,7 @@ mod tests {
     use crate::types::Any;
     use crate::{FormulaQuery, Value};
     use base58::ToBase58 as _;
+    use dialog_capability::identity::Fields;
     use dialog_corpus::history::{Edition, Origin, REVISION_RECORD_FORMAT, Version};
     use ed25519_dalek::Signer as _;
 
@@ -201,6 +202,7 @@ mod tests {
             authority: did_key_of(&key),
             parents,
             skips: Vec::new(),
+            head_format: Fields::default(),
             signature: Vec::new(),
         };
         record.signature = key

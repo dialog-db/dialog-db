@@ -1,4 +1,5 @@
 use dialog_capability::Did;
+use dialog_capability::identity::Fields;
 use serde::{Deserialize, Serialize};
 
 use crate::Revision;
@@ -63,6 +64,12 @@ pub struct RevisionRecord {
     /// [`carry_skips`](super::carry_skips)). Empty for genesis and merge
     /// revisions.
     pub skips: Vec<Version>,
+    /// The format fields of the head this record describes
+    /// ([`Revision::format`]), so a head rebuilt from its record keeps
+    /// its format level. Left out when empty, so a record of a head with
+    /// no fields encodes, and is signed, as records before the field.
+    #[serde(default, skip_serializing_if = "Fields::is_empty")]
+    pub head_format: Fields,
     /// The issuer's Ed25519 signature over [`RevisionRecord::payload`] —
     /// this record encoded with an empty signature field. The key is the
     /// one the issuer DID names (`did:key`).
@@ -237,6 +244,7 @@ impl RevisionRecord {
             authority: authority.to_string(),
             parents,
             skips,
+            head_format: revision.format.clone(),
             signature: Vec::new(),
         }
     }
