@@ -3849,9 +3849,10 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
     Ok(())
 }
 
-/// The three notebook rules written as tonk's YAML writes them, each
-/// leaving out what the rule's other premises already say, as they were
-/// written before: `(old, new)`, each found once in the fixture.
+/// The notebook rules written as tonk's YAML writes them, each leaving
+/// out what the rule's other premises already say, as they were written
+/// before: `(old, new)`, each found in the fixture, once for each rule
+/// that writes it.
 const NOTEBOOK_REWRITES: [(&str, &str); 3] = [
     // The insert's `next` is the chain's, which is deduced from it.
     (
@@ -3926,9 +3927,8 @@ async fn it_runs_the_notebook_alike_with_what_the_premises_say_left_out() -> Res
     let fixture = include_str!("fixtures/notebook.clj");
     let mut before = fixture.to_string();
     for (old, new) in NOTEBOOK_REWRITES {
-        assert_eq!(
-            fixture.matches(new).count(),
-            1,
+        assert!(
+            fixture.matches(new).count() >= 1,
             "the fixture writes {new:?}"
         );
         assert_eq!(fixture.matches(old).count(), 0, "{old:?} is rewritten");

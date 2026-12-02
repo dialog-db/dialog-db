@@ -52,15 +52,37 @@
   ; The notebook's blocks, in document order.
   (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
 
-; Where a block sits, whatever the source of that position: a block already
-; in the sequence, a block whose position this commit derives, and the
-; document edge. The derivation reads its neighbours through it, so an
-; inserted block can take its place from a neighbour just inserted.
+; Where a block sits, as the sequence and the document edge say.
+;
+; Two cases: a block already in the sequence (at its first entry, see
+; `block/stray-entry`) and the document edge, whose position is stored. A
+; block an insert in this commit positions is `block/inserted-position`
+; instead, and the rules that need either read both.
+;
+; The two are separate concepts so that the recursion over a run of new
+; blocks recurses through the new blocks alone. When this concept was the
+; recursion too, every rule over it was one strongly connected component,
+; and dialog evaluates a component whole: each add, move or remove
+; re-derived the position of every block in the notebook to place the one
+; block it touched. Kept apart, the recursion reads a placed neighbour's
+; position by lookup, and its own relation holds only the blocks this
+; commit inserts.
 
 ; A block's position, derived or stored.
 (concept (block/position ?b at: ?at)
   ; The position itself.
   (xyz.tonk.notebook.block/at of: ?b is: ?at as: :text cardinality: :one))
+
+; Where a block inserted in this commit sits: derived, never stored. Derived
+; from the block's neighbours, which may be blocks inserted in the same
+; commit (this concept) or blocks already placed, and the edge
+; (`block/position`). It holds rows only while the inserts that derive it
+; are in the commit, so outside one it is empty.
+
+; The position an insert in this commit derives for its block.
+(concept (block/inserted-position ?b at: ?at)
+  ; The derived position.
+  (xyz.tonk.notebook.block/inserted-at of: ?b is: ?at as: :text cardinality: :one))
 
 ; An entry of a block that is not the block's first: some entry of the same
 ; block sorts before it. A sequence written before the placement rules can
@@ -79,10 +101,28 @@
 ; constraints and gives no spelling; this is the build's, `(< ?p : 10)`.
 ; YAML 129-132.
 
+; Both entries are read through the block, never through the notebook: the
+; second read names its notebook `?other` and the two are compared after,
+; rather than sharing one variable. Shared, the first read binds the
+; notebook and the second then scans that notebook's whole sequence for the
+; block's entries, since a scan with the entity bound reads every fact of
+; the entity. Dialog evaluates this body once per block, so a structural
+; commit read the notebook once per block, quadratic in its size: over a
+; second to add a block at 512 blocks. Read with only the block bound, each
+; scan is the block's own entries.
+;
+; The comparison is `<=` and `>=` rather than `==`, because `==` also binds:
+; the planner would run it as soon as one side is known, bind `?other` to
+; the notebook, and scan the notebook again. Two entities are `<=` and `>=`
+; each other exactly when they are the same entity (both order by their
+; encoding), and neither can bind.
+
 ; A block's entry is stray when another of its entries sorts first.
 (rule (block/stray-entry ?b at: ?at)
-  (notebook/blocks ?n key: ?first block: ?b)
   (notebook/blocks ?n key: ?at block: ?b)
+  (notebook/blocks ?other key: ?first block: ?b)
+  (<= ?other : ?n)
+  (>= ?other : ?n)
   (< ?first : ?at))
 
 ; One block of a notebook. It points back at its notebook so the block rows
@@ -496,31 +536,70 @@
 ; position is stored, so the anchor is a lookup, not a fold, which would sit
 ; in the recursion's cycle. An absent `prev` gives the start of the range,
 ; correct only when there is nothing to come after.
+;
+; Every rule that reads a neighbour's position comes twice per neighbour:
+; once reading `block/position` (a placed block, or the edge) and once
+; reading `block/inserted-position` (a block inserted in this commit).
+; Together they read exactly what one read of the union would, and keeping
+; the two concepts apart is what keeps the recursion to the new blocks.
 
 ; GAP: a command's own entity, read with `of:` as above, the managing
 ; agent's opinion and not the design's. YAML 773.
 
-; Position the last new block after the block it follows.
-(rule (block/position ?b at: ?at)
+; Position the last new block after the placed block it follows.
+(rule (block/inserted-position ?b at: ?at)
   (block/chain ?b next: case:none)
   (block/insert of: ?b notebook: ?n source: ?s next: _ prev: ?p)
   (block/position ?p at: ?lo)
   (dialog/position ?b after: ?lo before: "" is: ?at))
 
+; Position the last new block after the inserted block it follows.
+(rule (block/inserted-position ?b at: ?at)
+  (block/chain ?b next: case:none)
+  (block/insert of: ?b notebook: ?n source: ?s next: _ prev: ?p)
+  (block/inserted-position ?p at: ?lo)
+  (dialog/position ?b after: ?lo before: "" is: ?at))
+
 ; ...and every other block sits before its successor. The rule reads its own
-; conclusion for the successor; it ends at `case:none`, which the rule above
-; positions. `before:` the successor, since a block precedes it, and both
-; bounds, so a run appended after a block lands after it.
+; conclusion for the successor; it ends at `case:none`, which the rules above
+; position without recursing, or at a placed block, whose position is a
+; lookup. `before:` the successor, since a block precedes it, and both
+; bounds, so a run appended after a block lands after it. Four rules: the
+; block it follows and its successor are each placed or inserted.
 
 ; GAP: a command's own entity, read with `of:` as above, the managing
 ; agent's opinion and not the design's. YAML 811.
 
-; Position a block before its successor.
-(rule (block/position ?b at: ?at)
+; Position a block before its placed successor, after a placed block.
+(rule (block/inserted-position ?b at: ?at)
   (block/chain ?b next: ?x)
   (block/insert of: ?b notebook: ?n source: ?s next: _ prev: ?p)
   (block/position ?p at: ?lo)
   (block/position ?x at: ?hi)
+  (dialog/position ?b after: ?lo before: ?hi is: ?at))
+
+; Position a block before its inserted successor, after a placed block.
+(rule (block/inserted-position ?b at: ?at)
+  (block/chain ?b next: ?x)
+  (block/insert of: ?b notebook: ?n source: ?s next: _ prev: ?p)
+  (block/position ?p at: ?lo)
+  (block/inserted-position ?x at: ?hi)
+  (dialog/position ?b after: ?lo before: ?hi is: ?at))
+
+; Position a block before its placed successor, after an inserted block.
+(rule (block/inserted-position ?b at: ?at)
+  (block/chain ?b next: ?x)
+  (block/insert of: ?b notebook: ?n source: ?s next: _ prev: ?p)
+  (block/inserted-position ?p at: ?lo)
+  (block/position ?x at: ?hi)
+  (dialog/position ?b after: ?lo before: ?hi is: ?at))
+
+; Position a block before its inserted successor, after an inserted block.
+(rule (block/inserted-position ?b at: ?at)
+  (block/chain ?b next: ?x)
+  (block/insert of: ?b notebook: ?n source: ?s next: _ prev: ?p)
+  (block/inserted-position ?p at: ?lo)
+  (block/inserted-position ?x at: ?hi)
   (dialog/position ?b after: ?lo before: ?hi is: ?at))
 
 ; The derived position becomes the block's entry in the sequence.
@@ -529,6 +608,17 @@
 ; agent's opinion and not the design's. YAML 835.
 
 ; Place an inserted block.
+(rule (assert (notebook/blocks ?n key: ?k block: ?b))
+  (block/insert of: ?b notebook: ?n source: ?s next: ?x prev: ?p)
+  (block/inserted-position ?b at: ?k))
+
+; An inserted block that already holds a position is entered under it too,
+; as it was when one concept held both kinds of position. Its identity
+; derives from the insert's body, so the same insert written twice names the
+; same block: written again, the insert enters the block under the position
+; it already holds, which is the entry the first insert wrote.
+
+; Place an inserted block at a position it already holds.
 (rule (assert (notebook/blocks ?n key: ?k block: ?b))
   (block/insert of: ?b notebook: ?n source: ?s next: ?x prev: ?p)
   (block/position ?b at: ?k))

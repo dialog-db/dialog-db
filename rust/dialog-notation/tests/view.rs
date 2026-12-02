@@ -1404,8 +1404,8 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
     let notebook_views = include_str!("fixtures/notebook-views.clj");
     let table = include_str!("fixtures/table.clj");
     let table_views = include_str!("fixtures/table-views.clj");
-    assert_eq!(measure(&[notebook, notebook_views])?, (61, 4, 33));
-    assert_eq!(measure(&[core, notebook, notebook_views])?, (66, 0, 37));
+    assert_eq!(measure(&[notebook, notebook_views])?, (67, 4, 38));
+    assert_eq!(measure(&[core, notebook, notebook_views])?, (72, 0, 42));
     assert_eq!(measure(&[core, table, table_views])?, (55, 0, 25));
     Ok(())
 }
