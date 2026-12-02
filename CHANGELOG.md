@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule concluding a concept of several fields runs its body once, not once per field
+
+A rule concluding a concept of several fields is resolved as one rule per
+field, each over the same body, and a read of the concept joined the
+fields on the entity. A body that gives an entity several rows (a read of
+a collection, or of values under `all`) ran once for each field. It now
+runs once for the rule, for each entity a read names, and each entity's
+answer is formed from its rows as the join of the fields formed it.
+
+What this changes for you:
+
+- A read is faster. A window of 50 entries of a keyed collection under
+  constant bounds reads 100 rows, not 200; a concept of two fields over a
+  body of two values an entity reads what one field reads.
+- Answers do not change: two rows of one entity still answer every
+  combination of their fields' values, and a field that elects one value
+  still elects it.
+
+Why: the body is the same for every field, and so is what it reads.
+
 ### A rule that files an entry under a key its collection cannot hold is refused with `CommitError::Key`
 
 [#955](https://github.com/dialog-db/dialog-db/pull/955).

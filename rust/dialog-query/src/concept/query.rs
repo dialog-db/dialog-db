@@ -899,51 +899,11 @@ impl ConceptQuery {
                 && app.binds_no_field(&first)
                 && stored_absent(&exact.attributes, env).await?
             {
-                let mut seeds = Parameters::new();
-                if let Some(this) = app.terms.get("this") {
-                    seeds.insert("this".to_string(), this.clone());
-                }
-                if let Some(plan) = rules.plan_exact(&seeds, &first) {
-                    // An entity the body gives two values of a field that
-                    // elects one reads that field through its relation, as
-                    // the plan of each field does: the body's rows hold no
-                    // standing to elect by.
-                    let fields = rules.plan(&app.seeds(false), &first);
-                    let mut answers = Answers::new(&app.predicate);
+                // Boxed, as the relation below is: see the fixpoint's.
+                if let Some(covered) = app.covered(&rules, &first) {
                     let rows = stream::iter([Ok(first)]).chain(selection);
-                    for await each in rows {
-                        let input = each?;
-                        let key = match app.terms.get("this").map(|this| input.lookup(this)) {
-                            Some(Ok(Binding::Present(this))) => entity_key(&this)?,
-                            _ => Vec::new(),
-                        };
-                        if !answers.has(&key) {
-                            let inner = extract_parameters(&input, &seeds)
-                                .map_err(|e| EvaluationError::Store(e.to_string()))?;
-                            let caller = Arc::new(input.clone());
-                            let seeded = stream::iter([Ok(inner.within(caller))]);
-                            let mut evaluated = Vec::new();
-                            for await result in plan.clone().evaluate(seeded, env) {
-                                let mut result = result?;
-                                result.take_caller();
-                                evaluated.push(result);
-                            }
-                            answers.insert(key.clone(), evaluated)?;
-                        }
-                        let Some(rows) = answers.of(&key) else {
-                            let single = stream::iter([Ok(input)]);
-                            for await merged in app.through(&fields, single, env, None, false, None) {
-                                yield merged?;
-                            }
-                            continue;
-                        };
-                        for row in rows {
-                            if let Some(merged) = merge_parameters(&input, row, &app.terms)
-                                .map_err(|e| EvaluationError::Store(e.to_string()))?
-                            {
-                                yield merged;
-                            }
-                        }
+                    for await merged in covered.answer(Box::pin(rows), env) {
+                        yield merged?;
                     }
                     return;
                 }
@@ -1023,6 +983,101 @@ impl ConceptQuery {
         }
     }
 
+    /// The rows of a concept of several fields from the body of the rule
+    /// that covers it, `plan`, run once for each entity a row of `rows`
+    /// names (once when it names none) with `seeds`, its `this`, bound:
+    /// each entity's answer is formed as [`Answers`] forms it and joined
+    /// into each row. An entity the body gives two values of a field that
+    /// elects reads through `fields`, the plan of each field.
+    fn covered(&self, rules: &ConceptRules, first: &Match) -> Option<Covered> {
+        let mut seeds = Parameters::new();
+        if let Some(this) = self.terms.get("this") {
+            seeds.insert("this".to_string(), this.clone());
+        }
+        let plan = rules.plan_exact(&seeds, first)?;
+        // An entity the body gives two values of a field that elects one
+        // reads that field through its relation, as the plan of each field
+        // does: the body's rows hold no standing to elect by.
+        let fields = rules.plan(&self.seeds(false), first);
+        Some(Covered {
+            query: self.clone(),
+            plan,
+            fields,
+            seeds,
+        })
+    }
+}
+
+/// The evaluation of a concept of several fields from the body of the rule
+/// that covers it (see [`ConceptQuery::covered`]).
+struct Covered {
+    query: ConceptQuery,
+    /// The covering rule's plan, with `this` bound where the caller binds it.
+    plan: Disjunction,
+    /// The plan of each field, for an entity whose electing field the body
+    /// gives two values.
+    fields: Arc<Disjunction>,
+    /// The caller's `this`, the one term the body is seeded with.
+    seeds: Parameters,
+}
+
+impl Covered {
+    /// The answer of each row of `rows`.
+    fn answer<'a, Env>(
+        self,
+        rows: Pin<Box<dyn Selection + 'a>>,
+        env: &'a Env,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Covered {
+            query: app,
+            plan,
+            fields,
+            seeds,
+        } = self;
+        Box::pin(try_stream! {
+            let mut answers = Answers::new(&app.predicate);
+            for await each in rows {
+                let input = each?;
+                let key = match app.terms.get("this").map(|this| input.lookup(this)) {
+                    Some(Ok(Binding::Present(this))) => entity_key(&this)?,
+                    _ => Vec::new(),
+                };
+                if !answers.has(&key) {
+                    let inner = extract_parameters(&input, &seeds)
+                        .map_err(|e| EvaluationError::Store(e.to_string()))?;
+                    let caller = Arc::new(input.clone());
+                    let seeded = stream::iter([Ok(inner.within(caller))]);
+                    let mut evaluated = Vec::new();
+                    for await result in plan.clone().evaluate(seeded, env) {
+                        let mut result = result?;
+                        result.take_caller();
+                        evaluated.push(result);
+                    }
+                    answers.insert(key.clone(), evaluated)?;
+                }
+                let Some(rows) = answers.of(&key) else {
+                    let single = stream::iter([Ok(input)]);
+                    for await merged in app.through(&fields, single, env, None, false, None) {
+                        yield merged?;
+                    }
+                    continue;
+                };
+                for row in rows {
+                    if let Some(merged) = merge_parameters(&input, row, &app.terms)
+                        .map_err(|e| EvaluationError::Store(e.to_string()))?
+                    {
+                        yield merged;
+                    }
+                }
+            }
+        })
+    }
+}
+
+impl ConceptQuery {
     /// Evaluate `plan` once for every row of `rows`: each row is renamed
     /// into this concept's parameters in a scope nested in it, and each
     /// result is merged back into the row it came from. A plan whose rows
