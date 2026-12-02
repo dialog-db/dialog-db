@@ -239,7 +239,12 @@ fn it_counts_what_a_view_template_says_as_read() {
          (account ?a name: ?n retired-at: ?r ...)\n  \
          (view ?row [:li {{:title ?r}} ?n]))\n"
     );
-    let checked = check(&mut Analyzer::new().expect("the prelude"), &text);
+    let checked = check(
+        &mut Analyzer::new()
+            .expect("the prelude")
+            .with_policies(dialog_html::policies()),
+        &text,
+    );
     let refused: Vec<String> = checked
         .refusals()
         .map(|refusal| refusal.message.clone())
@@ -304,20 +309,22 @@ async fn it_keeps_the_row_of_a_query_saying_an_absent_value() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_the_absent_row_of_a_union() -> Result<()> {
     let mut notebook = accounts().await?;
+    let mut rows = notebook
+        .submit(
+            "(query (account/note ?a is: ?x) (account ?a name: ?x ...))\n\
+             (query (account/note ?a is: ?x) (account ?a retired-at: ?x ...))\n\
+             (select (account/note ?a is: ?x))",
+        )
+        .await?
+        .0;
+    rows.sort();
     assert_eq!(
-        notebook
-            .submit(
-                "(query (account/note ?a is: ?x) (account ?a name: ?x ...))\n\
-                 (query (account/note ?a is: ?x) (account ?a retired-at: ?x ...))\n\
-                 (select (account/note ?a is: ?x))"
-            )
-            .await?
-            .0,
+        rows,
         vec![
             r#"(account/note account:alice is: "2026")"#,
             r#"(account/note account:alice is: "alice")"#,
-            "(account/note account:bob)",
             r#"(account/note account:bob is: "bob")"#,
+            "(account/note account:bob)",
         ]
     );
     Ok(())
@@ -394,8 +401,7 @@ fn it_says_which_columns_a_query_answers_optionally() {
             dialog_notation::Step::Select(selection) => Some(selection),
             _ => None,
         })
-        .flat_map(|selection| selection.queries.iter())
-        .flat_map(|query| query.optional())
+        .flat_map(|selection| selection.optional())
         .collect();
     assert_eq!(optional, ["is"], "{:?}", checked.diagnostics());
 }

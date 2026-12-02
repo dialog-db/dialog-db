@@ -38,7 +38,7 @@
 //! the vector names, in its order, under `c0`, `c1` and on.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use dialog_corpus::Value;
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
@@ -161,6 +161,9 @@ pub fn collected(tree: &Syntax) -> Option<Result<&str, Error>> {
 #[derive(Clone, Debug)]
 struct Rows {
     columns: Vec<String>,
+    /// The columns only optional fields bind: a row may have them
+    /// absent.
+    optional: BTreeSet<String>,
     /// Indices into [`Selection::queries`]; their rows are one union.
     runs: Vec<usize>,
 }
@@ -306,20 +309,85 @@ fn items(tree: &Syntax) -> &[Syntax] {
 }
 
 /// The variables a vector names.
-fn names(tree: &Syntax) -> Result<Vec<String>, Error> {
-    match tree {
-        Syntax::Tuple(items) => items
-            .iter()
-            .map(|item| match item {
-                Syntax::Variable(name) => Ok(name.clone()),
-                other => Err(malformed(other)),
-            })
-            .collect(),
-        other => Err(malformed(other)),
+/// The columns `tree` lists, and those of them written optional,
+/// `(:optional ?r)`.
+fn names(tree: &Syntax) -> Result<(Vec<String>, BTreeSet<String>), Error> {
+    let Syntax::Tuple(items) = tree else {
+        return Err(malformed(tree));
+    };
+    let mut columns = Vec::new();
+    let mut optional = BTreeSet::new();
+    for item in items {
+        match item {
+            Syntax::Variable(name) => columns.push(name.clone()),
+            Syntax::Application(operator, operand)
+                if operator.as_label() == Some(crate::primitive::OPTIONAL) =>
+            {
+                let [Syntax::Variable(name)] = operand.items.as_slice() else {
+                    return Err(malformed(item));
+                };
+                columns.push(name.clone());
+                optional.insert(name.clone());
+            }
+            other => return Err(malformed(other)),
+        }
     }
+    Ok((columns, optional))
 }
 
 impl Selection {
+    /// The parameter names of the query asked that an answer may have
+    /// absent: each a head term whose variable only optional fields bind,
+    /// in its rows or in the queries it calls.
+    #[cfg(feature = "inspect")]
+    pub fn optional(&self) -> Vec<String> {
+        let mut optional: Vec<String> = self
+            .call
+            .applies()
+            .map(|name| self.optional_of(name, &mut Vec::new()))
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        optional.sort();
+        optional
+    }
+
+    #[cfg(feature = "inspect")]
+    fn optional_of(&self, name: &str, calling: &mut Vec<String>) -> BTreeSet<String> {
+        let mut labels = BTreeSet::new();
+        if calling.iter().any(|on| on == name) {
+            return labels;
+        }
+        calling.push(name.to_string());
+        for defined in self.defined.get(name).into_iter().flatten() {
+            let mut absent: BTreeSet<String> = defined
+                .required
+                .iter()
+                .flat_map(|rows| rows.optional.iter().cloned())
+                .collect();
+            for call in &defined.calls {
+                let (Some(callee), Some(operand)) = (call.applies(), call.operand()) else {
+                    continue;
+                };
+                let of = self.optional_of(callee, calling);
+                for (label, term) in &operand.terms {
+                    if let (true, Syntax::Variable(variable)) = (of.contains(label), term) {
+                        absent.insert(variable.clone());
+                    }
+                }
+            }
+            if let Some(operand) = defined.head.operand() {
+                for (label, term) in &operand.terms {
+                    if matches!(term, Syntax::Variable(variable) if absent.contains(variable)) {
+                        labels.insert(label.clone());
+                    }
+                }
+            }
+        }
+        calling.pop();
+        labels
+    }
+
     /// The derived attributes the selection names, by Dialog-DB's name
     /// for each.
     #[cfg_attr(not(feature = "repository"), allow(dead_code))]
@@ -569,7 +637,7 @@ impl Selection {
 
     /// The rules of a part compiled, each a query of its own.
     fn rows(&mut self, columns: &Syntax, rules: &[Syntax]) -> Result<Rows, Error> {
-        let columns = names(columns)?;
+        let (columns, optional) = names(columns)?;
         let mut runs = Vec::new();
         for rule in rules {
             match compile(rule)?.as_slice() {
@@ -585,7 +653,11 @@ impl Selection {
                 }
             }
         }
-        Ok(Rows { columns, runs })
+        Ok(Rows {
+            columns,
+            optional,
+            runs,
+        })
     }
 
     /// The answers, given the rows of each of `Selection::queries` and
@@ -684,8 +756,12 @@ impl Evaluation<'_> {
                     .enumerate()
                     .filter_map(|(at, name)| {
                         let label = format!("c{at}");
+                        // An optional column is kept out of the record, and
+                        // is absent where the row has no value for it.
                         match &record {
-                            Some(record) => data::field(record, &label),
+                            Some(record) => {
+                                data::field(record, &label).or_else(|| values.get(&label))
+                            }
                             None => values.get(&label),
                         }
                         .map(|value| (name.clone(), written(value)))
@@ -853,6 +929,11 @@ impl Evaluation<'_> {
                         "{call} says `{label}:`, which the query {name} has no field of"
                     )));
                 };
+                // An optional parameter the answer has absent leaves the
+                // caller's variable absent too.
+                if matches!(value, Syntax::Variable(variable) if !answer.contains_key(variable)) {
+                    continue;
+                }
                 if !unify(term, &fill(value, answer), &mut joined) {
                     continue 'answers;
                 }
@@ -1074,6 +1155,9 @@ fn unify(pattern: &Syntax, value: &Syntax, row: &mut Row) -> bool {
 fn fill(tree: &Syntax, row: &Row) -> Syntax {
     match tree {
         Syntax::Variable(name) => row.get(name).cloned().unwrap_or_else(|| tree.clone()),
+        // A term whose variable the row holds no value for is an optional
+        // column the row has absent: it is left out, as a select of a
+        // concept leaves out an absent field.
         Syntax::Application(operator, operand) => Syntax::Application(
             Box::new(fill(operator, row)),
             Parameters {
@@ -1081,6 +1165,7 @@ fn fill(tree: &Syntax, row: &Row) -> Syntax {
                 terms: operand
                     .terms
                     .iter()
+                    .filter(|(_, term)| !matches!(term, Syntax::Variable(name) if !row.contains_key(name)))
                     .map(|(label, term)| (label.clone(), fill(term, row)))
                     .collect(),
             },

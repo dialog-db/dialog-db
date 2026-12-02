@@ -532,13 +532,6 @@ impl Query {
         }
     }
 
-    /// The parameter names of the columns the query answers optionally:
-    /// a row may have them absent.
-    #[cfg(feature = "inspect")]
-    pub fn optional(&self) -> Vec<String> {
-        Vec::new()
-    }
-
     /// The formula whose code is the notation's the query asks, where it
     /// asks one.
     pub(crate) fn asks(&self) -> Option<&'static str> {

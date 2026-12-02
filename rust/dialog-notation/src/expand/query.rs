@@ -892,7 +892,15 @@ impl Expander {
         for condition in &conditions {
             self.optional_reads(condition, &mut optional);
         }
-        super::lonely_found(Some(&head), &conditions, optional.clone())?;
+        // The view template and the shapes read what they say, and bind
+        // nothing.
+        let reads: Vec<Syntax> = body
+            .view
+            .iter()
+            .map(|(_, template)| template.clone())
+            .chain(body.shapes.iter().map(|(_, shape)| shape.clone()))
+            .collect();
+        super::lonely_found(Some(&head), &conditions, optional.clone(), &reads, true)?;
         let mut parts = vec![head.clone()];
         if !body.required.is_empty() {
             // A variable only optional fields bind, which the head and
@@ -901,7 +909,8 @@ impl Expander {
             let read_outside = variables(
                 std::iter::once(&head)
                     .chain(&body.calls)
-                    .chain(body.collects.iter().map(|collect| &collect.condition)),
+                    .chain(body.collects.iter().map(|collect| &collect.condition))
+                    .chain(&reads),
             );
             // Judged by the concept reads outside `unless`: a formula
             // reads a variable within the conditions, and a read under
@@ -916,9 +925,18 @@ impl Expander {
             for condition in &bound {
                 self.optional_reads(condition, &mut bound_optional);
             }
-            let inner: BTreeSet<String> = super::optional_only(&bound, &bound_optional)
+            let only = super::optional_only(&bound, &bound_optional);
+            let inner: BTreeSet<String> = only
+                .iter()
+                .filter(|name| !read_outside.contains(*name))
+                .cloned()
+                .collect();
+            // One that is read outside is an optional column: the row
+            // stays where it is absent, the column carried absent. One a
+            // required read binds too is required.
+            let optional_columns: BTreeSet<String> = only
                 .into_iter()
-                .filter(|name| !read_outside.contains(name))
+                .filter(|name| read_outside.contains(name))
                 .collect();
             let columns: Vec<String> = variables(
                 body.required
@@ -928,9 +946,17 @@ impl Expander {
             .into_iter()
             .filter(|name| !inner.contains(name))
             .collect();
-            let rules = self.reported(&columns, &body.required)?;
+            let rules = self.reported(&columns, &body.required, &optional_columns)?;
             let mut required = vec![Syntax::Tuple(
-                columns.iter().cloned().map(Syntax::Variable).collect(),
+                columns
+                    .iter()
+                    .map(|name| match optional_columns.contains(name) {
+                        true => {
+                            super::wrap(crate::primitive::OPTIONAL, Syntax::Variable(name.clone()))
+                        }
+                        false => Ok(Syntax::Variable(name.clone())),
+                    })
+                    .collect::<Result<_, Error>>()?,
             )];
             required.extend(rules);
             parts.push(apply("required", required));
@@ -967,7 +993,11 @@ impl Expander {
                     }
                 }
                 let rules = self.about(&collect.condition, |this| {
-                    this.reported(&columns, std::slice::from_ref(&collect.condition))
+                    this.reported(
+                        &columns,
+                        std::slice::from_ref(&collect.condition),
+                        &BTreeSet::new(),
+                    )
                 })?;
                 let mut rows = vec![Syntax::Tuple(
                     columns.iter().cloned().map(Syntax::Variable).collect(),
@@ -1028,7 +1058,7 @@ impl Expander {
                     .unwrap_or_default();
                 let rules = self
                     .about(&collect.condition, |this| {
-                        this.reported(&columns, std::slice::from_ref(&condition))
+                        this.reported(&columns, std::slice::from_ref(&condition), &BTreeSet::new())
                     })
                     .map_err(|error| {
                         error.said(&|text| text.replace(&rewritten, &written).replace(&made, &term))
@@ -1064,10 +1094,14 @@ impl Expander {
     /// variable of `columns` in order, `c0` and on, under the entity the
     /// conditions are about; with more than one column beside it, as one
     /// record under [`ROW_FIELD`] too.
+    /// A column in `optional` is one only optional fields bind: the head
+    /// field is optional, so a row with it absent is reported, and it is
+    /// kept out of the row's record, whose every member is a value.
     fn reported(
         &mut self,
         columns: &[String],
         conditions: &[Syntax],
+        optional: &BTreeSet<String>,
     ) -> Result<Vec<Syntax>, Error> {
         if columns.is_empty() {
             return Err(Error::Unsupported(format!(
@@ -1085,6 +1119,24 @@ impl Expander {
             .enumerate()
             .map(|(at, name)| (format!("c{at}"), Syntax::Variable(name.clone())))
             .collect();
+        let head_terms =
+            |terms: &BTreeMap<String, Syntax>| -> Result<BTreeMap<String, Syntax>, Error> {
+                terms
+                    .iter()
+                    .map(|(label, term)| match term {
+                        Syntax::Variable(name) if optional.contains(name) => Ok((
+                            label.clone(),
+                            super::wrap(crate::primitive::OPTIONAL, term.clone())?,
+                        )),
+                        _ => Ok((label.clone(), term.clone())),
+                    })
+                    .collect()
+            };
+        let required: Vec<(usize, &String)> = columns
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| !optional.contains(*name))
+            .collect();
         // A row is reported under the entity its reads are about, so a
         // change to that entity's facts is maintained for that entity
         // alone. Each column is a field. Where more than one column is
@@ -1095,17 +1147,16 @@ impl Expander {
             .filter(|about| matches!(about, Syntax::Variable(name) if columns.contains(name)));
         let rule = match about {
             Some(about) => {
-                if columns.len() > 2 {
+                if required.len() > 2 {
                     terms.insert(
                         ROW_FIELD.into(),
                         Syntax::Map(
-                            columns
+                            required
                                 .iter()
-                                .enumerate()
                                 .map(|(at, name)| {
                                     (
                                         Syntax::Reference(format!("c{at}")),
-                                        Syntax::Variable(name.clone()),
+                                        Syntax::Variable((*name).clone()),
                                     )
                                 })
                                 .collect(),
@@ -1118,7 +1169,7 @@ impl Expander {
                         Box::new(Syntax::Reference(ROW.into())),
                         Parameters {
                             items: vec![about],
-                            terms,
+                            terms: head_terms(&terms)?,
                         },
                     )],
                 )];
@@ -1135,7 +1186,7 @@ impl Expander {
                         Box::new(Syntax::Reference(ROW.into())),
                         Parameters {
                             items: vec![row.clone()],
-                            terms: terms.clone(),
+                            terms: head_terms(&terms)?,
                         },
                     )],
                 );

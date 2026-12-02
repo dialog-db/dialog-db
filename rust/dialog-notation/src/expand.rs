@@ -1003,19 +1003,28 @@ fn lonely_in(head: Option<&Syntax>, premises: &[Syntax]) -> Result<(), Error> {
     for premise in premises {
         optional_fields(premise, &mut found);
     }
-    lonely_found(head, premises, found)
+    lonely_found(head, premises, found, &[], false)
 }
 
 /// [`lonely`], of a head, the premises it is concluded from, and the
 /// optional fields `found` among them, each its parameter name and its
 /// variable.
+///
+/// `reads` are what reads a variable and binds none, a query's view
+/// template and the shapes it builds: a variable they say is read. A
+/// query's head (`keyed`) says an optional column where only optional
+/// fields bind it, and refuses only an entity so bound, since a row is
+/// keyed by its entity and nothing keys no row; a stored rule's head
+/// concludes a concept's fields, and refuses any.
 fn lonely_found(
     head: Option<&Syntax>,
     premises: &[Syntax],
     found: Vec<(String, String)>,
+    reads: &[Syntax],
+    keyed: bool,
 ) -> Result<(), Error> {
     let mut all = Vec::new();
-    for tree in head.into_iter().chain(premises) {
+    for tree in head.into_iter().chain(premises).chain(reads) {
         tree.variables(&mut all);
     }
     let once = |name: &str| all.iter().filter(|other| *other == name).count() == 1;
@@ -1035,16 +1044,30 @@ fn lonely_found(
             .collect();
         let only = optional_only(&binding, &found);
         let mut said = Vec::new();
-        head.variables(&mut said);
+        match keyed {
+            true => {
+                if let Some(entity) = items(head).first() {
+                    entity.variables(&mut said);
+                }
+            }
+            false => head.variables(&mut said),
+        }
         if let Some((label, name)) = found
             .iter()
             .find(|(_, name)| only.contains(name) && said.contains(name))
         {
-            return Err(Error::Refused(format!(
-                "{head} says ?{name}, which only the optional `{label}:` binds: where the \
-                 field is absent it would say nothing; bind ?{name} from a required field as \
-                 well, or leave it out of the head"
-            )));
+            return Err(Error::Refused(match keyed {
+                true => format!(
+                    "{head} is keyed by ?{name}, which only the optional `{label}:` binds: a \
+                     row is keyed by its entity, and where the field is absent there is \
+                     nothing to key it by; bind ?{name} from a required field"
+                ),
+                false => format!(
+                    "{head} says ?{name}, which only the optional `{label}:` binds: where the \
+                     field is absent it would say nothing; bind ?{name} from a required field \
+                     as well, or leave it out of the head"
+                ),
+            }));
         }
     }
     match found
@@ -1860,7 +1883,18 @@ impl Expander {
         let Syntax::Application(operator, operand) = tree else {
             return;
         };
-        if let Some(name) = tree.applies() {
+        if let Some(name) = tree.applies()
+            && self.queries.contains_key(name)
+        {
+            let optional = self.optional_parameters(name, &mut Vec::new());
+            for (label, term) in &operand.terms {
+                if let Syntax::Variable(variable) = term
+                    && optional.contains(label)
+                {
+                    found.push((label.clone(), variable.clone()));
+                }
+            }
+        } else if let Some(name) = tree.applies() {
             let (said, dotted) = open(tree);
             let labels: BTreeSet<String> = said
                 .operand()
@@ -1895,6 +1929,75 @@ impl Expander {
         for part in operand.items.iter().chain(operand.terms.values()) {
             self.optional_reads(part, found);
         }
+    }
+
+    /// The parameter names of the query `name` that a row of it can have
+    /// absent: each a head term whose variable, in some definition, only
+    /// optional fields bind, or optional parameters of the queries it
+    /// calls (a union is optional where any definition is). Worked out
+    /// from every definition there is when it is asked, whatever order
+    /// they came in; a query that calls itself is refused where it is
+    /// asked, and `calling` keeps a cycle from being followed here.
+    pub(crate) fn optional_parameters(
+        &self,
+        name: &str,
+        calling: &mut Vec<String>,
+    ) -> BTreeSet<String> {
+        let mut optional = BTreeSet::new();
+        if calling.iter().any(|on| on == name) {
+            return optional;
+        }
+        calling.push(name.to_string());
+        for tree in self.queries.get(name).into_iter().flatten() {
+            let [head, conditions @ ..] = items(tree) else {
+                continue;
+            };
+            let binding: Vec<Syntax> = conditions
+                .iter()
+                .filter(|condition| !matches!(condition.applies(), Some("unless" | "view" | "is")))
+                .cloned()
+                .collect();
+            let mut found = Vec::new();
+            for condition in &binding {
+                self.optional_reads_calling(condition, &mut found, calling);
+            }
+            let only = optional_only(&binding, &found);
+            if let Some(operand) = head.operand() {
+                for (label, term) in &operand.terms {
+                    if matches!(term, Syntax::Variable(variable) if only.contains(variable)) {
+                        optional.insert(label.clone());
+                    }
+                }
+            }
+        }
+        calling.pop();
+        optional
+    }
+
+    /// [`optional_reads`](Self::optional_reads), with the queries being
+    /// worked out on the way.
+    fn optional_reads_calling(
+        &self,
+        tree: &Syntax,
+        found: &mut Vec<(String, String)>,
+        calling: &mut Vec<String>,
+    ) {
+        if let (Some(name), Some(operand)) = (tree.applies(), tree.operand())
+            && self.queries.contains_key(name)
+        {
+            let optional = self.optional_parameters(name, calling);
+            for (label, term) in &operand.terms {
+                if let Syntax::Variable(variable) = term
+                    && optional.contains(label)
+                {
+                    found.push((label.clone(), variable.clone()));
+                }
+            }
+            return;
+        }
+        let mut own = Vec::new();
+        self.optional_reads(tree, &mut own);
+        found.extend(own);
     }
 
     /// Whether `tree` is a read of a declared concept.
