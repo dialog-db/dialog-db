@@ -21,7 +21,7 @@ thiserror = { workspace = true }
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-web-sys = { workspace = true, features = ["console", "Document", "Element", "Node", "Window"] }
+web-sys = { workspace = true, features = ["console", "CustomEvent", "CustomEventInit", "Document", "Element", "Event", "EventTarget", "Node", "Window"] }
 
 [dev-dependencies]
 dialog-notation = { path = "../dialog-notation", features = ["inspect"] }
@@ -35,7 +35,7 @@ wasm-bindgen-test = { workspace = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
 wasm-bindgen = { workspace = true }
-web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "Node", "Window"] }
+web-sys = { workspace = true, features = ["CustomEvent", "Document", "Element", "EventTarget", "HtmlElement", "Node", "Window"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("web-integration-tests"))'] }

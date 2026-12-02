@@ -24,10 +24,18 @@
 //!
 //! An element says where it stands in its own `data-state` attribute,
 //! which the outer view does not write:
-//! - `waiting`: a part it needs is absent;
+//! - `waiting`: a part it needs is absent, or its branch is named and
+//!   not open yet, which the loop tries again each tick;
 //! - `ready`: mounted and drawn;
 //! - `stopped`: taken out of the page;
-//! - `error`: a frame failed, said on the console.
+//! - `error`: it could not mount, or a frame failed. The message is in
+//!   its `data-error`, in a bubbling `dialog-view-error` event whose
+//!   detail it is, and on the console. The element then holds nothing
+//!   until an attribute changes or it is connected again.
+//!
+//! Attributes an outer view sets one after another, before the next tick,
+//! mount the element once: the loop takes the last thing asked of each
+//! element.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -122,6 +130,35 @@ thread_local! {
     static RUNNING: Cell<usize> = const { Cell::new(0) };
     /// The page's tick, in milliseconds.
     static TICK: Cell<i32> = const { Cell::new(100) };
+    /// How many connects the loop has run.
+    static CONNECTS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many connects the page's loop has run, each a mount attempted:
+/// attributes set together count one.
+pub fn connects() -> usize {
+    CONNECTS.with(Cell::get)
+}
+
+/// Run `connector` on `element`, counting it.
+fn connect(
+    connector: &Connector,
+    element: &Element,
+) -> Result<Option<Box<dyn Refresh>>, ElementError> {
+    CONNECTS.with(|count| count.set(count.get() + 1));
+    connector(element)
+}
+
+/// What the callbacks asked, the last of each element's alone, in the
+/// order those were asked: attributes set one after another mount once.
+fn asked() -> Vec<(Element, Wanted)> {
+    let all = WANTED.with(|asked| std::mem::take(&mut *asked.borrow_mut()));
+    let mut last: Vec<(Element, Wanted)> = Vec::new();
+    for (element, wanted) in all {
+        last.retain(|(held, _)| !held.is_same_node(Some(&element)));
+        last.push((element, wanted));
+    }
+    last
 }
 
 /// Set the page's one tick: how long the loop sleeps between refreshes
@@ -155,21 +192,34 @@ fn start() {
 /// every mounted element in turn. It ends when no element is left.
 async fn run() {
     let mut mounted: Vec<(Element, Box<dyn Refresh>)> = Vec::new();
+    // Elements whose branch is named but not open yet, tried again each
+    // tick.
+    let mut retrying: Vec<(Element, Connector)> = Vec::new();
     loop {
         let tick = TICK.with(Cell::get);
         if sleep(tick).await.is_err() {
             break;
         }
-        for (element, wanted) in WANTED.with(|asked| std::mem::take(&mut *asked.borrow_mut())) {
+        let mut connecting: Vec<(Element, Connector)> = Vec::new();
+        for (element, wanted) in asked() {
             // What it held goes first, its subscription with it.
             mounted.retain(|(held, _)| !held.is_same_node(Some(&element)));
+            retrying.retain(|(held, _)| !held.is_same_node(Some(&element)));
             match wanted {
                 Wanted::Disconnect => say(&element, "stopped"),
-                Wanted::Connect(connector) => match connector(&element) {
-                    Ok(Some(view)) => mounted.push((element, view)),
-                    Ok(None) => say(&element, "waiting"),
-                    Err(error) => failed(&element, &error),
-                },
+                Wanted::Connect(connector) => connecting.push((element, connector)),
+            }
+        }
+        connecting.append(&mut retrying);
+        for (element, connector) in connecting {
+            match connect(&connector, &element) {
+                Ok(Some(view)) => mounted.push((element, view)),
+                Ok(None) => say(&element, "waiting"),
+                Err(ElementError::NoBranch { .. }) => {
+                    say(&element, "waiting");
+                    retrying.push((element, connector));
+                }
+                Err(error) => failed(&element, &error),
             }
         }
         let mut kept = Vec::with_capacity(mounted.len());
@@ -177,6 +227,7 @@ async fn run() {
             match view.refresh().await {
                 Ok(drew) => {
                     if drew {
+                        let _ = element.remove_attribute("data-error");
                         say(&element, "ready");
                     }
                     kept.push((element, view));
@@ -186,7 +237,7 @@ async fn run() {
         }
         mounted = kept;
         let asked = WANTED.with(|asked| !asked.borrow().is_empty());
-        if mounted.is_empty() && !asked {
+        if mounted.is_empty() && retrying.is_empty() && !asked {
             break;
         }
     }
@@ -201,9 +252,21 @@ fn say(element: &Element, state: &str) {
     let _ = element.set_attribute("data-state", state);
 }
 
+/// Say `error` on the page: in the element's `data-error`, in a
+/// `dialog-view-error` event that bubbles from it with the message as its
+/// detail, and on the console. The element then holds nothing until an
+/// attribute changes or it is connected again.
 fn failed(element: &Element, error: &ElementError) {
-    web_sys::console::error_1(&JsValue::from_str(&error.to_string()));
+    let message = error.to_string();
+    web_sys::console::error_1(&JsValue::from_str(&message));
+    let _ = element.set_attribute("data-error", &message);
     say(element, "error");
+    let init = web_sys::CustomEventInit::new();
+    init.set_bubbles(true);
+    init.set_detail(&JsValue::from_str(&message));
+    if let Ok(event) = web_sys::CustomEvent::new_with_event_init_dict("dialog-view-error", &init) {
+        let _ = element.dispatch_event(&event);
+    }
 }
 
 /// Define the custom element `tag`, whose elements mount views of
