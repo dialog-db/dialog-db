@@ -26,10 +26,10 @@ use std::sync::{Arc, Mutex};
 use dialog_capability::Provider;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
-use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{Context, RevisionRecord, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::{ArchiveDelta, DialogCorpusError};
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::memory::{Publish, Resolve};
@@ -220,7 +220,9 @@ where
     let branch_entity = crate::branch_of(branch.of(), authority.profile(), branch.name());
     // The tree is the head's for now; it is replaced once the merged
     // root is final, below.
-    let mut revision = theirs.merge(mine, theirs.tree.clone(), branch_entity, authority.did());
+    let mut revision = theirs
+        .merge(mine, theirs.tree.clone(), branch_entity, authority.did())
+        .map_err(DialogCorpusError::from)?;
     let mut record = RevisionRecord::create(
         &revision,
         authority.profile(),

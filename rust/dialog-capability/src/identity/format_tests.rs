@@ -82,7 +82,7 @@ fn carrying(fields: Vec<u8>) -> Revision {
 
 /// A head 0.5.0 signed reads, verifies and writes back byte for byte, at
 /// level 0.
-#[test]
+#[dialog_common::test]
 fn it_reads_a_head_0_5_0_signed_unchanged() {
     for stored in [COUNTED_BY_0_5_0, INLINE_BY_0_5_0] {
         let bytes = unhex(stored);
@@ -99,7 +99,7 @@ fn it_reads_a_head_0_5_0_signed_unchanged() {
 
 /// A head at level 0 is what 0.5.0 minted: the same bytes, so the same
 /// signature.
-#[test]
+#[dialog_common::test]
 fn it_mints_a_level_0_head_as_0_5_0_did() {
     assert_eq!(MINTS, 0);
     assert_eq!(
@@ -115,7 +115,7 @@ fn it_mints_a_level_0_head_as_0_5_0_did() {
 /// Here a head at a level past `READS_UP_TO` is refused though its
 /// field's code is known, and a head at `READS_UP_TO` is read. Do not
 /// replace the comparison with a check that the field is known.
-#[test]
+#[dialog_common::test]
 fn it_refuses_a_level_past_what_it_reads_because_it_compares_the_value() {
     let past = READS_UP_TO + 1;
     let refused = carrying(field(0x01, past)).verify();
@@ -133,7 +133,7 @@ fn it_refuses_a_level_past_what_it_reads_because_it_compares_the_value() {
 
 /// An odd code this release does not know is critical and refused; an
 /// even one is a hint, read past and not carried into the next head.
-#[test]
+#[dialog_common::test]
 fn it_refuses_an_unknown_odd_field_and_ignores_an_unknown_even_one() {
     let refused = carrying(field(0x03, 7)).verify();
     assert!(
@@ -144,11 +144,13 @@ fn it_refuses_an_unknown_odd_field_and_ignores_an_unknown_even_one() {
     let hinted = carrying(field(0x02, 7));
     hinted.verify().expect("an unknown even field is read past");
     assert_eq!(hinted.format.level().ok(), Some(0));
-    let next = hinted.advance(
-        TreeReference::from([5u8; 32]),
-        hinted.branch.clone(),
-        hinted.issuer.clone(),
-    );
+    let next = hinted
+        .advance(
+            TreeReference::from([5u8; 32]),
+            hinted.branch.clone(),
+            hinted.issuer.clone(),
+        )
+        .expect("an unknown even field is minted over");
     assert!(next.format.is_empty(), "not carried: {:?}", next.format);
 }
 
@@ -157,7 +159,7 @@ fn it_refuses_an_unknown_odd_field_and_ignores_an_unknown_even_one() {
 /// repeated, a length past the end and trailing bytes are each refused.
 /// The first is what keeps a level-0 head byte for byte what 0.5.0
 /// minted.
-#[test]
+#[dialog_common::test]
 fn it_refuses_fields_that_are_not_canonical() {
     let mut repeated = field(0x01, 1);
     repeated.extend(field(0x01, 1));
@@ -184,7 +186,7 @@ fn it_refuses_fields_that_are_not_canonical() {
 
 /// The fields are covered by the signature: a level lowered, raised or
 /// stripped after signing breaks the head.
-#[test]
+#[dialog_common::test]
 fn it_refuses_a_head_whose_fields_changed_after_signing() {
     let mut stripped = carrying(field(0x01, READS_UP_TO + 1));
     stripped.format = Fields::default();
@@ -212,7 +214,7 @@ fn it_refuses_a_head_whose_fields_changed_after_signing() {
 /// this release mints if that is higher, and a merge takes the higher
 /// of its two sides. `higher` is at `READS_UP_TO`, which is at least
 /// `MINTS` (asserted where both are defined).
-#[test]
+#[dialog_common::test]
 fn it_carries_the_level_forward_and_takes_the_higher_at_a_merge() {
     let issuer = did_of(&key(2));
     let tree = TreeReference::from([5u8; 32]);
@@ -220,13 +222,63 @@ fn it_carries_the_level_forward_and_takes_the_higher_at_a_merge() {
     let higher = carrying(field(0x01, READS_UP_TO));
     let lower = counted();
 
-    let next = higher.advance(tree.clone(), branch.clone(), issuer.clone());
+    let next = higher
+        .advance(tree.clone(), branch.clone(), issuer.clone())
+        .expect("a level it reads is minted over");
     assert_eq!(next.format.level().ok(), Some(READS_UP_TO));
 
     for (ours, theirs) in [(&higher, &lower), (&lower, &higher)] {
-        let merged = ours.merge(theirs, tree.clone(), branch.clone(), issuer.clone());
+        let merged = ours
+            .merge(theirs, tree.clone(), branch.clone(), issuer.clone())
+            .expect("levels it reads are merged");
         assert_eq!(merged.format.level().ok(), Some(READS_UP_TO));
     }
-    let fresh = lower.advance(tree, branch, issuer);
+    let fresh = lower
+        .advance(tree, branch, issuer)
+        .expect("level 0 is minted over");
     assert_eq!(fresh.format.level().ok(), Some(MINTS));
+}
+
+/// A head is never minted over one this release does not read: advancing
+/// it, or merging with it on either side, is refused with the error
+/// reading it gives, never minted at level 0 as if its fields were
+/// absent.
+#[dialog_common::test]
+fn it_refuses_to_mint_over_a_head_it_does_not_read() {
+    let issuer = did_of(&key(2));
+    let tree = TreeReference::from([5u8; 32]);
+    let branch: Entity = "branch:opaque".parse().expect("an entity");
+    let readable = counted();
+    let refused = |result: Result<Revision, HistoryError>, why: &str| match result {
+        Err(error) => error,
+        Ok(head) => panic!("{why}: minted at {:?}", head.format.level()),
+    };
+    let cases: [(&str, Vec<u8>, fn(&HistoryError) -> bool); 3] = [
+        (
+            "a level past what it reads",
+            field(0x01, READS_UP_TO + 1),
+            |error| matches!(error, HistoryError::NewerFormat { level, .. } if *level == READS_UP_TO + 1),
+        ),
+        ("an unknown critical field", field(0x03, 7), |error| {
+            matches!(error, HistoryError::UnknownField { code: 0x03 })
+        }),
+        ("fields that are not canonical", field(0x01, 0), |error| {
+            matches!(error, HistoryError::InvalidReference(_))
+        }),
+    ];
+    for (why, bytes, expected) in cases {
+        let unread = carrying(bytes);
+        let advanced = refused(
+            unread.advance(tree.clone(), branch.clone(), issuer.clone()),
+            why,
+        );
+        assert!(expected(&advanced), "{why}, advanced: {advanced:?}");
+        for (ours, theirs) in [(&unread, &readable), (&readable, &unread)] {
+            let merged = refused(
+                ours.merge(theirs, tree.clone(), branch.clone(), issuer.clone()),
+                why,
+            );
+            assert!(expected(&merged), "{why}, merged: {merged:?}");
+        }
+    }
 }

@@ -977,7 +977,9 @@ where
             ),
         };
         let mut revision = match base_revision {
-            Some(base) => base.advance(starting_tree, line_entity.clone(), issuer),
+            Some(base) => base
+                .advance(starting_tree, line_entity.clone(), issuer)
+                .map_err(DialogCorpusError::from)?,
             None => Revision::new(starting_tree, line_entity.clone(), issuer),
         };
         debug_assert_eq!(revision.version(), version);

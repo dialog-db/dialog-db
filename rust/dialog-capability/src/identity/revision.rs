@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Did;
 
-use super::{Entity, Fields};
+use super::{Entity, Fields, MINTS};
 use crate::history::{
     Context, Edition, HistoryError, Origin, Version, Watermark, verify_issuer_signature,
 };
@@ -176,7 +176,7 @@ impl Revision {
             context: None,
             region: false,
             count: None,
-            format: Fields::minted([]),
+            format: Fields::at_level(MINTS),
             signature: Vec::new(),
         }
     }
@@ -194,8 +194,16 @@ impl Revision {
     /// and commits on top of it belong to this branch's scope, not the
     /// foreign one — otherwise the minted version would disagree with the
     /// version its own data was tagged with.
-    pub fn advance(&self, tree: TreeReference, branch: impl Into<Entity>, issuer: Did) -> Self {
-        Self {
+    ///
+    /// Refused when `self` is a head this release does not read (see
+    /// [`Revision::readable`]): a head is never minted over one.
+    pub fn advance(
+        &self,
+        tree: TreeReference,
+        branch: impl Into<Entity>,
+        issuer: Did,
+    ) -> Result<Self, HistoryError> {
+        Ok(Self {
             branch: branch.into(),
             issuer,
             tree,
@@ -203,9 +211,9 @@ impl Revision {
             context: None,
             region: false,
             count: None,
-            format: Fields::minted([&self.format]),
+            format: Fields::minted([&self.format])?,
             signature: Vec::new(),
-        }
+        })
     }
 
     /// Build a merge revision combining `self` with `upstream`.
@@ -217,14 +225,16 @@ impl Revision {
     /// As with [`Revision::advance`], the branch identifier is the minting
     /// branch's, passed explicitly: either side of the merge may carry a
     /// foreign scope adopted through an earlier pull.
+    ///
+    /// Refused when either side is a head this release does not read.
     pub fn merge(
         &self,
         upstream: &Revision,
         tree: TreeReference,
         branch: impl Into<Entity>,
         issuer: Did,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, HistoryError> {
+        Ok(Self {
             branch: branch.into(),
             issuer,
             tree,
@@ -232,9 +242,9 @@ impl Revision {
             context: None,
             region: false,
             count: None,
-            format: Fields::minted([&self.format, &upstream.format]),
+            format: Fields::minted([&self.format, &upstream.format])?,
             signature: Vec::new(),
-        }
+        })
     }
 
     /// Mark this head as carrying its causal context in its tree's context
@@ -693,11 +703,13 @@ mod tests {
     /// A head minted on `previous` by `issuer`, carrying the context a
     /// commit publishes: everything `previous` saw, and itself.
     fn successor(previous: &Revision, issuer: &ed25519_dalek::SigningKey, tree: u8) -> Revision {
-        let mut next = previous.advance(
-            TreeReference::from([tree; 32]),
-            previous.branch.clone(),
-            did_of(issuer),
-        );
+        let mut next = previous
+            .advance(
+                TreeReference::from([tree; 32]),
+                previous.branch.clone(),
+                did_of(issuer),
+            )
+            .expect("a head this release mints over");
         let mut context = previous.context.clone().unwrap_or_default();
         context.record(next.version());
         next.context = Some(context);

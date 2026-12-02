@@ -43,6 +43,11 @@ What this changes for you:
   mints), `Fields::level`, `READS_UP_TO` and `MINTS` (both 0). Building a
   `Revision` by struct literal needs the new field; `Revision::new`,
   `advance` and `merge` set it.
+- Changed: `Revision::advance` and `Revision::merge` return
+  `Result<Revision, HistoryError>`. Minting over a head this release does
+  not read (on either side of a merge) is refused with the error reading
+  it gives, instead of minting as if the head carried no fields; a pull
+  or commit that would do so is refused with it.
 - New: `Revision::readable()`. Opening a branch (`Branch::open`),
   `Branch::refresh`, and a commit refuse an unreadable head with
   `ResolveError::NewerFormat { level, reads_up_to }`,

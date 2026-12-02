@@ -153,14 +153,16 @@ impl Fields {
     }
 
     /// The fields of a head minted on heads with `parents`' fields: the
-    /// highest of their levels and the level this release mints. A
-    /// parent whose fields do not read counts as level 0; a head is
-    /// minted only on heads this release has read.
-    pub fn minted<'a>(parents: impl IntoIterator<Item = &'a Fields>) -> Self {
-        let level = parents
-            .into_iter()
-            .map(|fields| fields.level().unwrap_or(0))
-            .fold(MINTS, u64::max);
-        Fields::at_level(level)
+    /// highest of their levels and the level this release mints. A parent
+    /// this release does not read (not canonical, an unknown critical
+    /// field, or a level past [`READS_UP_TO`]) is refused with the error
+    /// reading it gives, so a head is never minted over one.
+    pub fn minted<'a>(parents: impl IntoIterator<Item = &'a Fields>) -> Result<Self, HistoryError> {
+        let mut level = MINTS;
+        for fields in parents {
+            fields.readable()?;
+            level = level.max(fields.level()?);
+        }
+        Ok(Fields::at_level(level))
     }
 }
