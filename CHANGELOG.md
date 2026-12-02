@@ -37,8 +37,8 @@ What this changes for you:
   read the whole collection. A rule that probes each block (a notebook's
   stray-entry rule, read under an `unless` for every block's position) is
   linear in the notebook instead of quadratic. On a notebook app's rules,
-  inserting a block at the end of a 512-block notebook took 975 ms and
-  takes 256 ms; removing one took 495 ms and takes 108 ms.
+  inserting a block into a 512-block notebook took 451 ms and takes
+  159 ms (at the end) and took 396 ms and takes 161 ms (in the middle).
 - A probe whose value is not a reference (a flag, a number, a string)
   reads the entity's collection as before: such a value may be held by
   every entity under the domain, and the value index would read all of
