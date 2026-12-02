@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### The greatest keys of a collection are read from its end
+
+[#954](https://github.com/dialog-db/dialog-db/pull/954).
+
+A reader that pages a keyed collection from its end (a chat log keyed by
+position, shown a window at a time) can ask for the greatest keys of
+one entity's collection, below a key it has already shown, and the read
+costs what it answers rather than the collection's length.
+`QueryLayer::keys` (on a branch's, a snapshot's or a stack's query) and
+`TransactionQuery::keys` read what a select of the same layer reads in
+reverse and stop after the count of keys. Underneath, a search tree
+walks a range from its end and a corpus scans a selector in reverse,
+bounded below a key by the selector's `the_less_than`.
+
+What this changes for you:
+
+- New: `QueryLayer::keys(of, domain, keyed, below, count)` and
+  `TransactionQuery::keys(..)`, answering `CollectionKeys { keys, rows }`:
+  at most `count` keys, the greatest first, each once. A `below` of the
+  other kind of key than `keyed` fails with
+  `DialogCorpusError::InvalidRelation`.
+- A read of 50 keys from a committed line takes 50 rows and about one
+  path of the tree, for a collection of 100,000 entries as of 1,000. A
+  collection held in a memory store (a session overlay, a memory layer,
+  a staged write) is given whole, as a forward read of it is.
+- It records no demand and is no subscription: read again after a
+  write.
+- New: `PersistentTree::stream_range_reverse` and
+  `stream_range_handles_reverse`; `CorpusExt::scan_reverse`; and
+  `PersistentNode::keys_by_position`.
+
+Why: a renderer deciding where its next window starts read every entry
+of a log to find its last few.
+
 ### A poll of a subscription whose rows share one entity compares them in linear time
 
 [#951](https://github.com/dialog-db/dialog-db/pull/951).
@@ -76,6 +110,7 @@ What this changes for you:
 Why: a list kept as a keyed collection, such as a channel's log, is paged
 by windows of its keys, and a window should cost its rows and not its
 list.
+
 ### A commit no command reaches does not evaluate a command's rule
 
 [#943](https://github.com/dialog-db/dialog-db/pull/943), argued in

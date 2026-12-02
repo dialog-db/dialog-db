@@ -516,6 +516,20 @@ where
         Ok(derived.keys.get_or_init(|| keys).clone())
     }
 
+    /// This segment's keys decoded whole, for a reader that takes them by
+    /// position rather than in order: a reverse walk enters a leaf from its
+    /// end. It counts a touch as [`should_memoize_keys`](Self::should_memoize_keys)
+    /// does, and reads the memoized decode from a leaf's second touch on;
+    /// a leaf touched for the first time, and a node read from its rows,
+    /// is decoded for this reader alone and keeps nothing.
+    pub fn keys_by_position(&self) -> Result<Arc<DecodedKeys>, DialogSearchTreeError> {
+        if self.should_memoize_keys() {
+            self.memoized_keys()
+        } else {
+            Ok(Arc::new(self.materialize_keys()?))
+        }
+    }
+
     /// What this node has derived from its bytes so far, kept on its
     /// [`Buffer`] so every holder of the node shares it.
     fn derived(&self) -> Arc<Derived> {
