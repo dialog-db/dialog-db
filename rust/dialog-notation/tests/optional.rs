@@ -304,6 +304,47 @@ async fn it_keeps_the_row_of_a_query_saying_an_absent_value() -> Result<()> {
     Ok(())
 }
 
+/// A call that says a value, a constant or a variable already bound, of a
+/// parameter the callee answers absent, is not answered by that row: an
+/// absent value equals no value, through a call as through a read.
+#[dialog_common::test]
+async fn it_matches_no_said_value_to_an_absent_answer_of_a_call() -> Result<()> {
+    let callee = "(query (account/retired ?a is: ?r) (account ?a retired-at: ?r ...))";
+    let mut notebook = accounts().await?;
+    notebook.submit(callee).await?;
+    assert_eq!(
+        notebook
+            .submit(
+                "(query (account/old ?a is: ?a) (account/retired ?a is: \"1999\"))\n\
+                 (select (account/old ?a is: ?a))"
+            )
+            .await?
+            .0,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        notebook
+            .submit(
+                "(query (account/then ?a is: ?a) (account/retired ?a is: \"2026\"))\n\
+                 (select (account/then ?a is: ?a))"
+            )
+            .await?
+            .0,
+        vec!["(account/then account:alice is: account:alice)"]
+    );
+    assert_eq!(
+        notebook
+            .submit(
+                "(query (account/match ?a is: ?l) (account ?a label: ?l ...) (account/retired ?a is: ?l))\n\
+                 (select (account/match ?a is: ?l))"
+            )
+            .await?
+            .0,
+        vec![r#"(account/match account:alice is: "2026")"#]
+    );
+    Ok(())
+}
+
 /// A query of two definitions has a parameter optional when either binds
 /// it only optionally: the rows of both, the absent one kept.
 #[dialog_common::test]
