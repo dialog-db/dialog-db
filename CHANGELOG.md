@@ -24,8 +24,9 @@ observing a remote, and creating a branch at a revision. A push onto a
 remote verifies the remote's head through the same check
 (`Revision::verify`) before it acts on it. A branch whose head in local
 storage requires such a feature, as a newer release writing the same
-storage leaves it, is refused when it is opened or refreshed, and a
-commit or a race merge that re-reads the head refuses it the same way:
+storage leaves it, is refused when it is opened or refreshed, a commit
+does not build on such a head however its handle came to hold it, and a
+race merge that re-reads the head refuses it the same way:
 `Revision::readable`, the feature check without the signature, which
 `verify` also runs.
 This release knows no feature, so every head it mints requires none, and
@@ -40,7 +41,7 @@ What this changes for you:
   (none). Building a `Revision` by struct literal needs the new field;
   `Revision::new`, `advance` and `merge` set it.
 - New: `Revision::readable()`. Opening a branch (`Branch::open`),
-  `Branch::refresh`, and a commit that re-reads its head refuse a head
+  `Branch::refresh`, and a commit refuse a head
   requiring an unknown feature with `ResolveError::RequiresFeature {
   feature }` (a commit with `CommitError::Resolve(..)` carrying it), and
   leave the head as it was.
