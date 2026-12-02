@@ -54,7 +54,7 @@ const VIEWS: &str = r#"
       (window ?w list: ?l ...)
       (terminal/todo-row _ window: ?w is: (distinct ?rows) display: :tui)
       (view ?page [:column {:data-list ?l
-                           :on/scroll (terminal/scroll window: ?w direction: .direction)}
+                           :on/scroll (terminal/scroll window: ?w direction: .detail.direction)}
                    [:line "To do"] [:numbered-list ?rows] [:line "End"]]))"#;
 
 fn plan_of(text: &str) -> Result<Plan> {
@@ -281,4 +281,107 @@ fn key(code: &str, text: Option<char>) -> Input {
         code: code.into(),
         text,
     }
+}
+
+#[dialog_common::test]
+async fn it_edits_terminal_drafts_and_dispatches_checked_commands() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let document = r#"
+      (concept (todo ?t title: ?title)
+        (xyz.todo/title of: ?t is: ?title as: :text cardinality: :one))
+      (concept (terminal/save value: ?value)
+        (cmd.terminal.saved/value of: ?event is: ?value as: :text in: :control cardinality: :one))
+      (concept (terminal/accepted ?record value: ?value)
+        (xyz.terminal.accepted/value of: ?record is: ?value as: :text cardinality: :one))
+      (rule (assert (terminal/accepted accepted:1 value: ?value))
+        (terminal/save value: ?value))
+      (query (terminal/edit ?t is: ?row display: :tui)
+        (todo ?t title: ?title)
+        (view ?row [:column
+          [:input {:value ?title :on/submit (terminal/save value: .target.value)}]
+          [:textarea {:rows 2 :on/submit (terminal/save value: .target.value)}]]))
+      (assert (todo todo:1 title: "café日"))"#;
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_tui::policies());
+    let checked = check(&mut analyzer, document);
+    apply(&branch, &checked, &operator).await?;
+    let plan = Catalog::read(&[document])?.plan(
+        "terminal/edit",
+        Some(entity("todo:1")?),
+        Default::default(),
+        dialog_tui::policies(),
+    )?;
+    let places = Places::of(&plan)?;
+    let mut mount = Mount::new(places.chains().to_vec())?;
+    let mut terminal = TerminalMount::new(HiccupView::new(places)?);
+    let given = plan.given.clone();
+    let mut watched = Live::new(branch.clone()).watch(plan, given)?;
+    terminal.apply(&mount.apply(watched.frame(&operator).await?)?)?;
+    let viewport = Rect::new(0, 0, 18, 7);
+    let frame = terminal.input_frame(viewport);
+    let mut input = InputState::default();
+    let before = branch.revision();
+    for action in [
+        Input::Traverse { backwards: false },
+        key("shift+left", None),
+        key("backspace", None),
+        key("backspace", None),
+        Input::Paste("é🌱".into()),
+    ] {
+        assert!(input.handle(&frame, action).is_empty());
+    }
+    let mut buffer = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 18, 7));
+    input.draw(&frame, &mut buffer, &Theme::new(Capability::None));
+    assert_eq!(buffer[(4, 1)].symbol(), "é");
+    assert_eq!(buffer[(5, 1)].symbol(), "🌱");
+    assert!(
+        buffer[(7, 1)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    );
+    assert_eq!(branch.revision(), before);
+
+    let posted = input.handle(&frame, key("enter", None));
+    let [posted] = posted.as_slice() else {
+        anyhow::bail!("Enter should submit the input exactly once");
+    };
+    assert_eq!(posted.fields["value"], Value::String("café🌱".into()));
+    let text = format!(
+        "{}\n(select (terminal/accepted accepted:1 value: ?value))",
+        posted.assertion().printed()?
+    );
+    let checked = check(&mut analyzer, &text);
+    let applied = apply(&branch, &checked, &operator).await?;
+    let Ok(dialog_notation::Answer::Rows(rows)) = &applied.answers.forms[0].answered else {
+        anyhow::bail!("expected command rule's persisted value");
+    };
+    assert!(rows.iter().any(|row| row.to_string().contains("café🌱")));
+
+    for action in [
+        Input::Traverse { backwards: false },
+        key("a", Some('a')),
+        key("enter", None),
+        Input::Paste("b\r\nc".into()),
+        key("shift+home", None),
+        key("delete", None),
+    ] {
+        assert!(input.handle(&frame, action).is_empty());
+    }
+    let posted = input.handle(&frame, key("f2", None));
+    assert_eq!(posted[0].fields["value"], Value::String("a\nb\n".into()));
+    assert!(input.handle(&frame, key("escape", None)).is_empty());
+    let posted = input.handle(&frame, key("f2", None));
+    assert_eq!(posted[0].fields["value"], Value::String(String::new()));
+
+    let checked = check(&mut analyzer, r#"(assert (todo todo:1 title: "remote"))"#);
+    apply(&branch, &checked, &operator).await?;
+    terminal.apply(&mount.apply(watched.frame(&operator).await?)?)?;
+    let frame = terminal.input_frame(viewport);
+    input.refresh(&frame);
+    assert!(input.handle(&frame, Input::Click { x: 1, y: 1 }).is_empty());
+    assert!(input.handle(&frame, key("x", Some('x'))).is_empty());
+    let posted = input.handle(&frame, key("enter", None));
+    assert_eq!(posted[0].fields["value"], Value::String("xremote".into()));
+    Ok(())
 }

@@ -11,9 +11,12 @@ crate-type = ["rlib"]
 
 [features]
 native-input = ["dep:crossterm"]
+native = ["native-input", "crossterm/event-stream", "dep:futures-util", "dep:tokio"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 crossterm = { version = "0.28", optional = true }
+futures-util = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["macros", "time"], optional = true }
 
 # The mount layer and its edits need no repository.
 [dependencies]

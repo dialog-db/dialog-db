@@ -4,6 +4,12 @@ use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, 
 
 use crate::input::Input;
 
+#[cfg(feature = "native")]
+mod host;
+
+#[cfg(feature = "native")]
+pub use host::{RunError, run};
+
 /// Translate a Crossterm event. The host handles resize and redraw.
 pub fn input(event: Event) -> Option<Input> {
     match event {
@@ -32,6 +38,19 @@ pub fn input(event: Event) -> Option<Input> {
                     _ => return None,
                 };
                 let mut qualified = String::new();
+                if key.modifiers.contains(KeyModifiers::SHIFT)
+                    && matches!(
+                        code,
+                        KeyCode::Left
+                            | KeyCode::Right
+                            | KeyCode::Up
+                            | KeyCode::Down
+                            | KeyCode::Home
+                            | KeyCode::End
+                    )
+                {
+                    qualified.push_str("shift+");
+                }
                 for (modifier, prefix) in [
                     (KeyModifiers::CONTROL, "ctrl+"),
                     (KeyModifiers::ALT, "alt+"),
@@ -55,6 +74,7 @@ pub fn input(event: Event) -> Option<Input> {
                 })
             }
         },
+        Event::Paste(text) => Some(Input::Paste(text)),
         Event::Mouse(mouse) => match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => Some(Input::Click {
                 x: mouse.column,

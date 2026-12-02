@@ -1,5 +1,14 @@
 # Journal: a view renders in a terminal
 
+## 2026-12-02 — native terminal and local editing
+
+- The optional Crossterm event loop refreshes a mounted view through an
+  async host callback and draws into the alternate screen.
+- Terminal text controls keep local drafts and build typed commands on
+  submit, using the notation's command conversion shared with `dialog-html`.
+- The catalog can take a notation snapshot as syntax trees. Branch-wide
+  discovery needs the notation's read of definitions and names from facts.
+
 ## 2026-12-01 — live terminal paging
 
 - The terminal consumes notation's shared `Places` and mount edits.

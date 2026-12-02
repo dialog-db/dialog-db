@@ -9,10 +9,11 @@
 //! into [`layout::Element`]s, and the layout and paint stages produce terminal
 //! cells. [`discovery::Catalog`] finds terminal queries in loaded notation
 //! documents. [`input::InputState`] routes input for the displayed frame
-//! and returns events for the host's `view:` channel.
+//! and returns typed events for the host to dispatch through notation.
 
 mod applier;
 pub mod discovery;
+mod editor;
 pub mod input;
 pub mod layout;
 pub mod paint;

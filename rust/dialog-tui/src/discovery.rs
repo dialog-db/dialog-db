@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
 use dialog_notation::view::policy::Policies;
-use dialog_notation::{Analyzer, Form, Parameters, Plan, Step, Syntax, compile_with, parse, read};
+use dialog_notation::{Analyzer, Parameters, Plan, Step, Syntax, compile_with, parse};
 use thiserror::Error;
 
 use crate::policy::{TUI, Terminal};
@@ -55,27 +55,32 @@ impl Catalog {
     /// variable display. The notation compiler checks that the selection
     /// really supports the terminal display before it can be mounted.
     pub fn read(documents: &[&str]) -> Result<Self, DiscoveryError> {
-        let mut forms = Vec::new();
         let mut source = Vec::new();
         for document in documents {
-            forms.extend(read(document)?);
             source.extend(parse(document)?);
         }
-        let concepts: BTreeSet<&str> = forms
+        Ok(Self::from_syntax(source))
+    }
+
+    /// Index a snapshot of notation forms already loaded by the host.
+    /// Supply the concepts, query definitions and their dependencies
+    /// from the same snapshot so names compile as they were indexed.
+    pub fn from_syntax(source: Vec<Syntax>) -> Self {
+        let concepts: BTreeSet<&str> = source
             .iter()
-            .filter(|form| form.is("concept"))
-            .filter_map(|form| form.bare().first()?.head())
+            .filter(|form| form.applies() == Some("concept"))
+            .filter_map(|form| form.operand()?.items.first()?.applies())
             .collect();
-        let definitions = forms
+        let definitions = source
             .iter()
             .filter_map(|form| definition(form, &concepts))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        Ok(Self {
+        Self {
             definitions,
             source,
-        })
+        }
     }
 
     /// Candidate views in deterministic order.
@@ -161,27 +166,28 @@ fn application(name: &str, items: Vec<Syntax>, terms: BTreeMap<String, Syntax>) 
     )
 }
 
-fn definition(form: &Form, concepts: &BTreeSet<&str>) -> Option<ViewDefinition> {
-    if !form.is("query") {
+fn definition(form: &Syntax, concepts: &BTreeSet<&str>) -> Option<ViewDefinition> {
+    if form.applies() != Some("query") {
         return None;
     }
-    let bare = form.bare();
-    let (head, body) = bare.split_first()?;
-    if !body.iter().any(|form| form.is("view")) {
+    let (head, body) = form.operand()?.items.split_first()?;
+    if !body.iter().any(|form| form.applies() == Some("view")) {
         return None;
     }
-    match head.at("display")? {
-        Form::Keyword(name) | Form::Text(name) if name == TUI => {}
-        Form::Variable(_) => {}
+    let head_args = head.operand()?;
+    match head_args.terms.get("display")? {
+        Syntax::Constant(Value::String(name)) if name == TUI => {}
+        Syntax::Variable(_) => {}
+        label if label.as_label() == Some(TUI) => {}
         _ => return None,
     }
-    let subject = head.bare().first().copied();
+    let subject = head_args.items.first();
     let subject_concepts: BTreeSet<&str> = body
         .iter()
         .filter_map(|read| {
-            let name = read.head()?;
+            let name = read.applies()?;
             (subject.is_some()
-                && read.bare().first().copied() == subject
+                && read.operand()?.items.first() == subject
                 && concepts.contains(name))
             .then_some(name)
         })
@@ -191,7 +197,7 @@ fn definition(form: &Form, concepts: &BTreeSet<&str>) -> Option<ViewDefinition> 
         _ => None,
     };
     Some(ViewDefinition {
-        name: head.head()?.to_owned(),
+        name: head.applies()?.to_owned(),
         concept,
     })
 }

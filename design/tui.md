@@ -1,8 +1,8 @@
 # A view renders in a terminal from the same edits the DOM gets
 
 **Phase: Building.** `rust/dialog-tui` applies live view edits, paints
-terminal cells and routes terminal input. The host process boundary and
-branch-wide discovery remain open.
+terminal cells, routes terminal input and runs an optional native event
+loop. Branch-wide discovery and out-of-process hosting remain open.
 
 ## Description
 
@@ -44,9 +44,11 @@ Each line is decided in [views](views.md) or its
    which chain it hangs under and how many leading keys they share. What
    one poll delivers on all of them is a `Frame`, applied together or not
    at all, so a row that moves between sibling repeats stays a `Move`.
-7. **Events.** The renderer writes an event on the `view:` channel, and a
-   rule maps it to a command on the `control:` channel. The renderer
-   never writes application state itself.
+7. **Events.** A template binds a command to an event. The renderer
+   keeps the row and projects the event's data through the same typed
+   command fields as `dialog-html`. The host checks and applies the
+   command through notation. An application that consumes `view:` facts
+   can also encode the event for its channel.
 8. **Renderer state.** Scroll position, focus and what is hidden are
    facts in the `session:` layer, in memory and never synced. A notation
    line says `in: :session`.
@@ -100,10 +102,9 @@ Dialog notation supplies the template and mount edits.
   that directly read several concepts is still open.
 - **A component the renderer does not know.** `dialog-tui` shows its
   children today. Not put to the maintainer.
-- **Text editing.** The host can receive printable keys. A text control
-  with its own draft, cursor and selection is still open.
-- **Where it runs.** In the process that holds the stack, or in another
-  process reading the `view:` channel.
+- **Out-of-process hosting.** The native loop and stack can run in one
+  process today. A separate terminal process would need a way to receive
+  edits and return events to the process holding the stack.
 
 ## Terminal components and events
 
@@ -119,21 +120,36 @@ live holes. Paragraph newlines affect layout.
 testing. `InputState` keeps focus by row ID and template element path.
 Tab and Shift-Tab traverse visible controls. Enter, Space and a primary
 click can emit `activate`. Arrow keys, Page Up, Page Down and the wheel
-can emit `scroll` with `.direction` and `.lines`. An unhandled key can
-emit `key` with `.key` and, for a printable character, `.text`. Only
-authored `:on/activate`, `:on/scroll` and `:on/key` bindings emit events.
-A host can translate Crossterm events with the `native-input` feature.
+can emit `scroll` with `.detail.direction` and `.detail.lines`. An
+unhandled key can emit `key` with `.key` and, for a printable character,
+`.detail.text`. Only authored bindings emit events. A host can translate Crossterm events
+with the `native-input` feature.
 
-`ViewEvent::changes` encodes the event on `view:`. Its binding name and
-kind are `view.terminal/binding` and `view.terminal/kind`. Projected
-fields are under `view.terminal.arg`. The host sends them through the
-channel and dispatches the stack. The application supplies the rule from
-the event to its `control:` command. The live test exercises that boundary
-for click and wheel actions.
+Text inputs and textareas keep a local draft, caret and selection. They
+accept paste, grapheme-aware editing and Shift selection. A draft follows
+its row across a move and resets when the source value changes or Escape
+is pressed. Enter submits an input. Enter inserts a newline in a textarea,
+and F2 submits it. Ctrl+Enter also submits where the terminal reports it.
+A submit binding can read the draft as `.target.value` or
+`.currentTarget.value`.
+
+`InputState::handle_checked` reports command field conversion refusals.
+`ViewEvent::assertion` builds an assertion to check and apply with the
+active notation declarations. The live test submits a draft through an
+ordinary command and reads what its rule wrote. `ViewEvent::changes`
+also encodes `view:` channel facts for hosts that already use them.
+
+With the `native` feature, `native::run` sets up the terminal, redraws on
+resize and routes keyboard, mouse and paste input against the frame it
+drew. The host's async callback receives the event results, dispatches
+commands, polls `Watched::frame()` and applies the resulting mount edits.
+The loop asks for a refresh every 50 ms and exits on Ctrl-C. It restores
+the terminal when it exits.
 
 ## Select a terminal view
 
 `discovery::Catalog::read` scans the host's loaded notation documents.
+`Catalog::from_syntax` can also index forms from a host-supplied snapshot.
 It lists queries with terminal or variable-display markup and associates
 a query with a concept when exactly one declared concept directly reads
 its subject. `choose` returns the single matching query name or the names

@@ -73,7 +73,9 @@ impl TerminalMount<HiccupView> {
     /// Lay out the current terminal view for drawing and routing input.
     pub fn input_frame(&self, viewport: Rect) -> InputFrame {
         let mut controls = Vec::new();
-        let scene = self.view.interactive_scene(&self.retained, &mut controls);
+        let scene = self
+            .view
+            .scene_with_controls(&self.retained, &mut Some(&mut controls));
         InputFrame::new(layout::layout(&scene, viewport), viewport, controls)
     }
 }

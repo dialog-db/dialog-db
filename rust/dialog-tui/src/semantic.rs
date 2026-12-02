@@ -6,10 +6,12 @@
 //! Notation's `Places` supplies the association between markup and mount rows.
 
 use dialog_corpus::Value;
+use dialog_notation::Syntax;
 use dialog_notation::view::places::{Places, Repeat};
 use dialog_notation::view::{Attribute, Element as MarkupElement, Node, Piece, text};
 use thiserror::Error;
 
+use crate::editor::Field;
 use crate::input::Control;
 use crate::layout::{Element, Emphasis, Kind, Length, Style};
 use crate::mount::{Holes, Step};
@@ -48,7 +50,7 @@ impl HiccupView {
         repeat: &Repeat,
         row: crate::Row<'_>,
         rows: &Retained,
-        controls: &mut Vec<Control>,
+        controls: &mut Option<&mut Vec<Control>>,
     ) -> Element {
         self.instance(&repeat.markup, &mut Vec::new(), repeat, row, rows, controls)
     }
@@ -60,13 +62,15 @@ impl HiccupView {
         repeat: &Repeat,
         row: crate::Row<'_>,
         rows: &Retained,
-        controls: &mut Vec<Control>,
+        controls: &mut Option<&mut Vec<Control>>,
     ) -> Element {
         // Reserve in source order so control indices describe Tab order.
-        let marker = Control::of(&markup.events, row, place).map(|control| {
+        let field = controls.as_ref().and_then(|_| field(markup, row.holes));
+        let multiline = field.as_ref().map(|field| field.multiline);
+        let marker = controls.as_deref_mut().and_then(|controls| {
             let index = controls.len();
-            controls.push(control);
-            index
+            controls.push(Control::of(&markup.events, row, place, field)?);
+            Some(index)
         });
         let mut children = Vec::new();
         for (index, child) in markup.children.iter().enumerate() {
@@ -93,13 +97,29 @@ impl HiccupView {
             }
         }
         let mut element = lower_element(markup, children, row.holes);
+        if let Some(multiline) = multiline {
+            element.kind = Kind::Text(String::new());
+            element.children.clear();
+            element.style.border = true;
+            element.style.width = Length::Fill(1);
+            element.style.min_width = Some(3);
+            let rows = if multiline {
+                attribute(markup, "rows", row.holes)
+                    .and_then(|rows| rows.parse::<u16>().ok())
+                    .unwrap_or(3)
+                    .max(1)
+            } else {
+                1
+            };
+            element.style.height = Length::Px(rows.saturating_add(2));
+        }
         element.interaction = marker;
         element
     }
-    pub(crate) fn interactive_scene(
+    pub(crate) fn scene_with_controls(
         &self,
         rows: &Retained,
-        controls: &mut Vec<Control>,
+        controls: &mut Option<&mut Vec<Control>>,
     ) -> Element {
         let roots = rows
             .children(&[])
@@ -117,7 +137,7 @@ impl HiccupView {
 
 impl View for HiccupView {
     fn scene(&self, rows: &Retained) -> Element {
-        self.interactive_scene(rows, &mut Vec::new())
+        self.scene_with_controls(rows, &mut None)
     }
 }
 
@@ -215,6 +235,43 @@ fn bulleted(children: Vec<Element>) -> Vec<Element> {
         .into_iter()
         .map(|child| Element::row(vec![Element::text("• "), child]))
         .collect()
+}
+
+fn field(element: &MarkupElement, holes: &Holes) -> Option<Field> {
+    let multiline = match element.tag.as_str() {
+        "textarea" => true,
+        "input" => false,
+        _ => return None,
+    };
+    let kind = attribute(element, "type", holes).unwrap_or_else(|| "text".into());
+    if (!multiline && !matches!(kind.as_str(), "text" | "search" | "email" | "url" | "tel" | "password"))
+        || ["disabled", "readonly"].iter().any(|flag| {
+            element.attributes.iter().any(|(name, value)| name == flag && match value {
+                Attribute::Variable(name) => matches!(holes.get(name), Some(Some(value)) if !matches!(value, Value::Boolean(false))),
+                Attribute::Value(Syntax::Constant(Value::Boolean(false))) => false,
+                _ => true,
+            })
+        })
+    {
+        return None;
+    }
+    let value = attribute(element, "value", holes).unwrap_or_else(|| {
+        if multiline {
+            element
+                .children
+                .iter()
+                .map(|child| element_text(&lower(child, holes)))
+                .collect()
+        } else {
+            String::new()
+        }
+    });
+    Some(Field {
+        value,
+        placeholder: attribute(element, "placeholder", holes).unwrap_or_default(),
+        multiline,
+        secret: kind == "password",
+    })
 }
 
 fn input(element: &MarkupElement, holes: &Holes) -> Element {

@@ -248,7 +248,7 @@ pub(crate) fn term_rect(rect: Rect) -> TermRect {
 
 /// Serialise the buffer. `plain` drops every escape so a snapshot test
 /// diffs on glyphs alone; otherwise real SGR is emitted.
-fn serialise(buffer: &Buffer, plain: bool) -> String {
+pub(crate) fn serialise(buffer: &Buffer, plain: bool) -> String {
     let area = buffer.area();
     let mut out = String::new();
     for y in area.y..area.bottom() {
