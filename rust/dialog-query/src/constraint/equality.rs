@@ -81,22 +81,32 @@ fn read(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
 }
 
 impl Equality {
-    /// This equality with each variable side that declares no type
-    /// typed as `types` infers it: what the rule proved of the variable,
-    /// a head's declared type among it, holds where the equality binds
-    /// the variable too.
+    /// This equality with each variable that declares no type, a side
+    /// or a part of a map or a list, typed as `types` infers it: what the
+    /// rule proved of the variable, a head's declared type among it,
+    /// holds where the equality binds the variable too. So a member of a
+    /// record bound by an optional field is of a kind that may be absent,
+    /// and the record is built without it where it is.
     pub(crate) fn typed(self, types: &TypeEnv) -> Self {
-        let side = |pattern: Pattern| match pattern {
-            Pattern::Term(term) if term.kind().is_none() => {
-                match term.name().and_then(|name| types.get(name)) {
-                    Some(kind) => Pattern::Term(Term::typed_var(
-                        term.name().unwrap_or_default().to_string(),
-                        kind.clone(),
-                    )),
-                    None => Pattern::Term(term),
-                }
+        let leaf = |term: &Term<Any>| match term.name().and_then(|name| types.get(name)) {
+            Some(kind) if term.kind().is_none() => {
+                Term::typed_var(term.name().unwrap_or_default().to_string(), kind.clone())
             }
-            other => other,
+            _ => term.clone(),
+        };
+        // A side that is one term is typed as it is; a map or a list is
+        // rebuilt only where it holds a term to type.
+        let side = |pattern: Pattern| match pattern {
+            Pattern::Term(term) => Pattern::Term(leaf(&term)),
+            composite
+                if composite.terms().into_iter().any(|term| {
+                    term.kind().is_none()
+                        && term.name().is_some_and(|name| types.get(name).is_some())
+                }) =>
+            {
+                composite.map_terms(&leaf)
+            }
+            composite => composite,
         };
         Self {
             this: side(self.this),
@@ -270,10 +280,13 @@ impl Equality {
     /// bound to nothing has no value of any shape, so the row is
     /// filtered. With neither, the equality has nothing to work with.
     fn unify(base: Match, this: &Pattern, is: &Pattern) -> Result<Option<Match>, EvaluationError> {
+        // A term absent in the row filters it, unless the term is of a
+        // kind that may be absent: as a member of a map, the record is
+        // built without it (see [`Pattern::build`]).
         let absent = |side: &Pattern| {
             side.terms()
                 .into_iter()
-                .any(|term| matches!(base.lookup(term), Ok(Binding::Absent)))
+                .any(|term| !term.is_optional() && matches!(base.lookup(term), Ok(Binding::Absent)))
         };
         if absent(this) || absent(is) {
             return Ok(None);
@@ -320,6 +333,7 @@ impl Display for Equality {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corpus::Composite;
     use crate::corpus::Type as ValueType;
     use futures_util::TryStreamExt;
 
@@ -519,5 +533,100 @@ mod tests {
         let is_field = schema.get("is").expect("is field present");
         let content = is_field.content_type().expect("content_type present");
         assert_eq!(content.as_value_type(), Some(ValueType::UnsignedInt));
+    }
+
+    /// `{label: ?label, tag: tag}`, a record whose `tag` member is `tag`.
+    fn record(tag: Term<Any>) -> Pattern {
+        Pattern::map([
+            ("label".to_string(), Pattern::Term(Term::var("label"))),
+            ("tag".to_string(), Pattern::Term(tag)),
+        ])
+        .expect("a pattern")
+    }
+
+    fn labelled(tag: Option<&str>) -> Result<Match, EvaluationError> {
+        let mut candidate = Match::new();
+        candidate.bind(&Term::var("label"), Value::String("M1".into()))?;
+        match tag {
+            Some(tag) => candidate.bind(&Term::var("tag"), Value::String(tag.into()))?,
+            None => candidate.bind_absent(&Term::<Any>::var("tag"))?,
+        }
+        Ok(candidate)
+    }
+
+    /// A record built in a rule's body leaves out a member whose variable
+    /// is absent and of a kind that may be: the row stands, its record
+    /// without the member. Present, the member is in it.
+    #[dialog_common::test]
+    async fn it_builds_a_record_leaving_out_an_absent_optional_member()
+    -> Result<(), EvaluationError> {
+        let tag: Term<Any> = Term::<Option<String>>::var("tag").into();
+        let constraint = Equality::between(record(tag), Term::<Any>::var("row"));
+        for (given, built) in [
+            (None, vec![("label", "M1")]),
+            (Some("x"), vec![("label", "M1"), ("tag", "x")]),
+        ] {
+            let results: Vec<Match> = constraint
+                .clone()
+                .evaluate(labelled(given)?.seed())
+                .try_collect()
+                .await?;
+            assert_eq!(results.len(), 1, "{given:?}");
+            let expected = Composite::map(built.iter().map(|(key, value)| {
+                (Value::String((*key).into()), Value::String((*value).into()))
+            }))
+            .expect("a map");
+            assert_eq!(
+                results[0].value_of("row"),
+                Some(&Value::Composite(expected)),
+                "{given:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A record whose absent member's variable is of a required kind, or
+    /// of none, is not built: the row is filtered, as before.
+    #[dialog_common::test]
+    async fn it_filters_a_record_with_an_absent_required_member() -> Result<(), EvaluationError> {
+        for tag in [
+            Term::<Any>::from(Term::<String>::var("tag")),
+            Term::<Any>::var("tag"),
+        ] {
+            let constraint = Equality::between(record(tag.clone()), Term::<Any>::var("row"));
+            let results: Vec<Match> = constraint
+                .evaluate(labelled(None)?.seed())
+                .try_collect()
+                .await?;
+            assert_eq!(results.len(), 0, "{tag:?}");
+        }
+        Ok(())
+    }
+
+    /// A record a row holds without an optional member is taken apart
+    /// with the member's variable absent.
+    #[dialog_common::test]
+    async fn it_takes_apart_a_record_without_an_optional_member() -> Result<(), EvaluationError> {
+        let tag: Term<Any> = Term::<Option<String>>::var("tag").into();
+        let constraint = Equality::between(record(tag), Term::<Any>::var("row"));
+        let mut candidate = Match::new();
+        candidate.bind(
+            &Term::var("row"),
+            Value::Composite(
+                Composite::map([(Value::String("label".into()), Value::String("M1".into()))])
+                    .expect("a map"),
+            ),
+        )?;
+        let results: Vec<Match> = constraint.evaluate(candidate.seed()).try_collect().await?;
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].lookup(&Term::<Any>::var("tag"))?,
+            Binding::Absent
+        );
+        assert_eq!(
+            results[0].value_of("label"),
+            Some(&Value::String("M1".into()))
+        );
+        Ok(())
     }
 }
