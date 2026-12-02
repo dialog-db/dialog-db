@@ -425,7 +425,8 @@ fn restamped(bytes: &[u8], format: u64) -> Result<Vec<u8>> {
 /// before this one wrote it: encoding the rule again gives other bytes,
 /// so the engine's retraction of the rule, which encodes it, leaves its
 /// body behind, as this pins. `(retract rule:…)` retracts the body as it
-/// is stored, with the rest.
+/// is stored, with the rest, so `Branch::upgrade_rules` finds nothing of
+/// the rule to install again.
 async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -501,6 +502,27 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
     assert_eq!(
         stored(&mut analyzer, branch, operator, &rule).await?,
         Vec::<String>::new()
+    );
+    // Nothing is left for the upgrade to find: it rewrites and installs
+    // nothing, and the rule derives nothing after it. (The engine's own
+    // retraction leaves the earlier body, which the upgrade installs
+    // again; that is the engine's to fix, and tested there.)
+    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    assert!(
+        upgraded.rewritten.is_empty() && upgraded.reinstalled.is_empty(),
+        "{upgraded:?}"
+    );
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (todo todo:7 title: "after"))"#,
+    )
+    .await?;
+    assert_eq!(
+        loud(&mut analyzer, branch, operator).await?,
+        Vec::<String>::new(),
+        "the retracted rule derives nothing after an upgrade"
     );
     Ok(())
 }
