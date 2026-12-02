@@ -1834,17 +1834,18 @@ impl Expander {
     /// name and other parameter names are told apart by what a use writes, never
     /// by the order they were declared in.
     fn fitting(&self, name: &str, labels: &BTreeSet<String>, dotted: bool) -> Vec<&Signature> {
-        let written = Signature {
-            name: name.to_string(),
-            subject: "concept".into(),
-            parameters: labels.clone(),
-        };
+        // Its name and kind, and no parameter name it does not have: a
+        // read may leave parameter names out.
         let mut found: Vec<&Signature> = self
             .syntax
             .iter()
             .filter_map(|rule| rule.signature.as_ref())
-            .filter(|signature| signature.takes(&written))
-            .filter(|signature| dotted || signature.parameters == written.parameters)
+            .filter(|signature| {
+                signature.name == name
+                    && signature.subject == "concept"
+                    && labels.is_subset(&signature.parameters)
+            })
+            .filter(|signature| dotted || signature.parameters == *labels)
             .collect();
         found.sort();
         found.dedup();
