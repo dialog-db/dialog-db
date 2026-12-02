@@ -134,9 +134,9 @@ mod isolation_tests;
 #[cfg(test)]
 mod keyed_probe_tests;
 #[cfg(test)]
-mod optional_field_tests;
-#[cfg(test)]
 mod log_tests;
+#[cfg(test)]
+mod optional_field_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]

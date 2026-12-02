@@ -2595,7 +2595,7 @@ mod attribute_range_tests {
     use crate::selector::Constrained;
     use crate::{ArchiveDelta, Entity, Fact, Instruction, Selector, Value};
     use dialog_search_tree::Manifest;
-    use dialog_search_tree::helpers::{Blocks, test_catalog};
+    use dialog_search_tree::helpers::{Blocks, test_subject};
     use futures_util::{StreamExt as _, TryStreamExt as _, stream};
     use std::ops::Range;
 
@@ -2629,7 +2629,7 @@ mod attribute_range_tests {
     async fn chat() -> anyhow::Result<(Corpus, Blocks)> {
         let store = Blocks::new();
         let mut delta = ArchiveDelta::zero();
-        let mut tree = Corpus::empty_in(test_catalog());
+        let mut tree = Corpus::empty_in(test_subject());
         let mut facts = vec![
             fact(
                 "chat.box/name",
@@ -2669,7 +2669,7 @@ mod attribute_range_tests {
             stream::iter(
                 facts
                     .into_iter()
-                    .map(|fact| Instruction::Assert(fact, crate::Pick::All)),
+                    .map(|fact| Instruction::Assert(fact, crate::Cardinality::Many)),
             ),
         )
         .await?;
