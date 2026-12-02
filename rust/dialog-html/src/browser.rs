@@ -11,28 +11,42 @@ use super::{HtmlError, HtmlHost, HtmlNode, Posted};
 ///
 /// A move places the node the page holds. Where the page has
 /// `moveBefore`, the node is moved without leaving the document, and
-/// keeps its state as far as the page does: Chromium 144 keeps a text
-/// field's value but loses its selection, so the focus inside the node
-/// and a text field's selection are given back where the move lost them.
-/// Without `moveBefore`, the node is taken out and put back:
-/// - It stays the same node, with what it holds, and a field's value
-///   with it.
-/// - The focus inside it and a text field's selection are given back.
-/// - Other state is not, since the page's removal steps end it. That
-///   includes:
-///   - an IME composition in progress;
-///   - a playing `<audio>` or `<video>`, which pauses;
-///   - an `<iframe>`, whose document is loaded again;
-///   - a popover or a modal `<dialog>` shown, which closes;
-///   - fullscreen on the node;
-///   - pointer capture;
-///   - CSS animations and transitions, which start again;
-///   - the scroll position of what scrolls inside the node;
-///   - a selection in a `contenteditable`, which is a range, not a
-///     field's.
+/// keeps its state as far as the page does. Chromium 144 keeps a text
+/// field's value but loses its selection; Chrome 158 keeps that, but
+/// loses the selection in a `contenteditable`. Without `moveBefore`, the
+/// node is taken out and put back, the same node, with what it holds and
+/// a field's value.
 ///
-///   Only the focus and a field's selection are tested
-///   (`tests/browser.rs`).
+/// On either path, what a person was doing inside the node is given back
+/// where the move lost it, and nothing is set where it did not:
+/// - the focus, on whatever element inside the node had it: a field, a
+///   button, a link, anything focusable;
+/// - a focused text field's selection, its direction with it;
+/// - how far a focused `<textarea>` is scrolled, which taking it out
+///   resets;
+/// - the page's selection in a focused `contenteditable`, by its anchor
+///   and its focus end, so it keeps its direction; only where both ends
+///   are still inside the node moved.
+///
+/// Deliberately not given back:
+/// - the selection of a field that is not focused: nothing shows it, and
+///   focusing the field again places the caret anew;
+/// - an IME composition in progress. Taking the node out ends it, and how
+///   `moveBefore` treats one is untested. A move that arrives mid
+///   composition can break what is being composed; deferring a move until
+///   `compositionend` would close that, and is not built.
+///
+/// Other state the page's removal steps end, without `moveBefore`, is not
+/// given back either:
+/// - a playing `<audio>` or `<video>`, which pauses;
+/// - an `<iframe>`, whose document is loaded again;
+/// - a popover or a modal `<dialog>` shown, which closes;
+/// - fullscreen on the node;
+/// - pointer capture;
+/// - CSS animations and transitions, which start again;
+/// - the scroll position of anything else that scrolls inside the node.
+///
+/// What is given back is tested on both paths (`tests/browser.rs`).
 pub struct BrowserHost<F> {
     root: Element,
     document: Document,
@@ -72,23 +86,58 @@ impl<F> BrowserHost<F> {
     }
 }
 
-/// What a person was doing in a node about to be taken out and put back:
-/// the focused element inside it, and the selection of a text field.
+/// What a person was doing in a node about to be moved: the focused
+/// element inside it, a text field's selection, how far a text area is
+/// scrolled, and the page's selection in a `contenteditable`.
 struct Doing {
     focused: HtmlElement,
-    selection: Option<(u32, u32, String)>,
+    field: Option<(u32, u32, String)>,
+    scrolled: Option<f64>,
+    range: Option<Range>,
 }
 
-/// What is focused inside `node`, if anything, with its selection.
+/// The page's selection by its two ends, the anchor first: kept as nodes
+/// and offsets, so it keeps its direction.
+#[derive(PartialEq)]
+struct Range {
+    anchor: (Node, u32),
+    focus: (Node, u32),
+}
+
+/// What is focused inside `node`, if anything, with what a move costs it.
 fn doing(document: &Document, node: &Node) -> Option<Doing> {
     let focused = document.active_element()?;
     if !node.contains(Some(&focused)) {
         return None;
     }
-    let selection = selection(&focused);
+    let field = selection(&focused);
+    let scrolled = focused
+        .dyn_ref::<HtmlTextAreaElement>()
+        .map(|area| area.scroll_top());
+    let focused: HtmlElement = focused.dyn_into().ok()?;
+    let range = match focused.is_content_editable() {
+        true => range(document, node),
+        false => None,
+    };
     Some(Doing {
-        focused: focused.dyn_into().ok()?,
-        selection,
+        focused,
+        field,
+        scrolled,
+        range,
+    })
+}
+
+/// The page's selection, where both its ends are inside `node`.
+fn range(document: &Document, node: &Node) -> Option<Range> {
+    let selection = document.get_selection().ok().flatten()?;
+    let anchor = selection.anchor_node()?;
+    let focus = selection.focus_node()?;
+    if !node.contains(Some(&anchor)) || !node.contains(Some(&focus)) {
+        return None;
+    }
+    Some(Range {
+        anchor: (anchor, selection.anchor_offset()),
+        focus: (focus, selection.focus_offset()),
     })
 }
 
@@ -123,24 +172,35 @@ fn selection(focused: &Element) -> Option<(u32, u32, String)> {
     }
 }
 
-/// Give back what moving a node cost and nothing else: its focus, where
-/// it is no longer focused, and its text field's selection, where it
-/// moved. A page whose `moveBefore` kept both sees nothing set.
-fn keep(document: &Document, doing: Doing) -> Result<(), HtmlError> {
+/// Give back what moving `node` cost and nothing else. A page whose
+/// `moveBefore` kept it all sees nothing set.
+fn keep(document: &Document, node: &Node, doing: Doing) -> Result<(), HtmlError> {
     let focused = document
         .active_element()
         .is_some_and(|active| active.is_same_node(Some(&doing.focused)));
-    if focused && selection(&doing.focused) == doing.selection {
+    let scrolled = doing
+        .focused
+        .dyn_ref::<HtmlTextAreaElement>()
+        .map(|area| area.scroll_top());
+    let range = match doing.range {
+        Some(_) => range(document, node),
+        None => None,
+    };
+    if focused
+        && selection(&doing.focused) == doing.field
+        && scrolled == doing.scrolled
+        && range == doing.range
+    {
         return Ok(());
     }
-    restore(doing)
+    restore(document, node, doing)
 }
 
-/// Give back what taking a node out cost: its focus, and the selection
-/// of its text field.
-fn restore(doing: Doing) -> Result<(), HtmlError> {
+/// Give back what taking `node` out cost: the focus, then the selection,
+/// then the scroll, since setting a selection may scroll a text area.
+fn restore(document: &Document, node: &Node, doing: Doing) -> Result<(), HtmlError> {
     doing.focused.focus().map_err(dom)?;
-    if let Some((start, end, direction)) = doing.selection {
+    if let Some((start, end, direction)) = doing.field {
         if let Some(input) = doing.focused.dyn_ref::<HtmlInputElement>() {
             input
                 .set_selection_range_with_direction(start, end, &direction)
@@ -149,6 +209,23 @@ fn restore(doing: Doing) -> Result<(), HtmlError> {
             area.set_selection_range_with_direction(start, end, &direction)
                 .map_err(dom)?;
         }
+    }
+    // Only where both ends are still in the node moved: a selection whose
+    // text a draw took out is not put back somewhere else.
+    if let Some(Range { anchor, focus }) = doing.range
+        && node.contains(Some(&anchor.0))
+        && node.contains(Some(&focus.0))
+        && let Some(selection) = document.get_selection().map_err(dom)?
+    {
+        selection
+            .set_base_and_extent(&anchor.0, anchor.1, &focus.0, focus.1)
+            .map_err(dom)?;
+    }
+    if let (Some(top), Some(area)) = (
+        doing.scrolled,
+        doing.focused.dyn_ref::<HtmlTextAreaElement>(),
+    ) {
+        area.set_scroll_top(top);
     }
     Ok(())
 }
@@ -333,7 +410,7 @@ impl<F> BrowserHost<F> {
                 let before = before.map_or(JsValue::NULL, |node| JsValue::from(node.clone()));
                 method.call2(parent, node, &before).map_err(dom)?;
                 return match doing {
-                    Some(doing) => keep(&self.document, doing),
+                    Some(doing) => keep(&self.document, node, doing),
                     None => Ok(()),
                 };
             }
@@ -347,7 +424,7 @@ impl<F> BrowserHost<F> {
         };
         parent.insert_before(node, before).map_err(dom)?;
         match doing {
-            Some(doing) => restore(doing),
+            Some(doing) => restore(&self.document, node, doing),
             None => Ok(()),
         }
     }

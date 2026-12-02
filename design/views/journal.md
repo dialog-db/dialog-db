@@ -125,3 +125,22 @@ The tonk port worker supplied the census and templates.
 - The tonk worker's answers: `data-on…` names; typed properties without
   `html:`; booleans tested by presence.
 - The maintainer's choices in each section.
+
+## 2026-12-02, Proposing: event bindings (wire version 3)
+
+**Asked.** The coordinator asked for a contract in which the page holds
+no command and no row value, with alternatives, before the build
+([event-bindings](event-bindings.md)).
+
+**Learned.**
+- Event paths are not checked at definition. `.view…` reaches `window`,
+  so a shared view can post what a viewer's page holds.
+- `.currentTarget.dataset.subject` in the notebook fixture only reads
+  back a row value the view wrote.
+- `.detail.notebook` lets a custom element choose the entity a command
+  acts on. Binding ids cannot close that; the command's authority check
+  must.
+
+**Decided.** Nothing; the note lists what is the maintainer's.
+
+**Agenda.** The tests in the note, once the coordinator has read it.

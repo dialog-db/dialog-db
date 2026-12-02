@@ -18,7 +18,7 @@ serde = { workspace = true, features = ["derive"], optional = true }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
-web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlOptionElement", "HtmlTextAreaElement", "Node", "Text"] }
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlOptionElement", "HtmlTextAreaElement", "Node", "Selection", "Text"] }
 
 [features]
 # A host that says its operations as serializable ops, for a page that
@@ -41,7 +41,7 @@ wasm-bindgen-test = { workspace = true }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
-web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "Node", "Window"] }
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "Node", "Selection", "Window"] }
 
 [lints.rust]
 # `dialog_common::test` asks whether its caller runs web integration
