@@ -452,6 +452,55 @@ where
         .collect())
 }
 
+/// The read of a keyed collection's entry with the entity and a reference
+/// bound and the key free, elected over the cells [`holding`] the
+/// reference: each cell among all its values, as the read would elect it
+/// among the entity's whole collection, keeping the winners equal to the
+/// reference.
+///
+/// A stream of its own, boxed by the caller, as [`elect_layered`] is, so
+/// that its cells, window and placement are not part of the plain read's
+/// state, which every other read of this attribute pays for.
+fn elect_holding<'a, 'b, Env>(
+    env: &'a Env,
+    selector: &'b AttributeQueryAll,
+    base: &'b Match,
+    resolved: &'b AttributeQueryAll,
+    constraint: Option<&'b Value>,
+    ranking: Option<&'b Ranking>,
+) -> impl Selection + 'b
+where
+    Env: crate::Scope<'a>,
+    'a: 'b,
+{
+    let is = selector.is();
+    try_stream! {
+        if let Some(Value::Entity(entity)) = resolved.of().as_constant() {
+            let cells = holding(env, resolved, entity).await?;
+            let mut placement: Option<Placement> = None;
+            for input in cells {
+                let stream = Provider::<Select<'_>>::execute(env, input).await?;
+                let mut window: Option<FactView> = None;
+                for await fact in stream {
+                    let Some(winner) = slide(&mut window, fact?, ranking, is)? else {
+                        continue;
+                    };
+                    if let Some(extension) = admitted(selector, &mut placement, base, winner, constraint, None)? {
+                        yield extension;
+                    }
+                }
+                let last = match window.take() {
+                    Some(winner) => admitted(selector, &mut placement, base, winner, constraint, None)?,
+                    None => None,
+                };
+                if let Some(extension) = last {
+                    yield extension;
+                }
+            }
+        }
+    }
+}
+
 /// Winner verification.
 ///
 /// When the entity is unknown, results from the base scan (VAE or AEV) are
@@ -843,37 +892,40 @@ impl AttributeQueryOnly {
                         for await extension in layered {
                             yield extension?;
                         }
+                    } else if !attribute_known
+                        && scan.pinned_layer().is_none()
+                        && matches!(resolved.is().as_constant(), Some(Value::Entity(_)))
+                    {
+                        let electing = Box::pin(elect_holding(
+                            env,
+                            &selector,
+                            &base,
+                            &resolved,
+                            value_constraint.as_ref(),
+                            ranking.as_ref(),
+                        ));
+                        for await extension in electing {
+                            yield extension?;
+                        }
                     } else {
                         let pinned = scan.pinned_layer();
-                        let inputs = match resolved.of().as_constant() {
-                            Some(Value::Entity(entity))
-                                if !attribute_known
-                                    && pinned.is_none()
-                                    && matches!(resolved.is().as_constant(), Some(Value::Entity(_))) =>
-                            {
-                                Box::pin(holding(env, &resolved, entity)).await?
-                            }
-                            _ => vec![input],
-                        };
-                        for input in inputs {
-                            let stream = Provider::<Select<'_>>::execute(env, input).await?;
-                            let mut window: Option<FactView> = None;
-                            for await fact in stream {
-                                let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
-                                    continue;
-                                };
-                                if let Some(extension) = admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
-                                    yield extension;
-                                }
-                            }
-                            let last = window
-                                .take()
-                                .map(|winner| admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
-                                .transpose()?
-                                .flatten();
-                            if let Some(extension) = last {
+                        let stream = Provider::<Select<'_>>::execute(env, input).await?;
+                        let mut window: Option<FactView> = None;
+                        for await fact in stream {
+                            let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
+                                continue;
+                            };
+                            if let Some(extension) = admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
                                 yield extension;
                             }
+                        }
+                        let last = window
+                            .take()
+                            .map(|winner| admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
+                            .transpose()?
+                            .flatten();
+                        if let Some(extension) = last {
+                            yield extension;
                         }
                     }
                 } else {
