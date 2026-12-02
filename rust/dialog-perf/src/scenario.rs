@@ -330,6 +330,14 @@ pub fn catalog() -> Vec<Spec> {
             prepare: |size| Box::pin(subscribe::pulled(size)),
         },
         Spec {
+            name: "subscribe-sequence",
+            size: 512,
+            about: "a block appended to a notebook's sequence, one inserted in the middle and one removed, each committed and followed by the poll of a subscription whose every row is about the notebook",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(subscribe::sequence(size)),
+        },
+        Spec {
             name: "read-sibling",
             size: 2000,
             about: "two hundred single-entity reads through a second branch of the repository at the same head: the nodes one branch read answer another's",
