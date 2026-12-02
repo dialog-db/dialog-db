@@ -5002,22 +5002,15 @@ mod tests {
         Ok(())
     }
 
-    /// A head entry whose key has the wrong shape for its collection
-    /// fails the commit rather than landing in the other half of the
-    /// domain: a dictionary keyed by an uppercase name would be a
-    /// sequence member.
-    #[dialog_common::test]
-    async fn it_refuses_a_key_of_the_wrong_shape() -> Result<()> {
-        let (operator, profile) = test_session_with_peer().await;
-        let repo = test_repo(&operator, &profile).await;
-        let branch = repo.branch("main").open().perform(&operator).await?;
-
-        let rule: InductiveRule = serde_json::from_value(json!({
+    /// A rule filing `todo.item/name` under the keyed collection
+    /// `domain`, keyed by `keyed`: each item's name is its key.
+    fn filing(domain: &str, keyed: &str) -> Result<InductiveRule> {
+        Ok(serde_json::from_value(json!({
             "description": "File an item under its name",
             "assert!": {
                 "with": {
                     "entry": {
-                        "the": { "domain": "todo.named", "keyed": "dictionary" },
+                        "the": { "domain": domain, "keyed": keyed },
                         "cardinality": "many",
                         "as": "entity:"
                     }
@@ -5038,38 +5031,78 @@ mod tests {
                     }
                 }
             ]
-        }))?;
-        let list: Entity = "list:1".parse()?;
-        let item: Entity = "item:1".parse()?;
-        branch
-            .transaction()
-            .assert(rule)
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
-        branch.refresh(&operator).await?;
+        }))?)
+    }
 
-        let result = branch
-            .transaction()
-            .assert(
-                dialog_query::the!("todo.item/list")
-                    .of(item.clone())
-                    .is(list.clone()),
-            )
-            .assert(
-                dialog_query::the!("todo.item/name")
-                    .of(item.clone())
-                    .is("Milk".to_string()),
-            )
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await;
-        assert!(
-            matches!(result, Err(CommitError::Induction(ref message)) if message.contains("Milk")),
-            "an uppercase key is not a dictionary key: {result:?}"
-        );
+    /// A head entry whose key has the wrong shape for its collection
+    /// fails the commit with `CommitError::Key` rather than landing in
+    /// the other half of the domain, and the commit writes nothing: a
+    /// dictionary keyed by an uppercase name would be a sequence member,
+    /// and a sequence keyed by a lowercase name, or by text that is no
+    /// base62 position, would be a dictionary entry or no attribute.
+    #[dialog_common::test]
+    async fn it_refuses_a_key_of_the_wrong_shape() -> Result<()> {
+        use dialog_query::attribute::Keyed;
+        use dialog_query::error::FieldTypeError;
+
+        for (domain, keyed, name, shape) in [
+            ("todo.named", "dictionary", "Milk", Keyed::Dictionary),
+            ("todo.ordered", "sequence", "milk", Keyed::Sequence),
+            ("todo.ordered", "sequence", "N!", Keyed::Sequence),
+        ] {
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            branch
+                .transaction()
+                .assert(filing(domain, keyed)?)
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            branch.refresh(&operator).await?;
+            let before = branch.revision();
+
+            let list: Entity = "list:1".parse()?;
+            let item: Entity = "item:1".parse()?;
+            let result = branch
+                .transaction()
+                .assert(
+                    dialog_query::the!("todo.item/list")
+                        .of(item.clone())
+                        .is(list.clone()),
+                )
+                .assert(
+                    dialog_query::the!("todo.item/name")
+                        .of(item.clone())
+                        .is(name.to_string()),
+                )
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(CommitError::Key {
+                        field,
+                        error: FieldTypeError::KeyShape { key, keyed, .. },
+                    }) if field == "entry" && key == name && *keyed == shape
+                ),
+                "{name:?} is no {keyed} key: {result:?}"
+            );
+
+            branch.refresh(&operator).await?;
+            assert_eq!(branch.revision(), before, "{name:?}: nothing committed");
+            let written = branch
+                .claims()
+                .select(dialog_corpus::Selector::new().of(item.clone()))
+                .perform(&operator)
+                .await?
+                .collect::<Vec<_>>()
+                .await;
+            assert!(written.is_empty(), "{name:?}: nothing written for the item");
+        }
         Ok(())
     }
 }
