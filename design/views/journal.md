@@ -167,3 +167,28 @@ ruling). Everything else in the note is recommended, not decided.
 
 **Agenda.** The maintainer's choices: inline or named mapping, the
 syntax of event options, who builds the command.
+
+## 2026-12-02, Decided: named events; queries told apart by a constant
+
+**Asked.** The coordinator relayed three of the maintainer's answers.
+
+**Decided (the maintainer's).**
+- "I think reusable events concepts make sense to me": a named event
+  declaration, designed in [event-bindings](event-bindings.md) §1.
+- Optional fields: tonk "simply omits fields that were optional and
+  missing". This is the notation worker's.
+- A query has one body. Queries told apart by a head constant are
+  different queries. B of [tonk-constructs](tonk-constructs.md) #5 is
+  restated in those terms.
+
+**Learned.**
+- A reusable declaration cannot name a row's variables, which each view
+  names. So the declaration maps the event's reads, and the binding
+  maps the row's values.
+- `display.rs` still stores display members as definitions of one
+  query.
+
+**Agenda.**
+- The maintainer: whether a call that leaves a family's constant a
+  variable is a call of the family.
+- The event declaration's syntax.

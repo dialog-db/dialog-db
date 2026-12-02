@@ -303,9 +303,9 @@ row is used only by a renderer playing the part, in the paged spike
 
 | Decision: how a view shows a view whose name is data | | | |
 |---|---|---|---|
-| criterion \ approach | **A. A call by a variable name**: `(?view ?e is: ?x)` in a view's premises | **B. A union keyed by a head constant**: one definition per concept, `(query (site/route ?s concept: :notebook is: ?x) …)`, the call `(site/route ?s concept: ?c is: ?x)` | **C. The mount element of #1**, `:view ?name` from the row |
-| general | 🟢 a higher-order call, general | 🟢 the mechanism `display:` already uses: a query is the union of its definitions, matched by head | 🟡 the renderer's |
-| cost | 🔴 the plan lays out a template per call; a call whose template is chosen per row lays out every candidate, or lays out at run time | 🟡 the plan lays out a definition per row: a repeat whose markup is chosen by the row's head constant. Today a call that leaves the constant open is refused (`tests/display.rs`) | 🟢 none past #1 |
+| criterion \ approach | **A. A call by a variable name**: `(?view ?e is: ?x)` in a view's premises | **B. A family of queries told apart by a head constant**: one query per concept, `(query (site/route ?s concept: :notebook is: ?x) …)`, and a call that leaves the constant a variable, `(site/route ?s concept: ?c is: ?x)` | **C. The mount element of #1**, `:view ?name` from the row |
+| general | 🟢 a higher-order call, general | 🟡 the family `display:` is written as; the open call is the one question taken back to the maintainer ([below](#b-restated-a-family-of-distinct-queries)) | 🟡 the renderer's |
+| cost | 🔴 the plan lays out a template per call; a call whose template is chosen per row lays out every candidate, or lays out at run time | 🟡 the plan lays out each member's template, and each row takes the one its constant names. Today a view call that leaves the constant open is refused (`tests/display.rs`) | 🟢 none past #1 |
 | open set (a user's own concept) | 🟢 | 🔴 only the definitions written | 🟢 |
 
 **Recommendation (opinion):** C for 0.6: it is #1's element, with a name
@@ -340,10 +340,58 @@ about 3-4 live subscriptions per nested display (element.rs:1365,
   - `table` (table.yaml:543): one per workbook, few.
 
 **Recommendation (decided by the coordinator, 2026-12-02):** the mount
-element only where the view stands once per page; the union by head
-constant (B) where it stands per row. So the five routes take the mount
+element only where the view stands once per page; the family of queries
+told apart by a head constant (B, restated below) where it stands per
+row, pending the maintainer's answer on the open call. So the five routes take the mount
 element, and the four lists take B. `tonk:_`, unbounded, is the one that
 B must serve first.
+
+### B restated: a family of distinct queries
+
+**The maintainer, 2026-12-02 (via the coordinator):** a query does not
+have several bodies. Queries told apart by a head constant, as
+`display: :ui` and `display: :tui` are, are different queries. Two view
+definitions of one query side by side make no sense ("which one even
+gets rendered?").
+
+So B is restated in his terms:
+- **The family.** Each member is a query of its own, named by its name
+  and its constant: `site/route` at `concept: :notebook`, `site/route`
+  at `concept: :sheet`. Each is one body and one template, and none is
+  a union of the others.
+- **The open call.** `(site/route ?s concept: ?c is: ?x)` leaves the
+  constant a variable. For each row, `?c` is one value, and the call
+  means the member whose constant is that value. Exactly one member
+  answers a row, so "which one gets rendered" has an answer per row:
+  the one the row's data names.
+
+**Is the call expressible today?** Over data, yes: a call of a query
+whose definitions differ by a head constant, with the constant left
+open, answers from each of them (the union the maintainer does not want
+for views). Over views, no: the plan refuses a call that leaves the
+constant open as ambiguous
+(`it_refuses_an_ask_that_leaves_the_display_open`, `tests/display.rs`).
+The notation also still stores the members as definitions of one query,
+which is the form the maintainer rejects. Restating them as distinct
+queries changes how they are stored, not what any one of them answers.
+
+**What it costs.**
+- **In the plan:** a place whose markup is one of K templates, chosen
+  per row by the row's constant. The plan lays out all K and the row
+  picks one.
+- **In the mount:** a row whose constant changes is a removal and an
+  insert with other markup, not a set.
+- **In the engine:** one level subscription per member: K for the
+  family, not one per row as C costs. For `tonk:_` (unbounded rows,
+  bounded concepts) that is the difference that matters.
+- **Open set:** still none past the members written. A user's own
+  concept needs a member of its own.
+
+**The question taken back to the maintainer:** is a call that leaves a
+family's constant a variable a call of the family, one member per row?
+Or should a view name its member, so that a data-chosen view always
+goes through the mount element (C)? If the latter, the four per-row
+uses pay C's cost per row, and `tonk:_` pays it unbounded.
 
 **Not ported:** the `?field=v` filters. Tonk parses them but never
 applies them (element.rs:1442, `phase2_query` has no caller) (fact, tonk

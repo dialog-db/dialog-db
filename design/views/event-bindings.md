@@ -1,8 +1,8 @@
 # Event bindings: what a page sends back
 
-**Phase: Deciding.** The coordinator's rulings are recorded below as
-theirs. The maintainer can overturn each one; the last section lists
-them. The closed set of reads is built
+**Phase: Deciding.** The maintainer decided the form of the mapping
+(§1). The coordinator's rulings are recorded below as theirs, and the
+maintainer can overturn each one; the last section lists what is open. The closed set of reads is built
 (`readable` in `view/markup.rs`); the rest is not.
 
 The maintainer's direction: "View template should contain mapping from
@@ -74,42 +74,95 @@ Tonk's reasons:
 
 ## Approach
 
-### 1. Where the mapping is written: inline, as now
+### 1. Where the mapping is written: a named event declaration (decided)
 
-The maintainer's sentence asks for the template to contain the mapping,
-and the notation already has it inline:
-`:on/submit (todo/add title: .currentTarget.elements.title.value)`.
+**Decided by the maintainer, 2026-12-02:** "I think reusable events
+concepts make sense to me". The notation gains a named event
+declaration, as tonk's `event!:` is. A template binds an event by
+naming the declaration and the command.
 
-- **Inline (recommended).** The mapping stands on the element that
-  fires, readable in one place.
-  - It needs no new kind of declaration: nothing to store, version,
-    policy-check or resolve by name across libraries.
-  - Its cost is repetition. A library that binds the same command the
-    same way in five places writes the mapping five times.
-- **Named declarations, as tonk has.**
-  - Reuse and a home for platform differences come from the
-    declaration.
-  - Costs: a new declaration kind, and a name resolved at definition
-    (which library's `on/click`). A reader of a view must also open a
-    second form to see what a click posts.
-  - Its platform argument is weaker here than in tonk. A notation
-    template is already the renderer's own, read under that renderer's
-    policy (`view::policy`), so a terminal view is another template
-    with its own bindings either way.
+**The form.** An event is declared like a concept: a head that names it
+and the display it is for, then what it reads.
 
-**What the terminal needs** is its own event kinds (`:on/activate`) and
-its own closed set of reads (a key, a field's text). It does not need a
-named declaration. If reuse proves needed, a named declaration can come
-later as notation that expands into the inline form. The wire carries
-the expanded binding, so that would not change the contract.
+```clojure
+; Submitting the add-item form: the title is the form's named control.
+(event (on/add-item display: :html type: "submit" prevent-default: true)
+  (reads title: .currentTarget.elements.title.value))
 
-**Event options** (`prevent-default`, `stop-propagation`) belong to the
-binding, as they belong to tonk's declaration. They are not a rule by
-kind; the earlier "true for `submit` only" is withdrawn. The syntax is
-the maintainer's to choose. One form that keeps a binding a command
-call is a binding written as a map,
-`:on/submit {:post (todo/add …) :prevent-default true}`, with the
-plain command call meaning both options off.
+; The terminal's own, against the same command.
+(event (on/add-item display: :tui type: "activate")
+  (reads title: .value))
+```
+
+- **The head.**
+  - The event's name, `on/<name>`.
+  - `display:`, the renderer it is for.
+  - `type:`, the platform event. It defaults to `<name>`.
+  - `prevent-default:` and `stop-propagation:`, each `false` unless
+    said.
+- **`(reads field: path …)`** maps command fields to what the platform
+  gives. It holds paths only, read under the display's policy (§2).
+- **Resolution.** A declaration is stored and resolved like the others,
+  by its name and the display of the template that names it. Two
+  declarations of one name for two displays are two declarations: the
+  renderer's display picks exactly one, so it is never a union. A name
+  with no declaration for the template's display is refused at
+  definition.
+
+**The binding.** A template keeps today's spelling, with the attribute
+naming the event and the value naming the command:
+
+```clojure
+[:form {:on/add-item (todo/add list: ?l)} …]
+```
+
+The binding's terms give only what the row and the view know: row
+variables and literals. The declaration's `reads` give what the event
+knows. A field that has a source in both places is refused. Together
+they must give every required field of the command and no unknown one,
+the check `expand/query.rs` `events` already makes, extended by the
+declaration's `reads`. An optional command field may have no source: as
+in tonk, the command is built without it.
+
+This split is a departure from tonk. Tonk's `where:` also maps `{field}`
+to a field of the enclosing row, which only works because tonk's rows
+have fixed field names. A notation row's variables are named by each
+view's author, so a reusable declaration cannot name them. The view
+names them at the binding.
+
+**Does the inline form stay?** Recommended: no. The coordinator leans
+the same way: one way, the named one. The inline form
+`:on/click (cmd field: .detail.x)` would be sugar for an anonymous
+declaration of the template's display. It does not cost nothing:
+- **DOM paths come back into templates**, so a template is no longer
+  domain-shaped. That is the property named declarations exist for.
+- **The closed set is checked in two places**, in templates and in
+  declarations.
+- **A reader has two forms to learn for one thing.**
+
+What the named form costs: a library binds `on/click` without writing
+an `(event (on/click display: :html))` of its own. So the displays ship
+plain declarations in a prelude: `on/click`, `on/change`, `on/input`,
+`on/submit` (`prevent-default: true`), and `on/toggle`, each with no
+`reads`. A binding with no event data names one of those.
+
+**The closed set inside a declaration.** A declaration's paths are read
+under the policy of its `display:`. HTML's is the set in §2. A terminal
+declares its own, and the terminal's renderer gives its policy, as it
+gives the markup's (`view::policy`). The check moves from the template
+(`readable` in `markup.rs`, built) to the declaration, unchanged.
+
+**What changes in the fixtures.** In the notebook view, `:on/blockedit
+(block/edit subject: ?n source: .detail.source notebook:
+.detail.notebook)` becomes a declaration and a binding:
+- the declaration: `(event (on/blockedit display: :html)
+  (reads source: .detail.source notebook: .detail.notebook))`;
+- the binding: `:on/blockedit (block/edit subject: ?n)`.
+
+**On the wire (§4)** nothing changes. A `Binding` carries the
+declaration's `type`, options and reads. The keeper builds the command
+from the binding's row values and literals, and from the declaration's
+reads filled by `Fired`.
 
 ### 2. What a path may read: a closed set (built)
 
@@ -238,6 +291,8 @@ element's word, as trusted as the page's scripts.
 | D | yes | no | yes | no |
 | E | yes | no | yes | with §2 |
 
+The mapping's form is no longer among the alternatives: the maintainer decided it (§1).
+
 ## Tests, in order
 
 1. Built: a path outside the set (`.view.localStorage.token`,
@@ -259,12 +314,16 @@ element's word, as trusted as the page's scripts.
 8. Typing: a read that does not convert to the field's declared type is
    refused, naming the field.
 9. Event options: `prevent-default` and `stop-propagation` reach the
-   listener from the binding.
+   listener from the declaration.
+10. A binding naming an event with no declaration for its display is
+    refused. So is one that gives a field both the binding and the
+    declaration give, or that leaves a required field without a source.
+    An optional field with no source is left out of the command.
 
 ## Left for the maintainer
 
-1. Inline mapping (recommended) or tonk's named declarations.
-2. The syntax of event options on a binding.
-3. The keeper builds (recommended) or the page builds, as tonk does.
-4. The rulings above: kept ids, two refusals, where typing lives, the
+1. The event declaration's syntax (§1), and whether the inline form goes
+   (recommended).
+2. The keeper builds (recommended) or the page builds, as tonk does.
+3. The rulings above: kept ids, two refusals, where typing lives, the
    applier's form and its size budget, wire version 3.
