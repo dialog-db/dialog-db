@@ -146,7 +146,9 @@ fn plan_of(documents: &[&str], asked: &str) -> Result<Plan> {
             return Ok((**plan).clone());
         }
     }
-    Err(anyhow::anyhow!("{asked} is no query whose answer is markup"))
+    Err(anyhow::anyhow!(
+        "{asked} is no query whose answer is markup"
+    ))
 }
 
 /// A channel with `size` messages in its log, a person who wrote them, and
