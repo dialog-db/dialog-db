@@ -1840,6 +1840,17 @@ fn written_heads(
                     })?
                 }
             };
+            let listed = field.descriptor().among();
+            if rule.polarity() == Polarity::Assert && !listed.is_empty() && !listed.contains(&value)
+            {
+                return Err(CommitError::UnlistedValue {
+                    attribute,
+                    entity: this,
+                    value,
+                    listed: listed.to_vec(),
+                    rule: Some(rule.this()),
+                });
+            }
             // The layer the cell lands in (`in:`): the descriptor's
             // constant, or the layer the body bound its variable to, or,
             // with none named, the selected one; the primary's own name

@@ -3,7 +3,7 @@ use crate::{Fetched, Revision, Target, TreeReference};
 use dialog_capability::access::{AuthorizationFailure, AuthorizeError};
 use dialog_capability::identity::IdentityError;
 use dialog_common::Blake3Hash;
-use dialog_corpus::{DialogCorpusError, Entity};
+use dialog_corpus::{DialogCorpusError, Entity, Relation, Value};
 use dialog_credentials::Ed25519SignerError;
 use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
@@ -593,6 +593,24 @@ pub enum CommitError {
         rule: Entity,
         /// Why it is no rule here.
         reason: RuleError,
+    },
+
+    /// A write made through a listed attribute descriptor asserted a value
+    /// outside that descriptor's domain. Nothing is written. Raw relation
+    /// writes carry no descriptor and are not checked against a listing.
+    #[error("attribute {attribute} does not list the value {value:?} (rule: {rule:?})")]
+    UnlistedValue {
+        /// The attribute asserted.
+        attribute: Relation,
+        /// The entity asserted on.
+        entity: Entity,
+        /// The value outside the listed domain.
+        value: Value,
+        /// The descriptor's listed domain, least first.
+        listed: Vec<Value>,
+        /// The inductive rule whose head produced the value, or `None` for a
+        /// direct concept write.
+        rule: Option<Entity>,
     },
 
     /// Commit-time induction still emitted novelty or transients after

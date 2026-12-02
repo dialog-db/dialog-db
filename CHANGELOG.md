@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### A write through a listed attribute refuses a value outside its list
+
+An attribute whose `as` is a value list now enforces that domain when a
+concept statement or an inductive rule writes through the descriptor. The
+whole commit is refused before it writes when the value is not listed.
+
+What this changes for you:
+
+- A direct concept write or an inductive rule head that produces an unlisted
+  value returns `CommitError::UnlistedValue`, naming the attribute, entity,
+  value and listed domain. The commit writes no revision or facts.
+- Raw relation changes still carry no descriptor and remain unchecked. This
+  preserves decoded change batches and deliberate low-level imports.
+- Values an older replica already stored remain readable. An unranked read
+  returns them, and a ranked read continues to put every unlisted value below
+  every listed one (or elect among unlisted values when none is listed).
+- `Attribution` carries the descriptor's listed domain, and custom `Update`
+  implementations may observe a violation through the new default
+  `value_not_listed` method.
+
+Compatibility and migration: nothing stored or synced is rewritten. Older
+replicas' facts are read as before after upgrade; only new descriptor-aware
+writes are refused. Serialized raw `Changes` remain accepted and unchanged.
+
+Why: accepting a value that the writer's own attribute descriptor excludes
+creates data whose ranked behavior is surprising and makes a rule variable a
+way around the same constraint enforced for notation constants.
+
 ### A rule body in format 4 or 5 holding a key this release does not know is undecodable
 
 [#936](https://github.com/dialog-db/dialog-db/pull/936), fixes [#918](https://github.com/dialog-db/dialog-db/issues/918)

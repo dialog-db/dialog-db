@@ -27,7 +27,7 @@ pub use asset::*;
 mod update;
 pub use update::{
     AssetChange, Cardinality, Change, ChangeStream, Changes, Contender, SortKey, Standing,
-    Statement, Update, sort_key,
+    Statement, UnlistedValue, Update, sort_key,
 };
 
 mod relation;

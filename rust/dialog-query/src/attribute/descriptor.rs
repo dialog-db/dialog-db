@@ -39,6 +39,10 @@ pub struct Attribution {
     /// otherwise.
     #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<Entity>,
+    /// The descriptor's listed domain, least first. Empty when the
+    /// descriptor declares a type rather than a finite domain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listed: Vec<Value>,
 }
 
 /// What an attribute's `the` holds: one relation, or every entry of a
@@ -728,6 +732,7 @@ impl AttributeDescriptor {
                 is: value.clone(),
                 cardinality: self.cardinality,
                 layer: self.constant_layer(),
+                listed: self.among().to_vec(),
             })
         } else {
             Err(FieldTypeError::TypeMismatch {

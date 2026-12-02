@@ -653,6 +653,15 @@ impl Statement for ConceptStatement {
         // succeeds the newest claim its cell holds, and is a no-op when
         // the cell already reads as the written value.
         for attribution in self.with {
+            if !attribution.listed.is_empty() && !attribution.listed.contains(&attribution.is) {
+                update.value_not_listed(
+                    attribution.layer.clone(),
+                    attribution.the.clone(),
+                    self.this.clone(),
+                    attribution.is.clone(),
+                    attribution.listed.clone(),
+                );
+            }
             match attribution.layer {
                 Some(layer) => update.associate_in(
                     layer,

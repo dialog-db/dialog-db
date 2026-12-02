@@ -34,7 +34,7 @@ use dialog_common::Blake3Hash;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     AssetChange, Cardinality, Change, Changes, Entity, Fact, Instruction, Relation, Selector,
-    SortKey, Statement, Update, Value, sort_key,
+    SortKey, Statement, UnlistedValue, Update, Value, sort_key,
 };
 use dialog_search_tree::Manifest;
 
@@ -88,6 +88,9 @@ struct State {
     /// The layer this store's own facts are read as (`in:`), when it
     /// holds one layer's share; the primary's writes have none.
     layer: Option<Entity>,
+    /// The first descriptor-aware assertion whose value is outside its
+    /// listed domain. A commit refuses the transaction before writing.
+    unlisted: Option<UnlistedValue>,
 }
 
 /// A settlement of a store's writes under one observation of the lines.
@@ -250,6 +253,9 @@ impl Staged {
                 None => state.shares.push((layer, share)),
             }
         }
+        if state.unlisted.is_none() {
+            state.unlisted = changes.unlisted().cloned();
+        }
         for change in changes.take_assets() {
             match change {
                 AssetChange::Import(asset) => state.assets.import(asset),
@@ -298,6 +304,12 @@ impl Staged {
         &self.0.shares
     }
 
+    /// The first descriptor-aware assertion whose value is outside its
+    /// listed domain, if any.
+    pub(crate) fn unlisted(&self) -> Option<&UnlistedValue> {
+        self.0.unlisted.as_ref()
+    }
+
     /// Take the writes into layers out of the store, leaving the writes
     /// bound for the primary.
     pub(crate) fn take_shares(&mut self) -> Vec<(Entity, Changes)> {
@@ -319,6 +331,7 @@ impl Staged {
             assets: self.0.assets.clone(),
             shares: self.0.shares.clone(),
             layer: self.0.layer.clone(),
+            unlisted: self.0.unlisted.clone(),
             ..State::default()
         };
         for (the, of, change) in &self.0.log {

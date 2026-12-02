@@ -37,7 +37,7 @@ use crate::{Branch, CommitError, Ephemeral, PublishError, RemoteSite, Revision, 
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{Changes, Entity, Statement};
+use dialog_corpus::{Changes, Entity, Statement, UnlistedValue};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify};
@@ -50,6 +50,35 @@ use dialog_search_tree::nodes;
 use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+
+/// Refuse the first assertion made through a listed descriptor whose domain
+/// does not contain the asserted value. This runs before succession and
+/// induction, so the whole transaction remains unwritten.
+fn refuse_unlisted_value(violation: Option<&UnlistedValue>) -> Result<(), CommitError> {
+    match violation {
+        Some(violation) => Err(CommitError::UnlistedValue {
+            attribute: violation.the.clone(),
+            entity: violation.of.clone(),
+            value: violation.is.clone(),
+            listed: violation.listed.clone(),
+            rule: None,
+        }),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn refuse_unlisted(changes: &Staged) -> Result<(), CommitError> {
+    refuse_unlisted_value(changes.unlisted().or_else(|| {
+        changes
+            .shares()
+            .iter()
+            .find_map(|(_, share)| share.unlisted())
+    }))
+}
+
+pub(crate) fn refuse_unlisted_changes(changes: &dialog_corpus::Changes) -> Result<(), CommitError> {
+    refuse_unlisted_value(changes.unlisted())
+}
 
 /// A transaction on a line of the repository.
 ///
@@ -446,6 +475,7 @@ impl TransactionCommit<&Snapshot> {
         let view = View::at(Live::Snapshot(snapshot), Some(&previous));
         let operator = Identify.perform(env).await?;
         let composite = Composite::of(view.to_source());
+        refuse_unlisted(&self.changes)?;
         refuse_invalid_rules(&self.changes, &view.rule_cache())?;
         let mut changes = Box::pin(succession::settle(
             composite.clone(),

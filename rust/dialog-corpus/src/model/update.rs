@@ -259,6 +259,23 @@ pub trait Update {
     /// succeeds the earlier and takes its place.
     fn associate(&mut self, the: Relation, of: Entity, is: Value, cardinality: Cardinality);
 
+    /// Mark an assertion made through an attribute descriptor whose listed
+    /// domain does not contain `is`.
+    ///
+    /// The default keeps custom update sinks source-compatible. [`Changes`]
+    /// records the violation so a repository commit can refuse the whole
+    /// batch before writing anything. A raw assertion names no descriptor
+    /// and therefore has no listed domain to check.
+    fn value_not_listed(
+        &mut self,
+        _layer: Option<Entity>,
+        _the: Relation,
+        _of: Entity,
+        _is: Value,
+        _listed: Vec<Value>,
+    ) {
+    }
+
     /// Retract that the `attribute` of `entity` is `value`.
     fn dissociate(&mut self, the: Relation, of: Entity, is: Value);
 
@@ -379,6 +396,27 @@ pub struct Changes {
     /// The writes whose descriptor names a layer (`in:`), by layer. A
     /// write with no layer named is in `facts`, bound for the primary.
     layers: BTreeMap<Entity, Facts>,
+    /// Assertions made through listed descriptors whose domains do not
+    /// contain the asserted value. This is local validation metadata, not
+    /// part of the serialized change batch: a decoded batch is a raw write
+    /// and carries no descriptor.
+    unlisted: Vec<UnlistedValue>,
+}
+
+/// An assertion made through a listed attribute descriptor whose domain does
+/// not contain the asserted value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnlistedValue {
+    /// The layer the assertion targets, or the primary when absent.
+    pub layer: Option<Entity>,
+    /// The attribute asserted.
+    pub the: Relation,
+    /// The entity asserted on.
+    pub of: Entity,
+    /// The value the descriptor does not list.
+    pub is: Value,
+    /// The descriptor's listed domain, least first.
+    pub listed: Vec<Value>,
 }
 
 /// [`ChangesWithAssets`] borrowed from a batch, for encoding without
@@ -508,12 +546,20 @@ impl Changes {
         take(&mut self.layers)
             .into_iter()
             .map(|(layer, facts)| {
+                let (mut unlisted, kept) = take(&mut self.unlisted)
+                    .into_iter()
+                    .partition(|violation| violation.layer.as_ref() == Some(&layer));
+                self.unlisted = kept;
+                for violation in &mut unlisted {
+                    violation.layer = None;
+                }
                 (
                     layer,
                     Changes {
                         facts,
                         assets: BTreeMap::new(),
                         layers: BTreeMap::new(),
+                        unlisted,
                     },
                 )
             })
@@ -527,6 +573,11 @@ impl Changes {
         let facts = take(&mut self.facts);
         if facts.is_empty() {
             return self;
+        }
+        for violation in &mut self.unlisted {
+            if violation.layer.is_none() {
+                violation.layer = Some(layer.clone());
+            }
         }
         let share = self.layers.entry(layer).or_default();
         for (entity, attributes) in facts {
@@ -633,6 +684,7 @@ impl Changes {
             facts.retain(|entity, _| keep(entity));
         }
         self.layers.retain(|_, facts| !facts.is_empty());
+        self.unlisted.retain(|violation| keep(&violation.of));
         let after = self.facts.len() + self.layers.values().map(HashMap::len).sum::<usize>();
         after != before
     }
@@ -642,6 +694,7 @@ impl Changes {
     /// still supersedes earlier changes to its `(entity, attribute)`, and
     /// `other`'s asset changes follow this batch's.
     pub fn merge(&mut self, other: Changes) {
+        self.unlisted.extend(other.unlisted.iter().cloned());
         for change in other.assets.into_values() {
             self.change_asset(change);
         }
@@ -738,6 +791,15 @@ impl Changes {
     /// selected is left as it is, and nothing is allocated for it.
     pub fn take_cells<F: FnMut(&Relation) -> bool>(&mut self, mut selects: F) -> Changes {
         let mut taken = Changes::new();
+        let mut kept = Vec::with_capacity(self.unlisted.len());
+        for violation in self.unlisted.drain(..) {
+            if violation.layer.is_none() && selects(&violation.the) {
+                taken.unlisted.push(violation);
+            } else {
+                kept.push(violation);
+            }
+        }
+        self.unlisted = kept;
         self.facts.retain(|entity, attributes| {
             let mut moved: Option<HashMap<Relation, Vec<Change>>> = None;
             attributes.retain(|attribute, changes| {
@@ -769,6 +831,12 @@ impl Changes {
             .entry(the)
             .or_default()
             .extend(changes);
+    }
+
+    /// The first value asserted through a listed descriptor that does not
+    /// contain it, if any.
+    pub fn unlisted(&self) -> Option<&UnlistedValue> {
+        self.unlisted.first()
     }
 
     /// Drop every retraction of a claim `claims` asserts and does not
@@ -918,6 +986,23 @@ impl Update for Changes {
             .entry(the)
             .or_default()
             .push(Change::Retract(is));
+    }
+
+    fn value_not_listed(
+        &mut self,
+        layer: Option<Entity>,
+        the: Relation,
+        of: Entity,
+        is: Value,
+        listed: Vec<Value>,
+    ) {
+        self.unlisted.push(UnlistedValue {
+            layer,
+            the,
+            of,
+            is,
+            listed,
+        });
     }
 
     fn associate_in(

@@ -22,7 +22,8 @@
 use super::induce::{induce, succession_in_own};
 use super::succession;
 use super::{
-    Line, Transaction, TransactionCommit, carry_footprint, touches_rule_facts, touches_rules,
+    Line, Transaction, TransactionCommit, carry_footprint, refuse_unlisted,
+    refuse_unlisted_changes, touches_rule_facts, touches_rules,
 };
 use crate::Channel;
 use crate::Ephemeral;
@@ -1304,6 +1305,10 @@ where
         };
         transients.merge(recorded.stimulus().into_layer(session_layer()));
         transients.merge(stack.received.clone());
+    }
+    refuse_unlisted(&changes)?;
+    for (_, share) in &shares {
+        refuse_unlisted_changes(share)?;
     }
     refuse_invalid_rules(&changes, &view.rule_cache())?;
     let mut changes = Box::pin(succession::settle(
