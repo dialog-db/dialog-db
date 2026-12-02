@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### A definition's equalities close into its head
+
+The maintainer's decision of 2026-12-02. A head parameter that the body
+ties to a constant, `(== ?display is: :tui)`, `(== :tui is: ?display)`,
+or through a chain of variables, `(== ?d1 is: :tui) (== ?d2 is: ?d1)
+(== ?display is: ?d2)`, is that constant in the head, as if written
+`display: :tui`. Variables of the body tied to one another are one. So a
+rule or a query written any of these ways is one definition, of one
+signature and one rule identity.
+
+What this changes for you:
+
+- The spellings above install one rule, where they installed one each.
+- A head parameter tied to two different constants is refused, naming
+  both and the variables between them: the definition would hold of
+  nothing.
+- A constant tied to a variable that a line or a read types as another
+  kind of value (`"three"` for a size `as: :integer`) is refused.
+- Nothing is tied through a formula, a comparison, `!=`, or an equality
+  under `unless`; a variable only an optional field binds is never tied.
+- A rule written by hand in the engine's descriptor form is not closed
+  (gaps row 64).
+
+Why: two spellings of one definition were two rules, and with a
+definition superseding another of its signature, the spelling decided
+which one stood.
+
+#### Compatibility and migration
+
+- A rule an earlier release stored from a spelling with a body equality
+  has another identity than the closed rule this release writes for it:
+  rewritten from its text, it installs as a new rule beside the old one,
+  which stays until it is retracted. Nothing stored is rewritten.
+
 ### A page is given an event's binding, not its command, and the mount builds the command
 
 [#909](https://github.com/dialog-db/dialog-db/pull/909), argued in

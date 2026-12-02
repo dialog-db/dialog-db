@@ -258,6 +258,10 @@ impl Expander {
 
     /// Keep a query's definition, once it is one that can be answered.
     fn define(&mut self, tree: &Syntax) -> Result<(), Error> {
+        // Its equalities closed into its head, so every spelling of it is
+        // one definition, of one signature.
+        let closed = super::closure::closed_definition(tree)?;
+        let tree = &closed;
         let [head, body @ ..] = items(tree) else {
             return Err(asks(tree));
         };

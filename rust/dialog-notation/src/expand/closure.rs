@@ -1,4 +1,337 @@
-//! The closure of a definition's equalities.
+//! The closure of a definition's equalities: a head parameter that a
+//! chain of the body's own equalities ties to a constant is that head
+//! constant, and variables of the body tied to each other are one. So
+//! every spelling of a definition is one definition, of one signature
+//! and one identity (the maintainer, 2026-12-02).
+//!
+//! Only a positive `==` among the definition's own premises ties, each
+//! side a variable or a constant. A formula computes and a comparison
+//! compares, so neither ties; an equality under `unless` is a test of a
+//! row, not a binding of it; and a variable only an optional field binds
+//! is never tied, so an equality does not make it required.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::Error;
+use crate::syntax::{Parameters, Syntax};
+
+use super::{optional_fields, optional_only};
+
+/// The equality the notation writes, `(== ?a is: b)` or `(== ?a b)`.
+const EQUAL: &str = "==";
+
+/// `head` and `body` closed over the body's equalities: each class of
+/// variables tied to a constant replaced by it, each other class by one
+/// of its variables, and the equalities that tied them left out. A
+/// class tied to two constants is refused, naming both. `optional` are
+/// the variables only optional fields bind, which nothing ties.
+pub(crate) fn closed(
+    head: &Syntax,
+    body: &[Syntax],
+    optional: &BTreeSet<String>,
+) -> Result<(Syntax, Vec<Syntax>), Error> {
+    let mut order: Vec<String> = Vec::new();
+    head.variables(&mut order);
+    let in_head: BTreeSet<String> = order.iter().cloned().collect();
+    for premise in body {
+        premise.variables(&mut order);
+    }
+    let mut classes = Classes::default();
+    let mut consumed = vec![false; body.len()];
+    for (at, premise) in body.iter().enumerate() {
+        let Some((this, is)) = equated(premise) else {
+            continue;
+        };
+        let touches_optional = [this, is]
+            .iter()
+            .any(|side| matches!(side, Syntax::Variable(name) if optional.contains(name)));
+        if touches_optional {
+            continue;
+        }
+        match (this, is) {
+            (Syntax::Variable(a), Syntax::Variable(b)) => classes.join(a, b)?,
+            (Syntax::Variable(a), Syntax::Constant(_)) => classes.fix(a, is)?,
+            (Syntax::Constant(_), Syntax::Variable(b)) => classes.fix(b, this)?,
+            _ => continue,
+        }
+        consumed[at] = true;
+    }
+    // What each tied variable becomes.
+    let mut becomes: BTreeMap<String, Syntax> = BTreeMap::new();
+    for (root, members) in classes.members(&order) {
+        if let Some(constant) = classes.constant(&root) {
+            for member in &members {
+                fits(member, constant, body)?;
+            }
+        }
+        let heads: Vec<&String> = members
+            .iter()
+            .filter(|name| in_head.contains(*name))
+            .collect();
+        let into = match classes.constant(&root) {
+            Some(constant) => constant.clone(),
+            // Two head parameters tied are left as written: one head
+            // parameter for the two changes the head.
+            None if heads.len() > 1 => {
+                for (at, premise) in body.iter().enumerate() {
+                    if consumed[at]
+                        && equated(premise).is_some_and(|(this, is)| {
+                            [this, is].iter().any(|side| {
+                                matches!(side, Syntax::Variable(name) if members.contains(name))
+                            })
+                        })
+                    {
+                        consumed[at] = false;
+                    }
+                }
+                continue;
+            }
+            None => Syntax::Variable(
+                heads
+                    .first()
+                    .map(|name| (*name).clone())
+                    .unwrap_or_else(|| members[0].clone()),
+            ),
+        };
+        for member in &members {
+            if Syntax::Variable(member.clone()) != into {
+                becomes.insert(member.clone(), into.clone());
+            }
+        }
+    }
+    let head = crate::pattern::replaced(head, &becomes);
+    let body = body
+        .iter()
+        .zip(&consumed)
+        .filter(|(_, consumed)| !**consumed)
+        .map(|(premise, _)| crate::pattern::replaced(premise, &becomes))
+        .collect();
+    Ok((head, body))
+}
+
+/// What a value is, as far as a constant tied to a typed variable can
+/// be told apart from it: numbers are one kind, as the engine compares
+/// them by their value.
+fn kind_of_type(word: &str) -> Option<&'static str> {
+    let word = word.trim_start_matches(':').trim_end_matches(':');
+    let base = word.trim_end_matches(|c: char| c.is_ascii_digit());
+    match base {
+        "text" => Some("text"),
+        "natural" | "integer" | "float" => Some("a number"),
+        "boolean" => Some("a boolean"),
+        "entity" => Some("an entity"),
+        _ => None,
+    }
+}
+
+fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
+    match constant {
+        Syntax::Constant(value) => match value {
+            dialog_corpus::Value::String(_) => Some("text"),
+            dialog_corpus::Value::UnsignedInt(_)
+            | dialog_corpus::Value::SignedInt(_)
+            | dialog_corpus::Value::Float(_) => Some("a number"),
+            dialog_corpus::Value::Boolean(_) => Some("a boolean"),
+            dialog_corpus::Value::Entity(_) => Some("an entity"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Refuses `constant` tied to `variable` where a premise of `body` types
+/// the variable as another kind of value: a line's `is: ?v … as: :type`,
+/// or a read's `(:type ?v)`.
+fn fits(variable: &str, constant: &Syntax, body: &[Syntax]) -> Result<(), Error> {
+    let Some(given) = kind_of_value(constant) else {
+        return Ok(());
+    };
+    let mut declared: Vec<String> = Vec::new();
+    for premise in body {
+        typed(premise, variable, &mut declared);
+    }
+    for word in declared {
+        if let Some(kind) = kind_of_type(&word)
+            && kind != given
+        {
+            return Err(Error::Refused(format!(
+                "?{variable} is {kind}, as {word} says, and is tied to {constant}, which is \
+                 {given}: the definition would hold of nothing"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The type words `tree` gives `variable`, into `declared`.
+fn typed(tree: &Syntax, variable: &str, declared: &mut Vec<String>) {
+    let Syntax::Application(operator, operand) = tree else {
+        return;
+    };
+    let is_variable = |term: &Syntax| matches!(term, Syntax::Variable(name) if name == variable);
+    // A line: `(… is: ?v as: :type)`.
+    if let (Some(value), Some(word @ Syntax::Constant(_))) =
+        (operand.terms.get("is"), operand.terms.get("as"))
+        && is_variable(value)
+    {
+        declared.push(word.to_string());
+    }
+    // A read's value wrapped in its type: `(:type ?v)`.
+    if let (word @ Syntax::Constant(_), [only]) = (&**operator, operand.items.as_slice())
+        && is_variable(only)
+        && kind_of_type(&word.to_string()).is_some()
+    {
+        declared.push(word.to_string());
+    }
+    for part in operand.items.iter().chain(operand.terms.values()) {
+        typed(part, variable, declared);
+    }
+}
+
+/// The two sides of `premise` where it is an equality of the body's own,
+/// each a variable or a constant.
+fn equated(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
+    if premise.applies() != Some(EQUAL) {
+        return None;
+    }
+    let operand = premise.operand()?;
+    let (this, is) = match (operand.items.as_slice(), operand.terms.len()) {
+        ([this], 1) => (this, operand.terms.get("is")?),
+        ([this, is], 0) => (this, is),
+        _ => return None,
+    };
+    let simple = |side: &Syntax| matches!(side, Syntax::Variable(_) | Syntax::Constant(_));
+    (simple(this) && simple(is)).then_some((this, is))
+}
+
+/// Variables tied into classes, each class with at most one constant.
+#[derive(Default)]
+struct Classes {
+    parent: BTreeMap<String, String>,
+    constant: BTreeMap<String, Syntax>,
+    /// Each class's variables, joined in the order they were tied: what
+    /// a refusal names as the chain.
+    chain: BTreeMap<String, Vec<String>>,
+}
+
+impl Classes {
+    fn root(&mut self, name: &str) -> String {
+        let parent = self
+            .parent
+            .entry(name.to_string())
+            .or_insert_with(|| name.to_string())
+            .clone();
+        if parent == name {
+            return parent;
+        }
+        let root = self.root(&parent);
+        self.parent.insert(name.to_string(), root.clone());
+        root
+    }
+
+    fn join(&mut self, a: &str, b: &str) -> Result<(), Error> {
+        let (ra, rb) = (self.root(a), self.root(b));
+        if ra == rb {
+            return Ok(());
+        }
+        let mut chain = self.chain.remove(&ra).unwrap_or_else(|| vec![ra.clone()]);
+        chain.extend(self.chain.remove(&rb).unwrap_or_else(|| vec![rb.clone()]));
+        let joined = match (self.constant.remove(&ra), self.constant.remove(&rb)) {
+            (Some(x), Some(y)) if x != y => return Err(two(&chain, &x, &y)),
+            (x, y) => x.or(y),
+        };
+        self.parent.insert(rb, ra.clone());
+        if let Some(constant) = joined {
+            self.constant.insert(ra.clone(), constant);
+        }
+        self.chain.insert(ra, chain);
+        Ok(())
+    }
+
+    fn fix(&mut self, name: &str, constant: &Syntax) -> Result<(), Error> {
+        let root = self.root(name);
+        match self.constant.get(&root) {
+            Some(held) if held != constant => {
+                let chain = self
+                    .chain
+                    .get(&root)
+                    .cloned()
+                    .unwrap_or_else(|| vec![root.clone()]);
+                Err(two(&chain, held, constant))
+            }
+            _ => {
+                self.constant.insert(root, constant.clone());
+                Ok(())
+            }
+        }
+    }
+
+    fn constant(&self, root: &str) -> Option<&Syntax> {
+        self.constant.get(root)
+    }
+
+    /// Each class of more than one variable, or of one tied to a
+    /// constant, by its root, its variables in the order `order` first
+    /// writes them.
+    fn members(&mut self, order: &[String]) -> Vec<(String, Vec<String>)> {
+        let names: Vec<String> = self.parent.keys().cloned().collect();
+        let mut classes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for name in names {
+            let root = self.root(&name);
+            classes.entry(root).or_default().push(name);
+        }
+        let place = |name: &String| {
+            order
+                .iter()
+                .position(|seen| seen == name)
+                .unwrap_or(usize::MAX)
+        };
+        classes
+            .into_iter()
+            .map(|(root, mut members)| {
+                members.sort_by_key(place);
+                (root, members)
+            })
+            .collect()
+    }
+}
+
+/// The refusal of a class tied to two constants.
+fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
+    let named: Vec<String> = chain.iter().map(|name| format!("?{name}")).collect();
+    Error::Refused(format!(
+        "{} {} tied to both {x} and {y}, which no value is: a definition that holds of nothing",
+        named.join(", "),
+        if named.len() == 1 { "is" } else { "are" },
+    ))
+}
+
+/// `definition`, a `(rule head …)` or a `(query head …)`, closed over its
+/// body's equalities (see [`closed`]); a variable only an optional field
+/// binds is never tied.
+pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Error> {
+    let Syntax::Application(operator, operand) = definition else {
+        return Ok(definition.clone());
+    };
+    let Some((head, body)) = operand.items.split_first() else {
+        return Ok(definition.clone());
+    };
+    let mut found = Vec::new();
+    for premise in body {
+        optional_fields(premise, &mut found);
+    }
+    let optional = optional_only(body, &found);
+    let (head, body) = closed(head, body, &optional)?;
+    let mut items = vec![head];
+    items.extend(body);
+    Ok(Syntax::Application(
+        operator.clone(),
+        Parameters {
+            items,
+            terms: operand.terms.clone(),
+        },
+    ))
+}
 
 #[cfg(test)]
 mod tests {
@@ -27,7 +360,7 @@ mod tests {
         let (once_head, once_body) = closed(&head, &body, &none).unwrap();
         assert_eq!(
             once_head.to_string(),
-            "(thing/label ?x is: ?n display: :tui)"
+            "(thing/label ?x display: :tui is: ?n)"
         );
         let (twice_head, twice_body) = closed(&once_head, &once_body, &none).unwrap();
         assert_eq!(twice_head, once_head);

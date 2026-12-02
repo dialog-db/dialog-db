@@ -2576,6 +2576,18 @@ impl Expander {
     /// Keep a rule about syntax, and note what any other rule reads.
     fn install(&mut self, rule: Syntax) -> Result<Option<Syntax>, Error> {
         let rule = electing(rule);
+        // A rule's equalities closed into its head: every spelling of a
+        // rule is one rule. A rule about syntax is a template, not one.
+        let about_syntax = Clauses::of(&rule)
+            .head
+            .as_ref()
+            .and_then(Syntax::applies)
+            .is_some_and(|word| matches!(word, "syntax" | "warning"));
+        let rule = if about_syntax {
+            rule
+        } else {
+            closure::closed_definition(&rule)?
+        };
         let clauses = Clauses::of(&rule);
         let answer = match clauses.head.as_ref() {
             Some(head) if head.applies() == Some("syntax") => match items(head) {
@@ -5593,7 +5605,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 31] = [
+        let files: [(&str, &str); 32] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5602,6 +5614,7 @@ mod tests {
             ("declare.rs", include_str!("declare.rs")),
             ("diagnostic.rs", include_str!("diagnostic.rs")),
             ("expand.rs", include_str!("expand.rs")),
+            ("expand/closure.rs", include_str!("expand/closure.rs")),
             ("expand/query.rs", include_str!("expand/query.rs")),
             ("form.rs", include_str!("form.rs")),
             ("primitive.rs", include_str!("primitive.rs")),
