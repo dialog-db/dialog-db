@@ -96,11 +96,16 @@ pub struct Identity {
 
 /// One place a variable may occur: a premise, a reduce entry or a
 /// head field, with the variables it names under their keys.
-struct Atom {
+///
+/// It is what [`labelling`] reads. Anything that names variables apart
+/// from their spelling may give it atoms of its own, as the notation's
+/// stored definitions do.
+#[derive(Debug, Clone)]
+pub struct Atom {
     /// The atom with every variable replaced by the hole, encoded.
-    shape: Vec<u8>,
+    pub shape: Vec<u8>,
     /// The variables it names, by key, in key order.
-    slots: Vec<(String, String)>,
+    pub slots: Vec<(String, String)>,
 }
 
 /// What the labeling works over: the rule's parts, the variables to
@@ -352,46 +357,89 @@ pub(crate) fn once_used(
 /// smallest encoding among those the search visits. A key operand is
 /// named after its field, so the labeling's name for it is replaced.
 fn label(rule: &Rule<'_>) -> Result<Rename, TypeError> {
-    if rule.locals.is_empty() {
+    labelling(
+        &rule.locals,
+        &rule.atoms,
+        |classes| names(classes, rule),
+        |names| spell(rule, names).map(|(encoded, _)| encoded),
+    )
+}
+
+/// The canonical names of `locals`, which occur in `atoms`: colour
+/// refinement, then individualisation, as a rule's variables are named.
+///
+/// `name` gives the names a partition into classes induces, the classes
+/// in colour order, and `spell` encodes the whole under a naming. Of the
+/// namings the search visits, the one whose encoding is smallest wins.
+/// With no local, nothing is renamed and neither is asked. An error
+/// either gives ends the labelling with that error.
+pub fn labelling<E>(
+    locals: &[String],
+    atoms: &[Atom],
+    mut name: impl FnMut(&[Vec<String>]) -> Result<BTreeMap<String, String>, E>,
+    mut spell: impl FnMut(&BTreeMap<String, String>) -> Result<Vec<u8>, E>,
+) -> Result<BTreeMap<String, String>, E> {
+    if locals.is_empty() {
         return Ok(Rename::new());
     }
-    let colours = refine(initial(rule), rule);
+    let colours = refine(initial(locals, atoms), locals, atoms);
     let mut best: Option<(Vec<u8>, Rename)> = None;
     let mut leaves = 0usize;
-    search(colours, rule, &mut best, &mut leaves)?;
+    let mut walk = Walk {
+        locals,
+        atoms,
+        name: &mut name,
+        spell: &mut spell,
+        best: &mut best,
+        leaves: &mut leaves,
+    };
+    search(colours, &mut walk)?;
     Ok(best.map(|(_, names)| names).unwrap_or_default())
+}
+
+/// What the search carries down: the variables and atoms it labels,
+/// the caller's naming and spelling, the best spelling found so far and
+/// how many leaves it has visited.
+struct Walk<'w, N, S> {
+    locals: &'w [String],
+    atoms: &'w [Atom],
+    name: &'w mut N,
+    spell: &'w mut S,
+    best: &'w mut Option<(Vec<u8>, Rename)>,
+    leaves: &'w mut usize,
 }
 
 /// Individualise and refine: at a leaf every variable has its own
 /// colour and the spelling it induces is a candidate; elsewhere the
 /// first shared colour class is split by trying each member first.
-fn search(
-    colours: BTreeMap<String, Vec<u8>>,
-    rule: &Rule<'_>,
-    best: &mut Option<(Vec<u8>, Rename)>,
-    leaves: &mut usize,
-) -> Result<(), TypeError> {
-    if *leaves >= SEARCH_BOUND {
+fn search<E, N, S>(colours: BTreeMap<String, Vec<u8>>, walk: &mut Walk<'_, N, S>) -> Result<(), E>
+where
+    N: FnMut(&[Vec<String>]) -> Result<Rename, E>,
+    S: FnMut(&Rename) -> Result<Vec<u8>, E>,
+{
+    if *walk.leaves >= SEARCH_BOUND {
         return Ok(());
     }
-    let classes = classes(&colours, &rule.locals);
+    let classes = classes(&colours, walk.locals);
     match classes.iter().find(|members| members.len() > 1) {
         None => {
-            *leaves += 1;
-            let names = names(&classes, rule)?;
-            let (encoded, _) = spell(rule, &names)?;
-            if best.as_ref().is_none_or(|(known, _)| encoded < *known) {
-                *best = Some((encoded, names));
+            *walk.leaves += 1;
+            let names = (walk.name)(&classes)?;
+            let encoded = (walk.spell)(&names)?;
+            if walk.best.as_ref().is_none_or(|(known, _)| encoded < *known) {
+                *walk.best = Some((encoded, names));
             }
         }
         Some(tied) => {
             for member in tied {
                 let mut split = colours.clone();
-                let colour = split.get_mut(member).expect("every variable is coloured");
+                let Some(colour) = split.get_mut(member) else {
+                    continue;
+                };
                 *colour = hash(&[b"!", colour.as_slice()]);
-                let refined = refine(split, rule);
-                search(refined, rule, best, leaves)?;
-                if *leaves >= SEARCH_BOUND {
+                let refined = refine(split, walk.locals, walk.atoms);
+                search(refined, walk)?;
+                if *walk.leaves >= SEARCH_BOUND {
                     break;
                 }
             }
@@ -402,12 +450,11 @@ fn search(
 
 /// Each variable's starting colour: the shapes and keys it occurs
 /// under.
-fn initial(rule: &Rule<'_>) -> BTreeMap<String, Vec<u8>> {
-    rule.locals
+fn initial(locals: &[String], atoms: &[Atom]) -> BTreeMap<String, Vec<u8>> {
+    locals
         .iter()
         .map(|local| {
-            let mut occurrences: Vec<Vec<u8>> = rule
-                .atoms
+            let mut occurrences: Vec<Vec<u8>> = atoms
                 .iter()
                 .flat_map(|atom| {
                     atom.slots
@@ -424,16 +471,20 @@ fn initial(rule: &Rule<'_>) -> BTreeMap<String, Vec<u8>> {
 
 /// Refine colours by the colours of the variables each occurrence
 /// sits beside, until the partition stops splitting. A colour only
-/// ever folds its own history in, so classes never merge.
-fn refine(mut colours: BTreeMap<String, Vec<u8>>, rule: &Rule<'_>) -> BTreeMap<String, Vec<u8>> {
+/// ever folds its own history in, so classes never merge. A name an
+/// atom holds that is not among `locals` is fixed, not labelled, and
+/// its colour is its own name.
+fn refine(
+    mut colours: BTreeMap<String, Vec<u8>>,
+    locals: &[String],
+    atoms: &[Atom],
+) -> BTreeMap<String, Vec<u8>> {
     let mut distinct = count(&colours);
     loop {
-        let next: BTreeMap<String, Vec<u8>> = rule
-            .locals
+        let next: BTreeMap<String, Vec<u8>> = locals
             .iter()
             .map(|local| {
-                let mut occurrences: Vec<Vec<u8>> = rule
-                    .atoms
+                let mut occurrences: Vec<Vec<u8>> = atoms
                     .iter()
                     .flat_map(|atom| {
                         atom.slots
@@ -444,7 +495,10 @@ fn refine(mut colours: BTreeMap<String, Vec<u8>>, rule: &Rule<'_>) -> BTreeMap<S
                                     .slots
                                     .iter()
                                     .map(|(other_key, other)| {
-                                        hash(&[other_key.as_bytes(), &colours[other]])
+                                        let colour = colours
+                                            .get(other)
+                                            .map_or(other.as_bytes(), Vec::as_slice);
+                                        hash(&[other_key.as_bytes(), colour])
                                     })
                                     .collect();
                                 let mut parts: Vec<&[u8]> = vec![&atom.shape, key.as_bytes()];
@@ -454,7 +508,8 @@ fn refine(mut colours: BTreeMap<String, Vec<u8>>, rule: &Rule<'_>) -> BTreeMap<S
                     })
                     .collect();
                 occurrences.sort();
-                let mut parts: Vec<&[u8]> = vec![&colours[local]];
+                let own = colours.get(local).map_or(local.as_bytes(), Vec::as_slice);
+                let mut parts: Vec<&[u8]> = vec![own];
                 parts.extend(occurrences.iter().map(Vec::as_slice));
                 (local.clone(), hash(&parts))
             })
@@ -477,10 +532,8 @@ fn count(colours: &BTreeMap<String, Vec<u8>>) -> usize {
 fn classes(colours: &BTreeMap<String, Vec<u8>>, locals: &[String]) -> Vec<Vec<String>> {
     let mut by_colour: BTreeMap<&[u8], Vec<String>> = BTreeMap::new();
     for local in locals {
-        by_colour
-            .entry(colours[local].as_slice())
-            .or_default()
-            .push(local.clone());
+        let colour = colours.get(local).map_or(local.as_bytes(), Vec::as_slice);
+        by_colour.entry(colour).or_default().push(local.clone());
     }
     by_colour.into_values().collect()
 }
