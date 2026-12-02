@@ -491,16 +491,7 @@ fn refine(
                             .iter()
                             .filter(|(_, name)| name == local)
                             .map(|(key, _)| {
-                                let neighbours: Vec<Vec<u8>> = atom
-                                    .slots
-                                    .iter()
-                                    .map(|(other_key, other)| {
-                                        let colour = colours
-                                            .get(other)
-                                            .map_or(other.as_bytes(), Vec::as_slice);
-                                        hash(&[other_key.as_bytes(), colour])
-                                    })
-                                    .collect();
+                                let neighbours = neighbours(atom, &colours);
                                 let mut parts: Vec<&[u8]> = vec![&atom.shape, key.as_bytes()];
                                 parts.extend(neighbours.iter().map(Vec::as_slice));
                                 hash(&parts)
@@ -521,6 +512,24 @@ fn refine(
         }
         distinct = refined;
     }
+}
+
+/// The colour of each slot of `atom`, beside its key, in the order of
+/// the slots' keys. Slots under one key say nothing apart, so among
+/// them the colours are in their own order, not their names': with every
+/// key once, as a rule's atoms have, this is the slots' order, and a
+/// rule's labelling is as it was.
+fn neighbours(atom: &Atom, colours: &BTreeMap<String, Vec<u8>>) -> Vec<Vec<u8>> {
+    let mut neighbours: Vec<(&str, Vec<u8>)> = atom
+        .slots
+        .iter()
+        .map(|(key, other)| {
+            let colour = colours.get(other).map_or(other.as_bytes(), Vec::as_slice);
+            (key.as_str(), hash(&[key.as_bytes(), colour]))
+        })
+        .collect();
+    neighbours.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
+    neighbours.into_iter().map(|(_, colour)| colour).collect()
 }
 
 fn count(colours: &BTreeMap<String, Vec<u8>>) -> usize {
