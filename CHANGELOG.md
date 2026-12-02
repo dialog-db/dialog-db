@@ -25,7 +25,7 @@ What this changes for you:
 - A query is optional in a parameter where any of its definitions binds it only optionally, and a call of it reads that parameter as an optional field, worked out from every definition when asked. New: `Selection::optional`.
 - A call that says a value, a constant or a variable it has bound, of a parameter the callee answers absent is not answered by that row, as a read of the field is not. Only `_` or a variable not yet bound takes the absent value.
 - In a report row and a view layer's row, an optional column is a field beside the row's record, not a member of it. No wire change: `dialog-html` leaves out an attribute with no value, as it did.
-- Refused, `Error::Unsupported`, when the view's select compiles: a view of an optional field of an entity it reaches through a `:many` read, such as a notebook's blocks each with an optional field. A layer concludes its row as one record, which holds no absent member yet.
+- Refused for now, `Error::Unsupported` naming the field and the view, when the view's select compiles: a view of an optional field of an entity it reaches through a `:many` read, such as a notebook's blocks each with an optional field. A view of one row per entity draws the field absent; this shape does not yet, because a layer concludes its row as one record and an engine record holds no absent member. The engine change that lifts it, a record built leaving out an absent optional member, is approved and comes in its own pull request.
 - New refusal: an answer that would hold a variable no row binds, and no optional field leaves out, is `Error::Refused`; it was handed back with `?x` in it. No plan is known to reach it.
 - Nothing stored changes.
 
