@@ -89,6 +89,11 @@ frame alone. B does not hit this, because branch and repo are separate
 lone variables, and a lone variable that is absent leaves its attribute
 out.
 
+**Found building B's prototype:** a template refuses an attribute named
+`view`. It reads it as a view nested by reference: "a view nested by
+reference is a query collected". So the mount element names its view
+with `name`: `[:dialog-view {:name "note/card" …}]`.
+
 **For the maintainer:**
 - A or B.
 - If B, whether the element is `dialog-view` or the embedder's own name.
