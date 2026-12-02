@@ -1,10 +1,14 @@
 //! What a concept and a query are kept as: one entity for every spelling
 //! of one definition, and another for anything that says another thing.
 //!
-//! The entity is made of the definition's canonical form: its own name
-//! made `@`, its lines or its conditions taken as a set, and its
-//! variables named by the engine's labelling. The comment above it, its
-//! description, is no part of it.
+//! The entity is made of the definition's canonical form, normalized as
+//! a stored rule's is (the maintainer, 2026-12-02: "Compiled definition
+//! should do same normalization trick as rules to have canonical
+//! entities"): its own name made `@`, its head's labels made positional,
+//! its lines or its conditions taken as a set, and its variables named
+//! by the engine's labelling. A name and a label are where a definition
+//! is bound, not what it is. The comment above it, its description, is
+//! no part of it either.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -69,12 +73,40 @@ fn it_leaves_the_name_out_of_a_definitions_entity() -> Result<()> {
     Ok(())
 }
 
-/// A concept of other labels, or of another attribute, is another
-/// definition.
+/// A concept's labels are naming: the same lines under other labels
+/// and another name are one entity.
+#[dialog_common::test]
+fn it_leaves_the_labels_out_of_a_concepts_entity() -> Result<()> {
+    let relabelled = TODO
+        .replace("(todo ", "(task ")
+        .replace("title:", "name:")
+        .replace("done:", "finished:");
+    assert_eq!(entity(TODO)?, entity(&relabelled)?);
+    Ok(())
+}
+
+/// Which label holds which line is naming too: two fields of one type
+/// with their labels swapped are one concept.
+#[dialog_common::test]
+fn it_leaves_out_which_label_holds_which_line() -> Result<()> {
+    let one = "(concept (pair ?p left: ?a right: ?b)
+        (xyz.pair/first of: ?p is: ?a as: :text cardinality: :one)
+        (xyz.pair/second of: ?p is: ?b as: :text cardinality: :one))";
+    let swapped = "(concept (pair ?p right: ?a left: ?b)
+        (xyz.pair/first of: ?p is: ?a as: :text cardinality: :one)
+        (xyz.pair/second of: ?p is: ?b as: :text cardinality: :one))";
+    assert_eq!(entity(one)?, entity(swapped)?);
+    Ok(())
+}
+
+/// A concept of another attribute, another type or another field is
+/// another definition.
 #[dialog_common::test]
 fn it_makes_another_entity_of_a_concept_that_says_another_thing() -> Result<()> {
     let one = entity(TODO)?;
-    assert_ne!(one, entity(&TODO.replace("title:", "name:"))?, "a label");
+    let fewer = "(concept (todo ?t title: ?x)
+        (xyz.todo/title of: ?t is: ?x as: :text cardinality: :one))";
+    assert_ne!(one, entity(fewer)?, "a field");
     assert_ne!(
         one,
         entity(&TODO.replace("xyz.todo/title", "xyz.todo/name"))?,
@@ -136,9 +168,9 @@ fn it_makes_one_entity_of_two_spellings_of_a_query() -> Result<()> {
     Ok(())
 }
 
-/// A query of other labels is another definition.
+/// A query whose head has another field is another definition.
 #[dialog_common::test]
-fn it_makes_another_entity_of_a_query_of_other_labels() -> Result<()> {
+fn it_makes_another_entity_of_a_query_of_another_field() -> Result<()> {
     let labelled = CARD.replace(
         "(todo/card ?t is: ?card)",
         "(todo/card ?t title: ?title is: ?card)",
@@ -152,6 +184,7 @@ const OPEN: &str = "(query (open ?t is: ?x display: :tui)
 
 /// A constant in a head is part of what a query is: another constant is
 /// another query, and so is a variable where the constant stood.
+/// `display:` says which renderer a view is for, so it is no name.
 #[dialog_common::test]
 fn it_makes_another_entity_of_a_query_of_another_head_constant() -> Result<()> {
     let one = entity(OPEN)?;
@@ -161,6 +194,24 @@ fn it_makes_another_entity_of_a_query_of_another_head_constant() -> Result<()> {
         entity(&OPEN.replace("display: :tui", "display: ?display"))?,
         "a variable"
     );
+    assert_ne!(
+        one,
+        entity(&OPEN.replace("display:", "mode:"))?,
+        "a label the notation reads"
+    );
+    Ok(())
+}
+
+/// A head constant under a label the notation does not read is held by
+/// a name: under another such label it is one entity, and `is:`, what
+/// a query answers, is no name either.
+#[dialog_common::test]
+fn it_leaves_the_label_of_a_head_constant_out() -> Result<()> {
+    let mode = "(query (open ?t is: ?x mode: :tui) (todo ?t title: ?x))";
+    let kind = "(query (open ?t is: ?x kind: :tui) (todo ?t title: ?x))";
+    assert_eq!(entity(mode)?, entity(kind)?);
+    let answer = "(query (open ?t value: ?x mode: :tui) (todo ?t title: ?x))";
+    assert_ne!(entity(mode)?, entity(answer)?, "what it answers");
     Ok(())
 }
 
@@ -175,12 +226,17 @@ fn it_makes_one_entity_of_a_recursive_query_under_two_names() -> Result<()> {
         (path ?y to: ?z)
         (edge ?x to: ?y))";
     assert_eq!(entity(reach)?, entity(path)?);
+    let relabelled = "(query (path ?x end: ?z)
+        (path ?y end: ?z)
+        (edge ?x to: ?y))";
+    assert_eq!(entity(reach)?, entity(relabelled)?, "a label");
     Ok(())
 }
 
 /// A name a query asks for under other labels than its own head's is
-/// another binding, not itself: it is kept as the name it is, so a
-/// query asking for it is one entity under any name of its own.
+/// another binding, not itself: it is kept as the name it is, with the
+/// labels it is asked with, so a query asking for it is one entity
+/// under any name of its own.
 #[dialog_common::test]
 fn it_keeps_its_own_name_under_other_labels_as_a_name() -> Result<()> {
     let reach = "(query (reach ?a to: ?b) (reach ?a via: ?b))";
