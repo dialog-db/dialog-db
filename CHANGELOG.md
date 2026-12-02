@@ -28,7 +28,13 @@ What this changes for you:
 
 - A window of 50 keys with constant bounds over a keyed collection, each
   entry joined to its message, reads 200 rows over 512 entries and over
-  10,000. Before, it read 1,124 and 20,100.
+  10,000, with its list named or free. Before, it read 1,124 and 20,100.
+  It reads two rows per entry more than the window holds, because its
+  rule's body runs once for each field of its head.
+- A collection whose key a comparison with a constant narrows costs a
+  range scan, so the planner leads with it whatever order the rule lists
+  its premises in. Before, with its holder free, it cost more than a
+  concept beside it and was planned after it.
 - `Selector` gains an attribute range: `the_at_least`,
   `the_greater_than`, `the_at_most` and `the_less_than`, read back with
   `attribute_lower` and `attribute_upper`. Under an entity it ranges over
