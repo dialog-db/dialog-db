@@ -49,15 +49,30 @@ A chat page shows 50 messages of a channel that has 10,000.
   (chat/person ?a name: ?name)
   (view ?line [:li {:data-key ?k} [:span ?name] [:span ?x]]))
 
-; 5. The page's view binds the scroll event to the command, inline.
-;    (The event key and options are spelled as the event-bindings note
-;    on the views branch ends up spelling them; `:on/scroll` is the
-;    fixture's interim spelling.)
-[:ol {:data-page ?p
-      :on/scroll (chat/scroll page: .currentTarget.dataset.page
-                              from: .detail.from
-                              to:   .detail.to)}
-  ?lines]
+; 5. The page's view. It reads the open channel, collects the lines of
+;    the window, and binds two events inline. A binding's key is the
+;    event's name after `on`; its value is the command to assert, with
+;    fields from the row (`?p`, `?c`) or from the event (a path starting
+;    with `.`). Where an option is needed the value is a map whose
+;    `:assert` holds the command.
+(query (chat/ui ?p is: ?ui)
+  (chat/page ?p channel: ?c)
+  (chat/channel ?c name: ?name ...)
+  (chat/line _ page: ?p is: (distinct ?lines))
+  (view ?ui
+    [:section {:class "chat"}
+      [:h2 "#" ?name]
+      [:ol {:class "chat-log"
+            :onscroll (chat/scroll page: ?p
+                                   from: .detail.from
+                                   to:   .detail.to)}
+        ?lines]
+      [:form {:onsubmit {:assert (chat/post channel: ?c
+                                            page:    ?p
+                                            text:    .currentTarget.elements.text.value
+                                            at:      .timeStamp)
+                         :prevent-default true}}
+        [:input {:name "text"}]]]))
 ```
 
 What happens on a scroll:
@@ -82,7 +97,8 @@ What happens on a scroll:
 | 6 | A list is a keyed collection; the key is the variable in the attribute's name. | maintainer, 2026-12-01 (direction.md) |
 | 7 | No custom web component draws the list; the notation's own views do. A limit or "N after k" is sound in a query because a query is terminal. | maintainer, 2026-11-26 (spike's brief; "queries are effectively views because they are terminal points therefor non monotone stuff was ok there") |
 | 8 | The acceptance is `chat.clj`: sapling's chat with threads, paging and scrolling. | maintainer, 2026-12-01: "chat.clj should basically recreate saplings chat demo with threads and paging and scrolling" |
-| 9 | Not wanted: one live query per segment with constant bounds as the target shape; a row number or offset; layout state (pixels) in the session. | claims.md (maintainer, week of 2026-11-23); paginated-views.md |
+| 9 | An event is bound inline in the template. The options map's key for the command is `:assert`. The event key is `:onscroll`, `:onclick`: the event's name after `on`, accepted only with a binding form as its value. | maintainer, 2026-12-02: "inline version reads better to me", "I don't like :post though if anything I'd call it :assert", "I don't get why it has to be :on-click vs :onclick policy does not has to just refuse anything there but rather only support form we define" (the last is a lean, not yet a final word) |
+| 10 | Not wanted: one live query per segment with constant bounds as the target shape; a row number or offset; layout state (pixels) in the session. | claims.md (maintainer, week of 2026-11-23); paginated-views.md |
 
 ## Where the build stands against it (2026-12-02)
 
@@ -94,7 +110,8 @@ What happens on a scroll:
 | 5 | ? not verified on `feat/notation-poc` by the coordinator | - |
 | 6 | built (keyed collections on main; the key range is #950) | #950 |
 | 8 | 🔴 the fixture has no threads; its header says sapling's chat has none | `chat.clj` header |
-| 9 | the fixture also carries the segment form as "form (b)", for comparison only | `chat.clj` |
+| 9 | not built in this spelling. The fixture writes `:on/scroll` and reads the page from `.currentTarget.dataset.page`; the sketch reads it from the row (`?p`). The post in the fixture also carries a nonce, an author and a time from `.detail`, which the sketch leaves out | `chat.clj` |
+| 10 | the fixture also carries the segment form as "form (b)", for comparison only | `chat.clj` |
 
 ## Not agreed yet
 
@@ -109,7 +126,8 @@ Each is open. None blocks statement 3.
    carries a key and a count and a rule finds the bound.
 2. **What emits the scroll event.** `.detail.from` and `.detail.to` are
    not fields of a browser's scroll event. Something measures rows and
-   dispatches a custom event. Statement 7 says no custom component, so
+   dispatches a custom event, so `:onscroll` in the sketch is wrong as
+   written: it names the browser's own event. Statement 7 says no custom component, so
    this is the renderer's own behaviour, switched on by an attribute.
    Which attribute, and what it promises, is not written anywhere.
 3. **How often a scroll commits.** A write per scroll frame is a commit
