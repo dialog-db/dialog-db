@@ -572,7 +572,10 @@ impl<'a> Builder<'a> {
         let head = rename(&defined.head);
         let conditions: Vec<Syntax> = defined.required.iter().map(rename).collect();
         // What tells its instances apart: the terms of its head the call
-        // leaves free, an entry's key first.
+        // leaves free, an entry's key first, and the entity it is called
+        // for where the call gives one no place above is told apart by: a
+        // view called for another entity is another instance, removed and
+        // inserted, never the same one given the other's values.
         let mut key = Vec::new();
         let operand = head.operand().cloned().unwrap_or_default();
         if let Some(Syntax::Map(pair)) = operand.terms.get("is")
@@ -592,6 +595,19 @@ impl<'a> Builder<'a> {
             {
                 add(variable, &mut key);
             }
+        }
+        // The entity, where the call gives it and no place above is told
+        // apart by it: a row called for the entity of the row above is
+        // one per that row already.
+        if let Some(Syntax::Variable(entity)) = operand.items.first()
+            && above.contains(entity)
+            && !key.contains(entity)
+            && !self
+                .specs
+                .iter()
+                .any(|spec| path.starts_with(&spec.path) && spec.key.contains(entity))
+        {
+            key.insert(0, entity.clone());
         }
         if root {
             key = match operand.items.first() {
