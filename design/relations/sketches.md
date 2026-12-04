@@ -314,3 +314,57 @@ With attributes on definitions, a route is a page with a path:
 - The default routes (`/<model>`, `/<entity>@<model>`) are the router
   looking a name up in the space's bindings and subscribing by entity.
   The notation gains no form for calling a relation held in a variable.
+
+## A view as its own form, on a concept (supervising session, 2026-12-04)
+
+The maintainer's leaning: `query` is called `concept`; a view is a
+separate form defined on a concept; there is one view of a kind.
+Nothing here is decided.
+
+```clj
+; Two ways to be a card: a to-do, and an event shown as one.
+(concept (?todo :todo/card {:title ?title :status ?status})
+  (?todo :todo/title ?title :todo/status ?status))
+
+(concept (?event :todo/card {:title ?title :status :todo})
+  (?event :calendar/summary ?title))
+
+; One way to show a card of this kind. It has no premises of its own:
+; its head reads the concept, and it draws each row the concept gives.
+(view (?todo :todo/card {:title ?title :status ?status})
+  :kind :html/card
+
+  [:article
+    [:h1 ?title]
+    [:p ?status]])
+
+; A page is a view too, of a kind the router knows.
+(concept (?site :todo/page {:todo ?todo})
+  (?site :site/param {:todo ?todo}))
+
+(view (?site :todo/page {:todo ?todo})
+  :kind :html/page
+  :route/path "/todos/{todo}"
+
+  [:main (view :html/card (?todo :todo/card))])
+```
+
+What it settles:
+
+- Alternatives live in concepts, and a view draws whatever row any of
+  them gives.
+- A second `(view …)` of the same concept and kind replaces the first,
+  so an application overrides a library's view by defining its own.
+- `:route/path` moves from the query to the view.
+
+What it leaves open:
+
+- What a kind is. Here it is a keyword naming the place a view is for
+  (`:html/card`, `:html/page`, later a terminal's). The alternative is
+  that the kind is the form's own word, `(html/card …)`.
+- Whether a view may have premises beyond its head. Here it may not, so
+  everything a view shows comes from its concept.
+- How one view places another. Here `(view :html/card (?todo
+  :todo/card))` inside markup, by kind and concept.
+- How a repeat is written, now that a view has no premises to repeat
+  over.

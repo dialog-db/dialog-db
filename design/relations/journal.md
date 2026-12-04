@@ -567,3 +567,25 @@ unsure how `query` relates to `select`, against at most 1 of 5
 session's remaining objection to `concept` is an opinion and untested:
 a reader who knows today's notation, where a concept declares stored
 attributes, may carry that meaning over.
+
+## 2026-12-04, Describing: the maintainer leans to `concept`, and to a view as its own form
+
+**Learned.** After K6 the maintainer: "I'm leaning toward calling it a
+concept and for making view into a separate thing mostly because
+concepts would offer alternatives and views would be defined on
+concepts basically and you'd have only one of certain kind".
+
+So two kinds of definition with two rules for several of them.
+Concepts of one name are alternatives: each adds rows. Views are one
+per concept and kind: a second of the same kind replaces the first.
+That answers the override left open earlier today without a
+retraction.
+
+Today's notation has no such form. A view there is a premise, `(view
+?x markup)`, inside a query whose answer is the markup, and views
+compose by one query reading another's answer with `distinct`
+(`rust/dialog-notation/tests/fixtures/notebook-views.clj` on
+`feat/notation-poc`).
+
+**Decided.** Not decided; a leaning. A sketch of it by the supervising
+session is in `sketches.md`, with what it leaves open.
