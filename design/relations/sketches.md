@@ -142,3 +142,32 @@ against them. Notes under each are the supervising session's.
   decorator elsewhere".
 - Optional belongs to the read: `(user/alias ?i : (option ?alias))`. "I
   don't think optional claim makes sense".
+
+## Added later the same day
+
+On picks: "we need to also figure out how to go about electors like
+last". On a layer as a parameter, so a rule can for example write to
+every channel tagged `:friend`: "we had that with concept but it's less
+clear without it maybe something like"
+
+```clojure
+(claim (?channel :invite/post {:subject text :body text})
+  {:the :app/message :in ?channel})
+```
+
+On several definitions: "perhaps queries should just conjoin like rules
+do which would I think simplify things. Where I don't want conjoining is
+views though because if I define one view and then define another view
+on the same relation, during render I don't want to wonder which one
+will be rendered, well I actually don't want to derive two views either.
+In fact that is also true for having :html and :tui views somehow we
+need to make sure that only relevant one is computed".
+
+What the notation does today (read at `7aea9d73`):
+
+- A line's `cardinality: :one` reads the last written and `:many` reads
+  all. `max` and `min` are written on the value at the read,
+  `(list/size ?l is: (max ?n))`, and a listed type `as: [:done :open]`
+  gives the order they rank by (`tests/lines.rs`).
+- A layer is a parameter of a line: `(xyz.note/text of: ?t is: ?x in: ?l)`
+  binds it on a read and names it on a write (`tests/layers.rs`).
