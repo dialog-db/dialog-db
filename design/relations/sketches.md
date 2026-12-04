@@ -235,3 +235,54 @@ that a caller should mint a command's entity, and floated a built-in
   contributes. Its `:with` is a part of the command's record.
 - The `intent` entity (one per palette opening and command) goes: an
   offer hangs on the site.
+
+## Invocation, the maintainer's sketches (2026-12-04)
+
+First, before reading the section above:
+
+```clj
+(claim (:invoke :todo/create {:title text})
+  {:the :command/invoke :cardinality :many :in :control})
+
+(assert
+  (?invocation :invocation/command {:command ?command :parameters ?parameters})
+  (:invoke ?command ?parameters)
+  (?invocation entity/from {:command ?command :parameters ?parameters}))
+```
+
+Then, put together, verbatim (he writes `retitle` and `rename` for one
+command):
+
+```clj
+(clame (:invoke! :notebook/rename {:title text :subject entity})
+  :palette/verb ("rename" "retitle")
+  :palette/role {:subject :object :title :goal}
+
+  {:the :app.notebook/rename :cardinality :many :in :control})
+
+(claim (entity :perform! {name ?command})
+  {:the :tonk.command/perform :cardinality :many})
+
+(assert
+  ;; Produces command invocation when :invoke relation
+  ;; is asserted
+  (?invocation :perform! {?name ?command})
+  ;; When we have named command invoked
+  (:invoke! ?name ?command)
+  (?invocation entity/from {?name ?command}))
+
+(assert
+  :db/name :rename-notebook
+
+  [(?notebook :notebook/title ?title) (?task :command/status :done)]
+  (?task :perform! {:notebook/retitle {:subject ?notebook :title ?title}}))
+
+(assert (:invoke! :notebook/rename {:title "Hello world" :subject note:book }))
+```
+
+Maintainer: "I think we should allow associating attributes to
+definitions." This is the direction for invocations; it replaces the
+built-in `invoke` of the section above. Open under it (supervising
+session): the layer of `:perform!` and of receipts; how a caller learns
+the invocation's entity; whether attributes written on a definition are
+part of its identity.
