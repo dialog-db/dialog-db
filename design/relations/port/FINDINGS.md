@@ -1,11 +1,11 @@
 # Tonk's libraries rewritten in the relation notation: findings
 
-A paper exercise, 2026-12-04: nine of Tonk's ten shipped libraries
+A paper exercise, 2026-12-04: Tonk's ten shipped libraries
 (`rust/tonk-core/assets/library/*.yaml` at tonk `d19a353f5`) rewritten in
 the second spelling of [the sketches](../sketches.md). Nothing was built
 or run. The ports are beside this file, each following its source form
-by form with `; YAML a-b` line references. `profile.yaml` (9,241 lines)
-is not ported yet. Written by the worker that did the port; saved by the
+by form with `; YAML a-b` line references. `profile.yaml` was ported last and its findings are in section 5; sections
+1 to 4 count the first nine only. Written by the worker that did the port; saved by the
 supervising session.
 
 ## Conventions the ports use
@@ -41,7 +41,7 @@ supervising session.
 | tree-inspector | 52 + 3 | 1 | 1 | 13/9/1 | 3 | 0 / 19 / 3 / 23 / 1 / 3 / 2 routes, element |
 | notebook | 7 + 6 | 5 | 5 | 6/6/4 | 6 | 3 / 9 / 6 / 16 / 5 / 4 / 2 routes, element, 7 seeds |
 | core | 101 + 13 | 36 | 25 | 2/3/0 | 7 | 6 / 49 / 12 / 9 / 28 / 8 / 4 elements, 8 components, 5 seeds |
-| profile | not ported | | | | | |
+| profile | 86 + 30 | 37 | 31 ported, 3 only named | 20 deduce | 31 | see section 5 |
 
 - **meta:** the 8 claims include `:branch/upstream` and
   `:replica/active-branch`, each the whole of a one-field concept.
@@ -214,3 +214,94 @@ chosen at run time. The fixed layers other than control are in item 17.
 9. How is a library view overridden, not added to?
 10. Do commands get an entity, or does a rule that mints from a command
     restate its record?
+
+## 5. Profile (9,241 lines of YAML, 3,235 ported)
+
+Ported after the first nine. YAML 1 to 1607 was written by a second
+agent and reviewed by the worker; a comment in `profile.clj` marks where
+the worker's own part begins. One inconsistency is left in the file:
+`with:src="look"` is marked DOES NOT FIT in the first part and written
+as reads of a proposed fact `(:space :view/style {...})` in the second.
+
+39 lines are marked PROPOSED and 59 DOES NOT FIT.
+
+### Does not fit, new with profile
+
+1. **A ranked pick.** The type is an ordered `case:` list and the field
+   reads "the first listed case any rule derives". 3 fields:
+   `space/presence`, `space/sync` (YAML 8553), `account/status` (4797).
+2. **A receipt written on the command's own entity.** A script mints
+   `urn:uuid:` or `ask:`, posts the command there, then subscribes to
+   `…/status` on that id. 7 places.
+3. **An element script posts a command by its field attributes,** naming
+   only the fields that have a value. 7 places.
+4. **An attribute name built from a string in script,** such as
+   `` `xyz.tonk.${outcome}/status` ``. 4 places.
+5. **State that is HTTP, not facts:** agents, connections, space links,
+   OAuth approval. About 12 endpoints in 3 elements.
+6. **One attribute in two layers.** 3 cases: `tonk/load` with
+   `site/path`; `xyz.tonk.replica/subject`; `xyz.tonk.roster/name`.
+7. **Branching on whether a relation is defined on a branch.** The space
+   chrome uses the `no-model` slot to mean "this space is not replicated
+   here" (4398 to 4520).
+8. **A route capture's name picks the attribute it writes.** `{*url}`
+   writes `xyz.tonk.site/url`. 5 routes.
+9. **A restated concept that disagrees.** `db/session` has 1 field here
+   and 3 in core under the same pin. Profile restates 13 of core's
+   concepts; the other 12 are identical.
+10. **Facts carried across branches as JSON text in a command field**
+    (`intent/suggest`'s `memory`). 1.
+
+More of kinds already listed: `with="{x}@{y}"` 10 (the space chrome alone
+has 6); display-state slots in 4 views; palette metadata or
+field-concluding rules, 8; a relation named by data, 1 (the site view).
+
+### Proposed, new with profile
+
+`(option PREMISE)`, 17; `{:assert … :prevent-default true}` on an event,
+10; `(or ?x fallback)` in markup for the `empty` slot, 2; `(first ?x)`, a
+pick in the type's listed order, for the ranked pick; `:in :device`, a
+third fixed layer, 1; `(str ?entity)` as a premise term joining DIDs
+stored as text to entities, 1; `case:` enum members, 3 types; facts about
+a relation name, 1; `entity/from` for a derived approval entity that
+script and Rust must agree on, 1.
+
+### Picks and layers
+
+- **Picks.** The only pick is `pick: :all` on `intent/action`, written as
+  a `:many` claim. No attribute is read with two picks. The ranked pick
+  above is the one real need.
+- **A layer chosen at run time.** Two candidates, both left as comments:
+  a per-tab status, `(?command :resend-activation/status (in ?tab ?status))`,
+  and the palette transacting into a branch chosen at run time.
+- **Fixed layers.** Session: 22 claims. Device-local, never replicated:
+  1. Two more named only in prose.
+
+### Views
+
+Ported in full, 31. Only named, 3: `inspector/route` ui, `seed/route`
+ui and `not-found` ui, each a repeat of a ported view. `hub` and
+`space/chrome` are ported in outline with static markup elided by YAML
+range.
+
+### Questions profile adds
+
+1. Profile restates 13 core concepts because a sealed guest resolves a
+   definition by querying its own branch, and one copy already
+   disagrees. Does a claim belong to a branch, or can a library on one
+   branch name claims made in another?
+2. Is the ranked pick a pick at the read, by the type's listed order?
+3. May one attribute live in two layers, and is "device-local, never
+   replicates" a layer?
+4. Receipts and script-posted commands (14 places) argue for a command
+   having an entity and an attribute per field.
+5. The space chrome branches on "this relation is not defined on that
+   branch": a cross-branch read, or facts the product states?
+6. The source says a view named by URI resolves against the older
+   concept stored on the branch and one named by anchor against the
+   library being loaded (4 uses). Is that a versioning rule the notation
+   needs?
+7. Possible bug in the source: buttons carry
+   `data-account="tonk:add-passkey"` and
+   `data-account="tonk:add-recovery-phrase"` (YAML 2367, 2434), so those
+   commands are asserted with the command's own pin as their account.
