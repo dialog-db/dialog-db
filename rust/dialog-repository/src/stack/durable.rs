@@ -14,9 +14,11 @@
 //! revision itself, which a commit on the layer builds on, is read out
 //! of that tree: every revision a commit mints records itself in its own
 //! tree, at its entity ([`RevisionRecord`]), and the record holds all a
-//! head states but the tree root and the head's signature. The tree
-//! root is the pointer's, and a layer's head is never published, so it
-//! needs no signature.
+//! head states but the tree root, the head's format fields and its
+//! signature. The tree root is the pointer's; a layer's head is never
+//! published, so it needs no signature; and the format level that gates
+//! reading the layer is the primary's, whose head is checked before the
+//! pointer is read (see [`revision_from`]).
 //!
 //! When two replicas each moved a layer, a pull leaves the primary's
 //! pointer cells holding both claims. [`merge`] then replays this
@@ -52,6 +54,7 @@ use futures_util::{StreamExt as _, TryStreamExt as _};
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
+use dialog_capability::identity::Fields;
 
 use crate::placement::{Pointer, branch_revision_attr, branch_tree_attr, tree_value};
 use crate::repository::branch::transaction::induction_ignores;
@@ -248,6 +251,16 @@ pub(crate) async fn revision_of(
 }
 
 /// The revision `pointed` names, from `record`, its verified record.
+///
+/// The record does not carry the head's format fields, so the head read
+/// back carries none: a head's level lives in the branch's revision cell
+/// alone. That is enough because a layer head is only ever found through
+/// a pointer in a primary's tree, and the primary's head is checked
+/// before its tree is read and never taken into a handle when refused
+/// (`resolve_readable`): the commit that points a primary at a layer's
+/// tree is minted by the release that wrote the layer, so the primary is
+/// at that release's level at least. A commit on the layer mints over
+/// this head at this release's level.
 fn revision_from(record: RevisionRecord, pointed: &Pointed) -> Result<Revision, CommitError> {
     let version = record.version();
     let issuer: Did = record.issuer.parse().map_err(|_| {
@@ -261,6 +274,7 @@ fn revision_from(record: RevisionRecord, pointed: &Pointed) -> Result<Revision, 
         context: None,
         region: true,
         count: None,
+        format: Fields::default(),
         signature: Vec::new(),
     })
 }
@@ -829,3 +843,6 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
     .assert(&mut changes);
     Ok(changes)
 }
+
+#[cfg(test)]
+mod format_tests;

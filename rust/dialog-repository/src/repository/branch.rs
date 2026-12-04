@@ -16,8 +16,8 @@ use dialog_capability::{Capability, Did, Subject};
 use dialog_corpus::Changes;
 use dialog_corpus::DialogCorpusError;
 use dialog_corpus::Entity;
-use dialog_corpus::history::Origin;
 use dialog_corpus::history::{CausalityCache, ContextCache, RevisionRecord, TreeHistory, Version};
+use dialog_corpus::history::{HistoryError, Origin};
 use dialog_corpus::tree::{CorpusCache, SpillCache};
 use dialog_corpus::{Exporter, Importer};
 use dialog_effects::authority::{Operator, OperatorExt as _};
@@ -127,6 +127,8 @@ mod integration_tests;
 mod dictionary_election_tests;
 #[cfg(test)]
 mod entity_column_tests;
+#[cfg(test)]
+mod format_tests;
 #[cfg(test)]
 mod head_type_tests;
 #[cfg(test)]
@@ -297,6 +299,50 @@ pub struct Branch {
 /// Which address answered last, per peer: the record each of the host's
 /// connections keeps, collected as a branch connects.
 pub(crate) type Answers = Arc<Mutex<HashMap<Entity, Arc<AtomicUsize>>>>;
+
+/// Refuses a head held in `cell` that this release cannot read
+/// ([`Revision::readable`]): a newer release wrote it, and its tree is not
+/// read here. Called wherever the cell is resolved, before the head is
+/// used; nothing is read or written for a refused head.
+pub(crate) fn readable(cell: &Cell<Revision>) -> Result<(), ResolveError> {
+    match cell.content() {
+        Some(head) => head.readable().map_err(unreadable),
+        None => Ok(()),
+    }
+}
+
+/// Resolve the head `cell` holds, refusing one this release cannot read
+/// ([`readable`]) without taking it: on a refusal the cell is put back to
+/// what it held before, so a handle that was refused still holds the head
+/// it had, and a read or commit through it later is refused again rather
+/// than reading the newer tree. Every resolve into a branch handle's head
+/// cell goes through here.
+pub(crate) async fn resolve_readable<Env>(
+    cell: &Cell<Revision>,
+    env: &Env,
+) -> Result<(), ResolveError>
+where
+    Env: Provider<memory::Resolve>,
+{
+    let held = cell.edition();
+    cell.resolve().perform(env).await?;
+    if let Err(refused) = readable(cell) {
+        cell.restore(held);
+        return Err(refused);
+    }
+    Ok(())
+}
+
+/// The error a head this release does not read is refused with.
+pub(crate) fn unreadable(error: HistoryError) -> ResolveError {
+    match error {
+        HistoryError::NewerFormat { level, reads_up_to } => {
+            ResolveError::NewerFormat { level, reads_up_to }
+        }
+        HistoryError::UnknownField { code } => ResolveError::UnknownField { code },
+        other => ResolveError::MalformedHead(other.to_string()),
+    }
+}
 
 /// Every place content a branch tracking `tracked` holds by reference may
 /// live, in the order to try them: the routes at a peer among its pulls and
@@ -699,7 +745,7 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        self.revision.resolve().perform(env).await?;
+        resolve_readable(&self.revision, env).await?;
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
         Ok(())

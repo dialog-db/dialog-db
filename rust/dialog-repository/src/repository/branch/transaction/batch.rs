@@ -32,6 +32,7 @@ use crate::placement::{
 };
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
+use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
@@ -427,7 +428,7 @@ impl BatchPublish {
             // `Commit::perform`. The induction watermark still advances
             // below: a no-op transaction was still an inducing instant
             // (this is what lets `Branch::induce` adopt a head).
-            cell.resolve().perform(env).await?;
+            resolve_readable(&cell, env).await?;
             let actual = cell.edition().map(|edition| edition.version);
             if actual != base_version {
                 return Err(PublishError::VersionMismatch {

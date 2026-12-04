@@ -26,10 +26,10 @@ use std::sync::{Arc, Mutex};
 use dialog_capability::Provider;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
-use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{Context, RevisionRecord, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::{ArchiveDelta, DialogCorpusError};
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::memory::{Publish, Resolve};
@@ -77,7 +77,7 @@ where
 {
     let mut lost = lost;
     for _ in 0..RETRY_LIMIT {
-        branch.revision.resolve().perform(env).await?;
+        super::resolve_readable(&branch.revision, env).await?;
         let head = branch.revision.checkpoint();
         let Some(theirs) = branch.revision() else {
             // The head was emptied under the commit; there is nothing to
@@ -219,7 +219,9 @@ where
     let branch_entity = crate::branch_of(branch.of(), authority.profile(), branch.name());
     // The tree is the head's for now; it is replaced once the merged
     // root is final, below.
-    let mut revision = theirs.merge(mine, theirs.tree.clone(), branch_entity, authority.did());
+    let mut revision = theirs
+        .merge(mine, theirs.tree.clone(), branch_entity, authority.did())
+        .map_err(DialogCorpusError::from)?;
     let mut record = RevisionRecord::create(
         &revision,
         authority.profile(),
@@ -318,6 +320,35 @@ mod tests {
             names(&fresh, &peer).await?,
             vec![Value::String("Alice".into()), Value::String("Bob".into())]
         );
+        Ok(())
+    }
+
+    /// A commit that lost the race to a head at a higher format level (the test
+    /// level) is merged into a head at that level.
+    #[dialog_common::test]
+    async fn it_takes_the_winner_level_at_a_race_merge() -> Result<()> {
+        use dialog_capability::identity::{Fields, READS_UP_TO};
+        use dialog_effects::authority::Attest;
+
+        let (worker, peer) = test_session_with_peer().await;
+        let repo = test_repo(&worker, &peer).await;
+        let first = repo.branch("main").open().perform(&worker).await?;
+        let second = repo.branch("main").open().perform(&peer).await?;
+
+        let mut won = first
+            .commit(stream::iter(vec![name("user:a", "Alice")?]))
+            .perform(&worker)
+            .await?;
+        won.format = Fields::at_level(READS_UP_TO);
+        won.signature = Attest::new(won.payload()).perform(&worker).await?;
+        first.reset(won).perform_unchecked(&worker).await?;
+
+        let merged = second
+            .commit(stream::iter(vec![name("user:b", "Bob")?]))
+            .merge()
+            .perform(&peer)
+            .await?;
+        assert_eq!(merged.format.level().ok(), Some(READS_UP_TO));
         Ok(())
     }
 

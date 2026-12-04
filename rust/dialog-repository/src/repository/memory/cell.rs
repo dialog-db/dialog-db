@@ -286,6 +286,16 @@ where
         self.cache.update(edition);
     }
 
+    /// Put back an edition read earlier from [`edition`](Self::edition),
+    /// or nothing, when the cell held none: undoes a resolve whose result
+    /// the caller refuses to hold.
+    pub(crate) fn restore(&self, edition: Option<Edition<T>>) {
+        match edition {
+            Some(edition) => self.cache.update(edition),
+            None => self.cache.clear(),
+        }
+    }
+
     /// Capture this cell's current version as a [`Checkpoint`] to publish
     /// against later.
     ///
