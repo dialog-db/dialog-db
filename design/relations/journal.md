@@ -142,3 +142,40 @@ than questions.
 **Decided.** `:cardinality` on a keyed collection is per key
 (maintainer). Not decided: the command sketch added to sketches.md, which
 is the supervising session's opinion.
+
+## 2026-12-04, Describing: invocation settled as a direction; routes sketched
+
+**Asked.** The maintainer on the open points of his invocation sketch.
+
+- `:perform!` is `:in :control`: "I forgot to add this."
+- Attributes on a definition "will be assigned to the entity after it's
+  created and they are not part of it."
+- Parentheses for several values of one attribute: "that is what I meant
+  although I can't say that I like it. What if I wanted it be an actual
+  list."
+- A relation in a variable: "attributes already are required to know only
+  one component out of three so two variables seems fine."
+- `rename` and `retitle` in his sketch are one command, a slip.
+- He asks for routes to be sketched, and: "before we jump implementing
+  this, we should also evaluate with haiku models to test that they are
+  able to make sense of it."
+
+**Learned.**
+
+- The engine already reads a fact with the attribute in a variable
+  (`the: Term<Relation>`, `attribute/query/all.rs`) and already has keyed
+  collections (`The::Collection`, `attribute/descriptor.rs`). Not read:
+  what an inductive rule over a variable attribute costs per commit
+  (`concept/query/affected.rs` says such a read can be affected by any
+  cell).
+- The supervising session was wrong that the router needs a relation in a
+  variable. A route's page is a computed relation, which no scan finds;
+  the router can subscribe to a stored definition by its entity instead.
+
+**Decided.** Definition attributes are not part of identity (maintainer).
+`:perform!` is transient (maintainer). Not decided: the routes sketch;
+how several values of a definition attribute are written (the guide
+draft uses one `[…]` and lets the attribute's claim say whether that is
+many values or one list).
+
+A first round of Haiku tests runs against `haiku/guide.md`.

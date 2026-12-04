@@ -286,3 +286,31 @@ built-in `invoke` of the section above. Open under it (supervising
 session): the layer of `:perform!` and of receipts; how a caller learns
 the invocation's entity; whether attributes written on a definition are
 part of its identity.
+
+## Routes (supervising session, 2026-12-04, opinion)
+
+Today (Tonk, `guide-routes.md`): a `route!` row holds a path and a
+concept; the worker matches the tab's path, stamps the site entity with
+the route model as `site/concept` and each capture as
+`xyz.tonk.site/<name>`; the page renders `model={concept}` on the site.
+A route model is a pinned concept over site attributes.
+
+With attributes on definitions, a route is a page with a path:
+
+```clj
+; One note on its own page.
+(query (?site :notes/note-page ?view)
+  :route/path "/notes/{note}"
+  (?site :site/param {:note ?note})
+  (?note :note/title ?title :note/body ?body)
+  (?view :html/render [:article [:h1 ?title] [:p ?body]]))
+```
+
+- No route row, no route model, no pin, and no relation name held as a
+  value: the path is a fact about the page's definition.
+- The router (Tonk's code) reads the `:route/path` facts, matches, writes
+  the captures on the site as one keyed collection `:site/param`, and
+  subscribes to the matched definition by its entity.
+- The default routes (`/<model>`, `/<entity>@<model>`) are the router
+  looking a name up in the space's bindings and subscribing by entity.
+  The notation gains no form for calling a relation held in a variable.
