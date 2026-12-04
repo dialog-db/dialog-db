@@ -189,3 +189,49 @@ the name two ways):
 The first puts the layer in the subject, beside the entity. The second
 puts it in the value, beside what is stored. In both, the claim's head
 binds `?channel` and its map says the fact is stored `:in` it.
+
+## A whole command the palette can invoke (supervising session, 2026-12-04, opinion)
+
+Asked for by the maintainer: "sketch here whole command that pallet can
+invoke", designed for what is right and not as a conversion. He doubts
+that a caller should mint a command's entity, and floated a built-in
+`invoke` that derives the invocation's entity from the payload.
+
+```clj
+; Rename a notebook.
+(claim (entity :notebook/retitle {:subject entity   ; The notebook.
+                                  :title text})     ; The new heading.
+  {:the :xyz.tonk.notebook/retitle :in :control :cardinality :many})
+
+; What it does.
+(assert [(?notebook :notebook/title ?title)
+         (?call :command/status :done)]
+  (?call :notebook/retitle {:subject ?notebook :title ?title}))
+
+; How the palette says it: Tonk's facts about the command.
+(assert [(:notebook/retitle :palette/verb "rename")
+         (:notebook/retitle :palette/verb "retitle")
+         (:notebook/retitle :palette/role {:subject :object :title :goal})])
+
+; Where it can be offered, and with what already filled in.
+(query (?site :palette/offer {:command :notebook/retitle
+                              :with {:subject ?notebook}})
+  (?site :site/concept :notebook/route)
+  (?site :notebook/route {:entity ?notebook}))
+
+; One offer per component: what "install" can be said of.
+(query (?site :palette/offer {:command :library/install
+                              :with {:component ?component}})
+  (?component :library.component/name _))
+
+; Invoking, from markup or script. Nobody writes the subject.
+:ontitlechange (invoke :notebook/retitle {:subject .detail.notebook :title .detail.title})
+```
+
+- The subject of an invocation is an entity `invoke` derives from the
+  command's name and its payload. The caller gets it back and reads a
+  receipt on it; a rule has it as `?call`.
+- An offer is a plain query. Every definition of `:palette/offer`
+  contributes. Its `:with` is a part of the command's record.
+- The `intent` entity (one per palette opening and command) goes: an
+  offer hangs on the site.

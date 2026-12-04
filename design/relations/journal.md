@@ -126,3 +126,19 @@ Not decided: the palette's fills and receipts; whether a view is its own
 form; what `:cardinality` means on a keyed collection; where a
 description is stored; what happens when two claims give one short name
 two attributes.
+
+## 2026-12-04, Describing: commands, continued
+
+**Asked.** Whether `:cardinality` on a keyed collection is per key.
+Maintainer: "that framing makes sense it's like does assertion in the
+same position succeeds existing row or just adds a new one."
+
+**Learned.** The maintainer doubts minting: "It made sense in the version
+where commands were concepts so entities were derived from it's data.
+When things are defined as claims that does not seem to make sense."
+He asks for the whole of one palette command, and for suggestions more
+than questions.
+
+**Decided.** `:cardinality` on a keyed collection is per key
+(maintainer). Not decided: the command sketch added to sketches.md, which
+is the supervising session's opinion.
