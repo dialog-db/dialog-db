@@ -46,10 +46,7 @@ use core::ops::RangeInclusive;
 use dialog_capability::Provider;
 use dialog_effects::archive::prelude::ArchiveScope;
 use std::collections::BTreeSet;
-use std::fmt::Display;
 use std::iter::repeat_n;
-use std::str::FromStr;
-use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
 
 use dialog_common::ConditionalSync;
@@ -57,14 +54,14 @@ use dialog_search_tree::{Change, DialogSearchTreeError, Differential, Entry};
 
 use crate::Value;
 use crate::history::{Context, REVISION_ATTRIBUTE, RevisionRecord, Version};
-use crate::key::varkey::{ValueRef, parse_key, parse_key_ref};
+use crate::key::varkey::{ValueRef, build_key, parse_key, parse_key_ref, record_cell, unparsed};
 use crate::model::decode_value;
 use crate::tree::Corpus;
 use crate::tree::fetch_spilled;
 use crate::{
-    AttributeKey, AttributeKeyPart, BLOB_KEY_TAG, CONTEXT_KEY_TAG, COVERAGE_KEY_TAG, Datum,
-    ENTITY_KEY_TAG, Entity, EntityKey, EntityKeyPart, FromKey as _, HISTORY_KEY_TAG, Key,
-    KeyViewConstruct, KeyViewMut as _, Relation, State, VALUE_KEY_TAG, ValueKey,
+    ATTRIBUTE_KEY_TAG, AttributeKeyPart, BLOB_KEY_TAG, CONTEXT_KEY_TAG, COVERAGE_KEY_TAG, Datum,
+    ENTITY_KEY_TAG, EntityKey, EntityKeyPart, HISTORY_KEY_TAG, Key, KeyViewConstruct,
+    KeyViewMut as _, State, VALUE_KEY_TAG,
 };
 
 /// The full key span of one region tag.
@@ -197,30 +194,43 @@ pub fn data_scope() -> [RangeInclusive<Key>; 2] {
 /// a replace record supersedes claims of **other** values, and data keys
 /// embed the value hash, so the covered claims live at different keys
 /// than the record's. The whole slot must be scanned.
-pub fn coverage_range(key: &Key) -> Result<RangeInclusive<Key>, DialogSearchTreeError> {
-    let decode = |e: &dyn Display| DialogSearchTreeError::Node(format!("history record: {e}"));
-    // The record's entity and attribute live in its key, not its payload.
-    let parts = parse_key(key.as_ref())
-        .ok_or_else(|| DialogSearchTreeError::Node("history key did not parse".to_string()))?;
-    let of = Entity::from_str(
-        from_utf8(&parts.entity)
-            .map_err(|e| DialogSearchTreeError::Node(format!("entity is not UTF-8: {e}")))?,
-    )
-    .map_err(|e| decode(&e))?;
-    let the = Relation::from_str(
-        from_utf8(&parts.attribute)
-            .map_err(|e| DialogSearchTreeError::Node(format!("attribute is not UTF-8: {e}")))?,
-    )
-    .map_err(|e| decode(&e))?;
+///
+/// The slot is named by the entity and attribute bytes of the record's
+/// key, read as they are and never as an [`Entity`](crate::Entity) or a
+/// [`Relation`](crate::Relation): a claim is keyed by the same bytes, so a
+/// record whose entity or attribute this release does not read, or whose
+/// value type it does not know, still covers the claims its writer meant.
+/// `None` when `key` is not a history or coverage key, or its entity or
+/// attribute does not read.
+pub fn coverage_range(key: &Key) -> Option<RangeInclusive<Key>> {
+    let (entity, attribute) = record_cell(key.as_ref())?;
     let start = <EntityKey<Key> as KeyViewConstruct>::min()
-        .set_entity(EntityKeyPart::from(&of))
-        .set_attribute(AttributeKeyPart::from(&the))
+        .set_entity(EntityKeyPart(&entity))
+        .set_attribute(AttributeKeyPart(&attribute))
         .into_key();
     let end = <EntityKey<Key> as KeyViewConstruct>::max()
-        .set_entity(EntityKeyPart::from(&of))
-        .set_attribute(AttributeKeyPart::from(&the))
+        .set_entity(EntityKeyPart(&entity))
+        .set_attribute(AttributeKeyPart(&attribute))
         .into_key();
-    Ok(start..=end)
+    Some(start..=end)
+}
+
+/// The keys of the claim stored at `key`, an entity-ordered key of a slot
+/// a record covers, at the entity, attribute and value orderings: what a
+/// covering record retires or rewrites. `None` when `key` does not parse,
+/// such as a claim of a value type this release does not know: its other
+/// orderings cannot be read off it, so it is left as it is (and passed
+/// over, [`pass_over`](crate::pass_over)).
+pub fn covered_keys(key: &Key) -> Option<[Key; 3]> {
+    let Some(mut parts) = parse_key(key.as_ref()) else {
+        crate::pass_over(Some(key.as_ref()), unparsed(key.as_ref()));
+        return None;
+    };
+    parts.tag = ATTRIBUTE_KEY_TAG;
+    let attribute = Key::from(build_key(&parts));
+    parts.tag = VALUE_KEY_TAG;
+    let value = Key::from(build_key(&parts));
+    Some([key.clone(), attribute, value])
 }
 
 /// How many records [`screen_history`] screens ahead of the one it is
@@ -317,7 +327,16 @@ where
     // never observed (e.g. a later re-assert standing at the same key)
     // is untouched.
     if let Some((record_key, superseded)) = covering {
-        let candidates = local.stream_range(coverage_range(&record_key)?, storage);
+        // A record that names no cell this release can read is carried,
+        // and retires nothing.
+        let Some(range) = coverage_range(&record_key) else {
+            crate::pass_over(
+                Some(record_key.as_ref()),
+                "a covering record's cell does not read".to_string(),
+            );
+            return Ok(screened);
+        };
+        let candidates = local.stream_range(range, storage);
         futures_util::pin_mut!(candidates);
         while let Some(candidate) = futures_util::StreamExt::next(&mut candidates).await {
             let candidate = candidate?;
@@ -333,15 +352,11 @@ where
             // observed is untouched); partial coverage replaces it with
             // the entry standing on its surviving claims, at all three
             // orderings.
+            let Some(keys) = covered_keys(&candidate.key) else {
+                continue;
+            };
             let surviving = datum.retire_covered(&superseded);
-            let entity_key = EntityKey(candidate.key);
-            let attribute_key = AttributeKey::from_key(&entity_key);
-            let value_key = ValueKey::from_key(&entity_key);
-            for key in [
-                entity_key.into_key(),
-                attribute_key.into_key(),
-                value_key.into_key(),
-            ] {
+            for key in keys {
                 screened.push(Change::Remove(Entry::new(
                     key.clone(),
                     candidate.value.clone(),
@@ -873,6 +888,9 @@ mod span_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod unparsed_record_tests;
 
 #[cfg(test)]
 mod screen_tests {

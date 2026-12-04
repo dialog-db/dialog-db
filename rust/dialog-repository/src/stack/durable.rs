@@ -130,8 +130,18 @@ async fn cell(
     while let Some(entry) = entries.next().await {
         let entry = entry?;
         if let State::Added(datum) = &entry.value {
-            let spilled = fetch_spilled(&storage, archive, &entry.key).await?;
-            let fact = Fact::from_key_datum_with_value(&entry.key, datum, spilled)?;
+            let fact = fetch_spilled(&storage, archive, &entry.key)
+                .await
+                .and_then(|spilled| Fact::from_key_datum_with_value(&entry.key, datum, spilled));
+            let fact = match fact {
+                Ok(fact) => fact,
+                // A claim this replica cannot read yet points nowhere.
+                Err(DialogCorpusError::CorruptEntry(reason)) => {
+                    dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             claims.push((fact.is, datum.versions().copied().collect()));
         }
     }

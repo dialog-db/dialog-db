@@ -98,7 +98,9 @@ impl Fact {
     /// `spilled` (the block fetched by the key's 32-byte reference) when the key
     /// is spilled. Pass `spilled = None` for inline keys; pass `Some(bytes)` for
     /// spilled keys (an inline key with `Some` bytes just ignores them, and a
-    /// spilled key with `None` errors).
+    /// spilled key with `None` errors). A key that does not parse fails with
+    /// [`CorruptEntry`](DialogCorpusError::CorruptEntry), as a stored entry
+    /// this release cannot read.
     pub fn from_key_datum_with_value(
         key: &Key,
         datum: &Datum,
@@ -113,9 +115,10 @@ impl Fact {
         // each of which re-ran `split_components` (a fresh alloc + full key
         // walk) — a scan reconstructing N facts paid ~6 such walks per fact,
         // which dominated the scan cost on the variable-length M3 key format.
-        let parts = varkey::parse_key_ref(key.as_ref()).ok_or_else(|| {
-            DialogCorpusError::InvalidKey("key did not parse into components".to_string())
-        })?;
+        // A stored key that does not parse, such as one of a value type
+        // this release does not know, is an entry this release cannot read.
+        let parts = varkey::parse_key_ref(key.as_ref())
+            .ok_or_else(|| DialogCorpusError::CorruptEntry(varkey::unparsed(key.as_ref())))?;
         reconstruct(&parts, datum, spilled)
     }
 
