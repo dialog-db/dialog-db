@@ -376,3 +376,38 @@ notation is easier for a small model on these tasks; the reasons for it
 are the others (nominal commands, one fact shape, attributes on a
 definition). Open for the maintainer: whether a head must repeat
 `(option ?x)`, given that no reader wrote it untold.
+
+## 2026-12-04, Describing: `distinct` in the head; what a command is
+
+**Asked.** After K5: whether a head must repeat `(option ?x)`.
+
+**Learned.** The maintainer, on K5's report:
+
+- "I would put distinct in the head also." A variable gathered with
+  `distinct` is written `(distinct ?tags)` in the head, as an optional
+  one is written `(option ?due)`. The head then says of each member
+  whether it is one value, perhaps none, or a set.
+- A command is not "a claim whose subject is `:invoke!`, in
+  `:control`", as the guide had it: "it could be on any entity really
+  it's just there is a builtin for performing claims asserted on
+  :invoke! entity". And the layer "is not required to be :control but
+  in practice that is where you'd want them to go."
+
+So there is no kind of thing called a command. There are claims, and
+rules that read them. `:invoke!` is an entity the runtime provides, and
+the standard library's rule schedules a task for what is asserted on it.
+
+**Decided** (maintainer): `distinct` in the head. A command is any
+claim rules read; `:invoke!` is a provided subject with a rule behind
+it; `:in :control` is the usual choice and not a requirement.
+
+**Open.** His question, what happens when a reader does not write
+`(option ?due)` for a member that is optional. The supervising
+session's proposal, an opinion: `option` belongs to the read, not to
+the member. A member not named is not read. Named bare, `:due ?due`,
+it is required and a row without it does not match. Named
+`:due (option ?due)`, every row matches. This is how a plain relation
+already reads, so a query's record and a command's payload read the
+same way. It is not a compile error in a premise; it is one only in a
+head, where a bare variable that a premise bound with `option` could
+have nothing to say.

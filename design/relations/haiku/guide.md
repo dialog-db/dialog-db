@@ -73,7 +73,7 @@ in a page's path needs neither: it is read as a literal, so in
 
 ```clj
 ; A todo with its title, its due date if it has one, and all its tags.
-(query (?todo :todo/card {:title ?title :due (option ?due) :tags ?tags})
+(query (?todo :todo/card {:title ?title :due (option ?due) :tags (distinct ?tags)})
   (?todo :todo/title ?title
          :todo/due (option ?due)
          :todo/tag (distinct ?tags)))
@@ -86,7 +86,8 @@ exactly as it reads a stored relation. Several queries with the same
 relation name in their heads all contribute rows.
 
 A variable read with `option` is written `(option ?due)` in the head
-too. Written bare there, the query does not compile.
+too, and one gathered with `distinct` is written `(distinct ?tags)`
+there. Written bare in the head, the query does not compile.
 
 ## assert: state facts, or a rule that states them
 
@@ -144,7 +145,9 @@ its `:description`.
 
 ## Commands
 
-A command is a claim whose subject is `:invoke!`, in `:control`:
+A command is nothing new: it is a claim that rules read, on whatever
+subject suits it. `:invoke!` is an entity every space has, for a command
+that is not about one entity in particular:
 
 ```clj
 ; Create a todo.
@@ -152,7 +155,10 @@ A command is a claim whose subject is `:invoke!`, in `:control`:
   {:the :app.todo/create :cardinality :many :in :control})
 ```
 
-To invoke it, assert it. The fact is not kept; it only triggers rules:
+A command usually goes `:in :control`, so that its facts are not kept
+and only trigger rules. Nothing requires it.
+
+To invoke it, assert it:
 
 ```clj
 (:invoke! :todo/create {:title "Buy milk"})
@@ -171,7 +177,8 @@ To invoke it, assert it. The fact is not kept; it only triggers rules:
 Invoking it twice with the same title derives the same `?todo`, so there
 is still one todo.
 
-Every invocation is also scheduled as a **task**:
+What is special about `:invoke!` is one rule of the standard library:
+every fact asserted on it is also scheduled as a **task**:
 
 ```clj
 (?task :perform! {:todo/create {:title "Buy milk"}})

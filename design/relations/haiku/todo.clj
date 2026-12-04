@@ -59,7 +59,7 @@
 
 ; A todo as one record, with all its tags. The due date is left out when
 ; there is none.
-(query (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags ?tags})
+(query (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags (distinct ?tags)})
   (?todo :todo/title ?title
          :todo/status ?status
          :todo/due (option ?due)
