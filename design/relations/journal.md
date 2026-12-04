@@ -294,3 +294,29 @@ maintainer's answers:
 `:in`, `:invoke!` and `:perform!` are the runtime's, and a library's
 relations and definition attributes carry a namespace. Not decided:
 whether a rule is named in its head; K4 tests it untold.
+
+## 2026-12-04, Describing: a rule is named by an attribute
+
+**Asked.** Which reading the maintainer intended for a rule named in its
+head: the name labels the rule, or the name is a relation a fact is
+stored under.
+
+**Learned.** K4 (`rounds/k04.md`): shown three rules and told nothing,
+0 of 5 readers of the head form read it as the first reading, and 5 of 5
+readers of `:name` read their rules as meant. The maintainer intended
+the first reading, and of the head form: "that is the problem with a
+form, we should really drop it." He had found it unintuitive himself.
+
+Also from him: `entity/from` turns a value into an entity, which gives a
+query about a plain value (a tag) an entity for its subject. It does not
+turn the text of a URL capture into the entity that text names; that is
+still open.
+
+**Decided.** A rule is named with `:name`, an attribute on its
+definition. The head form is dropped (maintainer, on K3 and K4). A
+query's subject stays an entity; `entity/from` makes one from a value.
+
+`haiku/guide.md` is rewritten to today's decisions: `:name`, `option` in
+heads, `distinct`, the runtime's un-namespaced names, an optional member
+of a payload, markup that leaves out an element with no value, and the
+palette removed.

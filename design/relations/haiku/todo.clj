@@ -22,14 +22,6 @@
   (:invoke! ?name ?payload)
   ({?name ?payload} entity/from ?task))
 
-; Words the command palette knows a command by.
-(claim (entity :palette/verb text)
-  {:the :tonk.palette/verb :cardinality :many})
-
-; The grammatical slot each member of a command's payload fills.
-(claim (entity :palette/role {keyword [:object :goal :source]})
-  {:the :tonk.palette/role :cardinality :one})
-
 ; The path a page answers.
 (claim (entity :route/path text)
   {:the :tonk.route/path :cardinality :one})
@@ -65,11 +57,13 @@
 
 ; ---- Queries ----
 
-; A todo as one record. The due date is left out when there is none.
-(query (?todo :todo/card {:title ?title :status ?status :due ?due})
+; A todo as one record, with all its tags. The due date is left out when
+; there is none.
+(query (?todo :todo/card {:title ?title :status ?status :due (option ?due) :tags ?tags})
   (?todo :todo/title ?title
          :todo/status ?status
-         :todo/due (option ?due)))
+         :todo/due (option ?due)
+         :todo/tag (distinct ?tags)))
 
 ; The todos still to do.
 (query (?todo :todo/open {:title ?title})
@@ -93,25 +87,20 @@
 (claim (:invoke! :todo/create {:list entity       ; The list it goes on.
                                :title text        ; What has to be done.
                                :position text})   ; Where in the list.
-  :palette/verb ["add" "new todo"]
-  :palette/role {:title :object :list :goal}
   {:the :app.todo/create :cardinality :many :in :control})
 
-; The todo is derived from the task, so performing the same task again
-; makes the same todo and changes nothing.
+; Makes a new todo and puts it on the list. The todo is derived from the
+; task, so performing the same task again makes the same todo.
 (assert* [(?todo :todo/title ?title :todo/status :todo)
           (?list :list/item {?position ?todo})
           (?task :command/status :done)]
   :name :todo/add
-  :description "Makes a new todo and puts it on the list"
 
   (?task :perform! {:todo/create {:list ?list :title ?title :position ?position}})
   ({:todo ?task} entity/from ?todo))
 
 ; Mark a todo done.
 (claim (:invoke! :todo/complete {:todo entity})   ; The todo.
-  :palette/verb ["done" "complete"]
-  :palette/role {:todo :object}
   {:the :app.todo/complete :cardinality :many :in :control})
 
 ; No receipt is wanted, so the rule reads the invocation itself.
@@ -123,8 +112,6 @@
 ; Rename a todo.
 (claim (:invoke! :todo/rename {:todo entity       ; The todo.
                                :title text})      ; Its new title.
-  :palette/verb ["rename" "retitle"]
-  :palette/role {:todo :object :title :goal}
   {:the :app.todo/rename :cardinality :many :in :control})
 
 (assert* [(?todo :todo/title ?title)
@@ -132,21 +119,6 @@
   :name :todo/retitle
 
   (?task :perform! {:todo/rename {:todo ?todo :title ?title}}))
-
-
-; ---- What the palette offers, and where ----
-
-; On a todo's page: rename and complete, with the todo already known.
-(query (?site :palette/offer {:todo/rename {:todo ?todo}})
-  (?site :site/param {:todo ?todo}))
-
-(query (?site :palette/offer {:todo/complete {:todo ?todo}})
-  (?site :site/param {:todo ?todo})
-  (?todo :todo/status :todo))
-
-; On a list's page: add, with the list already known.
-(query (?site :palette/offer {:todo/create {:list ?list}})
-  (?site :site/param {:list ?list}))
 
 
 ; ---- Pages ----

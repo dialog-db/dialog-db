@@ -1,4 +1,4 @@
-# The notation (draft guide, round 2)
+# The notation (draft guide, round 3)
 
 Everything in a space is a **fact**: `(subject :relation value)`.
 
@@ -6,8 +6,10 @@ Everything in a space is a **fact**: `(subject :relation value)`.
 (todo:1 :todo/title "Buy milk")
 ```
 
-Variables start with `?`. `_` matches anything. `;` starts a comment. The
-comment above a form is its description.
+Variables start with `?`. `_` matches anything. `;` starts a comment.
+
+Names with no namespace (`:name`, `:the`, `:invoke!`) belong to the
+runtime. Everything a library defines has one (`:todo/title`).
 
 ## claim: declare a relation that is stored
 
@@ -26,9 +28,10 @@ comment above a form is its description.
   trigger rules and are not kept.
 
 Value types: `text`, `entity`, `boolean`, `natural`, `float`, `keyword`,
-an enum `[:todo :done]`, a record `{:title text :due text}`, a list
-`(list text)`, and a keyed collection `{position entity}` (one entry per
-key; `:cardinality` then applies per key).
+an enum `[:todo :done]`, a record `{:title text :due (option text)}` (a
+member typed `(option …)` may be left out), a list `(list text)`, and a
+keyed collection `{text entity}` (one entry per key; `:cardinality` then
+applies per key).
 
 ## Reading facts
 
@@ -38,8 +41,8 @@ A premise reads facts. Several relations of one subject go in one form:
 (?todo :todo/title ?title :todo/status ?status)
 ```
 
-A value that may be missing is read with `option`. The row still matches
-when it is absent:
+`option` reads a value that may be missing. The row still matches when
+it is absent, and the variable then has no value:
 
 ```clj
 (?todo :todo/due (option ?due))
@@ -48,24 +51,37 @@ when it is absent:
 A record is read by naming the members you want:
 
 ```clj
-(?todo :todo/item {:title ?title})
+(?todo :todo/card {:title ?title})
 ```
+
+A relation with many values gives one row per value. `distinct` gathers
+them into one set instead, in a query:
+
+```clj
+(?todo :todo/tag (distinct ?tags))
+```
+
+`({…} entity/from ?e)` gives the entity derived from the record. The
+same record always gives the same entity.
 
 ## query: name a relation that is computed
 
 ```clj
-; A todo with its title and status.
-(query (?todo :todo/item {:title ?title :status ?status})
-  (?todo :todo/title ?title :todo/status ?status))
+; A todo with its title, its due date if it has one, and all its tags.
+(query (?todo :todo/card {:title ?title :due (option ?due) :tags ?tags})
+  (?todo :todo/title ?title
+         :todo/due (option ?due)
+         :todo/tag (distinct ?tags)))
 ```
 
-The head `(?todo :todo/item {...})` is what the query answers. The forms
-after it are premises; all must hold. A query stores nothing, and a
-premise reads it exactly as it reads a stored relation. Several queries
-with the same relation name in their heads all contribute rows.
+The head `(?todo :todo/card {...})` is what the query answers. The forms
+after it are premises; all must hold. The definition is stored; the rows
+it answers are computed, not written as facts. A premise reads a query
+exactly as it reads a stored relation. Several queries with the same
+relation name in their heads all contribute rows.
 
-`option` is written only in a premise. A record member whose variable
-has no value is left out of the record.
+A variable read with `option` is written `(option ?due)` in the head
+too. Written bare there, the query does not compile.
 
 ## assert: state facts, or a rule that states them
 
@@ -79,14 +95,12 @@ With nothing after the head it is plain data:
 With premises after the head it is a rule. The head is what gets
 asserted; every form after it in parentheses is a premise, a condition
 that is read and never asserted. Whenever all the premises hold, the
-head is asserted:
+head is asserted. If a premise has no match, nothing is asserted:
 
 ```clj
 (assert (?todo :todo/archived true)
   (?todo :todo/status :done))
 ```
-
-This reads: a todo whose status is done is archived.
 
 `assert*` is the same with several heads, in a list. Use it when the
 facts are about more than one subject:
@@ -98,24 +112,27 @@ facts are about more than one subject:
   (?list :list/item {_ ?todo}))
 ```
 
-A premise may read a stored relation or a query, in the same way.
+An optional variable is `(option ?x)` in a head as well. When it has no
+value, that one relation is not asserted and the rest of the head is:
 
-`({…} entity/from ?e)` is a premise that gives the entity derived from
-the record. The same record always gives the same entity, so a rule that
-runs twice on the same input names the same entity and adds nothing.
+```clj
+(assert (?copy :todo/title ?title :todo/due (option ?due))
+  (?todo :todo/title ?title :todo/due (option ?due))
+  ({:copy-of ?todo} entity/from ?copy))
+```
 
 ## Attributes on a definition
 
 Pairs of a keyword and a value written right after the head of any
-definition (`claim`, `query`, `assert`, `assert*`) are facts about that
-definition: its name, a description, how a tool should present it. They
-are not conditions and not part of what it means. Premises are always in
-parentheses; attributes never are.
+definition are facts about that definition, not conditions and not part
+of what it means. Premises are always in parentheses; attributes never
+are. `:name` names a rule; names are unique. The comment above a form is
+its `:description`.
 
 ```clj
+; A finished todo is archived.
 (assert (?todo :todo/archived true)
   :name :todo/archive-done
-  :description "A finished todo is archived"
 
   (?todo :todo/status :done))
 ```
@@ -126,67 +143,45 @@ A command is a claim whose subject is `:invoke!`, in `:control`:
 
 ```clj
 ; Create a todo.
-(claim (:invoke! :todo/create {:title text})
-  :palette/verb ["add" "new todo"]
-  :palette/role {:title :object}
+(claim (:invoke! :todo/create {:title text :due (option text)})
   {:the :app.todo/create :cardinality :many :in :control})
 ```
 
-- `:palette/verb`: the words the command palette knows it by.
-- `:palette/role`: the slot each member fills in a typed sentence:
-  `:object` (the thing acted on), `:goal` (to what), `:source` (from
-  what).
-- Every command a page or the palette can invoke has a claim like this.
-
-To invoke it, assert it. Because it is `:in :control` the fact is not
-kept; it only triggers rules:
+To invoke it, assert it. The fact is not kept; it only triggers rules:
 
 ```clj
 (:invoke! :todo/create {:title "Buy milk"})
 ```
 
-A rule gives the command its effect by reading the invocation:
+`:invoke!` says a command was invoked. A rule gives it its effect:
 
 ```clj
-(assert (?todo :todo/title ?title :todo/status :todo)
+(assert (?todo :todo/title ?title :todo/status :todo :todo/due (option ?due))
   :name :todo/add
-  :description "Makes a new todo"
 
-  (:invoke! :todo/create {:title ?title})
+  (:invoke! :todo/create {:title ?title :due (option ?due)})
   ({:title ?title} entity/from ?todo))
 ```
 
 Invoking it twice with the same title derives the same `?todo`, so there
 is still one todo.
 
-When something has to report back, read the **task** instead. The
-standard library turns every invocation into one:
+Every invocation is also scheduled as a **task**:
 
 ```clj
 (?task :perform! {:todo/create {:title "Buy milk"}})
 ```
 
-`?task` is an entity derived from the command's name and its payload, so
-the same invocation is always the same task. `:perform!` and
-`:command/status` are `:in :control` too. A rule writes a receipt on the
-task, and whoever invoked the command reads it there:
+`?task` is an entity derived from the command's name and its payload.
+Read `:perform!` only when the rule has to report how the command ended;
+it then writes `:command/status` on the task. Both are transient.
 
 ```clj
 (assert* [(?todo :todo/status :done)
           (?task :command/status :done)]
-  :name :todo/complete
+  :name :todo/finish
 
   (?task :perform! {:todo/complete {:todo ?todo}}))
-```
-
-An **offer** tells the palette on which pages a command can run and what
-is already known there. It is a query. Its subject is the page's site;
-its value is the command's name with the part of the payload that is
-known. The palette asks for the rest:
-
-```clj
-(query (?site :palette/offer {:todo/complete {:todo ?todo}})
-  (?site :site/param {:todo ?todo}))
 ```
 
 ## Pages
@@ -199,19 +194,21 @@ view whose `:html/render` is markup:
 (query (?site :todo/page ?view)
   :route/path "/todos/{todo}"
   (?site :site/param {:todo ?todo})
-  (?todo :todo/title ?title :todo/status ?status)
+  (?todo :todo/title ?title :todo/due (option ?due))
   (?view :html/render
     [:article
       [:h1 ?title]
-      [:p ?status]
+      [:p "Due " ?due]
       [:button {:onclick (:invoke! :todo/complete {:todo ?todo})} "Done"]]))
 ```
 
-- `{todo}` in the path captures a part of the URL. It is read with
+- `{todo}` in the path captures a part of the URL, read with
   `(?site :site/param {:todo ?todo})`.
 - Markup is `[:tag {attributes} children…]`.
 - An event attribute such as `:onclick` holds the fact to assert when the
   event fires.
+- An element that uses an optional variable with no value is left out:
+  a todo with no due date gets no `[:p "Due " …]`.
 - `(... X)` repeats `X` once per row the premises match:
 
 ```clj
