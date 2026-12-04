@@ -77,6 +77,10 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   **Designing.** Per-level changes from a nested fold, a
   renderer-neutral mount layer of key-path edits, and appliers per
   target, decided 2026-11-30; the [plan](views/plan.md) is unbuilt.
+- [A concept and a query are two ways to name a group of attributes](relations.md):
+  **Describing.** The maintainer's proposal to drop concepts for declared
+  attributes, queries, `deduce` and `assert`; the sketches are kept as
+  given, and nothing is decided.
 - [A definition lives only in the analyzer that read it](stored-definitions.md):
   **Designing.** A concept, query, view or macro written in the notation
   is a `definition:` made of its canonical form, a `source:` holding what
