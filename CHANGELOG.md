@@ -16,6 +16,8 @@ says how to cut a release.
 
 ### The labelling that names a rule's variables is public
 
+[#961](https://github.com/dialog-db/dialog-db/pull/961).
+
 A rule's identity names its variables apart from their spelling, by
 colour refinement and individualisation. That labelling is now public
 over a caller's own atoms, so another crate can give its own forms an
