@@ -66,6 +66,7 @@ type.
   whose key does not parse stays in the tree as it was written, travels
   with pulls and merges, and reads on a release that knows its type. An
   older release still fails on it as before.
+
 ### The labelling that names a rule's variables is public
 
 [#961](https://github.com/dialog-db/dialog-db/pull/961).
