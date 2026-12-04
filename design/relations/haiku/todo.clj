@@ -16,11 +16,11 @@
 
 ; Every invocation becomes a task. The task is an entity derived from the
 ; command's name and its payload, so the same invocation is the same task.
-(assert
-  :db/name :perform-invocation
-  [(?task :perform! {?name ?payload})]
+(assert (?task :perform! {?name ?payload})
+  :name :command/perform
+
   (:invoke! ?name ?payload)
-  (?task entity/from {?name ?payload}))
+  ({?name ?payload} entity/from ?task))
 
 ; Words the command palette knows a command by.
 (claim (entity :palette/verb text)
@@ -99,14 +99,14 @@
 
 ; The todo is derived from the task, so performing the same task again
 ; makes the same todo and changes nothing.
-(assert
-  :db/name :create-todo
-  [(?todo :todo/title ?title)
-   (?todo :todo/status :todo)
-   (?list :list/item {?position ?todo})
-   (?task :command/status :done)]
+(assert* [(?todo :todo/title ?title :todo/status :todo)
+          (?list :list/item {?position ?todo})
+          (?task :command/status :done)]
+  :name :todo/add
+  :description "Makes a new todo and puts it on the list"
+
   (?task :perform! {:todo/create {:list ?list :title ?title :position ?position}})
-  (?todo entity/from {:todo ?task}))
+  ({:todo ?task} entity/from ?todo))
 
 ; Mark a todo done.
 (claim (:invoke! :todo/complete {:todo entity})   ; The todo.
@@ -114,11 +114,11 @@
   :palette/role {:todo :object}
   {:the :app.todo/complete :cardinality :many :in :control})
 
-(assert
-  :db/name :complete-todo
-  [(?todo :todo/status :done)
-   (?task :command/status :done)]
-  (?task :perform! {:todo/complete {:todo ?todo}}))
+; No receipt is wanted, so the rule reads the invocation itself.
+(assert (?todo :todo/status :done)
+  :name :todo/mark-done
+
+  (:invoke! :todo/complete {:todo ?todo}))
 
 ; Rename a todo.
 (claim (:invoke! :todo/rename {:todo entity       ; The todo.
@@ -127,10 +127,10 @@
   :palette/role {:todo :object :title :goal}
   {:the :app.todo/rename :cardinality :many :in :control})
 
-(assert
-  :db/name :rename-todo
-  [(?todo :todo/title ?title)
-   (?task :command/status :done)]
+(assert* [(?todo :todo/title ?title)
+          (?task :command/status :done)]
+  :name :todo/retitle
+
   (?task :perform! {:todo/rename {:todo ?todo :title ?title}}))
 
 
@@ -178,7 +178,7 @@
 
 ; ---- Data to start with ----
 
-(assert [(list:home :list/name "Home")])
+(assert (list:home :list/name "Home"))
 
-(assert [(:invoke! :todo/create {:list list:home :title "Buy milk" :position "a"})
-         (:invoke! :todo/create {:list list:home :title "Call the plumber" :position "b"})])
+(assert (:invoke! :todo/create {:list list:home :title "Buy milk" :position "a"}))
+(assert (:invoke! :todo/create {:list list:home :title "Call the plumber" :position "b"}))
