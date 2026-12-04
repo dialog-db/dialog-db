@@ -480,3 +480,36 @@ premises…)` beside `assert`, and a `(retract …)` head allowed in the
 list of `assert*`. Retracting a fact that is `:in :control` does
 nothing, since it is not kept; retracting one that is stored removes
 it.
+
+## 2026-12-04, Describing: several definitions of one query; a query in a rule's premises
+
+**Asked** (maintainer). Whether several queries of one name conjoin or
+are alternatives, his leaning being that they conjoin, and if so what
+happens to two concurrent views. And whether a rule's premises may read
+a query.
+
+**Learned.** The guide says today "several queries with the same
+relation name in their heads all contribute rows", which is the
+alternative reading; nobody decided it. The notation branch at
+`7aea9d73` keeps a query under its signature and lets a later
+definition of the same signature supersede the earlier (commit title;
+the behaviour was not run here).
+
+**Proposed** by the supervising session, an opinion, not decided:
+
+1. Definitions of one name conjoin: they are joined on the subject and
+   on any member both give, and each adds its own members to the record.
+2. A read joins only the definitions that give a member it names, so a
+   definition added elsewhere never takes rows away from a reader who
+   did not ask for its members.
+3. Two definitions that give the same members are not joined, which
+   would answer only where they agree. The later supersedes the earlier,
+   as on the branch, and the compiler says so.
+4. Alternatives are written inside one definition, with an `or` premise.
+5. Two views at once are two names, or one keyed member
+   (`{keyword entity}`), and the host follows the definition a route
+   matched, not the name.
+6. A rule's premises may read a query. A rule whose head feeds a
+   gathering (`distinct`, a count) that it reads is refused.
+
+**Open.** All six, with the maintainer.
