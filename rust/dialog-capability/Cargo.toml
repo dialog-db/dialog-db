@@ -14,6 +14,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 
 [dependencies]
 base58 = { workspace = true }
+bijoux = { workspace = true }
 convert_case = { workspace = true }
 dialog-common = { workspace = true }
 dialog-macros = { workspace = true }
@@ -33,6 +34,10 @@ signature = { workspace = true }
 dialog-varsig = { workspace = true }
 url = { workspace = true }
 
+
+[features]
+# Reads one format level more than the release mints, for dependents' tests.
+test-features = []
 
 [dev-dependencies]
 dialog-common = { workspace = true, features = ["helpers"] }

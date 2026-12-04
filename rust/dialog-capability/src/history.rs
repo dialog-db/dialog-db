@@ -42,4 +42,27 @@ pub enum HistoryError {
     /// was missing from the local history.
     #[error("Incomplete history: {0}")]
     IncompleteHistory(String),
+
+    /// A head is at a format level past what this release reads: a newer
+    /// release wrote its tree in a format this one would misread, so it
+    /// is not taken. Upgrading dialog reads it.
+    #[error(
+        "This head needs format level {level}, and this release reads up to level {reads_up_to}; upgrade dialog to read it"
+    )]
+    NewerFormat {
+        /// The head's format level.
+        level: u64,
+        /// The highest level this release reads.
+        reads_up_to: u64,
+    },
+
+    /// A head carries a critical format field this release does not know,
+    /// so it cannot tell what its tree needs.
+    #[error(
+        "This head carries the critical format field {code:#x}, which this release does not know; upgrade dialog to read it"
+    )]
+    UnknownField {
+        /// The field's code.
+        code: u64,
+    },
 }

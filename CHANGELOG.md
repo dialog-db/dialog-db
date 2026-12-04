@@ -14,6 +14,80 @@ says how to cut a release.
 
 ## Unreleased
 
+### A head states its format level, and a head at a level this release does not read is refused by its level
+
+A branch head (`Revision`) carries format fields, `Revision::format`:
+`code, length, value` integers, as a search-tree node's manifest
+carries its tree's settings. The one field is the format level, a
+number a reader compares against the highest level it reads. A release
+refuses a head at a higher level, or one carrying an odd field code it
+does not know, wherever it takes a head minted elsewhere: a pull
+(adopting, fast-forwarding or merging), observing a remote, and
+creating a branch at a revision. A push onto a remote verifies the
+remote's head through the same check (`Revision::verify`) before it
+acts on it. A branch whose head in local storage is at such a level, as
+a newer release writing the same storage leaves it, is refused when it
+is opened or refreshed, a commit does not build on such a head however
+its handle came to hold it, and a race merge that re-reads the head
+refuses it the same way: `Revision::readable`, the format check without
+the signature, which `verify` also runs.
+This release mints and reads level 0, which is what 0.5.0 wrote, so
+every head it mints carries no fields and is byte for byte what 0.5.0
+minted. A later release that writes what this one would misread mints a
+higher level, and this release then stops at its heads with a reason
+instead of reading them in part.
+
+What this changes for you:
+
+- New: `Revision::format` (`Fields`, empty for every head this release
+  mints), `Fields::level`, `READS_UP_TO` and `MINTS` (both 0). Building a
+  `Revision` by struct literal needs the new field; `Revision::new`,
+  `advance` and `merge` set it.
+- Changed: `Revision::advance` and `Revision::merge` return
+  `Result<Revision, HistoryError>`. Minting over a head this release does
+  not read (on either side of a merge) is refused with the error reading
+  it gives, instead of minting as if the head carried no fields; a pull
+  or commit that would do so is refused with it.
+- New: `Revision::readable()`. Opening a branch (`Branch::open`),
+  `Branch::refresh`, and a commit refuse an unreadable head with
+  `ResolveError::NewerFormat { level, reads_up_to }`,
+  `ResolveError::UnknownField { code }` or `ResolveError::MalformedHead`
+  (a commit with `CommitError::Resolve(..)` carrying it), and leave the
+  head as it was.
+- New errors: `HistoryError::NewerFormat { level, reads_up_to }` and
+  `HistoryError::UnknownField { code }`, carried as the
+  `DialogCorpusError` variants of the same names (so a pull refuses with
+  `PullError::Fact(DialogCorpusError::NewerFormat { .. })`, observing a
+  remote with `ObserveRemoteBranchError::Fact(..)`). Fields that are not
+  canonical are refused as `HistoryError::InvalidReference`. Creating a
+  branch at such a revision is refused with `BranchError::Refused`,
+  reason "the revision is in a newer format than this release reads".
+  Matching these enums exhaustively needs the new arms.
+- A head is at the level of the head it was minted on, or the level the
+  release mints if that is higher, and a merge is at the higher of its
+  two sides. An unknown even field is read past and not carried. The
+  fields are covered by the head's signature when there are any, so
+  stripping, raising or lowering the level after signing fails
+  verification.
+- A head read back from a stack layer's in-tree revision record is at
+  level 0: the record does not carry the fields.
+
+Why: a newer release that writes something this one would misread needs
+a way to stop it before it reads, without rewriting stored trees. The
+level is a number compared, not a field recognized: the search tree's
+manifest shows a known field read whatever its value is a silent
+misreading, and names that only accumulate cannot say which releases
+read them.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and nothing this release writes differs from
+  what 0.5.0 wrote: a head at level 0 serializes and signs as 0.5.0's
+  heads do, so 0.5.0 and this release sync as before.
+- 0.5.0 reads a head carrying fields as a head with a bad signature
+  (`InvalidSignature`), since the fields are signed and 0.5.0 does not
+  know them; this release refuses it by its level.
+
 ## 0.5.0 (2026-11-19)
 
 ### A subscription's poll costs the entities it touched, not its whole answer

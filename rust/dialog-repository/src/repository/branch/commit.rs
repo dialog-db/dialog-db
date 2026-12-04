@@ -328,6 +328,7 @@ where
                 {
                     attempts += 1;
                     branch.revision.resolve().perform(env).await?;
+                    super::readable(&branch.revision)?;
                 }
                 done => return done,
             }
@@ -384,6 +385,7 @@ where
                 && (newer.issuer == issuer || writer.adopted() == Some(newer.version()))
             {
                 branch.revision.resolve().perform(env).await?;
+                super::readable(&branch.revision)?;
             }
         }
 
@@ -393,7 +395,9 @@ where
         // publish fail with `VersionMismatch` rather than silently overwriting
         // it — the caller refreshes and retries. See `Cell::checkpoint`. The
         // revision built on and the version CAS'd against are one read of
-        // the cell, so they name the same head.
+        // the cell, so they name the same head. A head this release
+        // cannot read is not built on, however this handle came to hold it.
+        super::readable(&branch.revision)?;
         let pinned = branch.revision.edition();
         let base_version = pinned.as_ref().map(|edition| edition.version.clone());
         let head = branch.revision.checkpoint_at(base_version.clone());
@@ -446,6 +450,7 @@ where
             // refreshes and retries against the fresh snapshot.
             Outcome::Unchanged(base) => {
                 branch.revision.resolve().perform(env).await?;
+                super::readable(&branch.revision)?;
                 let actual = branch.revision.edition().map(|edition| edition.version);
                 if actual != base_version {
                     return Err(PublishError::VersionMismatch {
@@ -972,7 +977,9 @@ where
             ),
         };
         let mut revision = match base_revision {
-            Some(base) => base.advance(starting_tree, line_entity.clone(), issuer),
+            Some(base) => base
+                .advance(starting_tree, line_entity.clone(), issuer)
+                .map_err(DialogCorpusError::from)?,
             None => Revision::new(starting_tree, line_entity.clone(), issuer),
         };
         debug_assert_eq!(revision.version(), version);

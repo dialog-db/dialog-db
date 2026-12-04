@@ -95,6 +95,27 @@ pub enum DialogCorpusError {
     #[error("Invalid revision signature: {0}")]
     InvalidSignature(String),
 
+    /// A head is at a format level past what this release reads, so its
+    /// tree is not read (see `Revision::format`)
+    #[error(
+        "This head needs format level {level}, and this release reads up to level {reads_up_to}; upgrade dialog to read it"
+    )]
+    NewerFormat {
+        /// The head's format level.
+        level: u64,
+        /// The highest level this release reads.
+        reads_up_to: u64,
+    },
+
+    /// A head carries a critical format field this release does not know
+    #[error(
+        "This head carries the critical format field {code:#x}, which this release does not know; upgrade dialog to read it"
+    )]
+    UnknownField {
+        /// The field's code.
+        code: u64,
+    },
+
     /// Causal ordering could not be determined because claims for the given
     /// version have not been replicated yet
     #[error("Incomplete history: missing claims for version {0}")]

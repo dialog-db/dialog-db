@@ -16,6 +16,7 @@
 
 use super::{Mode, Peer};
 use core::fmt::Display;
+use dialog_capability::history::HistoryError;
 use dialog_capability::{Capability, Fork, Policy, Provider, Subject};
 use dialog_common::Blake3Hash;
 use dialog_common::{ConditionalSend, ConditionalSync};
@@ -155,12 +156,22 @@ where
             // A branch points only at a revision whose signature holds and
             // whose tree this repository has: anything else points at
             // content nobody vouches for, or at nothing.
-            if revision.verify().is_err() {
-                return Err(BranchError::Refused {
-                    name,
-                    operation: "created",
-                    reason: "the revision's signature does not hold",
-                });
+            match revision.verify() {
+                Ok(()) => {}
+                Err(HistoryError::NewerFormat { .. } | HistoryError::UnknownField { .. }) => {
+                    return Err(BranchError::Refused {
+                        name,
+                        operation: "created",
+                        reason: "the revision is in a newer format than this release reads",
+                    });
+                }
+                Err(_) => {
+                    return Err(BranchError::Refused {
+                        name,
+                        operation: "created",
+                        reason: "the revision's signature does not hold",
+                    });
+                }
             }
             // The all-zero root is what releases before the tagged node
             // layout wrote for an empty tree; it names no node, and reads
@@ -991,6 +1002,44 @@ mod tests {
             .await;
         assert!(created.is_err(), "a tampered revision was pointed at");
         assert_eq!(head(&operator, &did, "forged").await?, None);
+        Ok(())
+    }
+
+    /// A branch is not created at a revision at a format level past what
+    /// this release reads, and it says so rather than calling the
+    /// signature bad.
+    #[dialog_common::test]
+    async fn it_refuses_to_create_at_a_revision_in_a_newer_format() -> anyhow::Result<()> {
+        use dialog_capability::identity::{Fields, READS_UP_TO};
+        use dialog_effects::authority::Attest;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let did = repo.did();
+        let mut required = commit(&operator, &did, "main").await?;
+        required.format = Fields::at_level(READS_UP_TO + 1);
+        required.signature = Attest::new(required.payload()).perform(&operator).await?;
+
+        let created = Subject::from(did.clone())
+            .writer()
+            .branches()
+            .branch("required")
+            .create()
+            .revision(required)
+            .perform(&operator)
+            .await;
+        assert!(
+            matches!(
+                &created,
+                Err(BranchError::Refused {
+                    operation: "created",
+                    reason: "the revision is in a newer format than this release reads",
+                    ..
+                })
+            ),
+            "{created:?}"
+        );
+        assert_eq!(head(&operator, &did, "required").await?, None);
         Ok(())
     }
 

@@ -9,11 +9,11 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::ArchiveDelta;
-use dialog_corpus::Entity;
 use dialog_corpus::FromKey as _;
 use dialog_corpus::history::{Context, History as _, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::{DialogCorpusError, Entity};
 use dialog_effects::archive::prelude::CatalogScope;
 use dialog_effects::authority::{Attest, Identify, OperatorExt};
 use dialog_effects::blob::Read as BlobRead;
@@ -1149,12 +1149,14 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     crate::branch_of(branch.of(), authority.profile(), branch.name());
                 // Mint at the merged tree as it stands; the root is
                 // finalized once the merge's own record is in the tree.
-                let mut revision = local.merge(
-                    &upstream_revision,
-                    merged_tree.clone(),
-                    branch_entity.clone(),
-                    authority.did(),
-                );
+                let mut revision = local
+                    .merge(
+                        &upstream_revision,
+                        merged_tree.clone(),
+                        branch_entity.clone(),
+                        authority.did(),
+                    )
+                    .map_err(DialogCorpusError::from)?;
                 let mut record = RevisionRecord::create(
                     &revision,
                     authority.profile(),
@@ -1324,12 +1326,14 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     crate::branch_of(branch.of(), authority.profile(), branch.name());
                 // Mint at the merged tree as it stands; the root is
                 // finalized once the merge's own record is in the tree.
-                let mut revision = local.merge(
-                    &upstream_revision,
-                    merged_tree.clone(),
-                    branch_entity.clone(),
-                    authority.did(),
-                );
+                let mut revision = local
+                    .merge(
+                        &upstream_revision,
+                        merged_tree.clone(),
+                        branch_entity.clone(),
+                        authority.did(),
+                    )
+                    .map_err(DialogCorpusError::from)?;
                 let mut record = RevisionRecord::create(
                     &revision,
                     authority.profile(),
@@ -1512,23 +1516,23 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 // finalized once the merge's own record is in the tree.
                 let (mut revision, parents) = match &local {
                     Some(local) => (
-                        local.merge(
-                            &upstream_revision,
-                            merged_tree.clone(),
-                            branch_entity.clone(),
-                            authority.did(),
-                        ),
+                        local
+                            .merge(
+                                &upstream_revision,
+                                merged_tree.clone(),
+                                branch_entity.clone(),
+                                authority.did(),
+                            )
+                            .map_err(DialogCorpusError::from)?,
                         vec![local.version(), upstream_revision.version()],
                     ),
                     // No head of our own, and an upstream head laid out
                     // the earlier way: the head minted over its rewrite
                     // descends from it alone.
                     None => (
-                        upstream_revision.advance(
-                            merged_tree.clone(),
-                            branch_entity.clone(),
-                            authority.did(),
-                        ),
+                        upstream_revision
+                            .advance(merged_tree.clone(), branch_entity.clone(), authority.did())
+                            .map_err(DialogCorpusError::from)?,
                         vec![upstream_revision.version()],
                     ),
                 };
@@ -3698,6 +3702,8 @@ mod history_tests {
     /// signature — and the pull refuses it.
     #[dialog_common::test]
     async fn it_refuses_to_pull_a_forged_head() -> Result<()> {
+        use dialog_capability::identity::Fields;
+
         use crate::{Revision, TreeReference};
         use dialog_corpus::DialogCorpusError;
         use dialog_corpus::history::Edition;
@@ -3717,6 +3723,7 @@ mod history_tests {
             context: None,
             region: false,
             count: None,
+            format: Fields::default(),
             signature: Vec::new(),
         };
         evil.reset(forged).perform(&operator).await?;
