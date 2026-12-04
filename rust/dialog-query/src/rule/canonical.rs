@@ -1141,4 +1141,65 @@ mod tests {
             "the body binds the head under the bundle's name"
         );
     }
+
+    /// A premise whose concept has a field named `a.0` beside a field `a`
+    /// holding a list: the leaf's address and the list's first item's
+    /// address are spelled alike, `a.0`.
+    fn listed_beside_dotted(first: &str, second: &str, dotted: &str) -> DeductiveRule {
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+            "deduce": { "with": { "out": { "the": "test/out", "as": "text:" } } },
+            "when": [
+                {
+                    "assert": { "with": {
+                        "a": { "the": "test/a", "as": "composite:list" },
+                        "a.0": { "the": "test/a0", "as": "text:" }
+                    } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "a": { "match": { "list": [
+                            { "?": { "name": first } },
+                            { "?": { "name": second } }
+                        ] } },
+                        "a.0": { "?": { "name": dotted } }
+                    }
+                },
+                {
+                    "assert": { "with": { "n": { "the": "test/n", "as": "text:" } } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "n": { "?": { "name": second } }
+                    }
+                }
+            ],
+        }))
+        .expect("descriptor parses");
+        descriptor.compile().expect("rule compiles")
+    }
+
+    /// A rule whose premise names a field `a.0` beside a list under `a`
+    /// keeps the entity it had before the labelling ordered the colours
+    /// of slots under one key by colour. The concept's fields are re-keyed
+    /// `#0`, `#1` before the labelling reads them, so no rule's atom holds
+    /// two slots under one key. The entities are those computed on
+    /// `a48d84a2`, before that change.
+    #[dialog_common::test]
+    fn it_keeps_the_entity_of_a_rule_with_a_dotted_field_beside_a_list() {
+        let cases = [
+            (
+                listed_beside_dotted("out", "y", "y"),
+                "rule:AxMUyqNy7fP1e6ARBRM7wTiTkBnFhH3t3xKxqDHHorQQ",
+            ),
+            (
+                listed_beside_dotted("y", "out", "y"),
+                "rule:EG8SVTdtQ1xjapfb45t6vRuPW3tF5z2nhmoP9nX2eYkM",
+            ),
+            (
+                listed_beside_dotted("out", "y", "out"),
+                "rule:99NvGFqiwGvaHN5ks3kikZAmnnhVBQ5MhnqmkxQGiGzJ",
+            ),
+        ];
+        for (rule, entity) in &cases {
+            assert_eq!(rule.this().to_string(), *entity);
+        }
+    }
 }
