@@ -1,0 +1,110 @@
+This is a reading-comprehension exercise about a small notation for a
+database of facts. Everything you need is in this file. Do the lettered
+tasks at the end. Your final reply is just the lettered answers.
+
+## Facts
+
+A fact is `(subject :relation value)`:
+
+    (todo:1 :todo/title "Buy milk")
+
+Variables start with `?`. `_` matches anything.
+
+A relation is declared with `claim`. `:cardinality :one` means a new
+value replaces the old one; `:many` means values accumulate. `:in
+:control` means its facts are transient: they trigger rules and are not
+kept.
+
+    (claim (entity :todo/title text)        {:the :app.todo/title :cardinality :one})
+    (claim (entity :todo/status [:todo :done]) {:the :app.todo/status :cardinality :one})
+    (claim (entity :todo/due text)          {:the :app.todo/due :cardinality :one})
+    (claim (entity :todo/archived boolean)  {:the :app.todo/archived :cardinality :one})
+
+## Commands
+
+A command is a claim whose subject is `:invoke!`, in `:control`:
+
+    (claim (:invoke! :todo/create {:title text})
+      {:the :app.todo/create :cardinality :many :in :control})
+    (claim (:invoke! :todo/complete {:todo entity})
+      {:the :app.todo/complete :cardinality :many :in :control})
+    (claim (:invoke! :todo/rename {:todo entity :title text})
+      {:the :app.todo/rename :cardinality :many :in :control})
+    (claim (:invoke! :todo/postpone {:todo entity :until text})
+      {:the :app.todo/postpone :cardinality :many :in :control})
+
+Invoking a command is asserting it:
+
+    (:invoke! :todo/create {:title "Buy milk"})
+
+`:invoke!` says a command was invoked. Every invocation is also scheduled
+as a task:
+
+    (?task :perform! {:todo/create {:title "Buy milk"}})
+
+`?task` is an entity derived from the command's name and its payload.
+A rule that has to report how the command ended reads `:perform!` to get
+the task, and writes `(?task :command/status :done)` on it. `:perform!`
+and `:command/status` are transient too.
+
+`({…} entity/from ?e)` is a premise that gives the entity derived from
+the record. The same record always gives the same entity.
+
+## Rules
+
+A rule is written with `assert`. Its first form, the head, is
+`(subject :rule-name! {relation value …})`: the rule's name, and a record
+of the facts the rule asserts on the subject. The rule's name is not a
+relation that is stored. Every parenthesised form after the head is a
+premise: a condition that is read and never asserted.
+
+    (assert (?todo :todo/add! {:todo/title ?title :todo/status :todo})
+
+      (:invoke! :todo/create {:title ?title})
+      ({:title ?title} entity/from ?todo))
+
+This rule is named `:todo/add!`. It asserts `(?todo :todo/title ?title)`
+and `(?todo :todo/status :todo)`.
+
+When a rule asserts facts about more than one subject it is written with
+`assert*` and a list of heads, each under the rule's name:
+
+    (assert* [(?todo :todo/finish! {:todo/status :done})
+              (?task :todo/finish! {:command/status :done})]
+
+      (?task :perform! {:todo/complete {:todo ?todo}}))
+
+## Tasks
+
+The space holds the claims and commands above and the two rules shown
+in "Rules" (`:todo/add!` and `:todo/finish!`). It holds no todos yet.
+
+A. `(:invoke! :todo/create {:title "Milk"})` is asserted.
+   (1) List every fact that is kept afterwards.
+   (2) Is any fact kept or asserted whose relation is `:todo/add!`? Yes or no.
+   (3) What is the rule that made the todo called?
+
+B. Then `(:invoke! :todo/complete {:todo T})` is asserted, where T is
+   the todo from A.
+   (1) What facts about T are kept afterwards?
+   (2) What does the rule assert on the task, and is that kept?
+
+C. Write a rule called `:todo/retitle!`. When the command `:todo/rename` is
+   invoked, it sets that todo's title to the new title. It reports
+   nothing.
+
+D. Write a rule called `:todo/put-off!`. When the command `:todo/postpone` is
+   performed, it sets the todo's due date to `until`, sets its status to
+   `:todo`, and reports `:done` on the task.
+
+E. The space also has this rule:
+
+    (assert (?todo :todo/sweep! {:todo/archived true})
+
+      (?todo :todo/status :done))
+
+   Write the single premise another rule would use to find the todos
+   this rule has archived.
+
+F. How clear was the "Rules" section, from 1 (lost) to 5 (obvious)? What,
+   if anything, confused you? One or two sentences.
