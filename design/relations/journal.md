@@ -411,3 +411,24 @@ already reads, so a query's record and a command's payload read the
 same way. It is not a compile error in a premise; it is one only in a
 head, where a bare variable that a premise bound with `option` could
 have nothing to say.
+
+## 2026-12-04, Describing: a bare optional in a head fails, and the refusal says what to write
+
+**Asked.** Whether a head must repeat `(option ?x)`, given that in K5
+no reader wrote it untold, or whether a bare variable there should take
+its optionality from the premise.
+
+**Decided** (maintainer): "we should fail and compiler should explain
+what to do." A head that names bare a variable its premises bound with
+`option` or `distinct` does not compile, and the diagnostic gives the
+form to write. A draft of it, the supervising session's:
+
+    ?due may have no value: (?todo :todo/due (option ?due)) reads it
+    with `option`. Write `(option ?due)` in the head as well, and the
+    head leaves it out where there is none; or read it without
+    `option`, and only to-dos that have one match.
+
+Whether a diagnostic of this kind is enough for a reader who was not
+told is a hypothesis, not a fact: K5 shows only that the reader writes
+the bare form first. It would be confirmed by a round that gives
+readers the refusal and asks for the correction.
