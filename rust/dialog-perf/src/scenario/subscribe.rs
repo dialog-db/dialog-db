@@ -244,3 +244,116 @@ pub async fn pulled(size: usize) -> Result<Box<dyn Prepared>> {
         subscriptions,
     }))
 }
+
+/// The notebook every block of `subscribe-sequence` belongs to.
+fn notebook() -> dialog_corpus::Entity {
+    entity("notebook", 0)
+}
+
+/// The position of the `index`th block the notebook starts with. A
+/// position drops its trailing `0` digits, so each ends in another.
+fn position(index: usize) -> String {
+    format!("N{index:05}V")
+}
+
+/// The notebook's entry at `position`, naming the block of that name.
+fn block(position: &str) -> Fact {
+    let block: dialog_corpus::Entity = format!("id:block-{position}")
+        .parse()
+        .expect("a position spells an entity");
+    fact(
+        &notebook(),
+        &format!("doc.block/{position}"),
+        dialog_corpus::Value::Entity(block),
+    )
+}
+
+/// Every block of the notebook, with its position, read pick-all: every
+/// row is about the notebook.
+fn blocks() -> ConceptQuery {
+    serde_json::from_value(serde_json::json!({
+        "assert": { "with": { "block": {
+            "the": { "domain": "doc.block", "keyed": "sequence" },
+            "as": "entity:",
+            "pick": "all"
+        } } },
+        "where": {
+            "this": dialog_corpus::Value::Entity(notebook()),
+            "block": { "the": { "?": { "name": "at" } }, "is": { "?": { "name": "block" } } }
+        }
+    }))
+    .expect("the notebook's blocks are a query")
+}
+
+struct Sequence {
+    env: Env,
+    subscription: Subscription<ConceptQuery>,
+    size: usize,
+}
+
+impl Prepared for Sequence {
+    fn env(&self) -> &Env {
+        &self.env
+    }
+
+    fn measure<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Result<Outcome>> + 'a>> {
+        Box::pin(async move {
+            // A block after the last, one between the middle two, and the
+            // first one's removal, each committed and polled on its own.
+            let changes = [
+                assert_all([block(&position(self.size))], Cardinality::One),
+                assert_all(
+                    [block(&format!("{}V", position(self.size / 2)))],
+                    Cardinality::One,
+                ),
+                [dialog_corpus::Instruction::Retract(block(&position(0)))]
+                    .into_iter()
+                    .collect(),
+            ];
+            let (mut asserted, mut retracted) = (0u64, 0u64);
+            for change in changes {
+                self.env.commit(change).await?;
+                if let Some(delta) = self.subscription.poll(&self.env.operator).await? {
+                    asserted += delta.asserted.len() as u64;
+                    retracted += delta.retracted.len() as u64;
+                }
+            }
+            Ok(Outcome::from([
+                ("asserted".into(), asserted),
+                ("retracted".into(), retracted),
+                ("rows".into(), self.subscription.results().len() as u64),
+                ("recomputes".into(), self.subscription.recomputes() as u64),
+                (
+                    "maintenances".into(),
+                    self.subscription.maintenances() as u64,
+                ),
+            ]))
+        })
+    }
+}
+
+/// `subscribe-sequence`: a notebook of `size` blocks kept as a sequence
+/// under the notebook, and a subscription to them read pick-all, so every
+/// row is about one entity; then three commits, a block appended, one
+/// inserted between the middle two and the first removed, each followed
+/// by the subscription's poll.
+pub async fn sequence(size: usize) -> Result<Box<dyn Prepared>> {
+    let mut env = Env::open().await?;
+    env.commit(assert_all(
+        (0..size).map(|index| block(&position(index))),
+        Cardinality::One,
+    ))
+    .await?;
+    env.reopen().await?;
+    let mut subscription = env.branch.subscribe(blocks());
+    let initial: Option<Delta<ConceptConclusion>> = subscription.poll(&env.operator).await?;
+    anyhow::ensure!(
+        initial.is_some_and(|delta| delta.asserted.len() == size),
+        "the first poll answers every block"
+    );
+    Ok(Box::new(Sequence {
+        env,
+        subscription,
+        size,
+    }))
+}

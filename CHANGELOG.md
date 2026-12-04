@@ -1169,6 +1169,49 @@ Why: #858 ranks `max` and `min` over a listed type by the listing and
 deprecates `top`; the notation does not keep a spelling the engine is
 taking away.
 
+### A record built in a rule leaves out an absent optional member
+
+[#957](https://github.com/dialog-db/dialog-db/pull/957).
+
+A rule that builds a record of a variable an optional field binds, such
+as `card == {name: ?name, retired: ?retired}` over a concept whose
+`retired-at` is optional, concludes for an entity without that field a
+record that does not hold the member, as tonk omits an optional field
+that is missing. It concluded nothing for that entity before: the row
+was filtered at the record.
+
+What this changes for you:
+
+- Building a map pattern leaves out a member whose variable is absent and
+  of a kind that admits `Nothing`. Absent anywhere else (a required or
+  untyped member, a list item, a rest), a variable still makes no value
+  and the row is filtered.
+- Taking a map apart binds such a member `Absent` where the map does not
+  hold its key. A map missing a required member, or holding a key the
+  pattern does not name, still does not match.
+- A record's member keeps the optionality a premise declared for its
+  variable (an optional concept field, an optional attribute's value)
+  and introduces none: a variable a record alone binds is required, as
+  before.
+- `{name: "bob"}` and `{name: "bob", retired: "2030"}` are two values,
+  and neither supersedes the other.
+
+Why: an optional field is present or absent, and a record of it was
+dropped where it was absent. Views of a list whose rows have an optional
+field (a notebook's blocks) are built on such records.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and no format moves. A record without a member
+  is an ordinary map with fewer keys, which an older release reads as
+  data.
+- A stored rule whose body builds a record of an optional field's
+  variable concludes more after the upgrade: the rows of entities without
+  the field, which it dropped before. Nothing is rewritten; derived facts
+  are recomputed when the rule runs.
+- An older release does not match a pattern naming the optional member
+  against a record without it.
+
 ### A rule that files an entry under a key its collection cannot hold is refused with `CommitError::Key`
 
 [#955](https://github.com/dialog-db/dialog-db/pull/955).
