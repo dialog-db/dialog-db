@@ -617,3 +617,37 @@ confirmed:
   `... {?position ?todo}`, and places by key, as today's notation does.
 - In the sketch `:todo/list` is both the stored relation from an item
   to its list and the name of the view of a list. Taken for a slip.
+
+## 2026-12-04, Describing: a view and a relation under one name
+
+**Learned.** The name used twice in the maintainer's view sketch was
+not a slip: "overload was deliberate and idea is that if you don't
+destructure it will not match, but I suspect there might be issues
+with that". So `(?item :todo/list ?list)` reads the stored relation,
+and `(?list :todo/list {:html ?v})` reads the view.
+
+The issues the supervising session finds, if this is a rule about what
+matches:
+
+- A bare variable does bind a whole record elsewhere. The builtin rule
+  for commands reads `(:invoke! ?name ?payload)` and the payload is a
+  record. "A bare variable does not match a record" would break it;
+  "does not match a view's record" is a special case of matching.
+- By the decision that definitions of one name are alternatives, a
+  bare read of `:todo/list` would get the items' lists and the lists'
+  view records together, of two types. Keeping them apart by what fits
+  is resolution by type, with the diagnostics that brings.
+- Anything that follows the name, a subscription or what wakes a rule,
+  follows both.
+- One word then means an item's list on an item and a list's view on a
+  list. The maintainer of colliding short names on 2026-12-04: "Same
+  name meaning different things is not great".
+
+**Proposed** by the supervising session, an opinion: make it a rule
+about names, not about matching. Views are named apart from relations.
+A read is of a view exactly when its record names `:html`; any other
+read never sees a view. Then nothing is resolved by type, a bare
+variable keeps its meaning, and the two never mix. What it does not
+answer is the last point, which a round of readers can test.
+
+**Decided.** Not decided.
