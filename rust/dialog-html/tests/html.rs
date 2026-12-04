@@ -543,8 +543,10 @@ async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<
     Ok(())
 }
 
-/// An optional field with no value draws as nothing: empty text, and an
-/// attribute it writes whole left out. The row stays.
+/// An optional field with no value draws as nothing: the element that
+/// mentions it, in its text or an attribute, is left out whole, as an
+/// element that mentions a `:many` field with no value is. The row
+/// stays.
 #[dialog_common::test]
 async fn it_draws_an_absent_optional_field_as_nothing() -> Result<()> {
     const ACCOUNTS: &str = r#"
@@ -553,7 +555,7 @@ async fn it_draws_an_absent_optional_field_as_nothing() -> Result<()> {
           (xyz.account/retired-at of: ?a is: ?r as: :text cardinality: :one optional: true))
         (query (account/row ?a is: ?row)
           (account ?a name: ?n retired-at: ?r)
-          (view ?row [:li {:title ?r} ?n [:span ?r]]))"#;
+          (view ?row [:li ?n [:span {:title ?r} ?r]]))"#;
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, &concepts(ACCOUNTS)?).await?;
     write(
@@ -565,18 +567,16 @@ async fn it_draws_an_absent_optional_field_as_nothing() -> Result<()> {
     let plan = plan_of(ACCOUNTS, "(select (account/row ?a is: ?row))")?;
     let live = Live::new(notebook.branch.clone());
     let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
-    let drawn = dialog_html::render(places, frame)?;
-    assert!(
-        drawn.contains(r#"<li title="2026">ann<span>2026</span></li>"#),
-        "{drawn}"
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        r#"<li>ann<span title="2026">2026</span></li><li>bob</li>"#
     );
-    assert!(drawn.contains("<li>bob<span></span></li>"), "{drawn}");
     Ok(())
 }
 
-/// An optional field holding empty text is there: it draws an empty
-/// attribute and empty text, where an absent one leaves the attribute
-/// out.
+/// An optional field holding empty text is there: it draws the element
+/// that mentions it, with an empty attribute and empty text, where an
+/// absent one leaves the element out.
 #[dialog_common::test]
 async fn it_draws_an_empty_optional_field_as_there() -> Result<()> {
     const ACCOUNTS: &str = r#"
@@ -585,7 +585,7 @@ async fn it_draws_an_empty_optional_field_as_there() -> Result<()> {
           (xyz.account/retired-at of: ?a is: ?r as: :text cardinality: :one optional: true))
         (query (account/row ?a is: ?row)
           (account ?a name: ?n retired-at: ?r)
-          (view ?row [:li {:title ?r} ?n [:span ?r]]))"#;
+          (view ?row [:li ?n [:span {:title ?r} ?r]]))"#;
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, &concepts(ACCOUNTS)?).await?;
     write(
@@ -597,11 +597,9 @@ async fn it_draws_an_empty_optional_field_as_there() -> Result<()> {
     let plan = plan_of(ACCOUNTS, "(select (account/row ?a is: ?row))")?;
     let live = Live::new(notebook.branch.clone());
     let (places, frame) = live.once(&plan, None, &notebook.operator).await?;
-    let drawn = dialog_html::render(places, frame)?;
-    assert!(
-        drawn.contains(r#"<li title="">ann<span></span></li>"#),
-        "{drawn}"
+    assert_eq!(
+        dialog_html::render(places, frame)?,
+        r#"<li>ann<span title=""></span></li><li>bob</li>"#
     );
-    assert!(drawn.contains("<li>bob<span></span></li>"), "{drawn}");
     Ok(())
 }

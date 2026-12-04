@@ -838,17 +838,21 @@ async fn it_folds_a_shared_level_once_per_sibling_chain() -> Result<()> {
     Ok(())
 }
 
-/// Accounts, one of them retired: `retired-at` is an optional field.
+/// Accounts, one of them retired: `retired-at` is an optional field,
+/// which the `span` inside the account's `li` mentions, in its text and
+/// in an attribute.
 const ACCOUNTS: &str = r#"
     (concept (account ?a name: ?n retired-at: ?r)
       (xyz.account/name of: ?a is: ?n as: :text cardinality: :one)
       (xyz.account/retired-at of: ?a is: ?r as: :text cardinality: :one optional: true))
     (query (account/row ?a is: ?row)
       (account ?a name: ?n retired-at: ?r)
-      (view ?row [:li {:title ?r} ?n [:span ?r]]))"#;
+      (view ?row [:li ?n [:span {:title ?r} ?r]]))"#;
 
 /// A view over an optional field keeps the row of an entity that has no
-/// value for it: its hole is absent, not the row.
+/// value for it: the element that mentions the field is drawn once where
+/// it has a value and not at all where it has none, as an element that
+/// mentions a `:many` field is drawn once per value.
 #[dialog_common::test]
 async fn it_keeps_the_row_of_an_absent_optional_field() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -860,15 +864,18 @@ async fn it_keeps_the_row_of_an_absent_optional_field() -> Result<()> {
     )
     .await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
-        plan_of(&format!("{ACCOUNTS}\n(select (account/row ?a is: ?row))"))?,
-        None,
-    )?;
+    let plan = plan_of(&format!("{ACCOUNTS}\n(select (account/row ?a is: ?row))"))?;
+    let mut watched = live.watch(plan.clone(), None)?;
     let mut receiver = Receiver::new(&mut watched)?;
-    let shown = receiver.step(&mut watched, &notebook).await?;
-    assert_eq!(shown.lines().count(), 2, "both rows: {shown}");
-    assert!(shown.contains("ann") && shown.contains("2026"), "{shown}");
-    assert!(shown.contains("bob"), "bob's row stays: {shown}");
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "account:ann {n: ann}\n  2026 {r: 2026}\naccount:bob {n: bob}\n"
+    );
+    // The view rendered once, every layer asked whole, draws the same.
+    assert_eq!(
+        live.render(&plan, None, &notebook.operator).await?.hiccup(),
+        r#"[:li "ann" [:span {:title "2026"} "2026"]] [:li "bob"]"#
+    );
     Ok(())
 }
 
@@ -919,14 +926,16 @@ const BLOCKS: &str = r#"
       (blk ?b label: ?l tag: ?t)
       (view ?item [:span {:data-block ?b :title ?t} ?l]))"#;
 
-/// The blocks of a notebook, each with an optional tag: a block written
-/// without its tag keeps its row, the tag left out, beside a block that
-/// has one. Watched while a label and a tag change in one write and a
-/// tag is retracted, then a block is added and the tag put back: each
-/// block's label and tag stay together, the retracted tag is absent, and
+/// The blocks of a notebook, each with an optional tag, drawn by a `span`
+/// that mentions the tag itself: the block's own outermost element. That
+/// element is drawn once where the tag has a value and not at all where
+/// it has none, so a block without its tag has no row. Watched while a
+/// label and a tag change in one write and a tag is retracted, then a
+/// block is added and the tag put back: each block's label and tag stay
+/// together, the block whose tag is retracted goes and comes back, and
 /// every frame holds what a view watched afresh holds.
 #[dialog_common::test]
-async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_without_its_optional_field()
+async fn it_draws_the_row_its_outermost_element_mentions_an_optional_field_of_only_with_it()
 -> Result<()> {
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, &concepts(BLOCKS)?).await?;
@@ -956,9 +965,13 @@ async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_without_its_optiona
     };
     assert_eq!(
         check(&mut watched, &mut receiver, &notebook).await?,
-        "nb:1,blk:0 {b: blk:0, l: L0, t: _}\n\
-         nb:1,blk:1 {b: blk:1, l: L1, t: x}\n\
-         nb:1,blk:2 {b: blk:2, l: L2, t: y}\n"
+        "nb:1,blk:1,x {b: blk:1, l: L1, t: x}\n\
+         nb:1,blk:2,y {b: blk:2, l: L2, t: y}\n"
+    );
+    // The view rendered once, every layer asked whole, draws the same.
+    assert_eq!(
+        live.render(&plan, None, &notebook.operator).await?.hiccup(),
+        r#"[:span {:data-block "blk:1" :title "x"} "L1"] [:span {:data-block "blk:2" :title "y"} "L2"]"#
     );
     write(
         &mut notebook,
@@ -969,9 +982,7 @@ async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_without_its_optiona
     .await?;
     assert_eq!(
         check(&mut watched, &mut receiver, &notebook).await?,
-        "nb:1,blk:0 {b: blk:0, l: L0, t: _}\n\
-         nb:1,blk:1 {b: blk:1, l: M1, t: _}\n\
-         nb:1,blk:2 {b: blk:2, l: L2, t: z}\n"
+        "nb:1,blk:2,z {b: blk:2, l: L2, t: z}\n"
     );
     write(
         &mut notebook,
@@ -982,10 +993,102 @@ async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_without_its_optiona
     .await?;
     assert_eq!(
         check(&mut watched, &mut receiver, &notebook).await?,
-        "nb:1,blk:0 {b: blk:0, l: L0, t: _}\n\
-         nb:1,blk:1 {b: blk:1, l: M1, t: x}\n\
-         nb:1,blk:2 {b: blk:2, l: L2, t: z}\n\
-         nb:1,blk:3 {b: blk:3, l: L3, t: w}\n"
+        "nb:1,blk:1,x {b: blk:1, l: M1, t: x}\n\
+         nb:1,blk:2,z {b: blk:2, l: L2, t: z}\n\
+         nb:1,blk:3,w {b: blk:3, l: L3, t: w}\n"
+    );
+    Ok(())
+}
+
+/// A view of `BLOCKS` whose block is a `li` holding its label and the
+/// element `tagged` that mentions the tag.
+fn tagged(element: &str) -> String {
+    format!(
+        "{BLOCKS}\n\
+         (query (nb/tagged ?n is: ?item)\n  \
+           (nb ?n block: ?b)\n  \
+           (blk ?b label: ?l tag: ?t)\n  \
+           (view ?item [:li {{:data-block ?b}} ?l {element}]))\n\
+         (select (nb/tagged ?n is: ?item))"
+    )
+}
+
+/// Watches the view `text` of `BLOCKS` over two blocks, `blk:1` tagged
+/// `x` and `blk:0` with no tag, while `blk:0` is tagged `y` and the tag
+/// retracted again: the frames, each checked against a view watched
+/// afresh, and the mount's log.
+async fn watched_tags(text: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(BLOCKS)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (nb nb:1 block: blk:0))
+           (assert (nb nb:1 block: blk:1))
+           (assert (blk blk:0 label: "L0"))
+           (assert (blk blk:1 label: "L1" tag: "x"))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    let plan = plan_of(text)?;
+    let mut watched = live.watch(plan.clone(), None)?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    let tag = r#"(xyz.blk/tag of: blk:0 is: "y" as: :text cardinality: :one)"#;
+    let mut frames = Vec::new();
+    for write_next in [None, Some("assert"), Some("retract")] {
+        if let Some(how) = write_next {
+            write(&mut notebook, &format!("({how} {tag})")).await?;
+        }
+        let shown = receiver.step(&mut watched, &notebook).await?;
+        let mut afresh = live.watch(plan.clone(), None)?;
+        let mut other = Receiver::new(&mut afresh)?;
+        assert_eq!(other.step(&mut afresh, &notebook).await?, shown);
+        frames.push(shown);
+    }
+    Ok((frames, receiver.log.lines().to_vec()))
+}
+
+/// A single-valued optional field shown as the text of an element nested
+/// in the block's: the block's row stays where the tag is absent, and the
+/// nested element is drawn once with the tag and not at all without it.
+/// Tagging the block and taking the tag away adds and removes that
+/// element alone.
+#[dialog_common::test]
+async fn it_draws_an_element_whose_text_is_an_optional_field_once_or_not_at_all() -> Result<()> {
+    let (frames, log) = watched_tags(&tagged("[:i ?t]")).await?;
+    assert_eq!(
+        frames,
+        [
+            "nb:1,blk:0 {b: blk:0, l: L0}\nnb:1,blk:1 {b: blk:1, l: L1}\n  x {t: x}\n",
+            "nb:1,blk:0 {b: blk:0, l: L0}\n  y {t: y}\nnb:1,blk:1 {b: blk:1, l: L1}\n  x {t: x}\n",
+            "nb:1,blk:0 {b: blk:0, l: L0}\nnb:1,blk:1 {b: blk:1, l: L1}\n  x {t: x}\n",
+        ]
+    );
+    assert_eq!(
+        log,
+        [
+            "insert nb:1,blk:0",
+            "insert nb:1,blk:1",
+            "insert nb:1,blk:1/x",
+            "insert nb:1,blk:0/y",
+            "remove nb:1,blk:0/y",
+        ]
+    );
+    Ok(())
+}
+
+/// A single-valued optional field written in an attribute of an element
+/// nested in the block's: where the tag is absent the whole element is
+/// left out, not the attribute alone, and the block's row stays.
+#[dialog_common::test]
+async fn it_leaves_out_the_element_an_absent_optional_field_is_an_attribute_of() -> Result<()> {
+    let (frames, _) = watched_tags(&tagged("[:i {:title ?t}]")).await?;
+    assert_eq!(
+        frames,
+        [
+            "nb:1,blk:0 {b: blk:0, l: L0}\nnb:1,blk:1 {b: blk:1, l: L1}\n  x {t: x}\n",
+            "nb:1,blk:0 {b: blk:0, l: L0}\n  y {t: y}\nnb:1,blk:1 {b: blk:1, l: L1}\n  x {t: x}\n",
+            "nb:1,blk:0 {b: blk:0, l: L0}\nnb:1,blk:1 {b: blk:1, l: L1}\n  x {t: x}\n",
+        ]
     );
     Ok(())
 }
@@ -1006,10 +1109,10 @@ const NOTED: &str = r#"
       (view ?item [:span {:data-block ?b} ?l [:i ?x]]))"#;
 
 /// A block with no notes keeps its row beside a block that has two, and
-/// a block whose notes are all retracted keeps its row too. The empty
-/// field is one row below the block's, its note absent: an optional
-/// field read binds it present or absent, a `:many` one as much as one
-/// of `:one`.
+/// draws no element that mentions a note: an element that mentions an
+/// optional `:many` field is drawn once per value, and an empty field has
+/// none. Notes asserted are drawn one per note, and a block whose notes
+/// are all retracted keeps its row and draws none again.
 #[dialog_common::test]
 async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_with_an_empty_many_field() -> Result<()>
 {
@@ -1025,14 +1128,28 @@ async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_with_an_empty_many_
     )
     .await?;
     let live = Live::new(notebook.branch.clone());
-    let mut watched = live.watch(
-        plan_of(&format!("{NOTED}\n(select (nb/noted ?n is: ?item))"))?,
-        None,
-    )?;
+    let plan = plan_of(&format!("{NOTED}\n(select (nb/noted ?n is: ?item))"))?;
+    let mut watched = live.watch(plan.clone(), None)?;
     let mut receiver = Receiver::new(&mut watched)?;
     assert_eq!(
         receiver.step(&mut watched, &notebook).await?,
-        "nb:1,blk:0 {b: blk:0, l: L0}\n  _ {x: _}\n\
+        "nb:1,blk:0 {b: blk:0, l: L0}\n\
+         nb:1,blk:1 {b: blk:1, l: L1}\n  a {x: a}\n  b {x: b}\n"
+    );
+    // The view rendered once, every layer asked whole, draws the same.
+    assert_eq!(
+        live.render(&plan, None, &notebook.operator).await?.hiccup(),
+        r#"[:span {:data-block "blk:0"} "L0"] [:span {:data-block "blk:1"} "L1" [:i "a"] [:i "b"]]"#
+    );
+    write(
+        &mut notebook,
+        r#"(assert (xyz.blk/note of: blk:0 is: "c" as: :text cardinality: :many))
+           (assert (xyz.blk/note of: blk:0 is: "d" as: :text cardinality: :many))"#,
+    )
+    .await?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "nb:1,blk:0 {b: blk:0, l: L0}\n  c {x: c}\n  d {x: d}\n\
          nb:1,blk:1 {b: blk:1, l: L1}\n  a {x: a}\n  b {x: b}\n"
     );
     write(
@@ -1043,15 +1160,16 @@ async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_with_an_empty_many_
     .await?;
     assert_eq!(
         receiver.step(&mut watched, &notebook).await?,
-        "nb:1,blk:0 {b: blk:0, l: L0}\n  _ {x: _}\n\
-         nb:1,blk:1 {b: blk:1, l: L1}\n  _ {x: _}\n"
+        "nb:1,blk:0 {b: blk:0, l: L0}\n  c {x: c}\n  d {x: d}\n\
+         nb:1,blk:1 {b: blk:1, l: L1}\n"
     );
     Ok(())
 }
 
 /// An optional field that comes, goes and comes back between frames:
-/// the row stays, its hole filled, emptied and filled again, and a
-/// receiver given each frame holds what one given the snapshot holds.
+/// the row stays, and the element that mentions the field is drawn,
+/// taken away and drawn again, and a receiver given each frame holds
+/// what one given the snapshot holds.
 #[dialog_common::test]
 async fn it_carries_an_optional_field_absent_and_back_between_frames() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -1068,31 +1186,16 @@ async fn it_carries_an_optional_field_absent_and_back_between_frames() -> Result
         None,
     )?;
     let mut receiver = Receiver::new(&mut watched)?;
-    let bob = |shown: &str| {
-        shown
-            .lines()
-            .find(|line| line.contains("bob"))
-            .map(str::to_string)
-            .unwrap_or_default()
-    };
-    let shown = receiver.step(&mut watched, &notebook).await?;
-    assert!(
-        !bob(&shown).is_empty() && !bob(&shown).contains("2030"),
-        "{shown}"
-    );
+    let without = "account:ann {n: ann}\n  2026 {r: 2026}\naccount:bob {n: bob}\n";
+    let with = "account:ann {n: ann}\n  2026 {r: 2026}\naccount:bob {n: bob}\n  2030 {r: 2030}\n";
+    assert_eq!(receiver.step(&mut watched, &notebook).await?, without);
     let retired =
         r#"(xyz.account/retired-at of: account:bob is: "2030" as: :text cardinality: :one)"#;
     write(&mut notebook, &format!("(assert {retired})")).await?;
-    let shown = receiver.step(&mut watched, &notebook).await?;
-    assert!(bob(&shown).contains("2030"), "{shown}");
+    assert_eq!(receiver.step(&mut watched, &notebook).await?, with);
     write(&mut notebook, &format!("(retract {retired})")).await?;
-    let shown = receiver.step(&mut watched, &notebook).await?;
-    assert!(
-        !bob(&shown).is_empty() && !bob(&shown).contains("2030"),
-        "{shown}"
-    );
+    assert_eq!(receiver.step(&mut watched, &notebook).await?, without);
     write(&mut notebook, &format!("(assert {retired})")).await?;
-    let shown = receiver.step(&mut watched, &notebook).await?;
-    assert!(bob(&shown).contains("2030"), "{shown}");
+    assert_eq!(receiver.step(&mut watched, &notebook).await?, with);
     Ok(())
 }
