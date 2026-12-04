@@ -17,6 +17,8 @@
 //! has a level type whose depth is set at run time, and `nest` is then
 //! the one function to replace.
 
+use std::collections::BTreeSet;
+
 use dialog_corpus::Value;
 use dialog_query::constraint::Equality;
 use dialog_query::query::PremiseQuery;
@@ -222,7 +224,43 @@ pub fn level_query(
     layer: usize,
     entity: Option<&Value>,
 ) -> Result<PremiseQuery, Error> {
-    let query = plan.query(layer, entity)?;
+    keyed_query(plan, layer, entity, &BTreeSet::new())
+}
+
+/// The query of the rows of the level at `depth` of `levels`, as
+/// [`level_query`] gives its layer's, but holding only the rows that bind
+/// every key of its place and of the places above it. A key only an
+/// optional field binds is absent from a row of an instance that is not
+/// drawn: an element that mentions an optional field is drawn once where
+/// it has a value and not at all where it has none, as one that mentions
+/// a field of cardinality many is drawn once per value.
+pub fn keyed_level_query(
+    plan: &Plan,
+    levels: &[Level],
+    depth: usize,
+    entity: Option<&Value>,
+) -> Result<PremiseQuery, Error> {
+    let level = levels.get(depth).ok_or_else(|| {
+        Error::Refused(format!(
+            "a line of {} levels of the view {} has no level {depth}",
+            levels.len(),
+            plan.name
+        ))
+    })?;
+    let keyed: BTreeSet<String> = levels[..=depth]
+        .iter()
+        .flat_map(|level| level.key.iter().cloned())
+        .collect();
+    keyed_query(plan, level.layer, entity, &keyed)
+}
+
+fn keyed_query(
+    plan: &Plan,
+    layer: usize,
+    entity: Option<&Value>,
+    keyed: &BTreeSet<String>,
+) -> Result<PremiseQuery, Error> {
+    let query = plan.query_keyed(layer, entity, keyed)?;
     if let Some(formula) = query.asks() {
         return Err(Error::Unsupported(format!(
             "layer {layer} of the view {} asks ({formula} …), a formula of the notation's, which \
@@ -238,7 +276,8 @@ pub fn level_query(
     let mut selected = Vec::new();
     for name in &columns {
         // An optional column is bound under its column's name already
-        // (`Plan::query`): selected as it is, absent where it is.
+        // (`Plan::query`): selected as it is, absent where it is. One the
+        // level is keyed by is not, and is selected by an equality below.
         if optional.contains(name)
             && variables.get(&column_variable(name)).map(String::as_str)
                 == Some(column(name).as_str())

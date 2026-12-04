@@ -507,8 +507,30 @@ impl Query {
     /// value it was bound to. A field that is an entry of a collection
     /// is said under its parameter name, not its key.
     pub fn values(&self, conclusion: &ConceptConclusion) -> Result<BTreeMap<String, Value>, Error> {
+        self.values_by(conclusion, false)
+    }
+
+    /// [`Query::values`], a record the query builds holding no member
+    /// whose variable the match binds absent, as the engine builds a
+    /// record of an optional member it concludes: a view layer's row, one
+    /// record whose optional columns may be absent.
+    pub(crate) fn values_leaving_out_absent(
+        &self,
+        conclusion: &ConceptConclusion,
+    ) -> Result<BTreeMap<String, Value>, Error> {
+        self.values_by(conclusion, true)
+    }
+
+    fn values_by(
+        &self,
+        conclusion: &ConceptConclusion,
+        leave_out: bool,
+    ) -> Result<BTreeMap<String, Value>, Error> {
         let value = |slot: &Slot| match slot {
             Slot::Bound(name) if absent(conclusion, name) => Ok(None),
+            Slot::Built(pattern) if leave_out => self
+                .value(conclusion, &Slot::Built(present(pattern, conclusion)))
+                .map(Some),
             slot => self.value(conclusion, slot).map(Some),
         };
         let mut values = BTreeMap::new();
@@ -782,6 +804,25 @@ impl Query {
             Box::new(Syntax::Reference(self.domain.clone())),
             operand,
         ))
+    }
+}
+
+/// `pattern` without the members of a map that are a variable
+/// `conclusion` binds absent. A map with a rest, and any other pattern,
+/// stays as it is.
+fn present(pattern: &Pattern, conclusion: &ConceptConclusion) -> Pattern {
+    let Pattern::Map(map) = pattern else {
+        return pattern.clone();
+    };
+    if map.rest().is_some() {
+        return pattern.clone();
+    }
+    let entries = map.entries().iter().filter(|(_, part)| {
+        !matches!(part, Pattern::Term(term) if term.name().is_some_and(|name| absent(conclusion, name)))
+    });
+    match MapPattern::new(entries.cloned()) {
+        Ok(kept) => Pattern::Map(kept),
+        Err(_) => pattern.clone(),
     }
 }
 

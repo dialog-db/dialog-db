@@ -32,7 +32,7 @@ use dialog_repository::{
     LevelSnapshot as Folding, LevelSubscription, RowKey as FoldKey,
 };
 
-use super::lower::{self, Level, LowerError, Nested, column, level_query, lines, nest};
+use super::lower::{self, Level, LowerError, Nested, column, keyed_level_query, lines, nest};
 use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
@@ -100,9 +100,8 @@ impl Leveled {
                 .first()
                 .is_some_and(|root| plan.layers[root.layer].conditions.is_empty());
             let folded = &line.levels[usize::from(once)..];
-            let queries = folded
-                .iter()
-                .map(|level| level_query(plan, level.layer, entity))
+            let queries = (0..folded.len())
+                .map(|depth| keyed_level_query(plan, folded, depth, entity))
                 .collect::<Result<Vec<_>, _>>()?;
             let standing = match nest(&plan.name, folded, &queries)? {
                 Nested::One(fold) => Standing::One(Box::new(branch.subscribe_levels(fold))),

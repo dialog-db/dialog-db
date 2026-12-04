@@ -22,6 +22,10 @@
 //! `[:li ?title [:span ?name]]` with two authors is one `li` with two
 //! `span`s; `[:li {:data-for ?name} …]` is two `li`s. A field whose
 //! cardinality is not written is read as many, as the engine reads it.
+//! An optional field repeats what holds it the same way, as a field of
+//! no value or one: `[:li ?n [:i ?tag]]` draws the `i` where the tag has
+//! a value and leaves it out where it has none, and `[:li {:title ?tag}
+//! …]` leaves out the `li`, not its attribute alone.
 //!
 //! A layer whose conditions do not bind a key of an element above it
 //! takes the conditions of that element's layer too, so that each of its
@@ -838,10 +842,27 @@ fn many(premise: &Syntax) -> Vec<String> {
     found
 }
 
+/// The variables `conditions` bind only by an optional field: each has a
+/// value or none. What `(unless …)` reads binds nothing.
+fn optional_only(conditions: &[Condition]) -> BTreeSet<String> {
+    let premises: Vec<Syntax> = conditions
+        .iter()
+        .map(|condition| condition.premise.clone())
+        .filter(|premise| premise.applies() != Some("unless"))
+        .collect();
+    let mut found = Vec::new();
+    for premise in &premises {
+        crate::expand::optional_fields(premise, &mut found);
+    }
+    crate::expand::optional_only(&premises, &found)
+}
+
 /// Which places repeat for a field of cardinality many, as tonk decides
 /// it: a variable a layer's own conditions read under cardinality many
 /// repeats the outermost places of that layer that hold it, each one
-/// instance per value under its parent's. A place holding it inside
+/// instance per value under its parent's. A variable they bind only by
+/// an optional field repeats them as well, one instance where it has a
+/// value and none where it has none. A place holding it inside
 /// another that does is in that one's instance; two that hold it apart
 /// each repeat, and the place above both stands once. Where the variable
 /// is an entity, a place holding what is read of it holds it too: the
@@ -861,6 +882,12 @@ fn repeat(elements: &mut [Place], layers: &[Layer]) {
             for name in many(&condition.premise) {
                 add(&name, &mut several);
             }
+        }
+        // An optional field is a field of no value or one, and repeats
+        // what holds it as one of cardinality many does: once where it
+        // has a value, not at all where it has none.
+        for name in optional_only(&layer.conditions) {
+            add(&name, &mut several);
         }
         for name in several {
             // What is read of the entity it is, when it is one: an
@@ -1207,6 +1234,20 @@ impl Plan {
     /// [`Plan::row`]. A row is reported under an entity made of all its
     /// values, so a row's values stay together.
     pub fn query(&self, layer: usize, entity: Option<&Value>) -> Result<Query, Error> {
+        self.query_keyed(layer, entity, &BTreeSet::new())
+    }
+
+    /// [`Plan::query`], for a level whose instances are told apart by
+    /// `keyed` among others: a column of `keyed` that only optional fields
+    /// bind is bound as its premise binds it, so a level selects it by an
+    /// equality, which holds of no absent value and drops the row of an
+    /// instance not drawn.
+    pub(crate) fn query_keyed(
+        &self,
+        layer: usize,
+        entity: Option<&Value>,
+        keyed: &BTreeSet<String>,
+    ) -> Result<Query, Error> {
         let at = self
             .layers
             .get(layer)
@@ -1215,7 +1256,7 @@ impl Plan {
         // A column only optional fields bind is bound under its column's
         // own name, so a level selects it as it is: an equality would hold
         // of no absent value, and drop the row.
-        let optional = self.optional(layer);
+        let optional: BTreeSet<String> = self.optional(layer).difference(keyed).cloned().collect();
         let named: BTreeMap<String, Syntax> = optional
             .iter()
             .map(|name| (name.clone(), Syntax::Variable(column_variable(name))))
@@ -1317,17 +1358,7 @@ impl Plan {
         let Some(at) = self.layers.get(layer) else {
             return BTreeSet::new();
         };
-        let premises: Vec<Syntax> = at
-            .conditions
-            .iter()
-            .map(|condition| condition.premise.clone())
-            .filter(|premise| premise.applies() != Some("unless"))
-            .collect();
-        let mut found = Vec::new();
-        for premise in &premises {
-            crate::expand::optional_fields(premise, &mut found);
-        }
-        crate::expand::optional_only(&premises, &found)
+        optional_only(&at.conditions)
             .into_iter()
             .filter(|name| at.row.contains(name))
             .collect()
@@ -1362,7 +1393,7 @@ impl Plan {
         conclusion: &ConceptConclusion,
         entity: Option<&Value>,
     ) -> Result<BTreeMap<String, Value>, Error> {
-        let values = query.values(conclusion)?;
+        let values = query.values_leaving_out_absent(conclusion)?;
         let names = self.columns(layer, entity.is_some())?;
         let record = match values.get(ROW_FIELD) {
             Some(record) => Some(crate::data::entries(record)?.ok_or_else(|| {

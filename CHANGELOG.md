@@ -150,7 +150,7 @@ reaches what that person's page holds.
 
 ### A view or a query keeps the row an optional field is absent from
 
-A variable only optional fields bind is a column a row may have absent. A query's head may say one: the row is answered with that term left out, as a select of the concept leaves an absent field out. A view's template may show one: the row is drawn, the hole empty and an attribute it writes whole left out, and it fills, empties and fills again as the field comes and goes. An empty text value is there, and draws an empty attribute.
+A variable only optional fields bind is a column a row may have absent. A query's head may say one: the row is answered with that term left out, as a select of the concept leaves an absent field out. A view's template may show one, and an optional field repeats the element that mentions it as a `:many` field does, with a count of none or one: the outermost element of the row's template that mentions it, in its text or an attribute, is drawn once where the field has a value and not at all where it has none, and comes, goes and comes back as the field does. An element that does not mention it is drawn either way, so the row stays where only an element inside it mentions the field. An empty text value is there, and draws the element with an empty attribute.
 
 What this changes for you:
 
@@ -158,8 +158,9 @@ What this changes for you:
 - A query whose head says a variable only optional fields bind is answered, the row kept; it was refused. A stored rule's head saying one is still refused, and so is a row keyed by one, naming the field.
 - A query is optional in a parameter where any of its definitions binds it only optionally, and a call of it reads that parameter as an optional field, worked out from every definition when asked. New: `Selection::optional`.
 - A call that says a value, a constant or a variable it has bound, of a parameter the callee answers absent is not answered by that row, as a read of the field is not. Only `_` or a variable not yet bound takes the absent value.
-- In a report row, an optional column is a field beside the row's record, not a member of it. In a view layer's row it is a member of the row's record, which leaves it out where the field is absent (#957). No wire change: `dialog-html` leaves out an attribute with no value, as it did.
-- A view of an optional field of an entity it reaches through a `:many` read, such as a notebook's blocks each with an optional field, is drawn: a block without the field keeps its row, the field absent, and the rows of one notebook stay apart. It was refused with `Error::Unsupported`. An optional `:many` field with no values draws the entity's row and one row below it with the value absent.
+- In a report row, an optional column is a field beside the row's record, not a member of it. In a view layer's row it is a member of the row's record, which leaves it out where the field is absent (#957).
+- An absent optional field leaves out the whole element that mentions it, where it left out the attribute alone and drew empty text. `[:li {:title ?r} ?n]` draws no `li` for an entity without `?r`; write `[:li ?n [:span {:title ?r} ?r]]` to keep the row and leave out the `span`. No wire change: `dialog-html` still leaves out an attribute with no value, which an optional field no longer reaches.
+- A view of an optional field of an entity it reaches through a `:many` read, such as a notebook's blocks each with an optional field, is drawn, and the rows of one notebook stay apart. It was refused with `Error::Unsupported`. An optional `:many` field with no values draws no element that mentions it.
 - New refusal: an answer that would hold a variable no row binds, and no optional field leaves out, is `Error::Refused`; it was handed back with `?x` in it. No plan is known to reach it.
 - Nothing stored changes.
 
