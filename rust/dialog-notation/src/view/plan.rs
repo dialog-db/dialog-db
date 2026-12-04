@@ -1255,39 +1255,28 @@ impl Plan {
             // and its values as one record, so they stay together: a
             // record is one value, and two rows of one entity are two
             // values, never crossed.
-            // A column only optional fields bind is kept out of the
-            // record, whose every member is a value, and reported beside
-            // it as an optional field, which a row may have absent.
+            // A column only optional fields bind is a member of the
+            // record under its column's own name, which the record leaves
+            // out where the field is absent: the row stays, and stays
+            // apart from every other row of the entity, as a field beside
+            // the record would not where a `:many` read reaches the entity
+            // that has it.
             let record = Syntax::Map(
                 row.iter()
                     .enumerate()
-                    .filter(|(_, name)| !optional.contains(*name))
                     .map(|(at, name)| {
+                        let variable = match optional.contains(name) {
+                            true => column_variable(name),
+                            false => name.clone(),
+                        };
                         (
                             Syntax::Reference(format!("c{at}")),
-                            Syntax::Variable(name.clone()),
+                            Syntax::Variable(variable),
                         )
                     })
                     .collect(),
             );
-            let mut terms = BTreeMap::from([(ROW_FIELD.to_string(), record)]);
-            for (at, name) in row.iter().enumerate() {
-                if optional.contains(name) {
-                    terms.insert(
-                        format!("c{at}"),
-                        Syntax::Application(
-                            Box::new(Syntax::Constant(crate::syntax::entity(&format!(
-                                "{}:",
-                                crate::primitive::OPTIONAL
-                            ))?)),
-                            Parameters {
-                                items: vec![Syntax::Variable(column_variable(name))],
-                                ..Parameters::default()
-                            },
-                        ),
-                    );
-                }
-            }
+            let terms = BTreeMap::from([(ROW_FIELD.to_string(), record)]);
             let subject = about(&premises).or(given.clone()).ok_or_else(|| {
                 Error::Refused(format!(
                     "layer {layer} of the query {} reads no entity",
@@ -1320,44 +1309,6 @@ impl Plan {
             }
         };
         Ok(query)
-    }
-
-    /// Refuses layer `layer`, whose compiled query is `query`, where an
-    /// optional column of its row is not bound under its column's own
-    /// name: the query concludes the row's columns as one record, which
-    /// holds no absent member, so a row without the field would be lost.
-    /// That is the row of an entity the view reaches through a `:many`
-    /// read, until the engine's records can hold an absent member.
-    pub(crate) fn drawn_optional(&self, layer: usize, query: &Query) -> Result<(), Error> {
-        let optional = self.optional(layer);
-        if optional.is_empty() {
-            return Ok(());
-        }
-        let (_, variables, _) = query.premised();
-        let Some(at) = self.layers.get(layer) else {
-            return Ok(());
-        };
-        let mut found = Vec::new();
-        for condition in &at.conditions {
-            crate::expand::optional_fields(&condition.premise, &mut found);
-        }
-        for name in &optional {
-            let named = column_variable(name);
-            if variables.get(&named).map(String::as_str) == Some(format!("?{named}").as_str()) {
-                continue;
-            }
-            let field = found
-                .iter()
-                .find(|(_, variable)| variable == name)
-                .map(|(label, _)| format!("`{label}:`"))
-                .unwrap_or_else(|| format!("?{name}"));
-            return Err(Error::Unsupported(format!(
-                "the view {} draws the optional {field} of an entity it reaches through a \
-                 `:many` read, which is not drawn yet: a row without it would be lost",
-                self.name
-            )));
-        }
-        Ok(())
     }
 
     /// The variables of layer `layer`'s row that only optional fields of
