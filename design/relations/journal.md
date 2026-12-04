@@ -674,3 +674,42 @@ key (`:todo/card`, `:todo/row`) and not a member beside the markup, and
 one subject the same key (suggested: the later definition's, for that
 subject only, so that definitions for different subjects stay
 alternatives).
+
+## 2026-12-04, Describing: what a view is of, and what its parameters are
+
+**Asked** (maintainer). He likes B and C as simpler, and has two things
+he cannot reconcile with them, which is why he had reached for the
+overload. In a space he wants to list the concepts and their views; in
+Tonk views are defined for concepts, so that list exists. With a view
+that is a rule over premises, it is not plain what a view is a view
+of, or which views exist for an entity. And a view in B or C takes no
+parameters, nor is it plain what could be one. He is not sure either
+is a real problem.
+
+**Reasoned**, by the supervising session; opinions, none tested:
+
+- Which views exist for an entity is not a problem. It is a read,
+  `(?e :html {?name _})` in B, and it answers the views whose premises
+  hold of that entity, which a list by declared type cannot.
+- The list of concepts and their views is a real need and does not
+  need the notation to change. A definition is stored, and what a view
+  requires of its subject can be read off its premises and stored as
+  facts about the definition: the relations its subject is read
+  through. It is always possible to say, but the answer is not always
+  one concept: in his sketch the list's view requires only that its
+  subject be the value of some item's `:todo/list`. A one-to-one list
+  needs a rule that a view reads exactly one concept of its subject,
+  which is the "two definitions per model" the port found and he did
+  not want forced.
+- Parameters are a real gap in B and C, and his record head closes it.
+  A view's parameters are the members of its head other than the
+  markup. A reader may constrain any of them. A member no premise binds
+  must be given by the reader, which the compiler can tell.
+
+**Proposed.** His sketch without the overload: a view has a name of
+its own, a record for its value with the markup under `:html` and its
+parameters beside it, and sharing a name with a relation is refused.
+The compiler stores, for each view, what it reads its subject through,
+its members, and which of them a reader must give.
+
+**Decided.** Not decided.
