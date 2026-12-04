@@ -549,3 +549,21 @@ another definition is not taken on; the third query covers it.
   of `7aea9d73`, branch `notation/no-query-union`; not run here).
 
 **Open.** Whether a rule's premises may read a query (point 6).
+
+## 2026-12-04, Describing: the word for a derived relation does not change how it is read
+
+**Asked** (maintainer). "Should query be called a concept?"
+
+**Learned.** K6 (`rounds/k06.md`): the same file with `query`,
+`concept` or `derive` as the word, nothing said about what the form
+does, five Haiku readers each. 5 of 5 on every task for every word. The
+supervising session had argued against `concept` and predicted its
+readers would take the derived fact for stored; none did. Counted after
+the run and so only a lead: 5 of 5 `query` readers said they were
+unsure how `query` relates to `select`, against at most 1 of 5
+`concept` readers.
+
+**Decided.** Not decided; the maintainer's to choose. The supervising
+session's remaining objection to `concept` is an opinion and untested:
+a reader who knows today's notation, where a concept declares stored
+attributes, may carry that meaning over.
