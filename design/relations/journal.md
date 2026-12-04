@@ -201,3 +201,44 @@ subject a query about a value (a tag) should have.
 
 `haiku/todo.clj` is a whole todo list for the maintainer to test with
 other agents.
+
+## 2026-12-04, Describing: `assert` and `assert*`; Haiku, round two
+
+**Asked.** The maintainer corrected the guide's rule form: `assert` takes
+one head (one subject, one or more relations), then attributes, then
+premises; `assert*` takes a list of heads. His example reads `:invoke!`
+directly and writes `({…} entity/from ?todo)`, record first. He asked
+for these fixes and guide improvements before trying a `:when` keyword.
+
+**Learned.** Round two: the same four tasks, one run each, Haiku given
+only the revised guide. Still no baseline in the current notation.
+
+| task | round one | round two |
+|---|---|---|
+| explain a library | misread a rule's head as its premise | every answer right, including which part of a rule is the condition |
+| extend a library | right shape; `option` in a query's head | right shape; `option` only in the premise; added `:route/path` to an offer |
+| write a bookmarks library | right shape; `(option text)` in a payload | right shape; `assert` and `assert*` each used where they fit |
+| find planted mistakes | 7 of 7 | 8 of 8, including a receipt written as a premise and two heads given to `assert`; two more found that were not planted |
+
+No run in round two confused a head with a premise; in round one all four
+flagged it.
+
+Questions the runs raised that are about the notation, not the guide:
+
+- A read of a many-valued relation gives a row per value. Nothing
+  collects them into one record (a card "with its labels").
+- A path capture is text. Nothing says a capture is an entity.
+- Markup has no way to say what an absent value renders as.
+- A comment above a form and `:description` both describe it.
+- Whether `:name` is unique, and whether a rule's name shares a space
+  with relation names.
+- Whether a command's payload may have a member that is left out. Asked
+  in both rounds.
+- A rule's head with a variable that has no value: is that fact skipped,
+  or the whole rule?
+- How an offer is tied to a page: one run added `:route/path` to it.
+
+**Decided.** `assert` and `assert*` as above (maintainer). `:when` is not
+tried: round two gives no reason to. The supervising session put a
+rule's attributes after its heads in `assert*`, where the maintainer's
+sample had them before; not confirmed.
