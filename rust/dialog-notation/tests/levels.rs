@@ -919,43 +919,132 @@ const BLOCKS: &str = r#"
       (blk ?b label: ?l tag: ?t)
       (view ?item [:span {:data-block ?b :title ?t} ?l]))"#;
 
-/// The blocks of a notebook, each with an optional tag: a view of an
-/// optional field of an entity it reaches through a `:many` read is
-/// refused when the view's select compiles, before anything is watched,
-/// naming the field and the view. A level would lose the row of a block
-/// without the tag, as a record holds no absent member yet; the watched
-/// sequence that pins the drawing once it is built is in the history of
-/// this test (58654f3ee).
+/// The blocks of a notebook, each with an optional tag: a block written
+/// without its tag keeps its row, the tag left out, beside a block that
+/// has one. Watched while a label and a tag change in one write and a
+/// tag is retracted, then a block is added and the tag put back: each
+/// block's label and tag stay together, the retracted tag is absent, and
+/// every frame holds what a view watched afresh holds.
 #[dialog_common::test]
-async fn it_refuses_an_optional_field_of_each_entity_a_many_read_reaches() -> Result<()> {
-    let error = plan_of(&format!("{BLOCKS}\n(select (nb/item ?n is: ?item))"))
-        .expect_err("the view is refused");
-    let refusal = error.downcast_ref::<dialog_notation::Error>();
-    assert!(
-        matches!(
-            refusal,
-            Some(dialog_notation::Error::Unsupported(why))
-                if why.contains("tag:") && why.contains("nb/item")
-        ),
-        "{error:#}"
-    );
+async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_without_its_optional_field()
+-> Result<()> {
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, &concepts(BLOCKS)?).await?;
     write(
         &mut notebook,
-        r#"(assert (nb nb:1 block: blk:1))
-           (assert (blk blk:1 label: "L1"))"#,
+        r#"(assert (nb nb:1 block: blk:0))
+           (assert (nb nb:1 block: blk:1))
+           (assert (nb nb:1 block: blk:2))
+           (assert (blk blk:0 label: "L0"))
+           (assert (blk blk:1 label: "L1" tag: "x"))
+           (assert (blk blk:2 label: "L2" tag: "y"))"#,
     )
     .await?;
-    let refused = notebook
-        .submit(&format!("{BLOCKS}\n(select (nb/item ?n is: ?item))"))
-        .await;
-    assert!(
-        matches!(
-            refused.as_ref().map_err(|error| error.downcast_ref::<dialog_notation::Error>()),
-            Err(Some(dialog_notation::Error::Unsupported(why))) if why.contains("tag:")
-        ),
-        "{refused:?}"
+    let live = Live::new(notebook.branch.clone());
+    let plan = plan_of(&format!("{BLOCKS}\n(select (nb/item ?n is: ?item))"))?;
+    let mut watched = live.watch(plan.clone(), None)?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    let check = async |watched: &mut Watched,
+                       receiver: &mut Receiver,
+                       notebook: &Notebook|
+           -> Result<String> {
+        let shown = receiver.step(watched, notebook).await?;
+        let mut afresh = live.watch(plan.clone(), None)?;
+        let mut other = Receiver::new(&mut afresh)?;
+        assert_eq!(other.step(&mut afresh, notebook).await?, shown);
+        Ok(shown)
+    };
+    assert_eq!(
+        check(&mut watched, &mut receiver, &notebook).await?,
+        "nb:1,blk:0 {b: blk:0, l: L0, t: _}\n\
+         nb:1,blk:1 {b: blk:1, l: L1, t: x}\n\
+         nb:1,blk:2 {b: blk:2, l: L2, t: y}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(assert (xyz.blk/label of: blk:1 is: "M1" as: :text cardinality: :one))
+           (assert (xyz.blk/tag of: blk:2 is: "z" as: :text cardinality: :one))
+           (retract (xyz.blk/tag of: blk:1 is: "x" as: :text cardinality: :one))"#,
+    )
+    .await?;
+    assert_eq!(
+        check(&mut watched, &mut receiver, &notebook).await?,
+        "nb:1,blk:0 {b: blk:0, l: L0, t: _}\n\
+         nb:1,blk:1 {b: blk:1, l: M1, t: _}\n\
+         nb:1,blk:2 {b: blk:2, l: L2, t: z}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(assert (nb nb:1 block: blk:3))
+           (assert (blk blk:3 label: "L3" tag: "w"))
+           (assert (xyz.blk/tag of: blk:1 is: "x" as: :text cardinality: :one))"#,
+    )
+    .await?;
+    assert_eq!(
+        check(&mut watched, &mut receiver, &notebook).await?,
+        "nb:1,blk:0 {b: blk:0, l: L0, t: _}\n\
+         nb:1,blk:1 {b: blk:1, l: M1, t: x}\n\
+         nb:1,blk:2 {b: blk:2, l: L2, t: z}\n\
+         nb:1,blk:3 {b: blk:3, l: L3, t: w}\n"
+    );
+    Ok(())
+}
+
+/// A notebook's blocks, each with notes, an optional `:many` field that
+/// may be empty, read in the place `BLOCKS` reads its optional tag. Read
+/// as a required `:many` field, a block with no notes matches nothing, as
+/// any read of a fact it has none of does.
+const NOTED: &str = r#"
+    (concept (nb ?n block: ?b)
+      (xyz.nb/block of: ?n is: ?b as: :entity cardinality: :many))
+    (concept (blk ?b label: ?l note: ?x)
+      (xyz.blk/label of: ?b is: ?l as: :text cardinality: :one)
+      (xyz.blk/note of: ?b is: ?x as: :text cardinality: :many optional: true))
+    (query (nb/noted ?n is: ?item)
+      (nb ?n block: ?b)
+      (blk ?b label: ?l note: ?x)
+      (view ?item [:span {:data-block ?b} ?l [:i ?x]]))"#;
+
+/// A block with no notes keeps its row beside a block that has two, and
+/// a block whose notes are all retracted keeps its row too. The empty
+/// field is one row below the block's, its note absent: an optional
+/// field read binds it present or absent, a `:many` one as much as one
+/// of `:one`.
+#[dialog_common::test]
+async fn it_keeps_the_row_of_each_entity_a_many_read_reaches_with_an_empty_many_field() -> Result<()>
+{
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, &concepts(NOTED)?).await?;
+    write(
+        &mut notebook,
+        r#"(assert (nb nb:1 block: blk:0))
+           (assert (nb nb:1 block: blk:1))
+           (assert (xyz.blk/label of: blk:0 is: "L0" as: :text cardinality: :one))
+           (assert (blk blk:1 label: "L1" note: "a"))
+           (assert (xyz.blk/note of: blk:1 is: "b" as: :text cardinality: :many))"#,
+    )
+    .await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut watched = live.watch(
+        plan_of(&format!("{NOTED}\n(select (nb/noted ?n is: ?item))"))?,
+        None,
+    )?;
+    let mut receiver = Receiver::new(&mut watched)?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "nb:1,blk:0 {b: blk:0, l: L0}\n  _ {x: _}\n\
+         nb:1,blk:1 {b: blk:1, l: L1}\n  a {x: a}\n  b {x: b}\n"
+    );
+    write(
+        &mut notebook,
+        r#"(retract (xyz.blk/note of: blk:1 is: "a" as: :text cardinality: :many))
+           (retract (xyz.blk/note of: blk:1 is: "b" as: :text cardinality: :many))"#,
+    )
+    .await?;
+    assert_eq!(
+        receiver.step(&mut watched, &notebook).await?,
+        "nb:1,blk:0 {b: blk:0, l: L0}\n  _ {x: _}\n\
+         nb:1,blk:1 {b: blk:1, l: L1}\n  _ {x: _}\n"
     );
     Ok(())
 }
