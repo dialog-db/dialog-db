@@ -513,3 +513,39 @@ the behaviour was not run here).
    gathering (`distinct`, a count) that it reads is refused.
 
 **Open.** All six, with the maintainer.
+
+## 2026-12-04, Describing: definitions of one query are alternatives
+
+**Asked.** Whether the supervising session's reading of "conjoin" (each
+definition adds members, definitions join) was the maintainer's.
+
+**Learned.** It was not. He had in mind the same head with different
+bodies, and "I actually meant more like they are disjuncts. I also
+think that may be a better option. If you want to have intersection
+you can define third one that intersects." Of definitions that add
+members to one record: "not something I had in mind", and not opposed
+"as long as it does not turn into large dev effort".
+
+**Decided** (maintainer): several definitions of one query are
+alternatives. Each contributes its rows, as clauses of one predicate
+do in Datalog, and as the guide already says. A join of two queries is
+a third query that reads both.
+
+**Withdrawn**, from the proposal of the entry before: points 1 (join),
+3 (supersede) and 4 (an `or` premise as the only way to say either).
+Point 2 needs nothing: a read matches the rows that have the members
+it names, whichever definition gave them. Extending a record from
+another definition is not taken on; the third query covers it.
+
+**Follows, not yet confirmed.**
+- Two definitions of one page's view are two rows, so two views exist
+  at once. The host follows the definition a route matched.
+- An override cannot be made by adding a definition, since adding only
+  adds rows. It is made by retracting the definition replaced.
+  Definitions are stored, and the notation branch has `(retract
+  rule:…)` for a stored rule's entity (`src/expand.rs`).
+- The notation branch's head commit goes the other way for queries: a
+  later definition of a signature supersedes the earlier (commit title
+  of `7aea9d73`, branch `notation/no-query-union`; not run here).
+
+**Open.** Whether a rule's premises may read a query (point 6).
