@@ -462,3 +462,21 @@ whichever layer it was claimed in, and nothing keeps re-scheduling it.
 reads `:invoke!` directly still sees an invocation the builtin rule
 revokes. Rules do not run in an order; all react to the same assertion,
 and the revocation is what the commit leaves behind.
+
+**Learned**, on how a rule writes a retraction: the notation branch
+(`feat/notation-poc`, `7aea9d73`) has three spellings today.
+`(retract A premises…)` and `(rule (retract A) premises…)` take a fact
+back while the premises hold, and `(rule (all (assert A) (retract B))
+premises…)` does both in one rule (`rust/dialog-notation/src/expand.rs`,
+`tests/fixtures/notebook.clj`). It refuses the one the builtin rule
+needs: a rule that retracts a command is `Error::Unsupported`,
+"retracts a command: what that means is not decided"
+(`src/primitive.rs`).
+
+So the relation notation needs `retract` as the mirror of `assert`, a
+way to do both in one rule, and a meaning for retracting a transient
+fact. Proposed by the supervising session, not decided: `(retract head
+premises…)` beside `assert`, and a `(retract …)` head allowed in the
+list of `assert*`. Retracting a fact that is `:in :control` does
+nothing, since it is not kept; retracting one that is stored removes
+it.
