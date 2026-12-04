@@ -20,7 +20,7 @@ use std::mem;
 use dialog_search_tree::Manifest;
 use futures_util::TryStreamExt as _;
 
-use crate::key::varkey::{ValuePayload, build_key, parse_key};
+use crate::key::varkey::{ValuePayload, build_key, parse_key, unparsed};
 use crate::merge::full_scope;
 use crate::model::decode_value;
 use crate::tree::{Corpus, CorpusExt as _};
@@ -36,15 +36,20 @@ const BATCH: usize = 4096;
 /// value slot is decoded from the band the key carries and encoded in the
 /// band the target keys it in; every other value slot is as it was. A
 /// blob-index key names a blob by its hash, and a context-region key an
-/// origin; neither has a value slot, so both are as they were.
+/// origin; neither has a value slot, so both are as they were. A key that
+/// does not parse, such as one of a value type this release does not know,
+/// is passed over ([`pass_over`](crate::pass_over)) and kept as it was:
+/// this release cannot tell whether its value is a number.
 pub fn rekey(key: &[u8], value_encoding: u32) -> Result<Key, DialogCorpusError> {
     // Neither the blob index nor the context region has a value slot: a
     // blob key names a blob by its hash, a context key names an origin.
     if matches!(key.first(), Some(&BLOB_KEY_TAG) | Some(&CONTEXT_KEY_TAG)) {
         return Ok(Key::from(key.to_vec()));
     }
-    let mut parts = parse_key(key)
-        .ok_or_else(|| DialogCorpusError::InvalidKey("a stored key does not parse".to_string()))?;
+    let Some(mut parts) = parse_key(key) else {
+        crate::pass_over(Some(key), unparsed(key));
+        return Ok(Key::from(key.to_vec()));
+    };
     let numeric = matches!(
         parts.value_type,
         ValueDataType::UnsignedInt
