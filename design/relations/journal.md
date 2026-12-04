@@ -55,3 +55,74 @@ him; his answers are in [sketches.md](sketches.md).
 
 **Decided.** Nothing. Stored definitions holds piece 2 until this topic
 has a direction.
+
+## 2026-12-04, Describing: the maintainer's answers to the port's findings
+
+**Asked.** The port's "does not fit" list, item by item. The answers as
+given (maintainer, 2026-12-04):
+
+- **A relation named by data.** "This can name a query instead, in fact
+  I'm even considering renaming query to concept but that is a nuance."
+- **Reading another branch or space.** "In practice we don't really do
+  cross branch / repo views so I think we should be able to transition
+  without this."
+- **A command as one record value.** "Commands as set of facts always had
+  problems because two commands may end up with a same shape and then
+  they are exactly the same. I think this move makes them more nominal
+  which I think is a good thing." Whether the palette should hang state
+  and metadata on a command at all is open: "What if it did not do that?
+  Could it be better?"
+- **Two commands sharing attributes.** Asked how deliberate it is.
+- **Overriding a view.** "Maybe they can be separate thing from queries
+  or maybe we could have multiple views and it's just renderer known
+  which one to pick."
+- **Short names collide.** "We had problem already and now it's more
+  obvious. Same name meaning different things is not great."
+- **Tree-inspector's 16 fields three times.** Not a reason to keep
+  concepts: "you could deduce struct in one place and then reuse it."
+- **Descriptions.** "I was expecting that comments on the forms would
+  fill that purpose." Look at what Datomic does.
+- **Two definitions per model with a view.** "Not really, you don't have
+  to view necessarily."
+- **Collections.** His form, which is also the port's (notebook.clj,
+  proposed item 7):
+  `(claim (entity :notebook/block {position: entity}) {:the :app.notebook :cardinality :many})`.
+
+**Learned.**
+
+- The supervising session's summaries of the port left out the keyed
+  collection (proposed item 7, 9 reads and writes in notebook) and the
+  directory with a constant subject (item 9, 12 views). Both were in
+  FINDINGS.md and neither was put to the maintainer.
+- The two shared-attribute cases read from the source's own comments, not
+  from the Rust handlers: `space/enable-sync` says it shares
+  `space/create`'s attributes "deliberately" so `CreateSpaceHandler`
+  serves both (the create no-ops, the attach runs);
+  `tonk:new-agent-invite` carries `agent-handoff`'s `time` plus `fresh`,
+  so one post matches both shapes and the worker tells an explicit
+  request from an automatic one by `fresh`. With nominal commands the
+  first is one command posted from two places and the second is one
+  command with an optional member.
+- Tree-inspector's repetition exists because its element reads derived
+  attributes by name (`concepts.js`). A query whose value is the
+  resolver's record bound to one variable names no field.
+- "Command entity" was two things in the findings: the entity of the
+  command's definition (palette words, field roles) and the entity of one
+  invocation (receipts, `intent/answer`).
+
+**Decided.**
+
+- Cross-branch and cross-space reads are out of scope for the transition
+  (maintainer). 23 uses in the libraries have to be rewritten or dropped.
+- Commands are nominal: one relation per command, not a set of field
+  attributes (maintainer, as a direction; the palette and receipts are
+  open under it).
+- A value may name a query, and that is how a relation named by data is
+  read (maintainer). The form that calls it is not designed.
+- The tree-inspector repetition and "two definitions per model" are not
+  problems for the notation to solve.
+
+Not decided: the palette's fills and receipts; whether a view is its own
+form; what `:cardinality` means on a keyed collection; where a
+description is stored; what happens when two claims give one short name
+two attributes.
