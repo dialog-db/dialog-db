@@ -346,8 +346,7 @@ where
                     if attempts < RETRIES =>
                 {
                     attempts += 1;
-                    branch.revision.resolve().perform(env).await?;
-                    super::readable(&branch.revision)?;
+                    super::resolve_readable(&branch.revision, env).await?;
                 }
                 done => return done,
             }
@@ -403,8 +402,7 @@ where
                 && Some(&newer) != branch.revision().as_ref()
                 && (newer.issuer == issuer || writer.adopted() == Some(newer.version()))
             {
-                branch.revision.resolve().perform(env).await?;
-                super::readable(&branch.revision)?;
+                super::resolve_readable(&branch.revision, env).await?;
             }
         }
 
@@ -468,8 +466,7 @@ where
             // `VersionMismatch` any other stale write gets, so the caller
             // refreshes and retries against the fresh snapshot.
             Outcome::Unchanged(base) => {
-                branch.revision.resolve().perform(env).await?;
-                super::readable(&branch.revision)?;
+                super::resolve_readable(&branch.revision, env).await?;
                 let actual = branch.revision.edition().map(|edition| edition.version);
                 if actual != base_version {
                     return Err(PublishError::VersionMismatch {

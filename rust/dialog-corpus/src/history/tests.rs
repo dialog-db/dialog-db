@@ -1,6 +1,5 @@
 //! Tests reproducing the scenarios illustrated in `notes/version-control.md`
 
-use dialog_capability::identity::Fields;
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::helpers::test_subject;
 use std::str::FromStr;
@@ -1954,7 +1953,6 @@ async fn it_verifies_signed_revision_records() -> Result<()> {
         authority: did_key.clone(),
         parents: vec![parent],
         skips: vec![parent],
-        head_format: Fields::default(),
         signature: Vec::new(),
     };
     record.signature = key.sign(&record.payload()?).to_bytes().to_vec();
@@ -2024,7 +2022,6 @@ async fn it_refuses_forged_revision_records_in_the_tree() -> Result<()> {
         authority: "did:web:example.com".to_string(),
         parents: Vec::new(),
         skips: Vec::new(),
-        head_format: Fields::default(),
         signature: Vec::new(),
     };
     let forged = RevisionRecord {
@@ -2089,7 +2086,6 @@ async fn it_reads_a_revision_record_under_its_older_name() -> Result<()> {
         authority: "did:web:example.com".to_string(),
         parents: Vec::new(),
         skips: Vec::new(),
-        head_format: Fields::default(),
         signature: Vec::new(),
     };
     signed.signature = key.sign(&signed.payload()?).to_bytes().to_vec();
@@ -2147,7 +2143,6 @@ async fn it_reads_a_spilled_revision_record_back() -> Result<()> {
         authority: did_key,
         parents: Vec::new(),
         skips: Vec::new(),
-        head_format: Fields::default(),
         signature: Vec::new(),
     };
     record.signature = key.sign(&record.payload()?).to_bytes().to_vec();
@@ -2644,7 +2639,6 @@ async fn it_reads_past_a_buffered_record_that_does_not_verify() -> Result<()> {
             authority: "did:web:example.com".to_string(),
             parents: Vec::new(),
             skips: Vec::new(),
-            head_format: Fields::default(),
             signature: Vec::new(),
         };
         record.signature = key.sign(&record.payload()?).to_bytes().to_vec();
@@ -2672,7 +2666,6 @@ async fn it_reads_past_a_buffered_record_that_does_not_verify() -> Result<()> {
     // A candidate at the same slot that does not verify, in a buffer on
     // the route to it.
     let forged = RevisionRecord {
-        head_format: Fields::default(),
         signature: vec![0; 64],
         ..signed.clone()
     };

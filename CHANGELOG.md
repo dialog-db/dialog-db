@@ -24,9 +24,15 @@ number a reader compares against the highest level it reads
 code the reader does not know, is refused wherever a head is taken: a
 pull (adopting, fast-forwarding or merging), observing a remote,
 creating a branch at a revision, a push onto a remote (whose head is
-verified first), opening or refreshing a branch, a commit's base, a race
-merge's re-read, and a stack layer's head read back from its revision
-record. A head is never minted over one this release does not read.
+verified first), opening or refreshing a branch, a commit's base, and
+a race merge's re-read. A head refused for its level is never taken into
+a branch handle: the handle keeps the head it held, so a read or commit
+through it afterwards is refused again rather than reading the newer
+tree. A head is never minted over one this release does not read.
+The level lives in the head, which a branch's revision cell holds, and
+nowhere in the tree: a revision's in-tree record is what it was. A stack
+layer has no cell of its own and is found only through its pointer in
+the primary's tree, so the primary's level gates it.
 This release mints level 1 and reads up to level 1. Level 0 is what
 0.5.0 wrote, a head carrying no fields; level 1 is what a release
 reading level 0 alone would misread, such as a label outside the subset
@@ -49,9 +55,6 @@ What this changes for you:
   local head (`Branch::open`, `Branch::refresh`, a commit). Creating a
   branch at such a revision is refused with `BranchError::Refused`.
   Matching these enums exhaustively needs the new arms.
-- New: `RevisionRecord::head_format`, the head's format fields in its
-  in-tree record, so a stack layer's head read back from it keeps its
-  level.
 
 Why: a release that writes what an older one would misread needs a way
 to stop the older one before it reads, without rewriting stored trees.
@@ -69,12 +72,9 @@ manifest showed with `value_encoding`.
   refuses it by its level (`NewerFormat { level: 1, reads_up_to: 0 }`).
   Neither reads it in part. So once this release commits to a branch,
   replicas on those releases stop syncing it until they upgrade.
-- A revision record of a level-1 head carries `head_format`. A release
-  without the field drops it when it re-encodes the record to check the
-  signature, so the record does not verify there: its history read
-  fails with the signature error, and a stack layer read skips the
-  record. An older release reaches such a record only through the
-  level-1 head that names it, which it refuses first.
+- Trees are laid out as before: a revision record encodes and is
+  signed as an older release's, whatever the head's level, so an older
+  release verifies it, and a commit writes the blocks it wrote before.
 
 ### A record built in a rule leaves out an absent optional member
 

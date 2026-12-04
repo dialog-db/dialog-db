@@ -311,6 +311,28 @@ pub(crate) fn readable(cell: &Cell<Revision>) -> Result<(), ResolveError> {
     }
 }
 
+/// Resolve the head `cell` holds, refusing one this release cannot read
+/// ([`readable`]) without taking it: on a refusal the cell is put back to
+/// what it held before, so a handle that was refused still holds the head
+/// it had, and a read or commit through it later is refused again rather
+/// than reading the newer tree. Every resolve into a branch handle's head
+/// cell goes through here.
+pub(crate) async fn resolve_readable<Env>(
+    cell: &Cell<Revision>,
+    env: &Env,
+) -> Result<(), ResolveError>
+where
+    Env: Provider<memory::Resolve>,
+{
+    let held = cell.edition();
+    cell.resolve().perform(env).await?;
+    if let Err(refused) = readable(cell) {
+        cell.restore(held);
+        return Err(refused);
+    }
+    Ok(())
+}
+
 /// The error a head this release does not read is refused with.
 pub(crate) fn unreadable(error: HistoryError) -> ResolveError {
     match error {
@@ -723,8 +745,7 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        self.revision.resolve().perform(env).await?;
-        readable(&self.revision)?;
+        resolve_readable(&self.revision, env).await?;
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
         Ok(())

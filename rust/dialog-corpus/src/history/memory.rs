@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 
-use dialog_capability::identity::Fields;
-
 use crate::{DialogCorpusError, Entity, Relation};
 
 use super::{
@@ -36,7 +34,6 @@ impl MemoryHistory {
             authority: revision.authority().to_string(),
             parents: revision.cause().versions().to_vec(),
             skips: Vec::new(),
-            head_format: Fields::default(),
             // A test double stores records as-is and never verifies them,
             // so the signature stays empty.
             signature: Vec::new(),
