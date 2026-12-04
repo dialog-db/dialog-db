@@ -368,3 +368,36 @@ What it leaves open:
   :todo/card))` inside markup, by kind and concept.
 - How a repeat is written, now that a view has no premises to repeat
   over.
+
+## A view whose kind is a member of its head (maintainer, 2026-12-04)
+
+Of the sketch above: "I'm not sure I like how :html/page is a :kind in
+declaration and something like a parameter elsewhere perhaps something
+like this instead". Verbatim:
+
+```clj
+(view (?list :todo/list {:html [:ul {:data-id ?list} ... ?todo] })
+  
+  (?item :todo/list ?list)
+  (?item :todo/item {:html ?todo :show :card}))
+
+(view (?item :todo/item {:html ?view :show :card}))
+  (?item :todo/checked ?checked :todo/title ?title)
+  
+  (?view
+    =
+    [:li {:data-id ?item}
+      [:input {:type :checkbox :checked ?checked }]
+      [:span ?title]]))
+```
+
+As the supervising session reads it:
+
+- A view's head has a concept's shape: a subject, a name and a record.
+  The markup is a member of the record, `:html`.
+- What the sketch above called a kind is another member, `:show :card`,
+  written the same way where the view is defined and where it is read.
+- A view has premises, and reads relations and other views alike. One
+  view places another by reading its `:html` member.
+- `... ?todo` in markup places every value of `?todo`.
+- Markup is written in the head, or bound in a premise with `=`.

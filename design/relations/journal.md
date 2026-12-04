@@ -589,3 +589,31 @@ compose by one query reading another's answer with `distinct`
 
 **Decided.** Not decided; a leaning. A sketch of it by the supervising
 session is in `sketches.md`, with what it leaves open.
+
+## 2026-12-04, Describing: a view's kind is a member of its head
+
+**Learned.** The maintainer did not like the kind being an attribute
+where a view is defined and an argument where it is placed, and
+sketched instead a view whose head is a record with the markup under
+`:html` and the variant under `:show` (`sketches.md`, verbatim). A view
+is then read as any relation is, and the definition and the read spell
+the variant the same way. His sketch gives a view premises, so the
+supervising session's "a view has no premises of its own" is dropped,
+and with it the question of how a repeat is written: the premises give
+the rows and `... ?x` places them.
+
+**Open**, with the supervising session's suggestion for each, none
+confirmed:
+
+- What makes two views the same view, so that the second replaces the
+  first: the head with its variables left out, that is the name, which
+  members it has, and the constants among them. `:show :card` and
+  `:show :row` are two views; two definitions with `:show :card` are
+  one, and the later stands.
+- A read that does not name `:show` is not constrained by it and gets
+  every variant, as with any member.
+- The order `... ?todo` places things in. The premises give a set. For
+  an ordered list the spread takes an entry of a keyed collection,
+  `... {?position ?todo}`, and places by key, as today's notation does.
+- In the sketch `:todo/list` is both the stored relation from an item
+  to its list and the name of the view of a list. Taken for a slip.
