@@ -317,3 +317,35 @@ fn it_shares_the_fields_of_a_cloned_head() {
     assert_eq!(Fields::default().as_bytes(), &[] as &[u8]);
     assert!(Fields::from_bytes(Vec::new()).is_empty());
 }
+
+/// Every head this release mints shares one copy of the fields it mints
+/// at, and a head read back carrying those fields shares it too, so
+/// neither minting nor reading a head allocates for them. Fields at
+/// another level are read as they are.
+#[dialog_common::test]
+fn it_shares_the_fields_it_mints_when_minting_and_reading() {
+    let minted = Fields::at_level(MINTS);
+    assert!(ptr::eq(
+        minted.as_bytes(),
+        Fields::at_level(MINTS).as_bytes()
+    ));
+    assert_eq!(minted.as_bytes(), field(0x01, MINTS).as_slice());
+
+    let head = carrying(field(0x01, MINTS));
+    let read: Revision =
+        serde_ipld_dagcbor::from_slice(&serde_ipld_dagcbor::to_vec(&head).expect("encodes"))
+            .expect("decodes");
+    assert_eq!(read, head);
+    assert!(
+        ptr::eq(read.format.as_bytes(), minted.as_bytes()),
+        "the read head shares the minted fields"
+    );
+    read.verify().expect("the read head verifies");
+
+    let other = carrying(field(0x01, READS_UP_TO));
+    let read: Revision =
+        serde_ipld_dagcbor::from_slice(&serde_ipld_dagcbor::to_vec(&other).expect("encodes"))
+            .expect("decodes");
+    assert_eq!(read.format, other.format);
+    assert_eq!(read.format.level().ok(), Some(READS_UP_TO));
+}

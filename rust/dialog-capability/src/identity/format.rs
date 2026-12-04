@@ -34,9 +34,11 @@
 //! higher of its two sides.
 
 use bijoux::{Decode as _, Encode as _};
-use std::sync::Arc;
+use std::fmt::{self, Formatter};
+use std::sync::{Arc, OnceLock};
 
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as DecodeError, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::history::HistoryError;
 
@@ -68,15 +70,47 @@ const _: () = assert!(MINTS <= READS_UP_TO);
 pub struct Fields(Option<Arc<Vec<u8>>>);
 
 impl Serialize for Fields {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_bytes(self.as_bytes())
     }
 }
 
 impl<'de> Deserialize<'de> for Fields {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let bytes = serde_bytes::ByteBuf::deserialize(deserializer)?;
-        Ok(Fields::from_bytes(bytes.into_vec()))
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_bytes(FieldsVisitor)
+    }
+}
+
+/// Reads fields from bytes, sharing the fields this release mints when
+/// they are what was read, so reading a head this release minted
+/// allocates nothing for them.
+struct FieldsVisitor;
+
+impl<'de> Visitor<'de> for FieldsVisitor {
+    type Value = Fields;
+
+    fn expecting(&self, formatter: &mut Formatter) -> fmt::Result {
+        formatter.write_str("format field bytes")
+    }
+
+    fn visit_bytes<E: DecodeError>(self, bytes: &[u8]) -> Result<Fields, E> {
+        let minted = Fields::at_level(MINTS);
+        if bytes == minted.as_bytes() {
+            return Ok(minted);
+        }
+        Ok(Fields::from_bytes(bytes.to_vec()))
+    }
+
+    fn visit_byte_buf<E: DecodeError>(self, bytes: Vec<u8>) -> Result<Fields, E> {
+        Ok(Fields::from_bytes(bytes))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Fields, A::Error> {
+        let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(64));
+        while let Some(byte) = seq.next_element::<u8>()? {
+            bytes.push(byte);
+        }
+        Ok(Fields::from_bytes(bytes))
     }
 }
 
@@ -86,6 +120,18 @@ impl Fields {
         if level == 0 {
             return Fields::default();
         }
+        // Every head this release mints is at `MINTS` unless a parent is
+        // higher, so those fields are encoded once and shared: minting a
+        // head allocates nothing for them.
+        if level == MINTS {
+            static MINTED: OnceLock<Fields> = OnceLock::new();
+            return MINTED.get_or_init(|| Fields::encode(MINTS)).clone();
+        }
+        Fields::encode(level)
+    }
+
+    /// The canonical fields of a head at `level`, a level other than 0.
+    fn encode(level: u64) -> Self {
         let mut value = Vec::new();
         level.encode(&mut value);
         let mut bytes = Vec::new();
