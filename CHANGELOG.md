@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### The labelling that names a rule's variables is public
+
+[#961](https://github.com/dialog-db/dialog-db/pull/961).
+
+A rule's identity names its variables apart from their spelling, by
+colour refinement and individualisation. That labelling is now public
+over a caller's own atoms, so another crate can give its own forms an
+identity the same way.
+
+What this changes for you:
+
+- New in `dialog-query`: `rule::canonical::{labelling, Atom}`.
+- Among slots of one atom under one key, the labelling orders their
+  colours by colour, not by the names of what they hold. A rule's atoms
+  never hold two slots under one key, so no rule's identity changes.
+
+Why: the notation gives a concept or a query an entity from its
+canonical form, and should not carry a second labelling that could
+disagree with the engine's.
+
+#### Compatibility and migration
+
+- Nothing stored changes. No stored rule's entity moves: a test pins
+  the entities of rules with a dotted field beside a list, the one shape
+  that could have repeated a key, to what they were before.
+
 ### A record built in a rule leaves out an absent optional member
 
 [#957](https://github.com/dialog-db/dialog-db/pull/957).
