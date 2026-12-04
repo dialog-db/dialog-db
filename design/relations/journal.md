@@ -432,3 +432,28 @@ Whether a diagnostic of this kind is enough for a reader who was not
 told is a hypothesis, not a fact: K5 shows only that the reader writes
 the bare form first. It would be confirmed by a round that gives
 readers the refusal and asks for the correction.
+
+## 2026-12-04, Describing: `option` belongs to the read; the builtin rule revokes the invocation
+
+**Decided** (maintainer, "that matches my expectations also"): `option`
+belongs to the read, not to the member. A member not named is not read;
+named bare it is required, and a row without it does not match; named
+`(option ?x)` every row matches. A stored relation, a query's record
+and a command's payload all read this way. A bare read of an optional
+member is a filter in a premise and a refusal only in a head.
+
+**Learned.** Asked whether a task stays scheduled when an `:invoke!`
+claim is not `:in :control` and so stays stored, the maintainer: "No
+builtin rule revokes where it asserts perform!" Read by the supervising
+session as: the standard library's rule retracts the `:invoke!` fact
+where it asserts the `:perform!` one, so an invocation is consumed
+whichever layer it was claimed in, and nothing keeps re-scheduling it.
+
+**Open.**
+- How a rule writes a retraction. Nothing sketched so far has a head
+  that revokes.
+- Whether a rule that reads `:invoke!` directly (the example's
+  `:todo/mark-done`) still sees the invocation the builtin rule
+  revokes. The supervising session's expectation, an opinion: yes, both
+  rules react to the same assertion, and the revocation is what the
+  commit leaves behind.
