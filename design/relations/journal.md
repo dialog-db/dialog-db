@@ -351,3 +351,28 @@ decides.
 
 K5 (`rounds/k05.md`) compares the two notations on the same library and
 tasks; criteria and predictions are written before the run.
+
+## 2026-12-04, Describing: K5, the baseline, is a tie
+
+**Learned.** K5 (`rounds/k05.md`): the same to-do library and tasks in
+today's concept notation and in the relation notation, five Haiku
+readers each. 5 of 5 for both on what is kept after a command, on
+writing a rename rule, and on declaring a command with its rule; the
+concept answers were accepted by the analyzer and behave as meant. The
+supervising session had predicted 3 of 5 for the concept notation on
+the two writing tasks.
+
+The fifth task, an optional value in a derived relation, was not a fair
+comparison: the relation file showed `option` and the concept file
+showed no form for it. Today's notation has one, a `concept` over a
+concept; a `rule` with an optional field in its head is refused.
+
+All five relation readers read the due date with `(option ?d)` and
+wrote a bare `?d` in the head, which the rule decided earlier today
+refuses.
+
+**Decided.** Not decided. The round gives no evidence that the relation
+notation is easier for a small model on these tasks; the reasons for it
+are the others (nominal commands, one fact shape, attributes on a
+definition). Open for the maintainer: whether a head must repeat
+`(option ?x)`, given that no reader wrote it untold.
