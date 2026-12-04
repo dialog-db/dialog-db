@@ -1,0 +1,96 @@
+This is a reading-comprehension exercise about a small notation for a
+database of facts. Everything you need is in this file. Do the lettered
+tasks at the end. Your final reply is just the lettered answers.
+
+## Facts
+
+A fact is `(subject :relation value)`. Variables start with `?`. A
+relation is declared with `claim`: the subject's type, the relation's
+name, the value's type, the attribute it is stored under, and
+`:cardinality` (`:one`: a new value replaces the old one; `:many`: values
+accumulate). An entity may lack any relation.
+
+    ; A to-do's title, status, due date, and whether it is archived.
+    (claim (entity :todo/title text)           {:the :app.todo/title :cardinality :one})
+    (claim (entity :todo/status [:todo :done]) {:the :app.todo/status :cardinality :one})
+    (claim (entity :todo/due text)             {:the :app.todo/due :cardinality :one})
+    (claim (entity :todo/archived boolean)     {:the :app.todo/archived :cardinality :one})
+
+Facts are read by naming the subject and its relations:
+`(?t :todo/title ?x :todo/status ?s)`. A read names only the relations
+it needs. `(?t :todo/due (option ?d))` reads one that may be missing.
+
+Asking is written `select`: `(select (?t :todo/title ?x))` answers every
+match.
+
+## Commands
+
+A command is a claim whose subject is `:invoke!`, `:in :control`. Its
+facts are transient: they trigger rules and are not kept.
+
+    ; Creating a to-do.
+    (claim (:invoke! :todo/create {:title text})
+      {:the :app.todo/create :cardinality :many :in :control})
+
+    ; Completing a to-do.
+    (claim (:invoke! :todo/complete {:todo entity})
+      {:the :app.todo/complete :cardinality :many :in :control})
+
+    ; Renaming a to-do.
+    (claim (:invoke! :todo/rename {:todo entity :title text})
+      {:the :app.todo/rename :cardinality :many :in :control})
+
+Invoking a command is asserting it:
+
+    (assert (:invoke! :todo/create {:title "Buy milk"}))
+
+## Rules
+
+`assert` takes a head and then premises. The head is one subject with
+one or more of its relations; it is stored whenever the premises hold.
+Every form after the head is a premise, a condition that is read.
+`({:title ?x} entity/from ?t)` is a
+premise that gives the entity derived from that record; the same record
+always gives the same entity.
+
+    ; Creating a to-do makes one, to do.
+    (assert (?t :todo/title ?x :todo/status :todo)
+      (:invoke! :todo/create {:title ?x})
+      ({:title ?x} entity/from ?t))
+
+    ; Completing a to-do makes it done.
+    (assert (?t :todo/status :done)
+      (:invoke! :todo/complete {:todo ?t}))
+
+    ; A done to-do is archived.
+    (assert (?t :todo/archived true)
+      (?t :todo/status :done))
+
+    ; The open to-dos, each with its title.
+    (derive (?t :todo/open {:title ?x})
+      (?t :todo/title ?x :todo/status :todo))
+
+## Tasks
+
+The space holds everything shown above. It holds no to-dos yet.
+
+A. `(assert (:invoke! :todo/create {:title "Milk"}))` is submitted.
+   (1) List every fact about the new to-do, T, that the space stores
+   afterwards. (2) Is `(T :todo/open {:title "Milk"})` stored in the
+   space? Yes or no, and why.
+
+B. Then `(assert (:invoke! :todo/complete {:todo T}))` is submitted.
+   (1) List every fact about T that the space stores afterwards.
+   (2) Does `(T :todo/open {:title "Milk"})` still hold? Was anything
+   taken out of storage to make that so, and if so what?
+
+C. Write the definition: the done to-dos, each with its title, under
+   the name `:todo/finished`.
+
+D. Write what you would submit to get the titles of all open to-dos
+   right now.
+
+E. In one sentence: what does a `(derive …)` form do?
+
+F. How clear was the notation, from 1 (lost) to 5 (obvious)? What, if
+   anything, confused you? One or two sentences.
