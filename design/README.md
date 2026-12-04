@@ -77,6 +77,13 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   **Designing.** Per-level changes from a nested fold, a
   renderer-neutral mount layer of key-path edits, and appliers per
   target, decided 2026-11-30; the [plan](views/plan.md) is unbuilt.
+- [A definition lives only in the analyzer that read it](stored-definitions.md):
+  **Designing.** A concept, query, view or macro written in the notation
+  is a `definition:` made of its canonical form, a `source:` holding what
+  was written and what each name meant, and a `binding:` that names it,
+  all under `dialog.`; the stored shape, retraction and macros are with
+  the maintainer. The [worked example](stored-definitions/worked-example.md)
+  shows each form and the facts it leaves.
 - [Macros as rules](macros.md): **Designing.** A slim set of primitive forms (`rule`, two
   kinds of application, the write relations) and every other form a macro
   that is a rule. The [core forms](macros/primitive.md) are defined and
