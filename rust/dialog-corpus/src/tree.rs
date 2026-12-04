@@ -1117,7 +1117,8 @@ impl CorpusExt for Corpus {
                 // A key that does not parse, such as one of a value type
                 // this release does not know, is passed over as if absent.
                 let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
-                    return Ok(unparsed_entry(raw.key.as_ref()));
+                    pass_over_unparsed(raw.key.as_ref());
+                    return Ok(Staged::Skip);
                 };
                 let parts = layout.view(raw.key.as_ref());
                 let verdict = match_selector_and_key_ref(&selector, &parts, &manifest);
@@ -1262,7 +1263,8 @@ impl CorpusExt for Corpus {
             let staged = stream.map(|item| -> Result<Staged<_, Fact>, DialogCorpusError> {
                 let raw = item?;
                 let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
-                    return Ok(unparsed_entry(raw.key.as_ref()));
+                    pass_over_unparsed(raw.key.as_ref());
+                    return Ok(Staged::Skip);
                 };
                 let parts = layout.view(raw.key.as_ref());
                 let verdict = match_selector_and_key_ref(&selector, &parts, &manifest);
@@ -1348,7 +1350,8 @@ where
             // A key that does not parse, such as one of a value type this
             // release does not know, is passed over as if absent.
             let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
-                return Ok(unparsed_entry(raw.key.as_ref()));
+                pass_over_unparsed(raw.key.as_ref());
+                return Ok(Staged::Skip);
             };
             let parts = layout.view(raw.key.as_ref());
             let verdict = match_selector_and_key_ref(selector, &parts, manifest);
@@ -1442,14 +1445,16 @@ fn staged_ready<Raw, Ready>(staged: Staged<Raw, Ready>) -> Option<Ready> {
     }
 }
 
-/// A scanned entry whose `key` does not parse, passed over
-/// ([`pass_over`](crate::pass_over)) as if absent. Out of line: a scan of
-/// keys that parse never calls it.
+/// Passes over ([`pass_over`](crate::pass_over)) a scanned entry whose
+/// `key` does not parse. Out of line: a scan of keys that parse never
+/// calls it. It returns nothing, and the scan builds its own
+/// `Staged::Skip`: a cold helper returning the generic `Staged` by value
+/// cost a forward scan about 5% more instructions on every row, keys that
+/// parse included.
 #[cold]
 #[inline(never)]
-fn unparsed_entry<Raw, Ready>(key: &[u8]) -> Staged<Raw, Ready> {
+fn pass_over_unparsed(key: &[u8]) {
     crate::pass_over(Some(key), varkey::unparsed(key));
-    Staged::Skip
 }
 
 /// Reconstruct a scanned row as a whole fact, applying the value
