@@ -457,3 +457,8 @@ whichever layer it was claimed in, and nothing keeps re-scheduling it.
   revokes. The supervising session's expectation, an opinion: yes, both
   rules react to the same assertion, and the revocation is what the
   commit leaves behind.
+
+**Decided** (maintainer, same day: "Yes it's datalog"): a rule that
+reads `:invoke!` directly still sees an invocation the builtin rule
+revokes. Rules do not run in an order; all react to the same assertion,
+and the revocation is what the commit leaves behind.
