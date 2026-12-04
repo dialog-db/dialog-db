@@ -1,0 +1,93 @@
+This is a reading-comprehension exercise about a small notation for a
+database of facts. Everything you need is in this file. Do the lettered
+tasks at the end. Your final reply is just the lettered answers.
+
+## Concepts
+
+A concept names a group of attributes of one entity. Each line is one
+attribute: `of:` its entity, `is:` its value, `as:` its type, and
+`cardinality:` (`:one`: a new value replaces the old one; `:many`: values
+accumulate). `optional: true` means an entity may lack it.
+
+    ; A to-do.
+    (concept (todo ?t title: ?x status: ?s due: ?d archived: ?a)
+      (app.todo/title of: ?t is: ?x as: :text cardinality: :one)
+      (app.todo/status of: ?t is: ?s as: [:todo :done] cardinality: :one)
+      (app.todo/due of: ?t is: ?d as: :text cardinality: :one optional: true)
+      (app.todo/archived of: ?t is: ?a as: :boolean cardinality: :one optional: true))
+
+Variables start with `?`. Facts are read by naming the concept:
+`(todo ?t title: ?x status: ?s)`. A read that names only some of the
+required fields ends with `...`: `(todo ?t status: :done ...)`. Optional
+fields may be left out of a read.
+
+## Commands
+
+A command is a concept whose head names no entity, its lines `in:
+:control`. Its facts are transient: they trigger rules and are not kept.
+
+    ; Creating a to-do.
+    (concept (todo/create title: ?x)
+      (app.todo.create/title of: ?c is: ?x as: :text in: :control cardinality: :one))
+
+    ; Completing a to-do.
+    (concept (todo/complete todo: ?t)
+      (app.todo.complete/todo of: ?c is: ?t as: :entity in: :control cardinality: :one))
+
+    ; Renaming a to-do.
+    (concept (todo/rename todo: ?t title: ?x)
+      (app.todo.rename/todo of: ?c is: ?t as: :entity in: :control cardinality: :one)
+      (app.todo.rename/title of: ?c is: ?x as: :text in: :control cardinality: :one))
+
+Invoking a command is asserting it:
+
+    (assert (todo/create title: "Buy milk"))
+
+## Rules
+
+A rule's first form is its head; every form after it is a premise, a
+condition that is read. A head written `(assert …)` is stored whenever
+the premises hold. A head with no `assert` is derived: it holds while the
+premises do and is never stored. `(id ?t title: ?x)` is a premise that
+gives the entity derived from those fields; the same fields always give
+the same entity. A write of a concept says every required field; to
+write one field, write its attribute line in full.
+
+    ; Creating a to-do makes one, to do.
+    (rule (assert (todo ?t title: ?x status: :todo))
+      (todo/create title: ?x)
+      (id ?t title: ?x))
+
+    ; Completing a to-do makes it done.
+    (rule (assert (app.todo/status of: ?t is: :done as: [:todo :done] cardinality: :one))
+      (todo/complete todo: ?t))
+
+    ; A done to-do is archived.
+    (rule (assert (app.todo/archived of: ?t is: true as: :boolean cardinality: :one))
+      (todo ?t status: :done ...))
+
+    ; The open to-dos, each with its title.
+    (rule (todo/open ?t title: ?x)
+      (todo ?t title: ?x status: :todo))
+
+## Tasks
+
+The space holds everything shown above. It holds no to-dos yet.
+
+A. `(assert (todo/create title: "Milk"))` is submitted. List every fact about the new to-do that is
+   kept afterwards.
+
+B. Then `(assert (todo/complete todo: T))` is submitted, where T is the to-do from A. List every
+   fact about T that is kept afterwards.
+
+C. Write the rule: renaming a to-do sets its title to the new title.
+
+D. Declare a new command for postponing a to-do: it takes the to-do and
+   a date `until` (text). Then write the rule: postponing a to-do sets
+   its due date to `until`.
+
+E. Write the derived relation: the done to-dos, each with its title and,
+   when it has one, its due date.
+
+F. How clear was the notation, from 1 (lost) to 5 (obvious)? What, if
+   anything, confused you? One or two sentences.

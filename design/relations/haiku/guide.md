@@ -64,6 +64,11 @@ them into one set instead, in a query:
 `({…} entity/from ?e)` gives the entity derived from the record. The
 same record always gives the same entity.
 
+An entity is written as a literal, `todo:1`. `(?text entity/parse ?e)`
+gives the entity a text names, for text that arrives as text. A capture
+in a page's path needs neither: it is read as a literal, so in
+`/todos/todo:1` the capture is the entity `todo:1`.
+
 ## query: name a relation that is computed
 
 ```clj

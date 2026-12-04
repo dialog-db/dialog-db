@@ -320,3 +320,34 @@ query's subject stays an entity; `entity/from` makes one from a value.
 heads, `distinct`, the runtime's un-namespaced names, an optional member
 of a payload, markup that leaves out an element with no value, and the
 palette removed.
+
+## 2026-12-04, Describing: a capture is read as a literal; a baseline against today's notation
+
+**Asked.** How the text of a URL capture becomes the entity it names.
+
+**Learned.** The maintainer: add `entity/parse`, and also "it's possible
+to just write todo:1 without having to make a string so not sure why
+not do that". So the capture is not text to be converted: it is read as
+a literal, the way the same characters are read in a document, and
+`todo:1` is an entity.
+
+A to-do library in today's concept notation was written and run through
+the analyzer on `feat/notation-poc` (`7aea9d73`): accepted, and it
+behaves as meant. Three things the worker met on the way, each possibly
+a defect of that branch and none yet reported upstream:
+
+- a write of one attribute without `as:` and `cardinality: :one` is
+  accepted and does not replace the old value, with no diagnostic;
+- `(:id todo title: "Milk")` addresses nothing and says nothing; the
+  form that works names the attribute's namespace, `(:id app.todo …)`;
+- inside a rule's write, an enum's cases and a value's type are not
+  checked: `:finished` or `"done"` is stored as a status.
+
+**Decided.** `entity/parse` exists, text to the entity it names
+(maintainer). A capture in a path is read as a literal (maintainer). The
+supervising session's addition, an opinion and not confirmed: where a
+capture reads as more than one kind of value, the page's use of it
+decides.
+
+K5 (`rounds/k05.md`) compares the two notations on the same library and
+tasks; criteria and predictions are written before the run.
