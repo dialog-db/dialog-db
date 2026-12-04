@@ -651,3 +651,26 @@ variable keeps its meaning, and the two never mix. What it does not
 answer is the last point, which a round of readers can test.
 
 **Decided.** Not decided.
+
+## 2026-12-04, Describing: alternatives for naming a view
+
+**Asked** (maintainer). For alternatives to the overload.
+
+**Proposed** by the supervising session, three, in `sketches.md`:
+A, the name rule of the entry before; B, `:html` as a keyed collection
+from a view's name to markup; C, a view as a concept whose value is
+markup, under a name of its own.
+
+The supervising session's pick is B, an opinion. "One of a kind" is
+then a rule already decided, `:cardinality :one` per key of a keyed
+collection, and not a new rule about views. A view's name is a key and
+not a relation, so it can be the word a relation also has without the
+two meeting. The definition and the read are spelled alike. Another
+medium is another relation. What it costs: the variant is part of the
+key (`:todo/card`, `:todo/row`) and not a member beside the markup, and
+`:html` is one more name the runtime reserves.
+
+**Open.** Which; and under B, what stands when two definitions give
+one subject the same key (suggested: the later definition's, for that
+subject only, so that definitions for different subjects stay
+alternatives).

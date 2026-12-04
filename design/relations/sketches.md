@@ -401,3 +401,42 @@ As the supervising session reads it:
   view places another by reading its `:html` member.
 - `... ?todo` in markup places every value of `?todo`.
 - Markup is written in the head, or bound in a premise with `=`.
+
+## Three ways to name a view (supervising session, 2026-12-04)
+
+Asked for alternatives to a view and a relation sharing one name. None
+is decided.
+
+**A. One word, two kinds of name.** The maintainer's sketch as written.
+A read is of a view exactly when its record names `:html`.
+
+```clj
+(?item :todo/list ?list)              ; the relation
+(?list :todo/list {:html ?markup})    ; the view
+```
+
+**B. The medium is the relation, the view's name is a key.** `:html` is
+a relation the runtime has, a keyed collection from a view's name to
+markup, one per key.
+
+```clj
+(view (?item :html {:todo/card [:li {:data-id ?item}
+                                 [:input {:type :checkbox :checked ?checked}]
+                                 [:span ?title]]})
+  (?item :todo/checked ?checked :todo/title ?title))
+
+(view (?list :html {:todo/list [:ul {:data-id ?list} ... ?todo]})
+  (?item :todo/list ?list)
+  (?item :html {:todo/card ?todo}))
+```
+
+**C. A view is a concept whose value is markup, under its own name.**
+
+```clj
+(view (?item :todo.html/card [:li …])
+  (?item :todo/checked ?checked :todo/title ?title))
+
+(view (?list :todo.html/list [:ul {:data-id ?list} ... ?todo])
+  (?item :todo/list ?list)
+  (?item :todo.html/card ?todo))
+```
