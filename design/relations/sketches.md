@@ -171,3 +171,21 @@ What the notation does today (read at `7aea9d73`):
   gives the order they rank by (`tests/lines.rs`).
 - A layer is a parameter of a line: `(xyz.note/text of: ?t is: ?x in: ?l)`
   binds it on a read and names it on a write (`tests/layers.rs`).
+
+## A layer chosen at run time, for a fact with an entity
+
+The maintainer, 2026-12-04: "I think both of these would work fine"
+(as written, the second is missing its opening parenthesis and spells
+the name two ways):
+
+```clojure
+(claim ({:in ?channel :of entity} :memo/post text)
+  {:the :memo/post :in ?channel})
+
+(claim entity :memp/post2 {:to ?channel :message text})
+  {:the :memo/post :in ?channel})
+```
+
+The first puts the layer in the subject, beside the entity. The second
+puts it in the value, beside what is stored. In both, the claim's head
+binds `?channel` and its map says the fact is stored `:in` it.
