@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A claim whose key this replica cannot parse is passed over, and a merge reads a record's cell off its key
 
-[#NNN](https://github.com/dialog-db/dialog-db/pull/NNN).
+[#962](https://github.com/dialog-db/dialog-db/pull/962).
 
 A claim of a value type this release does not know, which a newer
 release or another implementation can write, has a key that does not
