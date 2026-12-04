@@ -50,7 +50,7 @@ use crate::Error;
 use crate::data;
 use crate::expand::closure::closed_definition;
 use crate::pattern::replaced;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{Parameters, Signature, Syntax};
 
 /// What stands where a definition's own name would.
 pub const SELF: &str = "@";
@@ -111,6 +111,10 @@ pub struct Definition {
     /// The form as written: `(concept HEAD LINE…)` or `(query HEAD
     /// CONDITION…)`.
     pub form: Syntax,
+    /// What it is bound under: its name, its kind, its parameter names
+    /// and its head's constants, taken of the same closure of its
+    /// equalities its entity is hashed from ([`signed`]).
+    pub signature: Signature,
 }
 
 impl Definition {
@@ -119,7 +123,10 @@ impl Definition {
     /// Refused as [`Error::Refused`] for a form of any other kind, or
     /// one with no head.
     pub fn of(form: &Syntax) -> Result<Self, Error> {
-        let canonical = canonical(form)?;
+        let (closed, signature) = signed(form)?;
+        let canonical = canonical_closed(&closed)?;
+        let signature =
+            signature.ok_or_else(|| Error::Refused(format!("{form} defines nothing")))?;
         let kind: Kind = form
             .applies()
             .ok_or_else(|| Error::Refused(format!("{form} defines nothing")))?
@@ -134,6 +141,7 @@ impl Definition {
             entity,
             kind,
             form: form.clone(),
+            signature,
         })
     }
 
@@ -155,13 +163,41 @@ impl Definition {
 /// `query` form, or one with no head, and for one whose equalities tie a
 /// variable to two constants.
 pub fn canonical(form: &Syntax) -> Result<Syntax, Error> {
+    canonical_closed(&signed(form)?.0)
+}
+
+/// The definition `form`, a `(concept …)`, `(query …)` or `(rule …)`
+/// form, closed over its body's equalities, and its signature: what it
+/// is bound under, taken of the closed head. A head parameter the
+/// equalities tie to a constant, directly or through a chain, is that
+/// head constant, in the closed form and so in the signature, as it is
+/// for the rule or query compiled from the definition: the expander's
+/// own closure decides it, and the expander keeps a query under the
+/// signature this gives. Its entity is hashed from the same closed form,
+/// so a definition's entity and its signature never disagree.
+///
+/// The signature is `None` for a form with no head, or a head that
+/// applies no name, which nothing is bound under. Refused as
+/// [`Error::Refused`] for a form that is no application of a word, and
+/// for one whose equalities tie a variable to two constants.
+pub fn signed(form: &Syntax) -> Result<(Syntax, Option<Signature>), Error> {
+    let subject = form
+        .applies()
+        .ok_or_else(|| Error::Refused(format!("{form} defines nothing")))?
+        .to_string();
+    let closed = closed_definition(form)?;
+    let signature = closed
+        .operand()
+        .and_then(|operand| operand.items.first())
+        .and_then(|head| Signature::of(head, &subject));
+    Ok((closed, signature))
+}
+
+/// The canonical form of a definition already closed over its
+/// equalities ([`signed`]).
+fn canonical_closed(form: &Syntax) -> Result<Syntax, Error> {
     let refused = || Error::Refused(format!("{form} defines nothing"));
     let kind: Kind = form.applies().ok_or_else(refused)?.parse()?;
-    // A head parameter the body's equalities tie to a constant is that
-    // head constant, as it is for the rule or query compiled from the
-    // definition: the expander's own closure decides it, in one place.
-    let closed = closed_definition(form)?;
-    let form = &closed;
     let operand = form.operand().ok_or_else(refused)?;
     let (head, parts) = operand.items.split_first().ok_or_else(refused)?;
     let head_operand = head.operand().ok_or_else(refused)?;

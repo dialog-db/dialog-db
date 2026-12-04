@@ -334,6 +334,11 @@ impl Error {
             Error::Unsafe(a) => Error::Unsafe(say(&a)),
             Error::Unchecked(a) => Error::Unchecked(a),
             Error::Twice(a, b, c) => Error::Twice(say(&a), say(&b), say(&c)),
+            Error::Several(a, heads, c) => Error::Several(
+                say(&a),
+                heads.iter().map(|head| say(head)).collect(),
+                say(&c),
+            ),
             Error::Cycle(a, through) => {
                 Error::Cycle(say(&a), through.iter().map(|part| say(part)).collect())
             }
@@ -406,6 +411,13 @@ pub enum Error {
     /// it means would depend on the order they are written in.
     #[error("{0} is defined twice in one document, by {1} and by {2}")]
     Twice(String, String, String),
+    /// A call fits several definitions of one name, the heads given,
+    /// because it leaves what tells them apart open: the call, the
+    /// heads, and what to write in the call to choose one. A query has
+    /// one body, and one call ranging over several definitions, chosen
+    /// per row, is not built (the maintainer, 2026-12-02: open).
+    #[error("{0} fits more than one definition, {heads}: {2}", heads = .1.join(" and "))]
+    Several(String, Vec<String>, String),
     /// A form expands to itself again, through the definitions named,
     /// each by its pattern: its expansion would never end.
     #[error("{form} expands to itself again, through {through}", form = .0, through = .1.join(", then "))]

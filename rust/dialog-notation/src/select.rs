@@ -290,8 +290,9 @@ pub struct Selection {
     pub folds: Vec<Folded>,
     #[cfg(not(feature = "inspect"))]
     pub(crate) folds: Vec<Folded>,
-    /// Each query reached, by name: its definitions, whose answers are
-    /// one union.
+    /// Each query reached, by name: the definitions of the name some call
+    /// reached, one for each signature. Each is a query of its own, and a
+    /// call is answered by the one it fits.
     defined: BTreeMap<String, Vec<Defined>>,
     /// The derived attributes the tree it was compiled of names, by
     /// Dialog-DB's name for each: what is said of it is said by these.
@@ -342,33 +343,65 @@ impl Selection {
     #[cfg(feature = "inspect")]
     pub fn optional(&self) -> Vec<String> {
         let mut optional: Vec<String> = self
-            .call
-            .applies()
-            .map(|name| self.optional_of(name, &mut Vec::new()))
-            .unwrap_or_default()
+            .optional_of(&self.call, &mut Vec::new())
             .into_iter()
             .collect();
         optional.sort();
         optional
     }
 
-    fn optional_of(&self, name: &str, calling: &mut Vec<String>) -> BTreeSet<String> {
+    /// The definitions reached under the name `call` applies that answer
+    /// it, each with its index among them: the one whose head's
+    /// signature the call fits ([`Signature::fits`]), or the one there
+    /// is. The analyzer reaches a definition only for a call it answers,
+    /// and refuses a call that fits several, so at most one answers.
+    ///
+    /// [`Signature::fits`]: crate::syntax::Signature::fits
+    fn answering(&self, call: &Syntax) -> Result<Vec<(usize, &Defined)>, Error> {
+        let name = call.applies().ok_or_else(|| malformed(call))?;
+        let definitions = self
+            .defined
+            .get(name)
+            .ok_or_else(|| Error::Unknown(name.to_string()))?;
+        if let [one] = definitions.as_slice() {
+            return Ok(vec![(0, one)]);
+        }
+        Ok(definitions
+            .iter()
+            .enumerate()
+            .filter(|(_, defined)| {
+                crate::syntax::Signature::of(&defined.head, "query")
+                    .is_some_and(|signature| signature.fits(call))
+            })
+            .collect())
+    }
+
+    fn optional_of(&self, call: &Syntax, calling: &mut Vec<String>) -> BTreeSet<String> {
         let mut labels = BTreeSet::new();
+        let Some(name) = call.applies() else {
+            return labels;
+        };
         if calling.iter().any(|on| on == name) {
             return labels;
         }
         calling.push(name.to_string());
-        for defined in self.defined.get(name).into_iter().flatten() {
+        let answering: Vec<&Defined> = self
+            .answering(call)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, defined)| defined)
+            .collect();
+        for defined in answering {
             let mut absent: BTreeSet<String> = defined
                 .required
                 .iter()
                 .flat_map(|rows| rows.optional.iter().cloned())
                 .collect();
             for call in &defined.calls {
-                let (Some(callee), Some(operand)) = (call.applies(), call.operand()) else {
+                let Some(operand) = call.operand() else {
                     continue;
                 };
-                let of = self.optional_of(callee, calling);
+                let of = self.optional_of(call, calling);
                 for (label, term) in &operand.terms {
                     if let (true, Syntax::Variable(variable)) = (of.contains(label), term) {
                         absent.insert(variable.clone());
@@ -390,10 +423,10 @@ impl Selection {
     /// The variables `call` says of parameters its query may answer
     /// absent: the terms an answer of it may leave out.
     fn absent_in(&self, call: &Syntax) -> BTreeSet<String> {
-        let (Some(name), Some(operand)) = (call.applies(), call.operand()) else {
+        let Some(operand) = call.operand() else {
             return BTreeSet::new();
         };
-        let labels = self.optional_of(name, &mut Vec::new());
+        let labels = self.optional_of(call, &mut Vec::new());
         operand
             .terms
             .iter()
@@ -880,29 +913,23 @@ impl Evaluation<'_> {
 
     /// The rows `row` extends to where `call` holds: one for each answer
     /// of the query it applies whose head agrees with the call's terms.
-    /// A query is the union of its definitions: each is answered on its
-    /// own and matched by its own head, so a definition whose head holds
-    /// a constant the call does not agree with gives nothing, and two
-    /// whose heads both agree give the answers of both, each once.
-    /// Where the call's entity is bound, only the answers of that entity
-    /// are looked at.
+    /// A query has one body: of the definitions reached under its name,
+    /// the call is answered by the one it fits
+    /// ([`Selection::answering`]), and other definitions of the name are
+    /// other queries. Where the call's entity is bound, only the answers
+    /// of that entity are looked at.
     fn called(&mut self, call: &Syntax, row: &Row) -> Result<Vec<Row>, Error> {
         let name = call.applies().ok_or_else(|| malformed(call))?;
-        let heads: Vec<Syntax> = self
+        let heads: Vec<(usize, Syntax)> = self
             .selection
-            .defined
-            .get(name)
-            .map(|definitions| {
-                definitions
-                    .iter()
-                    .map(|defined| defined.head.clone())
-                    .collect()
-            })
-            .ok_or_else(|| Error::Unknown(name.to_string()))?;
+            .answering(call)?
+            .into_iter()
+            .map(|(at, defined)| (at, defined.head.clone()))
+            .collect();
         let mut extended = Vec::new();
         let mut seen = HashSet::new();
-        for (at, head) in heads.iter().enumerate() {
-            for joined in self.called_by(call, row, name, at, head)? {
+        for (at, head) in &heads {
+            for joined in self.called_by(call, row, name, *at, head)? {
                 if seen.insert(format!("{:?}", canonical_row(&joined))) {
                     extended.push(joined);
                 }

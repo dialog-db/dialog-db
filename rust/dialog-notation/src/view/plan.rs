@@ -44,7 +44,7 @@ use dialog_query::ConceptConclusion;
 use crate::Error;
 use crate::compile::{Query, Step, compile};
 use crate::select::{COLLECT, COUNT, Folded, ROW, SELECTED, Selection};
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{Parameters, Signature, Syntax};
 use crate::view::policy::{Policies, UI, display_of};
 use crate::view::{Attribute, Element, Input, Node, Piece};
 
@@ -452,14 +452,15 @@ struct Counted {
     key: Vec<String>,
 }
 
-/// A query's template, each query it collects into it put in its place.
 /// The definition of `name`, of those in `defined`, whose head answers
 /// `call`: the ask for the root, the caller's call for a view collected.
-/// A head's constant answers a call's equal constant and no other; a
-/// call that leaves a term free there, a variable or `_`, leaves the
-/// choice open. A place holds one template, so exactly one definition
-/// must answer: none is the call unknown, several the call ambiguous,
-/// naming the terms of the heads that would have chosen.
+/// A query has one body, and a call is answered by the one definition
+/// whose signature it fits ([`Signature::fits`]): a head's constant
+/// answers a call's equal constant and no other, and a call that leaves
+/// a term free there, a variable or `_`, leaves the choice open. The
+/// analyzer refuses a call that fits several before a plan is made; here
+/// none is the call unknown, and several is refused the same way,
+/// as [`Error::Several`].
 fn chosen<'a>(
     defined: &'a BTreeMap<String, Vec<Defined>>,
     name: &str,
@@ -471,65 +472,19 @@ fn chosen<'a>(
     if let [one] = definitions.as_slice() {
         return Ok(one);
     }
-    let wanted = call.operand().cloned().unwrap_or_default();
-    let mut open: BTreeSet<String> = BTreeSet::new();
     let answering: Vec<&Defined> = definitions
         .iter()
         .filter(|definition| {
-            let head = definition.head.operand().cloned().unwrap_or_default();
-            let pairs = wanted
-                .items
-                .iter()
-                .zip(&head.items)
-                .map(|(term, own)| (String::new(), term, own))
-                .chain(wanted.terms.iter().filter_map(|(label, term)| {
-                    head.terms
-                        .get(label)
-                        .map(|own| (format!("{label}:"), term, own))
-                }));
-            let mut answers = true;
-            // A head's constant under a parameter name the call does not give is
-            // left open by it.
-            for (label, own) in &head.terms {
-                if matches!(own, Syntax::Constant(_)) && !wanted.terms.contains_key(label) {
-                    open.insert(format!("`{label}:`"));
-                }
-            }
-            for (label, term, own) in pairs {
-                match (own, term) {
-                    (Syntax::Constant(own), Syntax::Constant(term)) if own != term => {
-                        answers = false;
-                    }
-                    (Syntax::Constant(_), Syntax::Constant(_)) => {}
-                    (Syntax::Constant(_), _) => {
-                        open.insert(match label.is_empty() {
-                            true => "the entity".to_string(),
-                            false => format!("`{label}`"),
-                        });
-                    }
-                    _ => {}
-                }
-            }
-            answers
+            Signature::of(&definition.head, "query").is_some_and(|signature| signature.fits(call))
         })
         .collect();
     match answering.as_slice() {
         [one] => Ok(one),
         [] => Err(Error::Unknown(call.to_string())),
-        several => Err(Error::Ambiguous(
-            call.to_string(),
-            format!(
-                "{} definitions of {name} answer it, and a place holds one template: {}",
-                several.len(),
-                match open.is_empty() {
-                    true => "their heads overlap".to_string(),
-                    false => format!(
-                        "{} would choose one, and the call gives it no value",
-                        open.into_iter().collect::<Vec<_>>().join(", ")
-                    ),
-                }
-            ),
-        )),
+        several => {
+            let heads: Vec<&Syntax> = several.iter().map(|defined| &defined.head).collect();
+            Err(crate::syntax::several(call, &heads))
+        }
     }
 }
 

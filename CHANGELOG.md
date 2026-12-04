@@ -14,6 +14,70 @@ says how to cut a release.
 
 ## Unreleased
 
+### A query has one body, and a later definition of its signature supersedes it
+
+`design/macros/definitions-on-the-branch.md`, section 10 ("What is
+stored", "The signature is computed in one place") and section 14; the
+maintainer's decision of 2026-12-02. A query was the union of every
+definition written under its name. It is now one definition, kept under
+its signature: its name, its parameter names and its head's constants,
+taken after its body's equalities are closed into its head, so
+`display: ?d … (== ?d is: :tui)` has the signature of `display: :tui`.
+Definitions of one name and other signatures, `display: :ui` and
+`display: :tui`, are two queries, side by side; a later definition of
+the same signature supersedes the earlier. Views are queries, and the
+same holds of them. This breaks the notation: a document can mean
+something else than it did.
+
+What this changes for you:
+
+- **Breaking:** a second `(query …)` of a name and the same signature
+  replaces the first, where both were answered. In one document the
+  later form is the query, and the earlier one gets a warning saying it
+  is superseded and is not answered; a later document's definition
+  replaces an earlier document's silently.
+- **Breaking:** a call, asked or in a query's body, is answered by the
+  one definition its labels and constants fit. One that fits several,
+  because it leaves the constant that tells them apart a variable, `_`
+  or out, is refused when it is asked as the new
+  `Error::Several(call, heads, what to write)`, where it answered the
+  union of their rows. A call in a body that leaves that constant to a
+  parameter of its own query is kept, and is answered once the ask gives
+  the parameter a constant. The ask's constants are put into every query
+  it reaches, call by call, so a root view's `display: ?d` threads down
+  through any number of calls, and each call is resolved by what its own
+  path gave it.
+- A call that writes `display: :tui` where one definition's head holds
+  `:tui` and another's a variable fits both and is refused as
+  `Error::Several`; no definition wins for being more specific.
+- A call that fits none of several definitions of a name is
+  `Error::Unknown`, as a view's already was; a name of one definition
+  answers as before.
+- A view of several definitions that an ask leaves open is refused as
+  `Error::Several` where it was `Error::Ambiguous`.
+- New: `Signature::constants` (each head constant by its parameter name,
+  the entity's under `syntax::OF`), `Signature::fits(call)`,
+  `definition::signed(form)`, which gives a definition closed over its
+  equalities and its signature, and `Definition::signature`. A signature
+  with no constants keeps its entity.
+
+Why: a definition will be bound on the branch under its name and
+signature, one definition to a binding, and a binding of the same name
+and signature supersedes the earlier one ("it should be more like last
+write wins"). A union under one name has no one definition to bind, and
+the signature has to be taken of the form the definition's entity is
+made from, so that two spellings of one head constant bind one key.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes: queries are not stored, no rule's
+  identity moves, and a concept's signature and its `name:` entity are
+  as they were. A document that defined one query twice under one
+  signature answers its last definition; an ask that relied on a union
+  of several signatures is refused naming them. Write the constant that
+  chooses one, or derive the union with rules, which may have several
+  bodies, and read it from one query.
+
 ### A concept or a query is one definition, under one entity, whatever its spelling
 
 `design/macros/definitions-on-the-branch.md`, section 10, piece 1, and

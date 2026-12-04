@@ -1724,9 +1724,19 @@ pub struct Expander {
     /// How many rules about syntax have been kept, ever: what tells a
     /// pass over a document that it declared something.
     declared: usize,
-    /// The queries defined, by name: each definition as it was written,
-    /// in the order they came. A query is the union of its definitions.
+    /// The queries defined, by name: each definition closed over its
+    /// equalities, one for each signature, in the order they came. A
+    /// query has one body: definitions of one name and other signatures
+    /// are other queries, and a definition of a signature kept here
+    /// supersedes the one kept before it.
     queries: BTreeMap<String, Vec<Syntax>>,
+    /// Where the definition kept for each signature of a query was
+    /// written: the document, by its number, and its tree in it.
+    query_at: BTreeMap<Signature, (usize, usize)>,
+    /// The trees of the document being expanded that define a query a
+    /// later tree of it defines again under the same signature, each
+    /// with that later tree: the later one is the query.
+    superseded: Vec<(usize, usize)>,
     /// The concepts whose lines are keyed, each by its signature, with
     /// the parameter name of the head field that holds the key, `key:` of
     /// `(nb/blocks ?n key: ?k block: ?b)`.
@@ -1887,7 +1897,7 @@ impl Expander {
         if let Some(name) = tree.applies()
             && self.queries.contains_key(name)
         {
-            let optional = self.optional_parameters(name, &mut Vec::new());
+            let optional = self.optional_parameters(tree, &mut Vec::new());
             for (label, term) in &operand.terms {
                 if let Syntax::Variable(variable) = term
                     && optional.contains(label)
@@ -1932,24 +1942,29 @@ impl Expander {
         }
     }
 
-    /// The parameter names of the query `name` that a row of it can have
-    /// absent: each a head term whose variable, in some definition, only
-    /// optional fields bind, or optional parameters of the queries it
-    /// calls (a union is optional where any definition is). Worked out
-    /// from every definition there is when it is asked, whatever order
-    /// they came in; a query that calls itself is refused where it is
+    /// The parameter names of the query `call` applies that a row of it
+    /// can have absent: each a head term whose variable, in the
+    /// definition the call fits, only optional fields bind, or optional
+    /// parameters of the queries it calls. Worked out from the
+    /// definitions there are when it is asked, whatever order they came
+    /// in. A call that fits several definitions is refused where it is
+    /// asked; until then, a parameter is optional where any of them has
+    /// it optional. A query that calls itself is refused where it is
     /// asked, and `calling` keeps a cycle from being followed here.
     pub(crate) fn optional_parameters(
         &self,
-        name: &str,
+        call: &Syntax,
         calling: &mut Vec<String>,
     ) -> BTreeSet<String> {
         let mut optional = BTreeSet::new();
+        let Some(name) = call.applies() else {
+            return optional;
+        };
         if calling.iter().any(|on| on == name) {
             return optional;
         }
         calling.push(name.to_string());
-        for tree in self.queries.get(name).into_iter().flatten() {
+        for tree in &self.fitting_queries(call).unwrap_or_default() {
             let [head, conditions @ ..] = items(tree) else {
                 continue;
             };
@@ -1986,7 +2001,7 @@ impl Expander {
         if let (Some(name), Some(operand)) = (tree.applies(), tree.operand())
             && self.queries.contains_key(name)
         {
-            let optional = self.optional_parameters(name, calling);
+            let optional = self.optional_parameters(tree, calling);
             for (label, term) in &operand.terms {
                 if let Syntax::Variable(variable) = term
                     && optional.contains(label)
@@ -2054,6 +2069,7 @@ impl Expander {
         self.repeats.clear();
         self.defining.clear();
         self.twice.clear();
+        self.superseded.clear();
         self.misread.clear();
         self.document = trees.clone();
         // The order of a document's forms does not matter. What declares
@@ -2205,9 +2221,42 @@ impl Expander {
         let forgotten: BTreeSet<usize> = refused.keys().copied().collect();
         self.forget_uses(&forgotten);
         let mut diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        diagnostics.extend(self.superseded_queries(&trees, &forgotten));
         diagnostics.extend(self.diagnose());
         diagnostics.extend(self.unconcluded(reads, &trees));
         (primitives, diagnostics)
+    }
+
+    /// A warning on each tree of the document that defines a query a
+    /// later tree of it defines again under the same signature: the later
+    /// one is the query, and the earlier is not answered (last write
+    /// wins, the maintainer, 2026-12-02). Never a refusal. A later tree
+    /// that was itself refused supersedes nothing.
+    fn superseded_queries(&self, trees: &[Syntax], refused: &BTreeSet<usize>) -> Vec<Diagnostic> {
+        let mut said: Vec<Diagnostic> = Vec::new();
+        for (earlier, later) in &self.superseded {
+            if refused.contains(later) || refused.contains(earlier) {
+                continue;
+            }
+            let (Some(form), Some(by)) = (trees.get(*earlier), trees.get(*later)) else {
+                continue;
+            };
+            let diagnostic = Diagnostic {
+                form: Some(form.clone()),
+                message: format!(
+                    "this query is superseded by {by}, a later definition of the same signature: \
+                     a query has one body, and the later one is the query"
+                ),
+                path: vec![Segment::Item(*earlier)],
+                span: None,
+                refusal: None,
+                left_out: None,
+            };
+            if !said.contains(&diagnostic) {
+                said.push(diagnostic);
+            }
+        }
+        said
     }
 
     /// Forget the derived uses the forms `refused` of the document being

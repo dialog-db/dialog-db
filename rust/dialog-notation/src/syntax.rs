@@ -1443,49 +1443,121 @@ fn from_value(value: &Value) -> Result<Syntax, Error> {
 }
 
 /// What a name is given under: the name, what kind of thing is named,
-/// and the parameters it is applied with.
+/// the parameters it is applied with, and the constants its head holds.
 ///
 /// A concept's entity is made of its attributes and does not say what
 /// its fields are called, so two names over the same attributes share
 /// it. The parameter names are therefore kept here, with the name.
+///
+/// A query is kept under its signature (the maintainer, 2026-12-02): a
+/// query has one body, definitions of one name and other signatures are
+/// other queries, side by side, and a later definition of the same
+/// signature supersedes the earlier. Its head's constants are part of
+/// it, so `display: :ui` and `display: :tui` are two queries. A head
+/// parameter the body's equalities tie to a constant is that constant:
+/// a definition's signature is taken of its head after the closure of
+/// its equalities, the closure its entity is hashed from, by
+/// [`signed`](crate::definition::signed).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Signature {
     /// The name.
     pub name: String,
-    /// What is named: `concept` for a concept.
+    /// What is named: `concept` for a concept, `query` for a query.
     pub subject: String,
     /// The parameter names it is applied with.
     pub parameters: BTreeSet<String>,
+    /// The constants the head holds, each by its parameter name, the
+    /// entity's by [`OF`], each as it is written.
+    pub constants: BTreeMap<String, String>,
 }
 
+/// The parameter name a head's entity is said under in a signature's
+/// constants: the part with no parameter name is the `of:`.
+pub const OF: &str = "of";
+
 impl Signature {
-    /// The signature an application is written with: the name applied
-    /// and the parameter names written. `None` where the operator is not a name.
+    /// The signature an application is written with: the name applied,
+    /// the parameter names written, and the constants it holds. `None`
+    /// where the operator is not a name.
     pub fn of(application: &Syntax, subject: &str) -> Option<Self> {
         match application {
             Syntax::Application(operator, operand) => match &**operator {
-                Syntax::Reference(name) => Some(Signature {
-                    name: name.clone(),
-                    subject: subject.to_string(),
-                    parameters: operand.terms.keys().cloned().collect(),
-                }),
+                Syntax::Reference(name) => {
+                    let entity = operand.items.first().map(|entity| (OF, entity));
+                    let terms = operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| (label.as_str(), term));
+                    Some(Signature {
+                        name: name.clone(),
+                        subject: subject.to_string(),
+                        parameters: operand.terms.keys().cloned().collect(),
+                        constants: entity
+                            .into_iter()
+                            .chain(terms)
+                            .filter(|(_, term)| matches!(term, Syntax::Constant(_)))
+                            .map(|(label, term)| (label.to_string(), term.to_string()))
+                            .collect(),
+                    })
+                }
                 _ => None,
             },
             _ => None,
         }
     }
 
+    /// The constant `call` writes where a head holds one under `label`:
+    /// `None` where the call leaves that place open, with a variable,
+    /// `_`, or nothing.
+    fn written<'a>(call: &'a Parameters, label: &str) -> Option<&'a Syntax> {
+        let term = match label {
+            OF => call.items.first(),
+            label => call.terms.get(label),
+        };
+        term.filter(|term| matches!(term, Syntax::Constant(_)))
+    }
+
+    /// Whether `call` fits a definition of this signature: it applies
+    /// the name, writes no parameter name the definition has not, and
+    /// writes no constant other than the one the definition's head holds
+    /// at the same place. A call that leaves such a place open fits, and
+    /// so does one that writes a constant where the head has a variable.
+    pub fn fits(&self, call: &Syntax) -> bool {
+        let (Some(name), Some(operand)) = (call.applies(), call.operand()) else {
+            return false;
+        };
+        name == self.name
+            && operand
+                .terms
+                .keys()
+                .all(|label| self.parameters.contains(label))
+            && self.constants.iter().all(|(label, constant)| {
+                Self::written(operand, label).is_none_or(|written| written.to_string() == *constant)
+            })
+    }
+
     /// The signature as a value: a map.
     #[cfg(any(test, feature = "inspect"))]
     pub fn value(&self) -> Result<Value, Error> {
-        data::record([
+        let mut fields = vec![
             ("name", data::text(&self.name)),
             ("subject", data::entity(&format!("{}:", self.subject))?),
             (
                 "parameters",
                 data::list(self.parameters.iter().map(data::text))?,
             ),
-        ])
+        ];
+        // A signature of no constant is the map it was before constants
+        // were kept, so its entity has not moved.
+        if !self.constants.is_empty() {
+            let constants = self
+                .constants
+                .iter()
+                .map(|(label, constant)| data::list([data::text(label), data::text(constant)]))
+                .collect::<Result<Vec<_>, Error>>()?;
+            fields.push(("constants", data::list(constants)?));
+        }
+        data::record(fields)
     }
 
     /// The entity a definition is kept under: `name:` and the reference
@@ -1499,6 +1571,73 @@ impl Signature {
         ))
         .map_err(|error| refused("not an entity", error))
     }
+}
+
+/// What a call that fits several of a query's definitions, the ones
+/// whose heads are `heads`, is refused with: each head, and what the
+/// call writes to choose each, its constants and its parameter names
+/// that the others do not share.
+pub(crate) fn several(call: &Syntax, heads: &[&Syntax]) -> Error {
+    let signatures: Vec<Signature> = heads
+        .iter()
+        .filter_map(|head| Signature::of(head, "query"))
+        .collect();
+    let shared = |label: &str, constant: Option<&String>| {
+        signatures
+            .iter()
+            .all(|signature| signature.constants.get(label) == constant)
+    };
+    let mut choices = Vec::new();
+    let mut unchosen = Vec::new();
+    for (head, signature) in heads.iter().zip(&signatures) {
+        let mut written: Vec<String> = signature
+            .constants
+            .iter()
+            .filter(|(label, constant)| !shared(label, Some(constant)))
+            .map(|(label, constant)| match label.as_str() {
+                OF => format!("`{constant}` as the entity"),
+                label => format!("`{label}: {constant}`"),
+            })
+            .collect();
+        written.extend(
+            signature
+                .parameters
+                .iter()
+                .filter(|label| {
+                    !signature.constants.contains_key(*label)
+                        && signatures
+                            .iter()
+                            .any(|other| !other.parameters.contains(*label))
+                })
+                .map(|label| format!("`{label}:`")),
+        );
+        match written.is_empty() {
+            true => unchosen.push(head.to_string()),
+            false => choices.push(written.join(" with ")),
+        }
+    }
+    let mut write = match choices.as_slice() {
+        [] => String::new(),
+        choices => format!(
+            "write in the call what chooses the one it asks for, {}",
+            choices.join(" or ")
+        ),
+    };
+    if !unchosen.is_empty() {
+        if !write.is_empty() {
+            write.push_str("; ");
+        }
+        write.push_str(&format!(
+            "nothing a call writes chooses {} over the others: give it a name or a constant of \
+             its own",
+            unchosen.join(" or ")
+        ));
+    }
+    Error::Several(
+        call.to_string(),
+        heads.iter().map(ToString::to_string).collect(),
+        write,
+    )
 }
 
 impl Form {

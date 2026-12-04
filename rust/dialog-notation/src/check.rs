@@ -694,6 +694,7 @@ mod tests {
             Error::Reserved(_) => "reserved",
             Error::Clash(..) => "clash",
             Error::Twice(..) => "twice",
+            Error::Several(..) => "several",
             Error::Unsafe(_) => "unsafe",
             Error::Unchecked(_) => "unchecked",
             Error::Cycle(..) => "cycle",

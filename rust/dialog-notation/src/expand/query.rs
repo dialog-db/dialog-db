@@ -10,6 +10,20 @@
 //!   binds `?x` to the whole of that term, `{}` for none, and never
 //!   keeps a row from being an answer.
 //!
+//! A query has one body (the maintainer, 2026-12-02). It is kept under
+//! its signature, its name, its parameter names and its head's
+//! constants, taken after its equalities are closed into its head
+//! ([`signed`](crate::definition::signed)): definitions of one name and
+//! other signatures, `display: :ui` and `display: :tui`, are other
+//! queries, side by side, and a later definition of the same signature
+//! supersedes the earlier ("last write wins"). Within one document the
+//! earlier form is told so, with a warning, and is not answered. A call
+//! is answered by the one definition its labels and constants fit
+//! ([`Signature::fits`]); asked, a call that fits several, leaving what
+//! tells them apart open, is refused as [`Error::Several`]. Where a
+//! definition is kept, a call in it that fits several is not refused,
+//! since the query may be asked with the constant that chooses.
+//!
 //! Nothing of a query is compiled where it is defined. `(select CALL)`
 //! of one is analyzed into a `(dialog.n.select …)` tree that holds the
 //! query and every query it reaches, each condition expanded to primitive
@@ -259,8 +273,9 @@ impl Expander {
     /// Keep a query's definition, once it is one that can be answered.
     fn define(&mut self, tree: &Syntax) -> Result<(), Error> {
         // Its equalities closed into its head, so every spelling of it is
-        // one definition, of one signature.
-        let closed = super::closure::closed_definition(tree)?;
+        // one definition, of one signature: the signature its entity is
+        // made with (`definition::signed`).
+        let (closed, signature) = crate::definition::signed(tree)?;
         let tree = &closed;
         let [head, body @ ..] = items(tree) else {
             return Err(asks(tree));
@@ -309,10 +324,11 @@ impl Expander {
         if self.defining.contains_key(&format!("concept {name}")) {
             self.defines(format!("concept {name}"), &name)?;
         }
-        // A query's name is one relation's, and a second definition of
-        // it is one more way to derive its rows, as a second rule of one
-        // head is: kept beside the first, in one document or across
-        // several. One written again as it was is the same definition.
+        // A query has one body, and is kept under its signature: a
+        // definition of the name and another signature is another query,
+        // kept beside it, and one of the same signature supersedes it
+        // (`supersede`). One written again as it was is the same
+        // definition.
         self.defining
             .entry(format!("query {name}"))
             .or_insert(self.tree);
@@ -330,23 +346,96 @@ impl Expander {
         self.safe(head, &body)?;
         // It answers, as far as walking it can tell: every read in it
         // expands, and every query it calls is known.
+        self.reach_one(&name, tree, &mut Vec::new(), &mut Vec::new())?;
+        // A head that applies a name has a signature.
+        let Some(signature) = signature else {
+            return Err(asks(tree));
+        };
         let definitions = self.queries.entry(name.clone()).or_default();
-        if definitions.contains(tree) {
-            return Ok(());
-        }
-        definitions.push(tree.clone());
-        let checked = self.analyzed(&name, &mut Vec::new());
-        if let Err(error) = checked {
-            if let Some(definitions) = self.queries.get_mut(&name) {
-                definitions.pop();
-                if definitions.is_empty() {
-                    self.queries.remove(&name);
+        let same = definitions.iter().position(|kept| {
+            items(kept)
+                .first()
+                .and_then(|head| Signature::of(head, "query"))
+                .as_ref()
+                == Some(&signature)
+        });
+        let here = (self.documents, self.tree);
+        match same {
+            Some(at) if definitions[at] == *tree => {}
+            Some(at) => {
+                // A later form of this document of the same signature
+                // stands already: this one, the earlier, is superseded,
+                // whichever was expanded first.
+                let kept_at = self.query_at.get(&signature).copied();
+                match kept_at {
+                    Some((document, later)) if document == self.documents && later > self.tree => {
+                        self.superseded.push((self.tree, later));
+                        return Ok(());
+                    }
+                    Some((document, earlier)) if document == self.documents => {
+                        self.superseded.push((earlier, self.tree));
+                    }
+                    _ => {}
                 }
+                definitions[at] = tree.clone();
+                self.query_at.insert(signature, here);
+                self.declared += 1;
             }
-            return Err(error);
+            None => {
+                definitions.push(tree.clone());
+                self.query_at.insert(signature, here);
+                self.declared += 1;
+            }
         }
-        self.declared += 1;
         Ok(())
+    }
+
+    /// The definitions of the query `call` applies that it fits: each
+    /// whose head's signature fits it ([`Signature::fits`]). A query of
+    /// one definition is that one, fitting or not, so what does not fit
+    /// it is refused or answers nothing where it is matched, as it would
+    /// be by a query no other definition stands beside. A call that fits
+    /// none of several is unknown.
+    pub(super) fn fitting_queries(&self, call: &Syntax) -> Result<Vec<Syntax>, Error> {
+        let name = call
+            .applies()
+            .ok_or_else(|| Error::Unknown(call.to_string()))?;
+        let definitions = self
+            .queries
+            .get(name)
+            .ok_or_else(|| Error::Unknown(name.to_string()))?;
+        if let [one] = definitions.as_slice() {
+            return Ok(vec![one.clone()]);
+        }
+        let fitting: Vec<Syntax> = definitions
+            .iter()
+            .filter(|tree| {
+                items(tree)
+                    .first()
+                    .and_then(|head| Signature::of(head, "query"))
+                    .is_some_and(|signature| signature.fits(call))
+            })
+            .cloned()
+            .collect();
+        if fitting.is_empty() {
+            return Err(Error::Unknown(call.to_string()));
+        }
+        Ok(fitting)
+    }
+
+    /// The one definition of the query `call` applies that it fits. A
+    /// call that fits several, leaving what tells them apart open, is
+    /// refused as [`Error::Several`], naming them and what to write.
+    pub(super) fn resolved(&self, call: &Syntax) -> Result<Syntax, Error> {
+        let mut fitting = self.fitting_queries(call)?;
+        if fitting.len() > 1 {
+            let heads: Vec<&Syntax> = fitting
+                .iter()
+                .filter_map(|tree| items(tree).first())
+                .collect();
+            return Err(crate::syntax::several(call, &heads));
+        }
+        Ok(fitting.remove(0))
     }
 
     /// A query's body sorted: what every answer needs, what collects,
@@ -783,85 +872,67 @@ impl Expander {
         // so its reads are of that and not of every answer: one card is
         // not every card. A query whose answer is markup is asked the
         // same way: its head's parameter names are its parameters too.
-        // Each definition is given what the call gives by its own head.
-        let written = self.queries.get(&name).cloned();
-        if let Some(trees) = &written {
-            let given: Vec<Syntax> = trees
-                .iter()
-                .map(|tree| {
-                    // What the body builds, `(is ?v …)`, `(view ?v …)` or
-                    // `(distinct ?v)`, is not read, so a value given for it
-                    // is no read's to take: the call's own terms check it
-                    // against what was built.
-                    let built = built(tree);
-                    let mut given = bound_by(call, items(tree).first());
-                    given.retain(|variable, _| !built.contains(variable));
-                    if given.is_empty() {
-                        tree.clone()
-                    } else {
-                        crate::pattern::replaced(tree, &given)
-                    }
-                })
-                .collect();
-            self.queries.insert(name.clone(), given);
-        }
+        // The call is answered by the one definition it fits, and that
+        // definition is given what the call gives by its head; so is
+        // every query it reaches, call by call (`reach`).
+        let asked = given(call, &self.resolved(call)?);
         let mut reached = Vec::new();
         let asking = std::mem::replace(&mut self.asking, true);
-        let analyzed = self.analyzed(&name, &mut reached);
+        let analyzed = self.reach_one(&name, &asked, &mut reached, &mut Vec::new());
         self.asking = asking;
-        if let Some(trees) = written {
-            self.queries.insert(name.clone(), trees);
-        }
         analyzed?;
         let mut parts = vec![call.clone()];
         parts.extend(reached.into_iter().map(|(_, analyzed)| analyzed));
         Ok(apply(SELECTED, parts))
     }
 
-    /// The analyzed tree of the query `name`, added to `reached` with the
-    /// analyzed trees of the queries it calls, each once. A query met
-    /// again on the way to itself is refused.
-    fn analyzed(&mut self, name: &str, reached: &mut Vec<(String, Syntax)>) -> Result<(), Error> {
-        self.reach(name, reached, &mut Vec::new())
-    }
-
+    /// The definition of the query `call` applies, analyzed, and added to
+    /// `reached` with the analyzed trees of the queries it calls, each
+    /// once. Asked, the call is answered by the one definition it fits,
+    /// and one that fits several is refused
+    /// ([`resolved`](Self::resolved)); the definition is given what the
+    /// call gives by its head, as the query asked is, so a constant the
+    /// ask gives a head parameter reaches every call that passes the
+    /// parameter down, at any depth, and each call is resolved with what
+    /// its own path gave it. Where a definition is kept, every definition
+    /// its call fits is analyzed as written, since a call that leaves a
+    /// parameter of its own query open there may be given it where that
+    /// query is asked. A query met again on the way to itself is refused.
     fn reach(
         &mut self,
-        name: &str,
-        reached: &mut Vec<(String, Syntax)>,
+        call: &Syntax,
+        reached: &mut Vec<(Syntax, Syntax)>,
         path: &mut Vec<String>,
     ) -> Result<(), Error> {
-        if path.iter().any(|on| on == name) {
-            path.push(name.to_string());
+        let name = call.applies().unwrap_or_default().to_string();
+        if path.contains(&name) {
+            path.push(name.clone());
             return Err(Error::Refused(format!(
                 "the query {name} calls itself, through {}: a query that calls itself is not \
                  answered yet",
                 path.join(" and ")
             )));
         }
-        if reached.iter().any(|(done, _)| done == name) {
-            return Ok(());
-        }
-        let trees = self
-            .queries
-            .get(name)
-            .cloned()
-            .ok_or_else(|| Error::Unknown(name.to_string()))?;
-        // A query is the union of its definitions: each is analyzed as
-        // it is written, and every one is reached.
+        let trees = match self.asking {
+            true => vec![given(call, &self.resolved(call)?)],
+            false => self.fitting_queries(call)?,
+        };
         for tree in &trees {
-            self.reach_one(name, tree, reached, path)?;
+            if reached.iter().any(|(done, _)| done == tree) {
+                continue;
+            }
+            self.reach_one(&name, tree, reached, path)?;
         }
         Ok(())
     }
 
-    /// One definition of the query `name`, analyzed and added to
+    /// The definition `tree` of the query `name`, analyzed and added to
     /// `reached` after the queries it calls.
     fn reach_one(
         &mut self,
         name: &str,
         tree: &Syntax,
-        reached: &mut Vec<(String, Syntax)>,
+        reached: &mut Vec<(Syntax, Syntax)>,
         path: &mut Vec<String>,
     ) -> Result<(), Error> {
         let [head, conditions @ ..] = items(tree) else {
@@ -879,8 +950,7 @@ impl Expander {
                 .filter(|collect| collect.call)
                 .map(|collect| &collect.condition),
         ) {
-            let callee = called.applies().unwrap_or_default().to_string();
-            self.reach(&callee, reached, path)?;
+            self.reach(called, reached, path)?;
         }
         path.pop();
         // A variable bound by an optional field alone and read nowhere
@@ -1018,14 +1088,11 @@ impl Expander {
                 continue;
             }
             let keyed = if collect.call {
-                let callee = collect.condition.applies().unwrap_or_default();
-                // Collected through a call, an entry is an entry in some
-                // definition's head: the callee's definitions agree on
-                // it, as their heads are one relation's.
-                self.queries
-                    .get(callee)
-                    .into_iter()
-                    .flatten()
+                // Collected through a call, an entry is an entry in the
+                // head of the definition the call is answered by.
+                self.fitting_queries(&collect.condition)
+                    .unwrap_or_default()
+                    .iter()
                     .filter_map(|tree| items(tree).first())
                     .any(|head| at(head, &collect.place).is_some_and(entry))
             } else {
@@ -1090,7 +1157,7 @@ impl Expander {
                 vec![Syntax::Variable(target.clone()), template.clone()],
             ));
         }
-        reached.push((name.to_string(), apply("query", parts)));
+        reached.push((tree.clone(), apply("query", parts)));
         Ok(())
     }
 
@@ -1276,6 +1343,21 @@ fn bound_by(call: &Syntax, head: Option<&Syntax>) -> BTreeMap<String, Syntax> {
         }
     }
     given
+}
+
+/// The definition `tree` given what `call` gives by its head: each head
+/// variable the call writes a constant for is that constant, throughout.
+/// What the body builds, `(is ?v …)`, `(view ?v …)` or `(distinct ?v)`,
+/// is not read, so a value given for it is no read's to take: the call's
+/// own terms check it against what was built.
+fn given(call: &Syntax, tree: &Syntax) -> Syntax {
+    let built = built(tree);
+    let mut given = bound_by(call, items(tree).first());
+    given.retain(|variable, _| !built.contains(variable));
+    match given.is_empty() {
+        true => tree.clone(),
+        false => crate::pattern::replaced(tree, &given),
+    }
 }
 
 /// What a query of an entity whose body only collects is refused with
