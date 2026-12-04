@@ -1,0 +1,1175 @@
+//! Forms: the notation as data.
+//!
+//! A form is an atom or an application. An application has a head and
+//! parts; a part is bare or named, `name: part`, by its parameter name.
+//! Reading a form gives it no meaning: `(todo ?t text: "x")` is a head
+//! named `todo`, a variable and a named text, nothing more.
+//!
+//! The words the notation uses: a label, `:done`, is what edn calls a
+//! keyword, and is an entity; a parameter name, `state:`, names a part of a
+//! call; a field name, the `:title` of `{:title "x"}`, names a key of a
+//! struct or a record.
+
+use std::fmt::{self, Display, Formatter};
+
+use crate::Error;
+use crate::written::{Comment, Point, Span};
+
+/// A piece of notation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Form {
+    /// A name, a domain, an entity or an operator: `todo`, `xyz.todo`,
+    /// `list:home`, `+`.
+    Symbol(String),
+    /// `?name`, held without its `?`.
+    Variable(String),
+    /// `_`.
+    Blank,
+    /// `:name`, held without its `:`. A label is the entity `name:`.
+    Label(String),
+    /// `"text"`.
+    Text(String),
+    /// A number as it was written.
+    Number(String),
+    /// `[a b]`.
+    Vector(Vec<Form>),
+    /// `{key value}` and `{:label value}`: entries in the order written.
+    Map(Vec<(Form, Form)>),
+    /// `(head part...)`.
+    Application(Box<Form>, Vec<Part>),
+}
+
+/// One part of an application.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Part {
+    /// A part with no parameter name.
+    Bare(Form),
+    /// `label: part`. The parameter name `:` alone is the empty parameter name.
+    Named(String, Form),
+}
+
+/// What kind of thing a symbol names, told from its spelling alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A reverse-dotted domain, where facts live: `xyz.todo`.
+    Domain,
+    /// A URI: `list:home`, `did:key:z6Mk`.
+    Entity,
+    /// A domain and a name in it: `xyz.todo/text`.
+    Attribute,
+    /// Only operator characters: `+`, `<=`.
+    Operator,
+    /// Anything else: the name of a concept, a command or other syntax.
+    Name,
+}
+
+/// The characters an operator is made of.
+const OPERATOR: &str = "+-*/<>=!";
+
+impl Kind {
+    /// The kind of thing the symbol `name` names.
+    pub fn of(name: &str) -> Kind {
+        if !name.is_empty() && name.chars().all(|c| OPERATOR.contains(c)) {
+            Kind::Operator
+        } else if name.contains(':') {
+            Kind::Entity
+        } else if name.contains('/') {
+            Kind::Attribute
+        } else if name.contains('.') {
+            Kind::Domain
+        } else {
+            Kind::Name
+        }
+    }
+}
+
+impl Form {
+    /// An application of `head` to `parts`.
+    pub fn application(head: Form, parts: Vec<Part>) -> Self {
+        Form::Application(Box::new(head), parts)
+    }
+
+    /// The field name a map's key is written as, where it can be one: the
+    /// name of a symbol that is not an entity or an operator. In a map
+    /// it is spelled as a label, `:author`.
+    pub fn field_name(&self) -> Option<&str> {
+        match (self, self.kind()) {
+            // `...` is a key like any other, and never written as a
+            // label: `{:author ?who ... ?others}`.
+            (Form::Symbol(name), Some(Kind::Name | Kind::Domain | Kind::Attribute))
+                if name != "..." =>
+            {
+                Some(name)
+            }
+            _ => None,
+        }
+    }
+
+    /// Every part of an application as it was written.
+    pub fn parts(&self) -> &[Part] {
+        self.as_application()
+            .map(|(_, parts)| parts)
+            .unwrap_or_default()
+    }
+
+    /// The part named `of:`, where no part is written without a
+    /// label: the primary, spelled out.
+    pub(crate) fn of(&self) -> Option<&Form> {
+        // `...` and what follows it are the parts not named, and no
+        // part with no parameter name of their own.
+        let mut bare = self
+            .parts()
+            .iter()
+            .take_while(|part| !matches!(part, Part::Bare(Form::Symbol(name)) if name == "..."))
+            .filter(|part| matches!(part, Part::Bare(_)));
+        if bare.next().is_some() {
+            return None;
+        }
+        self.parts().iter().find_map(|part| match part {
+            Part::Named(label, form) if label == "of" => Some(form),
+            _ => None,
+        })
+    }
+
+    /// A symbol.
+    pub fn symbol(name: impl Into<String>) -> Self {
+        Form::Symbol(name.into())
+    }
+
+    /// The head and parts of an application.
+    pub fn as_application(&self) -> Option<(&Form, &[Part])> {
+        match self {
+            Form::Application(head, parts) => Some((head, parts)),
+            _ => None,
+        }
+    }
+
+    /// The symbol an application's head is, if it is one.
+    pub fn head(&self) -> Option<&str> {
+        match self.as_application()?.0 {
+            Form::Symbol(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Whether this is an application whose head is the symbol `name`.
+    pub fn is(&self, name: &str) -> bool {
+        self.head() == Some(name)
+    }
+
+    /// The kind of thing a symbol names. `None` for anything but a symbol.
+    pub fn kind(&self) -> Option<Kind> {
+        match self {
+            Form::Symbol(name) => Some(Kind::of(name)),
+            _ => None,
+        }
+    }
+
+    /// Whether this applies a relation: its head is a domain.
+    pub fn is_read(&self) -> bool {
+        self.as_application()
+            .is_some_and(|(head, _)| head.kind() == Some(Kind::Domain))
+    }
+
+    /// Whether this applies a formula: its head is a label or an
+    /// operator.
+    pub fn is_formula(&self) -> bool {
+        self.as_application().is_some_and(|(head, _)| {
+            matches!(head, Form::Label(_)) || head.kind() == Some(Kind::Operator)
+        })
+    }
+
+    /// The parts of an application that stand without a parameter name. The
+    /// part with no parameter name may also be written
+    /// `of:`, anywhere, so where none stands without a parameter name the part
+    /// named `of:` is the one.
+    pub fn bare(&self) -> Vec<&Form> {
+        if let Some(primary) = self.of() {
+            return vec![primary];
+        }
+        self.parts()
+            .iter()
+            .filter_map(|part| match part {
+                Part::Named(..) => None,
+                Part::Bare(form) => Some(form),
+            })
+            .collect()
+    }
+
+    /// The named parts of an application, in the order written,
+    /// without an `of:` that is its primary.
+    pub fn named(&self) -> Vec<(&str, &Form)> {
+        let primary = self.of().is_some();
+        self.parts()
+            .iter()
+            .filter_map(|part| match part {
+                Part::Named(label, _) if primary && label == "of" => None,
+                Part::Named(label, form) => Some((label.as_str(), form)),
+                Part::Bare(_) => None,
+            })
+            .collect()
+    }
+
+    /// The form under `label`.
+    pub fn at(&self, label: &str) -> Option<&Form> {
+        self.named()
+            .into_iter()
+            .find_map(|(name, form)| (name == label).then_some(form))
+    }
+}
+
+/// Every form in `text`, in order.
+pub fn read(text: &str) -> Result<Vec<Form>, Error> {
+    let (forms, _, misread) = read_marked(text);
+    match misread.into_iter().next() {
+        Some((error, _)) => Err(error),
+        None => Ok(forms.into_iter().map(|(form, _)| form).collect()),
+    }
+}
+
+/// How deep a form may nest: brackets and quotes, counted from the
+/// top-level form. A form nested deeper is refused where it goes too deep.
+pub(crate) const DEPTH: usize = 64;
+
+/// What in a text is not forms, and where it is.
+pub(crate) type Misread = (Error, Span);
+
+/// What reading a form leaves out of it: where it is, how its token was
+/// spelled, and the comments above it. One a form, in the form's shape.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Mark {
+    /// Where the form is.
+    pub span: Span,
+    /// An atom's token as written. Empty for anything in brackets.
+    pub raw: String,
+    /// The comments above the form.
+    pub comments: Vec<Comment>,
+    /// The comments before its closing bracket.
+    pub closing: Vec<Comment>,
+    /// The comment that ends the line the form ends on.
+    pub after: Option<Comment>,
+    /// A mark a form inside: an application's head and then its parts,
+    /// a vector's items, a map's keys and values in turn.
+    pub parts: Vec<Mark>,
+    /// For an application, a part at a time: where its parameter name is and the
+    /// comments above the parameter name, when it has one.
+    pub labels: Vec<Option<(Point, Vec<Comment>)>>,
+    /// The form was not written: the `_` a struct's last key has for
+    /// its value when the struct ends on the key.
+    pub implied: bool,
+    /// The call was written as one struct, `(todo {:of ?t :state :done})`,
+    /// and reads as the call it says: where its parts are is where they
+    /// were written, and a printer lays it out as the call.
+    pub restated: bool,
+}
+
+/// The comments after the last form of a text, and where the text ends.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Tail {
+    pub comments: Vec<Comment>,
+    pub end: Point,
+}
+
+/// Every form in `text`, in order, each with its mark, and everything
+/// in it that is not forms. Reading goes on past what is not a form: the
+/// top-level form it is in is left out, and what follows it is read.
+pub(crate) fn read_marked(text: &str) -> (Vec<(Form, Mark)>, Tail, Vec<Misread>) {
+    let (tokens, tail, unended) = tokens(text);
+    let mut at = 0;
+    let mut forms = Vec::new();
+    let mut misread = Vec::new();
+    while at < tokens.len() {
+        let start = at;
+        match form(&tokens, &mut at, 0) {
+            Ok(read) => forms.push(read),
+            Err(not) => {
+                misread.push(not);
+                // Reading goes on after the form the refusal is in: at
+                // the token after the bracket that closes what the
+                // first token opened, or after the first token when it
+                // opened nothing.
+                let mut depth = 0i32;
+                at = tokens.len();
+                for (index, token) in tokens.iter().enumerate().skip(start) {
+                    match token.text.as_str() {
+                        "(" | "[" | "{" | "#{" => depth += 1,
+                        ")" | "]" | "}" => depth -= 1,
+                        _ => {}
+                    }
+                    if depth <= 0 {
+                        at = index + 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    misread.extend(unended);
+    (forms, tail, misread)
+}
+
+/// A token: a bracket, a text literal or a run of anything else.
+struct Token {
+    /// What it says: itself, or for a text literal `"` and then the
+    /// text, its escapes read.
+    text: String,
+    /// The token as written.
+    raw: String,
+    span: Span,
+    /// The comments between the token before it and it, but for one
+    /// that ends the line a form ends on.
+    comments: Vec<Comment>,
+    /// The comment after it on its line, where the token ends a form.
+    after: Option<Comment>,
+}
+
+/// The tokens of `text`, each with where it is. A `;` starts a comment
+/// that runs to the end of its line. A comment that ends a line is about
+/// the form that ends before it on that line, and is kept on that form's
+/// last token. Any other is about the form below it, and is kept on the
+/// token below it.
+///
+/// A text that never ends is the last thing read: it is said, and the
+/// tokens before it are given.
+fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
+    let mut tokens = Vec::new();
+    let mut comments = Vec::new();
+    let mut chars = text.chars().peekable();
+    let mut here = Point::default();
+    let step = |c: char, here: &mut Point| {
+        if c == '\n' {
+            here.line += 1;
+            here.column = 0;
+        } else {
+            here.column += 1;
+        }
+    };
+    while let Some(&next) = chars.peek() {
+        let start = here;
+        let mut raw = String::new();
+        let mut take = |chars: &mut std::iter::Peekable<std::str::Chars>, here: &mut Point| {
+            let c = chars.next()?;
+            step(c, here);
+            raw.push(c);
+            Some(c)
+        };
+        let said = match next {
+            c if c.is_whitespace() => {
+                take(&mut chars, &mut here);
+                continue;
+            }
+            ';' => {
+                while chars.peek().is_some_and(|&c| c != '\n') {
+                    take(&mut chars, &mut here);
+                }
+                let comment = Comment {
+                    text: raw.trim_end().to_string(),
+                    at: start,
+                };
+                // A token that opens a form or parameter names a part ends no
+                // form, so a comment after it is about what is below.
+                match tokens.last_mut() {
+                    Some(Token {
+                        text, span, after, ..
+                    }) if span.end.line == start.line
+                        && after.is_none()
+                        && !matches!(text.as_str(), "(" | "[" | "{" | "#{")
+                        && label(text).is_none() =>
+                    {
+                        *after = Some(comment);
+                    }
+                    _ => comments.push(comment),
+                }
+                continue;
+            }
+            '(' | ')' | '[' | ']' | '{' | '}' | '\'' => {
+                take(&mut chars, &mut here);
+                next.to_string()
+            }
+            // `#{` opens a set, as edn writes one. Any other `#` is read
+            // as the start of a word, which the reader refuses.
+            '#' => {
+                take(&mut chars, &mut here);
+                if chars.peek() == Some(&'{') {
+                    take(&mut chars, &mut here);
+                } else {
+                    while chars
+                        .peek()
+                        .is_some_and(|&c| !c.is_whitespace() && !"()[]{};\"".contains(c))
+                    {
+                        take(&mut chars, &mut here);
+                    }
+                }
+                String::new()
+            }
+            // A text may span lines, as written: its newlines are kept.
+            // `\"` is a quote and `\\` a backslash, as in a Clojure
+            // string, and `\n`, `\t` and `\r` are what they are there.
+            // Any other escape is refused, so a backslash is never lost.
+            '"' => {
+                take(&mut chars, &mut here);
+                let mut literal = String::from('"');
+                let mut ended = false;
+                while let Some(c) = take(&mut chars, &mut here) {
+                    match c {
+                        '"' => {
+                            ended = true;
+                            break;
+                        }
+                        '\\' => {
+                            let at = here;
+                            match take(&mut chars, &mut here) {
+                                Some('n') => literal.push('\n'),
+                                Some('t') => literal.push('\t'),
+                                Some('r') => literal.push('\r'),
+                                Some(escaped @ ('"' | '\\')) => literal.push(escaped),
+                                Some(other) => {
+                                    let unknown = (
+                                        Error::Read(format!(
+                                            "`\\{other}` is no escape a text takes: a backslash \
+                                             is written `\\\\`, a quote `\\\"`"
+                                        )),
+                                        Span {
+                                            start: at,
+                                            end: here,
+                                        },
+                                    );
+                                    return (
+                                        tokens,
+                                        Tail {
+                                            comments,
+                                            end: here,
+                                        },
+                                        Some(unknown),
+                                    );
+                                }
+                                None => break,
+                            }
+                        }
+                        c => literal.push(c),
+                    }
+                }
+                if !ended {
+                    let unended = (
+                        Error::Read("a text that never ends".into()),
+                        Span { start, end: here },
+                    );
+                    return (
+                        tokens,
+                        Tail {
+                            comments,
+                            end: here,
+                        },
+                        Some(unended),
+                    );
+                }
+                literal
+            }
+            _ => {
+                while chars
+                    .peek()
+                    .is_some_and(|&c| !c.is_whitespace() && !"()[]{};\"".contains(c))
+                {
+                    take(&mut chars, &mut here);
+                }
+                String::new()
+            }
+        };
+        tokens.push(Token {
+            text: if said.is_empty() { raw.clone() } else { said },
+            raw,
+            span: Span { start, end: here },
+            comments: std::mem::take(&mut comments),
+            after: None,
+        });
+    }
+    (
+        tokens,
+        Tail {
+            comments,
+            end: here,
+        },
+        None,
+    )
+}
+
+/// What a struct's key spelled as a parameter name, `list:`, or as a bare name,
+/// `list`, is refused with: the spelling to write.
+fn former_key(name: &str) -> Error {
+    Error::Read(format!(
+        "a struct's key is written as a label, `:{name}`, and not `{name}:` or `{name}`: \
+         `{{:of ?t :{name} ?x}}`"
+    ))
+}
+
+/// Whether a token is a label: it ends with `:` and is not all colons
+/// past the first, so `text:` and `:` are parameter names and `::` is not.
+fn label(token: &str) -> Option<&str> {
+    let name = token.strip_suffix(':')?;
+    (!token.starts_with('"') && !name.ends_with(':')).then_some(name)
+}
+
+/// The atom a token is. A symbol read back from data is told apart
+/// the same way, by its spelling alone.
+pub(crate) fn atom(token: &str) -> Form {
+    if let Some(name) = token.strip_prefix('?') {
+        Form::Variable(name.to_string())
+    } else if token == "_" {
+        Form::Blank
+    } else if let Some(text) = token.strip_prefix('"') {
+        Form::Text(text.to_string())
+    } else if is_number(token) {
+        Form::Number(token.to_string())
+    } else if let Some(name) = token.strip_prefix(':') {
+        Form::Label(name.to_string())
+    } else {
+        Form::Symbol(token.to_string())
+    }
+}
+
+/// Whether a token is a number: digits, a fraction after a `.`, and an
+/// exponent after an `e` or `E`, signed or not, as a float is printed.
+fn is_number(token: &str) -> bool {
+    let all_digits = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    let digits = token.strip_prefix('-').unwrap_or(token);
+    let (mantissa, exponent) = match digits.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (digits, None),
+    };
+    let mut parts = mantissa.splitn(2, '.');
+    let whole = parts.next().unwrap_or_default();
+    all_digits(whole)
+        && parts.next().is_none_or(all_digits)
+        && exponent.is_none_or(|exponent| {
+            all_digits(exponent.strip_prefix(['+', '-']).unwrap_or(exponent))
+        })
+}
+
+fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), Misread> {
+    // Where the text ends and a form was to come: after a parameter name, or as
+    // what is applied.
+    let token = tokens.get(*at).ok_or_else(|| {
+        (
+            Error::Read("a form that never closes".into()),
+            tokens.last().map(|last| last.span).unwrap_or_default(),
+        )
+    })?;
+    *at += 1;
+    if depth > DEPTH {
+        return Err((
+            Error::Read(format!(
+                "a form nested more than {DEPTH} deep: no stage after the reader takes it"
+            )),
+            token.span,
+        ));
+    }
+    // A form that never closes is said where it opens.
+    let ended = || (Error::Read("a form that never closes".into()), token.span);
+    let mut mark = Mark {
+        span: token.span,
+        comments: token.comments.clone(),
+        ..Mark::default()
+    };
+    // The bracket that closes what `token` opened: where the form
+    // ends, and the comments no part of it is below.
+    let close = |mark: &mut Mark, at: &mut usize| {
+        if let Some(closer) = tokens.get(*at) {
+            mark.span.end = closer.span.end;
+            mark.closing = closer.comments.clone();
+            mark.after = closer.after.clone();
+        }
+        *at += 1;
+    };
+    let read = match token.text.as_str() {
+        "[" => {
+            let mut items = Vec::new();
+            while tokens.get(*at).ok_or_else(ended)?.text != "]" {
+                let (item, inside) = form(tokens, at, depth + 1)?;
+                items.push(item);
+                mark.parts.push(inside);
+            }
+            close(&mut mark, at);
+            Form::Vector(items)
+        }
+        "{" => {
+            let mut entries = Vec::new();
+            loop {
+                let next = tokens.get(*at).ok_or_else(ended)?;
+                if next.text == "}" {
+                    break;
+                }
+                // A struct's key is a name spelled as a label,
+                // `{:of ?t :list ?l}`: a call's parameter names are its keys, and
+                // `(todo ?t list: ?l)` is sugar for that struct.
+                // The empty name, `:` alone, was a set's spelling, a map
+                // with no names; a set is written `#{"errand" "home"}`.
+                let named = match (label(&next.text), next.text.strip_prefix(':')) {
+                    (Some(name), _) if !name.is_empty() => {
+                        return Err((former_key(name), next.span));
+                    }
+                    // The spelling a set had, a map with no names.
+                    (Some(_), _) | (None, Some("")) => {
+                        return Err((
+                            Error::Read(
+                                "a map with no names: a set is written `#{1 2}`, as edn writes \
+                                 one, and the empty set `#{}`"
+                                    .into(),
+                            ),
+                            next.span,
+                        ));
+                    }
+                    (None, Some(name)) => Some(name),
+                    (None, None) => None,
+                };
+                let key = match named {
+                    Some(name) => {
+                        *at += 1;
+                        mark.parts.push(Mark {
+                            span: next.span,
+                            raw: next.raw.clone(),
+                            comments: next.comments.clone(),
+                            after: next.after.clone(),
+                            ..Mark::default()
+                        });
+                        Form::symbol(name)
+                    }
+                    None => {
+                        let start = next.span;
+                        let (key, inside) = form(tokens, at, depth + 1)?;
+                        if let Some(name) = key.field_name() {
+                            return Err((former_key(name), start));
+                        }
+                        mark.parts.push(inside);
+                        key
+                    }
+                };
+                // A key the struct ends on has `_` for its value:
+                // `{:author ?who ...}` is `{:author ?who ... _}`.
+                let closes = tokens.get(*at).ok_or_else(ended)?;
+                if closes.text == "}" {
+                    mark.parts.push(Mark {
+                        span: Span {
+                            start: closes.span.start,
+                            end: closes.span.start,
+                        },
+                        implied: true,
+                        ..Mark::default()
+                    });
+                    entries.push((key, Form::Blank));
+                    break;
+                }
+                let (value, inside) = form(tokens, at, depth + 1)?;
+                mark.parts.push(inside);
+                entries.push((key, value));
+            }
+            close(&mut mark, at);
+            Form::Map(entries)
+        }
+        // `'x` is `(quote x)`, and nothing more to the reader.
+        "'" => {
+            let (quoted, inside) = form(tokens, at, depth + 1)?;
+            mark.raw = "'".into();
+            mark.span.end = inside.span.end;
+            mark.after = inside.after.clone();
+            mark.parts.push(Mark {
+                span: token.span,
+                ..Mark::default()
+            });
+            mark.parts.push(Mark {
+                after: None,
+                ..inside
+            });
+            mark.labels.push(None);
+            Form::application(Form::symbol("quote"), vec![Part::Bare(quoted)])
+        }
+        "(" => {
+            let (head, inside) = form(tokens, at, depth + 1)?;
+            mark.parts.push(inside);
+            let mut parts = Vec::new();
+            loop {
+                let next = tokens.get(*at).ok_or_else(ended)?;
+                if next.text == ")" {
+                    break;
+                }
+                match label(&next.text) {
+                    Some(name) => {
+                        *at += 1;
+                        let (part, inside) = form(tokens, at, depth + 1)?;
+                        mark.parts.push(inside);
+                        mark.labels
+                            .push(Some((next.span.start, next.comments.clone())));
+                        parts.push(Part::Named(name.to_string(), part));
+                    }
+                    None => {
+                        let (part, inside) = form(tokens, at, depth + 1)?;
+                        mark.parts.push(inside);
+                        mark.labels.push(None);
+                        parts.push(Part::Bare(part));
+                    }
+                }
+            }
+            close(&mut mark, at);
+            // A call written as one struct of field names, `(todo {:of ?t
+            // :state :done})`, is the call `(todo ?t state: :done)`: each
+            // field name a parameter name, `:of` the entity. It reads to
+            // the call's form, so a printer writes the call; each value
+            // keeps where it was written, and each field name is where
+            // its parameter name is.
+            if let [Part::Bare(Form::Map(entries))] = parts.as_slice()
+                && !entries.is_empty()
+                && entries.iter().all(|(key, _)| {
+                    matches!(key, Form::Symbol(name) if !name.is_empty() && name != "...")
+                        && key.field_name().is_some()
+                })
+            {
+                let entries = entries.clone();
+                let written = mark.parts.pop().unwrap_or_default();
+                mark.labels.pop();
+                mark.restated = true;
+                let mut inside = written.parts.into_iter();
+                parts = Vec::new();
+                for (key, value) in entries {
+                    let key_mark = inside.next().unwrap_or_default();
+                    let value_mark = inside.next().unwrap_or_default();
+                    let name = key.field_name().unwrap_or_default().to_string();
+                    mark.parts.push(value_mark);
+                    // `:of` is the entity, which the call writes with no
+                    // parameter name.
+                    mark.labels
+                        .push((name != "of").then_some((key_mark.span.start, key_mark.comments)));
+                    parts.push(Part::Named(name, value));
+                }
+            }
+            Form::application(head, parts)
+        }
+        // A set, `#{1 2}`: a map whose keys are each the empty name,
+        // and the empty set `#{}` one of a blank member, told apart from
+        // the empty map `{}`. A blank is no member of a set otherwise.
+        "#{" => {
+            let mut entries = Vec::new();
+            while tokens.get(*at).ok_or_else(ended)?.text != "}" {
+                let start = tokens[*at].span;
+                let (member, inside) = form(tokens, at, depth + 1)?;
+                if member == Form::Blank {
+                    return Err((
+                        Error::Read(
+                            "a blank member of a set: a set's members are values, and the \
+                             empty set is written `#{}`"
+                                .into(),
+                        ),
+                        start,
+                    ));
+                }
+                mark.parts.push(Mark {
+                    span: Span {
+                        start: start.start,
+                        end: start.start,
+                    },
+                    implied: true,
+                    ..Mark::default()
+                });
+                mark.parts.push(inside);
+                entries.push((Form::symbol(""), member));
+            }
+            if entries.is_empty() {
+                let closes = tokens[*at].span;
+                for _ in 0..2 {
+                    mark.parts.push(Mark {
+                        span: Span {
+                            start: closes.start,
+                            end: closes.start,
+                        },
+                        implied: true,
+                        ..Mark::default()
+                    });
+                }
+                entries.push((Form::symbol(""), Form::Blank));
+            }
+            close(&mut mark, at);
+            Form::Map(entries)
+        }
+        other if other.starts_with('#') => {
+            return Err((
+                Error::Read(format!(
+                    "`{other}`: a `#` is read only where it opens a set, `#{{1 2}}`; edn's other \
+                     dispatches, a discard `#_` or a tagged element, are not read"
+                )),
+                token.span,
+            ));
+        }
+        closer @ (")" | "]" | "}") => {
+            return Err((
+                Error::Read(format!("a `{closer}` that closes nothing")),
+                token.span,
+            ));
+        }
+        other => {
+            mark.raw = token.raw.clone();
+            mark.after = token.after.clone();
+            atom(other)
+        }
+    };
+    Ok((read, mark))
+}
+
+impl Display for Form {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Form::Symbol(name) => write!(f, "{name}"),
+            Form::Variable(name) => write!(f, "?{name}"),
+            Form::Blank => write!(f, "_"),
+            Form::Label(name) => write!(f, ":{name}"),
+            Form::Text(text) => {
+                write!(f, "\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+            }
+            Form::Number(number) => write!(f, "{number}"),
+            Form::Vector(items) => {
+                write!(f, "[")?;
+                for (at, item) in items.iter().enumerate() {
+                    if at > 0 {
+                        write!(f, " ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                write!(f, "]")
+            }
+            Form::Map(entries) if matches!(entries.as_slice(), [(key, Form::Blank)] if key.field_name() == Some("")) =>
+            {
+                write!(f, "#{{}}")
+            }
+            Form::Map(entries)
+                if !entries.is_empty()
+                    && entries.iter().all(|(key, _)| key.field_name() == Some("")) =>
+            {
+                write!(f, "#{{")?;
+                for (at, (_, member)) in entries.iter().enumerate() {
+                    if at > 0 {
+                        write!(f, " ")?;
+                    }
+                    write!(f, "{member}")?;
+                }
+                write!(f, "}}")
+            }
+            Form::Map(entries) => {
+                write!(f, "{{")?;
+                for (at, (key, value)) in entries.iter().enumerate() {
+                    if at > 0 {
+                        write!(f, " ")?;
+                    }
+                    match key.field_name() {
+                        Some(label) => write!(f, ":{label} {value}")?,
+                        None => write!(f, "{key} {value}")?,
+                    }
+                }
+                write!(f, "}}")
+            }
+            Form::Application(head, parts) => {
+                if let (Form::Symbol(name), [Part::Bare(quoted)]) = (&**head, parts.as_slice())
+                    && name == "quote"
+                {
+                    return write!(f, "'{quoted}");
+                }
+                write!(f, "({head}")?;
+                for part in parts {
+                    match part {
+                        Part::Bare(form) => write!(f, " {form}")?,
+                        Part::Named(label, form) => write!(f, " {label}: {form}")?,
+                    }
+                }
+                write!(f, ")")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_reads_and_prints_a_form_the_same() {
+        let text = r#"(rule description: "adds one" (assert (xyz.counter ?c count: (+ ?n : 1))) (increment (xyz.counter ?c)) (xyz.counter ?c count: (:natural ?n)))"#;
+        let forms = read(text).unwrap();
+        assert_eq!(forms.len(), 1);
+        assert_eq!(forms[0].to_string(), text);
+    }
+
+    #[test]
+    fn it_tells_a_label_from_an_entity_and_a_keyword() {
+        let forms = read("(xyz.todo todo:1 list: list:home state: :open)").unwrap();
+        assert_eq!(
+            forms[0].named(),
+            vec![
+                ("list", &Form::symbol("list:home")),
+                ("state", &Form::Label("open".into()))
+            ]
+        );
+        assert_eq!(forms[0].bare(), vec![&Form::symbol("todo:1")]);
+    }
+
+    #[test]
+    fn it_tells_a_domain_from_a_name_by_its_spelling() {
+        assert_eq!(Form::symbol("xyz.todo").kind(), Some(Kind::Domain));
+        assert_eq!(Form::symbol("todo").kind(), Some(Kind::Name));
+        assert_eq!(Form::symbol("list:home").kind(), Some(Kind::Entity));
+        assert_eq!(Form::symbol("<=").kind(), Some(Kind::Operator));
+        assert_eq!(Form::symbol("xyz.todo/text").kind(), Some(Kind::Attribute));
+    }
+
+    /// One call, two ways to write it: the part with no parameter name is `of:`.
+    #[test]
+    fn it_reads_the_primary_with_or_without_its_label() {
+        let bare = &read("(todo ?t state: :open)").unwrap()[0];
+        let labelled = &read("(todo state: :open of: ?t)").unwrap()[0];
+        for form in [bare, labelled] {
+            assert_eq!(form.bare(), vec![&Form::Variable("t".into())]);
+            assert_eq!(form.named(), vec![("state", &Form::Label("open".into()))]);
+        }
+        // Beside a part with no parameter name, `of:` is a parameter name like any other.
+        let twice = &read("(fam.parent ?a of: ?b)").unwrap()[0];
+        assert_eq!(twice.bare(), vec![&Form::Variable("a".into())]);
+        assert_eq!(twice.named().len(), 1);
+    }
+
+    /// A struct is a value like 5 beside another part: its entries are
+    /// not the named parts of what it is passed to. A call's one part
+    /// written as a struct of field names is the call
+    /// (the maintainer, 2026-12-01): `(expand {:note ?n})` is
+    /// `(expand note: ?n)`.
+    #[test]
+    fn it_reads_a_struct_as_the_part_it_is() {
+        let form = &read("(expand ?x {:note ?n})").unwrap()[0];
+        let Form::Map(entries) = form.bare()[1] else {
+            panic!("a struct");
+        };
+        assert_eq!(entries.len(), 1);
+        assert!(form.named().is_empty());
+        assert_eq!(
+            &read("(expand {:note ?n})").unwrap()[0],
+            &read("(expand note: ?n)").unwrap()[0]
+        );
+    }
+
+    /// A struct's key that is a name is spelled as a label, and is the
+    /// name: `{:of ?t :list ?l}` is what `(todo ?t list: ?l)` is sugar
+    /// for. Any other key is the form it is.
+    #[test]
+    fn it_reads_a_map_by_keyword_or_by_pair() {
+        let text = r#"{:name "Ada" :xyz.person/age 36 "N1" true [1 2] ?x}"#;
+        let forms = read(text).unwrap();
+        let Form::Map(entries) = &forms[0] else {
+            panic!("a map");
+        };
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].0, Form::symbol("name"));
+        assert_eq!(entries[1].0, Form::symbol("xyz.person/age"));
+        assert_eq!(entries[2].0, Form::Text("N1".into()));
+        assert_eq!(forms[0].to_string(), text);
+    }
+
+    /// The spelling a struct's key had, `list:`, and a bare name, are
+    /// refused with the spelling to write, and so is a label with no
+    /// name.
+    #[test]
+    fn it_refuses_a_structs_key_spelled_as_a_label() {
+        for (text, name) in [
+            ("{of: ?t list: ?l}", "of"),
+            ("{:of ?t list: ?l}", "list"),
+            ("{pinned}", "pinned"),
+            ("(xyz.note ?n about: {author: ?who})", "author"),
+        ] {
+            assert!(
+                matches!(read(text), Err(Error::Read(why))
+                    if why.contains(&format!("is written as a label, `:{name}`"))),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+        // A map with no names, the spelling a set had, is refused,
+        // alone and beside named keys.
+        for text in ["{: 1}", "{:a 1 : 2}"] {
+            assert!(
+                matches!(read(text), Err(Error::Read(why)) if why.contains("#{1 2}")),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+        // A rest stays what it was.
+        let rest = read("{:of ?t ... ?rest}").unwrap();
+        let Form::Map(entries) = &rest[0] else {
+            panic!("a map");
+        };
+        assert_eq!(entries[1].0, Form::symbol("..."));
+        assert_eq!(rest[0].to_string(), "{:of ?t ... ?rest}");
+    }
+
+    /// The reader gives `...` no meaning: it is a symbol, a part among
+    /// the parts of a list and a key among the keys of a struct.
+    #[test]
+    fn it_reads_three_dots_as_a_symbol() {
+        let forms =
+            read("(query ?head ... ?more) {:author ?who ... ?others} (todo ?t ...)").unwrap();
+        assert_eq!(
+            forms[0].bare(),
+            vec![
+                &Form::Variable("head".into()),
+                &Form::symbol("..."),
+                &Form::Variable("more".into())
+            ]
+        );
+        let Form::Map(entries) = &forms[1] else {
+            panic!("a struct");
+        };
+        assert_eq!(entries[1].0, Form::symbol("..."));
+        assert_eq!(entries[1].1, Form::Variable("others".into()));
+        assert_eq!(forms[2].bare().last(), Some(&&Form::symbol("...")));
+        assert_eq!(
+            forms.iter().map(Form::to_string).collect::<Vec<_>>(),
+            vec![
+                "(query ?head ... ?more)",
+                "{:author ?who ... ?others}",
+                "(todo ?t ...)"
+            ]
+        );
+    }
+
+    /// A set is written as edn writes one, `#{1 2}`, and read as a map
+    /// with no names: each key is the empty name. It prints back as it
+    /// was written.
+    #[test]
+    fn it_reads_a_set_written_with_a_hash() {
+        let forms = read(r#"#{1 2} #{"errand" "home"} #{:open #{}} {}"#).unwrap();
+        let Form::Map(entries) = &forms[0] else {
+            panic!("a map");
+        };
+        assert_eq!(
+            entries,
+            &vec![
+                (Form::symbol(""), Form::Number("1".into())),
+                (Form::symbol(""), Form::Number("2".into()))
+            ]
+        );
+        assert_eq!(
+            forms.iter().map(Form::to_string).collect::<Vec<_>>(),
+            vec!["#{1 2}", r#"#{"errand" "home"}"#, "#{:open #{}}", "{}"]
+        );
+    }
+
+    /// The empty set is `#{}`, a set of one blank member, and is told
+    /// apart from the empty map `{}`. A blank is no member of a set
+    /// otherwise: `#{_}` and `#{1 _}` are refused at the blank.
+    #[test]
+    fn it_reads_the_empty_set_apart_from_the_empty_map() {
+        let forms = read("#{} {}").unwrap();
+        assert_eq!(
+            forms,
+            vec![
+                Form::Map(vec![(Form::symbol(""), Form::Blank)]),
+                Form::Map(vec![])
+            ]
+        );
+        assert_eq!(
+            forms.iter().map(Form::to_string).collect::<Vec<_>>(),
+            vec!["#{}", "{}"]
+        );
+        for text in ["#{_}", "#{1 _}", "#{_ 1}"] {
+            assert!(
+                matches!(read(text), Err(Error::Read(why)) if why.contains("#{}")),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+    }
+
+    /// The spelling a set had, a map with no names, `{: 1 : 2}` and
+    /// `{:}`, is refused, naming the one it has now.
+    #[test]
+    fn it_refuses_a_set_spelled_as_a_map_with_no_names() {
+        for (text, now) in [("{: 1 : 2}", "#{1 2}"), ("{:}", "#{}"), ("{: \"x\"}", "#{")] {
+            assert!(
+                matches!(read(text), Err(Error::Read(why)) if why.contains(now)),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+    }
+
+    /// `#{` opens a set and nothing else does with a `#`: edn's other
+    /// dispatches, `#_` discard, a tagged element `#inst`, `#(`, `#"`
+    /// and `#[`, a `#` apart from its brace, and a word beginning with
+    /// `#` are each refused, saying only `#{…}` is read.
+    #[test]
+    fn it_refuses_every_hash_but_a_set() {
+        for text in [
+            "#_ x",
+            "#inst \"2026\"",
+            "#(a)",
+            "#\"x\"",
+            "#[1]",
+            "# {1}",
+            "#",
+            "(todo #t)",
+        ] {
+            assert!(
+                matches!(read(text), Err(Error::Read(why)) if why.contains("#{")),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+    }
+
+    /// A key a struct ends on has `_` for its value, whatever the key.
+    #[test]
+    fn it_reads_a_key_a_struct_ends_on_as_a_key_of_a_blank() {
+        for (short, long) in [
+            ("{:author ?who ...}", "{:author ?who ... _}"),
+            ("{:author ?who :pinned}", "{:author ?who :pinned _}"),
+            ("{:pinned}", "{:pinned _}"),
+        ] {
+            assert_eq!(read(short).unwrap(), read(long).unwrap(), "{short}");
+            assert_eq!(read(short).unwrap()[0].to_string(), long);
+        }
+    }
+
+    /// A text spans lines as written, its newlines kept, and holds a
+    /// quote as `\"` and a backslash as `\\`. What it prints as reads
+    /// back as the same text. Any other escape is refused.
+    #[test]
+    fn it_reads_a_text_that_spans_lines() {
+        let source =
+            "(xyz.el el:1 source: \"render() {\n  return `<p class=\\\"a\\\">${\\\\n}</p>`;\n}\")";
+        let forms = read(source).unwrap();
+        let text = "render() {\n  return `<p class=\"a\">${\\n}</p>`;\n}";
+        assert_eq!(forms[0].at("source"), Some(&Form::Text(text.into())));
+        assert_eq!(read(&forms[0].to_string()).unwrap(), forms);
+        assert_eq!(
+            read(r#""a\tb\nc""#).unwrap(),
+            vec![Form::Text("a\tb\nc".into())]
+        );
+        assert!(matches!(
+            read(r#""\d+""#),
+            Err(Error::Read(why)) if why.contains("no escape a text takes")
+        ));
+    }
+
+    /// `'x` is `(quote x)` to the reader, a list like any other.
+    #[test]
+    fn it_reads_a_quote_as_the_list_it_is_sugar_for() {
+        let quoted = read("'(1 2 3)").unwrap();
+        assert_eq!(quoted, read("(quote (1 2 3))").unwrap());
+        assert_eq!(quoted[0].to_string(), "'(1 2 3)");
+        assert_eq!(read("'?x").unwrap()[0].to_string(), "'?x");
+    }
+
+    #[test]
+    fn it_skips_comments_and_refuses_what_does_not_close() {
+        assert_eq!(read("; nothing\n(a) ; more").unwrap().len(), 1);
+        for text in ["(a (b)", "{:a 1", ")"] {
+            assert!(
+                matches!(read(text), Err(Error::Read(_))),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
+    }
+}

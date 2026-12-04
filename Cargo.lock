@@ -1582,6 +1582,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "dialog-html"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "dialog-common",
+ "dialog-corpus",
+ "dialog-notation",
+ "dialog-peer",
+ "dialog-repository",
+ "dialog-storage",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+ "web-sys",
+]
+
+[[package]]
 name = "dialog-identity"
 version = "0.5.0"
 dependencies = [
@@ -1655,6 +1676,37 @@ dependencies = [
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+]
+
+[[package]]
+name = "dialog-notation"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "base58",
+ "dialog-capability",
+ "dialog-common",
+ "dialog-corpus",
+ "dialog-effects",
+ "dialog-html",
+ "dialog-notation",
+ "dialog-peer",
+ "dialog-query",
+ "dialog-remote-s3",
+ "dialog-repository",
+ "dialog-search-tree",
+ "dialog-storage",
+ "dialog-varsig",
+ "futures-util",
+ "ipld-core",
+ "merkle-reference",
+ "serde",
+ "serde_ipld_dagcbor",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
  "wasm-bindgen-test",
 ]
 

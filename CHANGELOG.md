@@ -14,6 +14,1262 @@ says how to cut a release.
 
 ## Unreleased
 
+### A query has one body, and a later definition of its signature supersedes it
+
+`design/macros/definitions-on-the-branch.md`, section 10 ("What is
+stored", "The signature is computed in one place") and section 14; the
+maintainer's decision of 2026-12-02. A query was the union of every
+definition written under its name. It is now one definition, kept under
+its signature: its name, its parameter names and its head's constants,
+taken after its body's equalities are closed into its head, so
+`display: ?d … (== ?d is: :tui)` has the signature of `display: :tui`.
+Definitions of one name and other signatures, `display: :ui` and
+`display: :tui`, are two queries, side by side; a later definition of
+the same signature supersedes the earlier. Views are queries, and the
+same holds of them. This breaks the notation: a document can mean
+something else than it did.
+
+What this changes for you:
+
+- **Breaking:** a second `(query …)` of a name and the same signature
+  replaces the first, where both were answered. In one document the
+  later form is the query, and the earlier one gets a warning saying it
+  is superseded and is not answered; a later document's definition
+  replaces an earlier document's silently.
+- **Breaking:** a call, asked or in a query's body, is answered by the
+  one definition its labels and constants fit. One that fits several,
+  because it leaves the constant that tells them apart a variable, `_`
+  or out, is refused when it is asked as the new
+  `Error::Several(call, heads, what to write)`, where it answered the
+  union of their rows. A call in a body that leaves that constant to a
+  parameter of its own query is kept, and is answered once the ask gives
+  the parameter a constant. The ask's constants are put into every query
+  it reaches, call by call, so a root view's `display: ?d` threads down
+  through any number of calls, and each call is resolved by what its own
+  path gave it.
+- A call that writes `display: :tui` where one definition's head holds
+  `:tui` and another's a variable fits both and is refused as
+  `Error::Several`; no definition wins for being more specific.
+- A call that fits none of several definitions of a name is
+  `Error::Unknown`, as a view's already was; a name of one definition
+  answers as before.
+- A view of several definitions that an ask leaves open is refused as
+  `Error::Several` where it was `Error::Ambiguous`.
+- New: `Signature::constants` (each head constant by its parameter name,
+  the entity's under `syntax::OF`), `Signature::fits(call)`,
+  `definition::signed(form)`, which gives a definition closed over its
+  equalities and its signature, and `Definition::signature`. A signature
+  with no constants keeps its entity.
+
+Why: a definition will be bound on the branch under its name and
+signature, one definition to a binding, and a binding of the same name
+and signature supersedes the earlier one ("it should be more like last
+write wins"). A union under one name has no one definition to bind, and
+the signature has to be taken of the form the definition's entity is
+made from, so that two spellings of one head constant bind one key.
+
+#### Compatibility and migration
+
+- Nothing a replica stores changes: queries are not stored, no rule's
+  identity moves, and a concept's signature and its `name:` entity are
+  as they were. A document that defined one query twice under one
+  signature answers its last definition; an ask that relied on a union
+  of several signatures is refused naming them. Write the constant that
+  chooses one, or derive the union with rules, which may have several
+  bodies, and read it from one query.
+
+### A concept or a query is one definition, under one entity, whatever its spelling
+
+`design/macros/definitions-on-the-branch.md`, section 10, piece 1, and
+section 14. `dialog_notation::definition::Definition::of(form)` gives a
+`(concept …)` or `(query …)` form its kind and a `definition:<hash>`
+entity made of its canonical form: its own name, its head's labels and
+its variables' names left out, its lines or conditions taken as a set,
+a map's entries in any order, its description dropped, and its
+equalities closed into its head as the rule or query compiled from it
+is. Nothing is stored under the entity yet.
+
+What this changes for you:
+
+- New: `dialog_notation::definition::{Definition, Kind, canonical}`.
+- New in `dialog-query`: `rule::canonical::{labelling, Atom}`, the
+  labelling that names a rule's variables apart from their spelling,
+  over a caller's own atoms. Among slots of one atom under one key it
+  orders their colours by colour, not by their names; a rule's atoms
+  never repeat a key, so no rule's identity changes.
+- A query whose body ties a head parameter to a constant, directly or
+  through a chain of `==`, has the entity of the query that writes the
+  constant in its head. One whose chain ties two constants is refused
+  as `Error::Refused`, naming both.
+- A map whose keys are variables, `{?a 1 ?b 2}`, has one entity in
+  either order of its entries.
+
+Why: a definition will be stored under its entity and bound under a
+name, so two spellings of one definition have to be one entity, and the
+entity has to agree with the rule the definition compiles to.
+
+#### Compatibility and migration
+
+- Nothing is stored under a definition's entity yet, and no stored
+  rule's identity changes: a rule's atoms never hold two slots under one
+  key, and the captured-release migration tests pass unchanged.
+
+### A stored rule is retracted by its entity
+
+`design/macros/definitions-on-the-branch.md`, section 10, piece 0. A
+rule installed on a branch could not be taken off it from a document.
+`(retract rule:<hash>)` now retracts the rule stored under that entity:
+every `dialog.rule/*` fact it is stored as (its `source` body, its
+`conclusion` or `induces`, and its `reads`, `derives` or `on` index
+rows), each as stored. The spelling is provisional.
+
+What this changes for you:
+
+- A deductive rule retracted derives nothing, and an inductive one fires
+  no more, from the next commit, and on a branch that pulls the
+  retraction. What an inductive rule wrote stays.
+- A rule whose body is stored in an earlier format is retracted whole.
+  Retracting the rule through the engine, which encodes it again, leaves
+  such a body behind.
+- An entity no rule is stored under is refused as the new
+  `ApplyError::NotARule`, and nothing of the document is written.
+- A form's report says `Did::Uninstalled(entity)`.
+- `Step::Unrule(Entity)` is a new step.
+
+Why: a rule left by a superseded definition keeps concluding until it is
+retracted, so a rule has to be retractable by the entity it is stored
+under.
+
+### A definition's equalities close into its head
+
+The maintainer's decision of 2026-12-02. A head parameter that the body
+ties to a constant, `(== ?display is: :tui)`, `(== :tui is: ?display)`,
+or through a chain of variables, `(== ?d1 is: :tui) (== ?d2 is: ?d1)
+(== ?display is: ?d2)`, is that constant in the head, as if written
+`display: :tui`. Variables of the body tied to one another are one. So a
+rule or a query written any of these ways is one definition, of one
+signature and one rule identity.
+
+What this changes for you:
+
+- The spellings above install one rule, where they installed one each.
+- A head parameter tied to two different constants is refused, naming
+  both and the variables between them: the definition would hold of
+  nothing.
+- A constant tied to a variable that a line or a read types as another
+  kind of value (`"three"` for a size `as: :integer`) is refused.
+- Nothing is tied through a formula, a comparison, `!=`, or an equality
+  under `unless`; a variable only an optional field binds is never tied.
+- A rule written by hand in the engine's descriptor form is not closed
+  (gaps row 64).
+
+Why: two spellings of one definition were two rules, and with a
+definition superseding another of its signature, the spelling decided
+which one stood.
+
+#### Compatibility and migration
+
+- A rule an earlier release stored from a spelling with a body equality
+  has another identity than the closed rule this release writes for it:
+  rewritten from its text, it installs as a new rule beside the old one,
+  which stays until it is retracted. Nothing stored is rewritten.
+
+### A page is given an event's binding, not its command, and the mount builds the command
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909), argued in
+`design/views/event-bindings.md`. A page used to be given each event
+whole: the command, its fields and the row's values. A literal was
+printed as text and an absent value written as `""`, and nothing tied a
+post to an element still drawn. The page is now given a `Binding`: an
+id the mount issued and what to read off the event. When the event
+fires, the page gives back a `Fired`, and the mount builds the command.
+
+What this changes for you:
+
+- `HtmlNode::Element.events` is `Vec<dialog_html::Binding>` (`kind`,
+  `binding`, `reads`, `prevent_default`, `stop_propagation`), in place
+  of `Vec<Posted>`. A `Read` is one of the closed set: `Target(p)`,
+  `Current(p)`, `Key`, `Time`, `Submitter`, `Control(name)`,
+  `Detail(steps)`.
+- `HtmlMount::fired(&Fired) -> Result<Command, Refused>` builds a
+  `Command`:
+  - a row value as it is now;
+  - a literal as its `Value` (a number stays a number, an entity an
+    entity);
+  - what the page read as a `Field::Read(Datum)`;
+  - a field whose row value is absent left out.
+- A binding's id stays the same across a `Set`, so a command is built
+  from the row as it is when the event lands. It ends with its element.
+  An ended id is refused as `Refused::Stale`, one never issued as
+  `Refused::Unknown`, and reads that don't match the binding as
+  `Refused::Shape`.
+- `BrowserHost::new(root, wake)` takes a `wake` called when an event
+  fires, in place of the callback given each element's events.
+  `BrowserHost` listens itself; `take_fired()` hands out what fired, for
+  `HtmlMount::fired`, as a page's `Fired` over a wire is.
+- `wire::VERSION` is 3.
+
+Why: over a wire, a page given the command and the row's values is
+trusted to send them back unaltered. Given only an id and what to read,
+it can say nothing the binding did not ask, and only of an element still
+drawn.
+
+#### Compatibility and migration
+
+- A page applier of version 2 refuses a version 3 stream whole, by the
+  version check: an embedder updates its applier with this release.
+  Nothing a replica stores changes.
+
+### An event field reads only what a page gives of the event
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909), argued in
+`design/views/event-bindings.md`. A path in an event binding,
+`(block/place notebook: .detail.notebook)`, was taken whatever it named.
+What it reads is posted back as a command's field, and may be written
+and synced. So `.view.localStorage.token` (the page's window) or
+`.target.ownerDocument.cookie` let a shared view's author post what each
+viewer's page holds. A path is now one of a closed set, checked when the
+view is defined.
+
+What this changes for you:
+
+- A field reads `.target.value`, `.currentTarget.value`,
+  `.target.checked`, `.currentTarget.checked`, `.key`, `.timeStamp`,
+  `.submitter.value`, `.currentTarget.elements.<name>.value`, or
+  `.detail` and any path under it. Any other path is refused as
+  `Error::Refused`, naming the path and the set.
+- `.currentTarget.dataset.<name>` is refused with what to write instead.
+  Where the view wrote `data-<name>`, say the row's variable it wrote
+  there. Where the element sets it, have the element carry the value in
+  its event's `detail`.
+- A bare `.`, the event itself, is refused.
+
+Why: the fields an event posts are the page's word, and a view's author
+is not the person whose page reads them. A read that leaves the event
+reaches what that person's page holds.
+
+### A view or a query keeps the row an optional field is absent from
+
+A variable only optional fields bind is a column a row may have absent. A query's head may say one: the row is answered with that term left out, as a select of the concept leaves an absent field out. A view's template may show one, and an optional field repeats the element that mentions it as a `:many` field does, with a count of none or one: the outermost element of the row's template that mentions it, in its text or an attribute, is drawn once where the field has a value and not at all where it has none, and comes, goes and comes back as the field does. An element that does not mention it is drawn either way, so the row stays where only an element inside it mentions the field. An empty text value is there, and draws the element with an empty attribute.
+
+What this changes for you:
+
+- A view template, and a query's `is` shapes, read the variables they say, so a variable only a template shows is no longer refused as bound once.
+- A query whose head says a variable only optional fields bind is answered, the row kept; it was refused. A stored rule's head saying one is still refused, and so is a row keyed by one, naming the field.
+- A query is optional in a parameter where any of its definitions binds it only optionally, and a call of it reads that parameter as an optional field, worked out from every definition when asked. New: `Selection::optional`.
+- A call that says a value, a constant or a variable it has bound, of a parameter the callee answers absent is not answered by that row, as a read of the field is not. Only `_` or a variable not yet bound takes the absent value.
+- In a report row, an optional column is a field beside the row's record, not a member of it. In a view layer's row it is a member of the row's record, which leaves it out where the field is absent (#957).
+- An absent optional field leaves out the whole element that mentions it, where it left out the attribute alone and drew empty text. `[:li {:title ?r} ?n]` draws no `li` for an entity without `?r`; write `[:li ?n [:span {:title ?r} ?r]]` to keep the row and leave out the `span`. No wire change: `dialog-html` still leaves out an attribute with no value, which an optional field no longer reaches.
+- A view of an optional field of an entity it reaches through a `:many` read, such as a notebook's blocks each with an optional field, is drawn, and the rows of one notebook stay apart. It was refused with `Error::Unsupported`. An optional `:many` field with no values draws no element that mentions it.
+- New refusal: an answer that would hold a variable no row binds, and no optional field leaves out, is `Error::Refused`; it was handed back with `?x` in it. No plan is known to reach it.
+- Nothing stored changes.
+
+Why: an optional field is present or absent, and dropping or refusing the row of an absent one was the wrong answer (tonk's library views read eleven such fields).
+
+### A concept's field may be optional, `optional: true` on its line
+
+A line says `optional: true` to make its field optional, as the engine has it since #932 (the maintainer's decision of 2026-12-01): binding an optional field to a variable means present or absent. It lowers to `"optional": true` on the concept's field, so the concept has the identity the engine gives the same JSON descriptor.
+
+What this changes for you:
+
+- New: `optional: true` on a concept's line, and `Line::optional`. Anything else after `optional:` is refused; a required field says nothing.
+- A write may leave an optional field out, and nothing is written for it. A required field left out is refused as before.
+- A read may leave an optional field out without `...`: it is the read that does not say the field.
+- A select reports an entity without the field, the field left out of its row: `(xyz.account account:bob label: "x" name: "bob")`.
+- An absent variable read again does what the engine does with it: it equals only another absent, so two optional fields bound to one variable hold where both are absent or both are equal; a required field read into it, or `(== ?r is: v)`, never holds; `(!= ?r is: v)` always holds.
+- Refused, in the author's terms: a variable the author wrote that only an optional field binds and nothing else reads (it tests nothing, and the engine drops it); and a head, of a rule or a query, that says a variable only optional fields bind (the engine refuses that rule with `RequiredHeadFromOptional`, naming the rule's identity).
+- Nothing stored changes.
+
+Why: a concept with an optional field could be written in JSON and not in the notation, so the notation could not name that concept.
+
+### A number type may be sized, `as: :float64`
+
+A type word names the engine's sized number types: `:natural8` to `:natural128`, `:integer8` to `:integer128`, `:float32` and `:float64`, written wherever a type is (`as:`, `(:float64 ?x)`). Each lowers to the type's entity, `float:64`, so an attribute declared `as: :float64` is the attribute the engine reads from `{"as": "float:64"}`, with the same identity. A number written under a sized type is read as its base type, and the engine fits it to the size or refuses it.
+
+What this changes for you:
+
+- New: the twelve sized type words. A size the engine has no type for, `:float16`, is refused as not a type, and the refusal lists the sizes.
+- `:natural`, `:integer` and `:float` are unchanged: the engine's unsized types, `natural:` and so on.
+- A refusal that names a value's type names a sized one by its word, `float64`.
+- Nothing stored changes: an attribute declared with a sized word has the identity the same JSON descriptor already had.
+
+Why: a definition written in JSON could declare a sized attribute and one written in the notation could not, so the two could not name the same attribute.
+
+### A call may be written as one struct, `(todo {:of ?t :state :done})`
+
+The maintainer's decision of 2026-12-01. A call whose one part is a struct of field names reads as the call it says: `(todo {:of ?t :state :done})` is `(todo ?t state: :done)`, one tree and one stored value. `:of` is the entity, and every other field name a parameter name. The struct form is only for input: the document printer writes the call, and a refusal inside the struct is said where it was written there.
+
+What this changes for you:
+
+- A lone struct of field names as a call's part is no longer that part: `(expand {:note ?n})` is `(expand note: ?n)`. A struct beside another part, `(f ?t {:k 1})`, a map whose keys are not all field names (`(distinct {?k ?v})`, `(f {"N1" 1})`), a set, and a struct with a `...` stay the part they are.
+- A field name said twice is refused as a parameter name said twice, `Error::Refused`.
+- New: `Note::restated`, set on a call written as a struct, which the document printer lays out anew as the call.
+- Nothing stored changes.
+
+Why: the call is sugar for the struct, as the reader's docs have said since 2026-11-11; now either spelling means the one tree.
+
+### A view of a collection's entries is a row per entry, in the order of their keys
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909). A view asked
+at the root for an entry, `(select (notebook/order-item ?n is: ?item))`
+of `(notebook/order-item ?n is: {?k ?item})`, was told apart by its
+entity alone: every entry of one notebook was one row, and a block
+read under `cardinality: :many` was keyed by itself, so the rows stood
+in the order of their blocks, not their positions. The root is now told
+apart by its entity and the entry's key.
+
+What this changes for you:
+
+- Rows of such a view stand in the order of their keys, then of what a
+  cardinality-many field tells apart: a position's blocks by position,
+  and two blocks put at one position in the order of their blocks.
+- Two entries of one entity at two keys are two rows, where they were
+  one row with two values for its holes.
+- A position read under `cardinality: :one` that two replicas each put a
+  block at shows one of them, on both replicas alike; the other is in no
+  row. Read under `cardinality: :many`, both show, in one order.
+
+Why: a concurrent placement places both blocks; their positions are
+derived so that two placements at one position stand apart, not that
+one hides the other.
+
+### A label is what edn calls a keyword; a parameter name names a part of a call
+
+The maintainer's vocabulary of 2026-12-01: `:done` is a label (an entity), the `state:` of a call is a parameter name, and the `:title` of `{:title "x"}` a field name. The notation's docs and messages say so, and its public names follow.
+
+What this changes for you:
+
+- Renamed, with no alias, so a caller fails to compile rather than mean something else: `Form::Keyword` is `Form::Label`, `Part::Labelled` is `Part::Named`, `Form::label()` is `Form::field_name()`, `Form::labelled()` is `Form::named()`, `Syntax::keyword()` is `Syntax::as_label()`, `Line.label` and `Key.label` are `parameter_name`, and `Slot::Term { label, .. }` is `Slot::Term { name, .. }`.
+- Messages say "parameter name" where they said "label", and "label" where they said "keyword". A test that matches a message's words may need the new ones.
+- Nothing a document writes or a replica stores changes.
+
+Why: one word for each thing, and the word edn readers know for `:x` is not the one the notation used for `k:`.
+
+### A set is written as edn writes one, `#{1 2}`
+
+The maintainer's decision of 2026-12-01: "adopt set spelling from edn instead of our cute one". A set is `#{1 2}` and the empty set `#{}`, read and printed so by the reader, a tree's and a value's printer and the document printer. `#{` opens a set and nothing else does with a `#`.
+
+What this changes for you:
+
+- `{: 1 : 2}` is `#{1 2}` and `{:}` is `#{}`. The old spelling, a map with no names, is refused by the reader (`Error::Read`), naming the new one. It is not read beside it.
+- A `#` anywhere else is refused (`Error::Read`), saying only `#{…}` is read: edn's other dispatches (`#_` discard, tagged elements such as `#inst`), `#(`, `#"`, `#[`, a `#` apart from its brace, and a word beginning with `#`. A `#` inside text is text, as before.
+- Answers that hold a set print it `#{…}`, and the empty set `#{}`.
+- Nothing stored changes: a set is the same value, however it is spelled.
+
+Why: one spelling a reader of edn knows, and the empty label that spelled a set's keys is gone from the notation.
+
+### A key that is not text is refused, in a rule and at commit
+
+A rule that binds a keyed collection's key to a value of no text type, an integer from a line `as: :integer`, concluded nothing and said nothing; an assert of one was already refused. Such a rule is now refused when it is defined, where its premises give the key's type, and a key a fact gives as a value of no text type at commit, where the rule left its type open, fails the commit.
+
+What this changes for you:
+
+- A deducing rule, `(rule (list/item ?l key: ?at item: ?i) (list/indexed ?l at: ?at item: ?i))` with `at` an integer, and the same head under `assert`, are refused as `Error::Refused`, naming `?at`, the collection and the type. Dialog-DB refuses it as `TypeError::HeadField` on the key's operand, `item/key`.
+- An inductive rule whose key's type is open fails the commit that binds it to a number, `CommitError::Induction`, naming the head field and the value; nothing of that commit is written. It was skipped.
+
+Why: a key is the name half of the attribute an entry is written under, and a number names none; a rule that can conclude nothing is a mistake to say, not to keep silently.
+
+### A collection's key is a field of the concept's head
+
+A keyed collection's key is an ordinary labelled field of the concept's head, made the key by the variable in its line's attribute name: `(concept (notebook/blocks ?n key: ?k block: ?b) (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))`. The maintainer's decision of 2026-12-01; notes in `design/macros/design-row-identity.md`. A variant that tells rows of one entity apart is written as a key, so two rules for one entity under two keys are two rows, never crossed.
+
+What this changes for you:
+
+- The entry form in a concept's head, `block: {?k ?b}`, is refused; write `key: ?k block: ?b`. Reads, asserts and retracts name the key as a field: `(assert (notebook/blocks notebook:1 key: "N1" block: block:a))`.
+- A key is text, `"N1"` or `"tui"`. A keyword where a key goes, `key: :N1`, is refused naming the field; a keyword is an entity value.
+- New: `Error::Unkeyed(form, label)`, a write of a keyed concept that binds no key.
+- A concept's keyed lines share one key and are read together at it; two different keys in one concept stay refused. A line with no key is one value of the entity, beside each of its rows.
+- The whole of a keyed collection is collected by naming its read in a shape: `(is ?o {:blocks (distinct {?k ?b} (notebook/blocks ?n key: ?k block: ?b))})` is a map of key to block, `{}` for none; `(distinct ?b (…))` is the set. Dialog-DB folds it. The old in-read `(notebook/blocks ?n block: (distinct ?blocks))` leaves the key out and is refused, pointing at the named read.
+- A head term, or the entity, that only a collecting read names is a parameter the ask gives: the query is defined, and asked without it is refused naming it.
+- A view's call whose constant its callee's head does not hold, `display: :gui` of a row defined for `:tui`, is refused as not laid out yet rather than laid out unfiltered.
+- The crate builds without its `repository` feature with no warnings.
+
+Why: the key is part of what a keyed collection's row is, and written as a field it is read, written, threaded and collected as every other field is.
+
+### A view called for another entity is another row
+
+A view called with an entity the caller binds, `(doc/ui ?d is: (distinct
+?ui))` with `?d` the page's document, is keyed by that entity where no
+place above is keyed by it. Going from one document to another removes
+the one's row and inserts the other's.
+
+What this changes for you:
+
+- **A page that navigates gets a remove and an insert**, where it got
+  a set of the one row's holes: an element that reads its state when it
+  is made shows the new entity's. The two keys are other keys, so the
+  mount never takes it for a move.
+- **`Live::watch` opens its layers' subscriptions on the first
+  `Watched::poll`**, not when it is called: a view drawn from
+  `Watched::frame` alone lays no rule for its layers and subscribes to
+  none of them.
+
+Why: a view called for another entity is another instance.
+
+### A view that shows a count is refused where it is defined
+
+A view is kept by the engine's level subscriptions, and a count is no
+level of a nested fold yet (`design/views/plan.md`, "Gaps of the
+lowering"). A view whose markup shows `(is ?n (count ?x))` is refused
+with `Error::Unsupported`, naming the count.
+
+What this changes for you:
+
+- **A counted view no longer checks.** Count in a query of its own,
+  `(query (list/open ?l is: ?n) … (is ?n (count ?open)))`, and select it
+  beside the view.
+
+Why: a view kept two ways, layers for a count and frames for the rest,
+is two mechanisms; until a count is a level, a view holds none.
+
+### A view is read under its renderer's policy; the HTML lists live in `dialog-html`
+
+[Design note](design/views/facets.md). Within a display, a view's tags
+and attributes are data. The renderer of the display says which names
+it accepts, through a policy the analyzer is given. The HTML lists the
+notation applied to every view (the elements made, the shapes that
+reach script) are now the HTML renderer's policy, in `dialog-html`,
+unchanged. The maintainer: "I would imagine renderrer chooses what to
+accept and what to reject".
+
+**What an embedder that renders HTML writes, to keep today's
+behaviour:**
+
+```rust
+let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
+```
+
+Without it, every view whose head says `display: :ui`, or no display,
+is refused where it is defined, with `Error::Unchecked("ui")`:
+
+    a `ui` view is read only under its renderer's policy, and the analyzer was given none
+    for `ui`: give it the renderer's, `Analyzer::new()?.with_policies(dialog_html::policies())`
+
+What this changes for you:
+
+- **`Analyzer::new()` reads views under no policy.** A `ui` view is
+  refused as `Error::Unchecked`, never accepted unchecked.
+  `Analyzer::with_policies` gives it the renderer's.
+- **The policy consulted for a view is its display's:**
+  - the constant of `display:` in its head;
+  - `ui` where the head says none (the maintainer's to confirm);
+  - the ask's display where the head takes it as a variable, read where
+    the view is laid out.
+
+  A display with no policy is refused as `Error::Unchecked` too,
+  whatever its name: a terminal renderer gives its own, `tui`, for
+  `[:line …]` to be read.
+- **A plan says which displays it was read under**, `Plan::displays`
+  and `Places::displays`. `HtmlMount::new` refuses a view any of whose
+  templates was read under another display's policy than `ui`: a page
+  draws only what its own policy read.
+- **New in the notation:**
+  - `view::policy::{Policy, Policies, UI}`;
+  - `view::attribute`;
+  - `compile_with(form, &Policies)`, where `compile(form)` reads views
+    under no policy.
+- **Breaking signatures:**
+  - `view::template(tree, display, &Policies)`;
+  - `Plan::of(tree, &Policies)`.
+- **New in `dialog-html`:** `dialog_html::{Html, policies}`.
+
+Why: a page and a terminal draw different elements, and only the
+renderer knows which of its names a row's values could abuse. The
+notation keeps no HTML.
+
+### Markup that collects a query no document defines is refused, not drawn as its source
+
+[Audit](design/views/audit.md), item 6. A view whose markup holds the
+whole of a read is refused where it is defined: a collect that calls no
+query, such as `(todo/missing _ list: ?l is: (distinct ?items))` with
+`?items` in the template. The refusal names the read and says that no
+document defines a query of that name, or that the name is a concept.
+Until now a query named under a declared concept and defined by no
+document was drawn as its source, `[:view-source "(todo todo:1 …)"]`, a
+path only views had. Read anywhere else, `todo/missing` is what it was:
+a derived attribute of `todo`.
+
+What this changes for you:
+
+- A view that collected an undefined query is refused at check with
+  `Error::Refused`, where it was drawn with a `view-source` element.
+- A view whose markup holds a concept's collected read is refused at
+  check with `Error::Refused`, where it was refused when compiled with
+  `Error::Unsupported`.
+- Removed: `Plan::sources`, `Source`, `Why::Source` and
+  `dialog_notation::CALLED`, and the `missing` form of the analyzed
+  tree.
+
+Why: a view is an ordinary query, and a read of an undefined name means
+what it means everywhere. That a view's markup cannot hold a read is
+said as a diagnostic.
+
+### A renderer can turn a view's per-level changes into edits, and find where each lands
+
+[Plan](design/views/plan.md), step 4. A view's changes arrive per
+chain and level. The mount layer turns them into edits addressed by
+key path, and `Places` says where in the template each chain's levels
+and each row's holes stand. Both are renderer-neutral, so every
+applier reads the same mapping.
+
+What this changes for you:
+
+- `dialog_notation::view::mount::Mount` applies a frame of
+  `LevelBatch`es and `LevelSnapshot`s and gives back `Edit`s (`Insert`,
+  `Set`, `Move`, `Remove`). A frame that does not apply is refused
+  whole, with a `MountError`.
+- `dialog_notation::view::places::Places::of(&plan)` gives the chains
+  `Mount::new` takes. It also gives each `(ChainId, level)`'s `Repeat`:
+  its slot in the enclosing row, the markup of one row, and where each
+  `Hole` lands. A plan it cannot place is a `PlaceError`.
+- A row moved out of a row removed in the same frame is moved before
+  that row is removed.
+- `Watched::frame` says a watched view's changes as such frames, after
+  each `Watched::poll`. `Watched::snapshot` says every chain whole, for
+  a receiver that holds nothing, and `Watched::chains` gives what
+  `Mount::new` takes. A temporary adapter over the view's layers
+  produces them, until the engine does.
+- The new `markup` feature, which needs no repository, makes the
+  checked template tree public (`Element`, `Node`, `Attribute`, `Piece`,
+  `Event`, `Input`, `view::template`) along with `view::places`.
+  `repository` and `inspect` imply it.
+
+Why: a renderer for HTML and one for a terminal should not each work
+out, separately, where a row of a view stands.
+
+### A field of cardinality many repeats the markup that holds it
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773).
+[Design note](design/views.md). A view repeats what holds a field read
+under cardinality many: the outermost places of the template that hold
+the variable, in text, an attribute or an event. Before, an instance
+showed one of its rows, the least, and the others were not shown.
+
+What this changes for you:
+
+- `[:li ?title [:span ?name]]` for a to-do with two authors renders one
+  `li` with a `span` for each author, in the order of their names. It
+  rendered one `span`.
+- `[:li {:data-for ?name} ?title [:span ?name]]` renders an `li` for
+  each author, since the `li` holds the author too.
+- `[:li [:b ?name] [:i ?name]]` repeats the `b` and the `i` each, and the
+  `li` once.
+- A field whose cardinality is not written repeats, as the engine reads
+  it as many. A field under `:one`, or under a pick of one value
+  (`:last`, `:max`, `:min`), does not.
+
+Why: a field of several values was shown as one of them, picked by
+order, and the rest were lost. This is the rule tonk's templates use.
+
+### A page applies a view's changes through the `dialog-html` crate
+
+[#909](https://github.com/dialog-db/dialog-db/pull/909).
+[Design note](design/views.md). The HTML applier is a crate of its own,
+`dialog-html`. It takes from `dialog-notation` only the mount layer's
+edits, the view's `Places` and the checked template tree (its `markup`
+feature). Nothing in the notation depends on it.
+
+What this changes for you:
+
+- **`dialog_html::HtmlMount`** applies the mount layer's `Edit`s to an
+  `HtmlHost`, `BrowserHost` in Wasm. `HtmlMount::new` takes the view's
+  `Places`, and refuses one not read under the `ui` policy alone.
+  `apply` takes `&[Edit]`.
+  - A value written after a URL attribute's fixed start is
+    percent-encoded as one component: `["/" ?p]` with `?p` the text
+    `/evil.example/x` is `/%2Fevil.example%2Fx`, never another origin,
+    and a `?` or `#` in a value starts no query or fragment.
+- **A view kept in a worker and drawn on a page**: with the `wire`
+  feature, `dialog_html::wire::WireHost` is an `HtmlHost` whose nodes are
+  numbers and whose operations are `WireOp`s (`Begin`, `Create`, `Set`,
+  `Place`, `Remove`), serializable with serde, for a page's applier to
+  apply as the contract in `dialog_html::wire` says. A stream begins with
+  its contract's version, `wire::VERSION`, which an applier refuses when
+  it keeps another; a `Remove` names every id under the node, for the
+  page to forget. The notation's `serde` feature derives serde for
+  `Posted` and `Given`.
+- **A view drawn once** is `Live::once(&plan, entity, env)`, its
+  places and the first frame of its chains, given to
+  `dialog_html::render(places, frame)`, which writes it as escaped HTML
+  text through `HtmlMount` and a `StringHost`: the policy and the URL
+  encoding a page gets. Nothing is laid on the branch, and nothing of it
+  stands after.
+- **An attribute a variable writes whole stands as its value says**:
+  `true` present with no value, as `:draft true` is; `false`, or no
+  value, not there. `:checked ?done` with `?done` false was drawn
+  `checked="false"`, which a page takes as checked. An attribute is
+  boolean by its value, not its name, but for an `aria-` or `data-`
+  attribute, which reads the text: a boolean is written into one as
+  `true` or `false` (`aria-pressed="false"` is a toggle that is off), and
+  only no value leaves it out. An attribute a variable writes with no
+  value is left out, where it was written empty.
+  - `HtmlNode::Element`'s `attributes` is `Vec<(String, Option<String>)>`:
+    `None` is an attribute not there.
+- **A Set removes only an attribute the view says is not there.** The
+  view's attribute names are its template's, the same at every Set; one
+  given no value is removed, and one the element or the page set on
+  itself (a custom element's `class`) is theirs and stays.
+- **The wire contract is version 2** (`wire::VERSION`): an attribute not
+  there crosses as `null`, left out by a `Create` and removed by a `Set`,
+  and an applier sets the `checked` and `selected` properties as
+  `BrowserHost` does. An applier of version 1 refuses a version 2 stream.
+- **A void element is written with no end tag** by `StringHost`
+  (`render`): `<br>`, not `<br></br>`, which a page parses as two. A
+  void element written holding something, `[:br "x"]`, is refused where
+  the view is defined.
+- **An edit of a node the page took out is refused**, as
+  `HtmlError::Detached`: an element that replaced what it held moved the
+  mount's nodes out of the page, and the edit would go to a node no one
+  sees. `BrowserHost` says it; it repairs nothing.
+- **Errors are `dialog_html::HtmlError`**, not text: a missing or
+  duplicate row, an unknown chain or repeat, a view read under another
+  policy (`Unchecked`), the page refusing an operation (`Dom`), a host
+  asked what it cannot do (`Host`). `HtmlHost`'s methods return it.
+- **A `value` the view sets reaches what an input or a text area
+  shows**, its `checked` whether an input is ticked, there or not, and
+  its `selected` whether an option is chosen, through the property as
+  well as the attribute, unless the control (or an option's select) has
+  the focus: what someone is typing stays until they leave it.
+- **An attribute's name is taken by its shape** (`Html`'s policy):
+  lowercase letters and digits joined by single hyphens; not a handler,
+  a first segment starting `on` or a later segment `on` itself
+  (`onclick`, Datastar's `data-on-click`, htmx's `data-hx-on`), where
+  `data-online` is taken; a hyphenated name only `data-…`, `aria-…` or
+  `accept-charset`. `hx-get`, `x-data`, `x-init`, `v-bind`, `ng-click`,
+  `hx-on--click`, an uppercase or namespaced name are refused as
+  `Error::Unsafe`, whatever the value. A library that reads `data-…`
+  names as code (htmx's `data-hx-…`) is the page's to not load: no
+  name list can tell.
+  - It draws each row from its repeat's markup and places it where that
+    repeat stands in the row above it, in key order.
+  - A move places the node the host already holds.
+- **`BrowserHost`** moves a node with `moveBefore` where the page has
+  it, so the node keeps its state as far as the page does. Elsewhere it
+  takes the node out and puts it back. On either path it gives back
+  what the move lost of what a person was doing inside the node:
+  - the focus, on any focusable element;
+  - a focused text field's selection;
+  - a focused `<textarea>`'s scroll;
+  - the selection in a focused `contenteditable`, by its two ends.
+
+  Chromium 144 loses a field's selection through `moveBefore`, and
+  Chrome 158 a `contenteditable`'s. An unfocused field's selection and
+  an IME composition in progress are not given back.
+  `BrowserHost::without_move_before` takes the second path on any page.
+- **`dialog_notation::view::text`** (with `markup`) is a value as a
+  view shows it.
+- **Removed:** #909's generic receiver and its frame codec
+  (`dialog_notation::edits::{EditedTree, TreeEdit, …}`,
+  `edits::wire::{EditEncoder, EditDecoder}`) and
+  `HtmlNode::encode`/`decode`. The mount layer's `Edit`s replace them,
+  and nothing used them.
+- **Dependencies:** `dialog-notation` no longer depends on `js-sys`,
+  `wasm-bindgen` or `web-sys`.
+
+Why: a renderer keeps its nodes, and the state they hold, when a view
+changes. A second renderer, a terminal's, takes the same mount layer
+without HTML.
+
+### A query is the union of its definitions, and a view takes an ask's constants
+
+A query written twice under one name is two ways to derive its rows, as two rules of one head are: both are kept, in one document or across several, and an ask answers the union. Each definition is answered on its own and matched by its own head, so a constant in a head selects that definition's rows and the rows of two definitions are never crossed. The maintainer, 2026-12-01: "Constraints in heads should be allowed is so common in datalog we can't not support it". Notes: `design/macros/design-row-identity.md`.
+
+What this changes for you:
+
+- A second `(query ...)` of one name is no longer refused as `Error::Twice` in one document, and no longer replaces the first across documents. Both stand, and a `select` answers both. A definition written again exactly as it was counts once.
+- Two definitions whose heads both agree with an ask answer both, each row once. Neither is chosen, and nothing is said about it.
+- A query and a concept of one name are still refused naming both.
+- A query with a `(view ...)` is asked as any query is: an ask's constant on a head label selects (it was dropped, so two windows asked apart answered alike), and a head label the body only compares is bound by the ask (it was refused).
+- An ask's constant on a field the body builds, `(is ?d :tui)`, is checked against what was built; it was put into the body, and `(is :tui :tui)` was refused.
+- A view reaching a query of more than one definition is laid out from the one definition whose head answers its call: the ask for the root, the caller's call for a view collected. A head's constant answers an equal constant and no other. Where the call leaves such a term free, a variable, `_` or no term at all, the choice is open, and since a place holds one template it is refused as `Error::Ambiguous`, naming the term that would choose (`display:`). A call no definition answers is `Error::Unknown`, naming what was asked.
+- Not yet: two rules (not queries) of one head for one entity still cross where a head constant should tell their rows apart (`head_constants.rs`, the two rule tests, failing). Which fields identify a rule's row is a decision pending with the maintainer.
+
+Why: in Datalog a query is a rule, and several rules of one head are a union; a head constant is how one definition is told from another.
+
+### A description keeps its comment lines as written, the marker and one space taken off
+
+What the comment lines right above a form say is its description, kept as rustdoc keeps a `///` comment. Each line's `;` marker and at most one space after it are taken off, and the rest is kept exactly, further indentation included, so a bulleted list or an indented code block survives. The lines are joined by line breaks, an empty comment line is an empty line, and empty lines at the ends of the block are dropped. The text is Markdown where it is shown. The maintainer's decision of 2026-11-30.
+
+What this changes for you:
+
+- A line written with two or more spaces after its `;` keeps all but one of them, where every leading space was taken off before. A description holding indentation, or a code block, now holds it.
+- An empty comment line between two lines is an empty line in the description, where it was dropped before.
+- A rule's, a concept's and a line's descriptions are made alike.
+
+Why: a doc comment is prose with structure, which joining or trimming at storage destroys; a description is a claim of its own and no part of what identifies a rule or a concept.
+
+### A document's read says what it left out, and a write is applied with what its read gave
+
+A rule a branch holds that a read reaches and does not take part, one that does not compile here or one program analysis sets aside, used to be dropped from what the notation said: a write read fewer rows than the document says and wrote fewer statements with no word. Now the read says so (`design/macros/design-partial-writes.md`; the maintainer's decision of 2026-11-26, "Write partial and report").
+
+What this changes for you:
+
+- `store::Read::read` returns `store::Rows { rows, left_out }` in place of the rows alone.
+- New: `LeftOut` (also `store::LeftOut`), `Rule { rule, concludes, reason }` or `Other(text)`, the notation's own record of what was left out, converted from the repository's report.
+- New: `Did::LeftOut(Vec<LeftOut>)`, after a write's `Did::Read`. The write is applied with the rows its read gave; it is not refused. `DocumentReport::diagnostics` holds a warning for it.
+- New: `FormAnswer::left_out`, each rule once per form, and `Answers::diagnostics`.
+- New: `Diagnostic::left_out`, and `Diagnostic::left_out(..)` to make one: a warning at the form, saying the relation the rule concludes as the author wrote it, never its `on:` index. `Applied::diagnostics` gathers the checked document's diagnostics with these.
+- A document with a refusal still applies nothing, whatever its reads would have left out.
+- `Did`, `Diagnostic` and `FormAnswer` are not `non_exhaustive`: a `match` over `Did` with no wildcard arm needs the new arm, and a struct literal of either struct needs the new field.
+- Not yet: a standing select or view (`Live::standing`, `Live::watch`) says nothing of what its subscriptions left out; the engine's subscriptions report nothing yet.
+
+Why: a write that writes less than its document says, silently, is a wrong answer nobody can see.
+
+### The notation reads through `Read`, which a branch, a stack and both transactions implement
+
+A step toward the notation naming no branch (`design/macros/design-boundary.md`): what a document reads, its queries' rows, a write's premises read through what is staged, and a select's or a view's one-shot answer, now goes through one trait, `dialog_notation::store::Read`. It is implemented for `Branch`, `Stack`, `Transaction<&Branch>` and `StackTransaction<&Branch>`, and `Stage` no longer reads.
+
+What this changes for you:
+
+- New: `dialog_notation::store::Read<E>`, `read(query, rules, env)`, the rows of `query` with each of `rules` laid over that read alone. It returns a boxed future (`dialog_capability::Pending`), `Send` on native, so `stage` and `answer` can run inside a spawned task.
+- Removed: `Stage::query`. A transaction's read of what it stages is `Read::read` on the transaction. `stage` now asks `T: Stage + Read<E>`, which both transactions are.
+- What a document answers and writes does not change.
+
+Why: the notation is to reach storage only through traits the repository implements, so that the repository may depend on the notation and the notation need not depend on the repository.
+
+### A quoted form is the form as data, and `[ ]` is the only list
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). Where a value
+stands, `'(todo ?t title: "x")` is the form as data: the value
+`notation/read` gives as the tree of that text, equal to it by content.
+It was the list of what the parentheses held.
+
+What this changes for you:
+
+- `'(1 2 3)` is the form applying `1` to `2 3`, no longer the list
+  `[1 2 3]`, and the two do not match each other. Write every list
+  `[ ]`.
+- A variable in a quoted form is a literal, matched as the form holds it:
+  `'(todo ?t)` is not `'(todo ?u)`, and a pattern does not bind it.
+- `'(a ?x)` with a label, `'(a then: ?x)`, which was refused as a list
+  with a label, is a form.
+- A quote of more than one form is refused with `Error::Refused`.
+
+Why: the maintainer, 2026-11-26: both quotes as a Lisp user expects them,
+and `[ ]` the only spelling of a list (`design/macros/design-quote.md`).
+
+### The notation supplies its reader to `notation/read`, and a document asks it in a `select`
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). The engine declares
+`notation/read` and `notation/analyze` (#900); the notation now supplies
+their code. `dialog_notation::supplied::supply(env, analyzer)` holds, in the
+environment queries run in, the crate's reader, and an analyzer over the
+definitions `analyzer` holds now.
+
+What this changes for you:
+
+- `notation/read` of a text answers a row a form the parser reads: `at`,
+  `tree` (the form as data) and its range, a line and a character from
+  zero, the character in UTF-16 units, as an editor speaking LSP counts it.
+- A document asks it in a `select`, or a `query` a select asks:
+  `(notation/read text: ?s at: ?n start-line: ?l)`. A select kept standing
+  answers again as the texts change. A rule, a write's premises and a
+  view's layer holding it are refused with `Error::Refused`, saying it is
+  asked in a `select` alone.
+- `notation/analyze` answers what the notation says of a document's forms,
+  read together, a row a thing said, `at` naming the form. It is
+  temporary: it analyzes against the definitions the analyzer given to
+  `supply` held, in memory, not the branch's, and reads nothing through
+  the engine's `Facts`. A document asking it is refused with
+  `Error::Unsupported`: nothing a document writes can build its `forms`.
+- `notation/read` and `notation/analyze` are words of the notation: no
+  concept or query may be declared under them.
+
+Why: a notebook cell reads its own text and what is said of it with an
+ordinary `select`, the maintainer's requirement (2026-11-26), with the
+names and cells the engine's.
+
+### A rule concluding a keyed entry binds its key as it binds its fields
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). A rule whose head
+writes an entry of a keyed collection, `(notebook/blocks ?n key: ?k block: ?b)`
+over a line `(xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one
+by: :position)`, or
+a value in a layer a variable names, `in: ?l`, bound the key's operand,
+`block/key`, or the layer's, `v/in`, with an equality premise,
+`(== ?block/key ?k)`. It now names the variable after the operand, as a
+head's entity and fields already were, and holds no equality.
+
+What this changes for you:
+
+- Such a rule's body has one premise fewer, and its identity changes. A
+  rule written two ways that differ only in that variable's name is one
+  rule.
+- A head's layer variable that no premise binds is refused by the
+  notation, `Error::Refused`, naming the variable. Before, the
+  equality's refusal by Dialog-DB stood in for it; without it, Dialog-DB
+  would take the layer as the primary.
+- A head's key that no premise binds is refused naming the variable as
+  written, `?k`, not the operand.
+
+Why: a rule of one meaning should be one rule, whichever spelling wrote
+it. tonk binds the operand directly; by tonk's tally of its notebook's
+seventeen rules (2026-11-26), seven differed from the notation's by this
+equality.
+
+#### Compatibility and migration
+
+- A rule an earlier build of the notation installed for such a head keeps
+  its old identity on a replica. Applying the same text with this build
+  installs the new rule beside it; both conclude the same rows. Nothing
+  is rewritten. Retract the old rule's facts to drop it.
+
+### A line names any layer: `in: :session`, and `in: ?layer`
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). `in:` on a line,
+which took `:control` alone, takes any layer a stack declares, by its
+keyword, and a variable. A write `in: :session` lands in that layer and
+not in the primary. A read `in: ?layer` reads every layer and binds
+`?layer` to the one each row is in: `:memory` for the primary,
+`:session` for the stack's own. The layer is compiled into the
+attribute's descriptor, `"in"`, as the engine reads it.
+
+What this changes for you:
+
+- `in: :session`, or a layer a schema declares, which was refused as
+  `Error::Unsupported` ("Dialog-DB has no layers yet"), is accepted, on a
+  concept's line as on a premise's or a write's.
+- `in: ?layer` on a write is refused with `Error::Refused`, naming the
+  variable, when nothing the write reads binds it: a write with no
+  premise, a write whose premises do not read it, a rule likewise.
+- A layer written as anything but a keyword or a variable, `in: "draft"`,
+  is refused, saying a layer is one of the two.
+- A derived attribute is still concluded and read on the default layer
+  only, whatever layer is named; the refusal now says `in: <layer>`.
+- `primitive::LAYERS` is gone; `primitive::IN` names the new wrapper and
+  `primitive::Field::layer` is a `Term` (the layer's entity, or a
+  variable) instead of a keyword's name. `Line::layer` keeps a keyword's
+  name and gives a variable as written, `?layer`.
+- A select is still answered over the branch, not the stack, so a
+  select reads the primary alone; reading a stack's layers through
+  `apply` and `answer` waits on the driver reading through the stack.
+
+Why: the maintainer, reviewing #773, expected a line to name any layer
+and a variable to name one. The engine has read and written layers by a
+descriptor's `in` since the stack landed; the notation's limit to
+`:control` predated it (`design/macros/journal.md`, 2026-11-26).
+
+### A write at the top level reads its premises as a rule does: `when` is gone
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). A write at the
+top level with premises writes them after its head, as a rule does:
+`(assert (xyz.todo/state of: ?t is: :done) (todo ?t text: "Call mom" ...))`.
+It runs once, in its document, over what its premises read then, and is
+never installed. `(rule (assert …) premise…)` is the write that stays.
+
+What this changes for you:
+
+- `(assert head (when premise…))` and `(retract head (when premise…))` are
+  refused with `Error::Refused`, naming the same write with its premises
+  after its head. Move the premises out of `(when …)`.
+- Premises after a top-level write, which were refused, now run it once.
+- A command at the top level with premises is still unsupported; its
+  message now says whether it takes premises is not decided.
+
+Why: the maintainer, 2026-11-26: "I think we either keep `when` or drop it
+not flip flop around". `when` was dropped from rules on 2026-11-13 by his
+decision; 2026-11-18 put it back for a top-level write on the agent's.
+
+### A document writes no wrapper: a line says a value's type, cardinality and layer
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). A value wrapped as the
+primitive forms read it, in a type `(:integer ?n)`, a pick `(:last ?x)`, a
+cardinality `(:one ?x)`, a listed type's cases `(:among ?s cases: [:a :b])`
+or a layer `(:control ?x)`, is refused wherever a document writes it, as
+`Error::Refused` naming the line to write in its place. The walker still
+writes these for a line, and the primitive forms still read them.
+
+What this changes for you:
+
+- A wrapped field of a domain read is written as a line:
+  `(xyz.n ?x v: (:one (:integer 3)))` is
+  `(xyz.n/v of: ?x is: 3 as: :integer cardinality: :one)`, `(:last ?x)` is
+  `cardinality: :one`, `(:all ?x)` is `cardinality: :many`, `(:max ?x)` is
+  `is: (max ?x)`, `(:control …)` is `in: :control`, and
+  `(:among (:entity ?s) cases: [:open :done])` is `as: [:open :done]`. This
+  holds in a write, a `when`, a rule's head and premises, a select's head
+  and premises, `unless` and a concept's body. The refusal writes the line
+  out.
+- A write of several fields of one domain under `:one`, which was one
+  read with each field wrapped, is a line a form, or a write through a
+  concept: a write's head is one application.
+- A derived attribute types its labelled fields with `as:` a map of a
+  label to its type, `(list/tally ?l status: ?s as: {:status :text})`, and
+  takes a listed type's cases as a line does, `as: [:open :done]`, where
+  `(:text ?s)` and `(:among …)` were written. An elector on its value in a
+  read is written as on a line, `(list/size of: ?l is: (max ?n))`, where
+  `(:max ?n)` was; in a head that derives, `(max ?n)` is still a fold.
+- A cardinality on a derived attribute's field, `(:one ?n)`, is refused
+  saying its cardinality is what its rules conclude, and a wrapped field
+  of a concept read saying to read the field as it is: the concept's lines
+  say it.
+- A primitive tree built through the Rust API and passed to `compile` is no
+  document, and compiles with its wrappers as before. Rules a branch
+  holds are unchanged. A document text kept and checked again is refused
+  where it writes a wrapper, and is mended by writing the line the
+  refusal names.
+
+Why: the maintainer's word, "more forms add things to keep in
+mind/context": a line already says each of these, so the wrapper was a
+second spelling of one thing.
+
+### A document is applied by the notation's own driver, its forms a sequence
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). `dialog_notation::apply`
+takes what `check` gave and runs it on a branch as one transaction, its
+forms a sequence for what they read as for what they write: each write
+with a `when` reads what the forms before it wrote, through the
+transaction, and the document commits once. Commands land at commit,
+and queries and selects are answered after it.
+
+What this changes for you:
+
+- New, with the `repository` feature: `stage(transaction, &checked,
+  &env) -> Result<(T, DocumentReport), ApplyError>` stages a document
+  into a transaction the caller holds, a `Transaction<&Branch>` or a
+  `StackTransaction<&Branch>` (the sealed trait `Stage`), and never
+  commits; its `DocumentReport` says per form whether it was refused
+  and what it did (`Did`: asserted, retracted, issued, installed, a
+  `when` read and then each match it wrote, asked, or the same as an
+  earlier form). `answer(&branch, &checked, &env) -> Answers` answers
+  the queries, selects and views after the caller's commit, form by form:
+  each `FormAnswer` names its form as the report does and holds its own
+  `Result<Answer, LiveError>`, `Answer::Rows` or `Answer::Rendered`, so a
+  form that fails hides no other. `apply(&branch, &checked, &env) ->
+  Result<Applied, ApplyError>` is the two on a branch, with the `Writer`
+  bound it takes. `Applied` holds the revision, the answers, the
+  warnings and the report.
+- `ApplyError` is what writes nothing: `Refused` (the first refusal),
+  `Notation` and `Evaluation` (a write's `when` failed as it ran), and
+  `Commit`. Once the document has committed, a form not answered is its
+  own entry's error.
+- `Did::Installed` says what was installed, an `Installation`:
+  `Deduction`, `Induction` or `Transient`. A rule, concept or query
+  written again is `Did::Repeats(earlier)`.
+- `Checked` is read through methods: `analyzed()`, `steps()`,
+  `step_forms()`, `declarations()`, `declaration_forms()`,
+  `diagnostics()` and `refusals()`, where its fields were public. What a
+  form repeats is in the report, `Did::Repeats`.
+- Narrowed, as no embedder reads them: `Checked.written`; `Analyzer::analyze_forms`
+  (`check_forms` stays); the fields of `Selection` and `Folded`, and of
+  `Plan` but `given`; the plan's parts (`Layer`, `Condition`, `Count`,
+  `FoldedCount`, `Place`, `Placed`, `Source`, `Why`); a template's tree
+  and the reading of one (`Node`, `Element`, `Attribute`, `Piece`,
+  `Event`, `Input`, `CALLED`, `view::template`, `view::variables`,
+  `view::events`); `Signature`; and the one-shot `Live::render`
+  (`answer` renders a view). The `inspect` feature, for the tests, still
+  shows them. What stays public that `stage` and `answer` cover is
+  marked as plumbing in its docs.
+- A write's `when` reads the forms before it in its document: an assert
+  and then a retract by the entity alone retracts what the assert wrote,
+  and a `when` matches a claim an earlier form asserted. It read the
+  branch as it stood before the document. A `when` of several premises
+  reads through a rule laid over that read alone
+  (`TransactionQuery::with_rule`).
+- A command a form issues, and what the rules it fires write, land at
+  commit: a later `when` reads the command through its relations, but
+  not what a rule makes of it. Under `cardinality: :one` a claim a rule
+  writes succeeds the newest, one a form of the same document wrote too
+  (#872).
+- The document is built again over the head that won when another
+  writer moves the branch first (`Branch::transact`), its `when`s read
+  again.
+- An embedder that drives `Step`s itself keeps none of this unless it
+  does what `apply` does. Call `apply` instead.
+
+Why: what a document means is the notation's, not each embedder's. A
+driver in the test support read each `when` from the branch before the
+document, so a document's forms were a sequence for writes and not for
+reads, and an embedder had to rediscover the rule to get it right.
+
+### A concept read that leaves fields out says `...`
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). A read of a concept names every field, or ends with `...`. One that
+leaves fields out without it is refused, naming the fields it leaves out
+and the read written with `...`:
+
+```clj
+(concept (todo ?t list: ?l title: ?title state: ?s) …)
+(select (todo ?t title: ?title))      ; refused: leaves out list: state:
+(select (todo ?t title: ?title ...))  ; reads every to-do's title
+```
+
+What this changes for you:
+
+- A read in a select, a rule's or a query's premise, or under `unless`
+  that leaves fields out is `Error::Refused` until it ends with `...`.
+- Of several concepts of one name, a read without `...` fits the one
+  whose fields are those it says; with `...` it is read through every one
+  whose fields include its own, as every fitting one was read before.
+- A write is not a read and is unchanged: an assert says every field,
+  and a retract every field or the entity alone.
+- A retract at the top level by a variable entity and no field,
+  `(retract (todo ?t))`, is refused as `a write with no premise needs
+  its entity`, as one naming fields was. It retracted every to-do.
+  `(retract (todo todo:1))`, and the same in a rule with premises, are
+  unchanged. One field is retracted through its relation,
+  `(retract (xyz.todo/state of: todo:1 is: :open))`.
+
+Why: a read that leaves fields out by mistake read nothing about them
+and said nothing; `...` says it is meant.
+
+### A name is checked where it is written
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). A name decides which relation a form reads or writes, and which definition it applies. One the notation or Dialog-DB would read otherwise than it is written is refused at the form that writes it, naming the name and why.
+
+What this changes for you:
+
+- A name that is no name is refused wherever it is applied or labels
+  a part: empty, with space in it, beginning or ending with a `/` or
+  with two together, `a/`, `/a`, `a//b`, `a/b/`, or an attribute whose
+  name holds a `/`, `a.b/c/d`, which was read as a stored attribute
+  `c/d`. Words with a single `/` between each two, `notebook/blocks`
+  and `nb/blocks/count`, are names as before.
+- No concept, query, command or derived attribute is named with a `.`
+  anywhere: `xyz.memo/note`, `a.b/c`, `a/b.c` and `my/list.count` are
+  refused as `xyz.memo` was. A name with a `.` is stored, read directly.
+- No concept, command or query is declared under an entity, `(concept
+  (a:b ?x …) …)`, which was kept as a rule about syntax nothing read, or
+  under one of the notation's own words, `concept`, `select`, `query`,
+  `rule`, `assert`, `retract`, `report`, `unless`, `once`, `is`, `this`,
+  `all`, `when`, `view`, `rows`, `expand`, `syntax`, `warning`,
+  `quote`, `collect`, `distinct`, the words of a query's plan `call`, `required` and
+  `missing`, `dialog/position` and the folds `count`, `count-distinct`, `sum`,
+  `min`, `max`, `avg` (`syntax::FORMS`), which it would shadow, and nor
+  is a document's macro, whatever its template. The refusal names the
+  name and why.
+- A declared name is strict kebab-case in each part between `/`:
+  lowercase words of letters and digits joined by one `-`, starting with
+  a lowercase letter, `[a-z][a-z0-9]*(-[a-z0-9]+)*`. A concept, query,
+  command, document macro or derived attribute named otherwise, `café`,
+  `Todo`, `to_do`, `to--do`, `a#b`, a name with a zero-width space, is
+  refused naming
+  the part and the character, where it was declared and read under
+  exactly what was written. So is a field a declaration declares: a
+  concept's, a command's or a query's head label, and a derived
+  attribute's head label, which Dialog-DB refused at compile in its own
+  terms. A select head's labels, a value's map keys and variables are
+  free.
+- A name of words joined by `/` with no `.` is never read as a stored
+  attribute: `(foo/x ?x ?n)` under no concept `foo/x` or `foo` is refused,
+  saying neither is declared above what reads it, in a rule's head, its
+  premises, `unless` and a select, where it was read as a relation `foo`
+  and refused as `?x applies no relation` or `(foo ?x x: ?n) is not a
+  primitive premise`. `(xyz.t/name ?x ?n)` reads the stored attribute as
+  before.
+- A name Dialog-DB cannot keep is refused naming it, its length and the
+  limit, where it was refused as `not a symbol: Invalid attribute:
+  Relation "/<name>" …` or `invalid relation ".a/name"`: a name of no
+  `.` is at most 63 bytes, or 64 with a `/` in it; a domain or an
+  attribute at most 64, and a domain's read `(xyz.t ?x label: …)` at most
+  64 for `xyz.t/label`; no name holds a NUL; and no domain has an empty
+  part between its dots, `.a`, `a.`, `x..y`. A derived attribute's
+  written name, `nb/blocks/count`, is kept under a hash and may be longer.
+- A label under the notation's namespace, `dialog.n.c.<hash>/is:` or
+  `dialog.n/x:`, is `Error::Reserved` wherever it is written, so no
+  document concludes or reads a derived attribute by its hash. A label
+  with a `/`, `io.contact/email:`, is refused: a label is a field of the
+  read's own domain, and another domain is read by itself.
+- A name is a concept or a derived attribute of one, never both: with
+  `list` and `list/open` both declared concepts, `(list/open ?l ?n)` or
+  `(list/open ?l is: ?n)` is refused naming the declaration of
+  `list/open`, where it was `nothing says what (list/open ?l ?n) is`.
+  `check_forms` quotes the author's form in what the compiler refuses,
+  as `check` does, where it quoted the rule it expanded to.
+- A concept whose body reads another concept, `(concept (doc/plain ?d
+  part: ?v) (alt ?d v: ?v))`, is declared as a concept whatever its name.
+  Under a name whose first part was a declared concept it was read as a
+  derived attribute that nothing concludes, and answered nothing.
+- A read above the use of a macro that declares the concept it reads
+  is read once the use has declared it, as a read above a `(concept …)`
+  is, where it was refused, saying to declare the concept above.
+
+Why: a misspelled or misplaced name read silently as another relation answers nothing and says nothing; refused where it is written, it is mended where it is written.
+
+### A derived attribute is named by what was written and read as a line reads
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). A derived attribute, `list/label`, is the author's relation: a tree names it by what was written, it is read with `of:`, `is:` and `as:` as a line is, and it lives on the default layer.
+
+What this changes for you:
+
+- An analyzed tree names a derived attribute by what was written,
+  `dialog.n.c/list/count-open`, and no longer by the hash Dialog-DB
+  knows it by, which `compile` makes from that name: a tree analyzed in
+  one process compiles in any other. `compile` refuses as
+  `Error::Reserved` any `dialog.n.c.<hash>` text, a malformed derived
+  name, and a tree that asserts, retracts or issues into the notation's
+  namespace. A tree analyzed by an earlier release holds hashes and is
+  refused: analyze its document again. `nb/blocks/count` is the field
+  `count` of the concept `nb/blocks`, split at the last `/`.
+- A derived attribute read with its entity under `of:`,
+  `(list/label of: ?l is: ?n)`, is read as `(list/label ?l ?n)`, of which
+  it is the spelling, where it was refused as needing its entity. `as:`
+  on it is the type of the value under `is:`, as on a line,
+  `(list/label of: ?l is: ?n as: :text)`, where it was read as a field
+  named `as` and answered nothing. `cardinality:` on one is refused, its
+  cardinality being what its rules conclude, and so is `as:` with no
+  `is:` to type.
+- A read of a derived attribute's label that no rule the analyzer knows
+  concludes of it, `(select (list/label ?l wat: ?q))` beside a rule
+  concluding `is:` and `other:`, is a warning naming what they conclude,
+  never a refusal: a rule on the branch may conclude it. With no
+  conclusion of the attribute known nothing is said, so a read before
+  the document that concludes it is accepted as before.
+- A derived attribute is concluded and read on the default layer only:
+  `in: :control` on one, `(list/label of: ?l is: ?n in: :control)`, in a
+  rule's head, where it issued a command into the attribute every round,
+  and in a read, where it answered nothing, is refused naming the
+  attribute and the layer, where it was kept as a field named `in`. A
+  command is a concept of its own.
+- A line of a concept or a command is a stored attribute: one that names
+  a derived attribute, `(concept (list/go label: ?x) (list/label of: ?c
+  is: ?x in: :control cardinality: :many))`, is refused at the
+  declaration naming the line, where the concept was left undeclared and
+  its use refused as an attribute of `list`. A line is told by
+  `cardinality:`, `as:`, `in:` or `by:`.
+
+Why: a derived attribute should read as a stored one does, and a tree should compile in any process that reads it.
+
+### A write does what it says
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). Each write below wrote something other than what its form says, or failed only at the commit. Each now writes what it says, or is refused when it is checked.
+
+What this changes for you:
+
+- A write under `dialog.` that Dialog-DB refuses to commit, `(assert
+  (dialog.meta x:1 description: "z"))`, is refused when it is checked, in
+  the author's terms, once per form, where it was accepted and the commit
+  failed with Dialog-DB's text. The facts of rules, concepts, layers,
+  commands and providers and a branch's revision and tree are written as
+  Dialog-DB writes them, and every read stays allowed.
+- A write written again in a document is a step again, in its place:
+  `(assert X) (retract X) (assert X)` leaves `X`, and a write with a
+  `when` written twice runs twice. The second was dropped as a copy of
+  the first, as a rule or a concept written again is, which installs
+  nothing new and is still kept once.
+- A formula in the head of a write with a `when`,
+  `(assert (n ?t v: (+ ?v : 1)) (when (n ?t v: ?v)))`, is computed from
+  each match, as the same head in a rule is, where it was refused saying
+  the write had no premise.
+- A case a listed type does not list, written as a constant, is
+  refused naming the listing: `(assert (k x:1 lvl: :huge))` under
+  `as: [:low :mid :high]`, the same in a write with a `when`, in a rule's
+  head and in a command, where it was stored. A retract of such a case
+  is not refused, so a claim stored before can be taken back. A case a
+  variable carries is still written as it is bound (gaps row 55).
+- A retract through a concept by its entity alone, `(retract (p x:1))`
+  or a rule's `(retract (p ?t))`, retracts every claim of each of the
+  concept's fields on that entity, where it retracted only the claim a
+  read under `cardinality: :one` or an elector picked, so an older claim,
+  another replica's, was left and read again. Each field is retracted
+  apart from the others, so an entity that holds nothing of one field
+  loses every claim of the rest, where it lost nothing. It compiles to a
+  step for each field, a `Step::Write` at the top level and a
+  `Step::Induce` in a rule, where it was one.
+
+Why: a write that silently writes something else is the costliest kind of mistake: nothing says it happened.
+
+### A refusal is said in the author's terms
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). What the crate refuses names what the author wrote and says what to write instead, never the compiler's own names for it.
+
+What this changes for you:
+
+- Every error the crate gives is in the author's terms: `compile`
+  called directly, and `LiveError`'s `Notation` and `Rule`, as `check`
+  was. `LiveError::Evaluation` shows Dialog-DB's own text, which may
+  name a derived attribute by its hash; `Standing::told` and
+  `Watched::told` say it in the author's terms. A head variable no
+  premise binds is named as written, `?z`. `Error::Clash` no longer
+  shows the relation; it names the two sites, and from `Live` "a
+  selection another document laid on this branch" for the one it has
+  no form of.
+- Refusals say what the author can act on. One that offers the stored
+  attribute to write instead offers one that is accepted, its domain
+  dotted, `xyz.foo.bar/baz` for `foo/bar/baz`. A word with a `:` that is
+  no entity, `:on/htmx:after-swap`, is refused saying so, not in the URI
+  parser's text. A read of a concept with a field wrapped in a type, a
+  cardinality or a pick, `(a ?t n: (:one ?v))`, is refused saying that
+  the concept's lines say the field's type and cardinality, and to read
+  the field as it is, `n: ?v`. A select whose only premise must not hold is told
+  that its first part is its head and is not read. `check` says a
+  compile refusal once per form. An element a view does not make,
+  `[:svg]`, is `Error::Refused` saying so, and `Error::Unsafe` only where
+  it would let a row's values reach script.
+- A refusal names what the author wrote: the author's form where it
+  quoted the compiled rule, `?t` for the notation's `?t[0]`, and `_`
+  for a variable the notation made for none. Dialog-DB's "Required
+  bindings ?[2], part" is said as the head concluding under `part:` what
+  its premises do not bind.
+
+Why: an author mends what they can read, and the compiler's names are not theirs.
+
+### What a read gathers is `(distinct ?x)`, a set
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). What a read gathers is marked `(distinct ?x)` and is a set; `(count ?x)` counts it.
+
+What this changes for you:
+
+- What a read gathers is marked `(distinct ?x)`, Datomic's word for the
+  set of a variable's distinct values, where it was `(collect ?x)`.
+  `(collect ?x)` is refused saying to write `(distinct ?x)`. What is
+  gathered, and what `(count ?x)` of it counts, is unchanged: a set.
+- A count asked of what was not gathered says that count counts what
+  was gathered, a set of distinct values, and how to count entities:
+  gather a record that holds each, then count it. A fold not there yet
+  names the one that is, `(count ?x)`. The crate's documentation says
+  what a collection holds and what is counted, against Datomic.
+
+Why: it is Datomic's word for what it is, a set of distinct values, confirmed by the maintainer on 2026-11-25.
+
+### A view refuses what a page would read otherwise
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773). A view's attribute names and event bindings are refused where a page would read them otherwise than written, and a listed case renders by its name.
+
+What this changes for you:
+
+- A view's attribute name is one a page can set, a letter or `_`, then
+  letters, digits, `-`, `_`, `.`, with at most one `/` between two such
+  parts: `{:a//b …}`, `{:a/ …}` and `{:-a …}` are refused naming the
+  attribute, where they were given to the back end. An event's path has
+  a step between each two `.`: `..x`, `.a..b` and `.a.` are refused,
+  where empty steps were dropped; a bare `.` is read as before. An event
+  names its kind: `:on/` is refused, and so is a kind under `dialog.n`.
+  A kind is otherwise free-form, as a custom DOM event's is.
+- A view shows a case of a listing by its name: `:open` renders as
+  `open`, where it rendered as `open:`, its entity. An entity with more
+  after its colon, `todo:1`, renders as before.
+
+Why: a back end hands what a view says to a page as is; what the page would drop or misread is refused before it gets there.
+
+### The notation elects by `min` and `max`, and refuses `top`
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773).
+
+A concept field's elector is `min` or `max`, written in the concept's
+head, `status: (max ?s)`, or on a line's value, `is: (max ?s)`. Over a
+listed `as:` they rank by the listing, written least first: `min` elects
+the case listed first and `max` the case listed last.
+
+```clj
+(concept (account ?a status: (max ?s))
+  (xyz.account/status of: ?a is: ?s
+    as: [:registered :active :suspended] cardinality: :many))
+```
+
+What this changes for you:
+
+- A document that writes `top`, `(top ?s)` or `(:top ?s)`, is refused
+  with `Error::Refused`, naming the replacement: `top` over a list is
+  `max` over the list reversed, or `min` over the same list.
+- A concept that elected by `top` is rewritten with `max` over its list
+  reversed; its identity changes, as any concept's does when its
+  descriptor does.
+
+Why: #858 ranks `max` and `min` over a listed type by the listing and
+deprecates `top`; the notation does not keep a spelling the engine is
+taking away.
+
 ### A record built in a rule leaves out an absent optional member
 
 [#957](https://github.com/dialog-db/dialog-db/pull/957).
@@ -723,6 +1979,7 @@ for entities a read should never have built.
 
 ### A standing fold can keep records collected by another fold
 
+[#908](https://github.com/dialog-db/dialog-db/pull/908).
 A fold can project its group and aggregate fields into one composite
 value, and another fold can collect those values into a nested answer.
 A fold can collect a group's distinct values as a list.
@@ -762,10 +2019,7 @@ What this changes for you:
   values, each once by identity as `count-distinct` counts them: the
   natural 3 and the float 3.0 are listed once, as the natural. No rule's
   `reduce` spells it. It has no running value, so a standing fold builds
-  it again from the group's rows when a row of the group moves. The copy
-  on the notation branch compares values by their dag-cbor bytes and
-  lists 3 and 3.0 apart; it is replaced by this one when that branch
-  merges main.
+  it again from the group's rows when a row of the group moves.
 - `Aggregator::has_identity` says whether a fold gives a value over a
   group with no inputs.
 - `TypeError` has three new variants.
@@ -1082,6 +2336,7 @@ a number happened to be read as; computing at the wider precision and
 letting a narrower reader truncate the result is what a stored float
 already gets.
 
+
 ### A query reports the rules it left out, as it runs
 
 [#889](https://github.com/dialog-db/dialog-db/pull/889)
@@ -1119,6 +2374,7 @@ What this changes for you:
 
 Why: a query that answers without a rule it would have used should say
 so, and say it while it runs, not only after every row is read.
+
 ### One number held as two types groups, counts and joins as one
 
 [#888](https://github.com/dialog-db/dialog-db/pull/888)
@@ -1783,6 +3039,168 @@ What this changes for you:
 Why: an embedder can build such a descriptor without the notation, and
 a descriptor a caller can build must not take the process down.
 
+### Dialog-DB has a notation: concepts, rules, queries and views written as forms, in `dialog-notation`
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773), argued in
+[design/macros/design-queries.md](./design/macros/design-queries.md) and
+[design/macros/claims.md](./design/macros/claims.md).
+
+`dialog-notation` reads a Lisp-like notation and compiles it to
+Dialog-DB's own descriptors. A small set of primitive forms (`rule`, the application of
+a relation or a formula, and the writes) is all that is compiled; every
+other form is a macro written as a rule about syntax, in a prelude the
+crate reads. `(concept (todo ?t title: ?x) line…)` declares a concept, a
+line being one attribute: `(xyz.todo/title of: ?t is: ?x as: :text
+cardinality: :one)`. `(rule head premise…)` derives or writes.
+`(query (name ?e … is: ?answer) condition… (is ?answer shape))` defines
+a query that nests and collects, and `(view ?answer template)` in its
+body makes its answer markup. Asking is `(select …)`.
+
+A query's reads run as Dialog-DB queries, each reporting its rows under
+the entity they are about. A read that collects one variable or one
+entry is folded by Dialog-DB's `Fold` where its shape allows; a collected
+call to another query, the shapes built in an answer and the joins
+between queries are put together by the crate from the rows. A view
+compiles to a `Plan` of layers, each one Dialog-DB query, and the
+driver turns the rows that arrive and leave into patches of the rendered
+tree. `dialog_notation::live` keeps a selection or a view
+current on a branch: `Live::select` asks once, `Live::standing` and
+`Live::watch` subscribe and give the answers or the patches on each
+poll.
+
+What this changes for you:
+
+- A new crate, `dialog-notation`, with a `repository` feature, on by
+  default, that brings the driver (`live`) and depends on
+  `dialog-repository`. Without it the crate is the reader, the analyzer
+  and the compiler, and does not depend on the repository.
+- `Live::select(&selection, env)` gives the answers asked once, each
+  query's rule laid over a query layer for it alone; a document's views
+  are rendered once by `answer`. `Live::standing(selection)`
+  gives a `Standing` and `Live::watch(plan, entity)` a `Watched`, whose
+  `poll(env)` gives the answers again when a row moved, or the view's
+  patches. Their rules are laid on the branch's session overlay and taken
+  off when the last `Standing` or `Watched` holding them is dropped. A
+  poll that fails loses nothing that the next poll does not give. `Reader`
+  is the env a poll reads through, and `LiveError` what fails.
+- The crate's surface is what is named at its root and in its modules
+  `apply`, `live` and `view`: `read`, `parse`, `parse_document`,
+  `parse_written`, `print`, `check`, `check_forms`, `Analyzer`, the
+  driver (`stage`, `answer`, `apply`), `compile` and the types they give,
+  the `Plan` of a view and the rendered tree and `Patch`es it gives. The
+  `inspect` feature also exposes, for tests, a template's tree, a plan's
+  parts, the maintainer of a view's tree and what a driver evaluated.
+- Every name the notation makes for itself is under `dialog.n`,
+  and a document that names anything under it is refused with
+  `Error::Reserved`. Its own variables are spelled with a `[`, which no
+  document can write in a variable. A field may not be labelled `this:`.
+  `syntax.meta` is read and never written.
+- A view's template makes only the HTML elements of sections and text,
+  lists, tables, forms and media, and custom elements; every other
+  element, SVG and MathML among them, is refused, with `Error::Unsafe`
+  where it would let a row's values reach script and `Error::Refused`
+  otherwise.
+  Of the attributes it refuses the shapes known to let a row's values
+  reach script: a name or local name `on…`, `xml/base`, `srcdoc`, a
+  `style` a value writes, a `srcset` a value is written into, and a URL
+  attribute, older HTML's included, whose fixed start neither names
+  `http`, `https` or `mailto` nor is a path, a query or a fragment. A
+  namespaced name written with `/` is compared as `xlink:href`. It is no
+  sanitizer: a back end still escapes every text and attribute value it
+  serialises.
+- A derived attribute, `(rule (list/count-open ?l ?n) …)`, concludes the
+  relation `dialog.n.c.<hash>/is`, and one concluded with labels,
+  `(rule (list/count-open ?l open: ?n done: ?d) …)`, the relation of
+  each label it names, `dialog.n.c.<hash>/open`; the hash 128 bits of the
+  reference of the concept's name and the attribute's as written: one
+  length whatever the names, and two names that spelled one relation
+  before are two. A refusal and an answer name it as written,
+  `(list/count-open list:home is: 3)`; only the trees compiled for
+  Dialog-DB hold the hash, which `Analyzer::spelled` writes as the name.
+- A set, `#{"errand" "home"}`, is a value: an answer that holds one
+  reads back from its text and `Syntax::value` keeps it in the order of
+  its members, refusing a member twice. A set whose members are not all
+  constants, `#{?a 5}`, is refused with `Error::Unsupported` where it
+  would be matched or written, since a stored set is a list matched in
+  order. The empty set is written `#{}` and the empty map `{}`: a
+  collected set with no member answers `#{}`, the two read back as two
+  trees and make two values, and `#{}` is stored as the empty list and
+  found by a pattern `#{}`. A blank member of a set, `#{_}` or
+  `#{1 _}`, is refused by the reader.
+- `check(analyzer, text)` gives, form by form, what a document compiles
+  to, its diagnostics, and its declarations as data
+  (`Declaration::Concept`, `Declaration::Query`).
+- A line's `cardinality:` is the attribute's, and every line of a
+  concept or a command writes one, `cardinality: :one` or
+  `cardinality: :many`: a line that says none is refused at that form.
+  A line read in a rule's body or a select needs none and reads every
+  claim. An elector in a concept's head, `status: (max ?s)`, or on a
+  line's value, `is: (max ?s)`, is the concept field's `pick`; a
+  variant's cases, `as: [:open :done]`, are the attribute's listed
+  values, least first. A listed `as:` with no elector chooses nothing.
+- A view's `(count ?x)` of what its own markup collects is kept by
+  `Branch::subscribe_fold`.
+- Refused, each with what to write instead or why: a fold in a rule
+  that derives, a query applied by a rule or a concept, `distinct` outside
+  a query, a query that calls itself, a retract of a command, and the
+  other forms listed by `Error::Unsupported`.
+
+Why: a form costs a release when its meaning is in code. A notation
+whose forms are rules about syntax can grow without one, and the same
+text means the same to a person, an agent and a replica. Queries and
+views are the second layer because no rule may read a fold; the engine
+folds, and the notation evaluates only what the engine cannot yet state.
+
+### A rule can name an entity it did not read
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773), argued in
+[design/macros/primitive.md](./design/macros/primitive.md).
+
+A rule that concludes a fact of an entity its premises did not bind, the
+row of a command it issues or a record it creates, had no way to name
+that entity. The formula `entity/derive` makes one from two values: `id:`
+followed by the base58 of the two values' references, as a list under the
+type `id:`. Equal values name one entity on every replica. Deriving again
+from the result takes in one more value, and the order values are taken
+in is part of the name.
+
+What this changes for you:
+
+- `entity/derive` is a formula: `{ "assert": "entity/derive", "where":
+  { "of": …, "with": …, "is": … } }`. In Rust it is
+  `dialog_query::formula::entity::Derive`, and
+  `dialog_query::formula::entity::derive` is the same function for a
+  caller that has both values.
+- A derived entity has the scheme `id:`. Nothing reserves the scheme: an
+  entity written `id:…` by hand is an entity like any other.
+
+Why: a command a rule issues is a fact of a new entity, and that entity
+has to be the same wherever the rule fires on the same bindings. Nothing
+but the bindings can name it.
+
+Its two cells are a stand-in, and this entry is not to be released as it
+reads: the formula is to take one record once a rule can build one, and
+the entities it names will change with it.
+
+### A fold can give the set of a group's values
+
+[#773](https://github.com/dialog-db/dialog-db/pull/773).
+
+`Aggregator::Distinct` folds a group to its distinct present values, a
+composite list in the order of their bytes, each value once; a group
+whose inputs are all absent gives the empty list. It is what a folding
+query (`Fold`, `Branch::subscribe_fold`) gives for the whole of a field.
+
+What this changes for you:
+
+- `dialog_query::reduce::Aggregator` has a `Distinct` case. A `match`
+  over it that lists every case needs one more arm.
+- No rule's `reduce` spells it: `"distinct"` does not deserialize as an
+  aggregator, as `top` does not.
+
+Why: #839 left it out because a list had no value to be on main; the
+composite value is that value now.
+
 ### Every identity generation a release computed is named, and the current one is a constant
 
 [#859](https://github.com/dialog-db/dialog-db/pull/859).
@@ -2343,6 +3761,17 @@ answer still paid in the size of its cover was building, copying and
 dropping that scope.
 
 #### Compatibility and migration
+
+- A concept the notation declared with `top` before this release keeps
+  its stored `pick: top`, which the engine reads as before until it
+  removes `top`. The notation no longer writes `top`; declaring the
+  concept again with `max` over its list reversed stores a new concept, with
+  a new identity. Nothing is rewritten automatically.
+- The notation stores nothing of its own: what it writes are concepts'
+  facts and rules in the formats this release writes. A rule that uses
+  the formula `entity/derive` is read by no older release, which does
+  not know the formula; nothing an older release wrote is rewritten.
+  `Aggregator::Distinct` is never stored. Nothing an embedder has to run.
 
 - A rule that holds a composite constant: one of terms is written in
   format 4 byte for byte as before, and one holding the constant inside a

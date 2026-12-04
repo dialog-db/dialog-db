@@ -1,0 +1,124 @@
+//! [`Read`] for the repository's branch, stack and transactions.
+
+use dialog_capability::Pending;
+use dialog_common::ConditionalSend;
+use dialog_query::DeductiveRule;
+use dialog_query::error::EvaluationError;
+use dialog_query::query::Application;
+use dialog_repository::{Branch, Entry, Report, Stack, StackTransaction, Transaction};
+
+use super::{LeftOut, Read, Rows};
+use crate::live::Reader;
+
+/// A branch as it stands, its session overlay included.
+impl<E: Reader> Read<E> for Branch {
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
+    }
+}
+
+/// A stack as it stands: its primary and every layer it holds.
+impl<E: Reader> Read<E> for Stack {
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
+    }
+}
+
+/// A transaction on a branch, read with what it stages.
+impl<E: Reader> Read<E> for Transaction<&Branch> {
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with_rule(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
+    }
+}
+
+/// A transaction through a stack, read with what it stages.
+impl<E: Reader> Read<E> for StackTransaction<&Branch> {
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with_rule(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
+    }
+}
+
+/// `rows`, with what `report` says the read left out.
+fn rows_of<T>(rows: Vec<T>, report: &Report) -> Rows<T> {
+    let left_out = report
+        .entries()
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::RuleSkipped {
+                rule,
+                concludes,
+                reason,
+            } => LeftOut::Rule {
+                rule,
+                concludes,
+                reason: reason.to_string(),
+            },
+            other => LeftOut::Other(format!("{other:?}")),
+        })
+        .collect();
+    Rows { rows, left_out }
+}
