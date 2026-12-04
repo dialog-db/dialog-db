@@ -2,10 +2,15 @@
 //! "Constraints in heads should be allowed is so common in datalog we
 //! can't not support it and we should fix support for it"). Each test
 //! states the standard behaviour: a rule whose head holds a constant
-//! concludes it; several definitions of one head are a union; an ask
-//! with a constant selects; an ask with a variable binds it; a query is
-//! defined as a rule is. A rule is a rule, a query is a query: nothing
-//! here is a feature of views.
+//! concludes it; several rules of one head are a union; an ask with a
+//! constant selects; an ask with a variable binds it. A query has one
+//! body (the maintainer, 2026-12-02): its head's constants are part of
+//! its signature, so two definitions whose heads differ by a constant
+//! are two queries, and a later definition of the same signature
+//! supersedes the earlier. An ask is answered by the one definition it
+//! fits, and one that fits several is refused (`tests/signature.rs` has
+//! the rest). A rule is a rule, a query is a query: nothing here is a
+//! feature of views.
 
 #![allow(deprecated)]
 
@@ -173,7 +178,26 @@ const GUI: &str = r#"
       (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one))
 "#;
 
-/// The asks of (d), and what each answers when both definitions stand.
+/// What refuses `text` in `notebook`, as the analyzer refuses it.
+async fn refusal(notebook: &mut Notebook, text: &str) -> Result<Error> {
+    match notebook.submit(text).await {
+        Ok(answered) => Err(anyhow::anyhow!("{text} answered {answered:?}")),
+        Err(error) => error.downcast::<Error>().map_err(anyhow::Error::msg),
+    }
+}
+
+/// Whether `refused` is the refusal of a call of `thing/label` that
+/// fits both its definitions, naming each display.
+fn fits_both(refused: &Error) -> bool {
+    matches!(refused, Error::Several(_, heads, write)
+        if heads.len() == 2
+            && write.contains("`display: :tui`")
+            && write.contains("`display: :gui`"))
+}
+
+/// The asks of (d), and what each answers when both definitions stand:
+/// each display its own query's rows, and an ask that leaves the display
+/// a variable fits both and is refused, naming them.
 async fn asks_both(notebook: &mut Notebook) -> Result<()> {
     assert_eq!(
         report(notebook, "(select (thing/label ?x is: ?l display: :tui))").await?,
@@ -186,26 +210,22 @@ async fn asks_both(notebook: &mut Notebook) -> Result<()> {
             "(thing/label thing:b display: :gui is: 30)"
         ]
     );
-    assert_eq!(
-        report(notebook, "(select (thing/label ?x is: ?l display: ?d))").await?,
-        vec![
-            "(thing/label thing:a display: :gui is: 3)",
-            "(thing/label thing:a display: :tui is: :small)",
-            "(thing/label thing:b display: :gui is: 30)"
-        ]
-    );
+    let refused = refusal(notebook, "(select (thing/label ?x is: ?l display: ?d))").await?;
+    assert!(fits_both(&refused), "{refused:?}");
     Ok(())
 }
 
-/// (d) Two definitions of one query whose heads differ by a constant
-/// stand together, as two rules of one head do, in one document.
+/// (d) Two definitions of one name whose heads differ by a constant are
+/// two signatures, and stand side by side as two queries, in one
+/// document.
 #[dialog_common::test]
 async fn it_keeps_two_definitions_of_a_query_in_one_document() -> Result<()> {
     let mut notebook = holding(&format!("{SMALL}{TUI}{GUI}")).await?;
     asks_both(&mut notebook).await
 }
 
-/// (d), across documents: the second does not replace the first.
+/// (d), across documents: the second is of another signature, and does
+/// not replace the first.
 #[dialog_common::test]
 async fn it_keeps_two_definitions_of_a_query_across_documents() -> Result<()> {
     let mut notebook = holding(&format!("{SMALL}{TUI}")).await?;
@@ -406,22 +426,26 @@ async fn it_selects_one_of_two_queries_for_one_entity_by_a_constant() -> Result<
     Ok(())
 }
 
-/// (b), one entity, queries: a variable answers each definition's row
-/// once, never a field of one crossed with a field of the other.
+/// (b), one entity, queries: each display's ask answers its own query's
+/// row, never a field of one crossed with a field of the other, and an
+/// ask that leaves the display a variable fits both and is refused.
 #[dialog_common::test]
-async fn it_answers_each_of_two_queries_for_one_entity_once() -> Result<()> {
+async fn it_answers_each_of_two_queries_for_one_entity_by_its_own_constant() -> Result<()> {
     let mut notebook = holding(&one_entity("query")).await?;
     assert_eq!(
         report(
             &mut notebook,
-            "(select (thing/label thing:a is: ?l display: ?d))"
+            "(select (thing/label thing:a is: ?l display: :gui))"
         )
         .await?,
-        vec![
-            "(thing/label thing:a display: :gui is: 3)",
-            "(thing/label thing:a display: :tui is: :small)"
-        ]
+        vec!["(thing/label thing:a display: :gui is: 3)"]
     );
+    let refused = refusal(
+        &mut notebook,
+        "(select (thing/label thing:a is: ?l display: ?d))",
+    )
+    .await?;
+    assert!(fits_both(&refused), "{refused:?}");
     Ok(())
 }
 
@@ -475,30 +499,34 @@ async fn it_binds_a_views_compared_parameter_by_the_asks_constant() -> Result<()
     Ok(())
 }
 
-/// (d), overlapping heads: two definitions whose heads both agree with
-/// one ask, concluding different values, are a union. The ask answers
-/// both, each once, as two rules of one head do: no definition is
-/// chosen over the other, and nothing is said about it, since two ways
-/// to derive one relation's rows is what a union is for.
+/// (d), one signature: two definitions whose heads are the same, name,
+/// parameter names and constant, are one query, and the later
+/// supersedes the earlier: the ask answers the later one's rows alone,
+/// and the document is told so of the earlier form, without refusing.
 #[dialog_common::test]
-async fn it_answers_both_of_two_definitions_whose_heads_overlap() -> Result<()> {
-    let mut notebook = holding(&format!(
-        "{SMALL}{TUI}
-        (query (thing/label ?x is: ?l display: :tui)
-          (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one)
-          (< ?l : 10))"
-    ))
-    .await?;
+async fn it_answers_the_later_of_two_definitions_of_one_signature() -> Result<()> {
+    let mut notebook = Notebook::open_with(session::renderers()).await?;
+    notebook.submit(SIZES).await?;
+    let (_, diagnostics) = notebook
+        .submit(&format!(
+            "{SMALL}{TUI}
+            (query (thing/label ?x is: ?l display: :tui)
+              (xyz.thing/size of: ?x is: ?l as: :integer cardinality: :one)
+              (< ?l : 10))"
+        ))
+        .await?;
+    assert!(
+        matches!(diagnostics.as_slice(), [warning]
+            if warning.refusal.is_none() && warning.message.contains("superseded")),
+        "{diagnostics:?}"
+    );
     assert_eq!(
         report(
             &mut notebook,
             "(select (thing/label ?x is: ?l display: :tui))"
         )
         .await?,
-        vec![
-            "(thing/label thing:a display: :tui is: 3)",
-            "(thing/label thing:a display: :tui is: :small)"
-        ]
+        vec!["(thing/label thing:a display: :tui is: 3)"]
     );
     Ok(())
 }
@@ -520,10 +548,13 @@ async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
     Ok(())
 }
 
-/// (d) through a call: a query that calls a query of two definitions
-/// reads their union, each row matched by its own definition's head.
+/// (d) through a call: a query whose call of a two-signature query
+/// leaves the display a head parameter of its own is answered by the
+/// definition the ask's display chooses. Asked with the display a
+/// variable, the call fits both and is refused, naming them: one call
+/// ranging over several definitions, chosen per row, is not built.
 #[dialog_common::test]
-async fn it_reads_the_union_of_a_called_querys_definitions() -> Result<()> {
+async fn it_answers_a_called_query_by_the_definition_the_ask_chooses() -> Result<()> {
     let mut notebook = holding(&format!(
         "{SMALL}{TUI}{GUI}
         (query (thing/card ?x is: ?c display: ?d)
@@ -531,11 +562,16 @@ async fn it_reads_the_union_of_a_called_querys_definitions() -> Result<()> {
           (is ?c {{:label ?l}}))"
     ))
     .await?;
+    let refused = refusal(&mut notebook, "(select (thing/card ?x is: ?c display: ?d))").await?;
+    assert!(fits_both(&refused), "{refused:?}");
     assert_eq!(
-        report(&mut notebook, "(select (thing/card ?x is: ?c display: ?d))").await?,
+        report(
+            &mut notebook,
+            "(select (thing/card ?x is: ?c display: :gui))"
+        )
+        .await?,
         vec![
             "(thing/card thing:a display: :gui is: {:label 3})",
-            "(thing/card thing:a display: :tui is: {:label :small})",
             "(thing/card thing:b display: :gui is: {:label 30})"
         ]
     );
@@ -550,10 +586,10 @@ async fn it_reads_the_union_of_a_called_querys_definitions() -> Result<()> {
     Ok(())
 }
 
-/// (d), a view: a view whose query has two definitions is laid out from
-/// the one whose head answers the ask, and an ask that leaves the choice
-/// open is refused naming the term that would choose: a place holds one
-/// template (`tests/display.rs` has the rest).
+/// (d), a view: two views of one name whose heads differ by a constant
+/// are two views, and each is laid out for the ask that fits it. An ask
+/// that leaves the choice open fits both and is refused, naming the
+/// constant that would choose (`tests/display.rs` has the rest).
 #[dialog_common::test]
 async fn it_lays_out_a_view_of_two_definitions_from_the_one_the_ask_answers() -> Result<()> {
     let mut notebook = holding(
@@ -580,7 +616,10 @@ async fn it_lays_out_a_view_of_two_definitions_from_the_one_the_ask_answers() ->
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
-        matches!(&refused, Err(Ok(Error::Ambiguous(_, why))) if why.contains("display:")),
+        matches!(&refused, Err(Ok(Error::Several(_, heads, write)))
+            if heads.len() == 2
+                && write.contains("`display: :tui`")
+                && write.contains("`display: :gui`")),
         "{refused:?}"
     );
     Ok(())

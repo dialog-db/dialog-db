@@ -1,9 +1,10 @@
-//! A view per display, by the general rule: a query is the union of its
-//! definitions, each matched by its own head, and an ask's constants are
-//! put into the query. A view is laid out from the one definition whose
-//! head answers the ask, and a collected view from the one whose head
-//! answers its caller's call; a place holds one template, so an ask that
-//! leaves the choice open is refused, naming the term that would choose.
+//! A view per display, by the general rule: a query has one body, and
+//! its head's constants are part of its signature, so a view per display
+//! under one name is a view each (the maintainer, 2026-12-02). An ask's
+//! constants are put into the query. A view is laid out from the one
+//! definition the ask fits, and a collected view from the one its
+//! caller's call fits; a call that leaves the choice open fits both and
+//! is refused as `Error::Several`, naming the constant that would choose.
 
 use anyhow::Result;
 use dialog_notation::{Analyzer, Error, Plan, Step, compile_with, parse};
@@ -134,12 +135,11 @@ async fn it_draws_a_row_by_the_definition_of_its_display() -> Result<()> {
     Ok(())
 }
 
-/// An ask that does not say its display leaves two definitions of the
-/// rows open, and a place holds one template: refused, naming `display`.
-/// The list threads its display, so asked without one it is refused
-/// where it is checked, as a parameter the ask gives; the rows asked
-/// alone, and a list whose call leaves the display `_`, are refused
-/// where they are laid out.
+/// An ask that does not say its display fits both views of the rows:
+/// refused, naming each display. The list threads its display, so asked
+/// without one it is refused where it is checked, as a parameter the ask
+/// gives; the rows asked alone, and a list whose call leaves the display
+/// `_`, fit both and are refused where the ask is analyzed.
 #[dialog_common::test]
 fn it_refuses_an_ask_that_leaves_the_display_open() -> Result<()> {
     let refused = plan_of("(select (todo/list list:1 is: ?page))")?;
@@ -147,18 +147,19 @@ fn it_refuses_an_ask_that_leaves_the_display_open() -> Result<()> {
         matches!(&refused, Err(Error::Refused(why)) if why.contains("ask with `display:` bound")),
         "{refused:?}"
     );
+    let fits_both = |refused: &Result<Plan, Error>| {
+        matches!(refused, Err(Error::Several(call, heads, write))
+            if call.starts_with("(todo/row")
+                && heads.len() == 2
+                && write.contains("`display: :ui`")
+                && write.contains("`display: :tui`"))
+    };
     let refused = plan_of("(select (todo/row todo:1 list: ?l is: ?row))")?;
-    assert!(
-        matches!(&refused, Err(Error::Ambiguous(_, why)) if why.contains("display:")),
-        "{refused:?}"
-    );
+    assert!(fits_both(&refused), "{refused:?}");
     // A collected view whose caller leaves the display open, `_`, is
     // refused the same way.
     let refused = plan_of("(select (todo/any list:1 is: ?page))")?;
-    assert!(
-        matches!(&refused, Err(Error::Ambiguous(_, why)) if why.contains("display:")),
-        "{refused:?}"
-    );
+    assert!(fits_both(&refused), "{refused:?}");
     Ok(())
 }
 

@@ -345,27 +345,39 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_call() -> Result<()> 
     Ok(())
 }
 
-/// A query of two definitions has a parameter optional when either binds
-/// it only optionally: the rows of both, the absent one kept.
+/// Two queries of one name, told apart by a head constant, each have a
+/// parameter optional where their own body binds it only optionally:
+/// the ask is answered by the one it fits, and that one's absent row is
+/// kept. A query has one body, so neither's rows are the other's.
 #[dialog_common::test]
-async fn it_keeps_the_absent_row_of_a_union() -> Result<()> {
+async fn it_keeps_the_absent_row_of_the_definition_an_ask_fits() -> Result<()> {
     let mut notebook = accounts().await?;
-    let mut rows = notebook
-        .submit(
-            "(query (account/note ?a is: ?x) (account ?a name: ?x ...))\n\
-             (query (account/note ?a is: ?x) (account ?a retired-at: ?x ...))\n\
-             (select (account/note ?a is: ?x))",
-        )
+    let definitions = "(query (account/note ?a is: ?x field: :name) (account ?a name: ?x ...))\n\
+         (query (account/note ?a is: ?x field: :retired) (account ?a retired-at: ?x ...))";
+    let mut named = notebook
+        .submit(&format!(
+            "{definitions}\n(select (account/note ?a is: ?x field: :name))"
+        ))
         .await?
         .0;
-    rows.sort();
+    named.sort();
     assert_eq!(
-        rows,
+        named,
         vec![
-            r#"(account/note account:alice is: "2026")"#,
-            r#"(account/note account:alice is: "alice")"#,
-            r#"(account/note account:bob is: "bob")"#,
-            "(account/note account:bob)",
+            r#"(account/note account:alice field: :name is: "alice")"#,
+            r#"(account/note account:bob field: :name is: "bob")"#,
+        ]
+    );
+    let mut retired = notebook
+        .submit("(select (account/note ?a is: ?x field: :retired))")
+        .await?
+        .0;
+    retired.sort();
+    assert_eq!(
+        retired,
+        vec![
+            r#"(account/note account:alice field: :retired is: "2026")"#,
+            "(account/note account:bob field: :retired)",
         ]
     );
     Ok(())
