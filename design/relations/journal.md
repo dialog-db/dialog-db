@@ -242,3 +242,55 @@ Questions the runs raised that are about the notation, not the guide:
 tried: round two gives no reason to. The supervising session put a
 rule's attributes after its heads in `assert*`, where the maintainer's
 sample had them before; not confirmed.
+
+## 2026-12-04, Describing: optional, collecting, descriptions, reserved names
+
+**Asked.** The notation questions the Haiku rounds raised. The
+maintainer's answers:
+
+- **Collecting many values:** "We have (distinct ?todo) for this in the
+  query." The notation branch has it as a term of a read,
+  `(todo/tag ?t tag: (distinct ?tags))` (`expand/query.rs`), in a query
+  only.
+- **A head with a variable that has no value:** "If premise does not bind
+  variable rule does not deduce / induce it's conclusion. If premise
+  binds optional head should be optional also and it should not compile
+  on mismatch. If head is not optional and you put (option ?foo) and foo
+  in body is optional with none than that specific head relation is not
+  asserted. If some then asserted."
+- **Markup for an absent value:** "Outmost element referring to optional
+  with none is omitted, it's like repeat with cardinality 0."
+- **Comment or `:description`:** "Either, comment is sugar for it."
+- **A command's payload may have an optional member:** "Sure why not."
+- **`:invoke!` and `:perform!`:** "`:invoke!` means command was invoked,
+  `:perform!` means it's scheduled, kind of like spawning a task. Perform
+  is when you have task and it has status, whereas invoke is attempt to
+  start task."
+- **The palette:** deferred. "This is mixing up tonk's command palette
+  stuff with just commands."
+- **Reserved names:** "un-namespaced attributes are reserved by runtime
+  meaning user space can't define them."
+- **Rules named in the head:** his sketch,
+  `(assert (?todo :todo/add! {:todo/title ?title :todo/status :todo}) …)`,
+  offered with "I don't know if it makes sense at all."
+
+**Learned.**
+
+- The guide's line "`option` is written only in a premise" was wrong by
+  the maintainer's rule: an optional variable is written `(option ?x)` in
+  the head too, and a head that uses it bare does not compile. Three
+  pilot readers wrote `option` in a head unprompted.
+- K1 and K2 on `research-data` already compared `when` with premises
+  after the head: no difference for one head, all of it in several
+  heads. The pilot's two rounds were not run to that standard and are
+  written up as a pilot (`rounds/pilot.md`).
+- K3 (`rounds/k03.md`): told what a rule's name is, 5 of 5 on every task
+  for both the `:name` attribute and the name in the head. The
+  supervising session's predictions that the head form would lose
+  readers were wrong.
+
+**Decided** (maintainer): the six answers above from "collecting" to
+"reserved names". So `:name`, `:description`, `:the`, `:cardinality`,
+`:in`, `:invoke!` and `:perform!` are the runtime's, and a library's
+relations and definition attributes carry a namespace. Not decided:
+whether a rule is named in its head; K4 tests it untold.
