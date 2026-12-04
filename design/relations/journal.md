@@ -179,3 +179,25 @@ draft uses one `[…]` and lets the attribute's claim say whether that is
 many values or one list).
 
 A first round of Haiku tests runs against `haiku/guide.md`.
+
+## 2026-12-04, Describing: Haiku, round one
+
+Four tasks, one run each, Haiku given only `haiku/guide.md`. No baseline
+in the current notation yet, so these are first signals.
+
+| task | result |
+|---|---|
+| explain a library | cardinality and definition attributes right; took a fact in an `assert` rule's list for its premise; could not say what a repeated invocation does or which facts are kept |
+| extend a library | command, rule with receipt, offer and page all of the right shape; wrote `(option ?due)` in a query's head |
+| write a bookmarks library | every form of the right shape; one bookmark per URL through `entity/from`; split the optional title into a second rule; wrote `(option text)` in a command's record type |
+| find 7 planted mistakes | 7 of 7, none false |
+
+All four said the guide does not state which part of `assert` is the
+condition. Three wrote or asked about `option` somewhere the guide does
+not show it: a query's head, a command's record type, markup. Three
+noted `:command/status` has no claim and that `:palette/role` lists no
+slots. One could not find how to offer a command on every page, or what
+subject a query about a value (a tag) should have.
+
+`haiku/todo.clj` is a whole todo list for the maintainer to test with
+other agents.
