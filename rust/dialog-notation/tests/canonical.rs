@@ -295,3 +295,88 @@ fn it_refuses_a_form_that_defines_nothing() -> Result<()> {
     assert!(matches!(made, Err(Error::Refused(_))), "{made:?}");
     Ok(())
 }
+
+/// A map whose keys are variables says the same in any order: two
+/// spellings that write its entries the other way are one entity.
+#[dialog_common::test]
+fn it_makes_one_entity_of_a_map_of_variable_keys_in_either_order() -> Result<()> {
+    let one = "(query (pairs ?t is: ?m)
+        (todo ?t first: ?a second: ?b)
+        (is ?m {?a 1 ?b 2}))";
+    let other = "(query (pairs ?t is: ?m)
+        (todo ?t first: ?a second: ?b)
+        (is ?m {?b 2 ?a 1}))";
+    assert_eq!(entity(one)?, entity(other)?);
+    let valued = "(query (pairs ?t is: ?m)
+        (todo ?t first: ?a second: ?b left: ?x right: ?y)
+        (is ?m {?a ?x ?b ?y}))";
+    let swapped = "(query (pairs ?t is: ?m)
+        (todo ?t first: ?a second: ?b left: ?x right: ?y)
+        (is ?m {?b ?y ?a ?x}))";
+    assert_eq!(entity(valued)?, entity(swapped)?, "variable values");
+    let crossed = "(query (pairs ?t is: ?m)
+        (todo ?t first: ?a second: ?b left: ?x right: ?y)
+        (is ?m {?a ?y ?b ?x}))";
+    assert_ne!(entity(valued)?, entity(crossed)?, "another pairing");
+    Ok(())
+}
+
+/// A query whose body ties a head parameter to a constant through an
+/// equality, directly or through a chain of the body's own variables, is
+/// the query that writes the constant in its head: one entity (the
+/// maintainer, 2026-12-02).
+#[dialog_common::test]
+fn it_makes_one_entity_of_a_head_constant_and_a_chain_of_body_equalities() -> Result<()> {
+    let constant = entity(OPEN)?;
+    let direct = "(query (open ?t is: ?x display: ?d)
+        (todo ?t title: ?x done: false)
+        (== ?d is: :tui))";
+    assert_eq!(entity(direct)?, constant, "direct");
+    let chain = "(query (open ?t is: ?x display: ?d)
+        (todo ?t title: ?x done: false)
+        (== ?d is: ?e)
+        (== ?e is: ?f)
+        (== :tui is: ?f))";
+    assert_eq!(entity(chain)?, constant, "a chain of three");
+    Ok(())
+}
+
+/// A head parameter a chain ties to two constants is no definition: it is
+/// refused, as a rule's is, naming both.
+#[dialog_common::test]
+fn it_refuses_a_definition_whose_chain_ties_two_constants() -> Result<()> {
+    let two = "(query (open ?t is: ?x display: ?d)
+        (todo ?t title: ?x done: false)
+        (== ?d is: ?e)
+        (== ?e is: :tui)
+        (== ?d is: :gui))";
+    let made = Definition::of(&form(two)?);
+    assert!(
+        matches!(&made, Err(Error::Refused(why)) if why.contains(":tui") && why.contains(":gui")),
+        "{made:?}"
+    );
+    Ok(())
+}
+
+/// Only a positive equality ties: through a formula, a comparison, `!=`
+/// or `unless` the head parameter stays a parameter, and the query is
+/// another entity than the one with the constant in its head.
+#[dialog_common::test]
+fn it_lifts_nothing_into_a_definitions_head_through_a_formula_a_comparison_or_a_negation()
+-> Result<()> {
+    let constant = entity(OPEN)?;
+    for body in [
+        "(== ?d is: ?x) (unless (== ?d is: :tui))",
+        "(+ ?x : 1 is: ?d)",
+        "(== ?d is: ?x) (!= ?d is: :gui)",
+        "(== ?d is: ?x) (<= ?d : :tui)",
+    ] {
+        let query = format!(
+            "(query (open ?t is: ?x display: ?d)
+                (todo ?t title: ?x done: false)
+                {body})"
+        );
+        assert_ne!(entity(&query)?, constant, "{body}");
+    }
+    Ok(())
+}

@@ -13,7 +13,12 @@
 //!   `display:`, which renderer a view is for;
 //! - its lines, for a concept, and its conditions, for a query, are a
 //!   set, whose order says nothing;
-//! - a struct's entries are in the order of their keys;
+//! - a head parameter its body's equalities tie to a constant, directly
+//!   or through a chain, is that head constant, and the equalities are
+//!   left out, as they are of the rule or query it compiles to (the
+//!   expander's closure, `expand/closure.rs`);
+//! - a struct's entries are in the order of their keys, and a map's
+//!   entries whose keys are variables in the order of what they hold;
 //! - every variable is named `v0`, `v1` and on by the engine's own
 //!   labelling of a rule's variables (colour refinement, then
 //!   individualisation:
@@ -43,6 +48,7 @@ use dialog_query::rule::canonical::{Atom, labelling};
 
 use crate::Error;
 use crate::data;
+use crate::expand::closure::closed_definition;
 use crate::pattern::replaced;
 use crate::syntax::{Parameters, Syntax};
 
@@ -140,15 +146,22 @@ impl Definition {
     }
 }
 
-/// The canonical form of the definition `form`: its own name [`SELF`],
-/// its head's labels positional, its lines or conditions in the order
-/// of their encoding, and its variables named by the labelling.
+/// The canonical form of the definition `form`: its equalities closed
+/// into its head, its own name [`SELF`], its head's labels positional,
+/// its lines or conditions in the order of their encoding, and its
+/// variables named by the labelling.
 ///
 /// Refused as [`Error::Refused`] for a form that is not a `concept` or a
-/// `query` form, or one with no head.
+/// `query` form, or one with no head, and for one whose equalities tie a
+/// variable to two constants.
 pub fn canonical(form: &Syntax) -> Result<Syntax, Error> {
     let refused = || Error::Refused(format!("{form} defines nothing"));
     let kind: Kind = form.applies().ok_or_else(refused)?.parse()?;
+    // A head parameter the body's equalities tie to a constant is that
+    // head constant, as it is for the rule or query compiled from the
+    // definition: the expander's own closure decides it, in one place.
+    let closed = closed_definition(form)?;
+    let form = &closed;
     let operand = form.operand().ok_or_else(refused)?;
     let (head, parts) = operand.items.split_first().ok_or_else(refused)?;
     let head_operand = head.operand().ok_or_else(refused)?;
@@ -384,15 +397,15 @@ fn canonical_parts(frame: &Syntax, set: &[Syntax]) -> Result<(Syntax, Vec<Syntax
     }
     let spelled =
         |part: &Syntax, names: &BTreeMap<String, String>, labels: &BTreeMap<String, String>| {
-            positional(&renamed(part, names), labels)
+            settled(&positional(&renamed(part, names), labels))
         };
     let spell = |names: &BTreeMap<String, String>| -> Result<Vec<u8>, Error> {
         let labels = positions(head, names)?;
         let mut bytes = Vec::new();
-        framed(&mut bytes, encoded(&spelled(frame, names, &labels))?);
+        framed(&mut bytes, encoded(&spelled(frame, names, &labels)?)?);
         let mut sorted = set
             .iter()
-            .map(|part| encoded(&spelled(part, names, &labels)))
+            .map(|part| encoded(&spelled(part, names, &labels)?))
             .collect::<Result<Vec<_>, Error>>()?;
         sorted.sort();
         for part in sorted {
@@ -413,13 +426,13 @@ fn canonical_parts(frame: &Syntax, set: &[Syntax]) -> Result<(Syntax, Vec<Syntax
     let mut keyed = set
         .iter()
         .map(|part| {
-            let part = spelled(part, &names, &labels);
+            let part = spelled(part, &names, &labels)?;
             Ok((encoded(&part)?, part))
         })
         .collect::<Result<Vec<_>, Error>>()?;
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
     Ok((
-        spelled(frame, &names, &labels),
+        spelled(frame, &names, &labels)?,
         keyed.into_iter().map(|(_, part)| part).collect(),
     ))
 }
@@ -427,7 +440,7 @@ fn canonical_parts(frame: &Syntax, set: &[Syntax]) -> Result<(Syntax, Vec<Syntax
 /// `part` as an atom of the labelling: `prefix` and its shape with every
 /// variable a hole, and each variable where it stands.
 fn atom(mut shape: Vec<u8>, part: &Syntax) -> Result<Atom, Error> {
-    shape.extend(encoded(&holed(&unlabelled(part)?))?);
+    shape.extend(encoded(&shaped(&unlabelled(part)?)?)?);
     let mut slots = Vec::new();
     slotted(part, &mut String::new(), &mut slots);
     slots.sort();
@@ -537,9 +550,15 @@ fn ordered(tree: &Syntax) -> Result<Syntax, Error> {
             },
         ),
         Syntax::Map(entries) => {
+            // Keys whose shapes are alike, variables, are ordered by what
+            // they hold.
             let mut keyed = entries
                 .iter()
-                .map(|(key, value)| Ok((encoded(&holed(key))?, ordered(key)?, ordered(value)?)))
+                .map(|(key, value)| {
+                    let (key, value) = (ordered(key)?, ordered(value)?);
+                    let place = (encoded(&shaped(&key)?)?, encoded(&shaped(&value)?)?);
+                    Ok((place, key, value))
+                })
                 .collect::<Result<Vec<_>, Error>>()?;
             keyed.sort_by(|a, b| a.0.cmp(&b.0));
             Syntax::Map(
@@ -550,6 +569,97 @@ fn ordered(tree: &Syntax) -> Result<Syntax, Error> {
             )
         }
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(ordered).collect::<Result<_, _>>()?),
+        other => other.clone(),
+    })
+}
+
+/// `tree` with every variable a hole and every map made the tuple of its
+/// entries, in the order of their encoding, behind a `"map"` mark. What
+/// the labelling sees of a part's shape: a map of two variable keys holds
+/// one hole twice, which no map can, and whose entry is which says
+/// nothing.
+///
+/// What this makes is hashed, never read.
+fn shaped(tree: &Syntax) -> Result<Syntax, Error> {
+    fn entries(tree: &Syntax) -> Result<Syntax, Error> {
+        Ok(match tree {
+            Syntax::Application(operator, operand) => Syntax::Application(
+                Box::new(entries(operator)?),
+                Parameters {
+                    items: operand
+                        .items
+                        .iter()
+                        .map(entries)
+                        .collect::<Result<_, _>>()?,
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| Ok((label.clone(), entries(term)?)))
+                        .collect::<Result<_, Error>>()?,
+                },
+            ),
+            Syntax::Map(pairs) => {
+                let mut pairs = pairs
+                    .iter()
+                    .map(|(key, value)| {
+                        let pair = Syntax::Tuple(vec![entries(key)?, entries(value)?]);
+                        Ok((encoded(&pair)?, pair))
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
+                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                Syntax::Tuple(
+                    iter::once(Syntax::Constant(data::text("map")))
+                        .chain(pairs.into_iter().map(|(_, pair)| pair))
+                        .collect(),
+                )
+            }
+            Syntax::Tuple(items) => {
+                Syntax::Tuple(items.iter().map(entries).collect::<Result<_, _>>()?)
+            }
+            other => other.clone(),
+        })
+    }
+    entries(&holed(tree))
+}
+
+/// `tree`, its variables named, with every map's entries ordered by the
+/// shape of the key, then by the key and what it holds as named: the
+/// order a map of variable keys is written in says nothing either.
+fn settled(tree: &Syntax) -> Result<Syntax, Error> {
+    Ok(match tree {
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(settled(operator)?),
+            Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(settled)
+                    .collect::<Result<_, _>>()?,
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(label, term)| Ok((label.clone(), settled(term)?)))
+                    .collect::<Result<_, Error>>()?,
+            },
+        ),
+        Syntax::Map(entries) => {
+            let mut keyed = entries
+                .iter()
+                .map(|(key, value)| {
+                    let (key, value) = (settled(key)?, settled(value)?);
+                    let place = (encoded(&shaped(&key)?)?, encoded(&key)?, encoded(&value)?);
+                    Ok((place, key, value))
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            keyed.sort_by(|a, b| a.0.cmp(&b.0));
+            Syntax::Map(
+                keyed
+                    .into_iter()
+                    .map(|(_, key, value)| (key, value))
+                    .collect(),
+            )
+        }
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(settled).collect::<Result<_, _>>()?),
         other => other.clone(),
     })
 }

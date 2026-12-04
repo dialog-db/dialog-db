@@ -14,6 +14,42 @@ says how to cut a release.
 
 ## Unreleased
 
+### A concept or a query is one definition, under one entity, whatever its spelling
+
+`design/macros/definitions-on-the-branch.md`, section 10, piece 1, and
+section 14. `dialog_notation::definition::Definition::of(form)` gives a
+`(concept …)` or `(query …)` form its kind and a `definition:<hash>`
+entity made of its canonical form: its own name, its head's labels and
+its variables' names left out, its lines or conditions taken as a set,
+a map's entries in any order, its description dropped, and its
+equalities closed into its head as the rule or query compiled from it
+is. Nothing is stored under the entity yet.
+
+What this changes for you:
+
+- New: `dialog_notation::definition::{Definition, Kind, canonical}`.
+- New in `dialog-query`: `rule::canonical::{labelling, Atom}`, the
+  labelling that names a rule's variables apart from their spelling,
+  over a caller's own atoms. Among slots of one atom under one key it
+  orders their colours by colour, not by their names; a rule's atoms
+  never repeat a key, so no rule's identity changes.
+- A query whose body ties a head parameter to a constant, directly or
+  through a chain of `==`, has the entity of the query that writes the
+  constant in its head. One whose chain ties two constants is refused
+  as `Error::Refused`, naming both.
+- A map whose keys are variables, `{?a 1 ?b 2}`, has one entity in
+  either order of its entries.
+
+Why: a definition will be stored under its entity and bound under a
+name, so two spellings of one definition have to be one entity, and the
+entity has to agree with the rule the definition compiles to.
+
+#### Compatibility and migration
+
+- Nothing is stored under a definition's entity yet, and no stored
+  rule's identity changes: a rule's atoms never hold two slots under one
+  key, and the captured-release migration tests pass unchanged.
+
 ### A stored rule is retracted by its entity
 
 `design/macros/definitions-on-the-branch.md`, section 10, piece 0. A
