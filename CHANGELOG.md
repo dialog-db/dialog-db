@@ -14,6 +14,45 @@ says how to cut a release.
 
 ## Unreleased
 
+### A leaf holding a key that does not parse is stored with its keys whole
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+
+A search tree leaf, and a novelty buffer, whose keys all share one
+ordering is stored with each key split into that ordering's columns. A
+claim of a value type this release does not know has a key that does
+not split, and a write that built such a leaf with it failed with
+`Key split into 1 components for a schema of 5`. Whether a leaf held it
+beside keys of its own ordering alone depended on where the tree's
+leaves split, so a pull or commit over such a claim failed on some
+replicas and not others. Such a leaf is now stored with its keys whole,
+as a leaf holding keys of more than one ordering already is.
+
+What this changes for you:
+
+- A commit, a pull and a merge over a claim whose key does not parse
+  land wherever the claim sits in the tree. Before, they failed with
+  `Problem accessing node: Key split into 1 components for a schema of
+  5` when the claim shared a leaf or a novelty buffer with keys of its
+  ordering alone.
+- `PersistentSegment::from_entries` and `NoveltyBuffer::from_entries`
+  encode keys that do not split into their layout's columns whole,
+  under `MIXED_LAYOUT`, instead of failing. A key that splits into
+  slices that do not cover its bytes still fails.
+
+Why: #962 made every read pass over such a claim, but the write that
+stores the node holding it still split every key, so a replica could
+still fail to pull, depending on its tree's shape.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A leaf that could be written before is
+  written byte for byte as before; only a leaf that failed to be written
+  is now written, under `MIXED_LAYOUT`, which every earlier release
+  reads. A newer release that reads the claim's type stores the same
+  leaf split, so the two may hold the same entries under different node
+  hashes until one of them rewrites the leaf.
+
 ### A claim whose key this replica cannot parse is passed over, and a merge reads a record's cell off its key
 
 [#962](https://github.com/dialog-db/dialog-db/pull/962).
