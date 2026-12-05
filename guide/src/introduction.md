@@ -53,6 +53,7 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 7. [Identity and Capabilities](./identity.md): who may read and write, and how a remote peer checks.
 8. [Sync](./sync.md): how Alice's and Bob's replicas converge.
 9. [Queries](./queries.md): how an app asks questions of all this.
+10. [Definitions](./definitions.md): how a rule an author writes becomes what is stored, and is shown back. A specification of a design not built yet.
 
 <div class="aside">
 

@@ -12,5 +12,6 @@
 - [Identity and Capabilities](./identity.md)
 - [Sync](./sync.md)
 - [Queries](./queries.md)
+- [Definitions](./definitions.md)
 
 [Looking Ahead](./ahead.md)
