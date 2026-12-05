@@ -1,0 +1,150 @@
+# Design decision: what is stored beside a compiled definition so the written form can be shown
+
+Serves the problem in [`../stored-definitions.md`](../stored-definitions.md).
+The maintainer's goals, 2026-12-05: (1) the compiled form is stored,
+the best representation for evaluating; (2) source mapping is stored
+so the syntax the user wrote can be shown in search and when a rule is
+quarantined, which implies the expansion that took place can be shown.
+Naming is out of scope here: it is decided in
+[`design-binding.md`](design-binding.md) and `stored-definitions.md`.
+
+Status: **proposed by the supervising session, not decided.**
+
+## Facts this rests on
+
+From the code, read on 2026-12-05 (file and line in the journal entry):
+
+- The stored rule body is a canonical exchange form, not what the
+  evaluator runs. At load it is decoded, analysed, typed and planned;
+  deductive plans and hydrated bodies are cached in memory; an
+  inductive rule is planned again at every evaluation.
+- The body has lost variable and field names, premise order,
+  descriptions, the written name of a derived relation, and the domain
+  and labels of an `(:id …)`.
+- One written form installs several rules (a `do` of two subjects made
+  3). Several written forms install one rule (renamed variables,
+  reordered premises, `assert` and `assert*` of one fact, a macro and
+  its expansion written by hand). Today the later writer replaces the
+  name and description on the shared rule, and retracting one form's
+  rule stops the other form's effect.
+- Expansion keeps no trail: no macro identity, no call site. `Written`
+  (spans, spellings, comments) is in memory only.
+- Deductive and inductive rules share one stored format, told apart by
+  the head key, and one analysis. They differ in how they are found
+  (at query time by `derives`; at commit by `on`), how they run
+  (on demand with a memo; seeded or full rounds), and what retracting
+  one does (a deduced fact goes with its rule; what an inductive rule
+  wrote stays). A `do` that mixes kinds is split at expansion, so the
+  engine never sees a mixed rule.
+
+From prior art, each checked against its source (links in the journal):
+
+- No system derives what the user wrote from the compiled form.
+  The ones that show the original with the file gone store it: a
+  source map's `sourcesContent`, Postgres `prosrc`, BEAM's `Dbgi`.
+  The ones that regenerate (Unison, a Postgres view) show a canonical
+  print: comments, layout and anything expanded are gone.
+- Postgres kept text beside the compiled form for defaults and CHECK
+  constraints and removed it: the text went stale after a rename and
+  applications trusted it. The pain came from text that could be read
+  as the definition.
+- The full chain of expansions is kept only inside compilers (Racket's
+  `origin` property, rustc's `ExpnData`: the macro, its call site, its
+  parent). Stored artifacts keep the endpoints (source maps, flattened
+  by composing) or one view a level (JSR-45 strata). DWARF is the one
+  stored format that keeps the whole chain, for inlining: a concrete
+  instance, its call site, and a pointer to a shared abstract origin
+  that many instances may have.
+- Content addressing collapses things written apart (Unison's
+  `Optional` and `Maybe` are one type). Unison keeps what differs
+  (names, docs) outside the hash.
+
+## The decision matrix
+
+| criterion \ approach | A. Compiled only: print it back | B. Facts on the rule that undo what compiling lost | C. The written form as its own entity, and a map from it to the rules |
+|---|---|---|---|
+| shows what the user wrote, in search and on quarantine | 🔴 shows the core form with `?$0` names; a macro call is shown expanded; refuses most rules today (`restore.rs`) | 🟡 names and order come back; a macro call does not, since expansion is not undone | 🟢 the form is the one written, with its names, order, comment and macro calls |
+| shows the expansion that took place | 🔴 nothing kept | 🔴 nothing kept | the map names each macro applied and where; the steps between are run again from stored macros, not stored |
+| one form that became several rules | each rule printed apart | each rule patched apart | 🟢 one entity, with a row for each rule |
+| several forms that became one rule | one print for all of them | 🔴 the later writer replaces the earlier (what happens today) | 🟢 each form keeps its own entity; the rule has several |
+| retracting a form | retracts the rule, and so the other form's too | the same | the rule goes when the last form that maps to it goes |
+| can it be read as the definition (Postgres's regret) | no text | no text | 🟡 it could; it is never evaluated, and re-expanding it must give the rules it names or it is reported |
+| cost in what is stored | none | a few facts a rule | the form, about the size of what was written, and a row a rule |
+| what must exist first | nothing | nothing | 🟡 macros stored as entities, for the chain; without them, the form and the rows only |
+
+B is what `feat/notation-stored-do` began (`syntax.meta/derived`). A
+is `restore.rs` on that branch.
+
+## Proposed: C, in three levels
+
+Three levels, as JSR-45 has strata, each with its own identity:
+
+1. **The compiled rule**, `rule:<hash>`, as the engine stores it now.
+   Its identity is its canonical body and nothing about how it was
+   written. Unchanged.
+2. **The written form**, `source:<hash of the form as a tree>`: the
+   form as read, before any expansion, with its variable names, order
+   and comment. A tree, not text; layout is not kept. Its head says
+   what kind it is (`concept`, `view`, `assert`, …).
+3. **The map**, rows on the source entity, one for each rule the form
+   became: the rule, the written names of its canonical variables, and
+   for each premise and head of the rule the path in the written form
+   it came from with the chain of macros that produced it (each a
+   macro's identity and the path of its call, outermost first, as
+   rustc's `ExpnData` and DWARF's inlined subroutine have it).
+
+The steps between the written form and the rule are not stored. They
+are run again from the form and the macros the chain names, when
+someone asks to see them.
+
+What this answers:
+
+- Search and quarantine show level 2, with the part marked that the
+  offending premise's path points to; the chain says which macro put
+  it there.
+- A rule is retracted when no source maps to it any more.
+- Goal 1 as stated is not met by storing more: what is stored is the
+  canonical form, and the form that runs is built from it in memory.
+  **Opinion** (supervising session): keep it so, as Postgres stores a
+  view's tree and not its plan, since a plan depends on the data and
+  on the release; close the one gap found, that an inductive rule is
+  planned at every evaluation, with a cache.
+
+## Kinds and succession
+
+The compiled rule has two kinds only, deductive and inductive. Whether
+a form is a plain rule, a concept or a view is known at level 2, from
+its head, and nowhere below. So succession is not a property of rules:
+
+- a plain rule has none; it is its content, and is removed by
+  retracting its form;
+- a concept's definitions under one name are alternatives, all kept;
+- a view has one definition for a name and display, the later
+  replacing.
+
+Which of these applies is read from the kind of the source a binding
+points to. The binding itself, and what a name is, stay as the naming
+design has them; this design adds only that a binding points to a
+source, and a source says its kind.
+
+## One core form, or two
+
+**Proposed: two.** A deductive core form with one head (what
+`concept` and `view` expand to) and an inductive one with an effect
+set of `assert` and `retract` (what `do` is).
+
+- The engine does not pay for the single form: a mixed `do` is split
+  before it reaches it. No evaluation cost was found to recover.
+- The two differ in when they run and in what retracting them does, so
+  one form holding both says nothing a reader can rely on.
+- With two, a core form of one subject is one rule of one kind, so the
+  map has one row in the common case.
+
+## Open
+
+- Whether layout and comments beyond the leading one are kept.
+- Whether the map's rows are facts of cardinality many on the source
+  or a record value; the maintainer leaned to a record.
+- Macros as stored entities: needed for the chain, and a design of
+  its own.
+- A `do` of several subjects stays several rules under one source.
