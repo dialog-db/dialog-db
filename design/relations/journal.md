@@ -750,3 +750,51 @@ the medium as the relation and the name as the key; the member form
 leaves room for other members beside the markup, such as one a parent
 sorts by. How the terminal work on `dialog-tui` chooses a view today
 was not read.
+
+## 2026-12-04, Describing: the earlier plan for media, found again
+
+**Asked** (maintainer). Whether two definitions of one view with
+different members, `{:html …}` and `{:tui …}`, is the overload again,
+and whether the plan made in the earlier thread is captured anywhere.
+
+**Learned.** It is the overload again: two shapes under one name, told
+apart by which member a read names. And the plan was not in this
+topic's files; the supervising session proposed without searching the
+earlier thread's transcript first. What the maintainer said there
+(`human.md` in the thread storage, 2026-12-01 and 2026-12-02):
+
+- "I expected that html views and tui views would use different facets
+  kind of how in tonk we have `ui` for html and I imagined `tui` for
+  console based views. That is to say two would probably have
+  different set of components and events".
+- "I'd have parameter so it appears as constant in the head e.g.
+  (query (todo/row ?t is: ?row display: :tui) and root view could then
+  thread display value through".
+- "If we define view so it also takes display parameter that would
+  make forgetting difficult and cause compile errors when forgotten".
+- "I assume that queries with different constants like we did for
+  `display: :tui` do represent different queries as opposed to same
+  one." And: "same name could point to the multiple different concepts
+  with different signatures and we should be able to disambiguate by
+  signature. New concept with the same exact signature supersedes the
+  old one".
+- A premise `(= ?display :tui)` is lifted into the head, through
+  several steps of assignment, so that the spelling does not change
+  what a definition is.
+- "Point is you discover what views exist for which concept allowing
+  us to list them".
+
+**Proposed**, the earlier plan in today's notation: every definition of
+a view has the same members, the markup and `:display`, and they
+differ by the constant.
+
+    (view (?item :todo/card-view {:display :html :is [:li …]}) premises…)
+    (view (?item :todo/card-view {:display :tui  :is [:row …]}) premises…)
+    (?item :todo/card-view {:display ?display :is ?todo})
+
+One shape, so nothing is told apart by shape. A view is one of a kind
+by its name and the constants of its head; the same again supersedes.
+A read of a view that does not name `:display` is refused. The host
+reads with the display it has a renderer for.
+
+**Withdrawn.** The medium as a member key (`{:html …}` and `{:tui …}`).
