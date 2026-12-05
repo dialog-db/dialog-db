@@ -255,3 +255,26 @@ succession from the kind; two core forms, deductive and inductive.
 **Decided.** Not decided. `restore.rs` on `feat/notation-stored-do` is
 approach A of the matrix and is not to be extended; the joining of a
 one-subject `do` into one rule on that branch stands.
+
+## 2026-12-05, Designing: the maintainer's direction on the stored form
+
+**Asked.** The maintainer, in order: "we do need canonical form
+optimized for turning into form evaluation needs"; then Unison's
+approach with a stored mapping for the written order of parameters and
+premises, and, if something has to give, closeness to the written
+form.
+
+**Learned.** The supervising session's proposal C stored the written
+form as a tree of its own. The direction is the other way: one
+canonical definition, and a presentation over it that cannot change
+its meaning.
+
+**Decided** by the maintainer: the canonical form is to be cheap to
+turn into the evaluator's form; the approach is Unison's with a
+presentation map. Recorded in
+[`design-source-map.md`](design-source-map.md). Not decided: the
+encoding (waits on the measurement of where loading spends), two core
+forms, whether macros are stored before the first slice.
+
+**Backtracked.** From proposal C to approach B of the same matrix,
+extended.

@@ -75,7 +75,64 @@ From prior art, each checked against its source (links in the journal):
 B is what `feat/notation-stored-do` began (`syntax.meta/derived`). A
 is `restore.rs` on that branch.
 
-## Proposed: C, in three levels
+## Direction given by the maintainer, 2026-12-05: Unison's approach, and a map of presentation
+
+"I think we need basically unisons approach but we also need to store
+mapping so we can present order of parameters and premises as they
+were written as opposed to canonical form. Or better yet have an
+ability to order as in original. If I had to compromise I'd probably
+compromise on closeness to written form." And before it: "we do need
+canonical form optimized for turning into form evaluation needs."
+
+This sets approach C below aside as proposed. The written form is not
+stored as a tree of its own. What is stored:
+
+1. **The canonical definition**, one form, which is both what identity
+   is taken from and what evaluation is built from. Names are not in
+   it; a reference is the entity referred to. Its encoding is chosen
+   for being turned into the evaluator's form cheaply; what that takes
+   is being measured (journal).
+2. **A presentation**, beside it and never part of its identity: for
+   each canonical variable and head field the name written; the order
+   the parameters and the premises were written in, as a permutation
+   of the canonical order; the comment. And, for showing expansion,
+   each macro application: the macro, its arguments in terms of the
+   canonical definition's parts, and which premises and heads it
+   produced.
+
+Showing a definition is the canonical definition put in the
+presentation's order with the presentation's names, each reference
+printed with the name its entity has now, and each recorded macro
+application folded back into its call.
+
+What follows from it:
+
+- A presentation cannot change what a definition means. A wrong or
+  missing one costs the order and the names, and the definition is
+  shown in canonical order with `?$N`.
+- A fold is shown only if expanding it gives the parts it claims to
+  have produced; otherwise those parts are shown expanded. This is
+  where closeness to what was written is given up first.
+- Several written forms of one rule are several presentations of one
+  definition, none replacing another. A form that became several rules
+  is one presentation over several definitions.
+- Renames show, a click resolves and uses are found as in the section
+  on references below, now for the whole definition and not a copy.
+- Not recoverable: layout, comments other than the leading one, and
+  any spelling the canonical form does not distinguish.
+
+**Must hold for this to work**, and does not today: the canonical
+form may not reduce to a hash anything that has to be shown. Today
+the labels and domain of an `(:id …)` and the name of a derived
+relation are hashes in the body. The first has to be kept in the form
+or in the presentation; the second is a reference and is shown by its
+name.
+
+Against the matrix this is B made whole: B failed on macro calls and
+on several forms sharing a rule, and the recorded applications and the
+presentation being its own thing answer those two.
+
+## Set aside: C, in three levels
 
 Three levels, as JSR-45 has strata, each with its own identity:
 
