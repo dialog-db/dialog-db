@@ -184,3 +184,37 @@ it, so the missing index of members is not felt for a derived
 relation. Confirmed or refuted by the plan of such a read.
 
 **Decided.** Not decided.
+
+## 2026-12-05, Designing: the hypothesis under proposal 2 is refuted
+
+**Learned.** [`evidence-2026-12-05.md`](evidence-2026-12-05.md),
+sections 3 and 4.
+
+- As the notation compiles a record answer today, a constant on a
+  member is matched after every row is derived: 5033 node reads at
+  N = 1000 with the constant and without it, against 13 for a stored
+  concept. The hypothesis is refuted.
+- In the engine, a rule with a head of an attribute a member does take
+  the constant into the premise that holds it. The work still grows,
+  about N/2, because the planner merge-joins derived steps without
+  weighing them. That is a fault of the planner, not of the lowering.
+- A stored rule that reads an attribute, and not a concept, has no
+  trigger entry for it and does not fire on it. A fact, run.
+
+**Proposed** by the supervising session, replacing proposal 2:
+
+A derived record of one subject lowers to the wide head that
+proposal 1 already makes: an attribute a member, of one entity. It is
+the one lowering the engine carries a constant into today. The whole
+record is put together where a read binds it whole, by the notation.
+One attribute with a record value stays for a stored `claim` whose
+`:the` is one attribute, where the value is written whole. A member of
+many values in a derived record is the case this does not cover: two
+of them read back crossed.
+
+This rests on an opinion, that the planner's merge of derived steps
+is to be mended and not designed around. With it mended the hypothesis
+is that a constant read of a derived wide head costs what a stored
+concept costs, confirmed or refuted by the same counts.
+
+**Decided.** Not decided.
