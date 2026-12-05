@@ -278,3 +278,37 @@ forms, whether macros are stored before the first slice.
 
 **Backtracked.** From proposal C to approach B of the same matrix,
 extended.
+
+## 2026-12-05, Designing: inline, and keep where it came from
+
+**Asked.** The maintainer: "I think we inline everything so references
+aren't something we depend on. Because someone may delete one of those
+and rule becomes broken. So we inline but capture reference it came
+from so we can show as reference despite it being inlined. Maybe I'm
+missing something."
+
+**Proposed** by the supervising session, in answer:
+
+- Inline what is fixed when a definition is compiled: a macro's
+  expansion, and a claim's relation with its type and cardinality.
+  The second is already so in the engine's body. The presentation
+  records the entity each came from, for showing and for a click.
+- Do not inline the rules of a derived relation into its reader. The
+  reader holds the relation it reads, with its type, as it holds a
+  stored one; who derives it is found when it is read. Three reasons,
+  as **hypotheses** until run: a concept's definitions are
+  alternatives that may be added later, and on another replica, and a
+  reader that inlined the ones it saw would not see the new one, with
+  no merge that mends it; a recursive concept has no finite inlining;
+  n alternatives read in k premises inline to n^k bodies.
+- So deleting a concept's rules does not break its readers: the
+  relation is read and nobody derives it, as with a stored relation
+  nobody has written. **Hypothesis**, confirmed or refuted by a test
+  that retracts a concept's only rule and reads a rule that depends on
+  it: no error, no rows.
+- This narrows the session's earlier claim that stored inferences must
+  be checked. With the type inlined from the claim there is nothing
+  inferred across rules to trust. What remains is a property of the
+  rule set: two definitions disagreeing on a relation's type.
+
+**Decided.** Not decided.
