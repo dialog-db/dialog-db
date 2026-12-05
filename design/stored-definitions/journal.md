@@ -218,3 +218,40 @@ is that a constant read of a derived wide head costs what a stored
 concept costs, confirmed or refuted by the same counts.
 
 **Decided.** Not decided.
+
+## 2026-12-05, Designing: what is stored so the written form can be shown
+
+**Asked.** The maintainer: the compiled form is stored for evaluating;
+source mapping is stored so the written syntax can be shown in search
+and on quarantine, with the expansion that took place; views, concepts
+and plain rules are told apart since their succession differs; naming
+is separate and already written; prior art is to be consulted; and
+whether one form for inductive and deductive rules was the best call.
+Then: names are stored but resolved separately, a rename must show in
+the projected source, and a click on a form must lead to its
+definition.
+
+**Learned.** From the code: the stored body is a canonical exchange
+form, compiled again in memory at load; an inductive rule is planned
+at every evaluation; expansion keeps no trail; several forms share one
+rule and the later replaces the earlier's name and description on it;
+`syntax.meta/name` on the rule goes against the binding design. From
+prior art, checked against sources: nothing derives the written form
+from the compiled one; what shows the original stores it; the chain of
+expansions is kept by compilers (Racket `origin`, rustc `ExpnData`)
+and, stored, only by DWARF for inlining; Postgres removed text kept
+beside compiled forms because it went stale and was trusted; Unison
+prints stored trees with the names of the moment.
+
+Corrected: "probably a record" for the map was noted by this session
+as decided and is written nowhere. It is open.
+
+**Proposed.** [`design-source-map.md`](design-source-map.md): the
+compiled rule unchanged; the written form as its own entity, a tree
+holding references by entity and not by name; a map from it to its
+rules with the chain of macros; kind read from the written form, and
+succession from the kind; two core forms, deductive and inductive.
+
+**Decided.** Not decided. `restore.rs` on `feat/notation-stored-do` is
+approach A of the matrix and is not to be extended; the joining of a
+one-subject `do` into one rule on that branch stands.

@@ -68,7 +68,7 @@ From prior art, each checked against its source (links in the journal):
 | one form that became several rules | each rule printed apart | each rule patched apart | 🟢 one entity, with a row for each rule |
 | several forms that became one rule | one print for all of them | 🔴 the later writer replaces the earlier (what happens today) | 🟢 each form keeps its own entity; the rule has several |
 | retracting a form | retracts the rule, and so the other form's too | the same | the rule goes when the last form that maps to it goes |
-| can it be read as the definition (Postgres's regret) | no text | no text | 🟡 it could; it is never evaluated, and re-expanding it must give the rules it names or it is reported |
+| can it go stale and be read as the definition (Postgres's regret) | no text | no text | it holds references by entity and not by name, so a rename cannot leave it stale; it is never evaluated |
 | cost in what is stored | none | a few facts a rule | the form, about the size of what was written, and a row a rule |
 | what must exist first | nothing | nothing | 🟡 macros stored as entities, for the chain; without them, the form and the rows only |
 
@@ -109,6 +109,43 @@ What this answers:
   view's tree and not its plan, since a plan depends on the data and
   on the release; close the one gap found, that an inductive rule is
   planned at every evaluation, with a cache.
+
+## References are held by what they refer to, not by spelling
+
+The maintainer, 2026-12-05: names are stored too, but resolution is
+separate; after a concept or a claim is renamed, the source shown must
+carry the new name; and a click on a form must lead to its definition.
+
+So the written form at level 2 is not the tree as spelled. Wherever
+the form names another definition (a concept, a claim's relation, a
+view, a macro) the tree holds the entity that name resolved to when
+the form was installed, and the name is not part of the tree. What the
+form binds itself (its variables, its own members) stays as written.
+
+- **Showing it** prints each reference with the name its entity has
+  now, so a rename shows everywhere at once and rewrites no source.
+  This is what Unison does for every name; here it is done for
+  references only, and the rest is as written.
+- **Its identity** does not move when something it refers to is
+  renamed, since no name is in it.
+- **Going to a definition** follows the reference to its entity and
+  from there to the sources whose rules define it. **Finding the
+  uses** of a definition is the same fact read the other way: each
+  source has a fact for each entity it refers to, and the database
+  already indexes a fact by its value.
+- It also answers the regret recorded for Postgres above: the stored
+  form cannot go stale by a rename, because it never held the name.
+
+What a reference points at is the thing a name names, not one rule: a
+concept of several definitions is referred to as one relation. That
+entity, and how a name is bound to it and moved, are the naming
+design's.
+
+**Open**, and the naming design's to answer: a claim's relation is
+spelled in the key of every fact of it, so renaming a claim is either
+a second name for the same relation or a rewrite of its facts. And
+what a form holds for a name that resolved to nothing when it was
+installed.
 
 ## Kinds and succession
 
