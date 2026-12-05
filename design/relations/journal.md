@@ -871,3 +871,49 @@ provided the relation notation keeps views computed on demand.
 
 A view for any display can only arrange what it places, since tags
 mean what each renderer says they mean.
+
+## 2026-12-04, Describing: a view as a macro over a concept
+
+**Learned.** The maintainer: "it is conceivable to define view as a
+macro and if so that should be a way to go about it".
+
+Today's notation is already close to that shape: a view is not a form
+of its own but a query with one builtin premise, `(view ?x template)`,
+and the plan and patches that keep a page current are made from that
+premise and the queries it collects (`rust/dialog-notation/src/view.rs`
+on `feat/notation-poc`, read not run).
+
+**Proposed** by the supervising session, an opinion: `(view head
+premises…)` expands to a concept.
+
+    (view (?item :todo/card-view {:html [:li [:span ?title]]})
+      (?item :todo/title ?title))
+
+    ; expands to
+
+    (concept (?item :todo/card-view {:html ?markup})
+      :cardinality :one
+      (?item :todo/title ?title)
+      (?markup = [:li [:span ?title]]))
+
+`... ?x` in the markup expands to `(distinct ?x)` on the premise that
+binds `?x`. Two things stay primitive, and neither is about views:
+
+- the premise that binds markup to a variable, which the plan is made
+  from;
+- `:cardinality :one` on a concept: one value for a subject and key,
+  the definition written last standing. Without it, definitions are
+  alternatives. This would also reconcile the maintainer's "a query
+  has one body, a later definition supersedes" of 2026-12-02 with
+  today's "they are disjuncts": the second is the default and the
+  first is asked for.
+
+A view is then found in a space by its value's type, a collection from
+display to markup, and needs no flag.
+
+**Not known.** How macros are defined on the branch today (`syntax`
+and `expand` are among its forms; no fixture at `7aea9d73` defines
+one), and so whether this expansion is within what a macro can say.
+
+**Decided.** Not decided beyond the maintainer's direction: if a view
+can be a macro, it should be.
