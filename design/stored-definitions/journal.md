@@ -49,3 +49,41 @@ pieces 0 and 1 built) to Designing, for the stored shape only: the
 prefix changed, macros came into scope, retraction of names and
 definitions had no design, and the binding could not carry labels.
 Pieces 0 and 1 stand as built.
+
+## 2026-12-05, Designing: the phases, in the relation notation
+
+**Asked.** The maintainer, 2026-12-04, of the worked example: use a
+prefix for each kind of form in place of `definition:`; "I thought
+there was an agreement that we would not store source but rather store
+source mapping info so that original source could be derived from the
+definition"; write canonical variables `?1` or `?$1`, since `?v1` reads
+as a version; and show "all the phases of the specific forms", with a
+nested concept and a reverse lookup. He then doubted concepts as they
+were, which became the [relations](../relations.md) topic. 2026-12-05:
+"go back to defining to the transformation phases and how things get
+stored and indexed inside db".
+
+**Learned.** The relation notation changes what is stored. There are
+two base forms, `claim` and `do`, and every other form is a rule about
+syntax that expands to them (`relations/core.md`, pull request 964).
+A `claim` is what this topic called a binding: the place a short name
+is tied to an attribute.
+
+The decision of 2026-12-04 that a concept's definitions are
+alternatives breaks the way this topic closed a definition. A call
+was replaced by the body of what it called; a read of something with
+several bodies, some not yet written, cannot be.
+
+**Written.** [`phases.md`](phases.md): one library through eight
+phases, each marked built, decided, proposed or open, and the facts
+that answer each question asked of a branch.
+
+**Decided.** Not decided. Four things are open and listed in the
+order they block; the first is what a read of a derived relation
+becomes.
+
+**Backtracked.** Within Designing: the worked example and the
+matrices for binding, retraction and macros were written for today's
+notation and its `definition:`, `source:` and `binding:` entities.
+They stand as the record and are not current where `phases.md`
+differs.
