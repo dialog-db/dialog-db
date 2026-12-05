@@ -355,3 +355,27 @@ two the stored form should be is open until that is read.
 
 **Open**, carried: whether alternatives describing one entity combine
 a fact at a time or a row at a time.
+
+## 2026-12-05, Designing: alternatives, and two rules on one fact of cardinality one
+
+**Asked.** Whether a concept's alternatives combine a fact at a time
+or a row at a time. The maintainer: "I expect former and I believe
+engine already works this way." And, of two local rules concluding
+different values for one fact of cardinality one: pick what a read's
+reconciliation would pick and drop the other, or keep both and let the
+read pick; with a third he once considered, settling by the majority
+of rules concluding each value, unsure whether it weakens determinism.
+
+**Decided** by the maintainer, on the supervising session's
+recommendation: both are kept and the read picks the winner, by the
+reconciliation that settles two replicas writing at once.
+
+**Opinion** (supervising session), not asked to be decided: against
+majority. It is deterministic; it makes the answer follow how rules
+are factored and not what they conclude, needs derivations counted and
+the counts maintained, and lets a redundant rule turn a value. The
+note of the majority idea was not found under that word in `notes/`,
+`design/`, `research/` or the earlier transcript.
+
+**Open**, being run: what the engine does today in each of these
+cases, and whether alternatives do combine a fact at a time.
