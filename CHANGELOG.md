@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A derived concept read with a field held to a value reads by that value
 
-[#966](https://github.com/dialog-db/dialog-db/issues/966).
+[#967](https://github.com/dialog-db/dialog-db/pull/967).
 
 A rule whose body reads several attributes of one entity, such as
 `item{title, price}` from `stock/title` and `stock/price`, was read
@@ -45,6 +45,58 @@ weigh the premises counted as balanced and merged.
 
 - Nothing stored changes, and nothing is rewritten. Replicas on either
   side of this change read and write the same data.
+### A claim whose key this replica cannot parse is passed over, and a merge reads a record's cell off its key
+
+[#962](https://github.com/dialog-db/dialog-db/pull/962).
+
+A claim of a value type this release does not know, which a newer
+release or another implementation can write, has a key that does not
+parse: the type byte says how long the value is, so nothing after it
+reads. A scan, a query, a subscription poll and the induction lag
+failed on such a claim, and through the lag every later commit of the
+branch did too. A merge failed on a retraction or replace record whose
+entity is not a URI. Each now proceeds as if the claim were absent, as
+it already did for a claim whose value does not read (#884), and none
+of them deletes or rewrites it.
+
+What this changes for you:
+
+- A scan (forward, reverse or owned), a query, a subscription poll, an
+  export, a stack's read of a layer's pointers and the induction lag
+  pass over a claim whose key does not parse, through
+  `dialog_corpus::pass_over`. A commit after pulling one lands, and the
+  lag advances past it.
+- `Fact::from_key_datum_with_value` and `tree::fetch_spilled` fail with
+  `DialogCorpusError::CorruptEntry`, not `InvalidKey`, on a stored key
+  that does not parse, so a caller that passes over `CorruptEntry`
+  passes over such a key too. A caller that matched `InvalidKey` from
+  them matches `CorruptEntry`.
+- A cardinality-one write to such a claim's cell still lands and leaves
+  it in place, and a read of the cell now answers the written claim.
+- A merge names the cell a retraction or replace record covers by the
+  entity and attribute bytes of the record's key, which are the bytes
+  the cell's claims are keyed by, instead of reading them as an entity
+  and an attribute. A record whose entity this release does not read is
+  carried, and retires the claims its writer named in that cell.
+  `merge::coverage_range` answers an `Option`: `None` for a key that
+  names no cell, whose record is carried and retires nothing.
+- A merge leaves in place a covered claim whose key does not parse: its
+  other orderings cannot be read off its key. Before, it removed the
+  claim's entity-ordered key and left the other two. New:
+  `merge::covered_keys`.
+- A rewrite of a tree under another value encoding (`tree::rekey::rekey`)
+  carries a key that does not parse as it is.
+
+Why: a replica must not fail, or stop committing, because another writer
+stored something it cannot read yet, and a newer release can add a value
+type.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten or removed, and no format moves. A claim
+  whose key does not parse stays in the tree as it was written, travels
+  with pulls and merges, and reads on a release that knows its type. An
+  older release still fails on it as before.
 
 ### The labelling that names a rule's variables is public
 
@@ -1093,7 +1145,9 @@ What this changes for you:
 - A claim whose value type this release does not know has a key that
   does not parse, so neither its stratum nor its other orderings can be
   read off it: a cardinality-one write to its cell lands and leaves it
-  in place, and a read of the cell still fails on it.
+  in place, and every read passes it over (see "A claim whose key this
+  replica cannot parse is passed over, and a merge reads a record's cell
+  off its key", above).
 - Every claim passed over goes through `dialog_corpus::pass_over`, which
   logs it (`tracing::warn`) and returns an `Unread` naming its key
   and why. No query or commit result reports them yet.

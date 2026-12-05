@@ -1235,9 +1235,19 @@ where
             // at the same key.
             let arriving = matches!(&change, Change::Add(_));
             if let State::Added(datum) = &entry.value {
-                let spilled = fetch_spilled(&raw_store, &archive, &entry.key)
-                    .await
-                    .map_err(|error| EvaluationError::Store(format!("spilled fetch: {error:?}")))?;
+                let spilled = match fetch_spilled(&raw_store, &archive, &entry.key).await {
+                    Ok(spilled) => spilled,
+                    // A claim whose key does not parse, such as one of a
+                    // value type this release does not know, changes no
+                    // answer.
+                    Err(dialog_corpus::DialogCorpusError::CorruptEntry(reason)) => {
+                        dialog_corpus::pass_over(Some(entry.key.as_ref()), reason);
+                        continue;
+                    }
+                    Err(error) => {
+                        return Err(EvaluationError::Store(format!("spilled fetch: {error:?}")));
+                    }
+                };
                 let fact = match Fact::from_key_datum_with_value(&entry.key, datum, spilled) {
                     Ok(fact) => fact,
                     // A claim this replica cannot read yet changes no answer.
