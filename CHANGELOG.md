@@ -45,6 +45,7 @@ weigh the premises counted as balanced and merged.
 
 - Nothing stored changes, and nothing is rewritten. Replicas on either
   side of this change read and write the same data.
+
 ### A claim whose key this replica cannot parse is passed over, and a merge reads a record's cell off its key
 
 [#962](https://github.com/dialog-db/dialog-db/pull/962).
