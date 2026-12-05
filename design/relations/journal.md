@@ -713,3 +713,40 @@ The compiler stores, for each view, what it reads its subject through,
 its members, and which of them a reader must give.
 
 **Decided.** Not decided.
+
+## 2026-12-04, Describing: a view is named `…-view`; choosing between media
+
+**Learned.** The maintainer:
+
+- "In rules we require that no parameter is required to find matches, I
+  think we do the same for queries / concepts but if we are not we
+  could do that". So a view has no member its reader must give; every
+  variable of a head is bound by its premises. The supervising
+  session's "a member no premise binds must be given by the reader" is
+  withdrawn. A reader may still constrain any member.
+- "I think B or C is the way to go", with the relation named "something
+  like `:todo/card-view`". The overload is dropped.
+- Which views are a concept's can be told apart by whether a view is
+  outermost or placed inside another.
+- "We also need some way to pick between :html and :tui views so we
+  could have both defined but then use one that is relevant for us".
+
+**Decided** (maintainer): no overload; a view's relation has a name of
+its own, by convention ending `-view`; every head variable is bound by
+premises, in a view as in a rule.
+
+**Proposed** by the supervising session for choosing a medium, an
+opinion: the medium is a member of the view's value.
+
+    (view (?item :todo/card-view {:html [:li …]}) premises…)
+    (view (?item :todo/card-view {:tui  [:row …]}) premises…)
+    (?item :todo/card-view {:html ?todo})
+
+A read matches the rows that have the members it names (decided
+earlier today), so a host that reads `:html` never sees a `:tui` view
+and nothing new is needed to choose. One of a kind is then one per
+name, medium and subject. B says the same the other way round, with
+the medium as the relation and the name as the key; the member form
+leaves room for other members beside the markup, such as one a parent
+sorts by. How the terminal work on `dialog-tui` chooses a view today
+was not read.
