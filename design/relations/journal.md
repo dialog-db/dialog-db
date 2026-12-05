@@ -917,3 +917,43 @@ one), and so whether this expansion is within what a macro can say.
 
 **Decided.** Not decided beyond the maintainer's direction: if a view
 can be a macro, it should be.
+
+## 2026-12-04, Describing: perhaps everything but a rule is a macro
+
+**Learned.** The maintainer, of the entry before: "cardinality one
+there is something you made up, maybe it also worth considering that
+concept itself is just macro for a rule". He had said in the earlier
+thread "Query is also a just a rule but just a terminal one"
+(2026-12-01).
+
+**Withdrawn.** `:cardinality :one` on a concept. Nobody decided it and
+no existing rule gives it; cardinality is said of a stored relation by
+its `claim`.
+
+**Proposed** by the supervising session, an opinion: one primitive,
+the rule, as today's notation has it, a head that is derived when bare
+and written when wrapped.
+
+| written | is |
+|---|---|
+| `(concept H P…)` | `(rule H P…)` |
+| `(assert H P…)` | `(rule (assert H) P…)` |
+| `(assert* [H1 H2] P…)` | `(rule (all (assert H1) (assert H2)) P…)` |
+| `(retract H P…)` | `(rule (retract H) P…)` |
+| `(view H P…)` | `(rule H′ P… (?markup = …))` |
+
+`all` takes a retraction beside an assertion, which settles how the
+builtin rule for commands revokes the invocation it performs without
+putting a `retract` inside something named `assert*`.
+
+What a macro cannot give by expanding to a rule is that a second view
+of one name and display replaces the first. The only mechanism already
+decided that could is a rule's `:name`: "names are unique" (maintainer,
+earlier today), with what a second rule of the same name does left
+unsaid. If it replaces the first, as a later definition of one
+signature does on the notation branch, then `view` expands to a rule
+named for its relation and display, and replacing is what naming
+does, for any rule.
+
+**Open.** What a second rule of the same `:name` does: replaces, or is
+refused.
