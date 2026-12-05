@@ -399,3 +399,89 @@ for each fact concluded, kind first, identity checked at commit and
 not at load.
 
 **Decided.** Not decided.
+
+## 2026-12-05, Designing: the write-up, its review, and what a name does
+
+**Written.** A guide chapter, `guide/src/definitions.md`, on the local
+branch `docs/guide-definitions` (`e4162aa3`, not pushed): Bob's list
+from text to stored facts and back, each listing marked run or
+proposed. An independent review of the design followed it.
+
+**Learned, run.**
+- On the notation branch `concept` is a macro that pastes its body.
+  Redefining `item` and writing the reader again left four rules of
+  one name, old and new both firing.
+- Reading one derived member requires the deriving body to match in
+  full: an item with no name is not an `item`.
+- The notation leaves `:control` out of the stored body, so a control
+  read and a read of every layer have one identity.
+- A negated read of several members of one entity is one premise and
+  works; a negated conjunction of separate reads cannot be said.
+- Pull does not check a rule body
+  (`rust/dialog-repository/src/rules/error.rs:187`); the check at load
+  is what makes a bad body inert and what keeps a body canonical.
+- Stored against deduced, on main `9459be00`, volatile provider, two
+  branches of one repository (not two replicas; equal-edition case not
+  run). For a fact of cardinality one the value whose evidence is from
+  the later commit wins; a deduced value's evidence is the newest fact
+  its rule's body read, and the commit installing the rule does not
+  count. In one commit the hash of the value decides. Neither stored
+  nor deduced has priority, so a stored value over a deduced one holds
+  only until the rule's inputs are written again. Cardinality many
+  reads the union. Retracting the stored fact leaves the deduced one;
+  removing the rule leaves the stored one. An inductive rule and a
+  subscription both react to a fact that holds only by deduction (this
+  refutes the supervising session's claim that triggers would miss
+  them). An attribute premise does not see a deduced value where a
+  concept read does. A read naming no layer sees every layer; session
+  layers stand past every committed edition and so always win.
+
+**Learned, argued and not run.** No source for a derived relation's
+attribute meets the decisions as they stood: name and labels put the
+name in every reader's identity; positions cross between alternatives;
+a body's hash cannot be shared by alternatives; a minted one does not
+meet across replicas. "A later view replaces the earlier" does not
+hold for stored rules never recompiled. Retracting a definition two
+authors share stops both (run earlier, evidence §1). Presentations
+that point at canonical positions move with any change of order.
+
+**The maintainer, 2026-12-05.**
+- A concept is addressed by hash; a source map holds the hash and the
+  name it had. A concept is not changed: a new one is defined and the
+  name moved. A use whose concept is no longer named shows as
+  `<name>#<hash segment>` and opens by hash, then history, then from
+  the inlined form.
+- "Alternatives are by head and I stand by it."
+- Inclination, pushback invited: a definition of the same name and
+  canonical head displaces the one there; under another name it is an
+  alternative; a definition goes when all its names are gone, "names
+  are like references in gc". Both choices need a way to be said.
+- Datalogs, Dedalus among them, do not split stored from derived
+  relations, and that should weigh in the decision.
+- Two ideas put for comment: cardinality as the signal of replace or
+  add; deductions as a layer whose lifetime is the tick.
+
+**Opinions of the supervising session, not decided.**
+- Liveness is derived, not enacted: a rule acts only if a live name
+  reaches it; moving a name writes no retraction. Names are the only
+  roots; a use is not one.
+- A head is identified by declared attributes, as a claim's `:the`,
+  and not by labels alone, or `todo{title,done}` and `item{name,done}`
+  are alternatives of each other.
+- Add or replace is said by the rule's own `:name`.
+- A head that changes strands its readers silently; a warning is owed.
+- Rule 4 of `design/relations/core.md` (stored or derived, never both)
+  goes: a relation is a relation, as in Dedalus. Withdrawn with it: a
+  `:derived` mark on a claim.
+- Cardinality decides replace or add for a fact, which the election
+  already does, and not for a definition: two rules of cardinality one
+  may cover different entities, and a head may mix cardinalities.
+- Deductions as a layer of their own, not `control:`, with a stated
+  precedence against stored facts and a way to read one side. The
+  measurement above is the case for it: today's order is by recency of
+  evidence, which no author can predict.
+
+**Open.** The maintainer's answer on roots and on what identifies a
+head. Precedence of stored against deduced. Whether a deduced layer
+can be addressed without materializing it. The written-tree option
+against the presentation, now that a concept use is one read.
