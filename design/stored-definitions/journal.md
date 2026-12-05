@@ -147,3 +147,40 @@ the three passes all five; a record of fixed members lowers to
 attributes and a keyed collection to the engine's collection, and the
 whole-record binding is the case that decides. Refuted if one lowering
 passes all five.
+
+## 2026-12-05, Designing: the evidence for the two questions
+
+**Learned.** [`evidence-2026-12-05.md`](evidence-2026-12-05.md).
+
+- The engine's rule already has a head of several attributes of one
+  subject, with its body evaluated once. So a form with one head, which
+  is what `assert`, `deduce`, `concept` and `view` are, can be one
+  stored rule and one entity with no change to the engine. Only a
+  form of several subjects, or one that asserts and retracts, cannot.
+- The supervising session's hypothesis for a grouping entity is
+  refuted: nothing beside a rule can stop it today.
+- No lowering of a record passes every criterion. An attribute a
+  member has the index and cannot be bound whole; one attribute with a
+  record value binds whole and has no index of its members. The
+  notation already uses the second for a query's rows.
+
+**Proposed** by the supervising session, on that evidence:
+
+1. A `do` of one subject, one polarity and one kind is one stored rule
+   with a head of several attributes. `:name` and the other keys are
+   facts of that one entity, and retracting it is one act. A `do` of
+   several subjects stays a rule for each subject until a rule's stored
+   body can hold several heads, which is a breaking change and its own
+   decision.
+2. A record is one attribute whose value is the record, which is what
+   a `claim` already says with its one `:the`. A keyed collection is
+   the engine's collection. An attribute a member is not a lowering at
+   all: it is what several claims are.
+
+Proposal 2 rests on a hypothesis not yet tested: that a read of a
+derived relation with a member held to a constant, `(?t :todo/card
+{:title "Milk"})`, carries the constant into the premises that derive
+it, so the missing index of members is not felt for a derived
+relation. Confirmed or refuted by the plan of such a read.
+
+**Decided.** Not decided.
