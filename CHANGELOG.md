@@ -14,6 +14,57 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule wakes on an attribute its premise reads directly
+
+[#968](https://github.com/dialog-db/dialog-db/pull/968), fixing [#965](https://github.com/dialog-db/dialog-db/issues/965).
+
+A premise that reads an attribute directly (an attribute read, not a
+concept premise) with a constant relation now files its rule under that
+relation, as a concept premise's fields do: an inductive rule gets a
+`dialog.rule/on` entry for it and a deductive rule a `dialog.rule/reads`
+entry. A commit that asserts or retracts the relation wakes an inductive
+rule reading it, under `when` or `unless`, and an inductive rule reading
+the conclusion of a deductive rule that reads it. Before, such a rule was
+stored and never woke on that relation. An inductive rule whose direct
+read names its relation by a variable is refused as it compiles.
+
+What this changes for you:
+
+- An inductive rule with a direct read whose relation is a variable, or a
+  constant that is no relation (a string), no longer compiles: it fails
+  with the new `TypeError::UnnamedRelation { premise }`, which names the
+  premise. It could never wake on what that read reads. A body holding
+  one, written as a plain fact, is refused at commit with
+  `CommitError::InvalidRule` and an `ill-typed` reason. Before, a free
+  variable relation failed the install commit with `Commit-time
+  induction failed: rule body: Empty selector`.
+- A deductive rule may still read a relation through a variable; that
+  read has no `dialog.rule/reads` entry, so a write to the relation it
+  binds does not wake an inductive rule reading its conclusion.
+- A commit touching a relation an inductive rule reads directly
+  evaluates that rule in full rather than seeded by the commit's rows.
+- New in `dialog-query`: `rule::statement::direct_reach`.
+
+Why: a rule that is stored and silently never fires on one of its
+premises looks installed and is not; and a refusal should say which
+premise it refuses and why.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and no format or identity moves: an older
+  release reads what this one writes. The entries are written when a
+  rule is asserted and never recomputed, and `Branch::upgrade_rules`
+  leaves a current-format body as it is. A rule an earlier release
+  stored with a constant direct read therefore still has no entry for
+  that relation after the upgrade, and still does not wake on it. To fix
+  one, assert the rule again: its identity is the same, the commit
+  writes the missing entries and evaluates the rule in full once, and
+  from then on it wakes on the relation.
+- An inductive rule an earlier release stored with a direct read through
+  a variable relation (possible when another premise bound it) reads as
+  `ill-typed` here, is not evaluated, and is answered under
+  `dialog.rule/error`. Before, it fired on its other premises only.
+
 ### A leaf holding a key that does not parse is stored with its keys whole
 
 [#970](https://github.com/dialog-db/dialog-db/pull/970).
@@ -3079,7 +3130,6 @@ and names the rule.
   in its own cycle stays installed and is evaluated again once the cycle
   it closed is gone. Replicas on releases either side of this one can
   answer a query over such a cycle differently.
-
 
 ## 0.5.0 (2026-11-19)
 

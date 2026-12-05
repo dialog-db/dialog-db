@@ -52,6 +52,10 @@
 //! - A retraction touches its attribute as an assertion does, so what
 //!   is derived from it is derived-touched alike.
 //!
+//! A candidate with a premise reading a touched attribute directly (an
+//! attribute read, not a concept premise) is evaluated in full too: a
+//! seed binds rows into concept premises only.
+//!
 //! A narrower test, firing in full only when a rule can derive for an
 //! entity other than the one its touched premises read, is not sound:
 //! the second and third cases above derive at the entity read and are
@@ -393,13 +397,20 @@ where
             // cost follows the delta's join fan-out rather than
             // relation size. The full-body fallback covers what a
             // seed cannot express: enabling by removal (`unless` over
-            // a retracted or superseded fact) and premises that
-            // changed derivedly through the deductive closure.
-            let (positive, unless) = premise_reach(&rule);
+            // a retracted or superseded fact), premises that changed
+            // derivedly through the deductive closure, and a touched
+            // relation a premise reads directly, which a seed binds
+            // into no premise.
+            let PremiseReach {
+                positive,
+                unless,
+                direct,
+            } = premise_reach(&rule);
             let full = installed.contains(&entity)
                 || expanded
                     .iter()
                     .any(|a| positive.iter().chain(unless.iter()).any(|p| p.overlaps(a)))
+                || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
                 || retract_attrs
                     .iter()
                     .any(|a| unless.iter().any(|u| u.covers(a)))
@@ -1257,25 +1268,51 @@ async fn fire<'a>(
     .await
 }
 
-/// The reach of a rule's concept premises, split by polarity:
-/// positive premises (seedable by an assert/replace row) and `unless`
-/// premises (only enabled by removal — never seedable).
-fn premise_reach(rule: &InductiveRule) -> (BTreeSet<Reach>, BTreeSet<Reach>) {
+/// The reach of a rule's premises, split three ways: positive concept
+/// premises (seedable by an assert/replace row), `unless` premises
+/// (only enabled by removal, never seedable), and positive premises
+/// that read an attribute directly, which a seed does not bind: a
+/// round touching one evaluates the rule in full. A direct read under
+/// `unless` is an `unless` premise like any other.
+fn premise_reach(rule: &InductiveRule) -> PremiseReach {
     use dialog_query::Negation;
+    use dialog_query::rule::statement::direct_reach;
 
-    let mut positive = BTreeSet::new();
-    let mut unless = BTreeSet::new();
+    let mut reach = PremiseReach::default();
     for premise in &rule.analysis().premises {
-        let (target, query) = match premise {
-            Premise::Assert(Proposition::Concept(query)) => (&mut positive, query),
-            Premise::Unless(Negation(Proposition::Concept(query))) => (&mut unless, query),
-            _ => continue,
+        let (proposition, negated) = match premise {
+            Premise::Assert(proposition) => (proposition, false),
+            Premise::Unless(Negation(proposition)) => (proposition, true),
         };
-        for (_, field) in query.predicate.with().iter() {
-            target.insert(Reach::of(field.descriptor().the()));
+        if let Proposition::Concept(query) = proposition {
+            let target = if negated {
+                &mut reach.unless
+            } else {
+                &mut reach.positive
+            };
+            for (_, field) in query.predicate.with().iter() {
+                target.insert(Reach::of(field.descriptor().the()));
+            }
+        } else if let Some(read) = direct_reach(proposition) {
+            if negated {
+                reach.unless.insert(read);
+            } else {
+                reach.direct.insert(read);
+            }
         }
     }
-    (positive, unless)
+    reach
+}
+
+/// What a rule's premises read, as [`premise_reach`] splits it.
+#[derive(Default)]
+struct PremiseReach {
+    /// What positive concept premises read.
+    positive: BTreeSet<Reach>,
+    /// What `unless` premises read, through a concept or directly.
+    unless: BTreeSet<Reach>,
+    /// What positive premises reading an attribute directly read.
+    direct: BTreeSet<Reach>,
 }
 
 /// Delta-restricted firing: bind stimulus rows into every positive
@@ -2174,6 +2211,9 @@ mod retract_assert_tests;
 
 #[cfg(test)]
 mod derived_premise_tests;
+
+#[cfg(test)]
+mod attribute_read_tests;
 
 #[cfg(test)]
 mod tests {

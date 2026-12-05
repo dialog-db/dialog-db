@@ -315,6 +315,21 @@ pub enum TypeError {
         formula: String,
     },
 
+    /// An inductive rule has a premise that reads an attribute directly
+    /// through a relation that is not a constant relation: a variable,
+    /// or a constant of another type. A commit wakes an inductive rule
+    /// by the relations its premises read, which are written down when
+    /// the rule is installed, and such a read names none, so a write it
+    /// would match could never wake the rule.
+    #[error(
+        "An inductive rule cannot read {premise}: the relation a premise reads directly must \
+         be a constant, so that a write to it can wake the rule"
+    )]
+    UnnamedRelation {
+        /// The premise, as it is displayed.
+        premise: String,
+    },
+
     /// A premise query selects a variable none of its premises binds.
     #[error("The premise query selects \"{variable}\", which none of its premises binds")]
     UnselectedVariable {
