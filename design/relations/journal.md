@@ -977,3 +977,21 @@ unverified; a worker is checking each assumption by running it.
 
 **Decided** (maintainer): there is one core form and the others are
 macros over it; `claim` is a base form. Not decided: which shape.
+
+## 2026-12-04, Describing: the core form runs today, with vectors
+
+**Learned**, by a worker running it on `feat/notation-poc` (`core.md`,
+"What running it showed"): `do` and the forms over it can be defined
+now as rules about syntax over the existing `rule`, with no change to
+Rust, if the collections are vectors and each combination of keys has
+its own definition. Sets parse and cannot be matched or built by a
+rule about syntax; a two-member set pattern binds both variables to
+the first member and says nothing, which is a defect to report. No
+formula tests whether a part is a keyword, so only attributes named in
+a pattern can be moved from after a head. `*` is not allowed in a
+name. A rule has one head: asserting and retracting in one rule is
+refused today.
+
+**Withdrawn.** The supervising session's statement earlier today that
+the branch can assert and retract in one rule with `(all …)`. It had
+read the test of the refusal as a test of the feature.

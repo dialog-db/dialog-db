@@ -139,3 +139,85 @@ As written here `concept` and `deduce` are one form under two words.
    collects and is read by nothing but a `select` or another query, and
    a concept does neither. One `deduce` for both leaves that rule to be
    stated.
+
+## What running it showed
+
+A worker ran each assumption on `feat/notation-poc` at `7aea9d73`, in
+scratch tests that are not committed (`rust/dialog-notation/tests/
+scratch_macros.rs` in its worktree; `cargo test -p dialog-notation
+--test scratch_macros -- --nocapture --test-threads=1`). This replaces
+every "unverified" above.
+
+**The core form can be had today with no change to Rust**, as rules
+about syntax over the existing `rule`, in the shape with a key a kind
+and with vectors for sets. A document with two concepts, a command, a
+form asserting two facts on the command, a derived relation and three
+selects installed with no diagnostics and answered as meant. The rules
+as run:
+
+    (rule (syntax (all ... (assert ?a))) (expand (asserting [... ?a])))
+    (rule (syntax (all ... (retract ?r))) (expand (retracting [... ?r])))
+    (rule (syntax (all ... ?d)) (expand (deducing [... ?d])))
+    (rule (syntax (all (all ... (assert ?a)) (all ... (retract ?r))))
+      (expand (asserting-retracting [... ?a] [... ?r])))
+
+    (rule (syntax (rule (asserting [... ?a]) ... ?w))
+      (expand (do assert: [... ?a] when: [... ?w])))
+    (rule (syntax (rule (retracting [... ?r]) ... ?w))
+      (expand (do retract: [... ?r] when: [... ?w])))
+    (rule (syntax (rule (deducing [... ?d]) ... ?w))
+      (expand (do deduce: [... ?d] when: [... ?w])))
+    (rule (syntax (rule (asserting-retracting [... ?a] [... ?r]) ... ?w))
+      (expand (do assert: [... ?a] retract: [... ?r] when: [... ?w])))
+
+    (rule (syntax (do assert: [... ?h] when: [... ?p]))
+      (expand (asserts [... ?h] ... ?p)))
+    (rule (syntax (do retract: [... ?h] when: [... ?p]))
+      (expand (retracts [... ?h] ... ?p)))
+    (rule (syntax (do deduce: [?h] when: [... ?p]))
+      (expand (deduce ?h ... ?p)))
+    (rule (syntax (do deduce: [... ?h] when: [... ?p]))
+      (expand (deduces [... ?h] ... ?p)))
+
+`(do {:assert […] :when […]})` and `(do assert: […] when: […])` are the
+same tree to the parser, with the keys in any order.
+
+| assumed | found |
+|---|---|
+| `... ?ps` matches no parts as well as some | It does. `?first ... ?more` needs one. |
+| a template places a rest inside a set | No. `#{a b}` parses, as a map whose keys are all the empty name, and a rule about syntax can neither take one apart nor build one. A pattern `#{?p ?q}` matches and binds both variables to the first member, losing the second with no diagnostic. Vectors work in both directions. |
+| a starred form takes heads off one at a time | Not needed: `(all ... (assert ?a))` wraps each member of a rest. |
+| a pattern can tell a keyword from a premise | No formula tests what a part is. A keyword written out in the pattern, `(m ?h :name ?n ... ?p)`, is matched, and a rule can peel one such pair a step. So the runtime's own attributes can be peeled, each by its own rule; a library's cannot. |
+| a key may be left out of the map | Only by a definition for each combination of keys. |
+| a template's own variable is fresh at each place | It is. |
+
+Three more things it met:
+
+- A name may not hold `*`: `assert*` is refused as a macro's name
+  today. `assert`, `retract`, `rule` and `concept` are the notation's
+  own words and cannot be defined again.
+- A rule has one head. A head written `(all (assert a) (retract b))`
+  is refused, "a rule has one head, so write a rule for each"; the
+  crate's test of it is a test of the refusal. A macro that expands to
+  `(all …)` in a head's place is taken, and becomes a rule for each.
+  So a `do` that asserts and retracts is two rules over the same
+  premises today. Whether both land in one commit was not tested.
+- Only the first `...` in a run of a template splices, which is why
+  the mixed case nests `(all (all …) (all …))`.
+
+The supervising session had written on 2026-12-04 that the branch has
+`(rule (all (assert A) (retract B)) …)` for doing both in one rule.
+That was a misreading of the refusal's test, and is withdrawn.
+
+## What the macro system would need for the forms as proposed
+
+1. Set patterns and templates that take and build `#{... ?r}`, or the
+   core form written with vectors.
+2. A key left out of a map pattern, with nothing in its place. The
+   shape with one effect set needs less of this: `:effect` and `:when`
+   are two keys, where a key a kind is four and their combinations.
+   Not run in that shape.
+3. A test of what a part is (keyword, application, vector), for a
+   library's attributes after a head.
+4. `*` in a name.
+5. More than one `...` in a run of a template.
