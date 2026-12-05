@@ -995,3 +995,20 @@ refused today.
 **Withdrawn.** The supervising session's statement earlier today that
 the branch can assert and retract in one rule with `(all …)`. It had
 read the test of the refusal as a test of the feature.
+
+## 2026-12-04, Building: closing the macro system's gaps
+
+**Decided** (maintainer): "We need sets." And: work on closing the
+gaps `core.md` lists.
+
+**Started.** A worker on branch `feat/notation-core-form`, from
+`feat/notation-poc` at `7aea9d73`, in `dialog-notation` only: sets as
+patterns and templates, unordered for matching, signature and hash; a
+key left out of a map pattern, and the remaining keys carried through;
+a test of what a part is; `*` at the end of a name; more than one
+`...` in a run of a template. Then `do` and the forms over it defined
+by rules about syntax in a test, in both shapes, and a test of whether
+an assertion and a retraction of one match land in one commit. It is
+to stop and report if anything touches what a replica stores or
+another crate. No pull request until the supervising session has
+reviewed it.
