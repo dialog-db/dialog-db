@@ -1,4 +1,5 @@
 use super::Plan;
+use crate::attribute::The;
 use crate::attribute::query::DynamicAttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::ConceptQuery;
@@ -287,6 +288,21 @@ impl Conjunction {
             })
         });
         if !optional.is_empty() && pinned {
+            return false;
+        }
+
+        // A concept read has no range to estimate before it runs: a rule
+        // may derive its rows. One whose value the row pins is read by
+        // that value and admits the entities that hold it, where a merge
+        // would read every other input up to them in entity order. So the
+        // fold drives from it and looks the others up by entity, as a
+        // pinned scan does. Without an estimate this is decided by the
+        // pin alone, as an optional field's is above.
+        let relation_pinned = self.steps.iter().any(|step| match step {
+            Plan::Concept(_, query) => MergeInput::relation_pinned(query, base),
+            _ => false,
+        });
+        if relation_pinned {
             return false;
         }
 
@@ -601,6 +617,18 @@ impl MergeInput {
             .map(str::to_string)
     }
 
+    /// Whether `row` pins what an attribute concept read reads: its value,
+    /// or a collection's key, is a constant or a variable the row binds.
+    fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
+        let Some((name, _)) = query.predicate.attribute_field() else {
+            return false;
+        };
+        [name.to_string(), The::key_operand(name)]
+            .iter()
+            .filter_map(|operand| query.terms.get(operand))
+            .any(|term| row.contains(term))
+    }
+
     /// What this input reads given a row's bindings, for a stored scan;
     /// a relation resolves nothing ahead of evaluation.
     fn resolved_selector(&self, row: &Match) -> Option<Selector<Constrained>> {
@@ -732,6 +760,54 @@ mod tests {
             "with the name value pinned the name scan is selective and should fold"
         );
 
+        Ok(())
+    }
+
+    /// Two attribute concept reads over one entity merge when nothing pins
+    /// them, and fold when the row pins the value of one: a concept read
+    /// has no range to estimate, so a pinned one must not count as
+    /// balanced against the other (#966).
+    #[dialog_common::test]
+    async fn it_folds_concept_reads_when_one_is_pinned() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        let read = |the: &str, field: &str| -> anyhow::Result<Premise> {
+            let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+                "with": { field: { "the": the } }
+            }))?;
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert(field.into(), Term::var(field));
+            Ok(Premise::Assert(Proposition::Concept(ConceptQuery {
+                terms,
+                predicate,
+            })))
+        };
+        let plan = Planner::from(vec![
+            read("stock/title", "title")?,
+            read("stock/price", "price")?,
+        ])
+        .plan(&Environment::new())?;
+        assert!(
+            plan.steps
+                .iter()
+                .all(|step| matches!(step, Plan::Concept(..)))
+        );
+        assert_eq!(plan.merge_variable().as_deref(), Some("this"));
+
+        assert!(
+            plan.scans_balanced_for(&Match::new(), &env).await,
+            "nothing pinned: the reads merge on the entity"
+        );
+        let mut pinned = Match::new();
+        pinned.bind(&Term::<Any>::var("title"), Value::String("Milk".into()))?;
+        assert!(
+            !plan.scans_balanced_for(&pinned, &env).await,
+            "the title pinned: the fold drives from it"
+        );
         Ok(())
     }
 
