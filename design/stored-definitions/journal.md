@@ -324,3 +324,34 @@ not on a set. So with the type inlined nothing across rules is left to
 check for types. Not checked: what a reader at one type sees of rows
 derived at another, and two rules giving one relation different
 cardinalities.
+
+## 2026-12-05, Designing: decomposed to typed fact reads and writes
+
+**Decided** by the maintainer. To the supervising session's reading,
+"inline everything means decompose down to typed fact reads and
+writes, and remember which concept each read came from for display":
+"Precisely this." And before it: alternatives need nothing of their
+own, since an alternative only causes facts to be there to read.
+
+So a stored definition holds typed reads and writes of relations and
+nothing that refers to another definition; the presentation records
+which concept a group of reads came from.
+
+**Learned.** [`evidence-load-cost.md`](evidence-load-cost.md). A cold
+query spends about half its time on rules the engine builds from each
+stored body: heads split an attribute, covering rules onto the
+attribute, implicit rules. 63% of hydrating one body recomputes the
+canonical spelling and identity the bytes already are. An inductive
+body pays for a failed deductive decode first.
+
+**Hypothesis** (supervising session): the rules the engine builds at
+load are the decomposition the maintainer has just decided on, done
+at every load. If so, storing the decomposed form does it once at
+compile. Confirmed or refuted by reading what head splitting,
+covering and implicit rules produce, and by the cold query's time
+with them stored. It sits against this session's earlier proposal
+that a `do` of one subject is one rule with a wide head; which of the
+two the stored form should be is open until that is read.
+
+**Open**, carried: whether alternatives describing one entity combine
+a fact at a time or a row at a time.
