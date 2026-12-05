@@ -485,3 +485,64 @@ that point at canonical positions move with any change of order.
 head. Precedence of stored against deduced. Whether a deduced layer
 can be addressed without materializing it. The written-tree option
 against the presentation, now that a concept use is one read.
+
+## 2026-12-05, Designing: one axis of layers, and what a retraction is
+
+**The maintainer.**
+- A layer for deductions, which a `claim` can name, so that a read
+  chooses whether it reads deduced relations; a fixed layer is part of
+  the relation's identifier, so a concept decomposes to a claim in
+  that layer and is distinct from a stored claim of the same name.
+- Asked whether one kind of rule, asserting and retracting into some
+  layer, replaces deductive and inductive rules; and whether verbs for
+  when a fact lands, beside layers for how long it lives, would serve
+  better. On the layer alone deciding: "I think I'm maybe buying it."
+- A retraction of a deduced fact can be defined. Two framings: it
+  retracts and deduction concludes it again, so it has no effect; or,
+  after propagator networks, a retraction asks "what if this was not
+  true".
+- Wants things reconciled "so no disagreements can occur".
+
+**Opinions of the supervising session, not decided.**
+- One axis. Landing now implies living while the match holds, so when
+  and how long are not independent; a grid of verbs by layers has four
+  cells of nine that mean something. The layer of the relation written
+  says what a write means: deduction (holds while matched), control
+  (one round), session and primary (written, kept).
+- The stored effect carries no verb, only a fact or a retraction of
+  one; `deduce`, `concept` and `view` are written forms that make the
+  claim and the rule together.
+- Retracting a deduced relation in a stored rule: the first framing,
+  with a warning at install. What-if is a session layer's work, not a
+  stored rule's.
+- This revises "two core forms": one written form; the stored form
+  names the layers it writes first.
+- From memory, not re-read: Bloom's collection kinds and merge
+  operators; Dedalus; truth maintenance in "The Art of the
+  Propagator", which retracts premises and not conclusions.
+
+**Learned, run** on main `9459be00`, volatile provider
+(`scratch_whatif_tests.rs`, uncommitted).
+- A retraction in a session layer masks the primary fact for a read
+  through the stack, cardinality one and many, and what a rule deduces
+  from it goes too. The branch read is unchanged. "What if this stored
+  fact were not true" works today. The mask applies even to a read
+  restricted to `memory:`.
+- An assertion in a session layer is deduced from through the stack;
+  nothing is stored.
+- Retracting a fact that holds only by deduction returns `Ok`. On the
+  branch nothing is written. In a session layer a tombstone is stored
+  and the deduced fact is still read: a mask does not reach a deduced
+  row. Not run: whether that tombstone later hides a stored fact of
+  the same value.
+- A deduced row keeps the body facts it cites, under internal names,
+  and not the rule; a caller gets only standings. Nested derivations
+  flatten to one list.
+- A deduced row carries no layer. A read restricted to `memory:` or
+  to `session:` returns it all the same, and `in: ?where` is left
+  unbound for it.
+
+**Follows.** A deduction layer is new work in the rule read path, not
+a tag the engine already honours: the layer is a field of an attribute
+scan only (`attribute/query/all.rs:71`). "Why does this hold" needs
+the cited claims public, the rule at each step, and the tree kept.
