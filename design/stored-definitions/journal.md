@@ -312,3 +312,15 @@ missing something."
   rule set: two definitions disagreeing on a relation's type.
 
 **Decided.** Not decided.
+
+**Corrected**, same day. The last point of the entry above is wrong.
+The maintainer asked how two definitions can disagree on a relation's
+type and whether they are not then different rules. They are: two
+rules deriving one relation at two types are two rules, each
+consistent in itself. `ill-typed` in the engine is a verdict on one
+rule, its head against what its own body infers
+(`rust/dialog-query/src/rule/analyzer.rs`, `head_mismatch`; read), and
+not on a set. So with the type inlined nothing across rules is left to
+check for types. Not checked: what a reader at one type sees of rows
+derived at another, and two rules giving one relation different
+cardinalities.
