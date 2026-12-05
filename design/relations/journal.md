@@ -798,3 +798,34 @@ A read of a view that does not name `:display` is refused. The host
 reads with the display it has a renderer for.
 
 **Withdrawn.** The medium as a member key (`{:html …}` and `{:tui …}`).
+
+## 2026-12-04, Describing: a view's value is a collection keyed by display
+
+**Learned.** The maintainer: `{:html ?markup}` and `{:display :html
+:is ?markup}` "both overload but slightly differently", and the
+difference the supervising session drew between them does not matter.
+What matters is what is unique. If a later definition of a view
+replaces an earlier, there is an HTML view or a terminal one and not
+both. If both remain, either spelling works, and it must still be said
+what happens to two views of one name and display. "In tonk later was
+addressed via named collection relation where name was unique and that
+is roughly what {:html ?markup} attempted to mimic".
+
+So his `{:html ?markup}` was never a record with a member named
+`:html`. It is an entry of a keyed collection: the display is the key
+and the markup the value.
+
+**Proposed** by the supervising session, following that: a view's
+value is a keyed collection `{keyword markup}`, one value per key.
+This is the rule decided earlier today for `{position entity}` with
+`:cardinality :one`, not a new one. A subject then has, under one view
+name, one markup per display. Definitions for different displays both
+stand. A second definition for the same name and display replaces the
+first, for the subjects both answer. A container passes the display
+through as a variable key, `{?display ?markup}`.
+
+**Withdrawn.** The supervising session's claim that the `:display`
+constant was not an overload while the member key was.
+
+**Open.** What "later" means for two definitions, since definitions
+are not ordered by time as assertions are.
