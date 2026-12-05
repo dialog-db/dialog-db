@@ -321,6 +321,24 @@ fn it_makes_one_entity_of_a_map_of_variable_keys_in_either_order() -> Result<()>
     Ok(())
 }
 
+/// A set says the same in any order: two spellings that write its
+/// members the other way are one entity, and a set of other members is
+/// another. The members are kept in the order of their encoding, as a
+/// stored set's are, so a set's entity is what it was before a rule
+/// about syntax could take a set apart.
+#[dialog_common::test]
+fn it_makes_one_entity_of_a_set_in_either_order() -> Result<()> {
+    let one = r#"(query (tagged ?t is: ?s)
+        (todo ?t tags: ?s)
+        (is ?s #{"home" "errand"}))"#;
+    let other = r#"(query (tagged ?t is: ?s)
+        (todo ?t tags: ?s)
+        (is ?s #{"errand" "home"}))"#;
+    assert_eq!(entity(one)?, entity(other)?);
+    assert_ne!(entity(one)?, entity(&one.replace("home", "work"))?);
+    Ok(())
+}
+
 /// A query whose body ties a head parameter to a constant through an
 /// equality, directly or through a chain of the body's own variables, is
 /// the query that writes the constant in its head: one entity (the

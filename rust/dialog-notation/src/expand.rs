@@ -107,6 +107,25 @@ pub const ONCE: &str = "once";
 /// The words that make a rule's head a write or an answer.
 const HEAD_WORDS: [&str; 3] = ["assert", "retract", "report"];
 
+/// The formulas a rule about syntax tests what a part is with, beside
+/// `(expand …)`: `(:keyword ?k)` and the rest ([`is_shaped`]).
+const SHAPES: [&str; 6] = ["keyword", "application", "vector", "set", "map", "variable"];
+
+/// Whether `part` is what `kind`, one of [`SHAPES`], says: a label
+/// (`:name`), an application, a vector (`[…]`), a set (`#{…}`), a map
+/// that is no set (`{…}`), or a variable.
+fn is_shaped(kind: &str, part: &Syntax) -> bool {
+    match kind {
+        "keyword" => part.as_label().is_some(),
+        "application" => matches!(part, Syntax::Application(..)),
+        "vector" => matches!(part, Syntax::Tuple(_)),
+        "set" => crate::select::is_set(part),
+        "map" => matches!(part, Syntax::Map(_)) && !crate::select::is_set(part),
+        "variable" => matches!(part, Syntax::Variable(_)),
+        _ => false,
+    }
+}
+
 /// How many times one form may be rewritten on its way to the primitive forms,
 /// counted along the path from the top-level form. The prelude and every
 /// test of the crate rewrite a form at most twice; one rewritten 32
@@ -2752,11 +2771,17 @@ impl Expander {
         // of the notation's own, the prelude's own are its, nor a name
         // spelled as no stored name is. A concept or a command is said as
         // one.
+        // A macro, which nothing stores, may end its name with one `*`,
+        // `assert*`: the word it is a variant of. A concept or a command
+        // is stored under its name, and may not.
+        let spelled = |name: &str| match (shaped, name.strip_suffix('*')) {
+            (false, Some(stem)) => !stem.ends_with('*') && syntax::unspelled(stem).is_none(),
+            _ => syntax::unspelled(name).is_none(),
+        };
         if let Some(name) = pattern.applies()
             && self.prelude_read
             && (syntax::FORMS.contains(&name)
-                || syntax::named(name) == syntax::Named::Declarable
-                    && syntax::unspelled(name).is_some())
+                || syntax::named(name) == syntax::Named::Declarable && !spelled(name))
         {
             let what = match (shaped, items(&pattern).is_empty()) {
                 (true, true) => "command",
@@ -3078,6 +3103,11 @@ impl Expander {
     /// or reads what this walker knows: the names syntax is defined for,
     /// `(dialog.name _ is: ?name)`, and the domains installed rules
     /// read, `(dialog.rule _ on: ?domain)`.
+    ///
+    /// Or it says what a part is ([`is_shaped`]): `(:keyword ?k)`, a label
+    /// such as `:name`; `(:application ?a)`; `(:vector ?v)`, `[…]`;
+    /// `(:set ?s)`, `#{…}`; `(:map ?m)`, `{…}` that is no set; and
+    /// `(:variable ?x)`, a variable the form being expanded writes.
     fn holds(&self, premise: &Syntax, bindings: Bindings) -> Option<Bindings> {
         let value = |term: &Syntax| match term {
             Syntax::Variable(name) => match bindings.get(name) {
@@ -3132,6 +3162,9 @@ impl Expander {
                 .then_some(bindings.clone()),
             (Some("name"), _) => {
                 (Kind::of(&name(subject?)?) == Kind::Name).then_some(bindings.clone())
+            }
+            (Some(kind), _) if SHAPES.contains(&kind) => {
+                is_shaped(kind, &value(subject?)?).then_some(bindings.clone())
             }
             (None, Syntax::Reference(relation)) if relation == "dialog.name" => self
                 .names
@@ -5964,5 +5997,120 @@ mod tests {
                 .to_string()
                 .starts_with("(rule (report (xyz.t ?x")
         );
+    }
+
+    /// A rule about syntax may test what a part is beside `(expand …)`:
+    /// a keyword, an application, a vector, a set, a map or a variable.
+    /// A part that is none of what a definition asks is taken by none.
+    #[test]
+    fn it_tells_what_a_part_is() {
+        let setup = SHAPES
+            .iter()
+            .map(|kind| {
+                format!(
+                    "(rule (syntax (xyz.kind ?x {kind}: true)) (expand (what ?x ?p)) (:{kind} ?p))"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for (part, kind) in [
+            (":name", "keyword"),
+            ("(f 1)", "application"),
+            ("[1 2]", "vector"),
+            ("#{1 2}", "set"),
+            ("#{}", "set"),
+            ("{:k 1}", "map"),
+            ("?v", "variable"),
+        ] {
+            let rules = expanded(&setup, &format!("(rule (xyz.out ?a) (what ?a {part}))"))
+                .unwrap_or_else(|error| panic!("{part}: {error}"));
+            assert!(rules[0].contains(&format!("{kind}: ")), "{part}: {rules:?}");
+        }
+        // A name is none of them, and a keyword is not a name.
+        let refused = expanded(&setup, "(rule (xyz.out ?a) (what ?a doc))");
+        assert!(
+            matches!(&refused, Err(Error::Unknown(what)) if what == "(what ?a doc)"),
+            "{refused:?}"
+        );
+        let refused = expanded(
+            "(rule (syntax (xyz.kind ?x name: true)) (expand (what ?x ?p)) (:name ?p))",
+            "(rule (xyz.out ?a) (what ?a :doc))",
+        );
+        assert!(
+            matches!(&refused, Err(Error::Unknown(what)) if what == "(what ?a :doc)"),
+            "{refused:?}"
+        );
+    }
+
+    /// With a test of what a part is, a rule about syntax peels the
+    /// `?k ?v` pairs written after a head, whatever the keyword, into a
+    /// map, one pair a step, and stops at the first part that is no
+    /// keyword.
+    #[test]
+    fn it_peels_keyword_pairs_one_a_step() {
+        let setup = "
+            (rule (syntax (peel ?h {?k ?v ... ?said} ... ?rest))
+              (expand (peel ?h {... ?said} ?k ?v ... ?rest))
+              (:keyword ?k))
+            (rule (syntax (all (xyz.meta ?h about: {... ?said}) ?p ... ?rest))
+              (expand (peel ?h {... ?said} ?p ... ?rest))
+              (:application ?p))";
+        let rules = expanded(
+            setup,
+            r#"(rule (xyz.out ?a) (peel ?a {} :name :x :doc "d" (xyz.seen ?a at: 1)))"#,
+        )
+        .unwrap();
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert!(
+            rules[0].contains(r#"about: {:doc "d" :name :x}"#)
+                || rules[0].contains(r#"about: {:name :x :doc "d"}"#),
+            "{rules:?}"
+        );
+        assert!(rules[0].contains("(xyz.seen ?a at:"), "{rules:?}");
+    }
+
+    /// A macro's name may end with one `*`, `assert*`, the word it is a
+    /// variant of, and the notation's own word keeps its meaning. A
+    /// concept or a command is stored under its name and may not, nor
+    /// may a name say `*` anywhere else or twice.
+    #[test]
+    fn it_takes_a_macro_name_ending_with_a_star() {
+        let starred = "(rule (syntax (rule (assert ?h) ... ?p)) (expand (assert* ?h ... ?p)))";
+        assert_eq!(
+            expanded(starred, "(assert* (xyz.a ?x v: 1) (xyz.b ?x w: 1))").unwrap(),
+            vec!["(rule (assert (xyz.a ?x v: 1)) (xyz.b ?x w: 1))"]
+        );
+        assert_eq!(
+            expanded(starred, "(assert (xyz.a x:1 v: 1))").unwrap(),
+            expanded("", "(assert (xyz.a x:1 v: 1))").unwrap()
+        );
+        for (text, name, what) in [
+            (
+                "(rule (syntax (select ?h)) (expand (ask** ?h)))",
+                "ask**",
+                "macro",
+            ),
+            (
+                "(rule (syntax (select ?h)) (expand (a*sk ?h)))",
+                "a*sk",
+                "macro",
+            ),
+            (
+                "(concept (todo* ?t title: ?x) (xyz.todo/title of: ?t is: ?x as: :text cardinality: :one))",
+                "todo*",
+                "concept",
+            ),
+        ] {
+            assert!(
+                matches!(
+                    expanded("", text),
+                    Err(Error::Refused(why))
+                        if why.contains(&format!("declares a {what} named `{name}`"))
+                            && why.contains("spelled as no stored name is")
+                ),
+                "{text}: {:?}",
+                expanded("", text)
+            );
+        }
     }
 }

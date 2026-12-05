@@ -14,6 +14,50 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule about syntax takes sets apart and builds them, matches a key left out, and tests what a part is
+
+The maintainer's decision of 2026-12-04 ("We need sets"), so that the
+core form `(do {:effect #{…} :when #{…} …})` and the forms over it,
+`assert*`, `retract*`, `deduce` and `deduce*`, can be defined by rules
+about syntax over the primitive `rule` (`rust/dialog-notation/tests/core_form.rs`).
+
+What this changes for you:
+
+- A set in a pattern matches a set: each member pattern takes a member
+  of its own, in any order, and `#{... ?r}` takes every member, none
+  included. `#{?p ?q}` used to bind both variables to the first member
+  and lose the second without saying so; it now binds two members.
+- A set in a template is filled as a run, `#{?a ... ?r}`, and is the set
+  of what it is filled with, each member once, in the order of the
+  members' encoding, which is the order a stored set is kept in.
+- A key a map leaves out, or a named part a call leaves out, matches a
+  set or a vector that is a rest alone, `:when #{... ?w}` or
+  `:when [... ?w]`, as the empty one. One definition covers
+  `(do {:effect …})` and `(do {:effect … :when …})`.
+- `... ?rest` among a map's entries takes the entries the pattern does
+  not name, and a template's map or call is given them back. A pattern
+  written as a call of one struct, `(do {:effect ?e ... ?rest})`,
+  matches the call the reader makes of `(do {:effect … :when …})`, and
+  a template that fills a call of one struct of field names makes that
+  call. A key a template fills with a keyword, `{?k ?v}`, is the key the
+  keyword is written as.
+- A template's run may splice more than one rest:
+  `(all ... (assert ?a) ... (retract ?r))`.
+- A rule about syntax may test what a part is beside `(expand …)`:
+  `(:keyword ?k)`, `(:application ?a)`, `(:vector ?v)`, `(:set ?s)`,
+  `(:map ?m)` and `(:variable ?x)`, as it tests `(:name ?x)`.
+- A macro's name may end with one `*`, `assert*`. A concept's, a
+  command's and a query's name still may not.
+
+Why: the core form and its sugar need sets of effects and premises,
+keys that may be left out or carried through, keyword pairs peeled off
+by what they are, and starred variants of the notation's own words.
+
+Nothing a replica stores changes: a set was already kept in the order
+of its members' encoding, so a definition's entity is the same for a
+set written in any order, before and after; and a macro is not stored,
+so a name ending with `*` reaches no replica.
+
 ### A query has one body, and a later definition of its signature supersedes it
 
 `design/macros/definitions-on-the-branch.md`, section 10 ("What is
