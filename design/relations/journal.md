@@ -957,3 +957,23 @@ does, for any rule.
 
 **Open.** What a second rule of the same `:name` does: replaces, or is
 refused.
+
+## 2026-12-04, Describing: a core form, `do`, and the rest as macros
+
+**Learned.** The maintainer did not want `(rule (all …))` and did not
+want hand-waving: define the core form, then each macro that expands
+to it. He sketched `(do {:assert #{…} :retract #{…} :deduce #{…} :when
+#{…}})`, with `assert`, `assert*`, `retract`, `retract*`, `deduce`,
+`deduce*`, `concept` and `view` as macros and `claim` a base form; and
+then, as an alternative, one effect set and a `:when` set.
+
+How the notation branch defines its forms was read: one primitive
+`rule`, and each other form a rule about syntax in `src/prelude.clj`.
+
+**Written.** `core.md`, a draft: both shapes of `do`, what it means,
+what makes one well formed, each form's expansion, and five things the
+expansions do not give. What it assumes of the macro system is marked
+unverified; a worker is checking each assumption by running it.
+
+**Decided** (maintainer): there is one core form and the others are
+macros over it; `claim` is a base form. Not decided: which shape.
