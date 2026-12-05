@@ -52,6 +52,15 @@ still fail to pull, depending on its tree's shape.
   reads. A newer release that reads the claim's type stores the same
   leaf split, so the two may hold the same entries under different node
   hashes until one of them rewrites the leaf.
+  The difference costs reads, never an answer: a diff or a pull between
+  the two descends into that leaf and compares its entries, both
+  encodings of it are stored, and a merge that reproduces the other
+  side's entries may record a revision of its own where it would have
+  adopted theirs. Two such replicas pulling from each other with no new
+  writes settle on one head.
+- On the older release, a leaf that holds such a key keeps every key in
+  it whole, the ones it can parse too. That costs the leaf its column
+  compression and nothing else, and stays within that leaf.
 
 ### A claim whose key this replica cannot parse is passed over, and a merge reads a record's cell off its key
 
