@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A leaf holding a key that does not parse is stored with its keys whole
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#970](https://github.com/dialog-db/dialog-db/pull/970).
 
 A search tree leaf, and a novelty buffer, whose keys all share one
 ordering is stored with each key split into that ordering's columns. A
