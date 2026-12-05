@@ -221,3 +221,77 @@ That was a misreading of the refusal's test, and is withdrawn.
    library's attributes after a head.
 4. `*` in a name.
 5. More than one `...` in a run of a template.
+
+## The gaps closed, on a branch
+
+Branch `feat/notation-core-form`, four commits from `feat/notation-poc`
+at `7aea9d73`, head `bb299c75`, pushed, no pull request. `dialog-
+notation` only; nothing a replica stores changes. The supervising
+session read the set matching and ran `tests/core_form.rs` and
+`tests/canonical.rs`: all pass.
+
+| needed | now |
+|---|---|
+| sets in patterns and templates | `#{... ?r}` and `#{?a ... ?r}` match and build. `#{?p ?q}` takes two members. A set a template builds is sorted by the bytes its members are kept as, which is the order the definition's hash already used, and has each member once. |
+| a key left out | A key whose pattern is a rest alone, `:when #{... ?w}`, matches an absent key as empty. `... ?rest` in a map pattern takes the keys it does not name, and a template's map takes them back. |
+| a test of what a part is | `(:keyword ?k)`, `(:application ?a)`, `(:vector ?v)`, `(:set ?s)`, `(:map ?m)`, `(:variable ?x)` as premises of a rule about syntax. |
+| `*` in a name | A macro's name may end with one `*`. A concept's may not. |
+| more than one `...` in a run | Done for templates. |
+
+The core form in the effect-set shape, as the fixture has it
+(`rust/dialog-notation/tests/fixtures/core-form.clj`):
+
+    (rule (syntax ?fact)
+      (expand (deduce ?fact)))
+
+    (rule (syntax (all ... ?effect))
+      (expand (effects #{... ?effect})))
+
+    (rule (syntax (rule (effects #{... ?effect}) ... ?premise))
+      (expand (do {:effect #{... ?effect} :when #{... ?premise} ... _})))
+
+    (rule (syntax (keyed {?key ?value ... ?keys} ?effects ... ?rest))
+      (expand (keyed {... ?keys} ?effects ?key ?value ... ?rest))
+      (:keyword ?key))
+    (rule (syntax (do {:effect ?effects :when #{?first ... ?more} ... ?keys}))
+      (expand (keyed {... ?keys} ?effects ?first ... ?more))
+      (:application ?first))
+    (rule (syntax (do {:effect ?effects ... ?keys}))
+      (expand (keyed {... ?keys} ?effects)))
+
+    (rule (syntax (keyed {} #{... (assert ?fact)} ... ?rest))
+      (expand (assert* #{... ?fact} ... ?rest)))
+    (rule (syntax (keyed {} #{... (retract ?fact)} ... ?rest))
+      (expand (retract* #{... ?fact} ... ?rest)))
+    (rule (syntax (keyed {} #{... (deduce ?fact)} ... ?rest))
+      (expand (deduce* #{... ?fact} ... ?rest)))
+    (rule (syntax (keyed {} #{(deduce ?fact)} ?next ... ?rest))
+      (expand (deduce ?fact ?next ... ?rest)))
+
+Ten rules about syntax in this shape, nine with a key a kind
+(`core-form-keys.clj`); the one more is `(deduce f)` becoming its
+fact. A document using them ran on a branch in both shapes.
+
+An assertion and a retraction of one match land in one commit: the
+branch's edition goes up by one.
+
+## What is still not there
+
+These are not the macro system's; they are what a `do` expands to.
+
+1. **A `do` is not one stored definition.** Each effect becomes a
+   primitive rule of its own over the same premises, because a rule
+   has one head. So a `do` with three effects is three stored rules,
+   and naming it, replacing it or retracting it is not one act.
+2. **The other keys go nowhere.** The fixture's `do` matches `:name`
+   and a library's keys and drops them, `... _`: a primitive rule has
+   no place for facts about itself.
+3. **Today's fact syntax.** The forms were run over `(xyz.item/name of:
+   ?i is: ?n)` facts. `(subject :relation value)` and `claim` are not
+   on any branch.
+4. **A set as written is not put in order.** A template's set and a
+   pattern's match are; two sets an author writes in different orders
+   are one for the definition's hash and not for the tree's own
+   equality.
+5. **Set matching tries members in turn.** With several fixed patterns
+   in one set it is a search; fine for the sizes a macro has.

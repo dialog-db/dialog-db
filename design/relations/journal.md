@@ -1012,3 +1012,16 @@ an assertion and a retraction of one match land in one commit. It is
 to stop and report if anything touches what a replica stores or
 another crate. No pull request until the supervising session has
 reviewed it.
+
+## 2026-12-04, Building: the macro system's gaps are closed on a branch
+
+**Done.** `feat/notation-core-form` (head `bb299c75`, pushed, no pull
+request): the five things `core.md` listed, and `do` with sets and the
+forms over it defined by rules about syntax alone, run on a branch in
+both shapes. Reviewed and its tests run by the supervising session.
+Ten rules about syntax for the effect-set shape, nine for a key a
+kind. An assertion and a retraction of one match land in one commit.
+
+**Learned.** What remains is below the macros (`core.md`, "What is
+still not there"): a `do` becomes a rule for each effect, so it is not
+one stored definition, and its other keys have nowhere to be kept.
