@@ -7,9 +7,9 @@ The [Queries](./queries.md) chapter ended with rules: Bob's phone pulls a rule A
 - **as the engine stores it today**: decoded from a rule that test installed on a branch;
 - **proposed**: the 0.7 design, which nothing builds yet.
 
-Where the branch cannot do a step, the chapter says so at that step.
+Where the branch cannot do a step, or does it differently from the design, the chapter says so at that step.
 
-The design rests on a handful of decisions the maintainer has made. A definition is stored as one **canonical form**, from which its identity is taken and which evaluation is built from. Names are not in it. Everything a definition uses is inlined down to typed reads and writes of facts, so a stored definition refers to no other definition. Beside it, never hashed, is a **presentation**: what the author called things, the order the author wrote them in, the comment, and a record of every macro call and every inlined use. Showing a definition puts the two back together, printing each reference with the name its target has now. This is how [Unison](https://www.unison-lang.org/docs/the-big-idea/) stores code, with the presentation added.
+The design rests on a handful of decisions the maintainer has made. A definition is stored as one **canonical form**, from which its identity is taken and which evaluation is built from. Names are not in it. Everything a definition is written with is decomposed down to typed reads and writes of facts, and the definition remembers, beside it, which concept each read came from. A concept is itself a definition: it derives a relation, and a use of it is a read of that relation. Beside each definition, never hashed, is a **presentation**: what the author called things, the order the author wrote them in, the comment, and a record of every macro call and every use. Showing a definition puts the two back together, printing each reference with the name its target has now. This is how [Unison](https://www.unison-lang.org/docs/the-big-idea/) stores code, with the presentation added.
 
 ## What Bob wrote
 
@@ -52,11 +52,11 @@ Bob's list has names, done flags and tags. He also wants a button that checks an
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 
-A **claim** declares a stored relation: its short name, its value type, and the attribute its facts are kept under (`:the`). A **concept** names a group of reads. `do` is the rule. A **view** derives markup.
+A **claim** declares a stored relation: its short name, its value type, and the attribute its facts are kept under (`:the`). A **concept** declares a derived relation: `(concept ?h …)` expands to `(deduce ?h …)` (`design/relations/core.md`), and "`deduce` is of a relation no `claim` declares. A relation is stored or derived, never both." Its record head is one derived attribute for each member. `do` is the rule. A **view** derives markup.
 
 <div class="aside caveat">
 
-**What the branch does not parse yet.** None of the forms above runs on any branch. `claim`, facts written `(?item :grocery/done true)`, a `concept` with a relation in its head, and `view` are the relation notation of the design notes (`design/relations/core.md`), which no code reads. The design's standard library has commands go through `:invoke!` and `:perform!`; neither exists on the branch, so the command here is a plain claim on the control layer. `do` itself is parsed on the branch only when a document also loads the rules about syntax in `rust/dialog-notation/tests/fixtures/core-form.clj`.
+**What the branch does not parse yet, and what it does differently.** None of the forms above runs on any branch. `claim`, facts written `(?item :grocery/done true)`, a `concept` with a relation in its head, and `view` are the relation notation of the design notes, which no code reads. The design's standard library has commands go through `:invoke!` and `:perform!`; neither exists on the branch, so the command here is a plain claim on the control layer. `do` is parsed on the branch only when a document also loads the rules about syntax in `rust/dialog-notation/tests/fixtures/core-form.clj`. And on the branch a `concept` is not a derived relation: it is a macro that pastes its body wherever it is used.
 
 </div>
 
@@ -150,7 +150,7 @@ A definition goes through five steps on its way into the store. Each step throws
 <text class="small" x="276" y="128" text-anchor="end">each macro</text>
 <text class="small" x="276" y="142" text-anchor="end">call</text>
 <text class="small" x="386" y="128" text-anchor="end">each use:</text>
-<text class="small" x="386" y="142" text-anchor="end">reads, target</text>
+<text class="small" x="386" y="142" text-anchor="end">read, target</text>
 <text class="small" x="496" y="128" text-anchor="end">names,</text>
 <text class="small" x="496" y="142" text-anchor="end">two orders</text>
 <rect class="attribute" x="120" y="170" width="430" height="36" rx="4"/>
@@ -209,28 +209,36 @@ The set is now in the order its members are kept in, `assert` before `retract`. 
 
 **Step 3: split by subject and polarity.** This step is Rust (`src/expand/effects.rs`), not a rule about syntax, so it cannot be stopped. A stored rule today has one head of one entity and one polarity, so the expander makes one rule that asserts and one that retracts, each with the same premises. Its result appears in step 6.
 
-**Step 4: the use of `item`.** `concept` is itself a rule about syntax: `(concept (item ?i name: ?n done: ?d) …)` becomes
+**Step 4: the use of `item`. Here the branch and the design part.** On the branch, `concept` is a rule about syntax: `(concept (item ?i name: ?n done: ?d) …)` becomes
 
 ```clj
 (rule (syntax (all (grocery/name ?i name: ?n) (grocery/done ?i done: ?d)))
   (expand (item ?i name: ?n done: ?d)))
 ```
 
-The scratch test checks that writing `item` this way by hand gives the same rules as writing the `concept`, and then stops it. Printed:
+so a use of `item` is replaced by `item`'s body. The scratch test checks that writing `item` this way by hand gives the same rules as writing the `concept`, and then stops it. Printed:
 
 ```clj
 (all (grocery/name ?item name: ?n) (grocery/done ?item done: false))
 ```
 
-Bob's `...` did not drop the name: `item` reads it, so an item without a name cannot be checked off. That is what `item` means, and inlining keeps it.
+The design does not paste the body. A use of `item` becomes a read of the derived relation `item`, of the members the use names, and nothing else. Step 4 in the design (*proposed*), with `I` standing for the derived relation's identity, which is not decided (see the warts):
 
-**Step 5: the one-line concepts.** `grocery/done` in each head becomes its line. Printed, for the head that asserts:
+```clj
+(?item :grocery/item {:done false})   =>   (I/done ?item as: :boolean cardinality: :one is: false)
+```
+
+The rules that derive `I/done` are found when it is read, as for any derived relation. So alternatives of `item`, added later or on another replica, are seen by every reader; nothing is multiplied out; a recursive concept is no harder than any other rule.
+
+**Step 5: the one-line concepts.** On the branch, `grocery/done` in each head becomes its line. Printed, for the head that asserts:
 
 ```clj
 (demo.grocery/done ?item as: :boolean cardinality: :one is: true)
 ```
 
-**Step 6: the primitive rules.** With nothing left to rewrite, the expander gives two rules (*as the expander prints it*):
+In the design this step is the claim's: `(?item :grocery/done true)` resolves to the attribute `demo.grocery/done`, `boolean`, cardinality one.
+
+**Step 6: the primitive rules.** With nothing left to rewrite, the branch gives two rules (*as the expander prints it*):
 
 ```clj
 (rule (assert (demo.grocery ?item done: (:one (:boolean true))))
@@ -246,56 +254,62 @@ Bob's `...` did not drop the name: `item` reads it, so an item without a name ca
       description: "Checking an item off marks it done." name: :grocery/check-off)
 ```
 
-Every read now says its relation, its cardinality, its type and, for the command, its layer. The command's own entity is `_`: nothing needs it.
+The branch can also be made to do what the design does, by hand: `item` written as a plain rule that derives two attributes of one entity, and Bob's rule reading one of them. With `demo.grocery.item` standing in for `I`, the expander prints (*as the expander prints it*):
 
-**What the presentation records for these steps** (*proposed*). Steps 1 to 3 produce the core form itself, so the core form folds back into a `do` without any record. What Bob wrote that it does not say is the written order of `:effect`, `:when` and `:name`, which goes with the layout. Steps 4 and 5 record a **use** each: which definition was applied, its arguments in terms of the canonical parts, and which reads or writes it produced. The next sections give them in full.
+```clj
+(rule (demo.grocery.item ?i done: ?d name: ?n)
+      (demo.grocery ?i name: (:one (:text ?n)))
+      (demo.grocery ?i done: (:one (:boolean ?d))))
+
+(rule (assert (demo.grocery ?item done: (:one (:boolean true))))
+      (demo.grocery.check-off _ item: (:control (:one (:entity ?item))))
+      (demo.grocery.item ?item done: false)
+      description: "Checking an item off marks it done." name: :grocery/check-off)
+```
+
+and the retracting twin. Installed, the rule fires: after `(assert (check-off item: item:1))`, `item:1` reads `done: true`. The stored body of the reader holds a read of `demo.grocery.item/done` and nothing of `demo.grocery/name`.
+
+**What the presentation records for these steps** (*proposed*). Steps 1 to 3 produce the core form itself, so the core form folds back into a `do` without any record. What Bob wrote that it does not say is the written order of `:effect`, `:when` and `:name`, which goes with the layout. Steps 4 and 5 record a **use** each: which definition was referred to, its arguments in terms of the canonical parts, and which read or write it produced.
 
 <figure class="dg">
-<svg class="dg" viewBox="0 0 700 230" width="700" height="230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Bob's rule as written on the left; on the right the five reads and writes it becomes, each with the use that produced it">
-<text class="title" x="10" y="18">as written (the branch's spelling)</text>
+<svg class="dg" viewBox="0 0 700 200" width="700" height="200" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Bob's rule as written on the left; on the right the four reads and writes it becomes in the design, each with the use that produced it">
+<text class="title" x="10" y="18">as written</text>
 <text class="title" x="470" y="18">what each part became</text>
-<text class="small" x="10" y="44">(do {:effect #{(retract (grocery/done ?item done: false))</text>
-<text class="small" x="109" y="64">(assert (grocery/done ?item done: true))}</text>
-<text class="small" x="43" y="84">:when #{(check-off item: ?item)</text>
-<text class="small" x="109" y="104">(item ?item done: false ...)}</text>
+<text class="small" x="10" y="44">(do {:effect #{(retract (?item :grocery/done false))</text>
+<text class="small" x="109" y="64">(assert (?item :grocery/done true))}</text>
+<text class="small" x="43" y="84">:when #{(?command :check-off/item ?item)</text>
+<text class="small" x="109" y="104">(?item :grocery/item {:done false})}</text>
 <text class="small" x="43" y="124">:name :grocery/check-off})</text>
 <rect class="value" x="470" y="26" width="220" height="30" rx="3"/>
 <text class="small value" x="478" y="39">W1 retract done = false</text>
-<text class="small muted" x="478" y="51">via grocery/done</text>
+<text class="small muted" x="478" y="51">via the claim grocery/done</text>
 <rect class="value" x="470" y="62" width="220" height="30" rx="3"/>
 <text class="small value" x="478" y="75">W0 assert done = true</text>
-<text class="small muted" x="478" y="87">via grocery/done</text>
+<text class="small muted" x="478" y="87">via the claim grocery/done</text>
 <rect class="entity" x="470" y="98" width="220" height="30" rx="3"/>
-<text class="small entity" x="478" y="111">P1 check-off/item = ?$0</text>
-<text class="small muted" x="478" y="123">via check-off</text>
+<text class="small entity" x="478" y="111">P0 check-off/item = ?$0</text>
+<text class="small muted" x="478" y="123">via the claim check-off/item</text>
 <rect class="entity" x="470" y="134" width="220" height="30" rx="3"/>
-<text class="small entity" x="478" y="147">P0 name = _</text>
-<text class="small muted" x="478" y="159">via item, then grocery/name</text>
-<rect class="entity" x="470" y="170" width="220" height="30" rx="3"/>
-<text class="small entity" x="478" y="183">P2 done = false</text>
-<text class="small muted" x="478" y="195">via item, then grocery/done</text>
-<line class="value" x1="400" y1="40" x2="468" y2="41"/>
-<line class="value" x1="390" y1="60" x2="468" y2="77"/>
-<line class="entity" x1="260" y1="80" x2="468" y2="113"/>
-<line class="entity" x1="305" y1="100" x2="468" y2="149"/>
-<line class="entity" x1="305" y1="100" x2="468" y2="185"/>
-<text class="small muted" x="10" y="160">The do and effects rules only shape the form.</text>
-<text class="small muted" x="10" y="176">The uses of check-off, item and grocery/done</text>
-<text class="small muted" x="10" y="192">produce every read and write.</text>
-<text class="small muted" x="10" y="220">W: a write. P: a read. Numbers are canonical positions.</text>
+<text class="small entity" x="478" y="147">P1 I/done = false</text>
+<text class="small muted" x="478" y="159">via the concept grocery/item</text>
+<line class="value" x1="366" y1="40" x2="468" y2="41"/>
+<line class="value" x1="354" y1="60" x2="468" y2="77"/>
+<line class="entity" x1="320" y1="80" x2="468" y2="113"/>
+<line class="entity" x1="345" y1="100" x2="468" y2="149"/>
+<text class="small muted" x="10" y="160">One use, one read or write. The do and effects rules</text>
+<text class="small muted" x="10" y="176">only shape the form. I is the derived relation item.</text>
+<text class="small muted" x="10" y="194">W: a write. P: a read. Numbers are canonical positions.</text>
 </svg>
 </figure>
 
 ## Resolving and inlining
 
-A **reference** is the entity a name names. When Bob writes `item`, he means a particular stored definition, and the reference is that definition's entity, not the word. Resolving replaces each name with its entity. Inlining then replaces each use of a definition with what that definition stands for, so the stored form holds no reference at all.
+A **reference** is the entity a name names. When Bob writes `:grocery/item`, he means a particular relation, and the reference is that relation's identity, not the word. Resolving replaces each name with its entity. Inlining then replaces each use with the typed read or write it stands for, so the stored form holds no name and no call:
 
-Two kinds of thing are inlined:
+- **A use of a claim** becomes its attribute with its type and cardinality. `:grocery/done` becomes `demo.grocery/done`, `boolean`, cardinality one.
+- **A use of a concept** becomes a typed read of each member the use names, of the derived relation. `(?item :grocery/item {:done false})` becomes one read of `I/done`. What is fixed at the use is only the concept's **shape** there: which members it has, and their types and cardinalities, which follow from the claims its definition reads.
 
-- **A use of a concept** becomes the reads the concept stands for, with Bob's arguments put in for its parameters. `(item ?item done: false ...)` becomes a read of `demo.grocery/name` and a read of `demo.grocery/done`.
-- **A claim's relation** becomes its attribute with its type and cardinality. `:grocery/done` becomes `demo.grocery/done`, `boolean`, cardinality one.
-
-Before and after, for the `:when` of the rule (*proposed spelling*, in the agreed notation):
+Before and after, for the `:when` of the rule (*proposed spelling*):
 
 ```clj
 ; before
@@ -304,24 +318,23 @@ Before and after, for the `:when` of the rule (*proposed spelling*, in the agree
 
 ; after
 #{(demo.grocery.check-off/item _ as: :entity cardinality: :one in: :control is: ?item)
-  (demo.grocery/name ?item as: :text cardinality: :one is: _)
-  (demo.grocery/done ?item as: :boolean cardinality: :one is: false)}
+  (I/done ?item as: :boolean cardinality: :one is: false)}
 ```
 
-For each inlining the presentation gets one **use** entry. Here are the four for Bob's rule, with `C`, `I`, `N` and `D` standing for the entities of the claim `:check-off/item`, the concept `:grocery/item`, and the claims `:grocery/name` and `:grocery/done` (*proposed*):
+Each use gets one entry in the presentation. With `C`, `I` and `D` for the claim `:check-off/item`, the concept `:grocery/item` and the claim `:grocery/done` (*proposed*):
 
 | use | refers to | arguments | produced |
 |---|---|---|---|
-| U0 | `C`, the command's claim | entity `_`, value `?$0` | P1 |
-| U1 | `I`, the concept `item` | `this` = `?$0`, `:done` = `false`, other members left out | P0, P2, through U3 and U4 |
+| U0 | `C` | entity `_`, value `?$0` | P0 |
+| U1 | `I` | `this` = `?$0`, `:done` = `false`, other members left out | P1 |
 | U2 | `D` | entity `?$0`, value `true` | W0 |
 | U2′ | `D` | entity `?$0`, value `false` | W1 |
-| U3 | `N`, inside U1 | entity `?$0`, value `_` | P0 |
-| U4 | `D`, inside U1 | entity `?$0`, value `false` | P2 |
 
-What entity `I` is, and how the name `item` comes to point at it, is the naming design's to say; the design notes ask only that a concept of several definitions be referred to as one thing, not as one of its rules. A use inside another use (U3 and U4 inside U1) records its parent, so the chain can be shown at any depth, in the way a debugger shows an inlined function inside the function it was inlined into.
+Reading one member still needs the whole of `item`'s body to match. A derived relation's members are deduced together from each match of its body, so an item with a done flag and no name has no `I/done`. Run with the hand-written `item` above: `item:1` has a name and a done flag, `item:2` only a done flag, and a read of `demo.grocery.item/done` alone answers `item:1` only, while the stored `demo.grocery/done` answers both. So Bob's rule cannot check off an unnamed item, in the design as on the branch.
 
-On the branch none of this exists. The concept `item` has no entity to refer to: concepts, like views and queries, are kept in the memory of the analyzer that read them, and a branch with only Bob's concepts on it stores no fact at all (*run*: the scratch test installs them alone and reads every rule and `syntax.meta` attribute back empty).
+A reader that names two members of `item` meets the per-fact combination of alternatives. Run with a second, hand-written alternative that names an item by its tag and calls it done: for `item:3`, named `"Eggs"`, tagged `"breakfast"`, not done, a read of both members answers four rows, `("Eggs" false)`, `("Eggs" true)`, `("breakfast" false)` and `("breakfast" true)`. Two of them no alternative stated. Bob's rule names one member, so it does not meet this; the view, which names two, does.
+
+On the branch the uses table has nothing to refer to. Concepts, like views and queries, are kept in the memory of the analyzer that read them, and a branch with only Bob's concepts on it stores no fact at all (*run*).
 
 ## The primitive forms
 
@@ -333,12 +346,12 @@ The canonical form has to be writable, so a definition can be shown fully expand
 (demo.grocery/done ?$0 as: :boolean cardinality: :one is: false)
 ```
 
-Fields: the attribute; the entity term; `is:`, the value term; `as:`, the value type; `cardinality:`, `:one` or `:many`; `in:`, the layer, when it is not the default. Optional: `(option ?x)` as the value term, for a read that also matches when the fact is absent. A term is a variable, `_`, or a typed constant. This is what `restore.rs` prints today, with `in:` and `option` added.
+Fields: the attribute; the entity term; `is:`, the value term; `as:`, the value type; `cardinality:`, `:one` or `:many`; `in:`, the layer, when it is not the default. Optional: `(option ?x)` as the value term, for a read that also matches when the fact is absent. A term is a variable, `_`, or a typed constant. A read of a derived relation has the same fields. This is what `restore.rs` prints today, with `in:` and `option` added.
 
 **A write.** A typed read in a word that says what happens to it:
 
 ```clj
-(deduce  (demo.grocery/pending ?$0 as: :text cardinality: :one is: ?$1))
+(deduce  (I/done ?$0 as: :boolean cardinality: :one is: ?$1))
 (assert  (demo.grocery/done ?$0 as: :boolean cardinality: :one is: true))
 (retract (demo.grocery/done ?$0 as: :boolean cardinality: :one is: false))
 ```
@@ -353,13 +366,15 @@ Fields: the attribute; the entity term; `is:`, the value term; `as:`, the value 
 (< ?$1 ?$2)
 ```
 
-The engine's formulas are a fixed set (`src/formula/query.rs`). A formula is not a definition and is not inlined.
+The engine's formulas are a fixed set (`src/formula/query.rs`).
 
-**A negation.** Reads and formulas that must not all hold for a match:
+**A negation.** One read that must not hold for a match:
 
 ```clj
 (unless (demo.grocery/tag ?$0 as: :text cardinality: :many is: _))
 ```
+
+The engine's negation holds one proposition (`Negation(pub Proposition)`, `negation.rs`), not a conjunction. A read of several members of one entity is one proposition, so `(unless (?i :grocery/item {:done false}))` is a negation of one read of two members, never two typed reads. Run with the hand-written `item`: `(unless (demo.grocery.item ?i name: _ done: false))` is stored as one negated premise with two attributes (339 bytes), and answers the item that is done and not the one that is not. So the vocabulary needs a read of several members of one entity, at least under `unless`.
 
 **The two definition forms.** One for each kind of rule the engine runs. The kind comes first so that a reader decodes nothing twice:
 
@@ -368,7 +383,7 @@ The engine's formulas are a fixed set (`src/formula/query.rs`). A formula is not
 (do   {:effect #{write …} :when #{premise …}})              ; inductive: every write an assert or retract
 ```
 
-The engine's stored body today already looks like this, apart from having one head. Bob's assert rule, decoded (*as the engine stores it today*, format 4, 395 bytes; laid out by hand, with the keys of each map in another order than dag-cbor keeps them):
+A `concept` and a `view` are the first; Bob's `do` is the second. The engine's stored body today already looks like this, apart from having one head. Bob's assert rule, decoded (*as the engine stores it today*, format 4, 395 bytes; laid out by hand, with the keys of each map in another order than dag-cbor keeps them):
 
 ```json
 { "format": 4,
@@ -385,15 +400,17 @@ The engine's stored body today already looks like this, apart from having one he
         "where": { "this": { "?": { "name": "~0" } }, "is": { "boolean:": true } } } ] } }
 ```
 
-Three things in it differ from the proposal. The head names its value by a variable, `~0`, and a last premise sets that variable to `true`; the proposed write holds `true` itself. Cardinality one is the default and so is not written. And the command's read has no layer, although the primitive rule of step 6 had one; the engine does not keep a read's layer in the body.
+Three things in it differ from the proposal. The head names its value by a variable, `~0`, and a last premise sets that variable to `true`; the proposed write holds `true` itself. Cardinality one is the default and so is not written. And the command's read has no layer, although the primitive rule of step 6 had one. The engine's wire form does carry a layer (`in`, `attribute/descriptor.rs`), and the notation writes it for a named layer; it leaves `:control` out on purpose (`compile.rs`: "A command's claims are the control layer's by the concept they are of, which is transient, not by `in:`"). A read with no layer reads every layer, so a rule reading `check-off/item` on the control layer and the same rule reading it with no layer are one rule, with one identity.
 
-**What is not a primitive.** A concept, a claim's short name, a macro, a `view`, a `query`, `...` and an open record, `distinct`, a comment, `:name` and `:description`. Each of these is something a definition is written with, and each is inlined, expanded or set beside the definition in the presentation.
+The hand-written `item` is stored as a deductive body of the same shape, `"deduce": {"with": {"~0": {"the": "demo.grocery.item/name", "cardinality": "many"}, "~1": {"the": "demo.grocery.item/done", "cardinality": "many"}}}`, over the two reads. A derived attribute carries no type, and is cardinality many, both in its definition and in a reader's read of it (*as the engine stores it today*).
+
+**What is not a primitive.** A concept use, a claim's short name, a macro, a `query`, `...` and an open record, `distinct`, a comment, `:name` and `:description`. Each is inlined, expanded or set beside the definition in the presentation.
 
 ## Canonicalizing
 
 Two authors who write the same rule with other variable names, or in another order, should store one rule. Canonicalizing makes that so. The engine does it today (`rust/dialog-query/src/rule/canonical.rs`): it renames every variable by a labelling that depends only on the rule's structure, and sorts the premises by their encoding under that labelling. `restore.rs` prints the result with `?$0`, `?$1` and on, in the order the labelling names them.
 
-Before, the primitive rule that asserts, in the order Bob wrote it (*as the expander prints it*, step 6). After, the same rule in canonical order (*as the engine stores it today*, printed by `restore.rs`, premises numbered in the stored order):
+Before, the branch's primitive rule that asserts, in the order Bob wrote it (*as the expander prints it*, step 6). After, the same rule in canonical order (*as the engine stores it today*, printed by `restore.rs`, premises numbered in the stored order):
 
 ```clj
 ; before (description: and name: left out)
@@ -416,21 +433,37 @@ assert:  rule:2tfuQfnWmX4BrNCx6989BKpd2FdPb1UnAEd8KykKDAyc
 retract: rule:BKPs6ShGVy5RtV4FDSgdaTh3vocwuDC4TwPH7pEqhPRB
 ```
 
-The scratch test decodes each body, compiles it again, and checks that it hashes to the entity it is stored under. Both do. Writing `?thing` in place of `?item` installs the same two entities.
+The scratch test decodes each body, compiles it again, and checks that it hashes to the entity it is stored under. Both do. Writing `?thing` in place of `?item` installs the same two entities. The hand-written reader of `demo.grocery.item/done` is `rule:HqTw5R…` and `rule:HfWW4c…`, with the read of the command first and the read of `done` second in its body.
 
-The proposed form is one definition for the whole `do`: kind first, one body, then the writes (*proposed*):
+In the design Bob's list is three definitions (*proposed*). `item`:
+
+```clj
+(rule {:deduce #{(deduce (I/name ?$0 as: :text cardinality: :one is: ?$1))
+                 (deduce (I/done ?$0 as: :boolean cardinality: :one is: ?$2))}
+       :when   #{(demo.grocery/name ?$0 as: :text cardinality: :one is: ?$1)
+                 (demo.grocery/done ?$0 as: :boolean cardinality: :one is: ?$2)}})
+```
+
+`pending`, with `P` for its own relation:
+
+```clj
+(rule {:deduce #{(deduce (P/name ?$0 as: :text cardinality: :one is: ?$1))}
+       :when   #{(I/done ?$0 as: :boolean cardinality: :one is: false)
+                 (I/name ?$0 as: :text cardinality: :one is: ?$1)}})
+```
+
+And Bob's rule, one definition for the whole `do`: kind first, one body, then the writes:
 
 ```clj
 (do {:effect #{(assert  (demo.grocery/done ?$0 as: :boolean cardinality: :one is: true))     ; W0
                (retract (demo.grocery/done ?$0 as: :boolean cardinality: :one is: false))}   ; W1
-     :when   #{(demo.grocery/name ?$0 as: :text cardinality: :one is: _)                     ; P0
-               (demo.grocery.check-off/item _ as: :entity cardinality: :one in: :control is: ?$0) ; P1
-               (demo.grocery/done ?$0 as: :boolean cardinality: :one is: false)}})           ; P2
+     :when   #{(demo.grocery.check-off/item _ as: :entity cardinality: :one in: :control is: ?$0) ; P0
+               (I/done ?$0 as: :boolean cardinality: :one is: false)}})                      ; P1
 ```
 
-Its identity would be `rule:` and the hash of this form's encoding. No code encodes it, so it has no hash to show here. The writes are ordered by their encoding as the reads are, which puts `assert` before `retract` here.
+Each identity would be `rule:` and the hash of the form's encoding. No code encodes these forms, so they have no hash to show. The writes are ordered by their encoding as the reads are, which puts `assert` before `retract` here; the reads are in the order the engine put the hand-written reader's.
 
-The **presentation** for it, in full (*proposed*):
+The **presentation** for Bob's rule, in full (*proposed*):
 
 ```clj
 {:of          rule:<the definition above>
@@ -439,24 +472,22 @@ The **presentation** for it, in full (*proposed*):
  :names       {?$0 "?item"}
  :blanks      {[U0 :this] "?command"}                ; a variable the canonical form left blank
  :effect      [(use U2′ W1) (use U2 W0)]              ; written order of the writes
- :when        [(use U0 P1) (use U1 P0 P2)]           ; written order of the premises
+ :when        [(use U0 P0) (use U1 P1)]              ; written order of the premises
  :keys        [:effect :when :name]                  ; written order of the do's keys
- :uses        {U0  {:refers C :args {:this _ :is ?$0}            :produced [P1]}
-               U1  {:refers I :args {:this ?$0 :done false :open true} :produced [P0 P2]
-                    :inside [U3 U4]}
-               U3  {:refers N :args {:this ?$0 :is _}            :produced [P0] :parent U1}
-               U4  {:refers D :args {:this ?$0 :is false}        :produced [P2] :parent U1}
-               U2  {:refers D :args {:this ?$0 :is true}         :produced [W0]}
-               U2′ {:refers D :args {:this ?$0 :is false}        :produced [W1]}}
+ :uses        {U0  {:refers C :args {:this _ :is ?$0}                  :produced [P0]}
+               U1  {:refers I :args {:this ?$0 :done false :open true} :produced [P1]
+                    :shape {:done [:boolean :one]}}
+               U2  {:refers D :args {:this ?$0 :is true}               :produced [W0]}
+               U2′ {:refers D :args {:this ?$0 :is false}              :produced [W1]}}
  :macros      []}
 ```
 
-The two orders are permutations of the canonical parts, written in terms of uses, since a written part can stand for several canonical ones. A canonical part no use produced appears in the order lists bare: `P3` rather than `(use … P3)`. Bob's rule has none, and it calls no macro other than the core form's own, so `:macros` is empty.
+The two orders are permutations of the canonical parts, written in terms of uses. A canonical part no use produced appears bare: `P3` rather than `(use … P3)`. Bob's rule calls no macro other than the core form's own, so `:macros` is empty. `:shape` keeps what the use took from `I`, so a later change to `I` can be told apart from no change.
 
-You can check by hand that this gives back Bob's rule. `:when` is the use of `C`, then the use of `I`. `C` is the claim `:check-off/item`; its entity argument is `_`, which `:blanks` calls `?command`, and its value is `?$0`, which `:names` calls `?item`. That gives `(?command :check-off/item ?item)`. `I` is the concept `:grocery/item`; its argument `:done false` and `:open true` print `(?item :grocery/item {:done false})`. Expanding that use against `I` today gives a read of `N` with value `_` and a read of `D` with value `false`, which are P0 and P2, so the fold holds. The effects, retract first, are W1 and then W0, each a use of `D`. `:name` comes from the name of the rule, below, not from the presentation.
+You can check by hand that this gives back Bob's rule. `:when` is the use of `C`, then the use of `I`. `C` is the claim `:check-off/item`; its entity argument is `_`, which `:blanks` calls `?command`, and its value is `?$0`, which `:names` calls `?item`: `(?command :check-off/item ?item)`. `I` is the concept `:grocery/item`; the arguments `:done false` and `:open true` print `(?item :grocery/item {:done false})`. `I`'s shape today still has `done` as a boolean of cardinality one, so the read that use makes is P1, and the fold holds. The effects, retract first, are W1 and then W0, each a use of `D`. `:name` comes from the name of the rule, below, not from the presentation.
 
 <figure class="dg">
-<svg class="dg" viewBox="0 0 680 268" width="680" height="268" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The written order on the left and the canonical order on the right, joined by lines that cross where the orders differ">
+<svg class="dg" viewBox="0 0 680 240" width="680" height="240" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The written order on the left and the canonical order on the right, joined by lines that cross where the orders differ">
 <text class="title" x="20" y="20">as written (from the presentation)</text>
 <text class="title" x="420" y="20">canonical (in the definition)</text>
 <text class="small muted" x="20" y="44">:effect</text>
@@ -478,44 +509,44 @@ You can check by hand that this gives back Bob's rule. `:when` is the use of `C`
 <rect class="attribute" x="20" y="164" width="240" height="22" rx="3"/>
 <text class="small" x="28" y="179">(?item :grocery/item {:done false})</text>
 <rect class="hash" x="420" y="136" width="240" height="22" rx="3"/>
-<text class="small" x="428" y="151">P0 demo.grocery/name ?$0 _</text>
+<text class="small" x="428" y="151">P0 check-off/item _ ?$0</text>
 <rect class="hash" x="420" y="164" width="240" height="22" rx="3"/>
-<text class="small" x="428" y="179">P1 check-off/item _ ?$0</text>
-<rect class="hash" x="420" y="192" width="240" height="22" rx="3"/>
-<text class="small" x="428" y="207">P2 demo.grocery/done ?$0 false</text>
-<line x1="260" y1="147" x2="420" y2="175"/>
-<line x1="260" y1="175" x2="420" y2="147"/>
-<line x1="260" y1="175" x2="420" y2="203"/>
-<text class="small muted" x="340" y="232" text-anchor="middle">?$0 is shown as ?item</text>
-<text class="small muted" x="340" y="252" text-anchor="middle">Only the right side is hashed. The left side is rebuilt from it and the presentation.</text>
+<text class="small" x="428" y="179">P1 I/done ?$0 false</text>
+<line x1="260" y1="147" x2="420" y2="147"/>
+<line x1="260" y1="175" x2="420" y2="175"/>
+<text class="small muted" x="340" y="208" text-anchor="middle">?$0 is shown as ?item; the command's blank as ?command</text>
+<text class="small muted" x="340" y="228" text-anchor="middle">Only the right side is hashed. The left side is rebuilt from it and the presentation.</text>
 </svg>
 </figure>
 
 ## What is stored
 
-Every fact the branch writes for Bob's rule today, read back by the scratch test, and what 0.7 would write instead. The entity `concept:HVm9…` is the engine's own name for a head that writes `demo.grocery/done` alone, made from its attributes.
+Every fact the branch writes for Bob's rule today, read back by the scratch test, and what 0.7 would write instead. `concept:HVm9…` is the engine's own name for a head that writes `demo.grocery/done` alone, made from its attributes.
 
 | entity | attribute | value | |
 |---|---|---|---|
 | `rule:2tfuQf…` | `dialog.rule/source` | the body above, 395 bytes | today |
 | `rule:2tfuQf…` | `dialog.rule/induces` | `concept:HVm9qVo9oHf1w88W5obPVmSgW4BhJRcDgcT45rtzjkBC` | today |
-| `rule:2tfuQf…` | `dialog.rule/on` | `on:demo.grocery.check-off/item` | today |
-| `rule:2tfuQf…` | `dialog.rule/on` | `on:demo.grocery/done` | today |
-| `rule:2tfuQf…` | `dialog.rule/on` | `on:demo.grocery/name` | today |
+| `rule:2tfuQf…` | `dialog.rule/on` | `on:demo.grocery.check-off/item`, `on:demo.grocery/done`, `on:demo.grocery/name`, one fact each | today |
 | `rule:2tfuQf…` | `syntax.meta/name` | `grocery/check-off:` | today |
 | `rule:2tfuQf…` | `syntax.meta/description` | `"Checking an item off marks it done."` | today |
 | `rule:BKPs6S…` | the same seven, its body 396 bytes | | today |
-| `rule:<P>` | `dialog.rule/source` | the one definition, kind first | proposed |
-| `rule:<P>` | `dialog.rule/on` | the three `on:` entities above | proposed |
-| `rule:<P>` | `dialog.rule/induces` | each relation it writes | proposed |
-| `presentation:<Q>` | `dialog.presentation/of` | `rule:<P>` | proposed |
+| `rule:GgDW6a…` (`item` by hand) | `dialog.rule/source` | a deductive body, 316 bytes | today |
+| `rule:GgDW6a…` | `dialog.rule/derives` | `on:demo.grocery.item/name`, `on:demo.grocery.item/done` | today |
+| `rule:GgDW6a…` | `dialog.rule/reads` | `on:demo.grocery/name`, `on:demo.grocery/done` | today |
+| `rule:<Item>` | `dialog.rule/source`, `derives`, `reads` | as the hand-written one, with `I/name`, `I/done` | proposed |
+| `rule:<Pending>` | `dialog.rule/source`, `derives`, `reads` | derives `P/name`; reads `I/name`, `I/done` | proposed |
+| `rule:<Check>` | `dialog.rule/source` | the one definition, kind first | proposed |
+| `rule:<Check>` | `dialog.rule/on` | `on:demo.grocery.check-off/item`, `on:I/done` | proposed |
+| `rule:<Check>` | `dialog.rule/induces` | each relation it writes | proposed |
+| `presentation:<Q>` | `dialog.presentation/of` | `rule:<Check>` | proposed |
 | `presentation:<Q>` | `dialog.presentation/is` | the record above | proposed |
-| `presentation:<Q>` | `dialog.presentation/refers` | `C`, `I`, `N`, `D`, one fact each | proposed |
+| `presentation:<Q>` | `dialog.presentation/refers` | `C`, `I`, `D`, one fact each | proposed |
 | `binding:<S>` | `dialog.binding/source` | `presentation:<Q>` | proposed by the naming design |
 
-`dialog.rule/on` is the index a commit probes to find the inductive rules its writes wake. A deductive rule gets `dialog.rule/derives`, one for each attribute it concludes, `dialog.rule/reads`, one for each attribute its body reads, and `dialog.rule/conclusion`, in place of `on` and `induces`. The `syntax.meta` facts are the branch's: the engine keeps `dialog.` for itself and refuses a document's write under it.
+`item` and `pending` each have a presentation and a binding of the same shape. `dialog.rule/on` is the index a commit probes to find the inductive rules its writes wake; with the hand-written `item`, Bob's reader gets `on:demo.grocery.item/done` and fires (*run*). A deductive rule gets `derives` and `reads` in place of `on` and `induces`. The `syntax.meta` facts are the branch's: the engine keeps `dialog.` for itself and refuses a document's write under it.
 
-The last row is where naming plugs in. The naming design (`design/stored-definitions/design-binding.md`) keys a **binding** by the hash of a signature (the name, the kind, the parameter names, the head's constants) and has it point at one source. Read with this chapter's design, the source is a presentation, and the presentation points at the definition. That a binding points at a presentation and not at a definition is that design's opinion, not a decision. This chapter does not reopen it.
+The last row is where naming plugs in. The naming design (`design/stored-definitions/design-binding.md`) keys a **binding** by the hash of a signature (the name, the kind, the parameter names, the head's constants) and has it point at one source. Read with this chapter's design, the source is a presentation, and the presentation points at the definition. That a binding points at a presentation is that design's opinion, not a decision. A concept's binding has to lead to `I` as well, and that is where the naming design has a gap, below.
 
 ## Showing it back
 
@@ -523,14 +554,14 @@ Showing a definition is a procedure over the stored facts (*proposed*):
 
 1. Read the definition's body and decode it.
 2. Choose a presentation: the one the binding being shown points at, or, with no binding, any presentation of the definition. With none, go to step 7.
-3. For each use in the presentation, newest-nested first, expand the use against the definition its reference points at, as that definition is now, with the recorded arguments. If what comes out is exactly the parts the use says it produced, fold those parts into one call. Otherwise leave them unfolded and mark the use as changed.
+3. For each use, check it against what it refers to now: for a claim, its attribute, type and cardinality; for a concept, that the members the use named still have the shape recorded. If so, fold the part it produced into the use. Otherwise leave the part unfolded and mark the use as changed.
 4. Put the parts and folds in the presentation's two orders. Any canonical part neither order names goes at the end, in canonical order.
-5. Print each variable by its name in `:names`, and any variable not there as `?$N`.
-6. Print each reference with the name its entity has now: the name of a binding that points at it. With several, the one in the reader's scope; with none, the entity itself.
+5. Print each variable by its name in `:names` or `:blanks`, and any other as `?$N`.
+6. Print each reference with the name its entity has now: the name of a binding that points at it, in the reader's scope. Then resolve the printed name again in that scope; if it gives another entity (Bob's `:grocery/item` was renamed, and someone else's took the name), print a qualified name, or the entity itself.
 7. With no presentation, print the canonical form as it is, every part unfolded, with `?$N` names.
 8. Put the comment above it, and the definition's word (`do`, `concept`, `view`) at its head.
 
-Run by hand on Bob's rule, step 3 folds U3 and U4 into U1, and U0, U2, U2′ stand alone. Step 4 orders the writes W1, W0 and the premises U0, U1. Step 5 names `?$0` `?item`. Step 6 prints `C` as `:check-off/item`, `I` as `:grocery/item`, `D` as `:grocery/done`. `:blanks` names the command's entity `?command`, and the binding gives `:name :grocery/check-off`. The result is what Bob wrote, laid out by the printer.
+Run by hand on Bob's rule, step 3 folds P0 into U0, P1 into U1, W0 and W1 into U2 and U2′. Step 4 orders the writes W1, W0 and the premises U0, U1. Step 5 names `?$0` `?item` and the blank `?command`. Step 6 prints `C` as `:check-off/item`, `I` as `:grocery/item`, `D` as `:grocery/done`, and the binding gives `:name :grocery/check-off`. The result is what Bob wrote, laid out by the printer.
 
 The same definition can be shown at three depths. Fully folded, as above:
 
@@ -542,24 +573,22 @@ The same definition can be shown at three depths. Fully folded, as above:
      :name   :grocery/check-off})
 ```
 
-With the use of `item` unfolded, which a reader asks for to see what `item` stood for when the rule was written:
+With the use of `item` unfolded to the read it made. What `item` itself reads is not in Bob's rule; it is in `item`'s definitions, which a reader reaches by going to them:
 
 ```clj
 (do {:effect #{(retract (?item :grocery/done false))
                (assert  (?item :grocery/done true))}
      :when   #{(?command :check-off/item ?item)
-               (?item :grocery/name _)
-               (?item :grocery/done false)}})
+               (I/done ?item as: :boolean cardinality: :one is: false)}})
 ```
 
-Fully primitive, every claim unfolded to its attribute, with names kept:
+Fully primitive, every use unfolded, with names kept:
 
 ```clj
 (do {:effect #{(retract (demo.grocery/done ?item as: :boolean cardinality: :one is: false))
                (assert  (demo.grocery/done ?item as: :boolean cardinality: :one is: true))}
      :when   #{(demo.grocery.check-off/item _ as: :entity cardinality: :one in: :control is: ?item)
-               (demo.grocery/name ?item as: :text cardinality: :one is: _)
-               (demo.grocery/done ?item as: :boolean cardinality: :one is: false)}})
+               (I/done ?item as: :boolean cardinality: :one is: false)}})
 ```
 
 The maintainer wants this projection to live in the engine, so that an editor, a search box and an inspector all show the same thing. A proposed shape for it, as a formula a query can call and as a method:
@@ -568,7 +597,7 @@ The maintainer wants this projection to live in the engine, so that an editor, a
 (definition/shown ?rule presentation: ?presentation depth: :folded is: ?form)
 ```
 
-It takes a definition's entity, a presentation's entity or nothing, and a depth (`:folded`, `:primitive`, or a set of uses to unfold). It reads the names of the moment from the branch it runs on. It gives a form, as a tree a client prints, and beside it a list of what it could not do: each use whose fold did not verify, each reference with no name, and whether a presentation was used at all. A missing presentation gives the canonical form; a fold that does not verify gives that use unfolded and listed. It never gives text that the definition does not mean.
+It takes a definition's entity, a presentation's entity or nothing, and a depth (`:folded`, `:primitive`, or a set of uses to unfold). It reads the names of the moment from the branch it runs on. It gives a form, as a tree a client prints, and beside it a list of what it could not do: each use whose check failed, each reference with no name, and whether a presentation was used at all. A missing presentation gives the canonical form; a failed check gives that use unfolded and listed. It never gives text that the definition does not mean.
 
 ## Renames
 
@@ -576,40 +605,40 @@ Five renames, each with what the branch does today (run in the scratch test, eac
 
 **(a) A variable of the rule**, `?item` to `?thing`. Today: the two rule entities and every fact on them are unchanged, since a variable's name is in no stored fact. Proposed: a new presentation whose `:names` says `{?$0 "?thing"}`, and the binding moves to it. The definition does not change.
 
-**(b) The concept `item`**, to `entry` (`:grocery/item` to `:grocery/entry` in the agreed notation), and the rule written against the new name. Today: the same two entities, nothing changed; and nothing on the branch ever said `item`. Proposed: the concept's binding is written under the new signature, and the old binding retracted. No presentation and no definition changes, since they hold `I`, not the word. Every rule that uses `:grocery/item` shows `:grocery/entry` from then on, as the figure shows.
+**(b) The concept** `:grocery/item` to `:grocery/entry`. Today, with `concept` as a macro, the rule entities are unchanged, since nothing on the branch ever said `item`. With `item` written by hand as a derived relation, renaming `demo.grocery.item` to `demo.grocery.entry` stores three new entities, `rule:2npcYK…` for `item` and `rule:AYDzv1…` and `rule:GNdJVi…` for Bob's rule: the reader's body holds the attribute. Proposed: the concept's binding is written under the new signature and the old one retracted; no presentation changes, since they hold `I`. Whether any definition changes depends on what `I` is made of. If it is made from the name, every reader of `item` gets a new identity, as in the run. The figure assumes it is not.
 
 **(c) The rule**, `:grocery/check-off` to `:grocery/tick`. Today: the entities are unchanged, and `syntax.meta/name` on each now says `grocery/tick:`. Installed on the branch that already held the rule, the new name replaces the old on both entities, because the name is one fact on the rule, and a rule is shared by everything that spells it the same way. Proposed: a new binding under the new name, pointing at the same presentation; the old one retracted. The name is no longer on the definition.
 
-**(d) The view** `:grocery/row`. Today: there is nothing to rename. The branch stores no fact for a view or a query; the scratch test installs the view alone and reads nothing back. Proposed: the same as (b). A view's binding is keyed by its name and display, and a later definition under the same key replaces the earlier, so a rename is a rebinding under a new key.
+**(d) The view** `:grocery/row`. Today: there is nothing to rename. The branch stores no fact for a view or a query; the scratch test installs the view alone and reads nothing back. Proposed: the same as (b), with the same dependence on what a derived relation's identity is made of.
 
 <figure class="dg">
-<svg class="dg" viewBox="0 0 680 250" width="680" height="250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Renaming item to entry retracts one binding and asserts another; the presentation and the rule are the same before and after">
+<svg class="dg" viewBox="0 0 680 250" width="680" height="250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Renaming item to entry retracts one binding and asserts another; the presentation and the rule are the same before and after, if the derived relation's identity is not made from its name">
 <defs><marker id="ren-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
 <text class="title" x="20" y="20">before</text>
 <text class="title" x="360" y="20">after</text>
 <rect class="attribute" x="20" y="34" width="300" height="40" rx="4"/>
-<text class="small" x="30" y="50">binding:&lt;item …&gt;</text>
-<text class="small muted" x="30" y="66">name item, points at concept I</text>
+<text class="small" x="30" y="50">binding:&lt;grocery/item …&gt;</text>
+<text class="small muted" x="30" y="66">points at the relation I</text>
 <rect class="ghost" x="360" y="34" width="300" height="40" rx="4"/>
-<text class="small muted" x="370" y="50">binding:&lt;item …&gt; retracted</text>
+<text class="small muted" x="370" y="50">binding:&lt;grocery/item …&gt; retracted</text>
 <rect class="critical" x="360" y="80" width="300" height="34" rx="4"/>
 <text class="small critical" x="370" y="96">binding:&lt;grocery/entry …&gt; asserted</text>
-<text class="small muted" x="370" y="109">name grocery/entry, points at concept I</text>
+<text class="small muted" x="370" y="109">points at the relation I</text>
 <rect x="20" y="130" width="300" height="34" rx="4"/>
-<text class="small" x="30" y="146">presentation of the rule</text>
+<text class="small" x="30" y="146">presentation of Bob's rule</text>
 <text class="small muted" x="30" y="159">use U1 refers to I, not to a name</text>
 <rect x="360" y="130" width="300" height="34" rx="4"/>
 <text class="small" x="370" y="146">the same presentation</text>
 <text class="small muted" x="370" y="159">use U1 refers to I</text>
 <rect class="hash" x="20" y="176" width="300" height="28" rx="4"/>
-<text class="small" x="30" y="194">rule:&lt;P&gt;, body unchanged</text>
+<text class="small" x="30" y="194">rule:&lt;Check&gt;, reads I/done</text>
 <rect class="hash" x="360" y="176" width="300" height="28" rx="4"/>
-<text class="small" x="370" y="194">rule:&lt;P&gt;, body unchanged</text>
+<text class="small" x="370" y="194">rule:&lt;Check&gt;, unchanged</text>
 <text class="small" x="20" y="226">shown: (?item :grocery/item {:done false})</text>
 <text class="small" x="360" y="226">shown: (?item :grocery/entry {:done false})</text>
 <line class="dashed" x1="330" y1="54" x2="356" y2="54"/>
 <line x1="330" y1="97" x2="356" y2="97" marker-end="url(#ren-arrow)"/>
-<text class="small muted" x="340" y="244" text-anchor="middle">One fact goes, one fact comes. The rule and its presentation stay.</text>
+<text class="small muted" x="340" y="244" text-anchor="middle">Holds only if I is not made from the name. That is not decided.</text>
 </svg>
 </figure>
 
@@ -618,104 +647,135 @@ Five renames, each with what the branch does today (run in the scratch test, eac
 The attribute is also in the key of every fact of it (see [Keys](./keys.md)). Renaming it does not touch a name beside the data; it touches the data. Two different things are both called renaming here:
 
 - **The short name**, `:grocery/done` to `:grocery/picked`, with `:the` still `:demo.grocery/done`. This is a rename like (b). The claim's binding moves, every presentation shows the new short name, and no rule and no fact changes.
-- **The attribute**, `:the :demo.grocery/done` to `:the :demo.grocery/picked`. This has no answer in the design. The naming design leaves it open, and the options are: write every fact again under the new attribute, and every rule that reads it again with a new identity, as a migration; or let the new attribute be a second name for the old one, which makes the attribute in a key something other than the relation's identity and touches every index and every replica that reads one; or refuse it, and say that `:the` is chosen once. Nothing is decided.
+- **The attribute**, `:the :demo.grocery/done` to `:the :demo.grocery/picked`. This has no answer in the design. The options are: write every fact again under the new attribute, and every rule that reads it again with a new identity, as a migration; or let the new attribute be a second name for the old one, which makes the attribute in a key something other than the relation's identity and touches every index and every replica that reads one; or refuse it, and say that `:the` is chosen once. Nothing is decided.
 
 ## Finding things
 
 Both questions an editor asks are fact reads, read from the other end.
 
-**Go to definition.** A click on `item` in Bob's rule lands on a use, U1, in the presentation the rule is being shown from. U1 refers to `I`. From `I` the naming design's facts lead to the presentations and definitions of `item`, and the click opens them, shown by the same projection. On the branch the click has nothing to land on: the stored rule holds `demo.grocery/name` and `demo.grocery/done`, and nothing says they came from `item`.
+**Go to definition.** A click on `:grocery/item` in Bob's rule lands on a use, U1, which refers to `I`. The definitions of `I` are the deductive rules that derive its members, and the engine already indexes those: `dialog.rule/derives` by value `on:I/done` gives every alternative of `item`, whoever wrote it. Run with the hand-written `item`, `on:demo.grocery.item/done` gives `rule:GgDW6a…`. Each is shown by the same projection, through its own presentation.
 
-**Find uses.** Every presentation that uses `I` has a `dialog.presentation/refers` fact with value `I`, and every fact is indexed by its value, so finding the uses of `item` is one range read. For a relation there is an index today: `dialog.rule/on` and `dialog.rule/reads` by value `on:demo.grocery/done` give every rule that reads `demo.grocery/done`, inlined or not.
+**Find uses.** Every presentation that uses `I` has a `dialog.presentation/refers` fact with value `I`, and every fact is indexed by its value, so finding the uses of `item` is one range read. Every rule that reads a relation, stored or derived, is also found today by `dialog.rule/on` and `dialog.rule/reads` with the relation's `on:` entity.
 
-**A quarantined rule.** When a loop of rules has to be broken, the engine sets one rule aside and names it in `dialog.rule/quarantined` and `dialog.rule/error`, with the relation whose loop it closed. To show the rule with the offending part marked, the projection needs a canonical position: the premise that reads that relation. With it, the presentation gives the use that produced the premise, its parent use, and the place in the written order. Say `I` were later defined to read something derived from `demo.grocery/done` and closed a loop: P2 reads the relation, U4 produced P2, U4 is inside U1, so the mark goes on `{:done false}` inside `(?item :grocery/item …)`. Today the error names the concept whose loop the rule closed, not a premise, and a rule may read a relation in more than one premise. Which premise to mark is then a choice the projection makes, not something it is told.
+**A quarantined rule.** When a loop of rules has to be broken, the engine sets one rule aside and names it in `dialog.rule/quarantined` and `dialog.rule/error`, with the concept whose loop it closed. To show the rule with the offending part marked, the projection needs a canonical position: the premise that reads that relation. With it, the presentation gives the use that produced the premise and its place in the written order. If `item` were later defined to depend on something Bob's rule derives, P1 reads `I/done`, U1 produced P1, so the mark goes on `(?item :grocery/item {:done false})`. Today the error names a concept, not a premise, and a rule may read a relation in more than one premise. Which premise to mark is then a choice the projection makes, not something it is told.
 
 ## Alternatives and conflicts
 
-Two definitions of one concept are **alternatives**: each adds what it derives, and nothing chooses between them. They combine a fact at a time, not a row at a time. Measured on main at `11a13275` (`design/stored-definitions/evidence-load-cost.md`, on a two-field `card` rather than on this list): two rules deriving both fields of one entity, one giving `"A"` and `1` and the other `"B"` and `2`, read back as 4 rows when the fields are many-valued. For Bob that means two alternatives of `item`, each giving a name and a tag for one entity, would show the name of one beside the tag of the other.
+Two definitions of one concept are **alternatives**: each adds what it derives, and nothing chooses between them. They combine a fact at a time, not a row at a time. Run on Bob's list above: two alternatives of `item` that disagree on both members of `item:3` read back as four rows. The same was measured earlier on main at `11a13275` (`design/stored-definitions/evidence-load-cost.md`), on a two-field `card`.
 
-Two rules concluding different values for one fact of cardinality one are both kept, and a read elects the winner by the same rule that settles two replicas writing at once. In the same measurement, when both rule facts came in one commit, the hash of the value decided, so `"A"` won whichever rule was installed first. When they came in separate commits, the newer fact's value won. Retracting the winning rule brought the other value back, and a subscription reported it as a change. Deleting the only rule that derives a relation leaves every reader of the relation valid, with no rows.
+Two rules concluding different values for one fact of cardinality one are both kept, and a read elects the winner by the same rule that settles two replicas writing at once. In that measurement, when both rule facts came in one commit, the hash of the value decided, so `"A"` won whichever rule was installed first. When they came in separate commits, the newer fact's value won. Retracting the winning rule brought the other value back, and a subscription reported it as a change. Deleting the only rule that derives a relation leaves every reader of the relation valid, with no rows.
 
 ## What does not work yet, and what might not work
 
 This section is the reason the chapter was written before the code. Each item gives a verdict: works, works with a cost, does not work, or unknown.
 
-**A concept that is inlined is bound early.** Uses of `item` become reads when the rule is compiled. Redefine `item` and those rules keep the reads it had. The scratch test ran this: Bob's rule installed, then `item` given a third member, `tag`, and the rule written again. The branch then held four rules, all named `:grocery/check-off`: the two old ones, which check off any item with a name, and two new ones, which also need a tag. Both pairs fire. The old rule is not wrong; it is a different rule that still means what Bob meant when he wrote it. The projection would lie if it showed the old rule as `(?item :grocery/item {:done false})` under the new `item`. Step 3 of the procedure stops that: expanding U1 against the new `item` gives three reads, not P0 and P2, so the fold fails and the rule is shown with `item` unfolded and marked as changed. That only works because the presentation records what each use produced, which is why it must. Nothing recompiles the old rule, and the design says nothing should (decided 2026-12-02: "a stored rule is never recompiled"). An "update" that rewrites readers, as Unison has, would be a new act; two replicas that both run it produce the same new entity, since it is content-addressed, but each has to retract the old one, and a replica that does not keeps firing it. The redefinition also refused a reader outright: `pending`, written `(item ?i name: ?n done: false)` with every field named, was refused once `item` had a third field, and `...` cannot be used inside a concept's body to avoid that. Verdict: **works with a cost**; the projection is honest only with the produced reads recorded and checked.
+**What identifies a derived relation.** Bob's rule reads `I/done`, so `I` is in the rule's body and in its identity, and in the identity of every reader of `item`. Three properties are wanted of `I`: alternatives, written apart and on other replicas, must share it; it must not change when `item` is renamed, or "names are not in the canonical form" is false for every reader of a concept; and two unrelated concepts must not share it by accident. The design notes do not say what `I` is:
 
-**"Concept" names two different things.** In this chapter `item` is a named group of reads, inlined into its readers. In the agreed notation a `concept` expands to `deduce` (`design/relations/core.md`): a derived relation, read by its attribute, with its rules found when it is read. A concept with several definitions has to be the second kind. Its alternatives may arrive later, and from another replica, and a reader that inlined the ones it saw would never see a new one; n alternatives read in k premises would inline to n<sup>k</sup> bodies; a recursive concept has no finite inlining. The maintainer's two decisions, that a use of a concept becomes its fact reads and that a concept's definitions are alternatives, cannot both hold for one concept with two definitions. Bob's list forces the question as soon as Alice adds a second definition of `item`. One answer: a named group of reads (one definition, inlined, a later one replacing it, like a macro) and a derived relation (any number of definitions, read by attribute) are two words. Verdict: **does not work as one word**; it needs a decision.
+- The naming design identifies a concept by its body, without its labels. `design-binding.md`, lines 5–8: "Labels are not in the definition (maintainer, 2026-12-02: labels are naming). `(todo ?t title: ?x done: ?d)` and `(task ?e name: ?n finished: ?f)` are one definition whose head is `(@ ?v2 #0: ?v0 #1: ?v1)`". That was written before alternatives were decided (2026-12-04), and a body cannot identify a relation whose definitions have different bodies.
+- `stored-definitions.md`, decision wanted 5: "Whether a concept's `definition:` should be the engine's `concept:` entity. The engine already names a concept by its attributes". For a derived relation the attributes are what has to be named, so that does not answer it.
+- `journal.md`, 2026-12-05: "**Open after C.** Where a derived relation's attribute comes from. A `claim` says `:the`; a `concept` has no place for it yet." `phases.md`: "a derived relation needs its `:the` said somewhere, by a `claim` of its own or by `concept` making one".
 
-**A fold needs its macro later.** Folding a macro call checks the call by expanding it again. On the branch macros are not stored: they live in the prelude compiled into the crate, or in a document. When the prelude changes between releases, or a stored macro is deleted, old folds no longer verify and are shown unfolded. That is safe, and it means a library's own sugar disappears from every rule written with it after an upgrade that touched it. Storing macros was decided on 2026-12-03 and is not designed. Verdict: **works with a cost**.
+The branch today makes the attribute from names. A relation derived under a concept is `dialog.n.c.<hash>/<field>`, the hash taken of the concept's name and the field's name (`syntax.rs`, `derived`); run, `item/named` and `item/titled` derive into two different attributes. A query's relation is `dialog.n.report.q<hash of its site>`. A rule written with a domain, as the hand-written `item` is, derives the attribute as written, and renaming it gave every reader a new identity (run, rename (b)). The options, with an independent reviewer's case against each (checked against the notes and code where cited, otherwise argued, not run):
 
-**Some parts of a body are hashes.** The domain and labels of an `(:id …)`, the derivation of an entity from a record, are hashed into the body. They are part of what the rule means, since another label derives another entity, so they cannot move to the presentation. The presentation can hold them as written, and the projection can check them by hashing them again. The names of derived relations are worse on the branch: a query's relation is named `dialog.n.report.q…` from a hash, and `syntax.meta/derived` keeps the written name as text beside it. Under this design that name is a reference, printed by the name its entity has. `restore.rs` refuses a body with an `(:id …)`. Verdict: **does not work today**; the fix is known.
+| `I` is | alternatives share it | survives a rename | what it breaks |
+|---|---|---|---|
+| made from the concept's name and labels (the branch) | yes, if written under one name | no | the name is in every reader's identity, against "labels are naming"; every rename of a concept is (e) for all its readers |
+| members by position, no labels | yes | yes | canonical sort orders the members of each alternative by its own body, so two alternatives can put `done` and `name` in other positions and a reader gets them crossed |
+| the hash of a body | no | yes | alternatives |
+| an entity minted when first defined, found by name | only if the second author resolved the name to it | yes | two replicas defining it at once mint two relations that never meet; the binding's election hides one |
+| a `:the` per member, with its type and cardinality, stated as a claim states them | yes | yes, for the short name | Bob's source has to say `:the`; two authors choosing one `:the` by accident become alternatives of each other |
 
-**Alternatives combine a fact at a time.** That is decided and measured, and it produces rows no alternative stated, such as the 4 rows above. For a concept read as a record of several many-valued members, a reader who wants each alternative's rows has to give the record an identity of its own. The evidence of 2026-12-05 found no lowering of a record that serves both an index of its members and a binding of the whole. Verdict: **works with a cost**; the cost lands on anyone reading records with alternatives.
+Only the last survives the three properties. It also settles a second problem. A concept states no type, so the `as:` and `cardinality:` of a reader's read of `I/done` come from whichever definitions of `I` the replica compiling the reader holds. Two replicas compiling one reader's text with different alternatives in hand would store two readers with two identities. A member declared like a claim gives every replica one shape. Verdict: **does not work until decided**; the reviewer's case and this chapter's point to a declared `:the` per member.
 
-**One body with many writes.** The proposed form says it: Bob's `do` would be one definition with two writes, and a `do` of several subjects one definition with a write each. The engine cannot run it. An inductive rule has one head concept of one entity and one polarity (`rust/dialog-query/src/rule/inductive.rs`), and the commit-time loop emits each rule's head by that polarity (`transaction/induce.rs`). So the branch splits Bob's rule into two rules, run above. Both land in one commit. Two smaller things showed up on the way. On a cardinality-one attribute an asserted head is emitted as a replacement, so Bob's `retract` does nothing the `assert` did not. And had the rule retracted and asserted the same fact in one match, nothing says which wins. Verdict: **works with a cost**: a new body format, an engine change to read writes of several entities and both polarities, and a breaking change to every stored rule.
+**The branch implements `concept` as a macro; the design does not.** On the branch a use of `item` is replaced by `item`'s body. The run shows why the design does not do this: after `item` was given a third member and Bob's rule written again, the branch held four rules, all named `:grocery/check-off`. The two old ones check off any item with a name; the two new ones also need a tag; both pairs fire. The redefinition also refused `pending`, written `(item ?i name: ?n done: false)` with every field named. Under the design a redefinition is a new alternative or a replaced definition of `I`, and readers are untouched. Verdict: **works in the design**; the cost is that the branch's `concept`, and everything written against it, changes.
 
-**The election can be explained only by its rule.** When two rules derive Bob's done flag differently in one commit, the winner is decided by the hash of the value. That is deterministic, and every replica agrees, but no user will guess it. The loser is not stored, since deduced facts never are, so seeing it means evaluating each deriving rule on its own; `dialog.rule/derives` finds those rules. Verdict: **works with a cost**: an "explain this value" view is needed, and nobody has designed it.
+**What an old reader does when a concept's shape changes.** What is early-bound at a use is only the shape it read. Bob's rule reads `I/done` as a boolean of cardinality one.
 
-**Presentations are synced data.** If Alice renames `?item` to `?it` and Bob renames it to `?thing`, offline, there are two presentations, and two bindings under one signature: one wins by election, deterministically, and the other presentation stays, referred to by nothing. Several authors who write one canonical rule share the definition and keep a presentation each, which is right, and the question "how is this rule written" has no single answer without a binding to ask through. A presentation whose definition was retracted points at nothing and costs space. Today, on the branch, two `do`s that canonicalize to one rule share its `syntax.meta/name`, and the later write replaces the earlier (run in (c)). Verdict: **works with a cost**: a presentation has to be reached through a binding, and garbage needs a sweep that does not exist.
+- *A member added*: Bob's rule is untouched and still reads `I/done`.
+- *A member removed* (no definition derives `I/done` any more): the rule matches nothing and never fires. No error is raised; the run of a deleted deriving rule gave no rows and no error. A silent rule needs a warning somewhere; none is designed.
+- *A member's type or cardinality changes*: unknown. Today a derived attribute carries no type at all, in its definition or in a reader (run: `"cardinality": "many"` and no `as`), so the engine would compare `false` with whatever is derived, and no reader elects among derived values. The journal notes both as not checked.
 
-**Canonical order is part of the identity.** Any change to how variables are labelled or premises sorted changes every rule's hash. A format change already does that, and `Branch::upgrade_rules` is the path. Something sharper is in `canonical.rs`: the labelling searches at most 1024 leaves, and beyond that it is deterministic for a given spelling but not the same for every spelling. Two people who write one large, symmetric rule differently can store two rules. Verdict: **works with a cost**, rarely.
+The projection's check of a concept use (step 3 of showing it back) is only as good as a shape to compare with. While the shape is inferred from whatever alternatives a replica holds, and the stored read holds no type, the check compares nothing with nothing: it is vacuous, and drift of type or cardinality goes unseen on screen. A declared member makes it a real check. Verdict: **works with a cost** for added and removed members; **unknown** for type and cardinality.
 
-**Identity checked at commit and pull, not at load.** The proposal stops recomputing a body's hash at load (66 µs against about 195 µs a body). Today every load checks, and a mismatch is reported as `forged` in `dialog.rule/error`. A body that reaches a replica by commit or by pull can be checked there. The paths not yet ruled out: reading another branch or space in place, without pulling it (layers); a file changed on disk; a block fetched on demand for a partly loaded tree. Verdict: **unknown** until each path is listed and tested.
+**A view's later definition does not replace the earlier.** The source-map design says "a view has one definition for a name and display, the later replacing". A stored deductive rule is never recompiled, so when a view is defined again both the old and the new rule stay and both deduce the row's markup. On a member of cardinality one the read then elects between the two by the hash of the value, as measured for two rules in `evidence-load-cost.md`; for views it was not run. "Later replaces" needs either the old rule retracted when the name is bound again, or an attribute per definition, with the binding saying which one a reader reads. Verdict: **does not work as written**.
 
-**What the primitive forms can say.** `unless`: yes; the engine has it and the expander compiles `(unless (demo.grocery ?i tag: (:many (:text _))))` (run), though `restore.rs` refuses to print it back. Optional reads: the engine has them; the proposed `(option ?x)` value is not checked against the engine's body, and `restore.rs` refuses them. Layers: the engine does not keep a read's layer in the body (run: the command's `:control` is in the primitive rule and not in the stored body), and whether it matters to what the rule means is unknown. Keyed collections and formulas other than `==`: the engine holds them; `restore.rs` refuses them; spellings are not proposed here. **Views do not fit.** A view's value is markup holding variables, and a view that shows a list collects the rows of another view. A typed write of one fact can hold neither: markup is not a scalar, and collecting is an aggregate, which the notation allows only in a query's answer and never in a rule. On the branch a view is not stored at all (run). Verdict: reads, writes, negation and formulas **work**; optional reads, layers and collections are **unknown**; views **do not work** as typed fact writes, and need either a record-valued relation with a whole-record write or a definition form of their own.
+**Retracting a shared definition stops every author's.** A definition is addressed by its content, so two authors who write one rule share it. `evidence-2026-12-05.md` §1: "Retracting one `do`'s rules stops the other's effect. Run." With presentations, each author has their own presentation of one definition, and nothing says who may retract the definition, or whether retracting a presentation should retract it once the last one goes. Verdict: **does not work**; it needs a rule of ownership the presentation design does not have.
 
-**What does not come back.** Compared by hand with Bob's text, the fully folded projection, as this chapter's procedure would print it with a printer that puts each key of a map on its own line (*proposed*; nothing prints it yet), differs in these ways, and no presentation under this design fixes them:
+**A fold needs its macro later.** Folding a macro call checks the call by expanding it again. On the branch macros are not stored: they live in the prelude compiled into the crate, or in a document. When the prelude changes between releases, old folds no longer verify and are shown unfolded. That is safe, and a library's own sugar disappears from every rule written with it after an upgrade that touched it. Storing macros was decided on 2026-12-03 and is not designed. Verdict: **works with a cost**.
 
-```diff
- ; Checking an item off marks it done.
--(do {:effect #{(retract (?item :grocery/done false))
--               (assert  (?item :grocery/done true))}
--     :when   #{(?command :check-off/item ?item)
--               (?item :grocery/item {:done false})}
--     :name   :grocery/check-off})
-+(do {:effect #{(retract (?item :grocery/done false)) (assert (?item :grocery/done true))}
-+     :when #{(?command :check-off/item ?item) (?item :grocery/item {:done false})}
-+     :name :grocery/check-off})
-```
+**Some parts of a body are hashes.** The domain and labels of an `(:id …)` are hashed into the body. They are part of what the rule means, so they cannot move to the presentation; the presentation can hold them as written and the projection check them by hashing again. `restore.rs` refuses a body with an `(:id …)`. Verdict: **does not work today**; the fix is known.
 
-Line breaks, alignment and the two spaces after `assert` are layout. `?command` comes back only because the presentation records the names of variables the canonical form left blank (`:blanks`); without that entry it would print `_`, as `restore.rs` does today. A comment inside the form is lost. And `:name` is printed from the binding, so a rule shown without one has no `:name` line. Verdict: **works**, for what it promises.
+**Alternatives combine a fact at a time.** Decided, and run above: four rows for `item:3`, two of which no alternative stated. Bob's rule reads one member and does not meet it; the view reads two and does. Verdict: **works with a cost**, on every reader of two or more members.
 
-**Smaller things met on the way.** Inlining `item` made the check-off rule read `demo.grocery/name`, so an item without a name cannot be checked off. That is correct, but it is a consequence a reader of `(?item :grocery/item {:done false})` will not see without unfolding it. The branch stores no concept, query or view, so (b), (d), go-to-definition and find-uses have nothing to work on there today.
+**One body with many writes.** For a deductive definition of one subject, the engine already has it: `heads()` (`rule/deductive/head.rs`) splits a rule into one head per attribute, each keeps its source rule as `Origin` (`rule/deductive.rs`), and `Memo` (`recall.rs`) keeps the body's rows per rule, under a free or a bound `this`, so the heads share one evaluation. The hand-written `item` is stored as one body with two `deduce` writes (run). Several subjects are not given: `this` is special in `canonical.rs` ("`this` is the entity slot of every head triple and stays `this`"), and `Memo` is keyed by it. An inductive rule has one head of one entity and one polarity (`rule/inductive.rs`), and commit-time induction emits each rule's head by that polarity (`transaction/induce.rs`), so Bob's `do` would need a subject and a polarity per write. A separate gap: a rule reading an attribute directly, not through a concept, gets no trigger entry and does not fire (`evidence-2026-12-05.md` §4, run there); the coordinator cites it as issue #965, fixed in pull request #968, still open (not checked here, the network was refused). Verdict: **works** for deductive one-subject; **works with a cost** for inductive and several subjects: a new body format and a breaking change to every stored rule.
+
+**Views.** With `concept` as `deduce`, a view is a `deduce` of one member whose value is markup (`core.md`). A view of one row works: the engine builds composite values from a pattern of maps and lists (`Pattern::build`, `pattern.rs`), and an attribute may hold a record. A view of a list does not: `core.md` item 3 has the list collected with `(distinct ?todo)` and placed with `... ?todo`, and "What `=` does with markup, and the order `...` places things in, are the engine's and not a macro's". The engine's `Aggregator::Distinct` is `#[serde(skip_deserializing)]` (`reduce.rs`: "Never spelled in a rule's `reduce`: only a folding query gives it"), so no stored rule can hold it; its list is in the order of the values' identities, not an order for display; and a reducing rule groups by the entity alone. On the branch views are compiled in memory and never stored (run). Verdict: one row **works**; repeats **block** until a stored rule can collect, in an order it states.
+
+**The election can be explained only by its rule.** When two rules derive a value of cardinality one, the winner is decided by the hash of the value. Every replica agrees, but no user will guess it, and the loser is never stored. `dialog.rule/derives` finds the rules to evaluate one by one. Verdict: **works with a cost**: an "explain this value" view, not designed.
+
+**Presentations are synced data.** Alice and Bob rename `?item` offline, to `?it` and `?thing`: two presentations, two bindings under one signature, one elected, the other presentation referred to by nothing. A presentation whose definition was retracted points at nothing. Today two `do`s that canonicalize to one rule share its `syntax.meta/name`, and the later write replaces the earlier (run in (c)). Verdict: **works with a cost**: presentations reached through a binding, and a sweep that does not exist.
+
+**Presentations point at canonical positions.** `:effect`, `:when` and `:produced` name parts as P0, W1, and those numbers are the canonical order. Any change to how variables are labelled or parts are sorted changes every definition's identity (`Branch::upgrade_rules` is the path) and also rewrites every presentation and moves every binding. Naming each part by the hash of its own encoding in place of its position would survive a change of order, though not of encoding. Separately, the labelling in `canonical.rs` searches at most 1024 leaves, and beyond that two spellings of one large symmetric rule can store two rules. Verdict: **works with a cost**.
+
+**Identity is not checked on pull.** The proposal stops recomputing a body's hash at load (66 µs against about 195 µs a body) and checks it on the way in. Today only a commit refuses a bad body, and only one written as a plain fact: `rules/error.rs`, line 187, "A body that arrives from elsewhere is not written through a commit, and is not refused: it is inert where it is read." Load is where a mismatch is caught today (`forged`), and that check is also what holds a stored body to being canonical. Dropping it needs a check built on every other way in: install through the API; a commit of a `dialog.rule/source` fact; an inductive head that writes a body; pull and merge; layers read in place; blocks fetched lazily; `upgrade_rules`; a `dialog.rule/source` that is itself deduced. Verdict: **does not work** until each has a check and a test.
+
+**What the primitive forms can say.** Negation: the engine's holds one proposition, and a read of several members of one entity is one (run, under the primitive forms); a negated conjunction of separate reads is not expressible, so "everything is decomposed down to typed reads" stops at `unless`. `restore.rs` refuses to print any `unless` back. Layers: the notation leaves `:control` out of the body on purpose, so a control read and a read of every layer share an identity; a named layer is kept. Optional reads, keyed collections and formulas other than `==`: the engine holds them; `restore.rs` refuses them. Verdict: reads, writes, formulas and negation of one read **work**; optional reads and collections **unknown**.
+
+**What does not come back.** Compared by hand with Bob's text, the fully folded projection (*proposed*; nothing prints it yet) loses the line breaks, the alignment and the two spaces after `assert`, which are layout. `?command` comes back only because `:blanks` records it; `restore.rs` prints `_` today. A comment inside the form is lost. `:name` is printed from the binding, so a rule shown without one has no `:name` line. Verdict: **works**, for what it promises.
 
 | wart | severity | what would settle it |
 |---|---|---|
-| "concept" is both an inlined group of reads and a derived relation with alternatives | blocks | a decision: two words, or no inlining of concepts |
-| views cannot be written as typed fact writes | blocks | a decision on record-valued relations and on collecting in a view |
-| one body with many writes is not something the engine can run | costs | the new body format and an engine change, planned as one breaking change |
-| an inlined concept, once redefined, leaves old rules firing under the same name | costs | presentations that record produced reads; an "update" act and who runs it |
+| what identifies a derived relation (`I`) | blocks | a decision; the options point to a declared `:the` per member, with type and cardinality |
+| a view with repeats: `Distinct` cannot be stored in a rule, has no display order, groups by entity only | blocks | an engine design for collecting in a stored rule, in a stated order |
+| a view's later definition does not replace the earlier | blocks views | retraction at rebind, or an attribute per definition |
+| identity is not checked on pull, and the load check is what keeps a body canonical | blocks dropping the load check | a check and a test on each path a body arrives by |
+| retracting a shared definition stops every author's | does not work | a rule of who may retract a definition |
+| inductive bodies and several subjects need a write each with its subject and polarity | costs | the new body format, one breaking change |
+| the branch's `concept` is a macro and must become a derived relation | costs | rewriting `concept` over `deduce` |
+| a reader's type and cardinality come from the alternatives one replica holds; the fold check is vacuous | costs / unknown | declared members; a warning for reads nobody derives |
+| negation holds one read, not a conjunction | costs | a multi-member read in the primitive forms |
+| presentations point at canonical positions | costs | parts named by the hash of their encoding |
+| per-fact combination of alternatives gives rows no alternative stated | costs | a decision on records with identity |
 | folds need stored macros | costs | the macro storage design |
-| `(:id …)` labels and derived names are hashes in the body | costs | labels in the presentation, checked by hashing; derived names as references |
-| identity not checked at load | unknown | a list of every path a body arrives by, each with a test |
+| `(:id …)` labels are hashes in the body | costs | labels in the presentation, checked by hashing |
 | the election picks by hash of the value | costs | an "explain this value" view |
 | several presentations, concurrent renames, orphans | costs | presentations reached through bindings; a sweep |
-| per-fact combination of alternatives | costs | a decision on records with identity |
-| optional reads, layers, collections in the primitive forms | unknown | a test of each through the engine's body |
-| the relation's attribute cannot be renamed | unknown | the naming design's answer |
+| a printed name may resolve to another entity | costs | resolve each printed name again; qualify when it differs |
+| `:control` is not in the body, so a control read shares an identity with a read of every layer | unknown | a decision on whether the layer of a command's read is part of its meaning |
+| optional reads and collections in the primitive forms | unknown | a test of each through the engine's body |
+| the attribute of a stored relation, or a member's name, cannot be renamed | unknown | the naming design's answer |
 | canonical labelling is spelling-dependent past 1024 leaves | cosmetic | a test with a large symmetric rule |
 | layout and inner comments are not recovered | cosmetic | none needed; it is the stated cost |
 
+## An option set aside: storing the written tree
+
+The maintainer set aside one approach on 2026-12-05 (`design-source-map.md`, approach C: "The written form as its own entity, and a map from it to the rules"), in favour of the canonical form and a presentation. The reviewer's points above give a reason to weigh a version of it again, so it is stated here for him to decide, not as the design.
+
+Store, beside the canonical form, the tree as resolved and before expansion: Bob's `do` as he wrote it, every name replaced by the entity it resolved to, variables by name. Show it only if compiling it again, against the definitions of the moment, gives the same identity; otherwise show the canonical form, marked as stale.
+
+What it buys: one check in place of a check per use, and the check is exact, so the vacuous concept check and the printed-name problem go with it; nothing depends on canonical positions, so a change of canonical order leaves it valid as long as compiling it again still agrees; macro calls, `:blanks`, written order and the open record come back as written, with no `:uses`, `:effect` or `:when`. What it costs: storage about the size of the written form (the presentation is smaller); stored macros, as folds need too; compiling the tree on every show, where the presentation folds without expanding; and when anything it refers to changes shape, the whole form is shown as stale, where the presentation unfolds one use and keeps the rest. Two authors who write one rule keep two trees, as they keep two presentations. The maintainer's words leave room for it: "If I had to compromise I'd probably compromise on closeness to written form."
+
 ## Spellings and choices made in this chapter that the maintainer has not decided
 
-1. Bob's source in the relation notation: `claim`, `(?s :relation value)`, `concept` with a record head, `view (… {:html …})`, and a plain control-layer claim for the command in place of `:invoke!`.
-2. The typed read `(attribute entity as: type cardinality: c in: layer is: value)`, taken from `restore.rs`, with `in:` and `(option ?x)` added.
-3. The write words `deduce`, `assert`, `retract` wrapping a typed read.
-4. Formulas spelled by their operator with named parts, `(== ?x is: v)`.
-5. `(unless …)` as the negation.
+1. Bob's source in the relation notation: `claim`, `(?s :relation value)`, `concept` with a record head and no `:the`, `view (… {:html …})`, and a plain control-layer claim for the command in place of `:invoke!`.
+2. `I/member` as the spelling of a derived relation's member attribute, with `I` left open, and the leaning toward a declared `:the` per member with type and cardinality.
+3. The typed read `(attribute entity as: type cardinality: c in: layer is: value)`, taken from `restore.rs`, with `in:` and `(option ?x)` added, and the same fields for a derived read.
+4. The write words `deduce`, `assert`, `retract` wrapping a typed read.
+5. Formulas spelled by their operator with named parts, `(== ?x is: v)`, and `(unless …)` of one read, which may name several members of one entity.
 6. The two definition forms: `(rule {:deduce #{…} :when #{…}})` for deductive and `(do {:effect #{…} :when #{…}})` for inductive. `rule` replaces the branch's primitive of the same name.
 7. Writes ordered by their encoding, like premises.
-8. The presentation's fields: `:of`, `:word`, `:comment`, `:names`, `:blanks`, `:effect`, `:when`, `:keys`, `:uses` (`:refers`, `:args`, `:produced`, `:inside`, `:parent`), `:macros`, and orders written in terms of uses.
+8. The presentation's fields: `:of`, `:word`, `:comment`, `:names`, `:blanks`, `:effect`, `:when`, `:keys`, `:uses` (`:refers`, `:args`, `:produced`, `:shape`), `:macros`, and orders written in terms of uses.
 9. Entities and attributes: `presentation:<hash>`, `dialog.presentation/of`, `dialog.presentation/is`, `dialog.presentation/refers`.
 10. A binding pointing at a presentation, reading the naming design's "source" as this chapter's presentation.
-11. The projection's eight steps, and the choice to print a reference with no name as its entity.
+11. The projection's eight steps, its check of a concept use by shape, resolving each printed name again, and printing a reference with no name as its entity.
 12. The formula `(definition/shown ?rule presentation: ?p depth: … is: ?form)` and what it reports beside the form.
 13. Rename of a variable as a new presentation, not an edit of one.
 14. A mark on a quarantined rule chosen by the projection when the relation is read in more than one premise.
+15. A presentation over the canonical form, against the written tree stored beside it and checked by compiling it again (the option set aside above).
+16. How a view's new definition retires the old: a retraction at rebind, or an attribute per definition.
 
 <div class="aside">
 
-**Implementations.** The notation is [`dialog-notation`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-notation): reading in `src/parse.rs` and `src/written.rs`, the printer in `src/print.rs`, expansion in `src/expand.rs` with the prelude in `src/prelude.clj`, the split of a `do` in `src/expand/effects.rs`, and reading stored rules back in `src/restore.rs`, all on the branch `feat/notation-stored-do`. The canonical spelling and identity of a rule are `rust/dialog-query/src/rule/canonical.rs` and `rule/reference.rs`, the stored body `rule/body.rs`, the index facts `rule/statement.rs`, and commit-time firing `dialog-repository/src/repository/branch/transaction/induce.rs`. The design is in `design/stored-definitions/` on the branch `design/stored-definitions`.
+**Implementations.** The notation is [`dialog-notation`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-notation): reading in `src/parse.rs` and `src/written.rs`, the printer in `src/print.rs`, expansion in `src/expand.rs` with the prelude in `src/prelude.clj`, the split of a `do` in `src/expand/effects.rs`, derived attribute names in `src/syntax.rs`, and reading stored rules back in `src/restore.rs`, all on the branch `feat/notation-stored-do`. The canonical spelling and identity of a rule are `rust/dialog-query/src/rule/canonical.rs` and `rule/reference.rs`, the stored body `rule/body.rs`, the index facts `rule/statement.rs`, and commit-time firing `dialog-repository/src/repository/branch/transaction/induce.rs`. The design is in `design/stored-definitions/` and `design/relations/` on the branch `design/stored-definitions`.
 
 </div>
