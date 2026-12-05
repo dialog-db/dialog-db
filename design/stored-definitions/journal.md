@@ -87,3 +87,63 @@ matrices for binding, retraction and macros were written for today's
 notation and its `definition:`, `source:` and `binding:` entities.
 They stand as the record and are not current where `phases.md`
 differs.
+
+## 2026-12-05, Designing: a derived relation is an attribute; two questions go to evidence
+
+**Asked.** Which of A, B, C a read of a derived relation becomes
+(`phases.md`, phase 3), and the three questions behind it.
+
+**Decided** (maintainer):
+
+- C. A derived relation is an attribute, as a stored one is; every
+  definition of it deduces that attribute and a read of it is a read
+  of that attribute. "Types should be inferred at compile time since
+  we always decompose to claims and those are typed." So a concept
+  does not state its value's type: it follows from the claims its
+  premises read.
+- A source map is "probably" a record on the rule, not an entity of
+  its own.
+- Whether a `do` is one stored entity or one for each effect, and what
+  a record-valued relation lowers to: "I don't know maybe offer
+  evidence based solution".
+
+**Open after C.** Where a derived relation's attribute comes from. A
+`claim` says `:the`; a `concept` has no place for it yet.
+
+**Set up**, before anything is read, so the answers are not fitted to
+what is found.
+
+*One entity or one for each effect.* What would decide it:
+
+| criterion | how it is measured |
+|---|---|
+| naming, replacing and retracting a `do` is one act | whether one retraction of one entity stops every effect, shown by a test or by the code that would have to change |
+| what a replica stores for a `do` of n effects | bytes and facts written, counted on a branch for n = 1, 2, 4 |
+| what a commit costs when the `do` fires | instructions per commit for n effects over one body, against n rules of one head today, with the Perf harness's counter; and what pull requests 788, 790 and 792 already measured |
+| what has to change | files and lines outside `dialog-notation`; whether the stored form of a rule changes, which is a breaking change to what a replica stores |
+
+Hypothesis of the supervising session, written first: a grouping
+entity over rules of one head (no engine change) is enough for the
+first criterion and costs nothing on the fourth, and loses on the
+third by evaluating one body n times unless the engine already shares
+bodies. Refuted if the engine cannot stop n rules by one fact without
+a change to rule resolution, or if sharing a body is already built.
+
+*What a record-valued relation lowers to.* What would decide it:
+
+| criterion | how it is measured |
+|---|---|
+| a read that names some members matches rows that have them | run on the port's fixtures in each lowering |
+| a member can be constrained and found without reading every row | which index a read of `{:display :html}` or `{:title "Milk"}` uses, read from the plan |
+| a keyed collection and `:cardinality` by key | whether each lowering can say it, by a test |
+| a whole record bound to one variable, as the builtin rule for commands needs | by a test |
+| what has to change in the engine | files and lines, and whether anything stored changes |
+
+The candidates named so far: a concept of one attribute a member, as
+the engine has today; one attribute whose value is the record, a
+composite value (`design/composite-value.md`); the engine's keyed
+collection (`The::Collection`). Hypothesis, written first: no one of
+the three passes all five; a record of fixed members lowers to
+attributes and a keyed collection to the engine's collection, and the
+whole-record binding is the case that decides. Refuted if one lowering
+passes all five.
