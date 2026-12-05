@@ -829,3 +829,45 @@ constant was not an overload while the member key was.
 
 **Open.** What "later" means for two definitions, since definitions
 are not ordered by time as assertions are.
+
+## 2026-12-04, Describing: a view nobody asks for is not computed; a view for any display
+
+**Asked** (maintainer). When a to-do changes, how the terminal's views
+are kept from being recomputed where there is no terminal renderer;
+and whether a view could be written for any display, passing the
+display down to what it places.
+
+**Learned**, from the notation branch's own documentation at `7aea9d73`
+(`rust/dialog-notation/src/expand/query.rs`, `src/syntax.rs`); read,
+not run:
+
+- "Nothing of a query is compiled where it is defined." Asking one,
+  `(select CALL)`, is analyzed into a tree that holds that query "and
+  every query it reaches". A call "is answered by the one definition
+  its labels and constants fit". So a renderer's subscription holds
+  the definitions its own display constant reaches and no others; a
+  definition for another display is not in it and is not evaluated
+  when a fact changes.
+- A query is kept under its signature: its name, its parameter names
+  and its head's constants. "`display: :ui` and `display: :tui` are two
+  queries", side by side. "A later definition of the same signature
+  supersedes the earlier ('last write wins'). Within one document the
+  earlier form is told so, with a warning". This is what "later" means,
+  left open in the entry before.
+- "Where a definition is kept, a call in it that fits several is not
+  refused, since the query may be asked with the constant that
+  chooses." So a view that passes its display through as a variable is
+  allowed today, and is settled by whoever asks.
+- "A rule and a concept never read a query, and never collect: a
+  rule's conclusion is read by rules, so a fold there could feed
+  itself." This bears on the question still open, whether a rule's
+  premises may read a concept.
+
+**Follows.** A view in the relation notation is what the branch calls
+a query: one body per signature, the last written standing. Keyed by
+display it has the same signature rule, with the key as the constant.
+Both of the maintainer's questions are then answered by what exists,
+provided the relation notation keeps views computed on demand.
+
+A view for any display can only arrange what it places, since tags
+mean what each renderer says they mean.
