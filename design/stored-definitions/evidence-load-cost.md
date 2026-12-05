@@ -77,3 +77,60 @@ commit's validity check, so its read is never cold; `rule-point` and
 Scratch: worktree `agent-a784f3b43a99e87fa`,
 `rust/dialog-perf/tests/scratch_rule_load.rs`,
 `target/scratch-rule-load.patch`.
+
+## What the engine builds at load, read and run on `11a13275`
+
+For a rule `item{title, price}` reading `stock/title` and
+`stock/price`:
+
+| built at load | what it is | a function of | gone if the stored form is already so |
+|---|---|---|---|
+| head split (`head.rs`, `heads()`) | the rule once for each attribute it derives, re-headed onto that attribute as `{this, value}`, compiled and canonicalized again each | the body | yes |
+| covering (`deductive.rs`, `covering()`) | the one source rule re-headed onto the concept asked for, the other fields joined from stored scans; gives the exact answer with no election when that rule is the only source | the body and the concept asked for | no |
+| implicit rule | a concept's own rule, a scan for each field; kept for a descriptor instance only, so built again for each fresh one | the concept | no |
+| selecting | the concept read through the attributes some rule derives | the rule set | no |
+
+Each head carries its origin, and the body's rows are remembered by
+the source rule for a query (`recall.rs`, `Memo`), so a head of two
+attributes evaluates its body once. Without the origin each attribute
+would run the body.
+
+Run, cold query of B, N = 100, three rounds:
+
+| | µs a query |
+|---|--:|
+| as it is | 2946, 2979, 2938 |
+| heads, covering and implicit rules kept across the clear | 1099, 1070, 1110 |
+
+About 63% less, an upper bound: the kept rules carry memos with them.
+One body hydrated with canonicalizing and analysing again skipped and
+identity taken from the bytes: 66 µs against 196 and 191.
+
+## How alternatives and conflicts behave today, run
+
+Two rules deriving `card{title, price}` for one entity, "A"/1 and
+"B"/2. "Replicas" are two branches of one repository synced by pull.
+
+| case | observed |
+|---|---|
+| deductive, cardinality many | 4 rows, crossed. Attributes are joined on the entity. |
+| the same, two entities | 2 rows |
+| inductive pair, many | 4 combinations, crossed |
+| deductive, cardinality one, sources of one commit | always "A", whichever rule is read through, in either order of installing, on both replicas: standing ties, the hash of the value decides |
+| the same, sources of separate commits | the newer source fact's value |
+| the winning rule retracted | "B" appears; a subscription reports +B, -A |
+| inductive, cardinality one | both facts stored; the read elects "A"; in either order |
+| the winning fact retracted | "B" returns |
+| two replicas writing "A" and "B" at once | both kept; the same election; ties on edition go to the hash of the revision, not of the value |
+| a stored "A" and a deduced "B" | the newer of the stored fact and the deduced value's source fact |
+
+One election (`query.rs` `resolve`, `update.rs` `newer`) serves rules
+and replicas. Already written: `notes/attribute-heads.md` line 86, "A
+derived value competes with stored and other derived values for the
+same entity under the attribute's policy, exactly as two stored values
+do." Settling by a majority of rules is written nowhere searched.
+
+Scratch: worktree `agent-a1fed80358963f254`,
+`rust/dialog-perf/tests/scratch_alternatives.rs`,
+`target/scratch-decomposition.patch`. The descriptions of pull
+requests 788 and 790 could not be read; GitHub answered 502.

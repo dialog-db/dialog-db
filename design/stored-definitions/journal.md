@@ -379,3 +379,23 @@ note of the majority idea was not found under that word in `notes/`,
 
 **Open**, being run: what the engine does today in each of these
 cases, and whether alternatives do combine a fact at a time.
+
+## 2026-12-05, Designing: what the engine does today, and a canonical form
+
+**Learned.** [`evidence-load-cost.md`](evidence-load-cost.md), the
+two later sections. The engine already does what the maintainer
+decided and expected: alternatives combine a fact at a time (4 rows
+from two alternatives of two many-valued members); two rules on one
+fact of cardinality one are both kept and the read elects, by the
+election that serves replicas; the loser returns when the winner is
+retracted. Both hypotheses of the earlier entries are confirmed: a
+reader of a derived relation is not broken by its rules going, and
+the head split at load is the decomposition. Covering is not: it
+undoes the split for a sole source.
+
+**Proposed.** The canonical form in
+[`design-source-map.md`](design-source-map.md): one body and a write
+for each fact concluded, kind first, identity checked at commit and
+not at load.
+
+**Decided.** Not decided.

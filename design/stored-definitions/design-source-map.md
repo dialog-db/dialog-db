@@ -132,6 +132,49 @@ Against the matrix this is B made whole: B failed on macro calls and
 on several forms sharing a rule, and the recorded applications and the
 presentation being its own thing answer those two.
 
+## Proposed: the canonical form
+
+By the supervising session, on [`evidence-load-cost.md`](evidence-load-cost.md).
+Not decided.
+
+A stored definition is **one body and a write for each fact it
+concludes**:
+
+- its kind first, deductive or inductive, so nothing is decoded twice;
+- the body: typed reads of relations, formulas and negations, in
+  canonical order with canonical variables, as now;
+- the writes: for each, the relation with its type and cardinality,
+  the entity term and the value term, and for an inductive rule
+  whether it asserts or retracts. Each write is already in the shape
+  the engine indexes and resolves by, `{this, value}` on the relation.
+
+Why this shape:
+
+- It is the decomposition to typed reads and writes the maintainer
+  decided on, and it is what the engine makes of every rule at every
+  load: splitting the head an attribute and compiling each piece
+  again is 19% of a cold query.
+- It keeps the body stated once, so the body's rows are still
+  remembered once for all its writes. Storing a rule for each write
+  would lose that, the cost pull request 788 measured.
+- It makes the earlier proposal of a wide head and the decomposition
+  the same thing: a `do` of one subject is one definition with n
+  writes.
+
+Two changes beside it, each measured:
+
+- The identity of a definition is checked when it is committed or
+  pulled and not rebuilt when it is loaded: 66 µs against about 195
+  for one body. **Open**: whether every way a body reaches a replica
+  passes such a check.
+- Covering and implicit rules are not functions of the body and stay
+  built in memory. That covering is built nine times a query with no
+  cache on one path is a fault to mend, not a matter of format.
+
+A new body format changes every rule's stored bytes: a breaking
+change, with `upgrade_rules` as the path, and one change together
+with the presentation, not two.
+
 ## Set aside: C, in three levels
 
 Three levels, as JSR-45 has strata, each with its own identity:
