@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule wakes on an attribute its premise reads directly
 
-[#965](https://github.com/dialog-db/dialog-db/issues/965).
+[#968](https://github.com/dialog-db/dialog-db/pull/968), fixing [#965](https://github.com/dialog-db/dialog-db/issues/965).
 
 A premise that reads an attribute directly (an attribute read, not a
 concept premise) with a constant relation now files its rule under that
