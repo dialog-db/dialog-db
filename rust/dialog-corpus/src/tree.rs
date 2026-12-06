@@ -263,11 +263,12 @@ pub fn spill_cache() -> SpillCache {
 /// reference bytes from one parse rather than re-splitting the key per accessor.
 fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError> {
     let Some(parts) = varkey::parse_key(key.as_ref()) else {
-        // An unparseable key is corruption, not an inline value: classifying
-        // it as "no spill" would silently read a wrong value.
-        return Err(DialogCorpusError::InvalidKey(
-            "key does not parse while resolving its spill reference".to_string(),
-        ));
+        // A stored key that does not parse is not an inline value:
+        // classifying it as "no spill" would read a wrong value. It is an
+        // entry this release cannot read, which a reader passes over.
+        return Err(DialogCorpusError::CorruptEntry(varkey::unparsed(
+            key.as_ref(),
+        )));
     };
     let ValuePayload::Spilled { hash, .. } = parts.value else {
         return Ok(None);
@@ -282,7 +283,9 @@ fn spilled_reference(key: &Key) -> Result<Option<Blake3Hash>, DialogCorpusError>
 /// loaded through `store` ([`load_spill`](crate::load_spill)). Returns `None`
 /// for an inline key (its value lives in the key, nothing to fetch),
 /// `Some(bytes)` for a spilled key. Errors if a spilled key's value is
-/// missing.
+/// missing, and with [`CorruptEntry`](DialogCorpusError::CorruptEntry) if
+/// `key` does not parse: a stored entry this release cannot read, which a
+/// reader passes over ([`pass_over`](crate::pass_over)).
 pub async fn fetch_spilled<S>(
     store: &S,
     archive: &ArchiveScope,
@@ -1111,14 +1114,12 @@ impl CorpusExt for Corpus {
             // instead of holding the scan for one round trip per row.
             let staged = stream.map(|item| -> Result<Staged<_, FactView>, DialogCorpusError> {
                 let raw = item?;
-                // A key that does not parse is corruption; dropping it
-                // silently would make the corrupt entry vanish from results
-                // with no signal.
-                let layout = parse_key_layout(raw.key.as_ref()).ok_or_else(|| {
-                    DialogCorpusError::InvalidKey(
-                        "scanned entry's key does not parse".to_string(),
-                    )
-                })?;
+                // A key that does not parse, such as one of a value type
+                // this release does not know, is passed over as if absent.
+                let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
+                    pass_over_unparsed(raw.key.as_ref());
+                    return Ok(Staged::Skip);
+                };
                 let parts = layout.view(raw.key.as_ref());
                 let verdict = match_selector_and_key_ref(&selector, &parts, &manifest);
                 if verdict == SelectorMatch::Excluded || !matches!(raw.value, State::Added(_)) {
@@ -1261,11 +1262,10 @@ impl CorpusExt for Corpus {
             // that parse once its block has landed.
             let staged = stream.map(|item| -> Result<Staged<_, Fact>, DialogCorpusError> {
                 let raw = item?;
-                let layout = parse_key_layout(raw.key.as_ref()).ok_or_else(|| {
-                    DialogCorpusError::InvalidKey(
-                        "scanned entry's key does not parse".to_string(),
-                    )
-                })?;
+                let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
+                    pass_over_unparsed(raw.key.as_ref());
+                    return Ok(Staged::Skip);
+                };
                 let parts = layout.view(raw.key.as_ref());
                 let verdict = match_selector_and_key_ref(&selector, &parts, &manifest);
                 if verdict == SelectorMatch::Excluded {
@@ -1347,12 +1347,12 @@ where
     let staged = raw.map(
         move |item| -> Result<Staged<_, FactView>, DialogCorpusError> {
             let raw = item?;
-            // A key that does not parse is corruption; dropping it silently
-            // would make the corrupt entry vanish from results with no
-            // signal.
-            let layout = parse_key_layout(raw.key.as_ref()).ok_or_else(|| {
-                DialogCorpusError::InvalidKey("scanned entry's key does not parse".to_string())
-            })?;
+            // A key that does not parse, such as one of a value type this
+            // release does not know, is passed over as if absent.
+            let Some(layout) = parse_key_layout(raw.key.as_ref()) else {
+                pass_over_unparsed(raw.key.as_ref());
+                return Ok(Staged::Skip);
+            };
             let parts = layout.view(raw.key.as_ref());
             let verdict = match_selector_and_key_ref(selector, &parts, manifest);
             if verdict == SelectorMatch::Excluded {
@@ -1445,14 +1445,25 @@ fn staged_ready<Raw, Ready>(staged: Staged<Raw, Ready>) -> Option<Ready> {
     }
 }
 
+/// Passes over ([`pass_over`](crate::pass_over)) a scanned entry whose
+/// `key` does not parse. Out of line: a scan of keys that parse never
+/// calls it. It returns nothing, and the scan builds its own
+/// `Staged::Skip`: a cold helper returning the generic `Staged` by value
+/// cost a forward scan about 5% more instructions on every row, keys that
+/// parse included.
+#[cold]
+#[inline(never)]
+fn pass_over_unparsed(key: &[u8]) {
+    crate::pass_over(Some(key), varkey::unparsed(key));
+}
+
 /// Reconstruct a scanned row as a whole fact, applying the value
 /// predicates a `NeedsValue` verdict deferred to the materialized value.
 ///
 /// A row whose stored bytes fail read-side validation (a non-canonical
 /// entity, a broken attribute — `CorruptEntry`) is a corrupt or
 /// foreign-written entry: skipped with a warning rather than failing the
-/// whole query. Structural key corruption (the parse before this) stays
-/// loud.
+/// whole query, as an entry whose key does not parse is before this.
 fn reconstruct(
     selector: &Selector<Constrained>,
     key: &[u8],
@@ -1903,9 +1914,7 @@ where
                                 // its stratum nor its other orderings can
                                 // be read off it, so the write passes it
                                 // over and leaves it in place.
-                                Err(DialogCorpusError::InvalidKey(reason))
-                                    if varkey::parse_key_ref(candidate.key.as_ref()).is_none() =>
-                                {
+                                Err(DialogCorpusError::CorruptEntry(reason)) => {
                                     crate::pass_over(Some(candidate.key.as_ref()), reason);
                                     continue;
                                 }
@@ -2563,6 +2572,9 @@ mod number_band_tests;
 
 #[cfg(test)]
 mod number_semantics_tests;
+
+#[cfg(test)]
+pub(crate) mod unparsed_key_tests;
 
 #[cfg(test)]
 mod selector_range_tests {
