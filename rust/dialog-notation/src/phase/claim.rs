@@ -164,6 +164,9 @@ impl Type {
                     }
                     members.push((name.to_string(), Field { kind, optional }));
                 }
+                // A record's members have no order: they are one record
+                // in any order written.
+                members.sort_by(|(a, _), (b, _)| a.cmp(b));
                 Ok(Type::Record(members))
             }
             Syntax::Application(operator, _) if matches!(&**operator, Syntax::Reference(word) if word == "list") => {
@@ -285,6 +288,21 @@ fn number(word: &str) -> bool {
         crate::primitive::sized(word).0,
         "natural" | "integer" | "float"
     )
+}
+
+/// Whether `attribute` is one a claim may keep its facts under:
+/// `domain/name`, its domain holding a `.` (the maintainer, 2026-12-06),
+/// and each half what Dialog-DB keeps (`Relation::split`,
+/// `dialog-corpus/src/model/relation.rs:89`: the domain a symbol, the
+/// name a symbol or a position). Dialog-DB itself asks only for a `/`
+/// (`relation.rs:110`), so the `.` is the notation's to hold.
+pub fn attribute_shape(attribute: &str) -> bool {
+    attribute
+        .split_once('/')
+        .is_some_and(|(domain, _)| domain.contains('.'))
+        && dialog_corpus::Relation::try_from(attribute.to_string())
+            .and_then(|relation| relation.split())
+            .is_ok()
 }
 
 /// How many claims a cell holds.
@@ -433,11 +451,9 @@ impl Claim {
             let path = vec![Segment::Item(map_at), Segment::Value(at)];
             match member(key) {
                 Some("the") => {
-                    let attribute = said.as_label().filter(|attribute| {
-                        attribute
-                            .split_once('/')
-                            .is_some_and(|(domain, name)| domain.contains('.') && !name.is_empty())
-                    });
+                    let attribute = said
+                        .as_label()
+                        .filter(|attribute| attribute_shape(attribute));
                     let Some(attribute) = attribute else {
                         return Err(refused(
                             path,
@@ -621,35 +637,44 @@ impl Relations {
 
     /// The claim a `concept` stands on, the one proposal of what a
     /// concept declares (kept here, and nowhere else, so that it is one
-    /// place to change):
+    /// place to change; the claim's form is what the concept expands to,
+    /// [`super::expand`]):
     ///
-    /// - `:the` is the short name as written, `grocery/item`; no prefix
-    ///   is invented.
-    /// - The value is a record of the head's members, each typed as the
-    ///   body's facts type the variable it holds, optional where the
-    ///   body binds it through `(option …)`.
+    /// - `:the` is the relation the head writes in full,
+    ///   `:demo.grocery/item`, held to what any claim's is. A head of a
+    ///   short name declares no claim: it derives into one declared for
+    ///   it ([`Relations::has_concept`]). Where a concept's attribute
+    ///   comes from is otherwise not decided.
+    /// - The value is the record of the head's members, each typed as
+    ///   the body's facts type the variable it holds, `members`, optional
+    ///   where the head or the body reads it through `(option …)`.
     /// - Cardinality many: every match is a fact, and two definitions
     ///   are alternatives that add records whole.
     /// - No layer: a deduction's layer is inferred from what it was
     ///   deduced from.
     ///
-    /// A claim of the name with this signature already declared is the
-    /// one used.
-    pub fn concept(&self, name: &str, members: Vec<(String, Field)>, form: &Syntax) -> Claim {
-        let claim = Claim {
-            name: name.to_string(),
-            subject: None,
-            value: Type::Record(members),
-            the: name.to_string(),
-            cardinality: Cardinality::Many,
-            layer: None,
-            form: form.clone(),
-            concept: true,
-        };
+    /// `claim` is the form the concept expanded to, its members the
+    /// variables of the head: it is declared with each typed.
+    pub fn concept(claim: &Syntax, members: &[(String, Field)]) -> Result<Claim, Refusal> {
+        let mut typed = claim.clone();
+        if let Some(Syntax::Application(_, relation)) = typed
+            .operand_mut()
+            .and_then(|operand| operand.items.first_mut())
+            && let Some(value) = relation.items.get_mut(1)
+        {
+            *value = Type::Record(members.to_vec()).form();
+        }
+        let mut claim = Claim::read(&typed)?;
+        claim.concept = true;
+        Ok(claim)
+    }
+
+    /// Whether a claim of `name` has `value` for its value, of any
+    /// entity: the claim a concept with no `:the` of its own derives
+    /// into.
+    pub fn has_concept(&self, name: &str, value: &Type) -> bool {
         self.claims(name)
             .iter()
-            .find(|known| known.same_signature(&claim))
-            .cloned()
-            .unwrap_or(claim)
+            .any(|claim| claim.subject.is_none() && &claim.value == value)
     }
 }

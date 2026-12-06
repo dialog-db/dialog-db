@@ -1,7 +1,9 @@
 ; Bob's grocery list, as `guide/src/definitions.md` ("What Bob wrote")
 ; writes it. The view is left out: markup holding a fact to assert, its
 ; handler, is a construct the primitive forms have no counterpart for
-; yet (the chapter's warts).
+; yet (the chapter's warts). Where a concept's attribute comes from is
+; not decided: `item` derives into a claim declared for it, which the
+; chapter's listing leaves out.
 
 ; A grocery item's name.
 (claim (entity :grocery/name text)
@@ -18,6 +20,10 @@
 ; Toggling an item. A command: it wakes rules and is not kept.
 (claim (:invoke! :grocery/toggle {:item entity})
   {:the :demo.grocery/toggle :cardinality :many :in :control})
+
+; An item of the list, as one record.
+(claim (entity :grocery/item {:name text :done boolean})
+  {:the :demo.grocery/item :cardinality :many})
 
 ; Something on the list.
 (concept (?item :grocery/item {:name ?name :done ?done})

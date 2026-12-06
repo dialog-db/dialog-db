@@ -8,11 +8,11 @@
 ; A command being performed: one entry per command name, holding the
 ; payload it was invoked with. Transient.
 (claim (entity :perform! {keyword any})
-  {:the :tonk.command/perform :cardinality :many :in :control})
+  {:the :dialog.command/perform :cardinality :many :in :control})
 
 ; How a command ended. Transient.
 (claim (entity :command/status [:done :failed])
-  {:the :tonk.command/status :cardinality :one :in :control})
+  {:the :dialog.command/status :cardinality :one :in :control})
 
 ; Every invocation becomes a task. The task is an entity derived from the
 ; command's name and its payload, so the same invocation is the same task.
@@ -24,7 +24,7 @@
 
 ; The path a page answers.
 (claim (entity :route/path text)
-  {:the :tonk.route/path :cardinality :one})
+  {:the :dialog.route/path :cardinality :one})
 
 
 ; ---- Data ----

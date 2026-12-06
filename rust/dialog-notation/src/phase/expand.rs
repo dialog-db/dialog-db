@@ -48,6 +48,22 @@ pub struct Expansion {
     /// given, each member with where it was written in the form before
     /// the step.
     pub core: Option<Core>,
+    /// The claim the step declares beside the rule, where it declares
+    /// one: a `concept` expands to two forms, the claim of its relation
+    /// and the `deduce` that derives it.
+    pub declares: Option<Syntax>,
+}
+
+impl Expansion {
+    /// The forms the step gave, in order: the claim it declares, if
+    /// any, and the form.
+    pub fn forms(&self) -> Vec<Syntax> {
+        self.declares
+            .iter()
+            .cloned()
+            .chain(std::iter::once(self.form.clone()))
+            .collect()
+    }
 }
 
 /// The form `form` is after one step, or `None` when no step applies:
@@ -59,12 +75,17 @@ pub fn expand_once(form: &Syntax) -> Result<Option<Expansion>, Refusal> {
             step: "fact".into(),
             path: Path::new(),
             core: None,
+            declares: None,
         }));
     }
+    let mut declares = None;
     let core = match form.applies() {
         Some(word @ ("assert" | "retract")) => written(form, word, false)?,
         Some(word @ ("assert*" | "retract*")) => written(form, word, true)?,
-        Some("concept") => concept(form)?,
+        Some("concept") => concept(form)?.map(|(step, core, claim)| {
+            declares = claim;
+            (step, core)
+        }),
         Some("rule") => rule(form)?,
         _ => None,
     };
@@ -75,8 +96,15 @@ pub fn expand_once(form: &Syntax) -> Result<Option<Expansion>, Refusal> {
             step: step.to_string(),
             path: Path::new(),
             core: Some(core),
+            declares,
         }
     }))
+}
+
+/// The claim `form` declares as it expands, where it declares one: a
+/// `concept` that says its `:the`.
+pub fn declared(form: &Syntax) -> Result<Option<Syntax>, Refusal> {
+    Ok(expand_once(form)?.and_then(|step| step.declares))
 }
 
 /// `form` expanded until no step applies: its core form, each member
@@ -277,9 +305,31 @@ fn written(
     )))
 }
 
+/// What a concept expands to: the step, the `deduce`, and the claim it
+/// declares where it says its `:the`.
+type Concept = (&'static str, Core, Option<Syntax>);
+
 /// `(concept (?s :relation value) attribute… premise…)`: a `deduce` of
-/// its head, named by its relation.
-fn concept(form: &Syntax) -> Result<Option<(&'static str, Core)>, Refusal> {
+/// its head, named by its relation, and, where the head writes its
+/// relation in full, a dotted domain and a name, the claim of it:
+///
+/// ```clj
+/// (concept (?item :demo.grocery/item {:name ?name :done ?done}) …)
+/// ; expands to
+/// (claim (entity :demo.grocery/item {:name ?name :done ?done})
+///   {:the :demo.grocery/item :cardinality :many})
+/// (deduce {… :assert #{(?item :demo.grocery/item {:name ?name :done ?done})}})
+/// ```
+///
+/// the claim's value the head's record, each member the variable the
+/// body binds, which declaring it types by the body's facts
+/// ([`super::claim::Relations::concept`]); every match is a fact, so its
+/// cardinality is many. A head of a short name, `:grocery/item`,
+/// declares nothing: it derives into the claim of that name and record
+/// declared by hand, and is refused where there is none. An attribute
+/// is never made of a short name (the maintainer's other option,
+/// `:concept.grocery/item`, is not taken; it would be made here).
+fn concept(form: &Syntax) -> Result<Option<Concept>, Refusal> {
     let Some(operand) = form.operand() else {
         return Ok(None);
     };
@@ -289,25 +339,71 @@ fn concept(form: &Syntax) -> Result<Option<(&'static str, Core)>, Refusal> {
     if !is_fact(head) {
         return Ok(None);
     }
-    let relation = match head.operand().map(|parts| parts.items.as_slice()) {
-        Some([relation, _]) => relation.clone(),
-        _ => {
-            return Err((
-                vec![Segment::Item(0)],
-                Error::Refused(format!(
-                    "{head} is no head of a concept: it is one relation of one subject, `(?t \
+    let (subject, relation, value) =
+        match (head, head.operand().map(|parts| parts.items.as_slice())) {
+            (Syntax::Application(subject, _), Some([relation, value])) => {
+                ((**subject).clone(), relation.clone(), value.clone())
+            }
+            _ => {
+                return Err((
+                    vec![Segment::Item(0)],
+                    Error::Refused(format!(
+                        "{head} is no head of a concept: it is one relation of one subject, `(?t \
                      :todo/card {{:title ?x}})`"
-                )),
-            ));
-        }
-    };
+                    )),
+                ));
+            }
+        };
     let mut core = Core::new(Kind::Deduce);
     let (keys, from) = attributes(form, &operand.items, 1)?;
-    core.keys.push(("name".into(), relation));
+    if let Some(at) = keys.iter().position(|(key, _)| key == "the") {
+        return Err((
+            vec![Segment::Item(1 + 2 * at)],
+            Error::Refused(format!(
+                "{form} says `:the` after its head: a concept's relation is a claim declared \
+                 for it, or written in full in its head, `(?item :demo.grocery/item {{…}})`"
+            )),
+        ));
+    }
+    // A relation written in full, a dotted domain and a name, is the
+    // attribute: the concept declares the claim of it.
+    let the = relation
+        .as_label()
+        .filter(|name| super::claim::attribute_shape(name))
+        .map(|_| relation.clone());
+    core.keys.push(("name".into(), relation.clone()));
     core.keys.extend(keys);
     premises(&mut core, &operand.items, from, &Path::new())?;
     core.assert = split(head, &vec![Segment::Item(0)])?;
-    Ok(Some(("concept", core)))
+    let claim = the.map(|the| {
+        let subject = match subject {
+            constant @ Syntax::Constant(_) => constant,
+            _ => Syntax::Reference("entity".into()),
+        };
+        Syntax::Application(
+            Box::new(Syntax::Reference("claim".into())),
+            crate::syntax::Parameters {
+                items: vec![
+                    Syntax::Application(
+                        Box::new(subject),
+                        crate::syntax::Parameters {
+                            items: vec![relation, value],
+                            terms: Default::default(),
+                        },
+                    ),
+                    Syntax::Map(vec![
+                        (Syntax::Reference("the".into()), the),
+                        (
+                            Syntax::Reference("cardinality".into()),
+                            super::keyword("many"),
+                        ),
+                    ]),
+                ],
+                terms: Default::default(),
+            },
+        )
+    });
+    Ok(Some(("concept", core, claim)))
 }
 
 /// `(rule fact premise…)`, or `(rule (assert fact) premise…)` and

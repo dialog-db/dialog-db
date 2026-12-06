@@ -327,16 +327,18 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
     Ok(())
 }
 
-/// A concept named in the spelling of a fact declares a claim of its
-/// own, `:the` its name as written, whose value is the record of its
-/// members, one value (the maintainer, 2026-12-06); a use of it names
-/// some of them, and is answered the record.
+/// A concept named in the spelling of a fact derives into the claim
+/// declared for it, whose value is the record of its members, one value
+/// (the maintainer, 2026-12-06); a use of it names some of the members,
+/// and is answered the record.
 #[dialog_common::test]
 async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(concept (?item :grocery/item {:name ?name :done ?done})
+            r#"(claim (entity :grocery/item {:name text :done boolean})
+                 {:the :demo.grocery/item :cardinality :many})
+               (concept (?item :grocery/item {:name ?name :done ?done})
                  (?item :grocery/name ?name :grocery/done ?done))
                (assert (item:1 :grocery/name "milk" :grocery/done false))
                (assert (item:2 :grocery/name "eggs" :grocery/done true))
@@ -350,7 +352,7 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
             "(select (?item :grocery/item {:done false}))"
         )
         .await?,
-        [r#"(grocery/item item:1 is: {:done false :name "milk"})"#]
+        [r#"(demo.grocery item:1 item: {:done false :name "milk"})"#]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?item :grocery/open ?name))").await?,
@@ -369,7 +371,9 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     // has, with another value type, declares a second claim of that
     // name, and a use whose terms fit both is refused, naming both.
     let refused = refusals(
-        "(concept (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
+        "(claim (entity :grocery/name {:done boolean})
+           {:the :demo.grocery/name-done :cardinality :many})
+         (concept (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
          (select (?item :grocery/name ?n))",
     )?;
     assert!(

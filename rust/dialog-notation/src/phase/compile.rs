@@ -30,10 +30,6 @@
 //!   at all (`statement.rs:207-209`). So a fact whose `:the` is a
 //!   variable compiles to a rule a claim on its subject, as the claims
 //!   are when it is compiled: a claim declared after it is missed.
-//! - **A relation of no dotted domain**, which only a concept declares
-//!   (`:the :grocery/item`): it is kept under the notation's name for a
-//!   derived attribute of that name ([`crate::syntax::derived`]), as
-//!   every relation a rule derives is.
 
 use std::collections::BTreeMap;
 
@@ -375,10 +371,14 @@ pub(crate) fn engine_read(fact: &Fact, write: bool) -> Result<Syntax, Error> {
             let (domain, name) = attribute.split_once('/').ok_or_else(|| {
                 Error::Refused(format!("{attribute} is no attribute: `domain/name`"))
             })?;
-            match domain.contains('.') {
-                true => (domain.to_string(), name.to_string(), None),
-                false => (syntax::derived_read(domain, name), "is".to_string(), None),
+            if !super::claim::attribute_shape(attribute) {
+                return Err(Error::Refused(format!(
+                    "{} keeps its facts under {attribute}: an attribute is `domain/name`, its \
+                     domain holding a `.`, `:demo.grocery/done`",
+                    fact.form()
+                )));
             }
+            (domain.to_string(), name.to_string(), None)
         }
         The::Entry { domain, key } => {
             let key = match key {

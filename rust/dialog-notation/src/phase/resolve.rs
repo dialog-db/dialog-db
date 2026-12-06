@@ -546,6 +546,13 @@ pub(crate) fn member_domain(the: &str) -> String {
 /// body resolved, types the variables each holds: what
 /// [`Relations::concept`] declares.
 pub(crate) fn concept_members(head: &Syntax, when: &[Premise]) -> Vec<(String, Field)> {
+    let mut members = typed_members(head, when);
+    members.sort_by(|(a, _), (b, _)| a.cmp(b));
+    members
+}
+
+/// The members of a concept's record, in the order its head writes them.
+fn typed_members(head: &Syntax, when: &[Premise]) -> Vec<(String, Field)> {
     let mut known: Vec<(String, Type, bool)> = Vec::new();
     fn learn(value: &Syntax, optional: bool, known: &mut Vec<(String, Type, bool)>) {
         if let Some(inner) = option(value) {

@@ -91,14 +91,24 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
         }
         relations.declare_query(name, matches!(value, Syntax::Map(_)));
     }
-    // What each concept declares: its own claim, a record of the
-    // members its body types. Twice, so a concept may read one written
-    // after it.
-    for _ in 0..2 {
-        for tree in trees {
+    // What each concept declares: the claim it expands to, typed by
+    // its body, or, with no `:the`, the claim of its name and signature
+    // already declared. Twice, so a concept may read one written after
+    // it; what is refused is said of the second.
+    for pass in 0..2 {
+        for (at, tree) in trees.iter().enumerate() {
             if tree.applies() != Some("concept") || head(tree).is_none() {
                 continue;
             }
+            let declared = match expand::declared(tree) {
+                Ok(declared) => declared,
+                Err(refusal) => {
+                    if pass == 1 {
+                        refused.push((at, refusal));
+                    }
+                    continue;
+                }
+            };
             let Ok(Some(core)) = expand::expand(tree) else {
                 continue;
             };
@@ -115,8 +125,36 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
                 continue;
             };
             let members = resolve::concept_members(&head.form, &when);
-            let claim = relations.concept(name, members, tree);
-            relations.declare(claim);
+            match declared {
+                Some(claim) => match Relations::concept(&claim, &members) {
+                    Ok(claim) => relations.declare(claim),
+                    Err((_, error)) if pass == 1 => {
+                        refused.push((at, (vec![Segment::Item(0)], error)));
+                    }
+                    Err(_) => {}
+                },
+                None if pass == 1
+                    && !relations
+                        .has_concept(name, &super::claim::Type::Record(members.clone())) =>
+                {
+                    refused.push((
+                        at,
+                        (
+                            vec![Segment::Item(0)],
+                            crate::Error::Refused(format!(
+                                "{tree} derives `:{name}`, and no claim of `:{name}` with its \
+                                 record is declared: declare a claim for it, `(claim (entity \
+                                 :{name} {}) {{:the :domain.name/{} :cardinality :many}})`, or \
+                                 write the relation in full in its head, `:domain.name/{}`",
+                                super::claim::Type::Record(members.clone()).form(),
+                                name.rsplit('/').next().unwrap_or(name),
+                                name.rsplit('/').next().unwrap_or(name)
+                            )),
+                        ),
+                    ));
+                }
+                None => {}
+            }
         }
     }
     refused
