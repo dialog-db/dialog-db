@@ -1449,4 +1449,49 @@ mod tests {
         ));
         Ok(())
     }
+
+    /// Application instructions may write what a page's path captured
+    /// (`dialog.site.param/*`), and still not the rest of `dialog.site`.
+    #[dialog_common::test]
+    async fn it_admits_a_page_param_from_an_application() -> Result<()> {
+        let store = store();
+        let fact = |the: &str| -> Result<crate::Fact> {
+            Ok(crate::Fact {
+                the: the.parse()?,
+                of: "site:1".parse()?,
+                is: crate::Value::Entity("todo:1".parse()?),
+                cause: None,
+            })
+        };
+        let batch = BufferedBatch::apply(
+            &Corpus::empty_in(test_subject()),
+            &store,
+            Some(asset_version()),
+            stream::iter(vec![Instruction::Assert(
+                fact("dialog.site.param/todo")?,
+                crate::Cardinality::Many,
+            )]),
+            WriteScope::Application,
+        )
+        .await?;
+        assert!(batch.changed(), "dialog.site.param/todo is admitted");
+        for the in ["dialog.site/param", "dialog.site.params/todo"] {
+            let refused = BufferedBatch::apply(
+                &Corpus::empty_in(test_subject()),
+                &store,
+                Some(asset_version()),
+                stream::iter(vec![Instruction::Assert(
+                    fact(the)?,
+                    crate::Cardinality::Many,
+                )]),
+                WriteScope::Application,
+            )
+            .await;
+            assert!(
+                matches!(refused, Err(DialogCorpusError::ReservedRelation(_))),
+                "{the} is refused"
+            );
+        }
+        Ok(())
+    }
 }
