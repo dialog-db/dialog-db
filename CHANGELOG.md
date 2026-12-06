@@ -14,6 +14,60 @@ says how to cut a release.
 
 ## Unreleased
 
+### A command is a relation whose subject is derived from what each of its facts says
+
+Pull request: the draft stacked on `feat/notation-phases`. A command
+is claimed with no subject, `(claim (:todo/create {:list entity :title
+text :position text}) {:the :app.todo/create :cardinality :many :in
+:control})`. Asserting its fact with no subject, `(:todo/create {…})`,
+as data or in a rule's head, sends it: the
+resolve phase gives the write and, in `:when`, the derivation of its
+entity, `({:the :app.todo/create :list … :title … :position …}
+entity/from ?invocation)`, so the same command with the same payload is
+the same invocation. A rule receives it by reading the fact, leaving
+the subject out, `(:todo/complete {:todo ?todo})`, or binding the
+invocation to work under it, `(?task :todo/create {…})`.
+
+What this changes for you:
+
+- `:invoke!`, `:perform!` and the library rule that made a task of
+  each invocation are gone. A claim on a named subject, `(claim
+  (:invoke! :todo/create {…}) …)`, is refused; write `(claim
+  (:todo/create {…}) …)` and read `(?task :todo/create {…})` where a
+  rule read `(?task :perform! {:todo/create {…}})`.
+- A relation is named by a keyword; one named by a variable, `(:invoke!
+  ?name ?payload)`, is refused, and nothing ranges it over the claims
+  known when it is compiled. A command claimed after the rule that
+  reads it works.
+- New refusals: `Error::Forged`, a relation whose subject is derived
+  asserted under a subject it names; `Error::Subjectless`, a relation
+  whose claims have a subject written with none, `(:todo/title "x")`.
+- A command's record names no member `:the` or `:is`, and a command's
+  value is no keyed collection.
+- A keyword key holding `/` or `.`, `{:todo/create …}` in a dictionary
+  or in what `entity/from` derives from, is refused as
+  `Error::Unsupported` where it was stored as `todo-create`.
+- `phase::compile` and `phase::Relations::fitting` take no relations
+  and a subject that may be missing; `phase::Claim::subject` is a
+  `phase::Subject`; `phase::invocation` is the one derivation of an
+  invocation's entity.
+
+Why: the maintainer decided commands on 2026-12-06
+(`design/stored-definitions/journal.md`, "the check-in after the first
+night", Commands): asking and the invocation work happens under are
+the two ends of a channel, the invocation's entity is derived from
+what it says, and the stopgaps for `:perform!` (a flattened key, a
+relation variable ranged at compile time) are fixed at the cause.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A command was never kept (it is on the
+  control layer); rules stored from documents that read `:invoke!` or
+  `:perform!` keep running as stored, and a document that writes them
+  is refused until rewritten as above. The entity a todo derives from
+  its invocation differs from the one it derived from the old task, so
+  a document sent again after upgrading makes its todos anew.
+
 ### The notation's agreed spelling goes through the designed phases: read, expand, resolve, compile
 
 Pull request: the draft stacked on `feat/notation-forms`. The agreed
