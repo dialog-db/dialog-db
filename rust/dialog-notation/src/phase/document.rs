@@ -52,20 +52,19 @@ fn named(head: &Syntax) -> Option<&str> {
         .and_then(Syntax::as_label)
 }
 
-/// Put `trees` through the phases, declaring into `relations`.
-pub(crate) fn read(trees: &[Syntax], relations: &mut Relations) -> Phased {
-    let mut phased = Phased {
-        trees: trees.to_vec(),
-        ..Phased::default()
-    };
+/// Declare into `relations` what `trees` declare: each claim, each query
+/// in the agreed spelling, and the claim each concept stands on
+/// ([`Relations::concept`]). Claims first, so a form may come before
+/// what it uses. What is refused is given back, by the tree.
+pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refusal)> {
+    let mut refused = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
         if tree.applies() != Some("claim") {
             continue;
         }
-        phased.claims.insert(at);
         match Claim::read(tree) {
             Ok(claim) => relations.declare(claim),
-            Err(refusal) => phased.refuse(at, tree, refusal),
+            Err(refusal) => refused.push((at, refusal)),
         }
     }
     let head = |tree: &Syntax| {
@@ -87,7 +86,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations) -> Phased {
                 "{tree} computes `:{name}`, which a claim declares stored: a relation is \
                  stored or computed, never both"
             ));
-            phased.refuse(at, tree, (vec![Segment::Item(0)], error));
+            refused.push((at, (vec![Segment::Item(0)], error)));
             continue;
         }
         relations.declare_query(name, matches!(value, Syntax::Map(_)));
@@ -119,6 +118,23 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations) -> Phased {
             let claim = relations.concept(name, members, tree);
             relations.declare(claim);
         }
+    }
+    refused
+}
+
+/// Put `trees` through the phases, declaring into `relations`.
+pub(crate) fn read(trees: &[Syntax], relations: &mut Relations) -> Phased {
+    let mut phased = Phased {
+        trees: trees.to_vec(),
+        ..Phased::default()
+    };
+    for (at, tree) in trees.iter().enumerate() {
+        if tree.applies() == Some("claim") {
+            phased.claims.insert(at);
+        }
+    }
+    for (at, refusal) in declare(trees, relations) {
+        phased.refuse(at, &trees[at], refusal);
     }
     for (at, tree) in trees.iter().enumerate() {
         if phased.claims.contains(&at) || phased.refused.contains_key(&at) {

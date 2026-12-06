@@ -350,7 +350,12 @@ pub(crate) fn fact(
             (
                 The::Entry {
                     domain: member_domain(&claim.the),
-                    key: key.clone(),
+                    // A keyword written as a map's key reads as a name:
+                    // it is the keyword it was written as.
+                    key: match key {
+                        Syntax::Reference(name) => keyword(name),
+                        other => other.clone(),
+                    },
                 },
                 annotate(entry, kind, role),
             )

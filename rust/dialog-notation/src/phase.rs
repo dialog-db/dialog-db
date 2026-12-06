@@ -59,6 +59,7 @@ pub(crate) mod document;
 pub use self::claim::{Claim, Relations, Type};
 pub use self::compile::{Compiled, compile};
 pub use self::core::{Core, Kind, Member};
+pub use self::document::declare;
 pub use self::expand::{Expansion, expand, expand_once};
 pub use self::primitive::{Definition, Fact, Premise, Selector, The};
 pub use self::read::read;

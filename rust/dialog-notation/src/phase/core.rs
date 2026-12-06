@@ -185,20 +185,44 @@ impl Core {
         let Some(operand) = tree.operand() else {
             return Ok(None);
         };
-        let [Syntax::Map(entries)] = operand.items.as_slice() else {
-            return Ok(None);
-        };
-        if crate::select::is_set(&operand.items[0]) {
-            return Err(shape());
+        // The map, `(induce {:when …})`, or, as the reader gives a call
+        // written as one struct of field names, its keys as named parts,
+        // `(induce when: …)`. A named part beside the map, the
+        // `description:` the check puts in, is a key too.
+        let mut entries: Vec<(&str, &Syntax, Path, Path)> = Vec::new();
+        match operand.items.as_slice() {
+            [map @ Syntax::Map(written)] => {
+                if crate::select::is_set(map) {
+                    return Err(shape());
+                }
+                for (at, (key, value)) in written.iter().enumerate() {
+                    let Some(name) = member(key) else {
+                        return Err((
+                            vec![Segment::Item(0), Segment::Key(at)],
+                            Error::Refused(format!("{tree} has the key {key}: a key is a keyword")),
+                        ));
+                    };
+                    entries.push((
+                        name,
+                        value,
+                        vec![Segment::Item(0), Segment::Key(at)],
+                        vec![Segment::Item(0), Segment::Value(at)],
+                    ));
+                }
+            }
+            [] if !operand.terms.is_empty() => {}
+            _ => return Ok(None),
+        }
+        for (name, value) in &operand.terms {
+            entries.push((
+                name,
+                value,
+                vec![Segment::Term(name.clone())],
+                vec![Segment::Term(name.clone())],
+            ));
         }
         let mut core = Core::new(kind);
-        for (at, (key, value)) in entries.iter().enumerate() {
-            let Some(name) = member(key) else {
-                return Err((
-                    vec![Segment::Item(0), Segment::Key(at)],
-                    Error::Refused(format!("{tree} has the key {key}: a key is a keyword")),
-                ));
-            };
+        for (name, value, _, at) in entries {
             let into = match name {
                 "when" => Some(&mut core.when),
                 "unless" => Some(&mut core.unless),
@@ -207,24 +231,26 @@ impl Core {
                 _ => None,
             };
             let Some(into) = into else {
-                core.keys.push((name.to_string(), value.clone()));
+                if !core.keys.iter().any(|(key, _)| key == name) {
+                    core.keys.push((name.to_string(), value.clone()));
+                }
                 continue;
             };
             let Some(parts) = members(value) else {
                 return Err((
-                    vec![Segment::Item(0), Segment::Value(at)],
+                    at,
                     Error::Refused(format!(
                         "{tree} gives `:{name}` {value}: it is a set, `#{{…}}`"
                     )),
                 ));
             };
             for (index, part) in parts.into_iter().enumerate() {
-                into.push(Member::at(
-                    part.clone(),
-                    vec![Segment::Item(0), Segment::Value(at), Segment::Value(index)],
-                ));
+                let mut path = at.clone();
+                path.push(Segment::Value(index));
+                into.push(Member::at(part.clone(), path));
             }
         }
+        core.order();
         // A rule is one form or the other, and a deduction is never
         // retracted: it is concluded again the next time it is asked
         // for.

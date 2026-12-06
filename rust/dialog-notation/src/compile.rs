@@ -2115,7 +2115,7 @@ impl Scope {
                     let subject = self.term(subject, Some(&formula.name))?;
                     self.when.push(json!({
                         "assert": "type",
-                        "where": { "of": subject, "is": format!("{}:", formula.name) }
+                        "where": { "of": subject, "is": crate::phase::engine::kind_json(&formula.name)? }
                     }));
                     return Ok(subject);
                 }
@@ -2277,7 +2277,10 @@ impl Scope {
             }
             kind if TYPES.contains(&kind) && result.is_none() => {
                 let of = self.term(subject()?, Some(kind))?;
-                Ok(json!({ "assert": "type", "where": { "of": of, "is": type_uri(kind) } }))
+                // The engine reads a type check's type as a variable of
+                // that type carries it, not by its name.
+                let is = crate::phase::engine::kind_json(kind)?;
+                Ok(json!({ "assert": "type", "where": { "of": of, "is": is } }))
             }
             // One of Dialog-DB's own formulas, by its name: its parts
             // are its cells, the one written without a parameter name

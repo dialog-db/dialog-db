@@ -208,11 +208,14 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
     let mut heads = Vec::new();
     for fact in &definition.assert {
         let read = head(fact)?;
-        heads.push(match definition.kind {
-            Kind::Deduce => Head::Derive(read),
-            Kind::Induce if control(fact) => Head::Hold(read),
-            Kind::Induce => Head::Assert(read),
-        });
+        heads.push((
+            fact,
+            match definition.kind {
+                Kind::Deduce => Head::Derive(read),
+                Kind::Induce if control(fact) => Head::Hold(read),
+                Kind::Induce => Head::Assert(read),
+            },
+        ));
     }
     for fact in &definition.retract {
         if control(fact) {
@@ -221,15 +224,27 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
                  holds for one tick and nothing keeps it"
             )));
         }
-        heads.push(Head::Retract(head(fact)?));
+        heads.push((fact, Head::Retract(head(fact)?)));
     }
     let mut steps = Vec::new();
-    for head in heads {
+    for (fact, head) in heads {
+        let mut when = when.clone();
+        // A head written `(option (text ?x))` writes when `?x` has a
+        // value and is left out when it has none: the rule that writes
+        // it holds only where `?x` is of its type, so it is present.
+        if let Some(inner) = option(&fact.is)
+            && let Some((kind, term @ Syntax::Variable(_))) = typed(inner)
+        {
+            when.push(premise(&Premise::Type {
+                kind: kind.to_string(),
+                of: term.clone(),
+            })?);
+        }
         let rule = Rule {
             description: description.map(str::to_string),
             once: false,
             head,
-            when: when.clone(),
+            when,
             unless: unless.clone(),
         };
         for rule in crate::compile::retracted(rule, &form)? {
@@ -246,8 +261,18 @@ fn control(fact: &Fact) -> bool {
 
 /// A fact as the engine reads it: a read of one field of one entity,
 /// with its type, cardinality, optionality and layer.
+///
+/// A head written `(option ?x)` writes when `?x` has a value and is
+/// left out when it has none (`design/relations/haiku/guide.md`,
+/// "assert"). A rule here writes one fact, and the engine's head holds
+/// at least one field that is not optional, so the fact is the rule's
+/// one required field: a match with `?x` absent concludes nothing.
 fn head(fact: &Fact) -> Result<primitive::Read, Error> {
-    primitive::read(&engine_read(fact, true)?)
+    let mut read = primitive::read(&engine_read(fact, true)?)?;
+    for field in &mut read.fields {
+        field.optional = false;
+    }
+    Ok(read)
 }
 
 /// A premise as the engine reads it.

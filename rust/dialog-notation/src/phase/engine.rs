@@ -65,9 +65,9 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
     };
     let constraint = |left: &str, name: &str, right: &str| -> Result<Vec<Premise>, Error> {
         Ok(vec![Premise::Constraint {
-            left: cell(left)?,
+            left: bare(cell(left)?),
             name: name.to_string(),
-            right: cell(right)?,
+            right: bare(cell(right)?),
         }])
     };
     match proposition {
@@ -97,7 +97,7 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                     },
                     None => return Err(Error::Refused("an attribute read of nothing".into())),
                 },
-                of: cell("of")?,
+                of: bare(cell("of")?),
                 is: match optional {
                     true => super::apply("option", vec![is]),
                     false => is,
@@ -110,7 +110,7 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                 Some(Json::Object(with)) => with.clone(),
                 _ => Map::new(),
             };
-            let of = cell("this")?;
+            let of = bare(cell("this")?);
             with.iter()
                 .map(|(label, field)| {
                     let the = field.get("the").and_then(Json::as_str).ok_or_else(|| {
@@ -151,7 +151,7 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
             let inputs: Vec<(String, Syntax)> = cells
                 .iter()
                 .filter(|(cell, _)| cell.as_str() != "is")
-                .map(|(cell, value)| Ok((cell.clone(), term(value)?)))
+                .map(|(cell, value)| Ok((cell.clone(), bare(term(value)?))))
                 .collect::<Result<_, Error>>()?;
             let single = ENGINE_FORMULAS
                 .iter()
@@ -162,14 +162,14 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                 _ => Syntax::Map(
                     inputs
                         .into_iter()
-                        .map(|(cell, value)| (Syntax::Reference(cell), value))
+                        .map(|(cell, value)| (key(&cell), value))
                         .collect(),
                 ),
             };
             Ok(vec![Premise::Formula {
                 input,
                 name,
-                output: cell("is")?,
+                output: bare(cell("is")?),
             }])
         }
         Proposition::Constraint(constraint_of) => match constraint_of {
@@ -180,23 +180,26 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
             Constraint::AtLeast(_) => constraint("of", ">=", "with"),
             Constraint::StartsWith(_) => constraint("of", "starts-with", "prefix"),
             Constraint::TypeOf(_) => {
-                let kind = cells
-                    .get("is")
-                    .and_then(Json::as_str)
-                    .unwrap_or_default()
-                    .replace(':', "");
+                let kind = cells.get("is").cloned().unwrap_or_default();
+                let kind = match term(&json!({ "?": { "name": "x", "type": kind } }))? {
+                    Syntax::Application(operator, _) => operator.to_string(),
+                    other => return Err(Error::Refused(format!("a type check of {other}"))),
+                };
                 Ok(vec![Premise::Type {
                     kind,
-                    of: cell("of")?,
+                    of: bare(cell("of")?),
                 }])
             }
             Constraint::Coalesce(_) => Ok(vec![Premise::Constraint {
                 left: Syntax::Map(vec![
-                    (Syntax::Reference("source".into()), cell("source")?),
-                    (Syntax::Reference("fallback".into()), cell("fallback")?),
+                    (Syntax::Reference("source".into()), bare(cell("source")?)),
+                    (
+                        Syntax::Reference("fallback".into()),
+                        bare(cell("fallback")?),
+                    ),
                 ]),
                 name: "coalesce".into(),
-                right: cell("is")?,
+                right: bare(cell("is")?),
             }]),
         },
         Proposition::Resolver(_) => {
@@ -208,10 +211,10 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
             let output = cells
                 .iter()
                 .filter(|(cell, _)| cell.as_str() != "of")
-                .map(|(cell, value)| Ok((Syntax::Reference(cell.clone()), term(value)?)))
+                .map(|(cell, value)| Ok((key(cell), bare(term(value)?))))
                 .collect::<Result<Vec<_>, Error>>()?;
             Ok(vec![Premise::Resolver {
-                input: Syntax::Map(vec![(Syntax::Reference("of".into()), cell("of")?)]),
+                input: Syntax::Map(vec![(Syntax::Reference("of".into()), bare(cell("of")?))]),
                 name,
                 output: Syntax::Map(output),
             }])
@@ -327,7 +330,7 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             json!({ "assert": engine, "where": { first: value(left)?, second: value(right)? } })
         }
         Premise::Type { kind, of } => {
-            json!({ "assert": "type", "where": { "of": value(of)?, "is": crate::primitive::type_uri(kind) } })
+            json!({ "assert": "type", "where": { "of": value(of)?, "is": kind_json(kind)? } })
         }
         Premise::Resolver {
             input,
@@ -410,4 +413,32 @@ fn term(json: &Json) -> Result<Syntax, Error> {
             }
         }
     })
+}
+
+/// A term with its type taken off: the entity of a fact is an entity,
+/// and is written bare.
+fn bare(written: Syntax) -> Syntax {
+    match typed(&written) {
+        Some((_, inner)) => inner.clone(),
+        None => written,
+    }
+}
+
+/// The engine's spelling of the type `word` as a type check holds it:
+/// the type a variable of that type carries.
+pub(crate) fn kind_json(word: &str) -> Result<Json, Error> {
+    variable("x", Some(word), false)?
+        .get("?")
+        .and_then(|variable| variable.get("type"))
+        .cloned()
+        .ok_or_else(|| Error::Unsupported(format!("a check of the type {word}")))
+}
+
+/// The key a cell is named by in a record: `:of`, and a cell named as a
+/// type word, `:bytes`, the keyword it is.
+fn key(cell: &str) -> Syntax {
+    match super::is_type_word(cell) {
+        true => super::keyword(cell),
+        false => Syntax::Reference(cell.to_string()),
+    }
 }
