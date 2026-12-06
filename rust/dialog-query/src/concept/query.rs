@@ -22,6 +22,8 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value, decode_value};
 use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan};
+#[cfg(test)]
+use crate::recall::evaluations;
 use crate::rule::body;
 use crate::rule::deductive::DeductiveRule;
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
@@ -876,6 +878,8 @@ impl ConceptQuery {
                 && let Some(plan) =
                     rules.plan_exact(&app.seeds(app.election(&rules).is_some()), &first)
             {
+                #[cfg(test)]
+                evaluations::note();
                 let elect = app.election(&rules);
                 let declared = declared(&app.predicate);
                 let rows = stream::iter([Ok(first)]).chain(selection);

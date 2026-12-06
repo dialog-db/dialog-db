@@ -218,6 +218,8 @@ impl Recall {
         {
             return Ok(rows);
         }
+        #[cfg(test)]
+        evaluations::note();
         let mut seed = Match::new();
         if let Some(value) = this {
             seed.bind(&self.entity, value.clone())?;
@@ -322,6 +324,29 @@ impl Recall {
                 }
             }
         }
+    }
+}
+
+/// How many times a rule's body was evaluated for its heads on this
+/// thread: by a [`Recall`] that found no rows remembered, or as the one
+/// rule answering a concept exactly. Tests read it to pin that a body
+/// shared by several heads is evaluated once per query.
+#[cfg(test)]
+pub(crate) mod evaluations {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note one evaluation.
+    pub(crate) fn note() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The evaluations noted since the last take.
+    pub(crate) fn take() -> usize {
+        COUNT.with(|count| count.replace(0))
     }
 }
 

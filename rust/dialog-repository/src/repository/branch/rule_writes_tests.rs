@@ -14,9 +14,14 @@ use anyhow::Result;
 use dialog_corpus::{Entity, Fact, Relation as CorpusRelation, Selector, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::rule::InduceDescriptor;
+use dialog_query::concept::query::ConceptQuery;
+use dialog_query::query::Output as _;
 use dialog_query::rule::statement::{induces_attr, on_entity};
-use dialog_query::{AttributeStatement, Cardinality, InductiveRule, Relation};
+use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
+use dialog_query::{
+    AttributeStatement, Cardinality, ConceptDescriptor, DeductiveRule, InductiveRule, Parameters,
+    Relation, Term,
+};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
@@ -385,4 +390,127 @@ async fn it_writes_two_entities_from_one_match_on_a_filesystem_branch() -> Resul
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     linker_scenario(&session, &peer).await
+}
+
+const MANAGER: &str = "probe.org/manager";
+const REPORTS_TO: &str = "probe.org/reports-to";
+const MANAGES: &str = "probe.org/manages";
+
+/// `reports-to(employee) = manager` and `manages(manager) = employee`,
+/// both deduced from `manager`: one body, two writes about two entities.
+fn reporting() -> Result<DeductiveRule> {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({ "deduce": {
+        "when": [{
+            "assert": { "with": { "manager": { "the": MANAGER, "as": "entity:" } } },
+            "where": { "this": variable("employee"), "manager": variable("manager") }
+        }],
+        "assert": [
+            write(REPORTS_TO, "entity:", "one", variable("employee"), variable("manager")),
+            write(MANAGES, "entity:", "many", variable("manager"), variable("employee"))
+        ]
+    } }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// The rows a read of `the` derives: each entity with its value.
+async fn derived<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+    cardinality: &str,
+) -> Result<Vec<(Entity, Value)>> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": {
+        "value": { "the": the, "as": "entity:", "cardinality": cardinality }
+    } }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("value".into(), Term::var("value"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery { terms, predicate })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut derived: Vec<(Entity, Value)> = rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.entity().clone(),
+                row.source().value_of("value")?.clone(),
+            ))
+        })
+        .collect();
+    derived.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(derived)
+}
+
+/// The deduction of two entities is one stored rule, and a branch
+/// derives both of its writes: each employee's manager, and each
+/// manager's reports.
+async fn reporting_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = reporting()?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let [ada, grace, linus] = [Entity::new()?, Entity::new()?, Entity::new()?];
+    branch
+        .transaction()
+        .assert(&rule)
+        .assert(claim(
+            MANAGER,
+            &ada,
+            Value::Entity(grace.clone()),
+            Cardinality::One,
+        ))
+        .assert(claim(
+            MANAGER,
+            &linus,
+            Value::Entity(grace.clone()),
+            Cardinality::One,
+        ))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let sources = rule_facts(&branch, session, &rule.this())
+        .await?
+        .into_iter()
+        .filter(|fact| fact.the == source_attr())
+        .count();
+    assert_eq!(sources, 1, "one stored rule");
+    let mut reports = vec![
+        (ada.clone(), Value::Entity(grace.clone())),
+        (linus.clone(), Value::Entity(grace.clone())),
+    ];
+    reports.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(derived(&branch, session, REPORTS_TO, "one").await?, reports);
+    let mut manages = vec![
+        (grace.clone(), Value::Entity(ada.clone())),
+        (grace.clone(), Value::Entity(linus.clone())),
+    ];
+    manages.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut found = derived(&branch, session, MANAGES, "many").await?;
+    found.sort_by_key(|(entity, value)| (entity.clone(), value.identity_key()));
+    manages.sort_by_key(|(entity, value)| (entity.clone(), value.identity_key()));
+    assert_eq!(found, manages, "the write about the manager");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_derives_both_entities_of_a_deduction_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    reporting_scenario(&session, &peer).await
+}
+
+/// Native only: see
+/// `it_derives_both_entities_of_a_deduction_on_a_volatile_branch` for the
+/// web run.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_derives_both_entities_of_a_deduction_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    reporting_scenario(&session, &peer).await
 }
