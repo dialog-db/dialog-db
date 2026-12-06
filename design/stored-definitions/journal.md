@@ -665,3 +665,45 @@ overlooked".
 engine's own types for a rule body, each production cited to the type
 it stands for, with a table of every variant against its spelling and
 "none yet" where there is none.
+
+## 2026-12-06, Designing: the grammar derived from the engine
+
+**Written.** The chapter rewritten to the two forms, on the local
+branch `docs/guide-definitions-v2` (`fa6a09cc`, not pushed), with a
+section "The primitive forms, completely": a grammar with the engine
+type cited on each production, and a table of every construct a
+stored body can hold on main `9459be00` against its spelling, marked
+agreed, proposed or none yet. The inventory it was derived from is
+kept at `engine-body-inventory.md` in the supervising session's
+storage.
+
+**Learned, read in code.**
+- The fact pattern is the engine's attribute premise spelled again:
+  `{assert: {the, cardinality, pick?, optional?}, where: {of, is,
+  cause?, in?}}` (`rust/dialog-query/src/proposition/attribute.rs:33`).
+  It is the only premise that binds a cause or a layer today.
+- `pick` stands beside cardinality: last, all, max, min, and a
+  deprecated top (`selective.rs:46`, `:208`).
+- Six kinds of premise: attribute, optional attribute, concept,
+  formula, constraint, resolver (`proposition.rs:36`). 28 formulas a
+  rule may hold, 8 constraints, 5 `tree/*` resolvers; `notation/read`
+  and `notation/analyze` are refused in a rule.
+- A head is one concept of one entity `this` with one polarity; an
+  inductive rule has `assert!` or `retract!`, never both
+  (`rule/inductive/descriptor.rs:72`). The agreed `induce` with both,
+  or with writes of several entities, needs a new body format.
+- An author's stored rule cannot hold `reduce`
+  (`ReduceInOpenRule`, `rule.rs:199`); `distinct` cannot be
+  deserialized. Collecting in a stored rule is engine work.
+- The engine refuses a negated optional read and a deductive rule
+  negating its own conclusion (`rule/analyzer.rs:597`).
+- A typed variable is storable; its type is written as raw bit masks
+  through derived serde and not by its wire name.
+- No spelling yet: concept `conforms`, a listed domain (`among`), a
+  variable `:the`, `Value::Record`, sized number types, refinements.
+
+**Proposed, for the maintainer.** Selecting within a cell by the
+relation's name (`claim/one`, `claim/many`, `claim/max`,
+`claim/min`); a keyed collection as `:the :domain/[symbol]` with
+`:key ?k`; collecting across matches as an aggregator on a write's
+value, `(distinct ?item)`, the write's other fields being the group.
