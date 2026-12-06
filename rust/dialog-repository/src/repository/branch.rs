@@ -153,6 +153,8 @@ mod read_amplification;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
+mod rule_layer_tests;
+#[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
 mod storable_rule_tests;

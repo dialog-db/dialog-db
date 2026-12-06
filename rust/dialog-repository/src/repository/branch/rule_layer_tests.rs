@@ -1,0 +1,436 @@
+//! The layer a rule reads is part of its identity.
+//!
+//! A toggle is an inductive rule: a command names an item, and the rule
+//! asserts the item's `done` negated. Its command premise reads the
+//! command in `control:`, where a dispatched claim lands, in `memory:`,
+//! or in any layer. Before the layer was part of a rule's identity the
+//! three spellings shared one entity, so installing the `control:` and
+//! the `memory:` reader on one branch stored two bodies under it, and a
+//! command flipped nothing. Here each is its own rule, the `control:`
+//! reader fires beside the other, and `Branch::upgrade_rules` splits two
+//! bodies an earlier release stored under one entity into their own.
+//! Run on the volatile and the filesystem providers.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_corpus::{Changes, Entity, Fact, Relation as CorpusRelation, Selector, Value};
+use dialog_corpus::{Statement as _, selector::Constrained};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::rule::InductiveRuleDescriptor;
+use dialog_query::{AttributeStatement, Cardinality, InductiveRule, Relation};
+use futures_util::TryStreamExt as _;
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::{arrive, test_repo};
+use crate::rules::source_attr;
+use crate::{Branch, Repository};
+
+const DONE: &str = "demo.grocery/done";
+const TOGGLE: &str = "demo.grocery.toggle/item";
+
+fn relation(the: &str) -> Relation {
+    Relation::from(the.parse::<CorpusRelation>().expect("a relation"))
+}
+
+/// The toggle reading its command in `layer`, or in any layer with none.
+fn toggle(layer: Option<&str>) -> Result<InductiveRule> {
+    let mut command = serde_json::json!({ "the": TOGGLE, "as": "entity:" });
+    if let Some(layer) = layer {
+        command["in"] = layer.into();
+    }
+    let rule: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "assert!": { "with": { "flipped": { "the": DONE, "as": "boolean:" } } },
+        "when": [
+            {
+                "assert": { "with": { "item": command } },
+                "where": { "this": { "?": {} }, "item": { "?": { "name": "this" } } }
+            },
+            {
+                "assert": { "with": { "done": { "the": DONE, "as": "boolean:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "done": { "?": { "name": "done" } }
+                }
+            },
+            {
+                "assert": "boolean/not",
+                "where": {
+                    "value": { "?": { "name": "done" } },
+                    "is": { "?": { "name": "flipped" } }
+                }
+            }
+        ]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// The claim that `item` is `done`.
+fn done(item: &Entity, done: bool) -> AttributeStatement {
+    AttributeStatement {
+        the: relation(DONE),
+        of: item.clone(),
+        is: Value::Boolean(done),
+        cause: None,
+        cardinality: Some(Cardinality::One),
+    }
+}
+
+/// A command naming `item`, under a command entity of its own.
+fn command(item: &Entity) -> Result<AttributeStatement> {
+    Ok(AttributeStatement {
+        the: relation(TOGGLE),
+        of: Entity::new()?,
+        is: Value::Entity(item.clone()),
+        cause: None,
+        cardinality: Some(Cardinality::One),
+    })
+}
+
+/// The `done` claims of `item` the branch holds.
+async fn done_of<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    item: &Entity,
+) -> Result<Vec<Value>> {
+    let facts: Vec<Fact> = branch
+        .claims()
+        .select(Selector::new().the(DONE.parse()?).of(item.clone()))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    Ok(facts.into_iter().map(|fact| fact.is).collect())
+}
+
+/// The bodies stored under `rule`, from the branch loaded afresh.
+async fn sources<S: PeerSpace>(
+    repo: &Repository<dialog_credentials::Credential>,
+    session: &Peer<S, Session>,
+    rule: &Entity,
+) -> Result<Vec<Value>> {
+    let branch = repo.branch("main").load().perform(session).await?;
+    let selector: Selector<Constrained> = Selector::new().of(rule.clone()).the(source_attr());
+    let facts: Vec<Fact> = branch
+        .claims()
+        .select(selector)
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    Ok(facts.into_iter().map(|fact| fact.is).collect())
+}
+
+/// Every `dialog.rule/*` fact the branch holds of `rule`.
+async fn rule_facts<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rule: &Entity,
+) -> Result<Vec<Fact>> {
+    let facts: Vec<Fact> = branch
+        .claims()
+        .select(Selector::new().of(rule.clone()))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    Ok(facts
+        .into_iter()
+        .filter(|fact| fact.the.as_str().starts_with("dialog.rule/"))
+        .collect())
+}
+
+/// Installs `rules` on `branch`, each in a commit of its own.
+async fn install<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rules: &[&InductiveRule],
+) -> Result<()> {
+    for rule in rules {
+        branch
+            .transaction()
+            .assert(*rule)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Commits `item` not done, then dispatches a command naming it, and
+/// answers what `done` the item holds after each of two commands.
+async fn toggled<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<[Vec<Value>; 2]> {
+    let item = Entity::new()?;
+    branch
+        .transaction()
+        .assert(done(&item, false))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let mut after = [Vec::new(), Vec::new()];
+    for held in &mut after {
+        branch
+            .transaction()
+            .dispatch(command(&item)?)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        *held = done_of(branch, session, &item).await?;
+    }
+    Ok(after)
+}
+
+/// The three spellings of the toggle are three rules: installed on one
+/// branch, each is stored under its own entity, with its own body and
+/// nothing else's.
+async fn three_spellings_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let control = toggle(Some("control:"))?;
+    let any = toggle(None)?;
+    let memory = toggle(Some("memory:"))?;
+    let entities = [control.this(), any.this(), memory.this()];
+    assert_ne!(entities[0], entities[1], "control: and any layer");
+    assert_ne!(entities[0], entities[2], "control: and memory:");
+    assert_ne!(entities[1], entities[2], "any layer and memory:");
+    install(&branch, session, &[&control, &any, &memory]).await?;
+    for rule in [&control, &any, &memory] {
+        assert_eq!(
+            sources(&repo, session, &rule.this()).await?,
+            vec![Value::Bytes(rule.encode())],
+            "{}: its own body, and only it",
+            rule.this()
+        );
+    }
+    Ok(())
+}
+
+/// With the `control:` reader and the `memory:` reader installed on one
+/// branch, each keeps its own body, and a command, which lands in
+/// `control:`, is read by the `control:` reader: it flips the item, and
+/// the next command flips it back.
+async fn two_readers_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let control = toggle(Some("control:"))?;
+    let memory = toggle(Some("memory:"))?;
+    install(&branch, session, &[&control, &memory]).await?;
+    for rule in [&control, &memory] {
+        assert_eq!(
+            sources(&repo, session, &rule.this()).await?,
+            vec![Value::Bytes(rule.encode())],
+            "{}: its own body, and only it",
+            rule.this()
+        );
+    }
+    assert_eq!(
+        toggled(&branch, session).await?,
+        [vec![Value::Boolean(true)], vec![Value::Boolean(false)]],
+        "each command flips the item"
+    );
+    Ok(())
+}
+
+/// The `control:` reader and the `memory:` reader as the release before
+/// this one stored them: both under the one entity it gave them, the
+/// entity of the reader of any layer, with every rule fact a current
+/// install writes, which holds nothing of the entity. With `beside`, the
+/// reader of any layer is stored there too, where it belongs. Landed as a
+/// replica on that release holds them, they are bodies under one entity,
+/// and without the reader of any layer a command flips nothing.
+/// `upgrade_rules` stores each layered reader under its own identity,
+/// leaves the reader of any layer where it is and withdraws every other
+/// rule fact from the shared entity, and a command flips the item. A
+/// second upgrade finds nothing.
+async fn upgraded_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    beside: bool,
+) -> Result<()> {
+    let control = toggle(Some("control:"))?;
+    let memory = toggle(Some("memory:"))?;
+    let any = toggle(None)?;
+    let shared = any.this();
+    let mut stored = vec![&control, &memory];
+    if beside {
+        stored.push(&any);
+    }
+
+    // What a current install writes for each, re-keyed to the shared
+    // entity.
+    let scratch = test_repo(session, peer).await;
+    let scratch = scratch.branch("main").open().perform(session).await?;
+    install(&scratch, session, &stored).await?;
+    let mut changes = Changes::new();
+    for rule in &stored {
+        let facts = rule_facts(&scratch, session, &rule.this()).await?;
+        assert!(
+            facts.iter().any(|fact| fact.the == source_attr()),
+            "{}: installed with its body",
+            rule.this()
+        );
+        for fact in facts {
+            AttributeStatement {
+                the: Relation::from(fact.the),
+                of: shared.clone(),
+                is: fact.is,
+                cause: None,
+                cardinality: Some(Cardinality::Many),
+            }
+            .assert(&mut changes);
+        }
+    }
+
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    assert_eq!(
+        sources(&repo, session, &shared).await?.len(),
+        stored.len(),
+        "every body under the shared entity"
+    );
+    if !beside {
+        assert_eq!(
+            toggled(&branch, session).await?,
+            [vec![Value::Boolean(false)], vec![Value::Boolean(false)]],
+            "no command flips the item before the upgrade"
+        );
+    }
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    for rule in [&control, &memory] {
+        assert!(
+            upgraded
+                .reinstalled
+                .contains(&(shared.clone(), rule.this())),
+            "{}: reinstalled under its identity: {upgraded:?}",
+            rule.this()
+        );
+        assert_eq!(
+            sources(&repo, session, &rule.this()).await?,
+            vec![Value::Bytes(rule.encode())],
+            "{}: its own body, and only it",
+            rule.this()
+        );
+    }
+    assert_eq!(upgraded.reinstalled.len(), 2, "{upgraded:?}");
+    assert!(upgraded.rewritten.is_empty(), "{upgraded:?}");
+    assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
+    assert!(upgraded.unmapped.is_empty(), "{upgraded:?}");
+    if beside {
+        assert_eq!(
+            sources(&repo, session, &shared).await?,
+            vec![Value::Bytes(any.encode())],
+            "the reader of any layer keeps its body, and only it"
+        );
+    } else {
+        assert_eq!(
+            rule_facts(&branch, session, &shared).await?,
+            Vec::<Fact>::new(),
+            "no rule fact is left under the shared entity"
+        );
+    }
+    assert_eq!(
+        toggled(&branch, session).await?,
+        [vec![Value::Boolean(true)], vec![Value::Boolean(false)]],
+        "each command flips the item"
+    );
+
+    let branch = repo.branch("main").load().perform(session).await?;
+    let again = branch.upgrade_rules().perform(session).await?;
+    assert!(again.reinstalled.is_empty(), "{again:?}");
+    assert!(again.rewritten.is_empty(), "{again:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_stores_each_layer_a_rule_reads_as_its_own_rule_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    three_spellings_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_a_control_reader_beside_a_memory_reader_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    two_readers_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_splits_readers_of_two_layers_stored_under_one_entity_on_a_volatile_branch() -> Result<()>
+{
+    let (session, peer) = test_session_with_peer().await;
+    upgraded_scenario(&session, &peer, false).await
+}
+
+#[dialog_common::test]
+async fn it_keeps_the_reader_of_any_layer_where_readers_of_two_layers_moved_from_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    upgraded_scenario(&session, &peer, true).await
+}
+
+/// Native only: the filesystem provider is the native one. In the browser
+/// a branch is kept in IndexedDB and OPFS, and the web run of
+/// `it_stores_each_layer_a_rule_reads_as_its_own_rule_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_stores_each_layer_a_rule_reads_as_its_own_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    three_spellings_scenario(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_fires_a_control_reader_beside_a_memory_reader_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_a_control_reader_beside_a_memory_reader_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    two_readers_scenario(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_splits_readers_of_two_layers_stored_under_one_entity_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_splits_readers_of_two_layers_stored_under_one_entity_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    upgraded_scenario(&session, &peer, false).await
+}
+
+/// Native only, as above; the web run of
+/// `it_keeps_the_reader_of_any_layer_where_readers_of_two_layers_moved_from_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_the_reader_of_any_layer_where_readers_of_two_layers_moved_from_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    upgraded_scenario(&session, &peer, true).await
+}

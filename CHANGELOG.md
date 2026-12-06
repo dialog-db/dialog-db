@@ -14,6 +14,51 @@ says how to cut a release.
 
 ## Unreleased
 
+### The layer a rule reads or writes is part of its identity
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+
+A rule whose premise reads a field in a layer (`in: "control:"`), or
+whose head writes a field into one, is now a different rule from the
+same rule reading or writing another layer, or any layer. Before, the
+layer was left out of a rule's identity, as it is left out of an
+attribute's and a concept's: a toggle reading its command in
+`control:`, the same toggle reading it in `memory:` and one reading it
+in any layer had one entity. Installing two of them on one branch
+stored two bodies under that entity, and the rule stopped firing.
+
+What this changes for you:
+
+- A rule that names a layer, in a concept premise's field or a head
+  field, has another entity than it had. A rule that names none keeps
+  its entity: a test pins one to what it was.
+- A variable layer (`in: ?at`) is part of the identity as the variable
+  the premise binds it to, labelled like any other, so which field reads
+  in which layer tells two rules apart.
+- An attribute premise's `in` was already part of its rule's identity;
+  nothing changes for it.
+- An attribute's and a concept's identities do not change.
+- `Branch::upgrade_rules` reinstalls each body stored under an entity
+  that is not its identity under its own, and no longer drops a second
+  body stored under the same entity.
+
+Why: two rules that fire on different facts must not share the entity
+their body is stored under, or one replaces the other and neither fires.
+
+#### Compatibility and migration
+
+- A rule naming a layer that an earlier release stored is under its
+  previous entity, which is not its identity now, so it is inert (no
+  read finds it, no commit fires it) until `Branch::upgrade_rules` runs.
+  The upgrade retracts its rule facts from the previous entity and
+  asserts it under its identity. Two or more bodies under one entity are
+  each moved; where one of them is the rule reading in any layer, which
+  belongs there, it keeps its body and indexes. Stored bodies are not
+  rewritten: no format changes, and the bytes are the ones the earlier
+  release wrote. A rule that names no layer is left as it is.
+- An earlier release reads what this one writes, but finds a layered
+  rule under an entity it does not compute, so the rule is inert there.
+
 ### A leaf holding a key that does not parse is stored with its keys whole
 
 [#970](https://github.com/dialog-db/dialog-db/pull/970).

@@ -20,6 +20,19 @@
 //! Concepts enter by reference, so a rule is the same whether its concepts
 //! are embedded or linked, and nothing a concept's identity leaves out, its
 //! description or its attributes' descriptions, can change a rule's.
+//!
+//! The layer a field reads or writes (`in:`) is not part of an attribute's
+//! identity, nor of a concept's, since one attribute's rows may lie on any
+//! layer. It is part of a rule's: a rule reading a command in `control:`
+//! and one reading it in `memory:` fire on different facts, and a head
+//! writing into another layer derives other facts. So a field that names a
+//! layer is keyed with it, under `in` beside its other options: a constant
+//! layer as the entity it is, and a variable layer (`in: ?at`) as the term
+//! the premise binds it to, a variable labelled like any other, or a blank
+//! where the premise binds none. A field that names no layer is keyed as
+//! it always was, so a rule naming none keeps its identity. An attribute
+//! premise writes its layer in its wire form, under `in`, and so always
+//! had it in its reference.
 
 use std::collections::BTreeSet;
 use std::{error, fmt};
@@ -86,7 +99,7 @@ pub(crate) fn described<'a>(
         .map(proposition_reference)
         .collect::<Option<Vec<_>>>()?;
     let mut entries = vec![
-        (text(head), head_reference(conclusion)),
+        (text(head), head_reference(conclusion)?),
         (text("when"), Type::SET.set(when)),
     ];
     if !unless.is_empty() {
@@ -102,16 +115,24 @@ pub(crate) fn described<'a>(
     Some(RULE.map(entries))
 }
 
-/// A head: the concept, and each field bound to the variable it names.
-fn head_reference(conclusion: &ConceptDescriptor) -> Reference {
+/// A head: the concept, and each field bound to the variable it names,
+/// keyed with the layer the field writes into when it names one.
+fn head_reference(conclusion: &ConceptDescriptor) -> Option<Reference> {
     let bindings = conclusion
         .with()
         .iter()
-        .map(|(name, field)| (field_reference(field), text(name)));
-    Type::MAP.map([
+        .map(|(name, field)| {
+            let layer = match field.descriptor().layer() {
+                Some(layer) => Some(wire_reference(layer)?),
+                None => None,
+            };
+            Some((field_reference(field, layer), text(name)))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Type::MAP.map([
         (text("concept"), conclusion.reference()),
         (text("bind"), Type::MAP.map(bindings)),
-    ])
+    ]))
 }
 
 /// A premise's proposition: a concept application by its concept and
@@ -204,6 +225,12 @@ fn binding_reference(query: &ConceptQuery, name: &str) -> Option<Option<Referenc
 /// by the field each binds. A collection field binds its key and its value,
 /// under `the` and `is`; a binding that names no field (the entity, `this`)
 /// is keyed by its name.
+///
+/// A field that names a layer is keyed with it (see [`layer_reference`]),
+/// and is listed even where the premise binds nothing to it, bound to a
+/// blank, so the layer it reads in is never left out. The slot a variable
+/// layer is bound under is then part of the field's key, not a binding of
+/// its own.
 fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
     let collections: BTreeSet<&str> = query
         .predicate
@@ -211,9 +238,15 @@ fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
         .map(|(name, _)| name)
         .collect();
     let mut named: BTreeSet<String> = BTreeSet::new();
+    for (_, field) in query.predicate.with().iter() {
+        if let Some(slot) = field.descriptor().layer().and_then(Term::name) {
+            named.insert(slot.to_string());
+        }
+    }
     let mut bindings = Vec::new();
     for (name, field) in query.predicate.with().iter() {
         named.insert(name.to_string());
+        let layer = layer_reference(query, field)?;
         let key_operand = The::key_operand(name);
         let binding = if collections.contains(name) {
             named.insert(key_operand.clone());
@@ -228,10 +261,11 @@ fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
         } else {
             match binding_reference(query, name)? {
                 Some(binding) => binding,
+                None if layer.is_some() => blank()?,
                 None => continue,
             }
         };
-        bindings.push((field_reference(field), binding));
+        bindings.push((field_reference(field, layer), binding));
     }
     for name in query.terms.keys() {
         if !named.contains(name.as_str())
@@ -246,9 +280,31 @@ fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
     ]))
 }
 
+/// The layer `field` reads in, as a premise over it names it: a constant
+/// layer as the entity it is, a variable layer as the term the premise
+/// binds its slot to, or a blank where the premise binds none. `Some(None)`
+/// when the field names no layer; `None` when the layer has no wire form.
+fn layer_reference(
+    query: &ConceptQuery,
+    field: &ConceptFieldDescriptor,
+) -> Option<Option<Reference>> {
+    let Some(layer) = field.descriptor().layer() else {
+        return Some(None);
+    };
+    let reference = match layer.name() {
+        Some(slot) => match binding_reference(query, slot)? {
+            Some(bound) => bound,
+            None => blank()?,
+        },
+        None => wire_reference(layer)?,
+    };
+    Some(Some(reference))
+}
+
 /// A concept field, as a binding's key: its attribute's reference and its
-/// options, which together say what the field reads.
-fn field_reference(field: &ConceptFieldDescriptor) -> Reference {
+/// options, which together say what the field reads, with the layer it
+/// reads or writes in under `in` when it names one.
+fn field_reference(field: &ConceptFieldDescriptor, layer: Option<Reference>) -> Reference {
     let mut options = Vec::new();
     if field.is_optional() {
         options.push((field::OPTIONAL, field::TRUE));
@@ -256,7 +312,15 @@ fn field_reference(field: &ConceptFieldDescriptor) -> Reference {
     if let Some(target) = field.conforms() {
         options.push((field::CONFORMS, target.reference()));
     }
+    if let Some(layer) = layer {
+        options.push((field::IN, layer));
+    }
     Type::LIST.list([field.descriptor().reference(), Type::MAP.map(options)])
+}
+
+/// A blank term, as a binding of a field a premise does not bind.
+fn blank() -> Option<Reference> {
+    wire_reference(&Term::<Any>::blank())
 }
 
 fn term_reference(term: &Term<Any>) -> Option<Reference> {
@@ -644,7 +708,9 @@ mod tests {
     use crate::attribute::Relation;
     use crate::corpus::Entity;
     use crate::rule::body::format_of;
-    use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRuleDescriptor};
+    use crate::rule::{
+        DeductiveRule, DeductiveRuleDescriptor, InductiveRule, InductiveRuleDescriptor,
+    };
 
     /// A constant inside a premise's wire form references as the value it
     /// is, so a constant has one identity wherever it appears.
@@ -856,6 +922,220 @@ mod tests {
         for (_, body) in &rules {
             assert_eq!(format_of(body), Some(4));
         }
+    }
+
+    /// The toggle a command flips: an inductive rule that reads the
+    /// command in `layer` (any layer with none), reads the item's `done`
+    /// and asserts it negated.
+    fn toggle(layer: Option<&str>) -> InductiveRule {
+        let mut command = serde_json::json!({ "the": "demo.grocery.toggle/item", "as": "entity:" });
+        if let Some(layer) = layer {
+            command["in"] = layer.into();
+        }
+        let rule: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "flipped": { "the": "demo.grocery/done", "as": "boolean:" } } },
+            "when": [
+                {
+                    "assert": { "with": { "item": command } },
+                    "where": { "this": { "?": {} }, "item": { "?": { "name": "this" } } }
+                },
+                {
+                    "assert": { "with": { "done": { "the": "demo.grocery/done", "as": "boolean:" } } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "done": { "?": { "name": "done" } }
+                    }
+                },
+                {
+                    "assert": "boolean/not",
+                    "where": {
+                        "value": { "?": { "name": "done" } },
+                        "is": { "?": { "name": "flipped" } }
+                    }
+                }
+            ]
+        }))
+        .expect("descriptor parses");
+        rule.compile().expect("rule compiles")
+    }
+
+    /// The layer a concept premise reads in is part of the rule: the
+    /// command read in `control:`, in `memory:` and in any layer are
+    /// three rules, each under its own entity.
+    #[dialog_common::test]
+    fn it_tells_rules_apart_by_the_layer_a_premise_reads() {
+        let control = toggle(Some("control:")).this();
+        let memory = toggle(Some("memory:")).this();
+        let any = toggle(None).this();
+        assert_ne!(control, memory);
+        assert_ne!(control, any);
+        assert_ne!(memory, any);
+    }
+
+    /// Two rules that differ in nothing, their layer included, are one
+    /// rule, however their variables and fields are named and their
+    /// premises ordered.
+    #[dialog_common::test]
+    fn it_identifies_one_rule_reading_one_layer() {
+        assert_eq!(
+            toggle(Some("control:")).this(),
+            toggle(Some("control:")).this()
+        );
+        let renamed: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "value": { "the": "demo.grocery/done", "as": "boolean:" } } },
+            "when": [
+                {
+                    "assert": "boolean/not",
+                    "where": {
+                        "value": { "?": { "name": "was" } },
+                        "is": { "?": { "name": "value" } }
+                    }
+                },
+                {
+                    "assert": { "with": { "status": { "the": "demo.grocery/done", "as": "boolean:" } } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "status": { "?": { "name": "was" } }
+                    }
+                },
+                {
+                    "assert": { "with": { "target": {
+                        "the": "demo.grocery.toggle/item", "as": "entity:", "in": "control:"
+                    } } },
+                    "where": { "this": { "?": {} }, "target": { "?": { "name": "this" } } }
+                }
+            ]
+        }))
+        .expect("descriptor parses");
+        assert_eq!(
+            renamed.compile().expect("rule compiles").this(),
+            toggle(Some("control:")).this()
+        );
+    }
+
+    /// A rule that names no layer keeps the entity it had before the
+    /// layer was part of a rule's identity, so a rule stored without one
+    /// is found where it was. Captured at 9459be00, where all three
+    /// spellings of the toggle had this entity.
+    #[dialog_common::test]
+    fn it_keeps_the_identity_of_a_rule_that_names_no_layer() {
+        assert_eq!(
+            toggle(None).this().to_string(),
+            "rule:4ZJR3ppeERC74yJuvChp6qahS15qxgpeDrj3ymZdJMBx"
+        );
+    }
+
+    /// The layer a head writes into is part of the rule: the same body
+    /// concluding into `memory:` derives other facts than one concluding
+    /// into the primary layer or into `control:`.
+    #[dialog_common::test]
+    fn it_tells_rules_apart_by_the_layer_their_head_writes() {
+        let mut layered = employee("", serde_json::json!({ "integer:": 5 }));
+        layered["deduce"]["with"]["name"]["in"] = serde_json::json!("memory:");
+        let mut other = layered.clone();
+        other["deduce"]["with"]["name"]["in"] = serde_json::json!("control:");
+        let plain = compile(employee("", serde_json::json!({ "integer:": 5 }))).this();
+        let layered = compile(layered).this();
+        assert_ne!(layered, plain);
+        assert_ne!(layered, compile(other).this());
+    }
+
+    /// A field's layer counts where the premise binds nothing to the
+    /// field: a negated read of a flag in `control:` is not one in any
+    /// layer, nor one in `memory:`.
+    #[dialog_common::test]
+    fn it_keeps_the_layer_of_a_field_the_premise_does_not_bind() {
+        let unless = |layer: Option<&str>| {
+            let mut flag = serde_json::json!({ "the": "org/flag", "as": "text:" });
+            if let Some(layer) = layer {
+                flag["in"] = layer.into();
+            }
+            let mut rule = employee("", serde_json::json!({ "integer:": 5 }));
+            rule["unless"] = serde_json::json!([{
+                "assert": { "with": { "flag": flag } },
+                "where": { "this": { "?": { "name": "this" } } }
+            }]);
+            compile(rule).this()
+        };
+        assert_ne!(unless(Some("control:")), unless(None));
+        assert_ne!(unless(Some("control:")), unless(Some("memory:")));
+    }
+
+    /// A rule whose one premise reads two fields in variable layers, the
+    /// slots `first` and `second` bound to the head's variables `bound`.
+    fn variable_layers(first: &str, second: &str, bound: [&str; 2]) -> DeductiveRule {
+        compile(serde_json::json!({
+            "deduce": { "with": {
+                "seen": { "the": "log/seen", "as": "entity:" },
+                "heard": { "the": "log/heard", "as": "entity:" }
+            } },
+            "when": [{
+                "assert": { "with": {
+                    "ping": { "the": "cmd/ping", "as": "entity:", "in": { "?": { "name": first } } },
+                    "pong": { "the": "cmd/pong", "as": "entity:", "in": { "?": { "name": second } } }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    first: { "?": { "name": bound[0] } },
+                    second: { "?": { "name": bound[1] } }
+                }
+            }]
+        }))
+    }
+
+    /// A variable layer is keyed by the variable the premise binds it to,
+    /// labelled like any other: which field reads in which layer is part
+    /// of the rule.
+    #[dialog_common::test]
+    fn it_keys_a_variable_layer_by_the_variable_it_binds() {
+        let rule = variable_layers("a", "b", ["seen", "heard"]);
+        assert_eq!(
+            rule.this(),
+            variable_layers("a", "b", ["seen", "heard"]).this()
+        );
+        assert_ne!(
+            rule.this(),
+            variable_layers("a", "b", ["heard", "seen"]).this(),
+            "each field read in the layer of the other"
+        );
+        assert_ne!(
+            rule.this(),
+            variable_layers("b", "a", ["seen", "heard"]).this(),
+            "the slots swapped between the fields"
+        );
+    }
+
+    /// An attribute premise writes its layer under `in` in its wire
+    /// form, so its layer is part of the rule's identity, as it was.
+    #[dialog_common::test]
+    fn it_tells_rules_apart_by_the_layer_an_attribute_premise_reads() {
+        use crate::attribute::query::AttributeQuery;
+        use crate::{Cardinality, ConceptDescriptor, Term, the};
+        let head: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+            "with": { "out": { "the": "probe/out" } }
+        }))
+        .expect("a concept");
+        let read = |layer: Option<&str>| {
+            let query = AttributeQuery::new(
+                Term::from(the!("probe.source/out")),
+                Term::<Entity>::var("this"),
+                Term::var("out"),
+                Term::blank(),
+                Some(Cardinality::One),
+            );
+            let query = match layer {
+                Some(layer) => {
+                    query.with_layer(Term::from(layer.parse::<Entity>().expect("an entity")))
+                }
+                None => query,
+            };
+            DeductiveRule::new(head.clone(), vec![query.into()])
+                .expect("the rule compiles")
+                .this()
+        };
+        assert_ne!(read(Some("control:")), read(None));
+        assert_ne!(read(Some("control:")), read(Some("memory:")));
+        assert_eq!(read(Some("control:")), read(Some("control:")));
     }
 
     /// Captured at e0c35af, the head the format was added on.
