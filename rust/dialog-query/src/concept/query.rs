@@ -1231,9 +1231,13 @@ impl ConceptQuery {
                                     _ => None,
                                 };
                                 let Some(this) = read(&recall.entity) else { continue };
-                                if entity
-                                    .as_ref()
-                                    .is_some_and(|asked| asked.identity_key() != this.identity_key())
+                                // A seeded run's rows are the entity's; only
+                                // the free run of a constant entity is
+                                // matched against the entity asked for.
+                                if seeded.is_none()
+                                    && entity.as_ref().is_some_and(|asked| {
+                                        asked.identity_key() != this.identity_key()
+                                    })
                                 {
                                     continue;
                                 }

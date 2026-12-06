@@ -10,7 +10,7 @@
 //!
 //! See `notes/attribute-heads.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::rename::{Rename, fresh_name, rename_premises, variables};
 use crate::attribute::The;
@@ -21,7 +21,7 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::ReduceSpec;
 use crate::rule::deductive::{DeductiveRule, Origin};
-use crate::rule::write::Write;
+use crate::rule::write::{Polarity, Write, Writes};
 use crate::rule::{compile_internal, compile_selective};
 use crate::term::Term;
 use crate::type_system::{Primitive, Type as Kind};
@@ -80,16 +80,26 @@ impl DeductiveRule {
             }]);
         }
 
-        if let Some(writes) = self.writes().filter(|_| self.reduce().is_empty()) {
+        let premises: Vec<_> = self.analysis().premises().cloned().collect();
+        let taken = variables(&premises);
+        if self.reduce().is_empty() {
+            // A rule the engine writes for itself keeps no writes: they are
+            // its concept's fields.
+            let concept;
+            let writes = match self.writes() {
+                Some(writes) => writes,
+                None => {
+                    concept = Writes::of_concept(self.conclusion(), Polarity::Assert);
+                    &concept
+                }
+            };
             return writes
                 .assert
                 .iter()
                 .enumerate()
-                .filter_map(|(at, write)| self.head_of(at, write).transpose())
+                .filter_map(|(at, write)| self.head_of(at, write, &premises, &taken).transpose())
                 .collect();
         }
-        let premises: Vec<_> = self.analysis().premises().cloned().collect();
-        let taken = variables(&premises);
         let mut heads = Vec::new();
 
         for (name, field) in self.conclusion().with().iter() {
@@ -171,9 +181,13 @@ impl DeductiveRule {
     /// with the operand instead. The head shares this rule's body through
     /// the memo ([`Origin`]). `None` for an optional write the body may
     /// leave absent, which derives nothing.
-    fn head_of(&self, at: usize, write: &Write) -> Result<Option<Head>, TypeError> {
-        let premises: Vec<_> = self.analysis().premises().cloned().collect();
-        let taken = variables(&premises);
+    fn head_of(
+        &self,
+        at: usize,
+        write: &Write,
+        premises: &[Premise],
+        taken: &BTreeSet<String>,
+    ) -> Result<Option<Head>, TypeError> {
         let value = ConceptDescriptor::VALUE.to_string();
         let mut operands: Vec<(String, &Term<Any>)> =
             vec![("this".to_string(), &write.of), (value.clone(), &write.is)];
@@ -181,11 +195,16 @@ impl DeductiveRule {
             operands.push((The::key_operand(&value), key));
         }
         let mut map = Rename::new();
+        // The variables standing for an operand, renamed or already so
+        // named.
+        let mut claimed: BTreeSet<&str> = BTreeSet::new();
         let mut equated: Vec<(String, Term<Any>)> = Vec::new();
         for (operand, term) in &operands {
             match term.name() {
-                Some(name) if !map.contains_key(name) => {
-                    map.insert(name.to_string(), operand.clone());
+                Some(name) if claimed.insert(name) => {
+                    if name != operand {
+                        map.insert(name.to_string(), operand.clone());
+                    }
                 }
                 _ => equated.push((operand.clone(), (*term).clone())),
             }
@@ -193,12 +212,12 @@ impl DeductiveRule {
         // A body variable named like an operand it does not stand for
         // moves aside.
         for (operand, _) in &operands {
-            if taken.contains(operand) && !map.contains_key(operand) {
-                let fresh = fresh_name(operand, &taken, &map);
+            if taken.contains(operand) && !claimed.contains(operand.as_str()) {
+                let fresh = fresh_name(operand, taken, &map);
                 map.insert(operand.clone(), fresh);
             }
         }
-        let mut body = rename_premises(&premises, &map)?;
+        let mut body = rename_premises(premises, &map)?;
         for (operand, term) in equated {
             let term = super::rename::rename_term(&term, &map);
             body.push(Premise::Assert(Proposition::Constraint(

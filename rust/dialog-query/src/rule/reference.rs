@@ -174,7 +174,17 @@ fn write_reference(write: &Write) -> Option<Reference> {
     if let Some(key) = &write.key {
         terms.push((text("key"), term_reference(key)?));
     }
-    Some(Type::LIST.list([field_reference(&write.field(), layer), Type::MAP.map(terms)]))
+    // Keyed as `field_reference` keys a field of the attribute, with no
+    // conformance: a write names none.
+    let mut options = Vec::new();
+    if write.optional {
+        options.push((field::OPTIONAL, field::TRUE));
+    }
+    if let Some(layer) = layer {
+        options.push((field::IN, layer));
+    }
+    let key = Type::LIST.list([write.attribute.reference(), Type::MAP.map(options)]);
+    Some(Type::LIST.list([key, Type::MAP.map(terms)]))
 }
 
 /// A head: the concept, and each field bound to the variable it names,
@@ -386,6 +396,15 @@ fn blank() -> Option<Reference> {
 }
 
 fn term_reference(term: &Term<Any>) -> Option<Reference> {
+    // An untyped variable's wire form is `{"?": {"name": name}}`: its
+    // reference is built as the wire form's would be, without the tree.
+    if let Term::Variable {
+        name: Some(name), ..
+    } = term
+        && term.kind().is_none()
+    {
+        return Some(Type::MAP.map([(text("?"), Type::MAP.map([(text("name"), text(name))]))]));
+    }
     wire_reference(term)
 }
 
@@ -1168,6 +1187,21 @@ mod tests {
             variable_layers("b", "a", ["heard", "seen"]).this(),
             "the slots swapped between the fields, each still bound as named"
         );
+    }
+
+    /// A variable's reference, built directly, is the reference of its
+    /// wire form; a typed variable, a blank and a constant take the wire.
+    #[dialog_common::test]
+    fn it_references_a_variable_as_its_wire_form() {
+        use crate::Term;
+        use crate::types::Any;
+        for term in [
+            Term::<Any>::var("this"),
+            Term::<Any>::var("~0"),
+            Term::<Any>::var("is/key"),
+        ] {
+            assert_eq!(term_reference(&term), wire_reference(&term), "{term:?}");
+        }
     }
 
     /// The slot a premise binds a variable layer under is notation, as a

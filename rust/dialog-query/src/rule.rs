@@ -340,11 +340,10 @@ fn compile_rule_as<T: Compile>(
     head: Option<(Writes, bool)>,
 ) -> Result<T, TypeError> {
     let shaped = head.as_ref().is_none_or(|(_, shaped)| *shaped);
-    let writes: Option<Writes> = match head {
-        Some((writes, _)) => Some(writes),
-        None if reduce.is_empty() => Some(Writes::of_concept(&conclusion, Polarity::Assert)),
-        None => None,
-    };
+    // A rule the engine writes for itself (no `head`) is a concept's head,
+    // whose writes are its fields'; they are spelled out only where its
+    // identity is asked for.
+    let writes: Option<Writes> = head.map(|(writes, _)| writes);
     // The writes the analysis reads the head by, for a head that is no
     // concept's.
     let unshaped = writes.as_ref().filter(|_| !shaped);
@@ -394,7 +393,7 @@ fn compile_rule_as<T: Compile>(
     } else {
         BTreeSet::new()
     };
-    if let Some(writes) = &writes {
+    if let Some(writes) = writes.as_ref().filter(|_| !once.is_empty()) {
         for name in writes.variables() {
             once.remove(&name);
         }
@@ -581,12 +580,16 @@ fn compile_rule_as<T: Compile>(
     }
     let mut analysis = analysis;
     analysis.shaped = shaped;
-    analysis.writes = writes.clone().map(Arc::new);
     if spelling == Spelling::Deferred {
+        analysis.writes = writes.map(Arc::new);
         return Ok(T::from_analysis(analysis));
     }
     let canonical = match &writes {
         Some(writes) => canonical::canonicalize_writes(writes, &analysis.premises)?,
+        None if authored_reduce.is_empty() => canonical::canonicalize_writes(
+            &Writes::of_concept(&conclusion, Polarity::Assert),
+            &analysis.premises,
+        )?,
         None => canonical::canonicalize(
             &conclusion,
             &analysis.premises,

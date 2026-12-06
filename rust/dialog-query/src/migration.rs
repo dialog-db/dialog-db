@@ -801,7 +801,7 @@ mod tests {
                 "concept:AfWxzEqSu1uz9W9JsB6m2QXrQP2QeVo62SiyFRZsYVfh".to_string(),
                 [
                     Some("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL".to_string()),
-                    Some("rule:4RxDBFPPj1rzMMeQe8hKAnzxQgRGjm7YnRQPHeaFx7iR".to_string()),
+                    Some("rule:FZ6Dsv34ubKH6LUPgWNYsYf5ifgWhF35Q9XiBaMfsb7U".to_string()),
                     Some("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn".to_string()),
                 ],
             )
@@ -838,7 +838,7 @@ mod tests {
             ],
             [
                 Some("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL".to_string()),
-                Some("rule:4RxDBFPPj1rzMMeQe8hKAnzxQgRGjm7YnRQPHeaFx7iR".to_string()),
+                Some("rule:FZ6Dsv34ubKH6LUPgWNYsYf5ifgWhF35Q9XiBaMfsb7U".to_string()),
                 Some("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn".to_string()),
             ]
         );

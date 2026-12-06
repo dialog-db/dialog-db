@@ -38,12 +38,14 @@
 //! those names, and renames only the body's locals. Its identity
 //! hashes the canonical spelling.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::{iter, slice};
+use std::iter;
 
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
+use crate::corpus::Value;
 use crate::error::TypeError;
 use crate::negation::Negation;
 use crate::pattern;
@@ -94,9 +96,9 @@ pub struct Identity {
     /// The writes, renamed, each list sorted by its encoding; `None` for
     /// a folding rule.
     pub writes: Option<Writes>,
-    /// A folding rule's head, its fields re-keyed by the labeling; the
-    /// writes' view for any other rule.
-    pub conclusion: ConceptDescriptor,
+    /// A folding rule's head, its fields re-keyed by the labeling; `None`
+    /// for a rule whose head is its writes.
+    pub conclusion: Option<ConceptDescriptor>,
     /// The premises renamed and sorted.
     pub premises: Vec<Premise>,
     /// The reduce clause re-keyed and renamed, in canonical field
@@ -314,9 +316,14 @@ pub(crate) fn canonicalize(
 
 /// The canonical spelling of a rule making `writes` from `premises`.
 ///
-/// Every variable is labelled, the entity of each write as any other:
-/// no name is the entity's, and a head writing about several entities
-/// is spelled as one writing about one is. Each write is one more atom
+/// Every variable is labelled, the entities of the writes as any other,
+/// with one exception: the one entity of a concept's head (every write
+/// about one variable, see [`Writes::subject`]) is named `this` before it
+/// gets here and keeps that name, as it always had. Structure alone tells
+/// it apart, so the name is canonical, and it keeps the stored spelling
+/// of every rule written against a concept close to what it was. A head
+/// writing about several entities names every variable `~N`. Each write
+/// is one more atom
 /// the labelling reads, its shape the write with its terms holed and
 /// its slots the entity, value, key and layer it names. The writes are
 /// a set: each list is sorted by its encoding under the labelling, and
@@ -330,11 +337,14 @@ pub(crate) fn canonicalize_writes(
     writes: &Writes,
     premises: &[Premise],
 ) -> Result<Canonical, TypeError> {
-    let in_head = writes.variables();
+    let in_head: BTreeSet<&str> = writes
+        .iter()
+        .flat_map(|(_, write)| write.variables())
+        .collect();
     let named = variables(premises);
     let once: BTreeSet<String> = once_used_by(premises, &named)
         .into_iter()
-        .filter(|name| !in_head.contains(name))
+        .filter(|name| !in_head.contains(name.as_str()))
         .collect();
     let blanked;
     let (premises, named) = if once.is_empty() {
@@ -345,7 +355,15 @@ pub(crate) fn canonicalize_writes(
         (blanked.as_slice(), named)
     };
     let mut locals: BTreeSet<String> = named;
-    locals.extend(in_head.iter().cloned());
+    locals.extend(in_head.iter().map(|name| name.to_string()));
+    // The one entity of a concept's head is already named `this` (see
+    // `compile_writes`), and structure tells it apart from every other
+    // variable: it keeps its name and is not labelled, which spares the
+    // labelling a variable that occurs in nearly every premise.
+    let subject = writes.subject().map(String::from);
+    if subject.as_deref() == Some("this") {
+        locals.remove("this");
+    }
     let locals: Vec<String> = locals.into_iter().collect();
     let holes: Rename = locals
         .iter()
@@ -358,7 +376,15 @@ pub(crate) fn canonicalize_writes(
         .map(|premise| unnamed(&without_descriptions(premise)))
         .collect::<Result<_, TypeError>>()?;
     let premises = unnamed.as_slice();
-    let plain = writes.without_descriptions();
+    // Descriptions are no part of an identity; most heads hold none.
+    let described = writes
+        .iter()
+        .any(|(_, write)| !write.attribute.description().is_empty());
+    let plain: Cow<'_, Writes> = if described {
+        Cow::Owned(writes.without_descriptions())
+    } else {
+        Cow::Borrowed(writes)
+    };
 
     let mut atoms = Vec::with_capacity(premises.len() + plain.len());
     let holed = rename_premises(premises, &holes)?;
@@ -402,7 +428,6 @@ pub(crate) fn canonicalize_writes(
     // only variable structure tells apart from every other, so its name is
     // fixed: `this`, the name such a head's entity always had. The others
     // are numbered in the labelling's order.
-    let subject = plain.subject().map(String::from);
     let names = labelling(
         &locals,
         &atoms,
@@ -425,32 +450,12 @@ pub(crate) fn canonicalize_writes(
         },
         |names| spell(names).map(|(encoded, _)| encoded),
     )?;
-    let (_, mut identity) = spell(&names)?;
-    // The body stores its premises in the order of their wire form, the
-    // entity of a head of one subject spelled `this` there, as the bodies
-    // before writes did: a rule read back plans its premises as one read
-    // back before did, ties broken alike. The order is no part of the
-    // identity, whose premises are a set.
-    let subject: Rename = plain
-        .subject()
-        .and_then(|subject| names.get(subject))
-        .map(|named| Rename::from([(named.clone(), "this".to_string())]))
-        .unwrap_or_default();
-    let mut stored: Vec<(Vec<u8>, Premise)> = identity
-        .premises
-        .drain(..)
-        .map(|premise| {
-            let spelled = rename_premises(slice::from_ref(&premise), &subject)?;
-            let key = spelled.first().and_then(encode_premise).ok_or_else(|| {
-                TypeError::TypeInference {
-                    reason: format!("a premise with no wire form: {premise}"),
-                }
-            })?;
-            Ok((key, premise))
-        })
-        .collect::<Result<_, TypeError>>()?;
-    stored.sort_by(|a, b| a.0.cmp(&b.0));
-    identity.premises = stored.into_iter().map(|(_, premise)| premise).collect();
+    // The body stores its premises in the order of their keys: their
+    // wire form, the entity of a concept's head named `this`, as the
+    // bodies before writes did, so a rule read back plans its premises
+    // as one read back before did, ties broken alike. The order is no
+    // part of the identity, whose premises are a set.
+    let (_, identity) = spell(&names)?;
 
     // The working spelling renames the locals the head does not name,
     // under a prefix none of the head's names could be mistaken for.
@@ -462,7 +467,7 @@ pub(crate) fn canonicalize_writes(
     }
     let working: Rename = names
         .iter()
-        .filter(|(from, _)| !in_head.contains(*from))
+        .filter(|(from, _)| !in_head.contains(from.as_str()))
         .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
         .collect();
     let premises = rename_premises(given, &working)?;
@@ -473,28 +478,61 @@ pub(crate) fn canonicalize_writes(
     })
 }
 
-/// A premise's key under the labelling of a set of writes: its polarity
-/// and its [reference](reference::proposition), which holds each
-/// constant as the value it is, so a natural, an integer and a float of
-/// one number spell one rule and are labelled alike.
+/// Whether `term` is a number constant: one value whatever number type
+/// holds it, which its wire form tells apart.
+fn numeric(term: &Term<Any>) -> bool {
+    matches!(
+        term,
+        Term::Constant(Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_))
+    )
+}
+
+/// A premise's key under the labelling of a set of writes: its encoding
+/// ([`encode_premise`]), or, for a premise holding a number constant, its
+/// polarity and its [reference](reference::proposition), which holds the
+/// number as the value it is, so a natural, an integer and a float of
+/// one number spell one rule and are labelled alike. Whether a premise
+/// holds a number is the same for every spelling of it, so the two kinds
+/// of key never order one rule two ways.
 fn premise_key(premise: &Premise) -> Option<Vec<u8>> {
+    let parameters = premise.parameters();
+    let holds_number = if parameters.has_shapes() {
+        parameters.leaves().any(numeric)
+    } else {
+        parameters.iter().any(|(_, term)| numeric(term))
+    };
+    if !holds_number {
+        return encode_premise(premise);
+    }
     let (tag, proposition) = match premise {
-        Premise::Assert(proposition) => (0u8, proposition),
-        Premise::Unless(negation) => (1u8, &negation.0),
+        Premise::Assert(proposition) => (4u8, proposition),
+        Premise::Unless(negation) => (5u8, &negation.0),
     };
     let mut bytes = vec![tag];
     bytes.extend(reference::proposition(proposition)?.as_bytes());
     Some(bytes)
 }
 
-/// A write's key under the labelling: its polarity and its reference,
-/// its constants by value as a premise's are.
+/// A write's key under the labelling: its polarity and its encoding, or
+/// its reference when it holds a number constant, as a premise's key.
 fn write_key(polarity: Polarity, write: &Write) -> Result<Vec<u8>, TypeError> {
-    let reference = reference::write(write).ok_or_else(|| TypeError::TypeInference {
-        reason: format!("a write of {} with no wire form", write.the()),
-    })?;
-    let mut bytes = polarity_name(polarity).as_bytes().to_vec();
-    bytes.extend(reference.as_bytes());
+    let holds_number = [Some(&write.of), Some(&write.is), write.key.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(numeric);
+    let (tag, tail) = if holds_number {
+        let reference = reference::write(write).ok_or_else(|| TypeError::TypeInference {
+            reason: format!("a write of {} with no wire form", write.the()),
+        })?;
+        (1u8, reference.as_bytes().to_vec())
+    } else {
+        (0u8, encode(write)?)
+    };
+    let name = polarity_name(polarity).as_bytes();
+    let mut bytes = Vec::with_capacity(name.len() + 1 + tail.len());
+    bytes.extend_from_slice(name);
+    bytes.push(tag);
+    bytes.extend_from_slice(&tail);
     Ok(bytes)
 }
 
@@ -535,7 +573,15 @@ fn spell_writes(
         keyed.push((key, premise));
     }
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut encoded = Vec::new();
+    let mut encoded = Vec::with_capacity(
+        assert
+            .iter()
+            .chain(retract.iter())
+            .map(|(key, _)| key.len())
+            .chain(keyed.iter().map(|(key, _)| key.len()))
+            .map(|length| length + 1 + size_of::<u64>())
+            .sum(),
+    );
     for (tag, list) in [(0u8, &assert), (1u8, &retract)] {
         for (key, _) in list {
             encoded.push(tag);
@@ -555,7 +601,7 @@ fn spell_writes(
     Ok((
         encoded,
         Identity {
-            conclusion: writes.view(),
+            conclusion: None,
             writes: Some(writes),
             premises: keyed.into_iter().map(|(_, premise)| premise).collect(),
             reduce: Vec::new(),
@@ -662,8 +708,10 @@ fn label(rule: &Rule<'_>) -> Result<Rename, TypeError> {
 ///
 /// `name` gives the names a partition into classes induces, the classes
 /// in colour order, and `spell` encodes the whole under a naming. Of the
-/// namings the search visits, the one whose encoding is smallest wins.
-/// With no local, nothing is renamed and neither is asked. An error
+/// namings the search visits, the one whose encoding is smallest wins;
+/// `spell` is asked only once there are two to compare, so a structure
+/// with no tie is never spelled here. With no local, nothing is renamed
+/// and neither is asked. An error
 /// either gives ends the labelling with that error.
 pub fn labelling<E>(
     locals: &[String],
@@ -675,7 +723,7 @@ pub fn labelling<E>(
         return Ok(Rename::new());
     }
     let colours = refine(initial(locals, atoms), locals, atoms);
-    let mut best: Option<(Vec<u8>, Rename)> = None;
+    let mut best: Option<(Option<Vec<u8>>, Rename)> = None;
     let mut leaves = 0usize;
     let mut walk = Walk {
         locals,
@@ -697,7 +745,7 @@ struct Walk<'w, N, S> {
     atoms: &'w [Atom],
     name: &'w mut N,
     spell: &'w mut S,
-    best: &'w mut Option<(Vec<u8>, Rename)>,
+    best: &'w mut Option<(Option<Vec<u8>>, Rename)>,
     leaves: &'w mut usize,
 }
 
@@ -717,9 +765,20 @@ where
         None => {
             *walk.leaves += 1;
             let names = (walk.name)(&classes)?;
-            let encoded = (walk.spell)(&names)?;
-            if walk.best.as_ref().is_none_or(|(known, _)| encoded < *known) {
-                *walk.best = Some((encoded, names));
+            // The first leaf needs no encoding until a second leaf is
+            // compared with it: a rule with no tie is spelled once.
+            match walk.best.as_mut() {
+                None => *walk.best = Some((None, names)),
+                Some((known, best)) => {
+                    let known = match known {
+                        Some(known) => known,
+                        None => known.insert((walk.spell)(best)?),
+                    };
+                    let encoded = (walk.spell)(&names)?;
+                    if encoded < *known {
+                        *walk.best = Some((Some(encoded), names));
+                    }
+                }
             }
         }
         Some(tied) => {
@@ -946,7 +1005,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
         encoded,
         Identity {
             writes: None,
-            conclusion,
+            conclusion: Some(conclusion),
             premises: keyed.into_iter().map(|(_, premise)| premise).collect(),
             reduce,
         },
@@ -1542,15 +1601,15 @@ mod tests {
         let cases = [
             (
                 listed_beside_dotted("out", "y", "y"),
-                "rule:9b5D3LYBstkiLjdP2igFGwMyJLEL5z8Zi2c4irGFZ54e",
+                "rule:2HxY6xaB7XtsKo3aNQQNG1LoETAYScPwQmsQxc4aTUJ4",
             ),
             (
                 listed_beside_dotted("y", "out", "y"),
-                "rule:GnGCS4Tj5bWNGZZb2pZY2QtGPotjCGHf9Cm8Pi3e58br",
+                "rule:HRGvchR18772HLK6yU5tf62sAL2nFLvF92NCo2Nfc75j",
             ),
             (
                 listed_beside_dotted("out", "y", "out"),
-                "rule:2a7szxrSfe9AJNoupZGJ4iYKg8yUQc3xd8hceHYHtKnp",
+                "rule:9JVqvMWKhaQeqrtHmYGwSMrGtrCMbWwwZNoy6x5k5yM3",
             ),
         ];
         let computed: Vec<String> = cases

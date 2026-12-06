@@ -75,12 +75,18 @@ impl Memo {
         if this.is_empty() {
             return remembered.all.clone();
         }
-        let all = remembered.all.clone();
-        let indexed = remembered.by.entry(entity.to_string()).or_default();
-        if let Some(rows) = indexed.rows.get(this) {
+        if let Some(rows) = remembered
+            .by
+            .get(entity)
+            .and_then(|indexed| indexed.rows.get(this))
+        {
             return Some(rows.clone());
         }
-        let all = all?;
+        let all = remembered.all.clone()?;
+        if !remembered.by.contains_key(entity) {
+            remembered.by.insert(entity.to_string(), Indexed::default());
+        }
+        let indexed = remembered.by.get_mut(entity)?;
         if !indexed.complete {
             let mut groups: HashMap<Vec<u8>, Vec<Match>> = HashMap::new();
             for row in all.iter() {

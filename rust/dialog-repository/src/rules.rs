@@ -548,7 +548,7 @@ pub(crate) struct RuleContent {
     /// A rule's head re-spelled onto an attribute concept, keyed by
     /// (rule entity, attribute concept entity). Both halves are
     /// content-addressed, so an entry is never stale.
-    heads: Cache<(Entity, Entity), Vec<DeductiveRule>>,
+    heads: Cache<(Entity, Entity), Arc<[DeductiveRule]>>,
     /// Hydrated rule bodies, keyed by the rule entity and the hash of the
     /// bytes they were decoded from. A body is looked up only with bytes
     /// the reader read itself, so the cache decodes and never answers
@@ -758,14 +758,14 @@ impl RuleCache {
     }
 
     /// The heads of `rule` deriving the relation indexed by `attribute`, if recorded.
-    pub(crate) fn head(&self, rule: &Entity, attribute: &Entity) -> Option<Vec<DeductiveRule>> {
+    pub(crate) fn head(&self, rule: &Entity, attribute: &Entity) -> Option<Arc<[DeductiveRule]>> {
         self.content
             .heads
             .get_cached(&(rule.clone(), attribute.clone()))
     }
 
     /// Record the heads of `rule` re-spelled onto `attribute`.
-    pub(crate) fn record_head(&self, rule: Entity, attribute: Entity, head: Vec<DeductiveRule>) {
+    pub(crate) fn record_head(&self, rule: Entity, attribute: Entity, head: Arc<[DeductiveRule]>) {
         self.content.heads.insert((rule, attribute), head);
     }
 

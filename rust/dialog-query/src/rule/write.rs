@@ -391,6 +391,13 @@ impl Writes {
     /// value (see [`subject`](Self::subject)).
     pub(crate) fn operands(&self) -> BTreeMap<String, String> {
         let mut map = BTreeMap::new();
+        // A concept's own writes need none: about `this`, no key.
+        if self
+            .iter()
+            .all(|(_, write)| write.of.name() == Some("this") && write.key.is_none())
+        {
+            return map;
+        }
         if let Some(subject) = self.subject() {
             map.insert(subject.to_string(), "this".to_string());
         }
@@ -483,6 +490,57 @@ pub struct Induce {
     /// The facts a match retracts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retract: Vec<Write>,
+}
+
+/// A canonical body borrowed for its encoding, spelled as
+/// [`DeduceDescriptor`] or [`InduceDescriptor`] is (the same keys in the
+/// same order), so a body is encoded without copying the rule.
+#[derive(Serialize)]
+pub(crate) enum Borrowed<'a> {
+    #[serde(rename = "deduce")]
+    Deduce {
+        when: Vec<&'a Proposition>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        unless: Vec<&'a Proposition>,
+        assert: &'a [Write],
+    },
+    #[serde(rename = "induce")]
+    Induce {
+        when: Vec<&'a Proposition>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        unless: Vec<&'a Proposition>,
+        #[serde(skip_serializing_if = "<[Write]>::is_empty")]
+        assert: &'a [Write],
+        #[serde(skip_serializing_if = "<[Write]>::is_empty")]
+        retract: &'a [Write],
+    },
+}
+
+impl<'a> Borrowed<'a> {
+    /// A body of `kind` making `writes` from `premises`.
+    pub(crate) fn new(kind: RuleKind, writes: &'a Writes, premises: &'a [Premise]) -> Self {
+        let mut when = Vec::with_capacity(premises.len());
+        let mut unless = Vec::new();
+        for premise in premises {
+            match premise {
+                Premise::Assert(proposition) => when.push(proposition),
+                Premise::Unless(Negation(proposition)) => unless.push(proposition),
+            }
+        }
+        match kind {
+            RuleKind::Deductive => Borrowed::Deduce {
+                when,
+                unless,
+                assert: &writes.assert,
+            },
+            RuleKind::Inductive => Borrowed::Induce {
+                when,
+                unless,
+                assert: &writes.assert,
+                retract: &writes.retract,
+            },
+        }
+    }
 }
 
 /// The premises of a stored body: `when` asserted, `unless` negated.

@@ -403,17 +403,19 @@ impl ConceptRules {
         if bound && let Some(entity) = entity {
             source_scope.add(entity);
         }
-        let operands: Vec<String> = match source.writes().filter(|_| !source.is_shaped()) {
-            Some(writes) => writes
-                .assert
-                .iter()
-                .filter_map(|write| write.of.name().map(String::from))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-            None => source.conclusion().sorted_operands().to_vec(),
+        let adornment = match source.writes().filter(|_| !source.is_shaped()) {
+            Some(writes) => {
+                let operands: Vec<String> = writes
+                    .assert
+                    .iter()
+                    .filter_map(|write| write.of.name().map(String::from))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                Adornment::binding(&operands, &source_scope)
+            }
+            None => Adornment::binding(&source.conclusion().sorted_operands(), &source_scope),
         };
-        let adornment = Adornment::binding(&operands, &source_scope);
         let body = self
             .plan_cache
             .get_or_plan(source, adornment, || source.plan(&source_scope));

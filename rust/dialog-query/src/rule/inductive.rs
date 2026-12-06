@@ -28,7 +28,7 @@ use crate::rule::body;
 use crate::rule::canonical::Identity;
 use crate::rule::deductive::SPELLED;
 use crate::rule::reference;
-use crate::rule::write::{self, InduceDescriptor, Writes};
+use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
 use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema};
 use crate::{Environment, Parameters, Proposition};
 use descriptor::InductiveRuleDescriptor;
@@ -175,7 +175,13 @@ impl InductiveRule {
     /// a set of writes. Every rule that compiles has one: each premise
     /// it can hold, a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
-        body::encode_writes(&self.canonical_descriptor()).expect(SPELLED)
+        let spelling = self.spelling();
+        let body = Borrowed::new(
+            RuleKind::Inductive,
+            self.canonical_writes(),
+            &spelling.premises,
+        );
+        body::encode_writes(&body).expect(SPELLED)
     }
 
     /// This rule's content-addressed identity: `rule:` and the base58 of

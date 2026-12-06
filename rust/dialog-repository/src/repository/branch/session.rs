@@ -2728,7 +2728,7 @@ impl<'a> QueryEnv<'a> {
         &self,
         rule: &DeductiveRule,
         on: &Entity,
-    ) -> Result<Vec<DeductiveRule>, EvaluationError> {
+    ) -> Result<Arc<[DeductiveRule]>, EvaluationError> {
         let cache = self
             .sources
             .first()
@@ -2739,7 +2739,7 @@ impl<'a> QueryEnv<'a> {
         {
             return Ok(heads);
         }
-        let heads = head_onto(rule, on)?;
+        let heads: Arc<[DeductiveRule]> = head_onto(rule, on)?.into();
         if let (Some(cache), Some(identity)) = (cache, identity) {
             cache.record_head(identity, on.clone(), heads.clone());
         }
@@ -2844,7 +2844,7 @@ impl<'a> QueryEnv<'a> {
             ));
             if let Some(on) = derives_keys(&single).into_iter().next() {
                 for (rule, installed) in self.resolve_rules(Index::Deriving, &on, skipped).await? {
-                    for head in self.head_for(&rule, &on)? {
+                    for head in self.head_for(&rule, &on)?.iter().cloned() {
                         note(&head);
                         bundle.install_at(head, installed.clone());
                     }

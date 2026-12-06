@@ -723,19 +723,26 @@ struct VarInfo {
     content_type: Option<type_system::Type>,
 }
 
-/// Serde helper enum for `Term<T>`.
-///
-/// Variables serialize as `{"?": {"name": "x"}}`, constants as plain JSON values.
-/// Uses `#[serde(untagged)]` so variables match on the `"?"` key and constants
-/// fall through to plain value deserialization.
-#[derive(serde::Serialize, serde::Deserialize)]
+/// [`VarInfo`] borrowed from the term it spells, for writing: the same
+/// keys, so the same bytes, with nothing copied.
+#[derive(serde::Serialize)]
+struct VarInfoRef<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    content_type: Option<type_system::Type>,
+}
+
+/// How a term is written: a variable as `{"?": {"name": "x"}}`, a
+/// constant as its value, borrowed from the term so nothing is copied.
+#[derive(serde::Serialize)]
 #[serde(untagged)]
-enum TermRepr {
+enum TermReprRef<'a> {
     Variable {
         #[serde(rename = "?")]
-        var: VarInfo,
+        var: VarInfoRef<'a>,
     },
-    Constant(Value),
+    Constant(&'a Value),
 }
 
 impl<T: Typed> serde::Serialize for Term<T> {
@@ -743,13 +750,13 @@ impl<T: Typed> serde::Serialize for Term<T> {
         let repr = match self {
             Term::Variable {
                 name, descriptor, ..
-            } => TermRepr::Variable {
-                var: VarInfo {
-                    name: name.as_deref().map(String::from),
+            } => TermReprRef::Variable {
+                var: VarInfoRef {
+                    name: name.as_deref(),
                     content_type: descriptor.kind(),
                 },
             },
-            Term::Constant(value) => TermRepr::Constant(value.clone()),
+            Term::Constant(value) => TermReprRef::Constant(value),
         };
         repr.serialize(serializer)
     }

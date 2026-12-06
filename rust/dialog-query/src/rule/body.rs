@@ -206,12 +206,22 @@ pub fn format_for(holds_pattern: bool) -> u64 {
 /// `rule`, a canonical descriptor of a set of writes, as a stored body
 /// in [`WRITES_FORMAT`].
 pub(crate) fn encode_writes<T: Serialize>(rule: &T) -> Option<Vec<u8>> {
-    serde_ipld_dagcbor::to_vec(&Envelope {
-        format: WRITES_FORMAT,
-        rule,
-    })
-    .ok()
+    // Sized for a body of a few premises and writes up front, so the
+    // encoding rarely grows the buffer as it writes.
+    let mut bytes = Vec::with_capacity(BODY_CAPACITY);
+    serde_ipld_dagcbor::to_writer(
+        &mut bytes,
+        &Envelope {
+            format: WRITES_FORMAT,
+            rule,
+        },
+    )
+    .ok()?;
+    Some(bytes)
 }
+
+/// The bytes a body's buffer starts with.
+const BODY_CAPACITY: usize = 512;
 
 /// `rule`, a canonical descriptor, as a stored body in the format
 /// [`format_for`] gives.

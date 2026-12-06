@@ -263,24 +263,31 @@ fn enabled_filters(
     bound: &Environment,
     binds: &Environment,
 ) -> usize {
-    let mut after = bound.clone();
-    after.extend(binds);
     remaining
         .iter()
         .enumerate()
         .filter(|(index, premise)| {
-            *index != at
-                && matches!(
-                    premise,
-                    Premise::Assert(Proposition::Constraint(
-                        Constraint::LessThan(_)
-                            | Constraint::AtMost(_)
-                            | Constraint::GreaterThan(_)
-                            | Constraint::AtLeast(_)
-                    ))
-                )
-                && premise.feasible(bound).is_err()
-                && premise.feasible(&after).is_ok()
+            if *index == at {
+                return false;
+            }
+            let Premise::Assert(Proposition::Constraint(constraint)) = premise else {
+                return false;
+            };
+            let (of, with) = match constraint {
+                Constraint::LessThan(compare) => (&compare.of, &compare.with),
+                Constraint::AtMost(compare) => (&compare.of, &compare.with),
+                Constraint::GreaterThan(compare) => (&compare.of, &compare.with),
+                Constraint::AtLeast(compare) => (&compare.of, &compare.with),
+                _ => return false,
+            };
+            // A comparison runs once both its sides are bound.
+            let names = [of.name(), with.name()];
+            let unbound = |name: &&str| !bound.contains(name);
+            names.iter().flatten().any(unbound)
+                && names
+                    .iter()
+                    .flatten()
+                    .all(|name| bound.contains(name) || binds.contains(name))
         })
         .count()
 }

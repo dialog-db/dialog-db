@@ -30,7 +30,7 @@ use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
 use crate::rule::canonical::{Identity, canonicalize, canonicalize_writes};
 use crate::rule::reference;
-use crate::rule::write::{DeduceDescriptor, Write, Writes};
+use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
 use crate::rule::{
     Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
     compile_writes, fmt_rule_schema,
@@ -94,6 +94,10 @@ struct Named {
 /// named `this` (`canonical::reserved`) and a constant no body carries
 /// (`encodable_constants`), and its premises are those `compile_concept`
 /// writes, each of which has a wire form.
+/// Why a spelling with no writes has a head: only a folding rule's
+/// spelling has none, and it keeps its concept.
+const FOLDING: &str = "a spelling without writes is a folding rule's, which keeps its head";
+
 const DEFERRED: &str = "a rule compiled without its spelling passed its spelling's checks as \
      it compiled (pinned by rule::invariants::every_rule_a_concept_writes_for_itself_is_stored_under_its_identity)";
 
@@ -415,7 +419,7 @@ impl DeductiveRule {
         let (when, unless) = split(&identity.premises);
         DeductiveRuleDescriptor {
             description: None,
-            deduce: identity.conclusion.clone(),
+            deduce: identity.conclusion.clone().expect(FOLDING),
             when,
             unless,
             reduce: identity.reduce.iter().cloned().collect(),
@@ -606,6 +610,10 @@ impl DeductiveRule {
                 None => {
                     let canonical = match analysis.writes() {
                         Some(writes) => canonicalize_writes(writes, &analysis.premises),
+                        None if analysis.reduce.is_empty() => canonicalize_writes(
+                            &Writes::of_concept(&analysis.conclusion, Polarity::Assert),
+                            &analysis.premises,
+                        ),
                         None => {
                             let reduce: Vec<(String, ReduceSpec)> = analysis
                                 .reduce
@@ -628,7 +636,7 @@ impl DeductiveRule {
                 Some(writes) => reference::writes_rule("deduce", writes, &spelling.premises),
                 None => reference::rule(
                     "deduce",
-                    &spelling.conclusion,
+                    spelling.conclusion.as_ref().expect(FOLDING),
                     &spelling.premises,
                     &spelling.reduce,
                 ),
@@ -696,8 +704,10 @@ impl DeductiveRule {
     /// rule. Every rule that compiles has one: each premise it can hold,
     /// a direct attribute read included, has a spelling.
     pub fn encode(&self) -> Vec<u8> {
-        if self.canonical_spelling().writes.is_some() {
-            return body::encode_writes(&self.canonical_descriptor()).expect(SPELLED);
+        let spelling = self.canonical_spelling();
+        if let Some(writes) = &spelling.writes {
+            let body = Borrowed::new(RuleKind::Deductive, writes, &spelling.premises);
+            return body::encode_writes(&body).expect(SPELLED);
         }
         let holds_pattern = pattern::held(self.analysis.premises()).is_some();
         body::encode(holds_pattern, &self.canonical_folding()).expect(SPELLED)
