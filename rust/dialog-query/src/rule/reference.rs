@@ -1013,15 +1013,19 @@ mod tests {
         );
     }
 
-    /// A rule that names no layer keeps the entity it had before the
-    /// layer was part of a rule's identity, so a rule stored without one
-    /// is found where it was. Captured at 9459be00, where all three
-    /// spellings of the toggle had this entity.
+    /// A rule that names no layer is identified as it was before the
+    /// layer was part of a rule's identity: naming no layer adds nothing
+    /// to its reference. At 9459be00, where all three spellings of the
+    /// toggle shared one entity, it was
+    /// `rule:4ZJR3ppeERC74yJuvChp6qahS15qxgpeDrj3ymZdJMBx`; the toggle
+    /// types its `boolean/not` variables, and a type is now written by
+    /// its names rather than the lattice's bits, so this pins the entity
+    /// it has with its types named.
     #[dialog_common::test]
     fn it_keeps_the_identity_of_a_rule_that_names_no_layer() {
         assert_eq!(
             toggle(None).this().to_string(),
-            "rule:4ZJR3ppeERC74yJuvChp6qahS15qxgpeDrj3ymZdJMBx"
+            "rule:2YKQm1KqbAs9EwGoNHtyr1UQ9c5Ga9S6E1WCHR3uV1PR"
         );
     }
 
@@ -1100,8 +1104,8 @@ mod tests {
         );
         assert_ne!(
             rule.this(),
-            variable_layers("b", "a", ["seen", "heard"]).this(),
-            "the slots swapped between the fields"
+            variable_layers("b", "a", ["heard", "seen"]).this(),
+            "the slots swapped between the fields, each still bound as named"
         );
     }
 

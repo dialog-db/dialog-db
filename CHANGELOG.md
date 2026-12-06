@@ -14,6 +14,61 @@ says how to cut a release.
 
 ## Unreleased
 
+### A stored rule names its types
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+
+A type in a rule, the type of a typed variable and the one a `type`
+constraint demands, is now written by the names of its members, as a
+`/query` request already wrote it: `{"type": {"boolean": {}}}`, with
+its refinements in named slots beside it (`domain` or `starts-with`,
+`name`, `views`, `as`, and the bounds `>=`, `>`, `<=`, `<`). Before, it
+was written by the derived serde of the query's type lattice,
+`{"primitive": {"bits": 2}}` or `{"refined": [...]}`, so a stored body,
+and the identity hashed from it, held a bit mask: a stored toggle typed
+its variables `{"primitive": {"bits": 2}}`.
+
+What this changes for you:
+
+- A rule that types a variable, or holds a `type` constraint, has
+  another body and another entity than it had. A rule that types
+  nothing keeps both. Every rule whose body holds a `boolean/not`, a
+  comparison or any formula whose slots carry a type is among the ones
+  that move.
+- `type_system::Type` serializes as its named form everywhere (in a
+  rule descriptor, a schema's `Field`, a formula's `Cell`). It reads the
+  named form exactly as written and still reads the derived one.
+  `Primitive`, `Refinement`, `Interval` and `IntervalBound` no longer
+  implement `Serialize`: nothing writes the bits.
+- An interval bound is written as the literal it came from, tagged by
+  its type where bare JSON would read back as another
+  (`{"symbol:": "todo.list/name"}`, `{"integer:": 3}`); a `/query`
+  request reads the tagged form too. A bare bound reads as it did.
+- Within a format 4 or 5 body, a slot of a named type this release does
+  not know refuses the body, by name, as an unknown key anywhere else
+  in it does.
+
+Why: a bit mask means something else once the lattice's bits are
+reordered or extended, and a rule's identity must not depend on them.
+
+#### Compatibility and migration
+
+- A replica on the previous release holds every rule that types a
+  variable with its types as bit masks, under the entity computed from
+  that spelling. This release reads such a body as the rule it was, but
+  its identity is now computed from the names, so it is not the entity
+  the body is under, and the rule is inert (no read finds it, no commit
+  fires it) until `Branch::upgrade_rules` runs. The upgrade reinstalls
+  it under its identity, in the bytes this release writes, and
+  withdraws its rule facts from the earlier entity. The body format
+  number does not change (4, or 5 for a rule holding a pattern). An
+  embedder runs `Branch::upgrade_rules` on each branch after upgrading,
+  and again after pulling rules a replica on the previous release
+  wrote.
+- The previous release does not read a body this one writes for a rule
+  that types a variable: it refuses the named type, so the rule is
+  inert there.
+
 ### The layer a rule reads or writes is part of its identity
 
 [#974](https://github.com/dialog-db/dialog-db/pull/974).

@@ -41,9 +41,12 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 /// them. The `Nothing` bit (position 9) is a synthetic atom with
 /// no corresponding [`ValueType`]; it marks an admissible absent
 /// value at the row layer.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
-)]
+///
+/// The bits are this build's own: nothing writes them. A type is written
+/// by the names of its members (see [`wire`]); the bits are only read,
+/// from a rule body a release before named types stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct Primitive {
     /// One bit per [`ValueType`] variant (positions 0-8, 10 for a
     /// composite map and 11 for a composite list), plus a `Nothing` bit at
@@ -336,8 +339,12 @@ impl Display for Type {
 /// `Type` is fully static: no type variables, no allocation
 /// state. Deriving [`PartialEq`]/[`Eq`]/[`Hash`] is safe and
 /// produces stable values for equivalent types.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+///
+/// A type is written by its stable names, not by the lattice's bits: the
+/// spelling of [`wire`], which a stored rule body, and so a rule's
+/// identity, holds. See [`wire`] for the spelling, and for the earlier
+/// derived spelling, which is still read.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Type {
     /// Pure primitive membership set.
     Primitive(Primitive),
@@ -384,7 +391,8 @@ pub use crate::corpus::NameShape;
 /// Invariant: never empty (no prefix, no conformance, no interval,
 /// and no name shape is no refinement; the constructors collapse it
 /// to an unrefined type).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct Refinement {
     /// Lexical prefix every admitted value must begin with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -507,7 +515,8 @@ impl<'de> Deserialize<'de> for Views {
 /// that (the scan pushdown) must gate on the variable's kind being
 /// exactly one comparable type and adapt the bound, as the comparison
 /// would.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct Interval {
     /// The numeric type the bound literals were written in.
     pub value_type: ValueType,
@@ -521,7 +530,8 @@ pub struct Interval {
 
 /// One side of an [`Interval`]: the bound value's order-preserving
 /// encoding and whether the bound itself is admitted.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct IntervalBound {
     /// The bound value's order-preserving encoding.
     pub encoded: Vec<u8>,

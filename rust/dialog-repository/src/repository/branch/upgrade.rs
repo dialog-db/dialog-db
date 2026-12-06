@@ -21,9 +21,18 @@
 //! the format this release writes for its rule, format 4 for a rule of
 //! terms and format 5 for a rule that holds a pattern, which holds the
 //! rule's canonical spelling, so a later retraction finds the body by
-//! encoding the rule. A body in format 4 or 5 is left as it is: no
-//! earlier format wrote a pattern, so no body is rewritten into format
-//! 5, and a format 4 body is the bytes this release writes for its rule.
+//! encoding the rule. A body in format 4 or 5 under its identity is left
+//! as it is when it is the bytes this release writes for its rule; no
+//! earlier format wrote a pattern, so no body is rewritten into format 5.
+//!
+//! The release before this one wrote a typed variable's type, and the
+//! `type` constraint's, as the bit mask of the query's type lattice
+//! (`{"primitive": {"bits": 2}}`); this release writes the names of its
+//! members (see [`dialog_query::type_system::wire`]) in the same formats.
+//! Such a body still decodes, as the rule it was, but its identity is
+//! computed from the names, so it is not the entity the body is stored
+//! under: the rule is inert until the upgrade reinstalls it, in the
+//! bytes this release writes, under its identity.
 //!
 //! The earlier releases also gave every attribute and concept other
 //! identities (see [`dialog_query::migration`]), and keyed a concept's

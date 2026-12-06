@@ -713,8 +713,8 @@ impl<T: Scalar> From<Term<T>> for Term<Value> {
 /// Serde helper for the variable inner object: `{"name": "x", "type": <type_system::Type>}`.
 ///
 /// The `type` field carries the full unified [`type_system::Type`]
-/// rather than a legacy [`ValueType`](Type); `None` denotes an
-/// "untyped" variable.
+/// rather than a legacy [`ValueType`](Type), written by its names (see
+/// [`type_system::wire`]); `None` denotes an "untyped" variable.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct VarInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1248,13 +1248,10 @@ mod tests {
             descriptor: Some(Type::String).into(),
         };
         let json = serde_json::to_value(&param).unwrap();
-        // The wire format now carries the full unified type;
-        // a singleton String primitive serializes as the bitfield.
-        let expected_type =
-            serde_json::to_value(type_system::Type::from(Type::String)).expect("type serializes");
+        // A type is written by its names, never by the lattice's bits.
         assert_eq!(
             json,
-            serde_json::json!({"?": {"name": "x", "type": expected_type}})
+            serde_json::json!({"?": {"name": "x", "type": {"type": {"text": {}}}}})
         );
     }
 
