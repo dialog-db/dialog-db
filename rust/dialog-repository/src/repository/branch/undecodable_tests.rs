@@ -544,7 +544,7 @@ async fn a_cardinality_one_write_leaves_an_unread_claim_of_another_stratum() -> 
 /// its key does not parse, so neither its stratum nor its other orderings
 /// can be read off it. A cardinality-one write to its cell lands, passes
 /// it over and leaves it in place; it is not evicted. A read of the cell
-/// still fails on its key, which this replica cannot parse.
+/// passes it over too, and answers the written claim.
 #[dialog_common::test]
 async fn a_cardinality_one_write_passes_over_a_claim_of_a_type_it_does_not_know() -> Result<()> {
     let unknown = Bad {
@@ -571,6 +571,10 @@ async fn a_cardinality_one_write_passes_over_a_claim_of_a_type_it_does_not_know(
         stored(&branch, "item/size", &operator).await?,
         2,
         "the write stands beside the claim of an unknown type"
+    );
+    assert_eq!(
+        read_one(&branch, "item/size", &operator).await?,
+        vec![Value::String("fine".into())]
     );
     Ok(())
 }
