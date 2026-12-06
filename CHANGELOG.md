@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### The layer a rule reads or writes is part of its identity
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#974](https://github.com/dialog-db/dialog-db/pull/974).
 
 A rule whose premise reads a field in a layer (`in: "control:"`), or
 whose head writes a field into one, is now a different rule from the
