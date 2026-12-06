@@ -621,3 +621,47 @@ uncommitted).
 **Open.** The maintainer's word on `:deduce` as a key and on
 `:deduced` defaulting from the claim. Whether a cardinality-one cell
 holding an older value that returns on retraction is wanted.
+
+## 2026-12-06, Designing: two forms, agreed
+
+**Decided by the maintainer** ("I think we finally arrived to an
+agreement").
+- Two forms, and a rule cannot be both. One form for deductive and
+  inductive rules "could be a pitfall because you can have a rule that
+  is both". The single `do` is withdrawn.
+  - `(deduce {:when #{…} :unless #{…} :assert #{…}})`
+  - `(induce {:when #{…} :unless #{…} :assert #{…} :retract #{…}})`
+- `induce`, not `update`. `:assert` in `deduce`, not `:then`.
+  `:unless` is a key, not a wrapper.
+- A formula is a relation spelled differently. Formulas and
+  constraints may stand in `:when` and in `:unless`.
+- One pattern for a fact in every set:
+  `(layer claim/one|claim/many {:the … :of … :is …})`, the relation by
+  reference, the attribute resolved, cardinality in the relation's
+  name, a type only on a variable or a hole.
+- A boolean field says whether a fact was deduced.
+- Deducing into `:memory` is allowed; the layer says which reads see
+  the conclusion. No priorities between layers.
+
+**Proposed by the supervising session, not confirmed.**
+- A member of `:unless` must not hold on its own (Datalog's negation
+  of one atom; what `Negation(pub Proposition)` can hold). "Not both"
+  is said by deducing the pair as a concept.
+- The field's name `:deduced`, and its default coming from the claim
+  (the maintainer: "I'm not sure").
+- `_` in a retraction; `:cause` and `:this` as reserved fields.
+- Every relation has a declaration, which `concept` and `view` write
+  when none exists.
+- A name keeps a definition active and moving it writes no
+  retraction.
+
+**Asked for by the maintainer.** The guide updated to this, covering
+formula and constraint relations; a spelling settled for selecting a
+collection in the primitive form; and the primitive forms typed, "not
+just vibe it and make me call out every single form that was
+overlooked".
+
+**Method for the last.** The grammar is to be derived from the
+engine's own types for a rule body, each production cited to the type
+it stands for, with a table of every variant against its spelling and
+"none yet" where there is none.
