@@ -45,10 +45,6 @@ Bob's list has names, done flags and tags. He wants a button that toggles an ite
 (concept (?item :grocery/item {:name ?name :done ?done})
   (?item :grocery/name ?name :grocery/done ?done))
 
-; What is still to pick up.
-(concept (?item :grocery/pending {:name ?name})
-  (?item :grocery/item {:name ?name :done false}))
-
 ; Toggling an item flips whether it is done.
 (assert (?item :grocery/done ?flipped)
   (?command :toggle/item ?item)
@@ -197,7 +193,7 @@ After, the toggle fully primitive (the forms, the pattern and the resolved attri
                {:the :demo.grocery/done :of ?item :is ?flipped})}})
 ```
 
-and `uses`, one for each short name: what it referred to, by hash, the name it had, and the part it produced. `item`, `pending` and the view, fully primitive:
+and `uses`, one for each short name: what it referred to, by hash, the name it had, and the part it produced. `item` and the view, fully primitive:
 
 ```clj
 (deduce
@@ -209,15 +205,6 @@ and `uses`, one for each short name: what it referred to, by hash, the name it h
                 :is (boolean ?done) :deduced false})}
    :assert #{(_ claim/one {:the :demo.grocery.item/name :of ?item :is ?name})
              (_ claim/one {:the :demo.grocery.item/done :of ?item :is ?done})}})
-
-(deduce
-  {:when   #{(_ claim/one
-               {:the :demo.grocery.item/done :of ?item
-                :is false :deduced true})
-             (_ claim/one
-               {:the :demo.grocery.item/name :of ?item
-                :is (text ?name) :deduced true})}
-   :assert #{(_ claim/one {:the :demo.grocery.pending/name :of ?item :is ?name})}})
 
 (deduce
   {:when   #{(_ claim/one
@@ -387,12 +374,15 @@ The shape is the one in `design/relations/core.md` (well-formedness rule 5): a f
 
 The constant `1` carries its own type, a natural; the engine converts a literal to the row's number type when that loses nothing (`formula/query.rs:189`).
 
-**A constraint in `:unless`.** `pending`, but leaving out the milks. `starts-with` holds when `of`, a text, begins with `prefix` (*read*, `constraint/starts_with.rs:57`):
+**A constraint in `:unless`.** What Bob still has to buy, leaving out the milks. `starts-with` holds when `of`, a text, begins with `prefix` (*read*, `constraint/starts_with.rs:57`):
 
 ```clj
 (deduce
   {:when   #{(_ claim/one
-               {:the :demo.grocery.pending/name :of ?item
+               {:the :demo.grocery.item/done :of ?item
+                :is false :deduced true})
+             (_ claim/one
+               {:the :demo.grocery.item/name :of ?item
                 :is (text ?name) :deduced true})}
    :unless #{(?name starts-with "Oat")}
    :assert #{(_ claim/one
@@ -735,8 +725,8 @@ What the engine and the notes have for selecting or collecting many values:
                {:the :demo.grocery/list :of ?item
                 :is (entity ?list) :deduced false})
              (_ claim/one
-               {:the :demo.grocery.pending/name :of ?item
-                :is _ :deduced true})}
+               {:the :demo.grocery.item/done :of ?item
+                :is false :deduced true})}
    :assert #{(_ claim/one
                {:the :demo.grocery.list/pending-count :of ?list
                 :is (count ?item)})}})
