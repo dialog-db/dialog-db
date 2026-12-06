@@ -8,6 +8,15 @@
 //!   {:the :demo.grocery/done :cardinality :one})
 //! ```
 //!
+//! A relation whose subject is derived, a command, is claimed with no
+//! subject, and the entity of each of its facts is derived from what the
+//! fact says ([`invocation`]):
+//!
+//! ```clj
+//! (claim (:todo/create {:list entity :title text :position text})
+//!   {:the :app.todo/create :cardinality :many :in :control})
+//! ```
+//!
 //! A claim is identified by its name and its signature, the subject and
 //! the value's type, not by its name alone (the maintainer,
 //! 2026-12-06): two claims of one name and different types are both
@@ -314,14 +323,31 @@ pub enum Cardinality {
     Many,
 }
 
+/// What a relation's facts are of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject {
+    /// Any entity, the type word `entity`: `(claim (entity :todo/title
+    /// text) …)`. A fact of it names its subject, `(?todo :todo/title
+    /// ?title)`, and one written with none is refused
+    /// ([`Error::Subjectless`]).
+    Entity,
+    /// An entity derived from what each fact says, its attribute and its
+    /// value ([`invocation`]): a command, `(claim (:todo/create {…})
+    /// …)`. It is sent by asserting its fact with no subject,
+    /// `(:todo/create {…})`, so the same command with the same payload is
+    /// the same invocation; one asserted under a subject it names is
+    /// refused ([`Error::Forged`]). A read may bind the subject, to work
+    /// under the invocation, or leave it out.
+    Derived,
+}
+
 /// A relation a `claim` declares, or a `concept` declares for itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Claim {
     /// Its short name, `grocery/done`.
     pub name: String,
-    /// The subject it is of: `None` for any entity, the type word
-    /// `entity`; the entity where the claim names one, `:invoke!`.
-    pub subject: Option<Syntax>,
+    /// What its facts are of.
+    pub subject: Subject,
     /// The type of its value.
     pub value: Type,
     /// The attribute its facts are kept under: `demo.grocery/done`.
@@ -355,16 +381,13 @@ impl Claim {
     }
 
     /// Its signature, as a refusal names it: `(entity :grocery/done
-    /// boolean)`.
+    /// boolean)`, or, for a relation whose subject is derived,
+    /// `(:todo/create {…})`.
     pub fn signature(&self) -> String {
-        format!(
-            "({} :{} {})",
-            self.subject
-                .as_ref()
-                .map_or_else(|| "entity".to_string(), ToString::to_string),
-            self.name,
-            self.value.form()
-        )
+        match self.subject {
+            Subject::Entity => format!("(entity :{} {})", self.name, self.value.form()),
+            Subject::Derived => format!("(:{} {})", self.name, self.value.form()),
+        }
     }
 
     /// Whether `other` has this one's signature: subject and value type.
@@ -386,7 +409,8 @@ impl Claim {
         let shape = || {
             format!(
                 "{tree} is no claim: a claim is `(claim (entity :name type) {{:the :domain/name \
-                 :cardinality :one}})`"
+                 :cardinality :one}})`, or, for a relation whose subject is derived, `(claim \
+                 (:name type) {{…}})`"
             )
         };
         let operand = tree
@@ -414,33 +438,49 @@ impl Claim {
         let Syntax::Application(subject, parts) = relation else {
             return Err(refused(vec![Segment::Item(0)], shape()));
         };
-        let [name, value] = parts.items.as_slice() else {
-            return Err(refused(vec![Segment::Item(0)], shape()));
-        };
-        let subject = match &**subject {
-            Syntax::Reference(word) if word == "entity" => None,
-            constant @ Syntax::Constant(Value::Entity(_)) => Some(constant.clone()),
-            other => {
-                return Err(refused(
-                    vec![Segment::Item(0), Segment::Operator],
-                    format!(
-                        "{tree} is of {other}: a claim's subject is the type `entity`, or a \
-                         named entity, `:invoke!`"
-                    ),
-                ));
-            }
+        // `(:todo/create {…})`: no subject, the relation first.
+        let record;
+        let (subject, name, value, value_at) =
+            if let Some(value) = super::subjectless_value(relation) {
+                record = value;
+                (Subject::Derived, &**subject, &record, 0)
+            } else {
+                let [name, value] = parts.items.as_slice() else {
+                    return Err(refused(vec![Segment::Item(0)], shape()));
+                };
+                match &**subject {
+                    Syntax::Reference(word) if word == "entity" => {}
+                    other => {
+                        return Err(refused(
+                            vec![Segment::Item(0), Segment::Operator],
+                            format!(
+                                "{tree} is of {other}: a claim's subject is the type `entity`, or \
+                             none, for a relation whose subject is derived from what each fact \
+                             says, `(claim (:todo/create {{…}}) {{…}})`"
+                            ),
+                        ));
+                    }
+                }
+                (Subject::Entity, name, value, 1)
+            };
+        let name_at = match subject {
+            Subject::Entity => vec![Segment::Item(0), Segment::Item(0)],
+            Subject::Derived => vec![Segment::Item(0), Segment::Operator],
         };
         let name = name.as_label().ok_or_else(|| {
             refused(
-                vec![Segment::Item(0), Segment::Item(0)],
+                name_at,
                 format!(
                     "{tree} names the relation {name}: a relation is named by a keyword, \
                      `:todo/title`"
                 ),
             )
         })?;
-        let value =
-            Type::read(value).map_err(|error| (vec![Segment::Item(0), Segment::Item(1)], error))?;
+        let value_at = vec![Segment::Item(0), Segment::Item(value_at)];
+        let value = Type::read(value).map_err(|error| (value_at.clone(), error))?;
+        if subject == Subject::Derived {
+            derivable(tree, &value).map_err(|error| (value_at, error))?;
+        }
         let Syntax::Map(entries) = map else {
             return Err(refused(vec![Segment::Item(map_at)], shape()));
         };
@@ -567,67 +607,73 @@ impl Relations {
         self.queries.get(name)
     }
 
-    /// Every claim on the named subject `subject`, `:invoke!`.
-    pub fn on(&self, subject: &Syntax) -> Vec<&Claim> {
-        self.claims
-            .values()
-            .flatten()
-            .filter(|claim| claim.subject.as_ref() == Some(subject))
-            .collect()
-    }
-
-    /// The claim of `name` a use with `subject` and `value` fits. A
-    /// name of one claim that the use does not fit is refused saying
-    /// why; one of several, by naming them all. A use that fits more
-    /// than one is refused, naming those it fits.
+    /// The claim of `name` a use with `subject`, `None` where it is
+    /// written with none, and `value` fits; `write` where the use
+    /// asserts or retracts it, or a rule concludes it.
+    ///
+    /// The subject chooses among the claims of the name first: a use
+    /// with no subject is of a claim whose subject is derived, a write
+    /// with one of a claim of any entity, and a read with one of
+    /// either. A use with no subject of a name whose every claim has a
+    /// subject is refused, [`Error::Subjectless`], and so is a write
+    /// under a named subject of a name whose every claim derives it,
+    /// [`Error::Forged`]. Of those left, a name of one claim that the
+    /// use does not fit is refused saying why; one of several, by naming
+    /// them all. A use that fits more than one is refused, naming those
+    /// it fits. The refusal says which part it is about: `Some(0)` the
+    /// subject, `Some(2)` the value, `None` the relation.
     pub fn fitting(
         &self,
         name: &str,
-        subject: &Syntax,
+        subject: Option<&Syntax>,
         value: &Syntax,
+        write: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
-        let claims = self.claims(name);
-        if claims.is_empty() {
+        let all = self.claims(name);
+        if all.is_empty() {
             return Err((None, Error::Undeclared(format!(":{name}"))));
         }
-        let misfit = |claim: &Claim| -> Option<(Option<usize>, String)> {
-            if let (Some(of), Syntax::Constant(_)) = (&claim.subject, subject)
-                && of != subject
-            {
-                return Some((
-                    Some(0),
-                    format!(
-                        "is of {subject}, and {} says `:{name}` is of {of}",
-                        claim.form
-                    ),
-                ));
-            }
-            claim.value.misfit(value).map(|why| (Some(2), why))
+        let written = match subject {
+            Some(subject) => format!("({subject} :{name} {value})"),
+            None => format!("(:{name} {value})"),
         };
+        let claims: Vec<&Claim> = all
+            .iter()
+            .filter(|claim| match (subject, claim.subject) {
+                (None, Subject::Derived) | (Some(_), Subject::Entity) => true,
+                (None, Subject::Entity) => false,
+                (Some(_), Subject::Derived) => !write,
+            })
+            .collect();
+        if claims.is_empty() {
+            return Err(match subject {
+                None => (None, Error::Subjectless(written)),
+                Some(_) => (Some(0), Error::Forged(written)),
+            });
+        }
+        let misfit = |claim: &Claim| claim.value.misfit(value);
         let fits: Vec<&Claim> = claims
             .iter()
+            .copied()
             .filter(|claim| misfit(claim).is_none())
             .collect();
-        match (fits.as_slice(), claims) {
+        match (fits.as_slice(), claims.as_slice()) {
             ([one], _) => Ok(one),
             ([], [only]) => {
-                let (at, why) = misfit(only).unwrap_or_default();
-                Err((
-                    at,
-                    Error::Refused(format!("({subject} :{name} {value}) {why}")),
-                ))
+                let why = misfit(only).unwrap_or_default();
+                Err((Some(2), Error::Refused(format!("{written} {why}"))))
             }
             ([], several) => Err((
                 None,
                 Error::Unfitting(
-                    format!("({subject} :{name} {value})"),
-                    several.iter().map(Claim::signature).collect(),
+                    written,
+                    several.iter().map(|claim| claim.signature()).collect(),
                 ),
             )),
             (several, _) => Err((
                 None,
                 Error::Several(
-                    format!("({subject} :{name} {value})"),
+                    written,
                     several.iter().map(|claim| claim.signature()).collect(),
                     "type its value, `(text ?x)`, or write a constant of one type".into(),
                 ),
@@ -675,6 +721,88 @@ impl Relations {
     pub fn has_concept(&self, name: &str, value: &Type) -> bool {
         self.claims(name)
             .iter()
-            .any(|claim| claim.subject.is_none() && &claim.value == value)
+            .any(|claim| claim.subject == Subject::Entity && &claim.value == value)
+    }
+}
+
+/// What the entity of a fact of a relation whose subject is derived is
+/// derived from, and by what: the record of its attribute, `:the`, and
+/// its value, given to `entity/from` (the same derivation a rule asks
+/// for by `({:todo ?task} entity/from ?todo)`). A record value gives
+/// its members beside `:the`, so that the same members, written in any
+/// order, are the same invocation; another value is given as `:value`.
+///
+/// ```clj
+/// (:todo/create {:list list:home :title "Buy milk" :position "a"})
+/// ; its entity, ?invocation:
+/// ({:the :app.todo/create :list list:home :title "Buy milk" :position "a"}
+///   entity/from ?invocation)
+/// ```
+///
+/// This is the one place an invocation's entity is derived. Nothing is
+/// checked when one is delivered; a check, when there is one, will
+/// assert more facts on the same entity, a refusal among them.
+pub fn invocation(
+    claim: &Claim,
+    value: &Syntax,
+    entity: &Syntax,
+) -> Result<super::primitive::Premise, Error> {
+    let the = (Syntax::Reference("the".into()), super::keyword(&claim.the));
+    let input = match (&claim.value, value) {
+        (Type::Record(_), Syntax::Map(entries)) => {
+            let mut input = vec![the];
+            for (key, member_value) in entries {
+                if option(member_value).is_some() {
+                    return Err(Error::Unsupported(format!(
+                        "(:{} {value}) sends {member_value}, a member that may be missing: the \
+                         entity of an invocation is derived from every member it names, and a \
+                         send whose members depend on a match is a later step",
+                        claim.name
+                    )));
+                }
+                input.push((key.clone(), member_value.clone()));
+            }
+            input
+        }
+        (Type::Record(_), other) => {
+            return Err(Error::Unsupported(format!(
+                "(:{} {other}) sends its record as one term: the entity of an invocation is \
+                 derived from each member of its record, so a send names them, `(:{} {{:member \
+                 value}})`",
+                claim.name, claim.name
+            )));
+        }
+        (_, other) => vec![the, (Syntax::Reference("value".into()), other.clone())],
+    };
+    Ok(super::primitive::Premise::Formula {
+        input: Syntax::Map(input),
+        name: "entity/from".into(),
+        output: entity.clone(),
+    })
+}
+
+/// Whether the value type of a claim whose subject is derived is one
+/// [`invocation`] can derive an entity from: a record names no member
+/// `:the`, which the derivation gives the attribute, or `:is`, which is
+/// what `entity/from` gives, and the value is no keyed collection, a
+/// fact of which is one entry of many.
+fn derivable(tree: &Syntax, value: &Type) -> Result<(), Error> {
+    match value {
+        Type::Record(members) => match members
+            .iter()
+            .find(|(name, _)| name == "the" || name == "is")
+        {
+            Some((name, _)) => Err(Error::Refused(format!(
+                "{tree} has a member `:{name}`: the entity of each of its facts is derived from \
+                 `:the`, its attribute, and its members, and `:is` is the entity derived; name \
+                 the member otherwise"
+            ))),
+            None => Ok(()),
+        },
+        Type::Keyed { .. } => Err(Error::Unsupported(format!(
+            "{tree} derives its subject and is a keyed collection: a fact of one is one entry, \
+             and what an invocation's entity is derived from is its whole value"
+        ))),
+        _ => Ok(()),
     }
 }

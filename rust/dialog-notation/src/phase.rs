@@ -14,12 +14,12 @@
 //! ; written
 //! (assert (?item :grocery/done ?flipped)
 //!   :name :grocery/flip
-//!   (:invoke! :grocery/toggle {:item ?item})
+//!   (:grocery/toggle {:item ?item})
 //!   (?item :grocery/done ?done)
 //!   (?done boolean/not ?flipped))
 //!
 //! ; expanded: a core form, short names
-//! (induce {:when #{(:invoke! :grocery/toggle {:item ?item})
+//! (induce {:when #{(:grocery/toggle {:item ?item})
 //!                  (?item :grocery/done ?done)
 //!                  (?done boolean/not ?flipped)}
 //!          :assert #{(?item :grocery/done ?flipped)}
@@ -27,7 +27,7 @@
 //!
 //! ; resolved: the primitive form
 //! (induce {:when #{(:control claim/many
-//!                    {:the :demo.grocery/toggle :of :invoke! :is {:item (entity ?item)}})
+//!                    {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
 //!                  (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //!                  (?done boolean/not ?flipped)}
 //!          :assert #{(:memory claim/one
@@ -83,8 +83,13 @@ pub fn is_type_word(word: &str) -> bool {
 /// an application whose operator is a subject, a variable, `_` or an
 /// entity, and whose first part is a relation. A variable in the first
 /// part is a relation only where the subject is an entity: a pattern of
-/// a rule about syntax, `(?name ?this … ?fields)`, is no fact.
+/// a rule about syntax, `(?name ?this … ?fields)`, is no fact. A fact of
+/// a relation whose subject is derived is written with none,
+/// `(:todo/create {…})` ([`subjectless`]).
 pub(crate) fn is_fact(tree: &Syntax) -> bool {
+    if subjectless(tree) {
+        return true;
+    }
     let Syntax::Application(subject, operand) = tree else {
         return false;
     };
@@ -102,6 +107,77 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
             first.as_label().is_some() || matches!(first, Syntax::Variable(_))
         }
         _ => false,
+    }
+}
+
+/// Whether `tree` is a fact written with no subject, `(:todo/create
+/// {:title "Buy milk"})`: a relation, a keyword of a domain and a name,
+/// and its value alone. Its subject is derived from what it says
+/// ([`claim::Subject::Derived`]). A keyword with no `/`, `(:text ?n)`,
+/// is a wrapper of the older spelling, no relation.
+///
+/// The reader gives a call written as one record of field names as the
+/// call of its fields (`form.rs`): `(:todo/create {:title "Buy milk"})`
+/// reads as `(:todo/create title: "Buy milk")`, and a member `:of` as the
+/// call's first part. Such a call is the fact of that record
+/// ([`subjectless_value`]); one with an `is:` part is a formula of the
+/// older spelling, `(:boolean/not ?d is: ?f)`, and no fact: what a
+/// command's entity is derived from names no member `:is`
+/// ([`claim::invocation`]).
+pub(crate) fn subjectless(tree: &Syntax) -> bool {
+    let Syntax::Application(relation, operand) = tree else {
+        return false;
+    };
+    let shaped = match operand.terms.is_empty() {
+        true => operand.items.len() == 1,
+        false => operand.items.len() <= 1 && !operand.terms.contains_key("is"),
+    };
+    shaped && relation.as_label().is_some_and(|name| name.contains('/'))
+}
+
+/// The value of a fact written with no subject: its one part, or the
+/// record its fields are, as written, `{:title "Buy milk"}`.
+pub(crate) fn subjectless_value(tree: &Syntax) -> Option<Syntax> {
+    if !subjectless(tree) {
+        return None;
+    }
+    let operand = tree.operand()?;
+    if operand.terms.is_empty() {
+        return operand.items.first().cloned();
+    }
+    let name = |field: &str| match is_type_word(field) {
+        true => keyword(field),
+        false => Syntax::Reference(field.to_string()),
+    };
+    let mut entries: Vec<(Syntax, Syntax)> = operand
+        .items
+        .first()
+        .map(|of| (name("of"), of.clone()))
+        .into_iter()
+        .collect();
+    entries.extend(
+        operand
+            .terms
+            .iter()
+            .map(|(field, value)| (name(field), value.clone())),
+    );
+    Some(Syntax::Map(entries))
+}
+
+/// The parts of a fact of one relation: its subject, `None` where it is
+/// written with none, its relation and its value.
+pub(crate) fn fact_parts(form: &Syntax) -> Option<(Option<&Syntax>, &Syntax, Syntax)> {
+    let Syntax::Application(operator, operand) = form else {
+        return None;
+    };
+    if let Some(value) = subjectless_value(form) {
+        return Some((None, operator, value));
+    }
+    match operand.items.as_slice() {
+        [relation, value] if operand.terms.is_empty() => {
+            Some((Some(operator), relation, value.clone()))
+        }
+        _ => None,
     }
 }
 

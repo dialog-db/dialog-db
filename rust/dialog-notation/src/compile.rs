@@ -967,8 +967,7 @@ pub fn compile_with(
     if let Some(refused) = write_refusal(form) {
         return Err(refused.said(&told));
     }
-    let mut steps = compiled(form, policies, &crate::phase::Relations::default())
-        .map_err(|error| error.said(&told))?;
+    let mut steps = compiled(form, policies).map_err(|error| error.said(&told))?;
     for step in &mut steps {
         step.name_reads(&names);
     }
@@ -1138,13 +1137,12 @@ pub(crate) const UNRULED: &str = crate::syntax::namespaced!("unrule");
 pub(crate) fn compiled(
     form: &Syntax,
     policies: &crate::view::policy::Policies,
-    relations: &crate::phase::Relations,
 ) -> Result<Vec<Step>, Error> {
     // A primitive `deduce` or `induce`, the form the way down gives and
     // one a document may write, is compiled by the phase that compiles
     // the primitive forms.
     if matches!(form.applies(), Some("deduce" | "induce")) {
-        return crate::phase::compile::compiled(form, relations);
+        return crate::phase::compile::compiled(form);
     }
     // A query whose answer is markup is laid out in layers, each a query
     // of its own, and maintained where it is rendered: nothing of it is
@@ -1353,6 +1351,21 @@ fn seed(formula: &Formula) -> Result<(Entity, Vec<&Term>), Error> {
         &Value::String(labels.join(" ")),
     );
     Ok((seed, parts.into_iter().map(|(_, term)| term).collect()))
+}
+
+/// The entity `(:id domain label: term … is: ?e)`, a derivation as a
+/// premise, gives `?e` when every part it derives from is a constant:
+/// what [`id`] works out. `None` when a rule has to bind a part.
+pub(crate) fn derived(formula: &Formula) -> Result<Option<Entity>, Error> {
+    id(&Formula {
+        labelled: formula
+            .labelled
+            .iter()
+            .filter(|(label, _)| label != "is")
+            .cloned()
+            .collect(),
+        ..formula.clone()
+    })
 }
 
 /// The entity `(:id domain label: term …)` names when every part of it

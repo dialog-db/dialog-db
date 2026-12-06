@@ -134,6 +134,10 @@ pub fn expand(form: &Syntax) -> Result<Option<Core>, Refusal> {
 
 /// The members `fact`, written at `at`, is: one a relation.
 pub(crate) fn split(fact: &Syntax, at: &Path) -> Result<Vec<Member>, Refusal> {
+    // A fact with no subject is of one relation.
+    if super::subjectless(fact) {
+        return Ok(vec![Member::at(fact.clone(), at.clone())]);
+    }
     let Syntax::Application(subject, operand) = fact else {
         return Ok(vec![Member::at(fact.clone(), at.clone())]);
     };
@@ -339,21 +343,18 @@ fn concept(form: &Syntax) -> Result<Option<Concept>, Refusal> {
     if !is_fact(head) {
         return Ok(None);
     }
-    let (subject, relation, value) =
-        match (head, head.operand().map(|parts| parts.items.as_slice())) {
-            (Syntax::Application(subject, _), Some([relation, value])) => {
-                ((**subject).clone(), relation.clone(), value.clone())
-            }
-            _ => {
-                return Err((
-                    vec![Segment::Item(0)],
-                    Error::Refused(format!(
-                        "{head} is no head of a concept: it is one relation of one subject, `(?t \
+    let (relation, value) = match (head, head.operand().map(|parts| parts.items.as_slice())) {
+        (Syntax::Application(..), Some([relation, value])) => (relation.clone(), value.clone()),
+        _ => {
+            return Err((
+                vec![Segment::Item(0)],
+                Error::Refused(format!(
+                    "{head} is no head of a concept: it is one relation of one subject, `(?t \
                      :todo/card {{:title ?x}})`"
-                    )),
-                ));
-            }
-        };
+                )),
+            ));
+        }
+    };
     let mut core = Core::new(Kind::Deduce);
     let (keys, from) = attributes(form, &operand.items, 1)?;
     if let Some(at) = keys.iter().position(|(key, _)| key == "the") {
@@ -376,10 +377,7 @@ fn concept(form: &Syntax) -> Result<Option<Concept>, Refusal> {
     premises(&mut core, &operand.items, from, &Path::new())?;
     core.assert = split(head, &vec![Segment::Item(0)])?;
     let claim = the.map(|the| {
-        let subject = match subject {
-            constant @ Syntax::Constant(_) => constant,
-            _ => Syntax::Reference("entity".into()),
-        };
+        let subject = Syntax::Reference("entity".into());
         Syntax::Application(
             Box::new(Syntax::Reference("claim".into())),
             crate::syntax::Parameters {

@@ -13,23 +13,12 @@
 //!   polarity a rule (`rule/inductive/descriptor.rs:72`, `ConflictingHead`),
 //!   so a form that asserts and retracts, or writes several facts, is a
 //!   rule a fact, over the same premises.
-//! - **A keyword key.** An entry of a keyed collection is an attribute
-//!   whose name is its key, and the name half of an attribute is a
-//!   symbol with no `/` (`dialog-corpus/src/model/symbol.rs:68-95`), so
-//!   a key `:todo/create` is stored as `todo-create`. Every form before
-//!   this one keeps it as written. So is a key of a record an entity is
-//!   derived from, `({:todo/create ?p} entity/from ?e)`, a parameter name
-//!   of `(:id …)`.
-//! - **A relation named by a variable** (a stopgap, and a known
-//!   defect). The engine wakes an inductive rule through the attributes
-//!   its concept premises name (`on_entities`,
-//!   `rust/dialog-query/src/rule/statement.rs:210-237`), each a constant
-//!   relation or a collection (`The`, `attribute/descriptor.rs:61-63`,
-//!   [`Reach::of`](dialog_query), `statement.rs:142`); an attribute
-//!   premise, the one that may read a variable relation, has no trigger
-//!   at all (`statement.rs:207-209`). So a fact whose `:the` is a
-//!   variable compiles to a rule a claim on its subject, as the claims
-//!   are when it is compiled: a claim declared after it is missed.
+//! - **A send as data.** A send's entity is derived in its `:when`
+//!   ([`super::claim::invocation`]); where that derivation is all a
+//!   write's premises are and it derives from constants alone, the
+//!   entity is worked out here, as `entity/derive` works it out
+//!   (`crate::compile`, `(:id …)`), and the write is made once, as any
+//!   write of data is: a rule of no fact premise would never be woken.
 
 use std::collections::BTreeMap;
 
@@ -40,7 +29,6 @@ use crate::compile::{ENGINE_FORMULAS, Step};
 use crate::primitive::{self, Head, Rule};
 use crate::syntax::{self, Parameters, Syntax};
 
-use super::claim::Relations;
 use super::core::Kind;
 use super::primitive::{Definition, Fact, Premise, Selector, The};
 use super::{keyword, member, option, typed};
@@ -58,18 +46,14 @@ pub struct Compiled {
     pub description: Option<String>,
 }
 
-/// Compile `definition`. `relations` is read only for a fact whose
-/// relation is a variable, the stopgap the module says.
-pub fn compile(definition: &Definition, relations: &Relations) -> Result<Compiled, Error> {
+/// Compile `definition`.
+pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
     let description = match definition.key("description") {
         Some(Syntax::Constant(Value::String(text))) => Some(text.clone()),
         _ => None,
     };
     let name = definition.key("name").cloned();
-    let mut steps = Vec::new();
-    for one in ranged(definition, relations)? {
-        steps.extend(rules(&one, description.as_deref())?);
-    }
+    let steps = rules(&sent(definition)?, description.as_deref())?;
     Ok(Compiled {
         steps,
         name,
@@ -79,7 +63,7 @@ pub fn compile(definition: &Definition, relations: &Relations) -> Result<Compile
 
 /// The steps the primitive form `form` compiles to, its `description:`
 /// term, where the check gave it the comment above it, its description.
-pub(crate) fn compiled(form: &Syntax, relations: &Relations) -> Result<Vec<Step>, Error> {
+pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
     let mut definition = Definition::read(form).map_err(|(_, error)| error)?;
     if definition.key("description").is_none()
         && let Some(said) = form
@@ -88,66 +72,53 @@ pub(crate) fn compiled(form: &Syntax, relations: &Relations) -> Result<Vec<Step>
     {
         definition.keys.push(("description".into(), said.clone()));
     }
-    compile(&definition, relations).map(|compiled| compiled.steps)
+    compile(&definition).map(|compiled| compiled.steps)
 }
 
-/// The facts of `definition` with a variable relation, each ranged over
-/// the claims on its subject: a definition a claim. The stopgap the
-/// module says.
-fn ranged(definition: &Definition, relations: &Relations) -> Result<Vec<Definition>, Error> {
-    let ranging = definition.when.iter().find_map(|premise| match premise {
-        Premise::Fact(fact) => match &fact.the {
-            The::Variable(name) => Some((name.clone(), fact.of.clone())),
-            _ => None,
-        },
-        _ => None,
-    });
-    let Some((variable, subject)) = ranging else {
-        return Ok(vec![definition.clone()]);
+/// `definition`, where it is a send as data, with the entity of each
+/// write worked out: its premises are each the derivation of an entity,
+/// `({:the :app.todo/create :title "Buy milk"} entity/from ?invocation)`,
+/// from constants alone. Any other definition is as it is.
+fn sent(definition: &Definition) -> Result<Definition, Error> {
+    let derivation = |premise: &Premise| {
+        matches!(premise, Premise::Formula { name, output: Syntax::Variable(_), .. }
+            if name == "entity/from")
     };
-    let claims = relations.on(&subject);
-    if claims.is_empty() {
-        return Err(Error::Refused(format!(
-            "{} names a relation by ?{variable}, and no claim is declared on {subject}",
-            definition.form()
-        )));
+    if definition.when.is_empty()
+        || !definition.unless.is_empty()
+        || !definition.when.iter().all(derivation)
+    {
+        return Ok(definition.clone());
     }
-    let mut each = Vec::new();
-    for claim in claims {
-        let mut one = definition.clone();
-        for premise in &mut one.when {
-            if let Premise::Fact(fact) = premise
-                && fact.the == The::Variable(variable.clone())
-            {
-                fact.the = The::Attribute(claim.the.clone());
-                fact.selector = claim.selector();
-                fact.layer = claim.layer.as_deref().map_or(Syntax::Blank, keyword);
-            }
-        }
-        let one = substituted(&one, &variable, &keyword(&claim.name));
-        each.extend(ranged(&one, relations)?);
+    let mut sent = definition.clone();
+    for premise in std::mem::take(&mut sent.when) {
+        let Premise::Formula {
+            output: Syntax::Variable(variable),
+            ..
+        } = &premise
+        else {
+            return Ok(definition.clone());
+        };
+        let Some(entity) = derived(&premise)? else {
+            return Ok(definition.clone());
+        };
+        let by = Syntax::Constant(Value::Entity(entity));
+        let fact = |fact: &Fact| match Fact::read(&substitute(&fact.form(), variable, &by)) {
+            Ok(Some(fact)) => fact,
+            _ => fact.clone(),
+        };
+        sent.assert = sent.assert.iter().map(fact).collect();
+        sent.retract = sent.retract.iter().map(fact).collect();
     }
-    Ok(each)
+    Ok(sent)
 }
 
-/// `definition` with the variable `name` replaced by `by` wherever it
-/// stands.
-fn substituted(definition: &Definition, name: &str, by: &Syntax) -> Definition {
-    let read = |form: &Syntax| substitute(form, name, by);
-    let premise = |premise: &Premise| {
-        Premise::read(&read(&premise.form())).unwrap_or_else(|_| premise.clone())
-    };
-    let fact = |fact: &Fact| match Fact::read(&read(&fact.form())) {
-        Ok(Some(fact)) => fact,
-        _ => fact.clone(),
-    };
-    Definition {
-        kind: definition.kind,
-        when: definition.when.iter().map(premise).collect(),
-        unless: definition.unless.iter().map(premise).collect(),
-        assert: definition.assert.iter().map(fact).collect(),
-        retract: definition.retract.iter().map(fact).collect(),
-        keys: definition.keys.clone(),
+/// The entity the derivation `premise` gives, where it derives from
+/// constants alone.
+fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>, Error> {
+    match primitive::premise(&engine_premise(premise)?)? {
+        primitive::Premise::Formula(formula) => crate::compile::derived(&formula),
+        primitive::Premise::Read(_) => Ok(None),
     }
 }
 
@@ -186,9 +157,8 @@ fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
     }
 }
 
-/// The rules of one definition with no variable relation: one a fact it
-/// writes or concludes, each over all its premises. With no premise it
-/// is a write made once.
+/// The rules of one definition: one a fact it writes or concludes, each
+/// over all its premises. With no premise it is a write made once.
 fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>, Error> {
     let form = definition.bare().form();
     let when = definition
@@ -350,17 +320,27 @@ fn record(is: &Syntax) -> Syntax {
     }
 }
 
-/// A key as the name half of an attribute: text as it is, a keyword
-/// its name with `/` and `.` as `-`, which a symbol cannot hold.
-fn key_name(key: &Syntax) -> Option<String> {
-    match key {
-        Syntax::Constant(Value::String(text)) => Some(text.clone()),
+/// A key as the name half of an attribute: text as it is, a keyword its
+/// name. A keyword holding `/` or `.` is no name half of an attribute,
+/// which is a symbol with neither (`dialog-corpus/src/model/symbol.rs`),
+/// and is refused, not rewritten into one.
+fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
+    let name = match key {
+        Syntax::Constant(Value::String(text)) => return Ok(Some(text.clone())),
         // A keyword written as a map's key reads as a name.
-        Syntax::Reference(name) if name != crate::pattern::REST => {
-            Some(name.replace(['/', '.'], "-"))
-        }
-        other => other.as_label().map(|name| name.replace(['/', '.'], "-")),
+        Syntax::Reference(name) if name != crate::pattern::REST => name.as_str(),
+        other => match other.as_label() {
+            Some(name) => name,
+            None => return Ok(None),
+        },
+    };
+    if name.contains(['/', '.']) {
+        return Err(Error::Unsupported(format!(
+            "the key :{name}: a keyword key is stored as the name of an attribute, a name with \
+             no `/` or `.`"
+        )));
     }
+    Ok(Some(name.to_string()))
 }
 
 /// The fact `fact`, a read or, where `write`, a write, as the engine
@@ -384,7 +364,7 @@ pub(crate) fn engine_read(fact: &Fact, write: bool) -> Result<Syntax, Error> {
             let key = match key {
                 Syntax::Variable(_) => key.clone(),
                 Syntax::Blank => Syntax::Variable(format!("{domain}-key")),
-                other => Syntax::Constant(Value::String(key_name(other).ok_or_else(|| {
+                other => Syntax::Constant(Value::String(key_name(other)?.ok_or_else(|| {
                     Error::Refused(format!("{other} keys an entry: a key is text or a keyword"))
                 })?)),
             };
@@ -528,11 +508,16 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
             match name.as_str() {
                 "entity/from" => {
                     // A key's name is a parameter name of `(:id …)`, which
-                    // holds no `/` or `.`: `todo/create` is `todo-create`.
-                    let mut parts: BTreeMap<String, Syntax> = record("`entity/from`")?
-                        .into_iter()
-                        .map(|(key, value)| (key.replace(['/', '.'], "-"), value))
-                        .collect();
+                    // holds no `/` or `.`.
+                    let record = record("`entity/from`")?;
+                    if let Some((key, _)) = record.iter().find(|(key, _)| key.contains(['/', '.']))
+                    {
+                        return Err(Error::Unsupported(format!(
+                            "{tree} derives from the key :{key}: a key of what an entity is \
+                             derived from is a parameter name, with no `/` or `.`"
+                        )));
+                    }
+                    let mut parts: BTreeMap<String, Syntax> = record.into_iter().collect();
                     parts.insert("is".into(), output.clone());
                     Ok(application(
                         label("id")?,

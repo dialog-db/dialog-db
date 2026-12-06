@@ -211,6 +211,8 @@ fn code(diagnostic: &Diagnostic) -> &'static str {
         Some(Error::Unknown(_)) => "unknown",
         Some(Error::Undeclared(_)) => "undeclared",
         Some(Error::Unfitting(..)) => "unfitting",
+        Some(Error::Forged(_)) => "forged",
+        Some(Error::Subjectless(_)) => "subjectless",
         Some(Error::Ambiguous(..)) => "ambiguous",
         Some(Error::Refused(_)) => "refused",
         Some(Error::Unkeyed(..)) => "unkeyed",

@@ -71,7 +71,7 @@ fn it_reads_the_comment_above_a_form_as_its_description() -> Result<()> {
         one(r#"(assert (?item :grocery/done ?flipped)
                  :description "Toggling an item flips whether it is done."
                  :name :grocery/flip
-                 (:invoke! :grocery/toggle {:item ?item})
+                 (:grocery/toggle {:item ?item})
                  (?item :grocery/item {:done ?done})
                  (?done boolean/not ?flipped))"#)
     );
@@ -94,7 +94,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
         step.form,
         core_form(
             r#"(induce
-                 {:when        #{(:invoke! :grocery/toggle {:item ?item})
+                 {:when        #{(:grocery/toggle {:item ?item})
                                  (?item :grocery/item {:done ?done})
                                  (?done boolean/not ?flipped)}
                   :assert      #{(?item :grocery/done ?flipped)}
@@ -187,7 +187,7 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
         core_form(
             r#"(induce
                  {:when   #{(:control claim/many
-                              {:the :demo.grocery/toggle :of :invoke!
+                              {:the :demo.grocery/toggle :of _
                                :is {:item (entity ?item) ... _}})
                             (_ claim/many
                               {:the :demo.grocery/item :of ?item
@@ -285,7 +285,7 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
                                        :is {:name ?name :done ?done}})}})
            (induce
              {:when   #{(:control claim/many
-                          {:the :demo.grocery/toggle :of :invoke!
+                          {:the :demo.grocery/toggle :of _
                            :is {:item (entity ?item) ... _}})
                         (_ claim/many
                           {:the :demo.grocery/item :of ?item
@@ -309,16 +309,16 @@ fn it_gives_the_name_after_a_head_from_the_compile_step() -> Result<()> {
             .map_err(|(_, e)| e)?
             .expect("a core form");
         let resolved = phase::resolve(&core, &relations).map_err(|(_, e)| e)?;
-        Ok(phase::compile(&resolved.primitive, &relations)?)
+        Ok(phase::compile(&resolved.primitive)?)
     };
     let flip = compile(
         "(assert (?item :grocery/done ?flipped) :name :grocery/flip
-           (:invoke! :grocery/toggle {:item ?item})
+           (:grocery/toggle {:item ?item})
            (?item :grocery/done ?done) (?done boolean/not ?flipped))",
     )?;
     let invert = compile(
         "(assert (?item :grocery/done ?flipped) :name :grocery/invert
-           (:invoke! :grocery/toggle {:item ?item})
+           (:grocery/toggle {:item ?item})
            (?item :grocery/done ?done) (?done boolean/not ?flipped))",
     )?;
     assert_eq!(flip.name, Some(one(":grocery/flip")));
@@ -340,9 +340,7 @@ async fn it_runs_the_toggle() -> Result<()> {
     notebook
         .submit(r#"(item:1 :grocery/name "milk" :grocery/done false)"#)
         .await?;
-    notebook
-        .submit("(:invoke! :grocery/toggle {:item item:1})")
-        .await?;
+    notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
         ["(demo.grocery item:1 done: true)"]
@@ -354,9 +352,7 @@ async fn it_runs_the_toggle() -> Result<()> {
             .0,
         [r#"(demo.grocery item:1 item: {:done true :name "milk"})"#]
     );
-    notebook
-        .submit("(:invoke! :grocery/toggle {:item item:1})")
-        .await?;
+    notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         notebook.submit("(select (?i :grocery/done ?d))").await?.0,
         ["(demo.grocery item:1 done: false)"]
@@ -470,7 +466,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
             "attribute",
         ),
         (
-            "(:control claim/many {:the :demo.grocery/toggle :of :invoke! :is ?payload})",
+            "(:control claim/many {:the :demo.grocery/toggle :of _ :is ?payload})",
             "attribute",
         ),
         (
@@ -501,14 +497,12 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         assert_eq!(back[0].form().to_string(), one(text).to_string(), "{text}");
     }
     // A fact as the compile step makes it: a concept read of one field.
-    let relations = relations(GROCERY)?;
     let compiled = phase::compile(
         &phase::Definition::read(&one(
             "(deduce {:when #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
                       :assert #{(_ claim/many {:the :demo.grocery/tag :of ?item :is ?name})}})",
         ))
         .map_err(|(_, e)| e)?,
-        &relations,
     )?;
     let [Step::Deduce(rule)] = compiled.steps.as_slice() else {
         panic!("{:?}", compiled.steps);
@@ -539,7 +533,7 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim (:invoke! :todo/create {:title text :due (option text)})
+            r#"(claim (:todo/create {:title text :due (option text)})
                  {:the :app.todo/create :cardinality :many :in :control})
                (claim (entity :todo/title text) {:the :app.todo/title :cardinality :one})
                (claim (entity :todo/due text) {:the :app.todo/due :cardinality :one})
@@ -548,14 +542,14 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
 
                (assert* [(?todo :todo/title ?title :todo/due (option ?due))
                          (?todo :todo/card {:title ?title :due (option ?due)})]
-                 (:invoke! :todo/create {:title ?title :due (option ?due)})
+                 (:todo/create {:title ?title :due (option ?due)})
                  ({:title ?title} entity/from ?todo))"#,
         )
         .await?;
     notebook
         .submit(
-            r#"(:invoke! :todo/create {:title "Buy milk" :due "today"})
-               (:invoke! :todo/create {:title "Call mom"})"#,
+            r#"(:todo/create {:title "Buy milk" :due "today"})
+               (:todo/create {:title "Call mom"})"#,
         )
         .await?;
     let titles = notebook.submit("(select (?t :todo/title ?x))").await?.0;
@@ -623,101 +617,6 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
     assert_eq!(
         notebook.submit("(select (?d :doc/index {?k ?v}))").await?.0,
         ["(demo.doc.index doc:1 intro: doc:2)"]
-    );
-    Ok(())
-}
-
-/// A relation named by a variable resolves to a fact whose `:the` is the
-/// variable. The engine wakes no rule through one (`on_entities`,
-/// `rust/dialog-query/src/rule/statement.rs:210-237`), so the compile
-/// step ranges it over the claims on its subject as they are then: a
-/// command claimed after the rule is compiled does not wake it. That is
-/// a known defect, pinned here so that its fix is seen.
-#[dialog_common::test]
-async fn it_ranges_a_variable_relation_at_compile_and_misses_a_later_claim() -> Result<()> {
-    let claims = r#"(claim (entity :grocery/note text) {:the :demo.grocery/note :cardinality :many})
-        (claim (:invoke! :grocery/add {:title text})
-          {:the :demo.grocery/add :cardinality :many :in :control})"#;
-    let rule = r#"(assert (?t :grocery/note "invoked")
-        (:invoke! ?command ?payload)
-        ({:payload ?payload} entity/from ?t))"#;
-    let relations = relations(claims)?;
-    let core = phase::expand(&one(rule))
-        .map_err(|(_, e)| e)?
-        .expect("a core form");
-    assert_eq!(
-        phase::resolve(&core, &relations)
-            .map_err(|(_, e)| e)?
-            .primitive
-            .form(),
-        core_form(
-            r#"(induce {:when #{(:control claim/many {:the ?command :of :invoke! :is ?payload})
-                                ({:payload ?payload} entity/from ?t)}
-                        :assert #{(:memory claim/many
-                                    {:the :demo.grocery/note :of ?t :is "invoked"})}})"#
-        )
-    );
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(&format!("{claims}\n{rule}")).await?;
-    notebook
-        .submit(
-            "(claim (:invoke! :grocery/drop {:title text})
-               {:the :demo.grocery/drop :cardinality :many :in :control})",
-        )
-        .await?;
-    notebook
-        .submit(r#"(:invoke! :grocery/drop {:title "milk"})"#)
-        .await?;
-    // The defect: the command claimed later wakes nothing.
-    assert!(
-        notebook
-            .submit("(select (?t :grocery/note ?n))")
-            .await?
-            .0
-            .is_empty()
-    );
-    notebook
-        .submit(r#"(:invoke! :grocery/add {:title "milk"})"#)
-        .await?;
-    assert_eq!(
-        notebook
-            .submit("(select (?t :grocery/note ?n))")
-            .await?
-            .0
-            .len(),
-        1
-    );
-    Ok(())
-}
-
-/// A keyword used as a dictionary's key is kept as written in every
-/// form up to compile: only the compile step stores `:todo/create` as
-/// `todo-create`, the name half of an attribute being a symbol with no
-/// `/` (`dialog-corpus/src/model/symbol.rs:68-95`).
-#[dialog_common::test]
-fn it_keeps_a_keyword_key_as_written_up_to_compile() -> Result<()> {
-    let claims = r#"(claim (entity :perform! {keyword any})
-          {:the :dialog.command/perform :cardinality :many :in :control})
-        (claim (entity :command/status [:done :failed])
-          {:the :dialog.command/status :cardinality :one :in :control})"#;
-    let relations = relations(claims)?;
-    let core = phase::expand(&one(
-        "(assert (?task :command/status :done) (?task :perform! {:todo/create {:title ?t}}))",
-    ))
-    .map_err(|(_, e)| e)?
-    .expect("a core form");
-    assert_eq!(
-        phase::resolve(&core, &relations)
-            .map_err(|(_, e)| e)?
-            .primitive
-            .form(),
-        core_form(
-            r#"(induce {:when #{(:control claim/many
-                                  {:the {:domain :dialog.command.perform :name :todo/create}
-                                   :of ?task :is {:title ?t}})}
-                        :assert #{(:control claim/one
-                                    {:the :dialog.command/status :of ?task :is :done})}})"#
-        )
     );
     Ok(())
 }

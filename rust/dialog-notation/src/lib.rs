@@ -328,6 +328,9 @@ impl Error {
             Error::Ambiguous(a, b) => Error::Ambiguous(say(&a), say(&b)),
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
+            // The fact is shown as written.
+            Error::Forged(a) => Error::Forged(a),
+            Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
             // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
@@ -389,6 +392,25 @@ pub enum Error {
     /// and its signature, and the use's terms fit neither.
     #[error("{0} fits no claim of its name: {claims}", claims = .1.join(", "))]
     Unfitting(String, Vec<String>),
+    /// A fact asserted under a subject it names, the fact given as
+    /// written, of a relation whose subject is derived from what each of
+    /// its facts says, a command: its subject is never chosen, so an
+    /// invocation cannot be made under an entity of the writer's
+    /// choosing.
+    #[error(
+        "{0} writes under a subject it names a relation whose subject is derived from what each \
+         fact says: send it with no subject, as `(:relation value)`, and its entity is derived"
+    )]
+    Forged(String),
+    /// A fact written with no subject, the fact given as written, of a
+    /// relation every claim of which has one: a subject left out by
+    /// mistake does not become a derived one.
+    #[error(
+        "{0} has no subject, and the relation's facts are each of an entity: write its subject, \
+         `(?entity :relation value)`; only a relation claimed with no subject, `(claim \
+         (:relation type) {{…}})`, is written without one"
+    )]
+    Subjectless(String),
     /// Two rules say different things about a form.
     #[error("{0} is ambiguous: {1}")]
     Ambiguous(String, String),

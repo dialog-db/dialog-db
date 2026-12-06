@@ -17,8 +17,9 @@
 (claim (entity :grocery/tag text)
   {:the :demo.grocery/tag :cardinality :many})
 
-; Toggling an item. A command: it wakes rules and is not kept.
-(claim (:invoke! :grocery/toggle {:item entity})
+; Toggling an item. A command: its subject is derived from what it
+; says, and it wakes rules and is not kept.
+(claim (:grocery/toggle {:item entity})
   {:the :demo.grocery/toggle :cardinality :many :in :control})
 
 ; An item of the list, as one record.
@@ -33,6 +34,6 @@
 (assert (?item :grocery/done ?flipped)
   :name :grocery/flip
 
-  (:invoke! :grocery/toggle {:item ?item})
+  (:grocery/toggle {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped))

@@ -7,7 +7,7 @@
 //! (assert (?item :grocery/done ?flipped)
 //!   :description "Toggling an item flips whether it is done."
 //!   :name :grocery/flip
-//!   (:invoke! :grocery/toggle {:item ?item})
+//!   (:grocery/toggle {:item ?item})
 //!   (?item :grocery/item {:done ?done})
 //!   (?done boolean/not ?flipped))
 //! ```

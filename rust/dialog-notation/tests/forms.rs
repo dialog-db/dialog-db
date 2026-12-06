@@ -2,7 +2,7 @@
 //! (`design/relations/haiku/guide.md`): `assert*` and `retract*`,
 //! attributes after a head, formulas and constraints, `concept` and
 //! `query` named in the spelling of a fact, keyed collections, and a
-//! relation named by a variable on a named subject. And the whole of
+//! relation named by a variable refused. And the whole of
 //! `tests/fixtures/haiku-todo.clj` run, as far as it is accepted.
 
 #![allow(deprecated)]
@@ -32,9 +32,9 @@ const CLAIMS: &str = r#"
   {:the :demo.list/title :cardinality :many})
 (claim (entity :list/slot {text entity})
   {:the :demo.list/slot :cardinality :one})
-(claim (:invoke! :grocery/add {:list entity :title text})
+(claim (:grocery/add {:list entity :title text})
   {:the :demo.grocery/add :cardinality :many :in :control})
-(claim (:invoke! :grocery/toggle {:item entity})
+(claim (:grocery/toggle {:item entity})
   {:the :demo.grocery/toggle :cardinality :many :in :control})
 "#;
 
@@ -69,13 +69,13 @@ async fn it_keeps_the_record_of_each_command_whole() -> Result<()> {
     notebook
         .submit(
             "(assert (?list :list/title ?title)
-               (:invoke! :grocery/add {:list ?list :title ?title}))",
+               (:grocery/add {:list ?list :title ?title}))",
         )
         .await?;
     notebook
         .submit(
-            r#"(:invoke! :grocery/add {:list list:a :title "milk"})
-               (:invoke! :grocery/add {:list list:b :title "eggs"})"#,
+            r#"(:grocery/add {:list list:a :title "milk"})
+               (:grocery/add {:list list:b :title "eggs"})"#,
         )
         .await?;
     assert_eq!(
@@ -119,18 +119,18 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
             r#"(assert* [(?item :grocery/name ?title :grocery/done false)
                          (?list :list/title ?title)]
                  :name :grocery/add
-                 (:invoke! :grocery/add {:list ?list :title ?title})
+                 (:grocery/add {:list ?list :title ?title})
                  ({:list ?list :title ?title} entity/from ?item))
                (retract* [(?item :grocery/done false)
                           (?item :grocery/note "new")]
-                 (:invoke! :grocery/toggle {:item ?item}))
+                 (:grocery/toggle {:item ?item}))
                (retract (?list :list/title ?title)
                  (?list :list/title ?title)
                  (?item :grocery/name ?title :grocery/done true))"#,
         )
         .await?;
     notebook
-        .submit(r#"(:invoke! :grocery/add {:list list:a :title "milk"})"#)
+        .submit(r#"(:grocery/add {:list list:a :title "milk"})"#)
         .await?;
     let items = rows(&mut notebook, "(select (?i :grocery/name ?n))").await?;
     assert_eq!(items.len(), 1, "{items:?}");
@@ -150,7 +150,7 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
     notebook
         .submit(&format!(
             r#"(assert ({item} :grocery/note "new"))
-               (:invoke! :grocery/toggle {{:item {item}}})"#
+               (:grocery/toggle {{:item {item}}})"#
         ))
         .await?;
     assert_eq!(
@@ -217,11 +217,11 @@ fn compiled(text: &str) -> Result<(Vec<String>, usize)> {
 /// yet (`tests/phases.rs`).
 #[dialog_common::test]
 fn it_keeps_the_attributes_after_a_head_out_of_the_rule() -> Result<()> {
-    let bare = "(assert (?l :list/title ?t) (:invoke! :grocery/add {:list ?l :title ?t}))";
+    let bare = "(assert (?l :list/title ?t) (:grocery/add {:list ?l :title ?t}))";
     let commented = "; Adds a title.
-(assert (?l :list/title ?t) (:invoke! :grocery/add {:list ?l :title ?t}))";
+(assert (?l :list/title ?t) (:grocery/add {:list ?l :title ?t}))";
     let attributed = "(assert (?l :list/title ?t) :name :list/add :description \"Adds a title.\"
-       (:invoke! :grocery/add {:list ?l :title ?t}))";
+       (:grocery/add {:list ?l :title ?t}))";
     let (rules, facts) = compiled(bare)?;
     assert_eq!(rules.len(), 1, "{rules:?}");
     assert_eq!(facts, 0);
@@ -243,7 +243,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
                (assert (item:2 :grocery/name "eggs" :grocery/done true :grocery/count 12))
                (assert (?item :grocery/done ?flipped)
                  :name :grocery/toggle
-                 (:invoke! :grocery/toggle {:item ?item})
+                 (:grocery/toggle {:item ?item})
                  (?item :grocery/done ?done)
                  (?done boolean/not ?flipped))"#,
         )
@@ -273,9 +273,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
         .await?,
         [r#"(demo.grocery item:1 name: "milk")"#]
     );
-    notebook
-        .submit("(:invoke! :grocery/toggle {:item item:1})")
-        .await?;
+    notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
         [
@@ -283,9 +281,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
             "(demo.grocery item:2 done: true)"
         ]
     );
-    notebook
-        .submit("(:invoke! :grocery/toggle {:item item:1})")
-        .await?;
+    notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
         [
@@ -414,30 +410,21 @@ async fn it_keeps_a_keyed_collection_an_entry_a_key() -> Result<()> {
     Ok(())
 }
 
-/// A premise naming its relation by a variable on a named subject
-/// ranges over the claims on that subject; on a subject no claim is on,
-/// it is refused.
+/// A relation is named by a keyword: a premise naming it by a
+/// variable is refused, on a named subject as on any other, and nothing
+/// ranges it over the claims known when it is compiled.
 #[dialog_common::test]
-fn it_ranges_a_relation_named_by_a_variable_over_the_claims_on_its_subject() -> Result<()> {
-    // A rule a claim on `:invoke!`: `:grocery/add` and `:grocery/toggle`.
-    let (rules, _) = compiled(
-        "(assert (?t :grocery/note \"invoked\")
-           (:invoke! ?command ?payload)
-           ({:payload ?payload} entity/from ?t))",
-    )?;
-    assert_eq!(rules.len(), 2, "{rules:?}");
-    // Each claim is held to what it declares: `:grocery/toggle` has no
-    // `:list`.
-    let refused = refusals("(assert (?l :list/title \"done\") (:invoke! ?command {:list ?l}))")?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("the member :list")),
-        "{refused:?}"
-    );
-    let refused = refusals("(assert (?l :list/title \"done\") (item:1 ?relation ?value))")?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("no claim is declared on item:1")),
-        "{refused:?}"
-    );
+fn it_refuses_a_relation_named_by_a_variable() -> Result<()> {
+    for text in [
+        "(assert (?t :grocery/note \"invoked\") (:invoke! ?command ?payload))",
+        "(assert (?l :list/title \"done\") (item:1 ?relation ?value))",
+    ] {
+        let refused = refusals(text)?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("names its relation by ?")),
+            "{text}: {refused:?}"
+        );
+    }
     Ok(())
 }
 
@@ -467,15 +454,16 @@ fn accepted_forms() -> Result<String> {
     Ok(kept)
 }
 
-/// The todo list run on its own data: its library rule makes a task of
-/// each invocation, `:todo/add` makes a todo of each task and puts it on
-/// the list, its queries answer, and its commands to mark a todo done
-/// and to rename one take effect.
+/// The todo list run on its own data: `:todo/add` makes a todo of each
+/// `:todo/create` invocation, under it, and puts it on the list, its
+/// queries answer, and its commands to mark a todo done and to rename
+/// one take effect (`tests/commands.rs` follows each invocation).
 #[dialog_common::test]
 async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
-    // The todos `:todo/add` derives from the two `:todo/create` tasks.
-    const MILK: &str = "id:DTwd3k36pqt9XwAC7XM8WZNvo14fyQki3AaRjFWNC7sy";
-    const PLUMBER: &str = "id:ENns2bqtxNFm3tRxsK9R5jix5QREXiXGr2n4z4uwMtEA";
+    // The todos `:todo/add` derives from the two `:todo/create`
+    // invocations.
+    const MILK: &str = "id:6wM1W765zQtP761uUVFkYJ9LUwGxkSkdz5niADDBMDto";
+    const PLUMBER: &str = "id:5NBEV6aFEcJ799inUENnAfP3e9NiXKNcJSN4tgEycjB7";
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook.submit(&accepted_forms()?).await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -486,8 +474,8 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?x))").await?,
         [
-            format!(r#"(app.todo {MILK} title: "Buy milk")"#),
             format!(r#"(app.todo {PLUMBER} title: "Call the plumber")"#),
+            format!(r#"(app.todo {MILK} title: "Buy milk")"#),
         ]
     );
     assert_eq!(
@@ -500,8 +488,8 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/open {:title ?x}))").await?,
         [
-            format!(r#"(todo/open {MILK} is: {{:title "Buy milk"}})"#),
             format!(r#"(todo/open {PLUMBER} is: {{:title "Call the plumber"}})"#),
+            format!(r#"(todo/open {MILK} is: {{:title "Buy milk"}})"#),
         ]
     );
     assert_eq!(
@@ -531,13 +519,13 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     );
     // Marking the milk done takes it off what is open.
     notebook
-        .submit(&format!("(:invoke! :todo/complete {{:todo {MILK}}})"))
+        .submit(&format!("(:todo/complete {{:todo {MILK}}})"))
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
         [
-            format!("(app.todo {MILK} status: :done)"),
             format!("(app.todo {PLUMBER} status: :todo)"),
+            format!("(app.todo {MILK} status: :done)"),
         ]
     );
     assert_eq!(
@@ -546,17 +534,17 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
             r#"(todo/open {PLUMBER} is: {{:title "Call the plumber"}})"#
         )]
     );
-    // Renaming goes through a task, as adding does.
+    // Renaming is made under its invocation, as adding is.
     notebook
         .submit(&format!(
-            r#"(:invoke! :todo/rename {{:todo {PLUMBER} :title "Call Mario"}})"#
+            r#"(:todo/rename {{:todo {PLUMBER} :title "Call Mario"}})"#
         ))
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?x))").await?,
         [
-            format!(r#"(app.todo {MILK} title: "Buy milk")"#),
             format!(r#"(app.todo {PLUMBER} title: "Call Mario")"#),
+            format!(r#"(app.todo {MILK} title: "Buy milk")"#),
         ]
     );
     Ok(())

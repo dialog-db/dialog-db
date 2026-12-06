@@ -25,8 +25,29 @@
 //!   `(option ?x)` reads a member that may be missing.
 //! - A keyed collection's entry is a relation of the collection's
 //!   domain at the key: `{:domain :app.list.item :name ?position}`.
-//! - A relation named by a variable on a named subject,
-//!   `(:invoke! ?name ?payload)`, is a fact whose `:the` is the variable.
+//! - A fact of a relation whose subject is derived, a command, is
+//!   written with no subject. Read, its subject is a hole, `:of _`, or
+//!   the variable a rule binds to work under the invocation, `(?task
+//!   :todo/create {…})`. Written, in a head or as data, it is a send: the
+//!   write, its subject a variable of its own, and in `:when` the
+//!   derivation of that entity from what the fact says
+//!   ([`super::claim::invocation`]):
+//!
+//!   ```clj
+//!   (:todo/create {:list list:home :title "Buy milk" :position "a"})
+//!   ; resolves to
+//!   (induce {:when   #{({:the :app.todo/create :list list:home
+//!                        :title "Buy milk" :position "a"} entity/from ?invocation)}
+//!            :assert #{(:control claim/many
+//!                        {:the :app.todo/create :of ?invocation
+//!                         :is {:list list:home :title "Buy milk" :position "a"}})}})
+//!   ```
+//!
+//!   A write of one under a subject it names is refused,
+//!   [`Error::Forged`], and a fact of a relation whose facts each have a
+//!   subject, written with none, [`Error::Subjectless`].
+//! - A relation is named by a keyword; one named by a variable is
+//!   refused.
 //! - Formulas and constraints are kept as they are written.
 //!
 //! A refusal says the part of the form as written it is about.
@@ -38,22 +59,20 @@ use crate::compile::ENGINE_FORMULAS;
 use crate::syntax::Syntax;
 use crate::written::Segment;
 
-use super::claim::{Claim, Field, Relations, Type};
+use super::claim::{Claim, Field, Relations, Subject, Type};
 use super::core::{Core, Kind, Member};
-use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
-use super::{Refusal, formula_parts, is_fact, keyword, member, option, typed};
+use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, The};
+use super::{Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed};
 
 /// A use of a short name: the name written, what it referred to, its
 /// arguments where it is a concept's, and the part of the core form it
 /// produced.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Use {
-    /// The name as written, `:grocery/toggle`, or the variable that
-    /// names it.
+    /// The name as written, `:grocery/toggle`.
     pub name: Syntax,
     /// What it referred to: `claim:` or `concept:` and the reference of
-    /// the form that declared it; every claim it ranges over, for a
-    /// variable.
+    /// the form that declared it.
     pub refers: Vec<String>,
     /// The set and the place in it of the part it produced: `[:when 0]`.
     pub produced: (String, usize),
@@ -139,6 +158,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         Kind::Deduce => Role::Conclude,
         Kind::Induce => Role::Write,
     };
+    let mut fresh = Fresh::of(core);
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),
         ("retract", &core.retract, &mut primitive.retract),
@@ -157,13 +177,88 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                     )),
                 ));
             }
-            let (fact, mut used) = fact(member, relations, role)?;
+            let (fact, mut used, derived) = write(member, relations, role, &mut fresh)?;
             used.produced = (set.into(), at);
             uses.push(used);
             into.push(fact);
+            // A send: its entity is derived where its premises are.
+            primitive.when.extend(derived);
         }
     }
     Ok(Resolved { primitive, uses })
+}
+
+/// The names of the variables a send's entity is derived into, each
+/// one no member of the form uses: `?invocation`, `?invocation-2`, …
+struct Fresh {
+    used: std::collections::BTreeSet<String>,
+}
+
+impl Fresh {
+    fn of(core: &Core) -> Self {
+        fn collect(tree: &Syntax, into: &mut std::collections::BTreeSet<String>) {
+            match tree {
+                Syntax::Variable(name) => {
+                    into.insert(name.clone());
+                }
+                Syntax::Application(operator, operand) => {
+                    collect(operator, into);
+                    operand.items.iter().for_each(|item| collect(item, into));
+                    operand.terms.values().for_each(|term| collect(term, into));
+                }
+                Syntax::Tuple(items) => items.iter().for_each(|item| collect(item, into)),
+                Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+                    collect(key, into);
+                    collect(value, into);
+                }),
+                _ => {}
+            }
+        }
+        let mut used = std::collections::BTreeSet::new();
+        for member in core
+            .when
+            .iter()
+            .chain(&core.unless)
+            .chain(&core.assert)
+            .chain(&core.retract)
+        {
+            collect(&member.form, &mut used);
+        }
+        Fresh { used }
+    }
+
+    fn next(&mut self) -> Syntax {
+        let name = (1..)
+            .map(|at| match at {
+                1 => "invocation".to_string(),
+                at => format!("invocation-{at}"),
+            })
+            .find(|name| !self.used.contains(name))
+            .unwrap_or_default();
+        self.used.insert(name.clone());
+        Syntax::Variable(name)
+    }
+}
+
+/// The fact `member` writes or concludes, its use, and, where it is a
+/// send, a fact with no subject of a relation whose subject is derived,
+/// the derivation of its entity.
+fn write(
+    member: &Member,
+    relations: &Relations,
+    role: Role,
+    fresh: &mut Fresh,
+) -> Result<(Fact, Use, Option<Premise>), Refusal> {
+    let (mut fact, used, claim) = resolved(member, relations, role)?;
+    if claim.subject != Subject::Derived || fact.of != Syntax::Blank {
+        return Ok((fact, used, None));
+    }
+    let entity = fresh.next();
+    let value = fact_parts(&member.form).map_or(Syntax::Blank, |(_, _, value)| value);
+    let derived = super::claim::invocation(&claim, &value, &entity)
+        .map_err(|error| (member.written(&[]), error))?;
+    fact.of = entity;
+    Ok((fact, used, Some(derived)))
 }
 
 /// The primitive fact `member` already is, where it is one.
@@ -239,38 +334,54 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
     }
 }
 
-/// The parts of a fact of one relation: its subject, its relation and
-/// its value.
-fn parts(form: &Syntax) -> Option<(&Syntax, &Syntax, &Syntax)> {
-    match form {
-        Syntax::Application(subject, operand) => match operand.items.as_slice() {
-            [relation, value] => Some((subject, relation, value)),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// The fact `member`, a fact of one relation in short names, resolves
-/// to as `role`, and its use.
+/// to as `role`, and its use. A fact written with no subject has the
+/// subject `_`: a read of any invocation, or, written, the entity
+/// [`write`] derives.
 pub(crate) fn fact(
     member: &Member,
     relations: &Relations,
     role: Role,
 ) -> Result<(Fact, Use), Refusal> {
+    resolved(member, relations, role).map(|(fact, used, _)| (fact, used))
+}
+
+/// [`fact`], and the claim it resolved through.
+fn resolved(
+    member: &Member,
+    relations: &Relations,
+    role: Role,
+) -> Result<(Fact, Use, Claim), Refusal> {
     let form = &member.form;
-    let Some((subject, relation, value)) = parts(form) else {
+    let Some((subject, relation, value)) = fact_parts(form) else {
         return Err((
             member.written(&[]),
             Error::Refused(format!("{form} is no fact of one relation")),
         ));
     };
+    let value = &value;
+    // Where the relation and the value are written: a fact with no
+    // subject is its relation applied to its value, or to the fields of
+    // its record.
+    let (relation_at, value_at) = match (subject, form.operand()) {
+        (Some(_), _) => (vec![Segment::Item(0)], vec![Segment::Item(1)]),
+        (None, Some(operand)) if operand.terms.is_empty() => {
+            (vec![Segment::Operator], vec![Segment::Item(0)])
+        }
+        (None, _) => (vec![Segment::Operator], Vec::new()),
+    };
     if let Syntax::Variable(name) = relation {
-        return ranging(member, relations, role, subject, name, value);
+        return Err((
+            member.written(&relation_at),
+            Error::Refused(format!(
+                "{form} names its relation by ?{name}: a relation is named by a keyword, \
+                 `:todo/title`"
+            )),
+        ));
     }
     let Some(name) = relation.as_label() else {
         return Err((
-            member.written(&[Segment::Item(0)]),
+            member.written(&relation_at),
             Error::Refused(format!(
                 "{form} names the relation {relation}: it is a keyword"
             )),
@@ -278,7 +389,7 @@ pub(crate) fn fact(
     };
     if relations.query(name).is_some() {
         return Err((
-            member.written(&[Segment::Item(0)]),
+            member.written(&relation_at),
             match role {
                 Role::Read => Error::Unsupported(format!(
                     "{form} reads `:{name}`, a query: a query is asked in a `select` or read in \
@@ -293,16 +404,16 @@ pub(crate) fn fact(
         ));
     }
     let claim = relations
-        .fitting(name, subject, value)
+        .fitting(name, subject, value, role != Role::Read)
         .map_err(|(part, error)| {
-            let inside = match part {
-                Some(0) => vec![Segment::Operator],
-                Some(_) => vec![Segment::Item(1)],
-                None => vec![Segment::Item(0)],
+            let inside = match (part, subject) {
+                (Some(0), Some(_)) => vec![Segment::Operator],
+                (Some(_), _) => value_at.clone(),
+                _ => relation_at.clone(),
             };
             (member.written(&inside), error)
         })?;
-    let at_value = || member.written(&[Segment::Item(1)]);
+    let at_value = || member.written(&value_at);
     if role != Role::Read {
         written(form, name, value, claim).map_err(|error| (at_value(), error))?;
     }
@@ -369,7 +480,7 @@ pub(crate) fn fact(
         layer,
         selector: claim.selector(),
         the,
-        of: subject.clone(),
+        of: subject.cloned().unwrap_or(Syntax::Blank),
         is,
         deduced: None,
     };
@@ -379,7 +490,7 @@ pub(crate) fn fact(
         produced: (String::new(), 0),
         args: claim.concept.then(|| value.clone()),
     };
-    Ok((fact, used))
+    Ok((fact, used, claim.clone()))
 }
 
 /// What a write of `claim` must give: a record names every member not
@@ -399,78 +510,6 @@ fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(
         )));
     }
     Ok(())
-}
-
-/// A fact whose relation is the variable `name`, on a named subject:
-/// it reads every claim on the subject, and is held to what each says.
-fn ranging(
-    member: &Member,
-    relations: &Relations,
-    role: Role,
-    subject: &Syntax,
-    name: &str,
-    value: &Syntax,
-) -> Result<(Fact, Use), Refusal> {
-    let form = &member.form;
-    if role != Role::Read {
-        return Err((
-            member.written(&[Segment::Item(0)]),
-            Error::Unsupported(format!(
-                "{form} writes a relation named by a variable: what it writes is not one \
-                 relation"
-            )),
-        ));
-    }
-    let claims = match subject {
-        Syntax::Constant(Value::Entity(_)) => relations.on(subject),
-        _ => Vec::new(),
-    };
-    if claims.is_empty() {
-        return Err((
-            member.written(&[Segment::Item(0)]),
-            Error::Refused(format!(
-                "{form} names its relation by ?{name}, and no claim is declared on {subject}: a \
-                 relation named by a variable ranges over the claims on its subject"
-            )),
-        ));
-    }
-    for claim in &claims {
-        if let Some(why) = claim.value.misfit(value) {
-            return Err((
-                member.written(&[Segment::Item(1)]),
-                Error::Refused(format!("{form}, as `:{}`, gives {why}", claim.name)),
-            ));
-        }
-    }
-    let one = |of: &dyn Fn(&Claim) -> Syntax| {
-        let first = of(claims[0]);
-        claims
-            .iter()
-            .all(|claim| of(claim) == first)
-            .then_some(first)
-    };
-    let layer = one(&|claim: &Claim| claim.layer.as_deref().map_or(Syntax::Blank, keyword))
-        .unwrap_or(Syntax::Blank);
-    let selector = match one(&|claim: &Claim| Syntax::Reference(claim.selector().name().into())) {
-        Some(Syntax::Reference(name)) => Selector::of(&name).unwrap_or(Selector::Many),
-        _ => Selector::Many,
-    };
-    Ok((
-        Fact {
-            layer,
-            selector,
-            the: The::Variable(name.to_string()),
-            of: subject.clone(),
-            is: value.clone(),
-            deduced: None,
-        },
-        Use {
-            name: Syntax::Variable(name.to_string()),
-            refers: claims.iter().map(|claim| claim.refers()).collect(),
-            produced: (String::new(), 0),
-            args: None,
-        },
-    ))
 }
 
 /// `value` typed as a value of `kind` is, where `role` reads it: a
@@ -575,7 +614,7 @@ fn typed_members(head: &Syntax, when: &[Premise]) -> Vec<(String, Field)> {
             }
         }
     }
-    let Some((_, _, Syntax::Map(entries))) = parts(head) else {
+    let Some((_, _, Syntax::Map(entries))) = fact_parts(head) else {
         return Vec::new();
     };
     entries
@@ -633,18 +672,7 @@ pub(crate) fn body(
     member: &Member,
     relations: &Relations,
 ) -> Result<Result<Fact, Option<String>>, Refusal> {
-    if let Some((_, Syntax::Variable(_), _)) = parts(&member.form) {
-        return Err((
-            member.written(&[Segment::Item(0)]),
-            Error::Unsupported(format!(
-                "{} names its relation by a variable: a relation named by a variable is read \
-                 only as a premise of a rule on a named subject, `(:invoke! ?name ?payload)`, \
-                 where it ranges over the claims on it",
-                member.form
-            )),
-        ));
-    }
-    if let Some((_, relation, _)) = parts(&member.form)
+    if let Some((_, relation, _)) = fact_parts(&member.form)
         && let Some(name) = relation.as_label()
         && relations.query(name).is_some()
     {
