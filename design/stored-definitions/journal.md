@@ -779,3 +779,39 @@ beside `notation/read` and `notation/analyze`, which main has.
 (`resolver.rs:13`), and a name moves; `definition/resolve` and
 `definition/shown` were given a revision to read at, so a caller names
 one. Whether that is the right way to let a relation read names.
+
+## 2026-12-06, Building: the go-ahead
+
+**Decided by the maintainer.**
+- A formula with one input takes it bare: `(?done boolean/not
+  ?flipped)`.
+- The example is a toggle; Bob writes the short form and the chapter
+  shows what it expands to; the view's head binds a variable for its
+  markup and its markup holds the handler that invokes the command.
+- The relations over text and forms are `syntax/read`,
+  `syntax/analyze` and so on, after Racket; the cell is `form`; the
+  columns are `start-column` and `end-column`. What reading gives is
+  the form itself, quoted, with the comment as `:description`; a
+  structured description, if wanted, is the analyzer's.
+- No `:deduced` on a read unless its author asks ("Makes no sense why
+  does it need to be deduced?"). The default from the claim is
+  withdrawn; the field stays.
+- The chapter shows the plan, not what comes out today.
+- "Please go ahead with an implementation", and, going to sleep: "my
+  hope is most of this can be implemented overnight so we can start
+  using it to port things over".
+
+**Read as.** The design of the chapter, built in the order of
+[`plan.md`](plan.md). Phase: Building.
+
+**How the night is run.** Two lines of work, each one worker at a
+time: the engine against `main` from step 1, the notation against the
+notation branch from step 9. Each step a draft pull request stacked on
+the one before; nothing merged into `main`; no baseline, tolerance or
+gate touched. A step whose criterion fails stops its line.
+
+**Written.** The chapter at `c155b5b9` on `docs/guide-definitions-v2`,
+pushed. It exposed: a handler is a fact inside a value, which no
+pattern or value kind can hold; a view's own name is not a use;
+canonicalizing needs the expanded form for the source map's order and
+description.
