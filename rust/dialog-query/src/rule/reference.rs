@@ -155,11 +155,6 @@ pub(crate) fn writes_rule(kind: &str, writes: &Writes, premises: &[Premise]) -> 
     Some(RULE.map(entries))
 }
 
-/// The reference of a write, for whatever orders writes by it.
-pub(crate) fn write(write: &Write) -> Option<Reference> {
-    write_reference(write)
-}
-
 /// A write: its attribute keyed as a field is, with the layer it lands
 /// in, and its terms.
 fn write_reference(write: &Write) -> Option<Reference> {
@@ -1105,7 +1100,7 @@ mod tests {
     fn it_keeps_the_identity_of_a_rule_that_names_no_layer() {
         assert_eq!(
             toggle(None).this().to_string(),
-            "rule:GpXRy1jdvdXSUVnVPChvN3DNkpQD1Sny7eGCmCerzDc"
+            "rule:BVfbHob6udwR3jSSjAEQr2qXG8NitdXrgfFBmTzqbbo"
         );
     }
 

@@ -401,9 +401,15 @@ pub(crate) fn canonicalize_writes(
         };
         atoms.push(Atom { shape, slots });
     }
+    let attributes: Vec<Vec<u8>> = plain
+        .iter()
+        .map(|(_, write)| attribute_key(write))
+        .collect::<Result<_, TypeError>>()?;
     let holed_writes = plain.map_terms(|term| rename_term(term, &holes));
-    for ((polarity, write), (_, holed)) in plain.iter().zip(holed_writes.iter()) {
-        let shape = write_key(polarity, holed)?;
+    for (((polarity, write), (_, holed)), attribute) in
+        plain.iter().zip(holed_writes.iter()).zip(&attributes)
+    {
+        let shape = write_key(polarity, attribute, holed)?;
         let mut terms: Vec<(String, Term<Any>)> = vec![
             ("of".to_string(), write.of.clone()),
             ("is".to_string(), write.is.clone()),
@@ -421,7 +427,7 @@ pub(crate) fn canonicalize_writes(
     }
 
     let spell = |names: &Rename| -> Result<(Vec<u8>, Identity), TypeError> {
-        spell_writes(&plain, premises, names)
+        spell_writes(&plain, &attributes, premises, names)
     };
     // Every variable is labelled alike, a head's entities among them. The
     // one entity a head of one subject is about (a concept's head) is the
@@ -513,26 +519,57 @@ fn premise_key(premise: &Premise) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// A write's key under the labelling: its polarity and its encoding, or
-/// its reference when it holds a number constant, as a premise's key.
-fn write_key(polarity: Polarity, write: &Write) -> Result<Vec<u8>, TypeError> {
-    let holds_number = [Some(&write.of), Some(&write.is), write.key.as_ref()]
-        .into_iter()
-        .flatten()
-        .any(numeric);
-    let (tag, tail) = if holds_number {
-        let reference = reference::write(write).ok_or_else(|| TypeError::TypeInference {
-            reason: format!("a write of {} with no wire form", write.the()),
-        })?;
-        (1u8, reference.as_bytes().to_vec())
-    } else {
-        (0u8, encode(write)?)
-    };
-    let name = polarity_name(polarity).as_bytes();
-    let mut bytes = Vec::with_capacity(name.len() + 1 + tail.len());
-    bytes.extend_from_slice(name);
-    bytes.push(tag);
-    bytes.extend_from_slice(&tail);
+/// The part of a write's key its attribute gives: the attribute's
+/// encoding, the same under every naming, so taken once per write.
+fn attribute_key(write: &Write) -> Result<Vec<u8>, TypeError> {
+    // A variable layer is a slot of the write, keyed with its terms.
+    match write.layer() {
+        Some(Term::Variable { .. }) => encode(&write.attribute.clone().in_layer(Term::var(HOLE))),
+        _ => encode(&write.attribute),
+    }
+}
+
+/// A write's key under the labelling: its polarity, its attribute's key
+/// ([`attribute_key`]), whether it is optional, and each of its terms (a
+/// variable by its name, a constant by its encoding, a number by its
+/// reference, as a premise's key holds it by value). Each part is
+/// prefixed by its length, so no two writes share a key.
+fn write_key(polarity: Polarity, attribute: &[u8], write: &Write) -> Result<Vec<u8>, TypeError> {
+    fn part(bytes: &mut Vec<u8>, part: &[u8]) {
+        bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(part);
+    }
+    fn term(bytes: &mut Vec<u8>, term: Option<&Term<Any>>) -> Result<(), TypeError> {
+        match term {
+            None => bytes.push(0),
+            Some(Term::Variable { name: None, .. }) => bytes.push(1),
+            Some(Term::Variable {
+                name: Some(name), ..
+            }) => {
+                bytes.push(2);
+                part(bytes, name.as_bytes());
+            }
+            Some(constant @ Term::Constant(value)) if numeric(constant) => {
+                bytes.push(3);
+                part(bytes, value.reference().as_bytes());
+            }
+            Some(Term::Constant(value)) => {
+                bytes.push(4);
+                part(bytes, &encode(value)?);
+            }
+        }
+        Ok(())
+    }
+    let mut bytes = Vec::with_capacity(attribute.len() + 64);
+    part(&mut bytes, polarity_name(polarity).as_bytes());
+    part(&mut bytes, attribute);
+    bytes.push(u8::from(write.optional));
+    for slot in [Some(&write.of), Some(&write.is), write.key.as_ref()] {
+        term(&mut bytes, slot)?;
+    }
+    if let Some(layer @ Term::Variable { .. }) = write.layer() {
+        term(&mut bytes, Some(&Term::<Any>::from(layer.clone())))?;
+    }
     Ok(bytes)
 }
 
@@ -549,21 +586,29 @@ pub(crate) fn polarity_name(polarity: Polarity) -> &'static str {
 /// the whole encoded for comparison.
 fn spell_writes(
     writes: &Writes,
+    attributes: &[Vec<u8>],
     premises: &[Premise],
     names: &Rename,
 ) -> Result<(Vec<u8>, Identity), TypeError> {
     let renamed = writes.map_terms(|term| rename_term(term, names));
-    let sorted = |list: &[Write]| -> Result<Vec<(Vec<u8>, Write)>, TypeError> {
+    // `attributes` holds the retractions' keys first, as `Writes::iter`
+    // lists them.
+    let (retracted, asserted) = attributes.split_at(writes.retract.len());
+    let sorted = |polarity: Polarity,
+                  list: Vec<Write>,
+                  attributes: &[Vec<u8>]|
+     -> Result<Vec<(Vec<u8>, Write)>, TypeError> {
         let mut keyed: Vec<(Vec<u8>, Write)> = list
-            .iter()
-            .map(|write| Ok((write_key(Polarity::Assert, write)?, write.clone())))
+            .into_iter()
+            .zip(attributes)
+            .map(|(write, attribute)| Ok((write_key(polarity, attribute, &write)?, write)))
             .collect::<Result<_, TypeError>>()?;
         keyed.sort_by(|a, b| a.0.cmp(&b.0));
         keyed.dedup_by(|a, b| a.0 == b.0);
         Ok(keyed)
     };
-    let assert = sorted(&renamed.assert)?;
-    let retract = sorted(&renamed.retract)?;
+    let assert = sorted(Polarity::Assert, renamed.assert, asserted)?;
+    let retract = sorted(Polarity::Retract, renamed.retract, retracted)?;
     let renamed_premises = rename_premises(premises, names)?;
     let mut keyed: Vec<(Vec<u8>, Premise)> = Vec::with_capacity(renamed_premises.len());
     for premise in renamed_premises {
@@ -1601,11 +1646,11 @@ mod tests {
         let cases = [
             (
                 listed_beside_dotted("out", "y", "y"),
-                "rule:2HxY6xaB7XtsKo3aNQQNG1LoETAYScPwQmsQxc4aTUJ4",
+                "rule:9b5D3LYBstkiLjdP2igFGwMyJLEL5z8Zi2c4irGFZ54e",
             ),
             (
                 listed_beside_dotted("y", "out", "y"),
-                "rule:HRGvchR18772HLK6yU5tf62sAL2nFLvF92NCo2Nfc75j",
+                "rule:9GpUXLtp6TNdcbKfECw2FuuXGCJ9fP9PYbW8VxXcanmV",
             ),
             (
                 listed_beside_dotted("out", "y", "out"),

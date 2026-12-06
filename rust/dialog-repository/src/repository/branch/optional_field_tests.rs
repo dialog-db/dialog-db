@@ -582,7 +582,7 @@ fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does()
         (
             "optional_bound_again",
             bound_again()?.this(),
-            "rule:5V2zM99BSqTu5Ub951JR4JKaeG8hbyVgwAuHG9KWx6Gt",
+            "rule:4HspZESHZNr4hSQrUyTvjMy667DNTwyFxErUjea4DeJA",
         ),
         (
             "optional_bound_once_induced",

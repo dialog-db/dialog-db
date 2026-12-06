@@ -548,7 +548,7 @@ fn every_fixture_body_decodes_to_the_rule_it_did() {
             ("main-f8f2655 text-into-integer".to_string(), None),
             (
                 "v0.5.0-optional optional_bound_again".to_string(),
-                rule("rule:5V2zM99BSqTu5Ub951JR4JKaeG8hbyVgwAuHG9KWx6Gt")
+                rule("rule:4HspZESHZNr4hSQrUyTvjMy667DNTwyFxErUjea4DeJA")
             ),
             (
                 "v0.5.0-optional optional_bound_once".to_string(),
