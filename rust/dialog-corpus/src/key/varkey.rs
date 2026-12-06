@@ -902,6 +902,62 @@ pub fn parse_key_ref(bytes: &[u8]) -> Option<KeyRef<'_>> {
     parse_key_layout(bytes).map(|layout| layout.view(bytes))
 }
 
+/// Why the stored key `bytes`, which [`parse_key_layout`] does not read,
+/// cannot be read: the value type its type byte names when that byte is
+/// one this release keys no value under, or that it does not parse.
+///
+/// Only a key that failed to parse is passed here, so it costs nothing on
+/// a read of keys that parse. Both kinds of key are passed over alike: a
+/// key this release cannot parse may be one a newer release frames
+/// differently, and this release cannot tell that from a malformed one.
+#[cold]
+#[inline(never)]
+pub fn unparsed(bytes: &[u8]) -> String {
+    match unknown_value_type(bytes) {
+        Some(type_byte) => {
+            format!("a stored key's value type {type_byte} is one this release does not know")
+        }
+        None => "a stored key does not parse".to_string(),
+    }
+}
+
+/// The type byte of `bytes`'s value slot, when the components ahead of it
+/// read and it is a byte this release keys no value under.
+fn unknown_value_type(bytes: &[u8]) -> Option<u8> {
+    let skip = |at: usize| -> Option<usize> {
+        let (_, rest) = decode_bytes_cow(bytes.get(at..)?)?;
+        Some(bytes.len() - rest.len())
+    };
+    let at = match *bytes.first()? {
+        VALUE_KEY_TAG => 1,
+        BLOB_KEY_TAG => return None,
+        HISTORY_KEY_TAG | COVERAGE_KEY_TAG => skip(skip(1 + VERSION_LENGTH)?)?,
+        _ => skip(skip(1)?)?,
+    };
+    let type_byte = *bytes.get(at)?;
+    let keyed = type_byte <= u8::from(ValueDataType::Number)
+        || type_byte == u8::from(ValueDataType::Composite);
+    (!keyed).then_some(type_byte)
+}
+
+/// The entity and attribute bytes of a history or coverage record's key,
+/// borrowed from the key unless an escape had to be resolved.
+pub type RecordCell<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
+
+/// The entity and attribute bytes of a history or coverage `key`, which
+/// lead it after its version: the cell the record speaks about, read
+/// without its value slot, so a record of a value type this release does
+/// not know still names its cell. `None` for a key of another region, or
+/// one whose entity or attribute does not read.
+pub fn record_cell(key: &[u8]) -> Option<RecordCell<'_>> {
+    if !matches!(key.first(), Some(&HISTORY_KEY_TAG | &COVERAGE_KEY_TAG)) {
+        return None;
+    }
+    let (entity, rest) = decode_bytes_cow(key.get(1 + VERSION_LENGTH..)?)?;
+    let (attribute, _) = decode_bytes_cow(rest)?;
+    Some((entity, attribute))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(unexpected_cfgs)]

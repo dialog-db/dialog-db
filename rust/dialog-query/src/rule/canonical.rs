@@ -520,16 +520,40 @@ fn refine(
 /// key once, as a rule's atoms have, this is the slots' order, and a
 /// rule's labelling is as it was.
 fn neighbours(atom: &Atom, colours: &BTreeMap<String, Vec<u8>>) -> Vec<Vec<u8>> {
+    let colour = |key: &str, other: &String| {
+        let colour = colours.get(other).map_or(other.as_bytes(), Vec::as_slice);
+        hash(&[key.as_bytes(), colour])
+    };
+    // Slots are in key order, so the slots of one key stand together:
+    // the colours are made in place, one exact allocation, and each
+    // key's run is put in its colours' order. With every key once
+    // nothing moves.
+    if atom.slots.is_sorted_by(|a, b| a.0 <= b.0) {
+        let mut neighbours: Vec<Vec<u8>> = atom
+            .slots
+            .iter()
+            .map(|(key, other)| colour(key, other))
+            .collect();
+        let mut start = 0;
+        for run in atom.slots.chunk_by(|a, b| a.0 == b.0) {
+            let end = start + run.len();
+            if run.len() > 1 {
+                neighbours[start..end].sort_unstable();
+            }
+            start = end;
+        }
+        return neighbours;
+    }
+    // Atoms given out of key order are put in it first.
     let mut neighbours: Vec<(&str, Vec<u8>)> = atom
         .slots
         .iter()
-        .map(|(key, other)| {
-            let colour = colours.get(other).map_or(other.as_bytes(), Vec::as_slice);
-            (key.as_str(), hash(&[key.as_bytes(), colour]))
-        })
+        .map(|(key, other)| (key.as_str(), colour(key, other)))
         .collect();
     neighbours.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
-    neighbours.into_iter().map(|(_, colour)| colour).collect()
+    let mut ordered = Vec::with_capacity(neighbours.len());
+    ordered.extend(neighbours.into_iter().map(|(_, colour)| colour));
+    ordered
 }
 
 fn count(colours: &BTreeMap<String, Vec<u8>>) -> usize {
