@@ -1533,6 +1533,41 @@ fn shape(
     walk(form, name, open)
 }
 
+/// Dialog-DB's formulas a rule may name, each with its inputs: the
+/// cells it reads, its value being `is`. A formula of one input takes it
+/// as the part with no parameter name.
+pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 18] = [
+    ("math/sum", &["of", "with"]),
+    ("math/difference", &["of", "subtract"]),
+    ("math/product", &["of", "times"]),
+    ("math/quotient", &["of", "by"]),
+    ("math/modulo", &["of", "by"]),
+    ("math/floor", &["of"]),
+    ("math/round", &["of"]),
+    ("math/truncate", &["of"]),
+    ("text/concatenate", &["first", "second"]),
+    ("text/length", &["of"]),
+    ("text/upper-case", &["of"]),
+    ("text/lower-case", &["of"]),
+    ("text/like", &["text", "pattern"]),
+    ("text/from", &["value"]),
+    ("boolean/and", &["left", "right"]),
+    ("boolean/or", &["left", "right"]),
+    ("boolean/not", &["value"]),
+    ("float/parse", &["text"]),
+];
+
+/// Whether a struct holds a variable, which a rule binds: a struct with
+/// none is a value.
+fn has_variable(form: &Syntax) -> bool {
+    if form.applies() == Some(QUOTE) {
+        return false;
+    }
+    let mut held = Vec::new();
+    form.variables(&mut held);
+    !held.is_empty()
+}
+
 /// A constant as Dialog-DB reads it. `None` for what is not a constant.
 fn constant(term: &Term, kind: Option<&str>) -> Result<Option<Json>, Error> {
     Ok(Some(match term {
@@ -1880,6 +1915,10 @@ struct Scope {
     /// The records a head builds, each from what its premises bind, under
     /// the field it concludes.
     built: Vec<(String, Pattern)>,
+    /// Whether the head writes, `assert!` or `retract!`: a record it
+    /// holds is built from what the premises bind. A head that derives
+    /// builds none, as Dialog-DB's deductive rule does not.
+    writes: bool,
     /// Whether what is compiled is a report, which may ask a formula
     /// whose code is the notation's: anything else is a rule, which may
     /// not.
@@ -2184,9 +2223,74 @@ impl Scope {
                 let of = self.term(subject()?, Some(kind))?;
                 Ok(json!({ "assert": "type", "where": { "of": of, "is": type_uri(kind) } }))
             }
+            // One of Dialog-DB's own formulas, by its name: its parts
+            // are its cells, the one written without a parameter name
+            // its one input, and `is:` its value.
+            engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => {
+                let inputs = ENGINE_FORMULAS
+                    .iter()
+                    .find_map(|(known, inputs)| (*known == engine).then_some(*inputs))
+                    .unwrap_or_default();
+                let mut cells = Map::new();
+                if let Some(subject) = &formula.subject {
+                    // `of:` is read as the part with no parameter name,
+                    // as a line's is.
+                    let input = match inputs {
+                        [input] => Some(*input),
+                        _ => inputs.iter().find(|input| **input == "of").copied(),
+                    };
+                    let Some(input) = input else {
+                        return Err(Error::Refused(format!(
+                            "({name} …) takes {}: give them as a record, `{{{}}}`",
+                            inputs.join(", "),
+                            inputs
+                                .iter()
+                                .map(|input| format!(":{input} ?{input}"))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        )));
+                    };
+                    cells.insert(input.to_string(), self.term(subject, None)?);
+                }
+                for (label, term) in &formula.labelled {
+                    if label == "is" {
+                        continue;
+                    }
+                    if !inputs.contains(&label.as_str()) {
+                        return Err(Error::Refused(format!(
+                            "({name} …) has no input `{label}`: it takes {}",
+                            inputs.join(", ")
+                        )));
+                    }
+                    cells.insert(label.clone(), self.term(term, None)?);
+                }
+                if let Some(missing) = inputs.iter().find(|input| !cells.contains_key(**input)) {
+                    return Err(Error::Refused(format!(
+                        "({name} …) is given no `{missing}`: it takes {}",
+                        inputs.join(", ")
+                    )));
+                }
+                let is = match (&result, formula.at("is")) {
+                    (Some(_), Some(_)) => {
+                        return Err(Error::Refused(format!(
+                            "({name} …) stands for its value and says `is:` as well"
+                        )));
+                    }
+                    (Some(result), None) => result.clone(),
+                    (None, Some(is)) => self.term(is, None)?,
+                    (None, None) => return Err(missing("`is:` part")),
+                };
+                cells.insert("is".into(), is);
+                Ok(json!({ "assert": engine, "where": cells }))
+            }
             _ => Err(Error::Unsupported(format!(
                 "the formula {name}: this proof of concept knows + - * / < <= > >= == != \
-                 :value, dialog/position and the types"
+                 :value, dialog/position, the types and Dialog-DB's formulas by name, {}",
+                ENGINE_FORMULAS
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .collect::<Vec<_>>()
+                    .join(" ")
             ))),
         }
     }
@@ -2326,8 +2430,12 @@ impl Scope {
                     )));
                 }
                 // A record the head concludes is built of what the
-                // premises bind: the field is that record.
-                Term::Struct(form) if read.domain.starts_with(REPORTED) => {
+                // premises bind: the field is that record. So is one a
+                // rule writes, the record of a relation a `claim`
+                // declares as a record.
+                Term::Struct(form)
+                    if read.domain.starts_with(REPORTED) || (self.writes && has_variable(form)) =>
+                {
                     let pattern = shape(form, false, &mut |name| match name {
                         Some(name) => Variable::var(self.name(name)),
                         None => Variable::blank(),
@@ -2518,7 +2626,10 @@ fn retracted(mut rule: Rule, form: &Syntax) -> Result<Vec<Rule>, Error> {
 fn concluding(rule: &Rule, read: &Read, head: &str) -> Result<(Json, Vec<Proposition>), Error> {
     whole(read, &rule.bound())?;
     let fields: Vec<&Field> = read.fields.iter().collect();
-    let mut scope = Scope::default();
+    let mut scope = Scope {
+        writes: head != "deduce",
+        ..Scope::default()
+    };
     scope.adopt(read, &fields);
     scope.body(rule)?;
     let concept = scope.head(read, &fields)?;

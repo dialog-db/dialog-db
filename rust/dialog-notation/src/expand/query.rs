@@ -115,6 +115,15 @@ fn variables<'a>(trees: impl IntoIterator<Item = &'a Syntax>) -> Vec<String> {
     let mut all = Vec::new();
     for tree in trees {
         tree.variables(&mut all);
+        // A line over a collection binds the key its name leaves a
+        // variable: `(xyz.nb/?k of: ?n is: ?b by: :name)` binds `?k`.
+        if let Syntax::Application(operator, _) = tree
+            && let Syntax::Reference(name) = &**operator
+            && let Some((_, key)) = name.split_once("/?")
+            && !key.is_empty()
+        {
+            all.push(key.to_string());
+        }
     }
     let mut seen = BTreeSet::new();
     all.retain(|name| seen.insert(name.clone()));

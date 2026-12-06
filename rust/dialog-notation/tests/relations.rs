@@ -92,7 +92,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
             .submit("(select (?i :grocery/card {:title ?t}))")
             .await?
             .0,
-        [r#"(demo.grocery.card item:1 title: "Milk")"#]
+        [r#"(demo.grocery item:1 card: {:title "Milk"})"#]
     );
     notebook
         .submit("(:invoke! :grocery/pick {:item item:1})")
@@ -136,7 +136,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_the_older_one() -> Result<()> {
     let older_induce =
         "(rule (assert (demo.grocery/done of: ?item is: true as: :boolean cardinality: :one))
-       (demo.grocery.pick/item of: :invoke! is: ?item as: :entity in: :control cardinality: :many)
+       (demo.grocery/pick of: :invoke! is: {:item ?item} in: :control cardinality: :many)
        (demo.grocery/name of: ?item is: ?name as: :text cardinality: :one))";
     let agreed_rule = "(rule (assert (?item :grocery/done true))
        (:invoke! :grocery/pick {:item ?item})
@@ -234,9 +234,9 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("named by a variable")),
         "{refused:?}"
     );
-    let refused = refusals("(select (?i :grocery/card ?whole))")?;
+    let refused = refusals("(select (?i :grocery/card {:title ?t :note (option ?n)}))")?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("bound whole")),
+        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("no spelling in a pattern yet")),
         "{refused:?}"
     );
     let refused = refusals(
@@ -308,33 +308,31 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
     assert_eq!(
         table,
         [
-            // `(claim (entity :perform! {keyword any}) …)`: a keyed
-            // collection's type, which the reader refuses as a struct.
-            (10, "read"),
-            (14, "accepted"),             // claim :command/status
-            (19, "undeclared :perform!"), // the library's :command/perform
-            (26, "accepted"),             // claim :route/path
-            (33, "accepted"),             // claim :todo/title
-            (37, "accepted"),             // claim :todo/status
-            (41, "accepted"),             // claim :todo/due
-            (45, "accepted"),             // claim :todo/tag
-            (50, "read"),                 // claim :list/item {text entity}
-            (54, "accepted"),             // claim :list/name
-            (62, "unsupported"),          // query :todo/card
-            (69, "unsupported"),          // query :todo/open
-            (73, "unsupported"),          // query :list/entry
-            (78, "unsupported"),          // query :list/remaining
-            (87, "accepted"),             // claim :todo/create on :invoke!
-            (94, "unknown"),              // assert* :todo/add
-            (103, "accepted"),            // claim :todo/complete
-            (107, "accepted"),            // assert :todo/mark-done, a rule
-            (113, "accepted"),            // claim :todo/rename
-            (117, "unknown"),             // assert* :todo/retitle
-            (127, "unsupported"),         // query :list/page
-            (140, "unsupported"),         // query :todo/page
-            (153, "accepted"),            // list:home's name
-            (155, "accepted"),            // invoke :todo/create
-            (156, "accepted"),            // invoke :todo/create
+            (10, "accepted"),                // claim :perform! {keyword any}
+            (14, "accepted"),                // claim :command/status
+            (19, "accepted"), // the library's :command/perform, a rule a claim on :invoke!
+            (26, "accepted"), // claim :route/path
+            (33, "accepted"), // claim :todo/title
+            (37, "accepted"), // claim :todo/status
+            (41, "accepted"), // claim :todo/due
+            (45, "accepted"), // claim :todo/tag
+            (50, "accepted"), // claim :list/item {text entity}
+            (54, "accepted"), // claim :list/name
+            (62, "accepted"), // query :todo/card (its answer the engine refuses)
+            (69, "accepted"), // query :todo/open
+            (73, "accepted"), // query :list/entry
+            (78, "unsupported"), // query :list/remaining: (?count count ?todo)
+            (87, "accepted"), // claim :todo/create on :invoke!
+            (94, "accepted"), // assert* :todo/add
+            (103, "accepted"), // claim :todo/complete
+            (107, "accepted"), // assert :todo/mark-done, a rule
+            (113, "accepted"), // claim :todo/rename
+            (117, "accepted"), // assert* :todo/retitle
+            (127, "undeclared :site/param"), // query :list/page
+            (140, "undeclared :site/param"), // query :todo/page
+            (153, "accepted"), // list:home's name
+            (155, "accepted"), // invoke :todo/create
+            (156, "accepted"), // invoke :todo/create
         ]
     );
     Ok(())

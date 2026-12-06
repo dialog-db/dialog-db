@@ -1733,7 +1733,7 @@ pub struct Expander {
     syntax: Vec<Definition>,
     /// The relations the claims declared, by their short names: what a
     /// fact written `(subject :relation value)` reads and writes.
-    claims: BTreeMap<String, crate::relation::Claim>,
+    claims: BTreeMap<String, crate::relation::Relation>,
     /// The names some rule about syntax is for.
     names: BTreeSet<String>,
     /// The names of the concepts declared. A name declared wins over

@@ -14,6 +14,63 @@ says how to cut a release.
 
 ## Unreleased
 
+### The notation writes rules, formulas, concepts, queries and keyed collections in the fact spelling, and keeps a command's record whole
+
+Step 10 of `design/stored-definitions/plan.md`: the haiku todo list
+(`rust/dialog-notation/tests/fixtures/haiku-todo.clj`) reads and runs as
+far as the engine allows. A claim whose value is a record now keeps each
+fact's record as one composite value under the claim's attribute, so two
+commands issued in one commit no longer land on one entity with their
+members crossed.
+
+What this changes for you:
+
+- A record value of a claim is one composite value under `:the`, not an
+  attribute a member: `(:invoke! :todo/create {:title "x"})` is the fact
+  `app.todo/create` of `:invoke!` holding `{:title "x"}`. A read names
+  the members it wants and matches a record holding more; a variable
+  binds the record whole. A member read as `(option ?x)` is refused as
+  not supported yet.
+- `(assert* [head…] premise…)` and `(retract* [head…] premise…)`: several
+  heads over one body, a rule each. `retract` with premises is a rule.
+- Pairs after a head (`:name`, `:description`) are read and dropped, as
+  before: a rule has no place for them yet, and its description is the
+  comment above it.
+- Formulas `(input name output)`: one input bare, `(?d boolean/not ?f)`,
+  several as a record, `({:of ?a :with ?b} math/sum ?c)`; Dialog-DB's
+  math, text and boolean formulas by name; `({:k ?v} entity/from ?e)`.
+  Constraints `(?a = ?b)`, `(?a != ?b)`, `(?a < ?b)`, `<=`, `>`, `>=`.
+  In the older spelling, `(:boolean/not ?d is: ?f)` and the other
+  formulas by name compile too.
+- `(concept (?s :rel {:m ?m …}) premise…)` and `(query (?s :rel {…})
+  premise…)` (or `(?s :rel ?v)`), read back as `(?s :rel {:m v})`.
+- A keyed collection, `{text entity}` or `{keyword any}`, is an entry a
+  key under the claim's attribute as a domain (`app.list.item/a`); a
+  keyword key is its name with `/` and `.` as `-`.
+- A premise naming its relation by a variable on a named subject,
+  `(:invoke! ?name ?payload)`, makes its rule once for each claim on that
+  subject declared so far.
+- A rule's head may build a record from what its premises bind.
+- Still refused: `(?n count ?x)` over rows, pages, `view` and markup, and
+  `:route/path`. A query whose record holds a variable only an optional
+  read binds is accepted and its answer refused by the engine ("no
+  required attributes").
+
+Why: the plan's next step, and the record lowering of the previous one
+made a command of more than one member unusable.
+
+#### Compatibility and migration
+
+- A fact of a record-valued claim written by the previous step is kept
+  an attribute a member (`app.todo.create/title`); this one reads and
+  writes one composite under `app.todo/create`, so it does not see the
+  older facts, and nothing rewrites them. Both are unreleased, on the
+  notation branches only. Commands are on `:control` and not kept, so a
+  command's facts need nothing. A stored record (not a command) written
+  before has to be written again.
+- A rule in the agreed spelling over a record claim compiles to a new
+  rule entity, since its body reads the composite; reinstall it.
+
 ### The notation reads a fact as `(subject :relation value)` and declares a relation with `claim`
 
 Step 9 of `design/stored-definitions/plan.md`. A `claim` declares a

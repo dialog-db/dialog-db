@@ -493,6 +493,12 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
     )
 }
 
+/// Whether `name` is a word a claim types a value by: a type, `keyword`
+/// or `any`.
+fn is_type_word(name: &str) -> bool {
+    name == "keyword" || name == "any" || crate::primitive::TYPES.contains(&name)
+}
+
 /// What a struct's key spelled as a parameter name, `list:`, or as a bare name,
 /// `list`, is refused with: the spelling to write.
 fn former_key(name: &str) -> Error {
@@ -636,7 +642,11 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                     None => {
                         let start = next.span;
                         let (key, inside) = form(tokens, at, depth + 1)?;
-                        if let Some(name) = key.field_name() {
+                        // A type word stands bare as a key where a
+                        // claim types a keyed collection, `{text entity}`.
+                        if let Some(name) = key.field_name()
+                            && !is_type_word(name)
+                        {
                             return Err((former_key(name), start));
                         }
                         mark.parts.push(inside);
