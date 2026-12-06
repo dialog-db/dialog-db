@@ -815,3 +815,58 @@ pushed. It exposed: a handler is a fact inside a value, which no
 pattern or value kind can hold; a view's own name is not a use;
 canonicalizing needs the expanded form for the source map's order and
 description.
+
+## 2026-12-06, Building: the check-in after the first night
+
+**Built.** Engine: #974 (the layer a rule reads is in its identity) and
+#976 (a stored rule names its types), both green; step 3 (a head as a
+set of writes) running. Notation: #973, #975, then #977, which
+replaces them in mechanism.
+
+**Backtracked.** #973 and #975 made the agreed spelling work by
+rewriting it into the older spelling. The maintainer: "We didn't spend
+all day discussing primitive forms and transformations phases just to
+ignore it all. I'm disappointed." #977 rebuilds the notation on the
+designed phases (read, expand, resolve, compile) with the primitive
+forms as readable input, and deletes the rewrite. Not yet as designed:
+expansion is a Rust step and not rules about syntax; queries have no
+primitive form; no view, source map or canonical-form relation.
+
+**Decided by the maintainer.**
+- A value spelled as one value is stored as one value, a concept's
+  record as much as a command's.
+- A claim is identified by its name and its signature; two of one name
+  and different types are both allowed.
+- Every `:the` is `domain/name` and the domain holds a `.`; to be
+  enforced. A concept gets no `:the` of its own: it uses a claim
+  declared for it, or spells its relation in full, and `concept`
+  expands to a claim definition and a `deduce` definition. (Not taken,
+  the supervising session's call: deriving `concept.<ns>/<name>`.)
+- Dialog does not say `tonk` anywhere; `dialog.command/…`.
+- Warts are fixed at the cause: a dictionary key flattened to fit the
+  engine, a rule that misses commands declared after it.
+- The objective is the agreed model built coherently, "not pretending
+  we built it while running something else".
+- Commands. Two phases stay: asking, and the invocation that work
+  happens under, "like bloom channel where you send something and
+  receive something". The entity of a command's fact is derived from
+  what it says; its channel is its layer. A claim declares it with no
+  subject, `(claim (:todo/create {…}) {… :in :control})`; asserting
+  `(:todo/create {…})` sends; a rule's `:when` reads what was
+  delivered, binding the invocation when it wants one,
+  `(?task :todo/create {…})`. No `:invoke!`, no `:perform!`, no
+  library rule over a relation variable. Nothing is checked at
+  delivery today; "when we'll have checks we'll simply assert more
+  data on same invocation entity and in fact refusal would also be
+  part of it".
+
+**Learned, run.** The Perf gate failure on the notation stack was the
+branch's older `neighbours()` in `rule/canonical.rs`, a reallocation a
+call, fixed on main by #961 which the branch had missed by one commit:
+22112 against 21708 reallocations on `rule-install`, and 21708 again
+with that one file from main. Main merged into #964, #973, #975; the
+gate passes on all three.
+
+**Open.** `:name`: an assertion a built-in rule reacts to, or a
+reversed relation. A rule that writes and has no name. Merging main
+into `feat/notation-poc`. Expansion by rules about syntax.
