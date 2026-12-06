@@ -22,7 +22,7 @@ A **deductive** rule, `deduce`, concludes facts that hold while its match holds 
 
 ## What Bob wrote
 
-Bob's list has names, done flags and tags. He wants a button that toggles an item: the button sends a command, and a rule reads the command and flips whether the item is done. Here is everything, in the written forms (*proposed, not settled*: only `deduce` and `induce` are decided; `claim`, `concept`, `view` and the short `assert` are written forms that expand to them):
+Bob's list has names, done flags and tags. Each item shows a checkbox. Ticking it invokes a command, and a rule reads the command and flips whether the item is done. Here is everything, in the written forms of `design/relations/haiku/guide.md` (*proposed, not settled*: only `deduce` and `induce` are decided; `claim`, `concept`, `view` and the short `assert` are written forms that expand to them):
 
 ```clj
 ; A grocery item's name.
@@ -38,8 +38,8 @@ Bob's list has names, done flags and tags. He wants a button that toggles an ite
   {:the :demo.grocery/tag :cardinality :many})
 
 ; Toggling an item. A command: it wakes rules and is not kept.
-(claim (entity :toggle/item entity)
-  {:the :demo.grocery.toggle/item :cardinality :one :in :control})
+(claim (:invoke! :grocery/toggle {:item entity})
+  {:the :demo.grocery/toggle :cardinality :many :in :control})
 
 ; Something on the list.
 (concept (?item :grocery/item {:name ?name :done ?done})
@@ -47,21 +47,26 @@ Bob's list has names, done flags and tags. He wants a button that toggles an ite
 
 ; Toggling an item flips whether it is done.
 (assert (?item :grocery/done ?flipped)
-  (?command :toggle/item ?item)
+  :name :grocery/flip
+
+  (:invoke! :grocery/toggle {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped))
 
 ; An item as a line of the list.
 (view (?item :grocery/row {:html ?view})
   (?item :grocery/item {:name ?name :done ?done})
-  (?view = [:li [:input {:type "checkbox" :checked ?done}] ?name]))
+  (?view = [:li
+             [:input {:type "checkbox" :checked ?done
+                      :onchange (:invoke! :grocery/toggle {:item ?item})}]
+             ?name]))
 ```
 
-A **claim** declares a stored relation: its short name, its value type, its cardinality and the attribute its facts are kept under (`:the`). A **concept** declares a derived relation and the rule that derives it; a **view** derives markup. Both expand to a `deduce`. The short **`assert`** (`design/relations/core.md`, `(assert ?h ... ?ps)`) is a head and its premises, and expands to an `induce`. Bob's toggle flips the value with the engine's `boolean/not` (`rust/dialog-query/src/formula/logic.rs:57`).
+A **claim** declares a stored relation: its short name, its value type, its cardinality and the attribute its facts are kept under (`:the`). A **command** is a claim like any other, here on `:invoke!`, an entity every space has for a command that is not about one entity in particular, and `:in :control`, so its facts are not kept and only wake rules (`guide.md`, "Commands"). A **concept** declares a derived relation and the rule that derives it; a **view** derives markup. Both expand to a `deduce`. The short **`assert`** is a head, its name, and its premises, and expands to an `induce`. The flip is the engine's `boolean/not` (`rust/dialog-query/src/formula/logic.rs:57`).
 
-The toggle has no `:retract`. `:grocery/done` is of cardinality one, and an assertion through `claim/one` replaces the value the cell holds (*run*, `scratch_toggle_tests.rs`, below).
+In the view, `:onchange` is an event attribute: it "holds the fact to assert when the event fires" (`guide.md`, "Pages"). Ticking the box asserts `(:invoke! :grocery/toggle {:item ?item})` for that row's item, and the rule does the rest. The standard library also schedules a task on `:perform!` for every `:invoke!` (`guide.md`, "Commands"; `todo.clj`, `:command/perform`); this chapter does not need it.
 
-A rule's name, `:grocery/toggle`, is not in any of these forms. It is given when the definition is bound to a name (`design/stored-definitions/design-binding.md`), and a name keeps the definition active (*proposed, not settled*).
+The toggle has no `:retract`. `:grocery/done` is of cardinality one, and an assertion through `claim/one` replaces the value the cell holds (*run*, `scratch_toggle_tests.rs`, in the [warts](#what-does-not-work-yet-and-what-might-not-work)).
 
 ## The way down
 
@@ -87,7 +92,7 @@ A definition goes through five steps on its way into the store. Each step throws
 <line x1="330" y1="60" x2="338" y2="60" marker-end="url(#def-arrow)"/>
 <line x1="440" y1="60" x2="448" y2="60" marker-end="url(#def-arrow)"/>
 <line x1="550" y1="60" x2="568" y2="60" marker-end="url(#def-arrow)"/>
-<text class="small muted" x="170" y="96" text-anchor="middle">a tree</text>
+<text class="small muted" x="170" y="96" text-anchor="middle">forms</text>
 <text class="small muted" x="280" y="96" text-anchor="middle">deduce, induce</text>
 <text class="small muted" x="390" y="96" text-anchor="middle">fact patterns</text>
 <text class="small muted" x="500" y="96" text-anchor="middle">?$0 …, in order</text>
@@ -114,110 +119,327 @@ A definition goes through five steps on its way into the store. Each step throws
 
 Each step is a relation a query can ask, so a reader can walk the way down one step at a time, and an editor or an inspector asks the same relations. The engine has two kinds (*read*). A **formula** computes from its input alone: `compute` is "Pure computation: given bound inputs, produce output instances" (`rust/dialog-query/src/formula.rs:150-151`). A **resolver** reads what the environment holds, by content address: it "selects by content address over the immutable block universe", and a resolver "may select only from content-addressed (immutable) storage" (`resolver.rs:13-14`, `:25-28`). So a step that computes from its input is a formula, and a step that has to read the store (names, declarations, stored macros, a definition by hash) is a resolver, reading at a given revision, whose tree is content-addressed.
 
-Two such relations exist on `main`: `notation/read` and `notation/analyze`. The others below are *proposed, not settled*, in two families: `notation/…` for the phases of text, `definition/…` for the phases of a definition.
+Two of them, `syntax/read` and `syntax/analyze`, are declared on `main` and supplied by the notation crate on a branch; the rest are *proposed, not settled*. They fall in two families, after Racket's names. `syntax/…` needs only text and forms, as the notation already says `(syntax template)` for a macro's conclusion; `definition/…` needs what a name refers to, or a hash, so it works on a definition with an identity (where the line falls is not settled). Each section below gives the input, the query, what comes out as a table, and a line for each cell. Every example is what the design gives, not what a branch gives today; where today differs, the [warts](#what-does-not-work-yet-and-what-might-not-work) and the [coverage table](#coverage) say so. One thing is followed all the way down: Bob's toggle.
 
 ## Reading
 
-Reading turns text into a **tree**: applications, sets, maps, variables and constants. The layout, line breaks and indentation are gone after this step; the comment above a form is kept as its description.
+**Input.** Three of Bob's forms, as text:
 
-The relation exists on `main`, with these cells (*read*, `formula/query.rs:62`, `supplied.rs:206-218`): `notation/read` takes `text` and gives a row for each form read, with `at` (its place among the forms), `tree` (the form as data) and its range, `start-line`, `start-character`, `end-line`, `end-character`. Asked of Bob's toggle:
+```text
+; Toggling an item. A command: it wakes rules and is not kept.
+(claim (:invoke! :grocery/toggle {:item entity})
+  {:the :demo.grocery/toggle :cardinality :many :in :control})
 
-```clj
-(?source notation/read
- {:at ?at :tree ?tree :start-line ?line})
+; Something on the list.
+(concept (?item :grocery/item {:name ?name :done ?done})
+  (?item :grocery/name ?name :grocery/done ?done))
+
+; Toggling an item flips whether it is done.
+(assert (?item :grocery/done ?flipped)
+  :name :grocery/flip
+
+  (:invoke! :grocery/toggle {:item ?item})
+  (?item :grocery/item {:done ?done})
+  (?done boolean/not ?flipped))
 ```
 
-gives one row whose `tree` is the `(assert …)` form above as data. `notation/analyze` takes the `forms` and gives what is said of each: `at`, `severity`, `code`, `message`, `path` (*read*, `resolver.rs:309`, `supplied.rs:229-262`). Both are supplied by the notation crate to the environment, and both are refused inside a stored rule (`rule/analyzer.rs:430-448`): they answer queries only.
+`main` declares this relation as `notation/read`, with the form in a cell `tree` and the columns as `start-character` and `end-character` (`rust/dialog-query/src/supplied.rs:185-218`). The design renames them `syntax/read`, `:form`, `start-column` and `end-column` (decided by the maintainer, not yet in the engine); the rest of the chapter uses only the new names.
+
+**Query**, the text bound as a constant string, written in full:
+
+```clj
+("; Toggling an item. A command: it wakes rules and is not kept.
+(claim (:invoke! :grocery/toggle {:item entity})
+  {:the :demo.grocery/toggle :cardinality :many :in :control})
+
+; Something on the list.
+(concept (?item :grocery/item {:name ?name :done ?done})
+  (?item :grocery/name ?name :grocery/done ?done))
+
+; Toggling an item flips whether it is done.
+(assert (?item :grocery/done ?flipped)
+  :name :grocery/flip
+
+  (:invoke! :grocery/toggle {:item ?item})
+  (?item :grocery/item {:done ?done})
+  (?done boolean/not ?flipped))"
+ syntax/read
+ {:at ?at :form ?form
+  :start-line ?start-line :start-column ?start-column
+  :end-line ?end-line :end-column ?end-column})
+```
+
+**What comes out**, in the design (the relation and its cells decided, the `:description` *proposed*):
+
+| at | form | start-line | start-column | end-line | end-column |
+|---|---|---|---|---|---|
+| 0 | listing F0 | 1 | 0 | 2 | 62 |
+| 1 | listing F1 | 5 | 0 | 6 | 50 |
+| 2 | listing F2 | 9 | 0 | 14 | 31 |
+
+Each `form` is the form itself, as the notation's own data, shown quoted. The comment above a form is sugar for its `:description` (`design/relations/haiku/guide.md`), so reading puts it in the form.
+
+Listing F0:
+
+```clj
+'(claim (:invoke! :grocery/toggle {:item entity})
+   :description "Toggling an item. A command: it wakes rules and is not kept."
+   {:the :demo.grocery/toggle :cardinality :many :in :control})
+```
+
+Listing F1:
+
+```clj
+'(concept (?item :grocery/item {:name ?name :done ?done})
+   :description "Something on the list."
+   (?item :grocery/name ?name :grocery/done ?done))
+```
+
+Listing F2:
+
+```clj
+'(assert (?item :grocery/done ?flipped)
+   :description "Toggling an item flips whether it is done."
+   :name :grocery/flip
+   (:invoke! :grocery/toggle {:item ?item})
+   (?item :grocery/item {:done ?done})
+   (?done boolean/not ?flipped))
+```
+
+The cells, in the engine's words where it has them (`supplied.rs:185-218`):
+
+- `text` (in): "the text".
+- `at`: "the form's place among the forms read, from zero". A comment is not a form of its own: it becomes the `:description` of the form below it.
+- `form`: the form, quoted. What reading gives is data a later phase can read, not a typed syntax record; a structured description of a form, if one is wanted, is the analyzer's to give.
+- `start-line`: "the line it starts on, from zero". Line 0 is the first comment.
+- `start-column`: "the UTF-16 unit it starts at on that line, from zero". The range is the form's own parentheses; the comment above is outside it.
+- `end-line`: "the line it ends on, from zero".
+- `end-column`: "the UTF-16 unit just past its end on that line, from zero". Form 0 ends at column 62 of line 2, just past its closing parenthesis.
+
+## Analyzing
+
+Analyzing says what is wrong with a list of forms, without storing anything. `main` declares it under its older name, renamed as above (`supplied.rs:229-257`).
+
+**Input.** The three forms reading gave, F0, F1 and F2, in order, as one list. Bob's forms are well formed, so to show a row, F2 here has a slip: its head says `?flip` where the body binds `?flipped`.
+
+```clj
+'(assert (?item :grocery/done ?flip)
+   :description "Toggling an item flips whether it is done."
+   :name :grocery/flip
+   (:invoke! :grocery/toggle {:item ?item})
+   (?item :grocery/item {:done ?done})
+   (?done boolean/not ?flipped))
+```
+
+**Query**, the list bound as a constant (F0 and F1 elided here; they are the listings above, in full):
+
+```clj
+(['(claim (:invoke! :grocery/toggle {:item entity}) …)
+  '(concept (?item :grocery/item {:name ?name :done ?done}) …)
+  '(assert (?item :grocery/done ?flip) …)]
+ syntax/analyze
+ {:at ?at :severity ?severity :code ?code :message ?message :path ?path})
+```
+
+**What comes out**, in the design (the relation decided, the code and message *proposed*):
+
+| at | severity | code | message | path |
+|---|---|---|---|---|
+| 2 | `"error"` | `"unbound"` | `"?flip is asserted but nothing in the body binds it"` | `[1 2]` |
+
+With Bob's F2 as written, the query gives no rows.
+
+The cells, in the engine's words (`supplied.rs:229-257`):
+
+- `forms` (in): "the document's forms, in the order written, each as data", as `syntax/read` gives a form's `:form`.
+- `at`: "the place among the forms of the form it is said of, from zero". 2 is the `assert`.
+- `severity`: "\"error\" for a refusal, \"warning\" for what is said without refusing".
+- `code`: "the kind of what is said, as a word".
+- `message`: "what is said".
+- `path`: "the way to the part of the form it is said of". `[1 2]` is the form's second element, the head, and the head's third, `?flip`.
+
+Both relations are refused inside a stored rule (`rule/analyzer.rs:430-448`): they answer queries only.
 
 ## Expanding
 
-Expanding rewrites the tree with **rules about syntax**, macros written in the notation itself, until only `deduce` and `induce` remain. Before, Bob's toggle as written (above). The relation, *proposed, not settled*, a resolver because stored macros are read from the store:
+Expanding rewrites a form with **rules about syntax**, macros written in the notation itself, until only `deduce` and `induce` remain. A resolver, because stored macros are read from the store (*proposed, not settled*).
+
+**Input.** F2, the `assert`, as reading gave it.
+
+**Query**, one step, the form bound as a constant and the revision to the head of Bob's branch, `revision:‹bob›` (‹…› stands for a hash):
 
 ```clj
-({:tree ?tree :revision ?revision} notation/expand {:form ?form})
+({:form '(assert (?item :grocery/done ?flipped)
+           :description "Toggling an item flips whether it is done."
+           :name :grocery/flip
+           (:invoke! :grocery/toggle {:item ?item})
+           (?item :grocery/item {:done ?done})
+           (?done boolean/not ?flipped))
+  :revision revision:‹bob›}
+ syntax/expand-once
+ {:form ?next :macro ?macro :path ?path})
 ```
 
-After, an `induce` still in short names:
+**What comes out**, in the design (*proposed*):
+
+| form | macro | path |
+|---|---|---|
+| listing E1 | `macro:‹assert›` | `[]` |
+
+Listing E1, an `induce` still in short names:
 
 ```clj
-(induce
-  {:when   #{(?command :toggle/item ?item)
-             (?item :grocery/item {:done ?done})
-             (?done boolean/not ?flipped)}
-   :assert #{(?item :grocery/done ?flipped)}})
+'(induce
+   {:when        #{(:invoke! :grocery/toggle {:item ?item})
+                   (?item :grocery/item {:done ?done})
+                   (?done boolean/not ?flipped)}
+    :assert      #{(?item :grocery/done ?flipped)}
+    :name        :grocery/flip
+    :description "Toggling an item flips whether it is done."})
 ```
 
-One step at a time is its own relation, *proposed*: `({:tree ?tree :revision ?revision} notation/expand-step {:form ?next :macro ?macro :path ?path})`, which gives the form after one rewrite, the macro that made it, and where. The first draft of this chapter had no such thing, and wrapped a macro's template in `(stop …)` to see each step.
+- `form` (in): the form to rewrite. `revision` (in): the revision whose macros are read.
+- `form` (out): the form after one rewrite.
+- `macro`: the macro that made it, by hash; `‹assert›` stands for a hash no code computes yet.
+- `path`: where in the form it was applied; `[]` is the whole form.
 
-`concept` and `view` expand the same way. `item`:
+`({:form F2 :revision revision:‹bob›} syntax/expand {:form ?expanded})` rewrites until no macro applies, F2 standing for the quoted form above. For the toggle one step is all, so it gives one row, E1 as well.
+
+`concept` and `view` expand to a `deduce` the same way. F1, `item`, gives E2; the view gives E3:
 
 ```clj
-(deduce
-  {:when   #{(?item :grocery/name ?name)
-             (?item :grocery/done ?done)}
-   :assert #{(?item :grocery/item {:name ?name :done ?done})}})
+'(deduce
+   {:when        #{(?item :grocery/name ?name)
+                   (?item :grocery/done ?done)}
+    :assert      #{(?item :grocery/item {:name ?name :done ?done})}
+    :name        :grocery/item
+    :description "Something on the list."})
+
+'(deduce
+   {:when        #{(?item :grocery/item {:name ?name :done ?done})
+                   (?view = [:li
+                             [:input
+                              {:type "checkbox" :checked ?done
+                               :onchange
+                               (:invoke! :grocery/toggle {:item ?item})}]
+                             ?name])}
+    :assert      #{(?item :grocery/row {:html ?view})}
+    :name        :grocery/row
+    :description "An item as a line of the list."})
 ```
 
-Written with a variable in its head and the markup bound in its body, a `view` expands to a `deduce` exactly as a `concept` does, the markup an ordinary `=` constraint in `:when`. What still sets a view apart is only how a later definition succeeds an earlier one (see the warts).
-
-The notation branch, which reads an older spelling, showed why a concept is not a macro (*run*, notation branch): there a use of `item` is replaced by `item`'s body, and after `item` was given a third member and the reader written again, the branch held old and new readers side by side, both firing. In the design a use of `item` is a read of `item`'s relation, and a new definition of `item` leaves its readers untouched.
-
-The source map records each macro call, with its arguments in terms of the canonical parts it produced, so a shown definition can fold the parts back into the call.
+Written with a variable in its head and the markup bound in its body, a `view` expands exactly as a `concept` does, the markup an ordinary `=` constraint in `:when`; what still sets a view apart is only how a later definition succeeds an earlier one (see the warts). The source map records each macro call, so a shown definition can fold the parts back into the call.
 
 ## Resolving and inlining
 
-A **reference** is the entity a name names. Resolving replaces each name with its entity, and inlining replaces each use with the fact pattern it stands for, so the stored form holds no name and no call. After this step nothing in the form needs resolving (decided).
+A **reference** is the entity a name names. Resolving replaces each name with its entity, and inlining replaces each use with the fact pattern it stands for, so the stored form holds no name and no call. After this step nothing in the form needs resolving (decided). A resolver, because it reads names and declarations (*proposed, not settled*).
 
-- **A use of a claim** becomes a pattern on its attribute: the attribute resolved, the cardinality in the relation's name, the layer the claim's, the claim's type on the variable.
-- **A use of a concept** becomes a pattern on the members the use names, of the concept's relation, with `:deduced true`.
+**Input.** E1, and Bob's revision.
 
-Before, the `induce` in short names. The relation, *proposed, not settled*, a resolver because it reads names and declarations:
+**Query**, E1 bound as a constant (written out above) and the revision as before:
 
 ```clj
-({:form ?form :revision ?revision} definition/resolve
+({:form '(induce {:when #{…} :assert #{…} :name :grocery/flip …})
+  :revision revision:‹bob›}
+ definition/resolve
  {:primitive ?primitive :uses ?uses})
 ```
 
-After, the toggle fully primitive (the forms, the pattern and the resolved attributes decided; the layers and `:deduced` as below):
+**What comes out**, in the design (*proposed*):
+
+| primitive | uses |
+|---|---|
+| listing R1 | listing U |
+
+Listing R1, the toggle fully primitive:
 
 ```clj
-(induce
-  {:when   #{(:control claim/one
-               {:the :demo.grocery.toggle/item :of ?command
-                :is (entity ?item)})
-             (_ claim/one
-               {:the :demo.grocery.item/done :of ?item
-                :is (boolean ?done) :deduced true})
-             (?done boolean/not ?flipped)}
-   :assert #{(:memory claim/one
-               {:the :demo.grocery/done :of ?item :is ?flipped})}})
+'(induce
+   {:when   #{(:control claim/many
+                {:the :demo.grocery.toggle/item :of :invoke!
+                 :is (entity ?item)})
+              (_ claim/one
+                {:the :demo.grocery.item/done :of ?item
+                 :is (boolean ?done)})
+              (?done boolean/not ?flipped)}
+    :assert #{(:memory claim/one
+                {:the :demo.grocery/done :of ?item :is ?flipped})}})
 ```
 
-and `uses`, one for each short name: what it referred to, by hash, the name it had, and the part it produced. `item` and the view, fully primitive:
+Listing U, one use for each short name, with the part of E1 it produced (‹…› stands for a hash):
 
 ```clj
-(deduce
-  {:when   #{(_ claim/one
-               {:the :demo.grocery/name :of ?item
-                :is (text ?name) :deduced false})
-             (_ claim/one
-               {:the :demo.grocery/done :of ?item
-                :is (boolean ?done) :deduced false})}
-   :assert #{(_ claim/one {:the :demo.grocery.item/name :of ?item :is ?name})
-             (_ claim/one {:the :demo.grocery.item/done :of ?item :is ?done})}})
-
-(deduce
-  {:when   #{(_ claim/one
-               {:the :demo.grocery.item/name :of ?item
-                :is (text ?name) :deduced true})
-             (_ claim/one
-               {:the :demo.grocery.item/done :of ?item
-                :is (boolean ?done) :deduced true})
-             (?view = [:li [:input {:type "checkbox" :checked ?done}] ?name])}
-   :assert #{(_ claim/one {:the :demo.grocery.row/html :of ?item :is ?view})}})
+[{:name :grocery/toggle :refers claim:‹toggle›   :produced [:when 0]}
+ {:name :grocery/item   :refers concept:‹item›   :produced [:when 1]
+  :args {:done ?done}}
+ {:name :grocery/done   :refers claim:‹done›     :produced [:assert 0]}]
 ```
 
-A concept's or view's relation needs an attribute, a type and a cardinality for each member. Where they come from is *proposed, not settled*: every relation has a **declaration**, and `concept` and `view` write one when none exists, the attribute from the name (`demo.grocery.item/done` above) and the types from the body; a later definition must fit it. A declared attribute survives a rename of the concept, alternatives share it, and every replica compiling one reader stores the same read.
+- `form` (in): the expanded form. `revision` (in): the revision whose names and declarations are read.
+- `primitive`: the form with every name resolved and every use inlined.
+- `uses`: for each use, the name written, the hash it referred to, its arguments, and the part it produced. `[:when 0]` is the first member of `:when` as E1 lists it.
+
+The read of `item/done` has no `:deduced`: a read sees written and deduced facts alike unless its author asks otherwise (decided). `:name :grocery/flip` and `:description` are not in R1. A key other than the sets is "a fact about the definition … not part of what the definition is" (`design/relations/core.md`, decided 2026-12-04): the name goes to the binding.
+
+**The command's payload is a record.** `{:item entity}` on `:invoke!` under `:demo.grocery/toggle` is lowered here as a concept's record is lowered in this chapter, a member an attribute: `demo.grocery.toggle/item`, of the entity `:invoke!`. That lowering is the chapter's assumption. The other, one attribute `demo.grocery/toggle` whose value is the whole record, is equally open (`evidence-2026-12-05.md` §2, B).
+
+E2, `item`, resolved, gives one row, its `primitive`:
+
+```clj
+'(deduce
+   {:when   #{(_ claim/one
+                {:the :demo.grocery/name :of ?item :is (text ?name)})
+              (_ claim/one
+                {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
+    :assert #{(_ claim/one
+                {:the :demo.grocery.item/name :of ?item :is ?name})
+              (_ claim/one
+                {:the :demo.grocery.item/done :of ?item :is ?done})}})
+```
+
+and its `uses`:
+
+```clj
+[{:name :grocery/name :refers claim:‹name›  :produced [:when 0]}
+ {:name :grocery/done :refers claim:‹done›  :produced [:when 1]}]
+```
+
+E3, the view, resolved. Its handler is a fact inside a value: its short names are resolved like any other use, and the command it asserts is the same claim the rule reads. Its `primitive`:
+
+```clj
+'(deduce
+   {:when   #{(_ claim/one
+                {:the :demo.grocery.item/name :of ?item :is (text ?name)})
+              (_ claim/one
+                {:the :demo.grocery.item/done :of ?item
+                 :is (boolean ?done)})
+              (?view = [:li
+                        [:input
+                         {:type "checkbox" :checked ?done
+                          :onchange (:control claim/many
+                                      {:the :demo.grocery.toggle/item
+                                       :of :invoke! :is ?item})}]
+                        ?name])}
+    :assert #{(_ claim/one
+                {:the :demo.grocery.row/html :of ?item :is ?view})}})
+```
+
+and its `uses`, the handler's among them, with the path inside the markup to the part it produced:
+
+```clj
+[{:name :grocery/item   :refers concept:‹item›
+  :produced [[:when 0] [:when 1]] :args {:name ?name :done ?done}}
+ {:name :grocery/toggle :refers claim:‹toggle›
+  :produced [:when 2 2 1 1 :onchange]}]
+```
+
+The head names the view itself, so it is not a use: its attribute, `demo.grocery.row/html`, comes from the view's declaration (below).
+
+`[:when 2 2 1 1 :onchange]` is the third member of `:when`, the constraint; its third part, the markup; the `[:input …]` in it; that element's attributes; and their `:onchange`.
+
+A fact pattern as a value inside markup is a construct the grammar needs and the engine's stored body has no counterpart for. A pattern in a body holds terms, maps and lists of patterns (`Pattern`, `rust/dialog-query/src/pattern.rs:56-62`), and a value is bytes, an entity, a boolean, text, a number, a record of bytes, a symbol, or a map or list of values (`Value`, `dialog-corpus/src/model/value.rs:45`). Neither holds a fact. Stored today, the handler could only be data, a map that names `:grocery/toggle` as a keyword, which no resolution reaches and no rename updates. It is in the grammar as proposed and in the warts.
+
+A concept's or view's relation needs an attribute, a type and a cardinality for each member. Where they come from is *proposed, not settled*: every relation has a **declaration**, and `concept` and `view` write one when none exists, the attribute from the name (`demo.grocery.item/done`) and the types from the body; a later definition must fit it. A declared attribute survives a rename of the concept, alternatives share it, and every replica compiling one reader stores the same read.
 
 What each part of a fact pattern is (decided unless marked):
 
@@ -225,24 +447,34 @@ What each part of a fact pattern is (decided unless marked):
 - **The relation**, by reference: `claim/one`, `claim/many`, and for picking within a cell `claim/max` and `claim/min` (decided); never a keyword. Cardinality is in the relation's name because a field can be a variable and cardinality cannot.
 - **`:the`**, the resolved attribute; **`:of`**, the entity; **`:is`**, the value.
 - **A type** is written only on a variable or a hole, `(text ?name)`, `(text _)`. A constant carries its own: `false` is a boolean. All numbers are one band, so `7` and `7.0` meet. A value may be a record whose members follow the same rule.
-- **Whether the fact was deduced** is a field of the claim record (decided); its name `:deduced` and its default (a use of a stored claim reads `:deduced false`, of a concept `:deduced true`) are *proposed, not settled*. **`:cause`**, the fact this one follows, and **`:this`**, the fact's own hash, are reserved read-only fields (*proposed, not settled*).
+- **Whether the fact was deduced** is a boolean field of the claim record, `:deduced`, that a read can filter on or observe (decided). A read leaves it out unless its author asks, and a bare read sees written and deduced facts alike (decided). **`:cause`**, the fact this one follows, and **`:this`**, the fact's own hash, are reserved read-only fields (*proposed, not settled*).
+
+The one place this chapter writes `:deduced` is where it is meant. Bob wants the items someone ticked by hand, and not those a rule concluded:
+
+```clj
+(_ claim/one {:the :demo.grocery/done :of ?item :is true :deduced false})
+```
+
+`:deduced true` reads only what rules concluded; `:deduced ?how` reads both and says which. With no `:deduced` on a read, two things are open again. Someone can store into a relation a rule deduces, and the stored fact competes with the deduction by recency (*run*, under [cardinality one](#how-a-fact-of-cardinality-one-behaves)); an author's means against it are the two-rule pattern, a `deduce` with `:unless` over the stored fact, and an explicit `:deduced`. And the engine's reason for refusing aggregation in a stored rule is answered only by concluding a computed value into a relation of its own (see [collecting](#selecting-and-collecting-many-values)). Both are open.
 
 Every variable in `:assert` or `:retract` is bound by `:when`. The fact pattern is the engine's attribute premise spelled again: `{assert: {the, cardinality, pick?, optional?}, where: {of, is, cause?, in?}}` (*read*, `rust/dialog-query/src/proposition/attribute.rs:33-73`), the only premise today that can bind a fact's cause or the layer it came from. One pattern for stored and deduced facts is to be made true (decided); today it is not (see the warts).
 
 <figure class="dg">
-<svg class="dg" viewBox="0 0 720 220" width="720" height="220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Bob's toggle as written on the left; on the right the three fact patterns and the formula it becomes, each with the use that produced it">
+<svg class="dg" viewBox="0 0 720 240" width="720" height="240" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Bob's toggle as written on the left; on the right the three fact patterns and the formula it becomes, each with the use that produced it">
 <text class="title" x="10" y="18">as written</text>
 <text class="title" x="440" y="18">what each part became</text>
 <text class="small" x="10" y="44">(assert (?item :grocery/done ?flipped)</text>
-<text class="small" x="24" y="64">(?command :toggle/item ?item)</text>
-<text class="small" x="24" y="84">(?item :grocery/item {:done ?done})</text>
-<text class="small" x="24" y="104">(?done boolean/not ?flipped))</text>
+<text class="small" x="24" y="64">:name :grocery/flip</text>
+<text class="small" x="24" y="84">(:invoke! :grocery/toggle {:item ?item})</text>
+<text class="small" x="24" y="104">(?item :grocery/item {:done ?done})</text>
+<text class="small" x="24" y="124">(?done boolean/not ?flipped))</text>
+
 <rect class="value" x="440" y="26" width="270" height="30" rx="3"/>
 <text class="small value" x="448" y="39">A0 :memory claim/one done ?$2</text>
 <text class="small muted" x="448" y="51">via the claim grocery/done</text>
 <rect class="entity" x="440" y="62" width="270" height="30" rx="3"/>
-<text class="small entity" x="448" y="75">P1 :control claim/one toggle/item</text>
-<text class="small muted" x="448" y="87">via the claim toggle/item</text>
+<text class="small entity" x="448" y="75">P1 :control claim/many toggle/item</text>
+<text class="small muted" x="448" y="87">via the command grocery/toggle</text>
 <rect class="entity" x="440" y="98" width="270" height="30" rx="3"/>
 <text class="small entity" x="448" y="111">P0 _ claim/one item/done ?$1</text>
 <text class="small muted" x="448" y="123">via the concept grocery/item</text>
@@ -250,59 +482,72 @@ Every variable in `:assert` or `:retract` is bound by `:when`. The fact pattern 
 <text class="small" x="448" y="147">P2 boolean/not ?$1 ?$2</text>
 <text class="small muted" x="448" y="159">a formula: no use, kept as written</text>
 <line class="value" x1="268" y1="40" x2="438" y2="41"/>
-<line class="entity" x1="222" y1="60" x2="438" y2="77"/>
-<line class="entity" x1="262" y1="80" x2="438" y2="113"/>
-<line x1="290" y1="100" x2="438" y2="149"/>
-<text class="small muted" x="10" y="160">One use, one fact pattern. P: a read; A: an assertion.</text>
-<text class="small muted" x="10" y="178">Numbers are canonical positions.</text>
-<text class="small muted" x="10" y="208">Each use is kept in the source map with the hash and name it had.</text>
+<line class="entity" x1="300" y1="80" x2="438" y2="77"/>
+<line class="entity" x1="262" y1="100" x2="438" y2="113"/>
+<line x1="236" y1="120" x2="438" y2="149"/>
+<text class="small muted" x="10" y="180">One use, one fact pattern. P: a read; A: an assertion.</text>
+<text class="small muted" x="10" y="198">Numbers are canonical positions.</text>
+<text class="small muted" x="10" y="226">Each use is kept in the source map with the hash and name it had.</text>
 </svg>
 </figure>
 
 ## Canonicalizing and the source map
 
-Two authors who write the same rule with other variable names, or in another order, should store one rule. Canonicalizing makes that so, and the engine does it today (*read*, `rust/dialog-query/src/rule/canonical.rs`): it renames every variable by a labelling that depends only on the rule's structure, sorts the premises by their encoding under that labelling, and rewrites a variable used once as a blank. The rule's **identity** is `rule:` and the base58 of the merkle reference of its canonical spelling.
+Two authors who write the same rule with other variable names, or in another order, should store one rule. Canonicalizing makes that so, and the engine does it today (*read*, `rust/dialog-query/src/rule/canonical.rs`): it renames every variable by a labelling that depends only on the rule's structure, sorts the premises by their encoding under that labelling, and rewrites a variable used once as a blank. The rule's **identity** is `rule:` and the base58 of the merkle reference of its canonical spelling. A formula, since it needs nothing but its input (*proposed, not settled*).
 
-Before, the primitive `induce`. The relation, *proposed, not settled*, a formula because it needs nothing but its input:
+**Input.** R1, and the uses U.
+
+**Query**, R1 and U bound as constants (written out above), with the written order and the comment the source map keeps:
 
 ```clj
-(?primitive definition/canonical
+({:primitive '(induce {:when #{…} :assert #{…}})
+  :uses      [{:name :grocery/toggle …} {:name :grocery/item …}
+              {:name :grocery/done …}]
+  :written   '(induce {:when #{…} :assert #{…} :name :grocery/flip …})}
+ definition/canonical
  {:canonical ?canonical :this ?rule :source-map ?map})
 ```
 
-After: the canonical form, with `?command` a blank and the other variables `?$0` and on, its identity, and the source map. No code encodes the two forms yet, so the design's identity has no hash to show. What `main` stores for the same toggle today, written as an inductive rule through the Rust API (*run*, `scratch_toggle_tests.rs`, `t1_toggle_command_in_control`), is this canonical body, 388 bytes in its envelope:
+**What comes out**, in the design (*proposed*):
 
-```json
-{"assert!": {"with": {"~0": {"the": "demo.grocery/done", "as": "boolean:"}}},
- "when": [
-   {"assert": {"with": {"#0": {"the": "demo.grocery/done", "as": "boolean:"}}},
-    "where": {"#0": {"?": {"name": "~1"}}, "this": {"?": {"name": "this"}}}},
-   {"assert": {"with": {"#0": {"the": "demo.grocery.toggle/item",
-                               "as": "entity:", "in": "control:"}}},
-    "where": {"#0": {"?": {"name": "this"}}, "this": {"?": {}}}},
-   {"assert": "boolean/not",
-    "where": {"value": {"?": {"name": "~1", "type": {"primitive": {"bits": 2}}}},
-              "is": {"?": {"name": "~0", "type": {"primitive": {"bits": 2}}}}}}]}
-```
+| canonical | this | source-map |
+|---|---|---|
+| listing C1 | `rule:‹toggle›` | listing S1 |
 
-under `rule:4ZJR3ppeERC74yJuvChp6qahS15qxgpeDrj3ymZdJMBx`. The command's sender became a blank; the types of the formula's variables are bit masks (see the warts).
-
-A concept is addressed by its hash. It is not changed: a new one is defined and its name moved (decided). The **source map** of Bob's toggle (field names *proposed, not settled*):
+Listing C1. The premises are in the order `main`'s canonical spelling gives the same toggle today: the read of `done`, the command, the formula.
 
 ```clj
-{:of      rule:<Toggle>
- :word    :assert
- :comment "Toggling an item flips whether it is done."
- :names   {?$0 "?item" ?$1 "?done" ?$2 "?flipped"}
- :blanks  {[P1 :of] "?command"}      ; a variable the canonical form left blank
- :when    [(use U0 P1) (use U1 P0) P2]   ; written order of the premises
- :uses    {U0 {:refers <hash of toggle/item> :name :toggle/item :produced [P1]}
-           U1 {:refers <hash of item> :name :grocery/item
-               :args {:of ?$0 :done ?$1 :open true} :produced [P0]}
-           U2 {:refers <hash of done> :name :grocery/done :produced [A0]}}}
+'(induce
+   {:when   #{(_ claim/one
+                {:the :demo.grocery.item/done :of ?$0 :is (boolean ?$1)})
+              (:control claim/many
+                {:the :demo.grocery.toggle/item :of :invoke!
+                 :is (entity ?$0)})
+              (?$1 boolean/not ?$2)}
+    :assert #{(:memory claim/one
+                {:the :demo.grocery/done :of ?$0 :is ?$2})}})
 ```
 
-The orders are permutations of the canonical parts, in terms of uses. A canonical part no use produced appears bare, as the formula, P2, does.
+Listing S1, the source map (field names *proposed, not settled*):
+
+```clj
+{:of      rule:‹toggle›
+ :word    :assert
+ :description "Toggling an item flips whether it is done."
+ :names   {?$0 "?item" ?$1 "?done" ?$2 "?flipped"}
+ :when    [(use 0 P1) (use 1 P0) P2]     ; written order of the premises
+ :uses    [{:name :grocery/toggle :refers claim:‹toggle›   :produced P1}
+           {:name :grocery/item   :refers concept:‹item›   :produced P0
+            :args {:done ?$1}}
+           {:name :grocery/done   :refers claim:‹done›     :produced A0}]}
+```
+
+- `primitive`, `uses` (in): the resolved form and its uses. `written` (in): the expanded form, for its order, names and description.
+- `canonical`: the form in canonical order with canonical variables. It is what is hashed and stored.
+- `this`: the definition's identity.
+- `source-map`: what is given back on showing, never hashed. P0, P1, P2 and A0 are canonical positions. A part no use produced, the formula P2, appears bare.
+
+A concept is addressed by its hash. It is not changed: a new one is defined and its name moved (decided).
 
 <figure class="dg">
 <svg class="dg" viewBox="0 0 700 230" width="700" height="230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The written order on the left and the canonical order on the right, joined by lines that cross where the orders differ">
@@ -311,7 +556,7 @@ The orders are permutations of the canonical parts, in terms of uses. A canonica
 <rect class="attribute" x="20" y="36" width="300" height="22" rx="3"/>
 <text class="small" x="28" y="51">head (?item :grocery/done ?flipped)</text>
 <rect class="attribute" x="20" y="64" width="300" height="22" rx="3"/>
-<text class="small" x="28" y="79">(?command :toggle/item ?item)</text>
+<text class="small" x="28" y="79">(:invoke! :grocery/toggle {:item ?item})</text>
 <rect class="attribute" x="20" y="92" width="300" height="22" rx="3"/>
 <text class="small" x="28" y="107">(?item :grocery/item {:done ?done})</text>
 <rect class="attribute" x="20" y="120" width="300" height="22" rx="3"/>
@@ -321,14 +566,14 @@ The orders are permutations of the canonical parts, in terms of uses. A canonica
 <rect class="hash" x="440" y="64" width="250" height="22" rx="3"/>
 <text class="small" x="448" y="79">:when P0 item/done ?$0 ?$1</text>
 <rect class="hash" x="440" y="92" width="250" height="22" rx="3"/>
-<text class="small" x="448" y="107">:when P1 toggle/item _ ?$0</text>
+<text class="small" x="448" y="107">:when P1 toggle/item :invoke! ?$0</text>
 <rect class="hash" x="440" y="120" width="250" height="22" rx="3"/>
 <text class="small" x="448" y="135">:when P2 boolean/not ?$1 ?$2</text>
 <line x1="320" y1="47" x2="440" y2="47"/>
 <line x1="320" y1="75" x2="440" y2="103"/>
 <line x1="320" y1="103" x2="440" y2="75"/>
 <line x1="320" y1="131" x2="440" y2="131"/>
-<text class="small muted" x="350" y="172" text-anchor="middle">?$0 ?$1 ?$2 are shown as ?item ?done ?flipped; the blank as ?command</text>
+<text class="small muted" x="350" y="172" text-anchor="middle">?$0 ?$1 ?$2 are shown as ?item ?done ?flipped</text>
 <text class="small muted" x="350" y="192" text-anchor="middle">The premises in the order main's canonical spelling gave them (run).</text>
 <text class="small muted" x="350" y="212" text-anchor="middle">Only the right side is hashed. The left is rebuilt from it and the source map.</text>
 </svg>
@@ -336,24 +581,48 @@ The orders are permutations of the canonical parts, in terms of uses. A canonica
 
 ## Storing
 
-Storing writes the canonical body and its index facts. It needs no new relation: what was stored is read back with ordinary fact patterns. Before, the canonical form and its identity. Asked:
+Storing writes the canonical body, its index facts and the source map, in one commit. It needs no new relation: what was stored is read back with ordinary fact patterns.
+
+**Input.** C1, its identity `rule:‹toggle›`, and S1.
+
+**Query**, three reads, each with the rule bound as a constant; their rows together:
 
 ```clj
-(_ claim/many {:the :dialog.rule/source :of ?rule :is ?body})
-(_ claim/many {:the :dialog.rule/on :of ?rule :is ?watched})
+(_ claim/many {:the :dialog.rule/source  :of rule:‹toggle› :is ?value})
+(_ claim/many {:the :dialog.rule/on      :of rule:‹toggle› :is ?value})
+(_ claim/many {:the :dialog.rule/induces :of rule:‹toggle› :is ?value})
 ```
 
-After, for the toggle on `main` today (*run*, `t1_toggle_command_in_control`):
+**What comes out**, in the design (the index attributes are `main`'s; their values for the toggle *proposed*):
 
-| entity | attribute | value |
-|---|---|---|
-| `rule:4ZJR3p…` | `dialog.rule/source` | the body above, 388 bytes |
-| `rule:4ZJR3p…` | `dialog.rule/on` | `on:demo.grocery.toggle/item`, `on:demo.grocery/done` |
-| `rule:4ZJR3p…` | `dialog.rule/induces` | `concept:HVm9qVo9…`, the engine's name for a head writing `demo.grocery/done` |
+| attribute | value |
+|---|---|
+| `dialog.rule/source` | C1, encoded |
+| `dialog.rule/on` | `on:demo.grocery.toggle/item` |
+| `dialog.rule/on` | `on:demo.grocery.item/done` |
+| `dialog.rule/induces` | `on:demo.grocery/done` |
 
-`dialog.rule/on` is the index a commit probes to find the inductive rules its writes wake; a deductive rule gets `dialog.rule/derives` and `dialog.rule/reads` in its place. In the design the toggle's `on` names `demo.grocery.item/done`, the relation it reads, and its source map is stored beside it with a fact for the hash of each use's target (*proposed, not settled*).
+- `dialog.rule/source`: the canonical body, the only part hashed.
+- `dialog.rule/on`: one for each relation the rule reads; a commit probes it to find the inductive rules its writes wake. A deductive rule gets `dialog.rule/derives` and `dialog.rule/reads` in its place.
+- `dialog.rule/induces`: the relation the head writes.
 
-**The toggle, run.** On `main` at `9459be00`, volatile provider, an item's `done` asserted `false` and the rule installed in one commit, then a command dispatched into `control:` in each of three commits (*run*, `scratch_toggle_tests.rs`, uncommitted, `t1_toggle_command_in_control`): `done` read `true`, `false`, `true`, one claim each time. One command flips the value once: the rule's own write does not wake it again in the same commit, because the command is a row of `control:` in the round it was dispatched only. No `:retract` was needed. The same rule reading the command in any layer (`t2`) behaves alike.
+The source map is stored beside the rule as facts of its own, one for the hash of each use's target, so finding the uses of a definition is a read by value (field names *proposed, not settled*):
+
+```clj
+(_ claim/many {:the :dialog.source/of     :of ?map :is rule:‹toggle›})
+(_ claim/many {:the :dialog.source/refers :of ?map :is ?target})
+```
+
+| map | target |
+|---|---|
+| `source:‹S1›` | `claim:‹toggle›` |
+| `source:‹S1›` | `concept:‹item›` |
+| `source:‹S1›` | `claim:‹done›` |
+
+- `dialog.source/of`: the definition the map shows.
+- `dialog.source/refers`: a definition one of its uses refers to.
+
+Today `main` stores the same shape for a toggle written by hand, with `on:demo.grocery/done` in place of `item/done`, since that toggle reads the stored claim directly (*run*, see the warts).
 
 ## Formulas and constraints are relations
 
@@ -379,11 +648,9 @@ The constant `1` carries its own type, a natural; the engine converts a literal 
 ```clj
 (deduce
   {:when   #{(_ claim/one
-               {:the :demo.grocery.item/done :of ?item
-                :is false :deduced true})
+               {:the :demo.grocery.item/done :of ?item :is false})
              (_ claim/one
-               {:the :demo.grocery.item/name :of ?item
-                :is (text ?name) :deduced true})}
+               {:the :demo.grocery.item/name :of ?item :is (text ?name)})}
    :unless #{(?name starts-with "Oat")}
    :assert #{(_ claim/one
                {:the :demo.grocery.shopping/name :of ?item :is ?name})}})
@@ -457,6 +724,9 @@ relation   ::= symbol
             |  symbol/[symbol] | symbol/[position] ; proposed, with :key
 ; OptionalAttributeQuery, optional.rs:46 (option proposed)
 value      ::= term | (option term) | record | list | aggregate
+; A fact as a value, an event attribute's handler (proposed):
+; Pattern, pattern.rs:56-62, and Value, value.rs:45, hold no fact
+            |  fact
 
 ; Terms
 ; Term::Variable, term.rs:59; VarInfo type, term.rs:719;
@@ -528,9 +798,9 @@ formula    ::= ({:of N :with N} math/sum N)              ; math.rs:14
             |  (symbol dialog/attribute-parts
                 {:domain text :name text})                ; attribute.rs:21
 ; Query only, refused in a rule (rule/analyzer.rs:436):
-;   (text notation/read
-;    {:at natural :tree any :start-line natural :start-character natural
-;     :end-line natural :end-character natural})   formula/query.rs:62
+;   (text syntax/read
+;    {:at natural :form any :start-line natural :start-column natural
+;     :end-line natural :end-column natural})      formula/query.rs:62
 
 ; Constraints: (term name term), Constraint, constraint.rs:35
 constraint ::= (pattern = pattern)           ; Equality, equality.rs:58
@@ -553,31 +823,33 @@ resolver   ::= (entity tree/node {:kind text :size natural …})
             |  (entity tree/value {:size natural :bytes bytes})
                                               ; resolver.rs:269-276
 ; Query only, refused in a rule (rule/analyzer.rs:437):
-;   (list notation/analyze
+;   (list syntax/analyze
 ;    {:at natural :severity text :code text :message text :path any})
 
 ; The phases of the way down, asked in a query (proposed, none in
 ; the engine). A formula computes from its input; a resolver reads
 ; the store at a revision.
-phase      ::= ({:tree any :revision entity} notation/expand
+phase      ::= ({:form any :revision entity} syntax/expand
                 {:form any})                              ; resolver
-            |  ({:tree any :revision entity} notation/expand-step
+            |  ({:form any :revision entity} syntax/expand-once
                 {:form any :macro entity :path list})     ; resolver
             |  ({:form any :revision entity} definition/resolve
                 {:primitive any :uses list})              ; resolver
-            |  (any definition/canonical
+            |  ({:primitive any :uses list :written any}
+                definition/canonical
                 {:canonical any :this entity :source-map any}) ; formula
             |  ({:this entity :depth symbol :source-map entity
                  :revision entity}
                 definition/shown {:form any :unfolded list})   ; resolver
 ```
 
-Three things the grammar says that the prose has not:
+Five things the grammar says that the prose has not:
 
 - **A type annotation is a constant.** `(text ?name)` narrows a variable; nothing can bind a type to a variable, because the engine's `type` constraint holds a constant type (`constraint/type_of.rs:47`).
 - **A formula's input is a record and its output a term or a record**, by the engine's own part names. A formula with several outputs (`dialog/revision`) has a record in output position.
 - **`:unless` has refusals.** The engine refuses an optional read under negation (`rule/analyzer.rs:597-603`) and a deductive rule negating its own conclusion (`rule/analyzer.rs:616-629`), and a negation binds nothing. Both refusals stay (decided), so the grammar states them.
-- **Every phase of the way down is a relation** a query can ask, proposed under `notation/` and `definition/`; none is in the engine.
+- **Every phase of the way down is a relation** a query can ask, proposed under `syntax/` and `definition/`; none is in the engine.
+- **A value can be a fact.** The view's `:onchange` holds a fact to assert, which no stored value or pattern can hold today (*proposed*).
 
 ### Coverage
 
@@ -592,7 +864,7 @@ Every variant the engine has for a stored rule body, its primitive spelling, and
 | `deduce`: one `ConceptDescriptor` | `rule/deductive/descriptor.rs:45` | `:assert #{fact …}`. Today: one concept, one entity `this`, split into one rule per attribute over one body (`rule/deductive/head.rs:1-11`, `heads` :70) | agreed; several entities: decided for 0.7, none today |
 | `assert!` | `rule/inductive/descriptor.rs:38` | `:assert` of `induce`. Today: one concept, one entity | agreed; several entities: decided for 0.7, none today |
 | `retract!` | `rule/inductive/descriptor.rs:44` | `:retract`. Today a rule has `assert!` or `retract!`, not both (`ConflictingHead`, :72-77) | agreed; both in one rule: decided for 0.7, none today |
-| `description` | `rule/deductive/descriptor.rs:42` | not in the primitive form; the source map holds the comment | proposed |
+| `description` | `rule/deductive/descriptor.rs:42` | not in the primitive form; the source map holds the `:description` | proposed |
 | `reduce`, `ReduceSpec` | `rule/deductive/descriptor.rs:57`; `reduce.rs:302` | an aggregator on a write's `:is`, `(count ?x)`. Today refused in a stored rule (`ReduceInOpenRule`, `rule.rs:199-202`) | to be addressed (decided); spelling proposed |
 | `Aggregator::Count`, `CountDistinct`, `Sum`, `Min`, `Max`, `Avg`, `Last` | `reduce.rs:124-140` | `(count ?x)`, `(count-distinct ?x)`, `(sum ?x)`, `(min ?x)`, `(max ?x)`, `(avg ?x)`, `(last ?x)` | proposed |
 | `Aggregator::Top` | `reduce.rs:147`, not deserializable | none; deprecated | none yet |
@@ -648,7 +920,7 @@ Every variant the engine has for a stored rule body, its primitive spelling, and
 | `dialog/position` | `formula/position.rs:51` | `({:member entity :after text :before text} dialog/position text)` | as above |
 | `dialog/position-parts` | `formula/position.rs:99` | `(symbol dialog/position-parts {:namespace :position})` | as above |
 | `dialog/attribute-parts` | `formula/attribute.rs:21` | `(symbol dialog/attribute-parts {:domain :name})` | as above |
-| `notation/read` | `formula/query.rs:62`; `supplied.rs:207` | query only: refused in a rule (`rule/analyzer.rs:436`) | none (not storable) |
+| `notation/read`, `syntax/read` in the design, with `form`, `start-column`, `end-column` for `tree`, `start-character`, `end-character` (decided, not in the engine); today `tree` holds a typed syntax record, the design a quoted form | `formula/query.rs:62`; `supplied.rs:185-218` | query only: refused in a rule (`rule/analyzer.rs:436`) | none (not storable) |
 | `Proposition::Constraint` | `proposition.rs:49`; `constraint.rs:35` | `(term name term)` | agreed |
 | `Equality` `==` | `constraint.rs:38`; `constraint/equality.rs:58` | `(?a = ?b)`; either side a record or list | agreed |
 | `LessThan` `<` | `constraint.rs:54` | `(?a < ?b)` | agreed |
@@ -665,7 +937,7 @@ Every variant the engine has for a stored rule body, its primitive spelling, and
 | `tree/entry` | `resolver.rs:238-261` | `(?n tree/entry {:entry :at :span :key :rank :state :retraction :origin :edition :cause :collapsed :supersedes :spill :blob :blob-size :blob-version})` | proposed |
 | `tree/block` | `resolver.rs:263-267` | `(?n tree/block {:bytes})` | proposed |
 | `tree/value` | `resolver.rs:269-276` | `(?v tree/value {:size :bytes})` | proposed |
-| `notation/analyze` | `resolver.rs:309`; `supplied.rs:11` | query only: refused in a rule (`rule/analyzer.rs:437`) | none (not storable) |
+| `notation/analyze`, named `syntax/analyze` in the design (decided, not in the engine) | `resolver.rs:309`; `supplied.rs:11` | query only: refused in a rule (`rule/analyzer.rs:437`) | none (not storable) |
 | `Term::Variable`, named | `term.rs:59` | `?name` | agreed |
 | `Term::Variable`, blank | `term.rs:59` | `_` | agreed |
 | a typed variable or blank, `VarInfo.type` | `term.rs:719` | `(text ?x)`, `(text _)`. Stored as raw bit masks through derived serde, not the wire names | agreed |
@@ -685,16 +957,17 @@ Every variant the engine has for a stored rule body, its primitive spelling, and
 | its `layer` (`in`) on a head field | `attribute/descriptor.rs:318` | the first position of a write | agreed |
 | layers `memory:`, `session:`, `control:`, `memory:<name>`, channels | `dialog-repository/src/placement.rs:20-31`, :102-104 | `:memory`, `:session`, `:control`, `memory:notes` | agreed |
 | `dialog.concept/transient`, a command marker outside the rule | `dialog-repository/src/rules.rs:96-111` | none; a claim `:in :control` | proposed |
-| `:deduced` | none in the engine | a boolean field of the claim record | agreed; name and default proposed |
+| `:deduced` | none in the engine | a boolean field of the claim record, left out of a read unless asked for | agreed |
+| a fact as a value, an event attribute's handler | none: `Pattern`, `pattern.rs:56-62`; `Value`, `dialog-corpus/src/model/value.rs:45` | `:onchange (:control claim/many {…})` inside markup | none yet; proposed |
 | `:this` (a fact's hash) | none in the engine | a reserved field | proposed |
 | `(:id …)`, entity derivation (`entity/derive`) | not on `main`; notation branch only | none | none yet |
 | a stored `select` or report head | not on `main`; `query/fold.rs:4`: "It is not a rule" | none | none yet |
 | `syntax`, `expand` (rules about syntax) | not on `main`; notation branch only | written forms, not primitive | none yet |
 | the layer of a read, in a rule's identity | not in it: `identity.rs:8-11`, `attribute/descriptor.rs:316-317` | the first position, part of the identity | none today: two rules differing only in a read's layer share an entity (*run*, below) |
-| expanding, as a relation | none | `({:tree :revision} notation/expand {:form})` | proposed |
-| one expansion step | none | `({:tree :revision} notation/expand-step {:form :macro :path})` | proposed |
+| expanding, as a relation | none | `({:form :revision} syntax/expand {:form})` | proposed |
+| one expansion step | none | `({:form :revision} syntax/expand-once {:form :macro :path})` | proposed |
 | resolving, as a relation | none | `({:form :revision} definition/resolve {:primitive :uses})` | proposed |
-| canonicalizing, as a relation | none; done in `rule/canonical.rs` | `({:primitive} definition/canonical {:canonical :this :source-map})` | proposed |
+| canonicalizing, as a relation | none; done in `rule/canonical.rs` | `({:primitive :uses :written} definition/canonical {:canonical :this :source-map})` | proposed |
 | showing back, as a relation | none | `({:this :depth :source-map :revision} definition/shown {:form :unfolded})` | proposed |
 
 ### Selecting and collecting many values
@@ -717,16 +990,14 @@ What the engine and the notes have for selecting or collecting many values:
 (_ claim/one {:the :demo.prices/[symbol] :key ?name :of ?shop :is ?price})
 ```
 
-**Collecting across matches** is to be addressed in a stored rule (decided). The engine refuses it today and says why (*read*, `rule.rs:185-189`): "A computed value (a count, a sum) is none of the claims it was computed from, so concluded into an attribute it would compete with the claims stored there, and nothing could be written through it. Where such a value belongs is not settled". The deduced flag answers that: a computed value is a deduced fact, and a read of a stored claim, `:deduced false`, never meets it (*proposed, not settled*). The spelling, *proposed*: an aggregator wrapping the value of a write, the write's other fields being the group, as the engine's `reduce` groups by the head fields it does not fold. How many items each list still has to pick up:
+**Collecting across matches** is to be addressed in a stored rule (decided). The engine refuses it today and says why (*read*, `rule.rs:185-189`): "A computed value (a count, a sum) is none of the claims it was computed from, so concluded into an attribute it would compete with the claims stored there, and nothing could be written through it. Where such a value belongs is not settled". With no `:deduced` on a bare read, a read does not tell the computed value from the claims, so the only answer left is to conclude a computed value into a relation of its own, which no one writes by hand, here `demo.grocery.list/pending-count`. Whether that is enough is open. The spelling, *proposed*: an aggregator wrapping the value of a write, the write's other fields being the group, as the engine's `reduce` groups by the head fields it does not fold. How many items each list still has to pick up:
 
 ```clj
 (deduce
   {:when   #{(_ claim/one
-               {:the :demo.grocery/list :of ?item
-                :is (entity ?list) :deduced false})
+               {:the :demo.grocery/list :of ?item :is (entity ?list)})
              (_ claim/one
-               {:the :demo.grocery.item/done :of ?item
-                :is false :deduced true})}
+               {:the :demo.grocery.item/done :of ?item :is false})}
    :assert #{(_ claim/one
                {:the :demo.grocery.list/pending-count :of ?list
                 :is (count ?item)})}})
@@ -744,44 +1015,72 @@ Rejected:
 
 ## Showing it back
 
-Showing a definition is the way down run backwards, over the stored facts (*proposed, not settled*):
+Showing a definition is the way down run backwards, over the stored facts. A resolver, because it reads the definition, its source map and the names of the moment at a revision (*proposed, not settled*). What it does:
 
 1. Read the definition's body by its hash and decode it.
-2. Choose a source map: the one the name being shown leads to, or any of the definition's. With none, go to step 6.
+2. Take the source map given, or one the name being shown leads to. With none, print the canonical form as it is, with `?$N` names.
 3. For each use, open its target by hash. If the target still produces the recorded part, fold the part into the use; otherwise show the part unfolded and list the use.
-4. Put the parts and folds in the source map's orders, and print each variable by its name in `:names` or `:blanks`.
+4. Put the parts in the source map's order, and print each variable by its name.
 5. Print each reference with the name its target has now. A use whose target is no longer named shows as `<name>#<hash segment>`, with the name it had (decided); it opens by hash, then from history, then from its inlined form (decided).
-6. With no source map, print the canonical form as it is, every part unfolded, with `?$N` names.
 
-Before, the stored toggle: `rule:<Toggle>` and its source map. The relation, *proposed, not settled*, a resolver because it reads the definition, its source map and the names of the moment at a revision:
+**Input.** `rule:‹toggle›` and its source map S1, stored above.
+
+**Query**, every input a constant:
 
 ```clj
-({:this ?rule :depth :folded :source-map ?map :revision ?revision}
+({:this       rule:‹toggle›
+  :depth      :folded
+  :source-map source:‹S1›
+  :revision   revision:‹bob›}
  definition/shown {:form ?form :unfolded ?unfolded})
 ```
 
-`:source-map` may be left out. After, at depth `:folded`, what Bob wrote, with `?unfolded` empty. At depth `:primitive`, the fully primitive `induce` above with `?item` for `?$0`. With the use of `item` unfolded and the rest folded:
+**What comes out**, in the design (*proposed*):
+
+| form | unfolded |
+|---|---|
+| listing V1 | `[]` |
+
+Listing V1, F2 again, the form reading gave:
 
 ```clj
-(induce
-  {:when   #{(?command :toggle/item ?item)
-             (_ claim/one
-               {:the :demo.grocery.item/done :of ?item
-                :is (boolean ?done) :deduced true})
-             (?done boolean/not ?flipped)}
-   :assert #{(?item :grocery/done ?flipped)}})
+'(assert (?item :grocery/done ?flipped)
+   :description "Toggling an item flips whether it is done."
+   :name :grocery/flip
+   (:invoke! :grocery/toggle {:item ?item})
+   (?item :grocery/item {:done ?done})
+   (?done boolean/not ?flipped))
 ```
 
-This is an `induce` and not the short `assert`: a fold back into a macro call needs every part the call produced to be folded. What `item` itself reads is not in Bob's rule; it is in `item`'s definitions, which a reader reaches by going to them. An editor, a search box and an inspector ask this one relation, so they show the same thing.
+Printed as text, its `:description` goes back above it as a comment, and it reads as Bob typed it, save his blank line.
+
+- `this`: the definition, by hash. `source-map`: which one, or left out. `revision`: whose names to print.
+- `depth`: `:folded`, every use folded; `:primitive`, none, giving C1 with the names of S1; or a set of uses to unfold.
+- `form`: what to print. `unfolded`: each use that could not be folded, and each reference with no name.
+
+Had `:grocery/item` been redefined since, as a new concept the name was moved to, the use would not fold: the row would give the `induce` below, with `unfolded` `[{:use 1 :name :grocery/item :refers concept:‹item›}]`, and the old concept would print as `grocery/item#‹segment›`.
+
+```clj
+'(induce
+   {:when   #{(:invoke! :grocery/toggle {:item ?item})
+              (_ claim/one
+                {:the :demo.grocery.item/done :of ?item
+                 :is (boolean ?done)})
+              (?done boolean/not ?flipped)}
+    :assert #{(?item :grocery/done ?flipped)}})
+```
+
+An editor, a search box and an inspector ask this one relation, so they show the same thing.
 
 ## Renames
 
-What renaming each thing does ("today" *run* on the notation branch, each on a fresh branch, with the older spelling and the earlier check-off rule):
+What renaming each thing does ("today" *run* on the notation branch, each on a fresh branch, with the older spelling and an earlier rule):
 
 - **A variable**, `?item` to `?thing`. Today: the rule entities are unchanged. Design: a new source map; the definition does not change.
-- **The rule**, `:grocery/toggle` to `:grocery/flip`. Today: the entities are unchanged and the name, which the branch keeps as a fact on the rule, is overwritten for everyone who wrote the same rule. Design: the name moves; the definition does not change.
+- **The rule**, `:grocery/flip` to `:grocery/invert`. Today: the entities are unchanged and the name, which the branch keeps as a fact on the rule, is overwritten for everyone who wrote the same rule. Design: the name moves; the definition does not change.
+- **The command**, `:grocery/toggle` to `:grocery/switch`, with `:the` unchanged. Design: the name moves; the rule and the view each have a use that refers to the command's hash, so both show `:grocery/switch`, the view's handler included, and neither definition changes. Today nothing stored names the command in a view: a view is compiled in memory.
 - **The concept**, `:grocery/item` to `:grocery/entry`. Today, with `concept` a macro, nothing stored said `item`; with `item` written by hand as a derived attribute, renaming the attribute gave its reader new entities. Design: the name moves to the same hash; the declared attribute stays (proposed), so no reader changes.
-- **The view** `:grocery/row`. Today a view is compiled in memory and nothing is stored. Design: as the concept.
+- **The view** `:grocery/row`. As the concept.
 
 <figure class="dg">
 <svg class="dg" viewBox="0 0 680 230" width="680" height="230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Renaming item to entry moves a name; the concept's hash, its declared attribute and Bob's toggle are the same before and after">
@@ -815,9 +1114,9 @@ What renaming each thing does ("today" *run* on the notation branch, each on a f
 
 ## Finding things
 
-**Go to definition.** A click on `:grocery/item` in Bob's toggle lands on use U1, which holds the concept's hash, and opens it. The definitions of a relation are the deductive rules that derive it, and the engine already indexes those: `dialog.rule/derives` by value `on:demo.grocery.item/done` gives every alternative, whoever wrote it (*run*, notation branch, with `item` written by hand).
+**Go to definition.** A click on `:grocery/item` in Bob's toggle lands on use 1, which holds the concept's hash, and opens it. A click on `:grocery/toggle`, in the rule or in the view's handler, lands on the command's claim the same way. The definitions of a relation are the deductive rules that derive it, and the engine already indexes those: `dialog.rule/derives` by value `on:demo.grocery.item/done` gives every alternative, whoever wrote it (*run*, notation branch, with `item` written by hand).
 
-**Find uses.** Every source map that refers to a hash has a fact with that value, and every fact is indexed by its value, so finding the uses of `item` is one range read (*proposed, not settled*). Every rule that reads a relation is also found today by `dialog.rule/on` and `dialog.rule/reads`: the toggle by `on:demo.grocery/done` (*run*).
+**Find uses.** Every source map that refers to a hash has a fact with that value, and every fact is indexed by its value, so finding the uses of the command is one range read, and gives the rule and the view (*proposed, not settled*). Every rule that reads a relation is also found today by `dialog.rule/on`: the toggle by `on:demo.grocery.toggle/item` (*run*).
 
 **A quarantined rule.** When a loop of rules has to be broken, the engine sets one rule aside and names it in `dialog.rule/quarantined` and `dialog.rule/error`, with the concept whose loop it closed. If `item` were later defined to depend on something the toggle writes, the mark goes on the premise that reads `item`, P0, and the source map gives the use that produced it, `(?item :grocery/item {:done ?done})`. Today the error names a concept, not a premise, and a rule may read a relation in more than one premise, so which one to mark is a choice the projection makes.
 
@@ -841,17 +1140,21 @@ Each item gives a verdict: works, works with a cost, does not work, or unknown.
 
 **One pattern for stored and deduced facts** is to be made true (decided). Today an attribute read does not see a deduced value where a concept read does (*run*), and a rule that reads an attribute directly gets no trigger entry and does not fire (`evidence-2026-12-05.md` §4). Verdict: **does not work** until one read path serves both.
 
-**A write into a deduced relation is silently unread.** If a use of a concept reads `:deduced true`, a fact Bob stores into `demo.grocery.item/done` is read by no reader of `item`, on any replica (*proposed, not settled*, with a warning at install). Today it is read, and competes with the deduction by recency (*run*), which the maintainer called a pitfall to avoid. Verdict: **works with a cost**: the warning.
+**A write into a deduced relation competes with the deduction.** A bare read sees written and deduced facts alike, so a fact Bob stores into `demo.grocery.item/done` is read by every reader of `item` and competes with what the rule concludes, by recency (*run*, `scratch_stored_deduced_tests.rs`). The maintainer called this a pitfall to avoid; with the inlined `:deduced` withdrawn, it is open again. An author's means are the two-rule pattern, a `deduce` with `:unless` over the stored fact, and an explicit `:deduced` on the read. Verdict: **open**.
+
+**The toggle flips once.** On `main` at `9459be00`, volatile provider (*run*, `scratch_toggle_tests.rs`, uncommitted), three commands in three commits gave `true`, `false`, `true`, one claim of `done` each time. The rule does not fire on its own write, because the command is a row of `control:` in the round it was dispatched only, and no `:retract` was needed. That run put each command on an entity of its own with cardinality one; a second, `t5_invoke_subject_many`, put the command on one shared entity standing for `:invoke!` with cardinality many, and toggled two items in one commit and the first again in the next, as the design writes it: both read `true`, then the first `false` and the second still `true`. Verdict: **works**.
+
+**A handler is a fact inside a value.** The view's `:onchange` holds `(:invoke! :grocery/toggle {:item ?item})`, a fact to assert when the event fires, and the stored body has nothing that holds one: a pattern holds terms, maps and lists of patterns (`pattern.rs:56-62`), and a value holds no fact (`value.rs:45`). Stored as data, the handler would name `:grocery/toggle` as a keyword that no resolution reaches and no rename updates. Verdict: **does not work**; a value or pattern kind for a fact, resolved and hashed like a premise, would settle it.
 
 **An older value resurfaces in a cardinality-one cell.** Retracting the winner brings back a value written before it, possibly of another type, and a write replaces only the newest claim of its own type group (*run*). The toggle never meets it, since it only asserts. Whether it is wanted is open. Verdict: **unknown**.
 
 **A read cannot bind a value's type.** A variable can carry a type, and `type` checks one, but the type is always a constant (*read*: `is: Kind`, `rust/dialog-query/src/constraint/type_of.rs:47`). Verdict: **does not work**.
 
-**Types in a stored body are bit masks.** The toggle's stored body types `?done` and `?flipped` as `{"primitive": {"bits": 2}}` (*run*, above), the derived serde of the query's type lattice and not the type's wire name (*read*, `rust/dialog-query/src/term.rs:719`, `type_system.rs:341`). A change to the bit layout changes every typed rule's identity. Verdict: **works with a cost**; a type stored by its wire name is the proposal.
+**Types in a stored body are bit masks.** The toggle's stored body types `?done` and `?flipped` as `{"primitive": {"bits": 2}}` (*run*, `scratch_toggle_tests.rs`), the derived serde of the query's type lattice and not the type's wire name (*read*, `rust/dialog-query/src/term.rs:719`, `type_system.rs:341`). A change to the bit layout changes every typed rule's identity. Verdict: **works with a cost**; a type stored by its wire name is the proposal.
 
 **A head of several entities, or of both polarities.** Today a head is one concept, of one entity `this`, and an inductive rule has `assert!` or `retract!`, never both (*read*, `rule/inductive/descriptor.rs:38-44`, `:72-77`). Both are to be storable in 0.7 (decided). The toggle needs neither. Verdict: **works with a cost**: a new body format, one breaking change.
 
-**Collecting in a stored rule.** No author's stored rule can hold `reduce` (`ReduceInOpenRule`, `rule.rs:199-202`), and `distinct` is query-only. To be addressed (decided); the answer to the engine's stated reason is the deduced flag (*proposed*). Verdict: **does not work** today; engine work before any spelling.
+**Collecting in a stored rule.** No author's stored rule can hold `reduce` (`ReduceInOpenRule`, `rule.rs:199-202`), and `distinct` is query-only. To be addressed (decided); with no `:deduced` on a bare read, the engine's stated reason is answered only by concluding a computed value into a relation of its own (open). Verdict: **does not work** today; engine work before any spelling.
 
 **No API retracts without naming a value.** Only an inductive rule that reads the cell can (*run*). `_` in a retraction is the proposal for it. Verdict: **works with a cost**.
 
@@ -863,7 +1166,7 @@ Each item gives a verdict: works, works with a cost, does not work, or unknown.
 
 **Retracting a definition two authors share.** A definition is addressed by its content, so two authors who write one rule share it, and today retracting one author's rules stops the other's (*run*, `evidence-2026-12-05.md` §1). With names as the only roots, a definition stays active while any name reaches it, and one author moving theirs stops nothing of the other's (*proposed, not settled*). Verdict: **works**, if that proposal is settled.
 
-**The phases are relations only on paper.** `notation/read` and `notation/analyze` exist and answer queries; `notation/expand`, `definition/resolve`, `definition/canonical` and `definition/shown` do not. Resolving and showing read names, which move, and the engine admits a resolver only over content-addressed storage (`resolver.rs:25-28`); reading them at a given revision keeps within that rule, at the cost of the caller naming the revision. Verdict: **unknown** until one is built.
+**The phases are relations only on paper.** `syntax/read` and `syntax/analyze` exist and answer queries; `syntax/expand`, `definition/resolve`, `definition/canonical` and `definition/shown` do not. Resolving and showing read names, which move, and the engine admits a resolver only over content-addressed storage (`resolver.rs:25-28`); reading them at a given revision keeps within that rule, at the cost of the caller naming the revision. Verdict: **unknown** until one is built.
 
 **A source map points at canonical positions.** `:when` and `:produced` name parts as P0, A0, which are canonical positions. A change to how variables are labelled or parts are sorted changes every identity (`Branch::upgrade_rules` is the path) and rewrites every source map. The labelling also searches at most 1024 leaves (`canonical.rs`), beyond which two spellings of one large symmetric rule can store two rules. Verdict: **works with a cost**.
 
@@ -874,13 +1177,14 @@ Each item gives a verdict: works, works with a cost, does not work, or unknown.
 | the layer of a read is not in a rule's identity: rules differing only in it share an entity, and installing both stopped the working one | blocks the layer in the pattern | the layer in the identity, with a new body format |
 | deduced rows carry no layer; a narrowed read ignores the restriction | blocks deducing into a layer | a layer on a deduced row, in the rule read path |
 | an attribute read and a concept read disagree on deduced values; a direct attribute read wakes no rule | blocks one pattern for both (decided) | one read path for stored and deduced |
-| no stored rule can collect (`reduce` refused, `distinct` query-only) | blocks collections and views of lists (to be addressed, decided) | engine support, the deduced flag as the answer to the stated reason, the proposed spelling |
+| no stored rule can collect (`reduce` refused, `distinct` query-only) | blocks collections and views of lists (to be addressed, decided) | engine support, a relation of its own for a computed value (open), the proposed spelling |
 | identity is not checked on pull; the load check keeps a body canonical | blocks dropping the load check | a check and a test on each way in |
 | a read cannot bind a value's type | does not work | a binding form of `type_of` |
 | a head of several entities or both polarities has no stored counterpart | costs (storable in 0.7, decided) | the 0.7 body format |
 | types in a stored body are raw bit masks | costs | store a type by its wire name |
 | the phases are relations on paper only; names move under a resolver | unknown | build them, reading at a revision |
-| a write into a deduced relation is silently unread | costs | the warning at install (proposed) |
+| a write into a deduced relation competes with the deduction | open | the two-rule pattern or an explicit `:deduced`, or a rule the maintainer agrees |
+| a handler, a fact inside a value, has no stored counterpart | blocks the view's handler | a value or pattern kind for a fact, resolved and hashed |
 | no API retracts without naming a value | costs | `_` in a retraction (proposed) |
 | an older value resurfaces in a cardinality-one cell | unknown | a decision on whether it is wanted |
 | retracting a definition two authors share | answered by names as roots (proposed) | settling that proposal |
@@ -897,7 +1201,7 @@ Dissolved by the model: what identifies a derived relation (the declaration, pro
 
 1. The written forms `claim`, `concept`, `view` and the short `assert`, and Bob's source in them.
 2. A member of `:unless` must not hold on its own; "not both" is said by deducing the pair as a concept and negating that one read.
-3. The deduced field's name `:deduced`, its default from the claim, and a warning at install for a write into a deduced relation.
+3. What keeps a stored fact out of a relation a rule deduces, now that a bare read sees both: the two-rule pattern, an explicit `:deduced`, or something else.
 4. `_` in a retraction: the winner through `claim/one`, every match through `claim/many`.
 5. Reserved read-only fields `:cause` and `:this`.
 6. Every relation has a declaration, written by `concept` and `view` when none exists; a later definition must fit it.
@@ -905,12 +1209,16 @@ Dissolved by the model: what identifies a derived relation (the declaration, pro
 8. A deduction from facts of several layers takes the layer of the newest fact cited.
 9. `claim/max` and `claim/min` refused in a write.
 10. A keyed collection as `:the {:domain … :name ?k}` or as `:the :domain/[symbol]` with `:key ?k`.
-11. Collecting as an aggregator on a write's value, the write's other fields the group; the deduced flag as the answer to why `reduce` is refused.
-12. The phase relations and their cells: `notation/expand`, `notation/expand-step`, `definition/resolve`, `definition/canonical`, `definition/shown`, the last three under `definition/`, the first two beside `notation/read`.
-13. The canonical order of the keys of `deduce` and `induce`, and of the parts in each set.
-14. The source map's fields.
-15. The spelling of each formula and constraint as a relation, in the grammar above.
-16. A type stored by its wire name.
+11. Collecting as an aggregator on a write's value, the write's other fields the group; a relation of its own for a computed value as the answer to why `reduce` is refused.
+12. The phase relations and their cells: `syntax/expand`, `syntax/expand-once`, `definition/resolve`, `definition/canonical`, `definition/shown`; and where the line between `syntax/` and `definition/` falls (here: whether a relation needs what a name refers to, or a hash).
+13. Whether a structured description of a form belongs to `syntax/analyze`, beside what reading gives as the quoted form.
+14. Whether comments can be forms of their own, and not only a form's `:description`.
+15. A fact as a value, for an event attribute's handler, and how it is stored.
+16. The lowering of a command's record payload, a member an attribute (`demo.grocery.toggle/item` on `:invoke!`), against one attribute holding the record.
+17. The canonical order of the keys of `deduce` and `induce`, and of the parts in each set.
+18. The source map's fields.
+19. The spelling of each formula and constraint as a relation, in the grammar above.
+20. A type stored by its wire name.
 
 <div class="aside">
 
