@@ -687,6 +687,7 @@ mod tests {
         match error {
             Error::Read(_) => "read",
             Error::Unknown(_) => "unknown",
+            Error::Undeclared(_) => "undeclared",
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",
             Error::Unkeyed(..) => "unkeyed",

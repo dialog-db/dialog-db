@@ -1731,6 +1731,9 @@ fn together(mut trees: Vec<Syntax>, written: &Syntax) -> Result<Syntax, Error> {
 #[derive(Clone, Debug, Default)]
 pub struct Expander {
     syntax: Vec<Definition>,
+    /// The relations the claims declared, by their short names: what a
+    /// fact written `(subject :relation value)` reads and writes.
+    claims: BTreeMap<String, crate::relation::Claim>,
     /// The names some rule about syntax is for.
     names: BTreeSet<String>,
     /// The names of the concepts declared. A name declared wins over
@@ -2082,6 +2085,11 @@ impl Expander {
     /// expanded all the same. The refusals come first, in the order of
     /// their trees, and then what the rules said without refusing.
     pub fn check(&mut self, trees: Vec<Syntax>) -> (Vec<Syntax>, Vec<Diagnostic>) {
+        // The claims are read first, and every fact written
+        // `(subject :relation value)` is given in the spelling of a line,
+        // `(domain/name of: subject is: value …)`.
+        let relations = crate::relation::read(&trees, &mut self.claims);
+        let trees = relations.trees;
         self.documents += 1;
         self.asked.clear();
         self.origin.clear();
@@ -2147,6 +2155,22 @@ impl Expander {
             let mut failed = Vec::new();
             for at in pending {
                 let tree = &trees[at];
+                // A claim declares, and gives no rule; a tree refused
+                // as its relations were read is refused as it was.
+                if let Some(refusal) = relations.refused.get(&at) {
+                    refused.insert(at, refusal.clone());
+                    continue;
+                }
+                if relations.claims.contains(&at) {
+                    refused.remove(&at);
+                    done.insert(at, Vec::new());
+                    continue;
+                }
+                let more = relations
+                    .more
+                    .get(&at)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
                 self.tree = at;
                 self.misread.retain(|(read, _)| *read != at);
                 self.blame.clear();
@@ -2155,6 +2179,12 @@ impl Expander {
                 let expanded = self
                     .written(tree)
                     .and_then(|()| self.each(tree, &mut rules))
+                    .and_then(|()| {
+                        more.iter().try_for_each(|tree| {
+                            self.written(tree)?;
+                            self.each(tree, &mut rules)
+                        })
+                    })
                     .and_then(|()| {
                         // What no rule may write, by the test `compile`
                         // makes of a tree however it was built.
@@ -2178,7 +2208,12 @@ impl Expander {
                             .find_map(|part| Some((part.clone(), tree.locate(part)?)))
                             .unwrap_or((tree.clone(), Path::new()));
                         let mut path = vec![Segment::Item(at)];
-                        path.extend(inside);
+                        // A tree written again in the older spelling has
+                        // no way into it that is a way into what was
+                        // written: the refusal is said at the tree.
+                        if !relations.rewritten.contains(&at) {
+                            path.extend(inside);
+                        }
                         refused.insert(at, Diagnostic::refused(Some(form), path, error));
                         failed.push(at);
                     }
@@ -5699,7 +5734,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 33] = [
+        let files: [(&str, &str); 34] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5718,6 +5753,7 @@ mod tests {
             ("parse.rs", include_str!("parse.rs")),
             ("pattern.rs", include_str!("pattern.rs")),
             ("print.rs", include_str!("print.rs")),
+            ("relation.rs", include_str!("relation.rs")),
             ("select.rs", include_str!("select.rs")),
             ("store.rs", include_str!("store.rs")),
             ("store/repository.rs", include_str!("store/repository.rs")),

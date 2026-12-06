@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### The notation reads a fact as `(subject :relation value)` and declares a relation with `claim`
+
+Step 9 of `design/stored-definitions/plan.md`. A `claim` declares a
+relation: `(claim (entity :grocery/done boolean) {:the :demo.grocery/done
+:cardinality :one})`, with `:in` for a layer, a record value type
+`{:title text :due (option text)}`, and a subject that is the type word
+`entity` or a named entity, `:invoke!`. A fact written with the short name
+is read or written as a fact of the claim's attribute, with its type,
+cardinality and layer.
+
+What this changes for you:
+
+- `claim` is a form. A fact `(?item :grocery/done false)` stands in a
+  premise, in a head, inside `assert` or on its own (asserted as data).
+  A fact of several relations, `(?t :todo/title ?x :todo/status :todo)`,
+  is one fact a relation; as a head it is a rule a relation.
+- A record value is kept as an attribute a member under the claim's
+  attribute (`:the :app.todo/create` keeps `:title` as
+  `app.todo.create/title`). A read names the members it wants; a write
+  names every member not typed `(option …)`. `(option ?x)` reads a value
+  that may be missing.
+- `(assert head premise…)` whose head is in the agreed spelling is a rule,
+  as the haiku guide has it. In the older spelling it stays a write made
+  once.
+- A relation no claim declares is refused with the new
+  `Error::Undeclared`, at the relation as written.
+- The older spelling, `(domain/name of: … is: … as: … cardinality: …)`,
+  reads as before.
+
+Why: the agreed notation (`design/relations/haiku/guide.md`) writes every
+fact this way and declares relations with `claim`.
+
 ### A rule about syntax takes sets apart and builds them, matches a key left out, and tests what a part is
 
 The maintainer's decision of 2026-12-04 ("We need sets"), so that the

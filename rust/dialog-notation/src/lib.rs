@@ -226,6 +226,7 @@ mod parse;
 mod pattern;
 mod primitive;
 mod print;
+mod relation;
 mod select;
 #[cfg(feature = "repository")]
 pub mod store;
@@ -322,6 +323,8 @@ impl Error {
         match self {
             Error::Read(a) => Error::Read(say(&a)),
             Error::Unknown(a) => Error::Unknown(say(&a)),
+            // A relation is shown as it was written.
+            Error::Undeclared(a) => Error::Undeclared(a),
             Error::Ambiguous(a, b) => Error::Ambiguous(say(&a), say(&b)),
             Error::Refused(a) => Error::Refused(say(&a)),
             // The parameter name is the head's, as written.
@@ -372,6 +375,13 @@ pub enum Error {
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
+    /// A fact names a relation, the one given as written, `:grocery/done`,
+    /// that no `claim` declares.
+    #[error(
+        "{0} is a relation no claim declares: declare it, `(claim (entity {0} text) {{:the \
+         :domain/name :cardinality :one}})`"
+    )]
+    Undeclared(String),
     /// Two rules say different things about a form.
     #[error("{0} is ambiguous: {1}")]
     Ambiguous(String, String),
