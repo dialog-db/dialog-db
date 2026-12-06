@@ -357,6 +357,18 @@ fn within(
     sent: &mut Vec<Sent>,
 ) -> Result<Syntax, Refusal> {
     let place = |at: usize| Syntax::Constant(Value::UnsignedInt((at as u64).into()));
+    if let Syntax::Application(operator, _) = value
+        && matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
+    {
+        return Err((
+            member.written(&at),
+            Error::Unsupported(format!(
+                "{value} repeats its markup once per row the premises match: markup is one \
+                 value a rule or a query builds of one match, and a list of them in an order \
+                 the markup states needs a query that collects markup, which is not built"
+            )),
+        ));
+    }
     Ok(match value {
         Syntax::Tuple(items) => Syntax::Tuple(
             items
@@ -400,6 +412,36 @@ fn within(
         ),
         other => other.clone(),
     })
+}
+
+/// `value`, written as part 1 of `member`, with each send an attribute
+/// of it holds resolved ([`sends`]), and the derivations of their
+/// entities: markup a query binds, `(?view :html/render [:button
+/// {:onclick (:todo/complete {:todo ?todo})}])`.
+pub(crate) fn markup(
+    value: &Syntax,
+    member: &Member,
+    relations: &Relations,
+) -> Result<(Syntax, Vec<Premise>), Refusal> {
+    let mut core = Core::new(Kind::Deduce);
+    core.when.push(member.clone());
+    let mut fresh = Fresh::of(&core);
+    let mut sent = Vec::new();
+    let value = within(
+        value,
+        member,
+        vec![Segment::Item(1)],
+        Vec::new(),
+        relations,
+        &mut fresh,
+        &mut sent,
+    )?;
+    Ok((
+        value,
+        sent.into_iter()
+            .filter_map(|(_, derivation)| derivation)
+            .collect(),
+    ))
 }
 
 /// The primitive fact `member` already is, where it is one.

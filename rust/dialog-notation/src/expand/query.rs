@@ -54,6 +54,10 @@ enum Place {
     Within(Syntax),
 }
 
+/// The reads whose rows `(distinct ITEM (and READ…))` collects from
+/// together.
+pub(crate) const AND: &str = "and";
+
 /// The word a read's term collects with, `(distinct ?x)`.
 pub(super) const DISTINCT_WORD: &str = DISTINCT;
 
@@ -108,6 +112,23 @@ fn collects_in(tree: &Syntax) -> Vec<&Syntax> {
     }
     walk(tree, &mut found);
     found
+}
+
+/// Whether `tree` is a read as the engine reads one, where the phases
+/// put a fact of the agreed spelling: `(app.todo ?t title: (:one (:text
+/// ?x)))`, each field a word wrapping its term.
+fn engine_read(tree: &Syntax) -> bool {
+    match tree {
+        Syntax::Application(operator, operand) => {
+            matches!(&**operator, Syntax::Reference(_))
+                && !operand.terms.is_empty()
+                && operand.terms.values().all(|term| {
+                    matches!(term, Syntax::Application(word, _)
+                        if matches!(&**word, Syntax::Constant(_)) && word.as_label().is_some())
+                })
+        }
+        _ => false,
+    }
 }
 
 /// Every variable of `trees`, each once, in the order they first stand.
@@ -512,6 +533,19 @@ impl Expander {
             }
             _ => {}
         }
+        // A formula as the engine reads one, where the phases put a
+        // formula of the agreed spelling, `(:id entity.from … is: ?e)`:
+        // a condition every answer needs, read with the rest.
+        if condition.is_formula() && condition.applies().is_none() {
+            if let Some(found) = collects_in(condition).first() {
+                return Err(Error::Refused(format!(
+                    "{found} stands in a formula, which collects nothing: the whole of a field \
+                     is collected by a read of its own"
+                )));
+            }
+            body.required.push(condition.clone());
+            return Ok(());
+        }
         let Some(called) = condition.applies() else {
             return Err(Error::Refused(format!(
                 "{condition} is not a condition: a query's body holds reads, calls, and `(is ?x \
@@ -584,23 +618,32 @@ impl Expander {
                              `(distinct {{?k ?b}} (notebook/blocks ?n key: ?k block: ?b))`"
                         )));
                     }
-                    let Some(called) = read.applies() else {
-                        return Err(Error::Refused(format!(
-                            "{shape}: what distinct collects from is one read, `(notebook/blocks \
-                             ?n key: ?k block: ?b)`"
-                        )));
+                    // The rows of several reads together, `(and READ…)`:
+                    // what the phases make of a count of the rows a
+                    // query's premises match (`phase/ask.rs`).
+                    let reads = match read.applies() {
+                        Some(AND) => items(read).to_vec(),
+                        _ => vec![read.clone()],
                     };
-                    if read.is_formula() || matches!(called, "is" | "view" | "unless") {
-                        return Err(Error::Refused(format!(
-                            "{shape}: what distinct collects from is one read, `(notebook/blocks \
-                             ?n key: ?k block: ?b)`"
-                        )));
-                    }
-                    if self.queries.contains_key(called) {
-                        return Err(Error::Unsupported(format!(
-                            "{shape} collects from the query {called}: a query is collected by \
-                             its answer, `({called} … is: (distinct ?x))`"
-                        )));
+                    for read in &reads {
+                        let Some(called) = read.applies() else {
+                            return Err(Error::Refused(format!(
+                                "{shape}: what distinct collects from is one read, \
+                                 `(notebook/blocks ?n key: ?k block: ?b)`"
+                            )));
+                        };
+                        if read.is_formula() || matches!(called, "is" | "view" | "unless" | AND) {
+                            return Err(Error::Refused(format!(
+                                "{shape}: what distinct collects from is one read, \
+                                 `(notebook/blocks ?n key: ?k block: ?b)`"
+                            )));
+                        }
+                        if self.queries.contains_key(called) {
+                            return Err(Error::Unsupported(format!(
+                                "{shape} collects from the query {called}: a query is collected \
+                                 by its answer, `({called} … is: (distinct ?x))`"
+                            )));
+                        }
                     }
                     let mut wanted = Vec::new();
                     item.variables(&mut wanted);
@@ -1001,7 +1044,7 @@ impl Expander {
             let bound: Vec<Syntax> = body
                 .required
                 .iter()
-                .filter(|condition| self.reads_a_concept(condition))
+                .filter(|condition| self.reads_a_concept(condition) || engine_read(condition))
                 .cloned()
                 .collect();
             let mut bound_optional = Vec::new();
@@ -1075,12 +1118,12 @@ impl Expander {
                         columns.push(name);
                     }
                 }
+                let conditions = match collect.condition.applies() {
+                    Some(AND) => items(&collect.condition).to_vec(),
+                    _ => vec![collect.condition.clone()],
+                };
                 let rules = self.about(&collect.condition, |this| {
-                    this.reported(
-                        &columns,
-                        std::slice::from_ref(&collect.condition),
-                        &BTreeSet::new(),
-                    )
+                    this.reported(&columns, &conditions, &BTreeSet::new())
                 })?;
                 let mut rows = vec![Syntax::Tuple(
                     columns.iter().cloned().map(Syntax::Variable).collect(),

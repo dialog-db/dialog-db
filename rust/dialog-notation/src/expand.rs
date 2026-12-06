@@ -48,7 +48,7 @@ use crate::syntax::{self, Parameters, Signature, Syntax};
 use crate::written::{Path, Segment};
 
 pub(crate) mod closure;
-mod query;
+pub(crate) mod query;
 
 /// The core forms, written in the primitive forms.
 pub const PRELUDE: &str = include_str!("prelude.clj");
@@ -1916,6 +1916,22 @@ impl Expander {
         let Syntax::Application(operator, operand) = tree else {
             return;
         };
+        // A field read as the engine reads one, where the phases put a
+        // fact of the agreed spelling, `due: (:optional (:one (:text
+        // ?due)))`: optional by its own word, whatever concept there is.
+        for (label, term) in &operand.terms {
+            if let Syntax::Application(word, _) = term
+                && word.as_label() == Some(crate::primitive::OPTIONAL)
+            {
+                let mut inner = term;
+                while let Some([only]) = inner.operand().map(|parts| parts.items.as_slice()) {
+                    inner = only;
+                }
+                if let Syntax::Variable(variable) = inner {
+                    found.push((label.clone(), variable.clone()));
+                }
+            }
+        }
         if let Some(name) = tree.applies()
             && self.queries.contains_key(name)
         {

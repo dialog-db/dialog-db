@@ -507,15 +507,22 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
             ),
         ]
     );
-    // `:todo/card` is accepted, and the engine refuses to answer it: its
-    // record holds `?due`, which only an optional read binds.
-    let card = notebook
-        .submit("(select (?t :todo/card {:title ?x :status ?s}))")
-        .await;
-    let card = card.map_err(|error| error.downcast::<Error>());
+    // `:todo/card` is accepted, and the engine refuses to answer it: the
+    // rule its rows are reported by concludes `?due`, which only an
+    // optional read binds, as a value it requires (`tests/pages.rs`).
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(
+        &mut analyzer,
+        &format!(
+            "{}\n(select (?t :todo/card {{:title ?x :status ?s}}))",
+            accepted_forms()?
+        ),
+    );
     assert!(
-        matches!(&card, Err(Ok(Error::Refused(message))) if message.contains("no required attributes")),
-        "{card:?}"
+        checked.refusals().any(|diagnostic| matches!(&diagnostic.refusal,
+            Some(Error::Refused(message)) if message.contains("is optional but the conclusion requires a value"))),
+        "{:?}",
+        checked.diagnostics()
     );
     // Marking the milk done takes it off what is open.
     notebook

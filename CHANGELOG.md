@@ -14,6 +14,50 @@ says how to cut a release.
 
 ## Unreleased
 
+### A view is written in the agreed spelling, and a handler in markup is a send
+
+Pull request: the draft stacked on `feat/notation-commands`. `(view
+(?item :grocery/row {:html ?view}) (?item :grocery/item {…}) (?view =
+[:li [:input {:onchange (:grocery/toggle {:item ?item})}] ?name]))`
+expands as a `concept` does, to its claim (where the head writes its
+relation in full) and a `deduce` whose markup is an `=` constraint in
+`:when`. A handler is a send inside a value: it resolves through its
+claim to the write, `(:control claim/many {:the :demo.grocery/toggle
+:of ?invocation :is {:item ?item}})`, with the derivation of its
+entity in `:when`, and the uses record it at its place in the markup.
+Dialog-DB holds no fact inside a value, so a row's markup keeps a
+handler as the record of its write, `{:in :control :claim :many :the
+:demo.grocery/toggle :of id:… :is {:item item:1}}`
+(`phase::handler`), and `phase::handler::send` turns one taken from
+markup back into the send. Queries in the agreed spelling count, `(?n
+count ?todo)`, gather, `(distinct ?tags)`, and answer a member that may
+be missing; a page binds its markup with `(?view :html/render […])`
+and reads its path's captures with `(?site :site/param {:todo ?t})`.
+
+What this changes for you:
+
+- New: `view` in the agreed spelling; `phase::handler` (`data`,
+  `fact`, `encoded`, `handlers`, `send`); `phase::Use::inside`, the
+  place in markup a handler's use produced, printed after the set and
+  the member, `[:when 1 2 1 1 :onchange]`.
+- A deduce or induce whose `:when` binds a variable with `(?v =
+  [record or list])`, written in a head and nowhere else, concludes the
+  value built in place of the variable.
+- `(?count count ?todo)` in a query was `Error::Unsupported`; it is
+  asked, a group with nothing counted giving 0.
+- A query reading an optional member beside other fields of its
+  subject was refused with "no required attributes"; one of one
+  required column answers, the member left out of the record where it
+  is absent. Several required columns beside it are still refused,
+  now as `RequiredHeadFromOptional`.
+- `(... X)` in markup is `Error::Unsupported`.
+- A fact of `dialog.site.param/*` may be written by an application
+  (`dialog-corpus`).
+
+Why: views and pages were the parts of the design the notation could
+not say in the agreed spelling (`guide/src/definitions.md`, "What Bob
+wrote", and the warts, "a handler is a fact inside a value").
+
 ### A command is a relation whose subject is derived from what each of its facts says
 
 Pull request: the draft stacked on `feat/notation-phases`. A command
@@ -4537,6 +4581,10 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A fact of `dialog.site.param/*`, what a page's path captured: an
+  application may now write one, where it was refused as reserved.
+  Nothing stored is rewritten and nothing has to be run; an older
+  release reads such a fact as any other, and refuses to write one.
 - A rule body in format 4 or 5 read strictly: one holding a key this
   release does not know is `Undecodable`. 0.5.0 wrote format 3, which
   reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased

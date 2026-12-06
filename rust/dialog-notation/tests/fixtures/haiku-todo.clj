@@ -13,6 +13,15 @@
 (claim (entity :route/path text)
   {:the :dialog.route/path :cardinality :one})
 
+; What the part of a page's path named in braces captured, by its name.
+(claim (entity :site/param {keyword any})
+  {:the :dialog.site/param :cardinality :one})
+
+; Markup: what a page or a view shows. A query binds it, and nothing
+; stores it.
+(claim (entity :html/render any)
+  {:the :dialog.html/render :cardinality :one})
+
 
 ; ---- Data ----
 

@@ -1271,9 +1271,15 @@ fn build(shape: &Syntax, row: &Row) -> Result<Syntax, Error> {
             .get(name)
             .cloned()
             .ok_or_else(|| Error::Refused(format!("?{name} is bound by nothing the query says")))?,
+        // A member whose variable has no value in the row, one only an
+        // optional field binds, is left out of the record, as a record
+        // a rule builds leaves out an absent optional member.
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
+                .filter(|(_, value)| {
+                    !matches!(value, Syntax::Variable(name) if !row.contains_key(name))
+                })
                 .map(|(key, value)| Ok((build(key, row)?, build(value, row)?)))
                 .collect::<Result<_, Error>>()?,
         ),

@@ -9,8 +9,14 @@
 //! are given to that machinery as it names a query, `(todo/card ?t is:
 //! ?r)`: a query has no primitive form (`guide/src/definitions.md` has
 //! none), and the machinery that answers one is the analyzer's.
+//!
+//! Three things a query says are given to that machinery as it says
+//! them: a count of the rows its premises match, `(?count count ?todo)`
+//! ([`counting`]); markup, `(?view :html/render […])`, each handler in
+//! it resolved as a send ([`RENDER`]); and the reads of one subject in
+//! one domain beside one that may be missing, read as one ([`together`]).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use crate::Error;
@@ -51,6 +57,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     let asking = Asking {
         relations,
         fresh: Cell::new(0),
+        counts: RefCell::new(Vec::new()),
     };
     let operand = tree.operand().cloned().unwrap_or_default();
     match tree.applies() {
@@ -85,7 +92,12 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
                 from += 2;
             }
             let mut premises = asking.premises(&operand.items, from, &Path::new())?;
+            let counts = asking.counts.take();
             let (head, answer) = asking.head(head)?;
+            for (at, count, counted) in counts {
+                premises = counting(premises, &head, &count, &counted)
+                    .map_err(|error| (at.clone(), error))?;
+            }
             premises.extend(answer);
             let mut items = vec![head];
             items.extend(premises);
@@ -102,6 +114,86 @@ fn with(mut tree: Syntax, terms: &BTreeMap<String, Syntax>) -> Syntax {
     tree
 }
 
+/// The fields of `read`, a read as the engine reads it.
+fn fact_terms(read: &Syntax) -> BTreeMap<String, Syntax> {
+    read.operand()
+        .map(|operand| operand.terms.clone())
+        .unwrap_or_default()
+}
+
+/// Whether a field of `terms` is read where it may be missing.
+fn optional(terms: &BTreeMap<String, Syntax>) -> bool {
+    terms.values().any(|term| {
+        matches!(term, Syntax::Application(operator, _)
+            if operator.as_label() == Some(crate::primitive::OPTIONAL))
+    })
+}
+
+/// `read`, the premises as the engine reads them, with every read of a
+/// subject in one domain read in one with a field of it that may be
+/// missing: Dialog-DB refuses the rule that reports such a field read
+/// beside another read of the subject's (`RequiredHeadFromOptional`,
+/// `rust/dialog-query/src/rule/analyzer.rs:603`), and answers it read in
+/// one.
+fn together(read: Vec<Syntax>) -> Vec<Syntax> {
+    let mut kept: Vec<Syntax> = Vec::new();
+    let mut rest = read;
+    while !rest.is_empty() {
+        let mut first = rest.remove(0);
+        if first
+            .operand()
+            .is_some_and(|operand| optional(&operand.terms))
+        {
+            let mut others = Vec::new();
+            for other in std::mem::take(&mut rest) {
+                match beside(&mut first, &other) {
+                    Some(merged) => merged.extend(fact_terms(&other)),
+                    None => others.push(other),
+                }
+            }
+            rest = others;
+            let mut earlier = Vec::new();
+            for other in std::mem::take(&mut kept) {
+                match beside(&mut first, &other) {
+                    Some(merged) => merged.extend(fact_terms(&other)),
+                    None => earlier.push(other),
+                }
+            }
+            kept = earlier;
+        }
+        kept.push(first);
+    }
+    kept
+}
+
+/// The fields of `other`, where `read` is to be read beside them: both
+/// reads of one subject in one domain, one of them of a field that may
+/// be missing, and neither gathering (`(distinct ?x)` is a read of its
+/// own, grouped by the rest).
+fn beside<'a>(other: &'a mut Syntax, read: &Syntax) -> Option<&'a mut BTreeMap<String, Syntax>> {
+    let gathers = |terms: &BTreeMap<String, Syntax>| {
+        terms
+            .values()
+            .any(|term| super::wrapped(term, "distinct").is_some())
+    };
+    let (Syntax::Application(operator, operand), Syntax::Application(read_operator, read_operand)) =
+        (&mut *other, read)
+    else {
+        return None;
+    };
+    let together = matches!(&**operator, Syntax::Reference(_))
+        && operator == read_operator
+        && operand.items == read_operand.items
+        && operand.items.len() == 1
+        && !gathers(&operand.terms)
+        && !gathers(&read_operand.terms)
+        && read_operand
+            .terms
+            .keys()
+            .all(|key| !operand.terms.contains_key(key));
+    together.then_some(&mut operand.terms)
+}
+
 /// What `(distinct x)` or `(option x)` holds, or `x` itself.
 fn bare(written: &Syntax) -> Syntax {
     super::wrapped(written, "distinct")
@@ -113,6 +205,112 @@ fn bare(written: &Syntax) -> Syntax {
 struct Asking<'a> {
     relations: &'a Relations,
     fresh: Cell<usize>,
+    /// Each count a query's premises say, `(?count count ?todo)`, where
+    /// it is written: the variable it binds and the one it counts.
+    counts: RefCell<Vec<(Path, String, String)>>,
+}
+
+/// The attribute of the standard library's relation of markup: `(?view
+/// :html/render [:article …])` binds `?view` to the markup, which a
+/// query builds and nothing stores.
+pub(crate) const RENDER: &str = "dialog.html/render";
+
+/// `premises`, a query's premises as the engine reads them, with the
+/// count `(?count count ?counted)` among them said as the analyzer's
+/// query machinery counts: the reads that name `?counted` are the rows
+/// counted, together, each of a value of `?counted` once, `(is ?count
+/// (count (distinct ?counted (and READ…))))`; what they say of the
+/// variables of `head`, the rest of their terms left out, is what each
+/// count is of, read beside the premises that do not name `?counted`.
+/// So a group with nothing counted has the count 0:
+///
+/// ```clj
+/// (query (?list :list/remaining ?count)
+///   (?list :list/item {_ ?todo}) (?todo :todo/status :todo) (?count count ?todo))
+/// ; is asked as
+/// (query (list/remaining ?list is: ?count)
+///   (app.list ?list entry: (… _ …))
+///   (is ?count (count (distinct ?todo (and (app.list ?list entry: (… ?todo …))
+///                                          (app.todo ?todo status: …))))))
+/// ```
+fn counting(
+    premises: Vec<Syntax>,
+    head: &Syntax,
+    count: &str,
+    counted: &str,
+) -> Result<Vec<Syntax>, Error> {
+    let names = |tree: &Syntax| {
+        let mut names = Vec::new();
+        tree.variables(&mut names);
+        names
+    };
+    let grouped: Vec<String> = names(head)
+        .into_iter()
+        .filter(|name| name != count)
+        .collect();
+    let (rows, mut kept): (Vec<Syntax>, Vec<Syntax>) = premises
+        .into_iter()
+        .partition(|premise| names(premise).iter().any(|name| name == counted));
+    if rows.is_empty() {
+        return Err(Error::Refused(format!(
+            "(?{count} count ?{counted}) counts ?{counted}, and no premise reads it"
+        )));
+    }
+    for row in &rows {
+        let group = blanked(row, &grouped);
+        if names(&group).iter().any(|name| grouped.contains(name)) && !kept.contains(&group) {
+            kept.push(group);
+        }
+    }
+    kept.push(apply(
+        "is",
+        vec![
+            Syntax::Variable(count.to_string()),
+            apply(
+                "count",
+                vec![apply(
+                    "distinct",
+                    vec![
+                        Syntax::Variable(counted.to_string()),
+                        apply(crate::expand::query::AND, rows),
+                    ],
+                )],
+            ),
+        ],
+    ));
+    Ok(kept)
+}
+
+/// `tree` with every variable but those of `kept` written `_`.
+fn blanked(tree: &Syntax, kept: &[String]) -> Syntax {
+    match tree {
+        Syntax::Variable(name) if !kept.contains(name) => Syntax::Blank,
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(blanked(operator, kept)),
+            Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(|item| blanked(item, kept))
+                    .collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(label, term)| (label.clone(), blanked(term, kept)))
+                    .collect(),
+            },
+        ),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| blanked(item, kept)).collect())
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (blanked(key, kept), blanked(value, kept)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 impl Asking<'_> {
@@ -129,6 +327,18 @@ impl Asking<'_> {
         let mut read = Vec::new();
         for (index, item) in items.iter().enumerate().skip(from) {
             let at = super::joined(base, [Segment::Item(index)]);
+            if let Some((Syntax::Variable(count), "count", Syntax::Variable(counted))) =
+                formula_parts(item)
+            {
+                self.counts
+                    .borrow_mut()
+                    .push((at, count.clone(), counted.clone()));
+                continue;
+            }
+            if let Some(rendered) = self.render(item, &at)? {
+                read.extend(rendered);
+                continue;
+            }
             if is_fact(item) {
                 for one in super::expand::split(item, &at)? {
                     read.push(self.fact(&one)?);
@@ -157,7 +367,52 @@ impl Asking<'_> {
                 read.push(item.clone());
             }
         }
-        Ok(read)
+        Ok(together(read))
+    }
+
+    /// What `item`, written at `at`, is asked as where it is a fact of
+    /// the relation of markup, [`RENDER`]: `(?view :html/render
+    /// [:article …])` binds `?view` to the markup, each handler in it
+    /// resolved as a send and kept as data ([`super::handler`]), and the
+    /// derivations of the handlers' entities read beside it. `None` for
+    /// anything else.
+    fn render(&self, item: &Syntax, at: &Path) -> Result<Option<Vec<Syntax>>, Refusal> {
+        let Some((Some(subject), relation, markup)) = super::fact_parts(item) else {
+            return Ok(None);
+        };
+        let member = Member::at(item.clone(), at.clone());
+        let Some(name) = relation.as_label() else {
+            return Ok(None);
+        };
+        let rendered = self
+            .relations
+            .claims(name)
+            .iter()
+            .any(|claim| claim.the == RENDER);
+        if !rendered {
+            return Ok(None);
+        }
+        let Syntax::Variable(_) = subject else {
+            return Err((
+                member.written(&[]),
+                Error::Refused(format!(
+                    "{item} renders markup as {subject}: what `:{name}` binds is a variable, \
+                     `(?view :{name} [:article …])`"
+                )),
+            ));
+        };
+        let (markup, derived) = super::resolve::markup(&markup, &member, self.relations)?;
+        let mut read = Vec::new();
+        for derivation in &derived {
+            read.push(
+                super::compile::engine_premise(derivation)
+                    .map_err(|error| (member.written(&[]), error))?,
+            );
+        }
+        let markup =
+            super::handler::encoded(&markup).map_err(|error| (member.written(&[]), error))?;
+        read.push(apply("is", vec![subject.clone(), markup]));
+        Ok(Some(read))
     }
 
     /// A fact of one relation read, as the analyzer reads it.
