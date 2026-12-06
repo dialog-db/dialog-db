@@ -14,6 +14,50 @@ says how to cut a release.
 
 ## Unreleased
 
+### The notation's agreed spelling goes through the designed phases: read, expand, resolve, compile
+
+Pull request: the draft stacked on `feat/notation-forms`. The agreed
+spelling was rewritten into the older spelling before expansion; it now
+goes through the phases of `guide/src/definitions.md`, each a public
+function in `dialog_notation::phase` whose output is a form that prints
+and reads back: `read` (the comment above a form as its
+`:description`), `expand` and `expand_once` (to `deduce` or `induce` in
+short names), `resolve` (to the primitive form,
+`(layer claim/one {:the … :of … :is …})`, and the uses), and `compile`
+(to Dialog-DB's rules).
+
+What this changes for you:
+
+- `(deduce {…})` and `(induce {…})` are the notation's own words, and a
+  document may write a rule in primitive form: it compiles to the rules
+  the written form it stands for does. A document can no longer define
+  a rule about syntax named `deduce` or `induce`.
+- A claim is its name and its signature: two claims of one name and
+  different value types are both kept, and a use resolves to the one its
+  terms fit. A use that fits several is refused as `Error::Several`, one
+  that fits none as the new `Error::Unfitting`. A claim declared twice
+  with one signature is no longer refused as `Error::Twice`.
+- Every `:the` is `domain/name` with a dotted domain.
+- A concept's record is one value, `(?item :grocery/item {…})` read as
+  one composite under the claim's attribute. A concept of a short name
+  derives into the claim declared for it; a concept whose head writes
+  its relation in full, `:demo.grocery/item`, expands to that claim and
+  a `deduce`; any other is refused. A rule that derives may build a
+  record in its head.
+- `:name` after a head is kept out of the rule and given by
+  `phase::compile` (`Compiled::name`); `:description` after a head is
+  what the comment above it says.
+- A record member may be `(option …)` in a claim, a read and a head; a
+  head written `(option ?x)` writes when `?x` has a value.
+- `{:text entity}` is a record with the member `text`; `{text entity}`
+  a dictionary keyed by text. The reader no longer reads them alike.
+- A type check standing alone, `(:text ?x)`, is given to Dialog-DB in
+  the spelling it reads.
+
+Why: the maintainer agreed the phases and the primitive forms
+(`design/stored-definitions/journal.md`, 2026-12-05 and 2026-12-06), and
+the notation is to be those phases, not another route to the same rules.
+
 ### The notation writes rules, formulas, concepts, queries and keyed collections in the fact spelling, and keeps a command's record whole
 
 Step 10 of `design/stored-definitions/plan.md`: the haiku todo list
