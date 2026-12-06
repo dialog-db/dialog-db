@@ -744,3 +744,38 @@ longer competes with stored claims.
 
 **Published.** `docs/guide-definitions-v2` pushed to origin at the
 maintainer's word.
+
+## 2026-12-06, Designing: the toggle, and a relation for each phase
+
+**Asked by the maintainer.** The running example is a toggle; Bob
+writes a short form and the chapter shows what it expands to; a view
+is written `(view (?item :grocery/row {:html ?view}) …)` with the
+markup bound in the body; each phase shows the formula or resolver
+that takes its before to its after.
+
+**Written.** `docs/guide-definitions-v2` at `f1a07fb6`, pushed.
+Proposed relations: `notation/expand`, `notation/expand-step`,
+`definition/resolve`, `definition/canonical`, `definition/shown`,
+beside `notation/read` and `notation/analyze`, which main has.
+
+**Learned, run** on main `9459be00`, volatile provider
+(`scratch_toggle_tests.rs`, uncommitted, in a temporary extract).
+- A toggle whose body reads a command in `control:`, reads `done`,
+  applies `boolean/not` and asserts the result flips once a command:
+  three commands gave true, false, true, one claim each time. It does
+  not fire on its own write, and needs no retraction.
+- The layer of a read is not in a rule's identity. Reading the command
+  in `control:`, in any layer, or in `memory:` stores three bodies
+  under one entity. Installing the `control:` reader and then the
+  `memory:` reader on one branch left two `dialog.rule/source` facts
+  on that entity, and the next command flipped nothing. Read in code:
+  an attribute's identity holds its relation, cardinality, type and
+  listed values, not its layer (`rust/dialog-query/src/identity.rs:8`).
+  The layer in the pattern needs the layer in the identity.
+- The stored toggle writes its typed variables as
+  `{"primitive":{"bits":2}}`.
+
+**Open.** A resolver reads content-addressed storage only
+(`resolver.rs:13`), and a name moves; `definition/resolve` and
+`definition/shown` were given a revision to read at, so a caller names
+one. Whether that is the right way to let a relation read names.
