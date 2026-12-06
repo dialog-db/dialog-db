@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A stored rule names its types
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#976](https://github.com/dialog-db/dialog-db/pull/976).
 
 A type in a rule, the type of a typed variable and the one a `type`
 constraint demands, is now written by the names of its members, as a
