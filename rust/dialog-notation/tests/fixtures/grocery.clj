@@ -1,9 +1,8 @@
 ; Bob's grocery list, as `guide/src/definitions.md` ("What Bob wrote")
-; writes it. The view is left out: markup holding a fact to assert, its
-; handler, is a construct the primitive forms have no counterpart for
-; yet (the chapter's warts). Where a concept's attribute comes from is
-; not decided: `item` derives into a claim declared for it, which the
-; chapter's listing leaves out.
+; writes it, a command's subject derived from what it says. Where a
+; concept's or a view's attribute comes from is not decided: `item` and
+; `row` each derive into a claim declared for it, which the chapter's
+; listing leaves out.
 
 ; A grocery item's name.
 (claim (entity :grocery/name text)
@@ -26,6 +25,10 @@
 (claim (entity :grocery/item {:name text :done boolean})
   {:the :demo.grocery/item :cardinality :many})
 
+; An item as a line of the list: its markup.
+(claim (entity :grocery/row {:html any})
+  {:the :demo.grocery/row :cardinality :many})
+
 ; Something on the list.
 (concept (?item :grocery/item {:name ?name :done ?done})
   (?item :grocery/name ?name :grocery/done ?done))
@@ -37,3 +40,11 @@
   (:grocery/toggle {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped))
+
+; An item as a line of the list.
+(view (?item :grocery/row {:html ?view})
+  (?item :grocery/item {:name ?name :done ?done})
+  (?view = [:li
+             [:input {:type "checkbox" :checked ?done
+                      :onchange (:grocery/toggle {:item ?item})}]
+             ?name]))

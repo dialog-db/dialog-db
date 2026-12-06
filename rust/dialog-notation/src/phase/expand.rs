@@ -8,6 +8,7 @@
 //! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head}})` |
 //! | `(assert* [head…] attribute… premise…)`, `(retract* …)` | the same with every head |
 //! | `(concept head attribute… premise…)` | `(deduce {:when #{premise…} :assert #{head} :name relation})` |
+//! | `(view head attribute… premise…)` | the same as `concept`, the markup an `=` constraint in `:when` |
 //! | `(rule fact premise…)` | `(deduce {:when #{premise…} :assert #{fact}})` |
 //! | `(rule (assert fact) premise…)`, `(rule (retract fact) …)` | `(induce …)` |
 //! | a fact on its own, `(item:1 :grocery/done false)` | `(assert (item:1 :grocery/done false))` |
@@ -82,7 +83,7 @@ pub fn expand_once(form: &Syntax) -> Result<Option<Expansion>, Refusal> {
     let core = match form.applies() {
         Some(word @ ("assert" | "retract")) => written(form, word, false)?,
         Some(word @ ("assert*" | "retract*")) => written(form, word, true)?,
-        Some("concept") => concept(form)?.map(|(step, core, claim)| {
+        Some(word @ ("concept" | "view")) => concept(form, word)?.map(|(step, core, claim)| {
             declares = claim;
             (step, core)
         }),
@@ -102,7 +103,7 @@ pub fn expand_once(form: &Syntax) -> Result<Option<Expansion>, Refusal> {
 }
 
 /// The claim `form` declares as it expands, where it declares one: a
-/// `concept` that says its `:the`.
+/// `concept` or a `view` that says its `:the`.
 pub fn declared(form: &Syntax) -> Result<Option<Syntax>, Refusal> {
     Ok(expand_once(form)?.and_then(|step| step.declares))
 }
@@ -333,7 +334,13 @@ type Concept = (&'static str, Core, Option<Syntax>);
 /// declared by hand, and is refused where there is none. An attribute
 /// is never made of a short name (the maintainer's other option,
 /// `:concept.grocery/item`, is not taken; it would be made here).
-fn concept(form: &Syntax) -> Result<Option<Concept>, Refusal> {
+///
+/// A `view`, `word`, expands exactly as a concept does: its markup is an
+/// `=` constraint in `:when`, `(?view = [:li …])`, and a handler in the
+/// markup is a send inside a value, resolved where the constraint is
+/// ([`super::resolve`]). What sets a view apart from a concept is only
+/// how a later definition succeeds an earlier one, which is not built.
+fn concept(form: &Syntax, word: &str) -> Result<Option<Concept>, Refusal> {
     let Some(operand) = form.operand() else {
         return Ok(None);
     };
@@ -349,7 +356,7 @@ fn concept(form: &Syntax) -> Result<Option<Concept>, Refusal> {
             return Err((
                 vec![Segment::Item(0)],
                 Error::Refused(format!(
-                    "{head} is no head of a concept: it is one relation of one subject, `(?t \
+                    "{head} is no head of a {word}: it is one relation of one subject, `(?t \
                      :todo/card {{:title ?x}})`"
                 )),
             ));
@@ -361,7 +368,7 @@ fn concept(form: &Syntax) -> Result<Option<Concept>, Refusal> {
         return Err((
             vec![Segment::Item(1 + 2 * at)],
             Error::Refused(format!(
-                "{form} says `:the` after its head: a concept's relation is a claim declared \
+                "{form} says `:the` after its head: a {word}'s relation is a claim declared \
                  for it, or written in full in its head, `(?item :demo.grocery/item {{…}})`"
             )),
         ));
@@ -401,7 +408,11 @@ fn concept(form: &Syntax) -> Result<Option<Concept>, Refusal> {
             },
         )
     });
-    Ok(Some(("concept", core, claim)))
+    let step = match word {
+        "view" => "view",
+        _ => "concept",
+    };
+    Ok(Some((step, core, claim)))
 }
 
 /// `(rule fact premise…)`, or `(rule (assert fact) premise…)` and

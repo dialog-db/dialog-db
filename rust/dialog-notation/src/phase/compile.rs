@@ -53,7 +53,7 @@ pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
         _ => None,
     };
     let name = definition.key("name").cloned();
-    let steps = rules(&sent(definition)?, description.as_deref())?;
+    let steps = rules(&built(&sent(definition)?)?, description.as_deref())?;
     Ok(Compiled {
         steps,
         name,
@@ -113,9 +113,63 @@ fn sent(definition: &Definition) -> Result<Definition, Error> {
     Ok(sent)
 }
 
+/// `definition` with each value a constraint builds in `:when` built in
+/// the facts it writes or concludes: `(?view = [:li … ?name])` beside
+/// `(?item :grocery/row {:html ?view})` concludes `{:html [:li …
+/// ?name]}`, each handler in it kept as data ([`super::handler`]).
+///
+/// Dialog-DB builds a record or a list where a rule writes it, from what
+/// its premises bind (`Pattern::build`, `rust/dialog-query/src/pattern.rs`),
+/// and refuses a rule whose head reads a variable only an equality with
+/// a pattern binds. So a constraint whose left is a variable and whose
+/// right a record or a list, the variable written in a head and in no
+/// other premise, is the value in place of the variable.
+fn built(definition: &Definition) -> Result<Definition, Error> {
+    let mut built = definition.clone();
+    let mut kept = Vec::new();
+    for (at, premise) in definition.when.iter().enumerate() {
+        let Premise::Constraint {
+            left: Syntax::Variable(variable),
+            name,
+            right: value @ (Syntax::Tuple(_) | Syntax::Map(_)),
+        } = premise
+        else {
+            kept.push(premise.clone());
+            continue;
+        };
+        let mentions = |tree: &Syntax| {
+            let mut names = Vec::new();
+            tree.variables(&mut names);
+            names.contains(variable)
+        };
+        let elsewhere = definition
+            .when
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != at)
+            .map(|(_, premise)| premise)
+            .chain(&definition.unless)
+            .any(|premise| mentions(&premise.form()));
+        let written = built.assert.iter().any(|fact| mentions(&fact.form()));
+        if name != "=" || elsewhere || !written {
+            kept.push(premise.clone());
+            continue;
+        }
+        let by = super::handler::encoded(value)?;
+        let place = |fact: &Fact| Fact {
+            is: substitute(&fact.is, variable, &by),
+            ..fact.clone()
+        };
+        built.assert = built.assert.iter().map(place).collect();
+        built.retract = built.retract.iter().map(place).collect();
+    }
+    built.when = kept;
+    Ok(built)
+}
+
 /// The entity the derivation `premise` gives, where it derives from
 /// constants alone.
-fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>, Error> {
+pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>, Error> {
     match primitive::premise(&engine_premise(premise)?)? {
         primitive::Premise::Formula(formula) => crate::compile::derived(&formula),
         primitive::Premise::Read(_) => Ok(None),
@@ -458,7 +512,7 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
             "=" => Ok(application(
                 Syntax::Reference("==".into()),
                 vec![left.clone()],
-                BTreeMap::from([("is".into(), right.clone())]),
+                BTreeMap::from([("is".into(), super::handler::encoded(right)?)]),
             )),
             "!=" => Ok(application(
                 Syntax::Reference("!=".into()),

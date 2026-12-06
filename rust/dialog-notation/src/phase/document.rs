@@ -91,13 +91,13 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
         }
         relations.declare_query(name, matches!(value, Syntax::Map(_)));
     }
-    // What each concept declares: the claim it expands to, typed by
+    // What each concept or view declares: the claim it expands to, typed by
     // its body, or, with no `:the`, the claim of its name and signature
     // already declared. Twice, so a concept may read one written after
     // it; what is refused is said of the second.
     for pass in 0..2 {
         for (at, tree) in trees.iter().enumerate() {
-            if tree.applies() != Some("concept") || head(tree).is_none() {
+            if !matches!(tree.applies(), Some("concept" | "view")) || head(tree).is_none() {
                 continue;
             }
             let declared = match expand::declared(tree) {

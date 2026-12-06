@@ -275,7 +275,7 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
         .collect::<Vec<_>>()
         .join("\n");
     let written = rules(GROCERY, "")?;
-    assert_eq!(written.len(), 2, "{written:?}");
+    assert_eq!(written.len(), 3, "{written:?}");
     let primitive = rules(
         &claims,
         r#"(deduce
@@ -292,7 +292,20 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
                            :is {:done (boolean ?done) ... _}})
                         (?done boolean/not ?flipped)}
               :assert #{(:memory claim/one
-                          {:the :demo.grocery/done :of ?item :is ?flipped})}})"#,
+                          {:the :demo.grocery/done :of ?item :is ?flipped})}})
+           (deduce
+             {:when   #{(_ claim/many
+                          {:the :demo.grocery/item :of ?item
+                           :is {:name (text ?name) :done (boolean ?done) ... _}})
+                        (?view = [:li
+                                  [:input {:type "checkbox" :checked ?done
+                                           :onchange (:control claim/many
+                                                       {:the :demo.grocery/toggle
+                                                        :of ?invocation
+                                                        :is {:item ?item}})}]
+                                  ?name])
+                        ({:the :demo.grocery/toggle :item ?item} entity/from ?invocation)}
+              :assert #{(_ claim/many {:the :demo.grocery/row :of ?item :is {:html ?view}})}})"#,
     )?;
     assert_eq!(primitive, written);
     Ok(())
@@ -425,7 +438,7 @@ fn it_says_a_refusal_of_the_resolve_phase_at_the_written_part() -> Result<()> {
     assert!(matches!(&refused.refusal, Some(Error::Undeclared(name)) if name == ":grocery/price"));
     assert_eq!(
         refused.path,
-        vec![Segment::Item(7), Segment::Item(1), Segment::Item(2)]
+        vec![Segment::Item(9), Segment::Item(1), Segment::Item(2)]
     );
     let span = refused.span.expect("a place");
     let lines: Vec<&str> = text.lines().collect();

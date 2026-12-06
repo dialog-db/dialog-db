@@ -48,7 +48,19 @@
 //!   subject, written with none, [`Error::Subjectless`].
 //! - A relation is named by a keyword; one named by a variable is
 //!   refused.
-//! - Formulas and constraints are kept as they are written.
+//! - Formulas and constraints are kept as they are written, but for a
+//!   send an `=` constraint's value holds, a handler in markup: it is
+//!   resolved as a send in a head is, the write in its place and the
+//!   derivation of its entity in `:when` ([`sends`]):
+//!
+//!   ```clj
+//!   (?view = [:input {:onchange (:grocery/toggle {:item ?item})}])
+//!   ; resolves to
+//!   (?view = [:input {:onchange (:control claim/many
+//!                                 {:the :demo.grocery/toggle :of ?invocation
+//!                                  :is {:item ?item}})}])
+//!   ({:the :demo.grocery/toggle :item ?item} entity/from ?invocation)
+//!   ```
 //!
 //! A refusal says the part of the form as written it is about.
 
@@ -76,12 +88,18 @@ pub struct Use {
     pub refers: Vec<String>,
     /// The set and the place in it of the part it produced: `[:when 0]`.
     pub produced: (String, usize),
+    /// Where inside that part, for a send inside a value, a handler in
+    /// markup: the part of the constraint, `2` for its value, then each
+    /// place in the markup down to the attribute that holds it, `[2 1 1
+    /// :onchange]`. Empty for a use that produced the whole part.
+    pub inside: Vec<Syntax>,
     /// The record a use of a concept names.
     pub args: Option<Syntax>,
 }
 
 impl Use {
-    /// The use, printed: `{:name :grocery/toggle :refers claim:… :produced [:when 0]}`.
+    /// The use, printed: `{:name :grocery/toggle :refers claim:… :produced
+    /// [:when 0]}`, or, for a handler, `:produced [:when 1 2 1 1 :onchange]`.
     pub fn form(&self) -> Syntax {
         let refers = match self.refers.as_slice() {
             [one] => Syntax::Reference(one.clone()),
@@ -97,10 +115,15 @@ impl Use {
             (Syntax::Reference("refers".into()), refers),
             (
                 Syntax::Reference("produced".into()),
-                Syntax::Tuple(vec![
-                    keyword(&self.produced.0),
-                    Syntax::Constant(Value::UnsignedInt((self.produced.1 as u64).into())),
-                ]),
+                Syntax::Tuple(
+                    [
+                        keyword(&self.produced.0),
+                        Syntax::Constant(Value::UnsignedInt((self.produced.1 as u64).into())),
+                    ]
+                    .into_iter()
+                    .chain(self.inside.iter().cloned())
+                    .collect(),
+                ),
             ),
         ];
         if let Some(args) = &self.args {
@@ -141,6 +164,10 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         retract: Vec::new(),
         keys: core.keys.clone(),
     };
+    let mut fresh = Fresh::of(core);
+    // The derivations of the entities of the sends a value holds, a
+    // handler in markup: premises of `:when`, after those written.
+    let mut derived = Vec::new();
     for (set, members, into) in [
         ("when", &core.when, &mut primitive.when),
         ("unless", &core.unless, &mut primitive.unless),
@@ -151,14 +178,30 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 used.produced = (set.into(), at);
                 uses.push(used);
             }
+            let (premise, sent) = sends(premise, member, relations, &mut fresh)?;
+            if !sent.is_empty() && set == "unless" {
+                return Err((
+                    member.written(&[]),
+                    Error::Refused(format!(
+                        "{} holds a handler under `:unless`, which binds nothing: markup is \
+                         bound in `:when`",
+                        member.form
+                    )),
+                ));
+            }
+            for (mut used, derivation) in sent {
+                used.produced = (set.into(), at);
+                uses.push(used);
+                derived.extend(derivation);
+            }
             into.push(premise);
         }
     }
+    primitive.when.extend(derived);
     let role = match core.kind {
         Kind::Deduce => Role::Conclude,
         Kind::Induce => Role::Write,
     };
-    let mut fresh = Fresh::of(core);
     for (set, members, into) in [
         ("assert", &core.assert, &mut primitive.assert),
         ("retract", &core.retract, &mut primitive.retract),
@@ -259,6 +302,104 @@ fn write(
         .map_err(|error| (member.written(&[]), error))?;
     fact.of = entity;
     Ok((fact, used, Some(derived)))
+}
+
+/// A send and its use, with the derivation of its entity where it is a
+/// fact of a relation whose subject is derived.
+type Sent = (Use, Option<Premise>);
+
+/// `premise`, a premise of `:when` resolved, with each send its value
+/// holds resolved: a handler in markup, `(?view = [:input {:onchange
+/// (:grocery/toggle {:item ?item})}])`, is a fact to assert when the
+/// event fires, a send inside a value (`guide/src/definitions.md`,
+/// "Resolving and inlining", E3). It resolves through its claim as a
+/// send in a head does ([`write`]): the write, its subject the entity
+/// derived, `(:control claim/many {:the :demo.grocery/toggle :of
+/// ?invocation :is {:item ?item}})`, stands where the handler was
+/// written, and the derivation of that entity is given back, for
+/// `:when`. A refusal of a handler is said at the handler as written.
+/// How a handler is kept in a stored value is [`super::handler`]'s.
+fn sends(
+    premise: Premise,
+    member: &Member,
+    relations: &Relations,
+    fresh: &mut Fresh,
+) -> Result<(Premise, Vec<Sent>), Refusal> {
+    let Premise::Constraint { left, name, right } = premise else {
+        return Ok((premise, Vec::new()));
+    };
+    let mut sent = Vec::new();
+    let right = match name.as_str() {
+        "=" => within(
+            &right,
+            member,
+            vec![Segment::Item(1)],
+            vec![Syntax::Constant(Value::UnsignedInt(2u64.into()))],
+            relations,
+            fresh,
+            &mut sent,
+        )?,
+        _ => right,
+    };
+    Ok((Premise::Constraint { left, name, right }, sent))
+}
+
+/// `value`, written at `at` inside `member` and at `inside` inside the
+/// part it produced, with each fact an attribute of it holds resolved
+/// as a send ([`sends`]).
+fn within(
+    value: &Syntax,
+    member: &Member,
+    at: Vec<Segment>,
+    inside: Vec<Syntax>,
+    relations: &Relations,
+    fresh: &mut Fresh,
+    sent: &mut Vec<Sent>,
+) -> Result<Syntax, Refusal> {
+    let place = |at: usize| Syntax::Constant(Value::UnsignedInt((at as u64).into()));
+    Ok(match value {
+        Syntax::Tuple(items) => Syntax::Tuple(
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    within(
+                        item,
+                        member,
+                        super::joined(&at, [Segment::Item(index)]),
+                        [inside.clone(), vec![place(index)]].concat(),
+                        relations,
+                        fresh,
+                        sent,
+                    )
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .enumerate()
+                .map(|(index, (key, entry))| {
+                    let path = super::joined(&at, [Segment::Value(index)]);
+                    let named = super::member(key).map_or_else(|| key.clone(), keyword);
+                    let inside = [inside.clone(), vec![named]].concat();
+                    if is_fact(entry) && matches!(Fact::read(entry), Ok(None)) {
+                        let handler = Member::at(entry.clone(), member.written(&path));
+                        let (fact, mut used, derivation) =
+                            write(&handler, relations, Role::Write, fresh)?;
+                        used.inside = inside;
+                        sent.push((used, derivation));
+                        return Ok((key.clone(), fact.form()));
+                    }
+                    Ok((
+                        key.clone(),
+                        within(entry, member, path, inside, relations, fresh, sent)?,
+                    ))
+                })
+                .collect::<Result<_, Refusal>>()?,
+        ),
+        other => other.clone(),
+    })
 }
 
 /// The primitive fact `member` already is, where it is one.
@@ -488,6 +629,7 @@ fn resolved(
         name: keyword(name),
         refers: vec![claim.refers()],
         produced: (String::new(), 0),
+        inside: Vec::new(),
         args: claim.concept.then(|| value.clone()),
     };
     Ok((fact, used, claim.clone()))
