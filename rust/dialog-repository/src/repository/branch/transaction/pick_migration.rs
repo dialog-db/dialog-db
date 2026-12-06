@@ -534,7 +534,7 @@ async fn a_branch_lists_the_rule_bodies_it_does_not_read() -> Result<()> {
         invalid(&branch, &operator).await?,
         vec![(
             older.clone(),
-            "older: the body is in format 3, which `upgrade_rules` rewrites to 4".to_string()
+            "older: the body is in format 3, which `upgrade_rules` rewrites to 6".to_string()
         )]
     );
 
@@ -662,7 +662,7 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
         errors(&branch, &operator).await?,
         vec![(
             older.clone(),
-            "older: the body is in format 3, which `upgrade_rules` rewrites to 4".to_string()
+            "older: the body is in format 3, which `upgrade_rules` rewrites to 6".to_string()
         )]
     );
 

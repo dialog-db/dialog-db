@@ -14,6 +14,74 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule's head is a set of writes
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+
+A rule is one body and a set of writes. Each write is a fact pattern
+over the body's variables: its attribute (with its type, cardinality and
+the layer it lands in), the entity it is about (any variable the body
+binds, or an entity), its value (a variable or a constant) and, for a
+keyed collection, the key of its entry. A deductive rule concludes its
+writes; an inductive rule asserts some and retracts others, every write
+of one match in one commit, the retractions first, so a fact one match
+retracts and asserts stands. A rule written against a concept is the set
+of writes of its fields about one entity, `this`.
+
+What this changes for you:
+
+- A rule is stored in body format 6, `{"deduce": {"when", "unless",
+  "assert"}}` or `{"induce": {"when", "unless", "assert", "retract"}}`,
+  a write spelled `{"attribute", "of", "is", "key"?, "optional"?}`. It
+  is read strictly, as formats 4 and 5 are.
+- A rule's identity hashes its kind, its body and its writes as a set:
+  writes given in another order, or under other variable names, are one
+  rule. Every rule has a new identity. The slot a premise binds a
+  variable layer under (`in: ?slot`) is no longer part of it.
+- New: `rule::{Write, Writes, DeduceDescriptor, InduceDescriptor}`,
+  `DeductiveRule::deduce(writes, premises)`,
+  `InductiveRule::induce(writes, premises)`, `writes()` on both kinds,
+  `DeductiveRule::is_shaped`, `DeductiveRule::definition`,
+  `InductiveRule::concept_descriptor`, and the errors
+  `TypeError::{NoWrites, RetractInDeduction, WriteTerm, WriteKey}`.
+- Changed: `InductiveRule::polarity` answers `Option<Polarity>`, `None`
+  for a rule that asserts and retracts; `with_polarity` is gone (build
+  the writes instead). `InductiveRule::descriptor` and both kinds'
+  `canonical_descriptor` answer the format 6 descriptors;
+  `DeductiveRule::descriptor` still answers the concept's descriptor.
+  `Origin` names the head's entity, value and key as terms and the
+  write it concludes (`at`); `Recall` and `Memo` take the entity a head
+  is about.
+- `dialog.rule/induces` holds one `on:` entity per relation a rule
+  writes, where it held the concept it concluded.
+- A head field's `conforms` and `pick` are no part of a write: neither
+  changed what a head wrote, and a rule that differs from another only
+  in them is now the same rule.
+- A deductive rule may conclude of several entities from one body. Each
+  write is a head of its own, and every head shares one evaluation of
+  the body per query.
+- The planner breaks a tie between two premises estimated alike in
+  favour of the one whose bindings let a comparison run.
+
+Why: a rule that both retracts and asserts, or writes about two
+entities, was stored as several rules over copies of one body, each
+with its own identity, evaluated apart. The design has two forms,
+`deduce` and `induce`, each a set of fact patterns.
+
+#### Compatibility and migration
+
+- A replica on the previous release holds every rule in format 4 (or 5)
+  under the entity computed from its concept's head. This release reads
+  such a body as the set of writes of its fields, and it means what it
+  meant, but its identity is now computed from the writes, so the rule
+  is inert until `Branch::upgrade_rules` runs. The upgrade reinstalls
+  every rule under its identity in format 6 and withdraws its rule facts
+  from the earlier entity. An embedder runs it on each branch after
+  upgrading, and again after pulling rules a replica on the previous
+  release wrote.
+- The previous release does not read a format 6 body: it refuses it as
+  a later format, so every rule this release writes is inert there.
+
 ### A stored rule names its types
 
 [#976](https://github.com/dialog-db/dialog-db/pull/976).

@@ -112,7 +112,7 @@ impl Display for RuleError {
         match self {
             RuleError::Older { format } => write!(
                 f,
-                "the body is in format {format}, which `upgrade_rules` rewrites to {TERMS_FORMAT}"
+                "the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}"
             ),
             RuleError::Newer { format } => write!(
                 f,
