@@ -857,6 +857,14 @@ pub(crate) fn written(value: &Value) -> Syntax {
                     let key = match key {
                         // A key that reads as a name is the parameter name it was
                         // written as; any other text is text.
+                        // A key named as a type word is the keyword it was
+                        // written as, `{:text "x"}`: the bare word is a
+                        // dictionary's key type.
+                        Value::String(key) if label(&key) && crate::phase::is_type_word(&key) => {
+                            crate::syntax::entity(&format!("{key}:"))
+                                .map(Syntax::Constant)
+                                .unwrap_or(Syntax::Reference(key))
+                        }
                         Value::String(key) if label(&key) => Syntax::Reference(key),
                         other => written(&other),
                     };
@@ -959,7 +967,8 @@ pub fn compile_with(
     if let Some(refused) = write_refusal(form) {
         return Err(refused.said(&told));
     }
-    let mut steps = compiled(form, policies).map_err(|error| error.said(&told))?;
+    let mut steps = compiled(form, policies, &crate::phase::Relations::default())
+        .map_err(|error| error.said(&told))?;
     for step in &mut steps {
         step.name_reads(&names);
     }
@@ -1129,7 +1138,14 @@ pub(crate) const UNRULED: &str = crate::syntax::namespaced!("unrule");
 pub(crate) fn compiled(
     form: &Syntax,
     policies: &crate::view::policy::Policies,
+    relations: &crate::phase::Relations,
 ) -> Result<Vec<Step>, Error> {
+    // A primitive `deduce` or `induce`, the form the way down gives and
+    // one a document may write, is compiled by the phase that compiles
+    // the primitive forms.
+    if matches!(form.applies(), Some("deduce" | "induce")) {
+        return crate::phase::compile::compiled(form, relations);
+    }
     // A query whose answer is markup is laid out in layers, each a query
     // of its own, and maintained where it is rendered: nothing of it is
     // folded, and nothing of it is written. It compiles when every
@@ -1182,7 +1198,7 @@ pub(crate) fn compiled(
 }
 
 /// The steps one rule of `form` compiles to.
-fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
+pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     if let Head::Assert(read) | Head::Hold(read) | Head::Derive(read) = &rule.head {
         unlisted(read)?;
     }
@@ -1374,6 +1390,11 @@ fn shape(
         match node {
             Syntax::Constant(Value::String(text)) => Ok(text.clone()),
             Syntax::Reference(label) => Ok(label.clone()),
+            // A member named as a type word is written as a keyword,
+            // `{:text ?x}`.
+            other if other.as_label().is_some() => {
+                Ok(other.as_label().unwrap_or_default().to_string())
+            }
             other => Err(Error::Refused(format!(
                 "{other} is not a key: a key is a field name or text"
             ))),
@@ -1509,6 +1530,25 @@ fn shape(
                     }
                 }
             }
+            // A member that may be missing, `(option (text ?due))`: a
+            // variable the engine knows may be absent by its type, which
+            // the claim of the record gives.
+            Syntax::Application(..) if crate::phase::option(node).is_some() => {
+                let inner = crate::phase::option(node).unwrap_or(node);
+                let Some((word, Syntax::Variable(variable))) = crate::phase::typed(inner) else {
+                    return Err(Error::Unsupported(format!(
+                        "{node}: a member that may be missing is read by its type, \
+                         `(option (text ?x))`, which the claim of the record gives"
+                    )));
+                };
+                let Variable::Variable {
+                    name: Some(named), ..
+                } = name(Some(variable))
+                else {
+                    return Err(Error::Refused(format!("{node} names no variable")));
+                };
+                Pattern::Term(optional_member(word, named.to_string())?)
+            }
             Syntax::Application(..) => {
                 return Err(Error::Refused(format!(
                     "{node} where a value stands: a list is `[1 2 3]`, and a form as data \
@@ -1531,6 +1571,26 @@ fn shape(
         })
     }
     walk(form, name, open)
+}
+
+/// A variable of a member that may be missing, of the type `word`: what
+/// the engine reads an absent member by.
+fn optional_member(word: &str, name: String) -> Result<Variable<Any>, Error> {
+    Ok(match crate::primitive::sized(word).0 {
+        "text" => Variable::<Option<String>>::var(name).into(),
+        "boolean" => Variable::<Option<bool>>::var(name).into(),
+        "entity" => Variable::<Option<Entity>>::var(name).into(),
+        "natural" => Variable::<Option<usize>>::var(name).into(),
+        "integer" => Variable::<Option<i64>>::var(name).into(),
+        "float" => Variable::<Option<f64>>::var(name).into(),
+        "bytes" => Variable::<Option<Vec<u8>>>::var(name).into(),
+        "symbol" => Variable::<Option<Relation>>::var(name).into(),
+        other => {
+            return Err(Error::Unsupported(format!(
+                "a member of type {other} that may be missing"
+            )));
+        }
+    })
 }
 
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
@@ -1915,10 +1975,6 @@ struct Scope {
     /// The records a head builds, each from what its premises bind, under
     /// the field it concludes.
     built: Vec<(String, Pattern)>,
-    /// Whether the head writes, `assert!` or `retract!`: a record it
-    /// holds is built from what the premises bind. A head that derives
-    /// builds none, as Dialog-DB's deductive rule does not.
-    writes: bool,
     /// Whether what is compiled is a report, which may ask a formula
     /// whose code is the notation's: anything else is a rule, which may
     /// not.
@@ -2429,13 +2485,11 @@ impl Scope {
                         field.attribute
                     )));
                 }
-                // A record the head concludes is built of what the
-                // premises bind: the field is that record. So is one a
-                // rule writes, the record of a relation a `claim`
-                // declares as a record.
-                Term::Struct(form)
-                    if read.domain.starts_with(REPORTED) || (self.writes && has_variable(form)) =>
-                {
+                // A record the head concludes or writes is built of what
+                // the premises bind: the field is that record. Dialog-DB
+                // builds one in a rule that derives too (main's #957), so
+                // a concept's record is one value.
+                Term::Struct(form) if read.domain.starts_with(REPORTED) || has_variable(form) => {
                     let pattern = shape(form, false, &mut |name| match name {
                         Some(name) => Variable::var(self.name(name)),
                         None => Variable::blank(),
@@ -2557,7 +2611,7 @@ impl Scope {
 /// write that leaves fields out, refused as one. At the top level with
 /// no premise, a retract by a variable entity is refused as any write
 /// with no premise is: it needs its entity.
-fn retracted(mut rule: Rule, form: &Syntax) -> Result<Vec<Rule>, Error> {
+pub(crate) fn retracted(mut rule: Rule, form: &Syntax) -> Result<Vec<Rule>, Error> {
     let Head::Retract(read) = &rule.head else {
         return Ok(vec![rule]);
     };
@@ -2626,10 +2680,7 @@ fn retracted(mut rule: Rule, form: &Syntax) -> Result<Vec<Rule>, Error> {
 fn concluding(rule: &Rule, read: &Read, head: &str) -> Result<(Json, Vec<Proposition>), Error> {
     whole(read, &rule.bound())?;
     let fields: Vec<&Field> = read.fields.iter().collect();
-    let mut scope = Scope {
-        writes: head != "deduce",
-        ..Scope::default()
-    };
+    let mut scope = Scope::default();
     scope.adopt(read, &fields);
     scope.body(rule)?;
     let concept = scope.head(read, &fields)?;

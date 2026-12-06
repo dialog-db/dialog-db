@@ -1,7 +1,7 @@
 ; The core form, and the forms over it, as rules about syntax over the
 ; primitive `rule`.
 ;
-;   (do {:effect #{(assert fact) (retract fact) (deduce fact)}
+;   (do {:effect #{(assert fact) (retract fact) (derive fact)}
 ;        :when #{premise …}
 ;        … other keys})
 ;
@@ -11,7 +11,7 @@
 
 ; A deduction is its fact: a rule's head with no word.
 (rule (syntax ?fact)
-  (expand (deduce ?fact)))
+  (expand (derive ?fact)))
 
 ; Several effects are several heads, a rule each.
 (rule (syntax (all ... ?effect))
@@ -40,10 +40,10 @@
   (expand (retract* #{... ?fact} ... ?rest)))
 
 ; Deducing several facts.
-(rule (syntax (keyed {} #{... (deduce ?fact)} ... ?rest))
-  (expand (deduce* #{... ?fact} ... ?rest)))
+(rule (syntax (keyed {} #{... (derive ?fact)} ... ?rest))
+  (expand (derive* #{... ?fact} ... ?rest)))
 
 ; Deducing one fact: what follows it is never empty, so it is not a
 ; deduction among the effects.
-(rule (syntax (keyed {} #{(deduce ?fact)} ?next ... ?rest))
-  (expand (deduce ?fact ?next ... ?rest)))
+(rule (syntax (keyed {} #{(derive ?fact)} ?next ... ?rest))
+  (expand (derive ?fact ?next ... ?rest)))

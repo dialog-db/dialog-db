@@ -1733,7 +1733,7 @@ pub struct Expander {
     syntax: Vec<Definition>,
     /// The relations the claims declared, by their short names: what a
     /// fact written `(subject :relation value)` reads and writes.
-    claims: BTreeMap<String, crate::relation::Relation>,
+    pub(crate) relations: crate::phase::Relations,
     /// The names some rule about syntax is for.
     names: BTreeSet<String>,
     /// The names of the concepts declared. A name declared wins over
@@ -2088,8 +2088,8 @@ impl Expander {
         // The claims are read first, and every fact written
         // `(subject :relation value)` is given in the spelling of a line,
         // `(domain/name of: subject is: value …)`.
-        let relations = crate::relation::read(&trees, &mut self.claims);
-        let trees = relations.trees;
+        let relations = crate::phase::document::read(&trees, &mut self.relations);
+        let trees = relations.trees.clone();
         self.documents += 1;
         self.asked.clear();
         self.origin.clear();
@@ -2166,25 +2166,27 @@ impl Expander {
                     done.insert(at, Vec::new());
                     continue;
                 }
-                let more = relations
-                    .more
-                    .get(&at)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
+                // A form of the agreed spelling went through the phases
+                // to its primitive form, which is compiled as it is.
+                if let Some(primitive) = relations.primitive.get(&at) {
+                    refused.remove(&at);
+                    done.insert(at, primitive.clone());
+                    continue;
+                }
                 self.tree = at;
                 self.misread.retain(|(read, _)| *read != at);
                 self.blame.clear();
                 self.sites.clear();
                 let mut rules = Vec::new();
-                let expanded = self
-                    .written(tree)
+                // A select or a query whose facts the phases resolved
+                // reads as the engine reads them, which no author writes:
+                // it is not held to what a document may write.
+                let written = match relations.rewritten.contains(&at) {
+                    true => Ok(()),
+                    false => self.written(tree),
+                };
+                let expanded = written
                     .and_then(|()| self.each(tree, &mut rules))
-                    .and_then(|()| {
-                        more.iter().try_for_each(|tree| {
-                            self.written(tree)?;
-                            self.each(tree, &mut rules)
-                        })
-                    })
                     .and_then(|()| {
                         // What no rule may write, by the test `compile`
                         // makes of a tree however it was built.
@@ -5734,7 +5736,7 @@ mod tests {
     #[test]
     fn it_lists_every_word_the_notation_defines_in_forms() {
         use std::collections::BTreeSet;
-        let files: [(&str, &str); 34] = [
+        let files: [(&str, &str); 44] = [
             ("analyze.rs", include_str!("analyze.rs")),
             ("apply.rs", include_str!("apply.rs")),
             ("check.rs", include_str!("check.rs")),
@@ -5753,7 +5755,17 @@ mod tests {
             ("parse.rs", include_str!("parse.rs")),
             ("pattern.rs", include_str!("pattern.rs")),
             ("print.rs", include_str!("print.rs")),
-            ("relation.rs", include_str!("relation.rs")),
+            ("phase.rs", include_str!("phase.rs")),
+            ("phase/ask.rs", include_str!("phase/ask.rs")),
+            ("phase/claim.rs", include_str!("phase/claim.rs")),
+            ("phase/compile.rs", include_str!("phase/compile.rs")),
+            ("phase/core.rs", include_str!("phase/core.rs")),
+            ("phase/document.rs", include_str!("phase/document.rs")),
+            ("phase/engine.rs", include_str!("phase/engine.rs")),
+            ("phase/expand.rs", include_str!("phase/expand.rs")),
+            ("phase/primitive.rs", include_str!("phase/primitive.rs")),
+            ("phase/read.rs", include_str!("phase/read.rs")),
+            ("phase/resolve.rs", include_str!("phase/resolve.rs")),
             ("select.rs", include_str!("select.rs")),
             ("store.rs", include_str!("store.rs")),
             ("store/repository.rs", include_str!("store/repository.rs")),

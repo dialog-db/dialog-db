@@ -1645,13 +1645,15 @@ async fn it_says_a_refusal_in_the_authors_terms() -> Result<()> {
          (concept (doc ?d title: ?t)
            (xyz.doc.meta/title of: ?d is: ?t as: :text cardinality: :one))
          (concept (doc/plain ?d part: ?v) (alt ?d v: ?v))"#;
-    for (text, says) in [
-        (
-            r#"(rule (doc/parts ?d part: {"a" ?v}) (alt ?d v: ?v))"#,
-            "part:",
-        ),
-        ("(select (doc/plain ?d ...))", "(select (doc/plain ?d ...))"),
-    ] {
+    // A rule that derives may build a record in its head: Dialog-DB
+    // builds one (main's #957), so a concept's record is one value
+    // (the maintainer, 2026-12-06), and this is no refusal any more.
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(alt).await?;
+    notebook
+        .submitted(r#"(rule (doc/parts ?d part: {"a" ?v}) (alt ?d v: ?v))"#)
+        .await?;
+    for (text, says) in [("(select (doc/plain ?d ...))", "(select (doc/plain ?d ...))")] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(alt).await?;
         let refused = notebook.submitted(text).await;

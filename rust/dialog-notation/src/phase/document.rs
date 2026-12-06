@@ -1,0 +1,162 @@
+//! A document's forms through the phases, for the analyzer: what each
+//! form in the agreed spelling is after them, a primitive form or what
+//! is asked, and what it declares.
+//!
+//! Claims are read first, then what queries and concepts declare, so
+//! the order a document writes its forms in does not matter, and each
+//! stays declared for the documents after it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::diagnostic::Diagnostic;
+use crate::syntax::Syntax;
+use crate::written::Segment;
+
+use super::claim::{Claim, Relations};
+use super::{Refusal, ask, expand, is_fact, node_at, resolve};
+
+/// What the phases made of a document.
+#[derive(Debug, Default)]
+pub(crate) struct Phased {
+    /// The trees, each a `select` or a `query` in the agreed spelling
+    /// given as the analyzer asks it.
+    pub trees: Vec<Syntax>,
+    /// The primitive forms each tree in the agreed spelling came to, by
+    /// the tree: what is compiled, and not expanded again.
+    pub primitive: BTreeMap<usize, Vec<Syntax>>,
+    /// The trees that are claims: they declare and give no rule.
+    pub claims: BTreeSet<usize>,
+    /// The trees given to the analyzer as it asks them: a refusal of
+    /// what they became is said at the tree.
+    pub rewritten: BTreeSet<usize>,
+    /// The trees refused here, each with its refusal.
+    pub refused: BTreeMap<usize, Diagnostic>,
+}
+
+impl Phased {
+    fn refuse(&mut self, at: usize, tree: &Syntax, (inside, error): Refusal) {
+        let form = node_at(tree, &inside)
+            .cloned()
+            .unwrap_or_else(|| tree.clone());
+        let mut path = vec![Segment::Item(at)];
+        path.extend(inside);
+        self.refused
+            .insert(at, Diagnostic::refused(Some(form), path, error));
+    }
+}
+
+/// The relation a head `(?s :relation value)` names.
+fn named(head: &Syntax) -> Option<&str> {
+    head.operand()
+        .and_then(|operand| operand.items.first())
+        .and_then(Syntax::as_label)
+}
+
+/// Put `trees` through the phases, declaring into `relations`.
+pub(crate) fn read(trees: &[Syntax], relations: &mut Relations) -> Phased {
+    let mut phased = Phased {
+        trees: trees.to_vec(),
+        ..Phased::default()
+    };
+    for (at, tree) in trees.iter().enumerate() {
+        if tree.applies() != Some("claim") {
+            continue;
+        }
+        phased.claims.insert(at);
+        match Claim::read(tree) {
+            Ok(claim) => relations.declare(claim),
+            Err(refusal) => phased.refuse(at, tree, refusal),
+        }
+    }
+    let head = |tree: &Syntax| {
+        tree.operand()
+            .and_then(|operand| operand.items.first())
+            .filter(|head| is_fact(head))
+            .cloned()
+    };
+    for (at, tree) in trees.iter().enumerate() {
+        let (Some("query"), Some(head)) = (tree.applies(), head(tree)) else {
+            continue;
+        };
+        let (Some(name), Some(value)) = (named(&head), head.operand().and_then(|o| o.items.get(1)))
+        else {
+            continue;
+        };
+        if !relations.claims(name).is_empty() {
+            let error = crate::Error::Refused(format!(
+                "{tree} computes `:{name}`, which a claim declares stored: a relation is \
+                 stored or computed, never both"
+            ));
+            phased.refuse(at, tree, (vec![Segment::Item(0)], error));
+            continue;
+        }
+        relations.declare_query(name, matches!(value, Syntax::Map(_)));
+    }
+    // What each concept declares: its own claim, a record of the
+    // members its body types. Twice, so a concept may read one written
+    // after it.
+    for _ in 0..2 {
+        for tree in trees {
+            if tree.applies() != Some("concept") || head(tree).is_none() {
+                continue;
+            }
+            let Ok(Some(core)) = expand::expand(tree) else {
+                continue;
+            };
+            let Some(name) = core.key("name").and_then(Syntax::as_label) else {
+                continue;
+            };
+            let when: Vec<_> = core
+                .when
+                .iter()
+                .filter_map(|member| resolve::premise(member, relations).ok())
+                .map(|(premise, _)| premise)
+                .collect();
+            let Some(head) = core.assert.first() else {
+                continue;
+            };
+            let members = resolve::concept_members(&head.form, &when);
+            let claim = relations.concept(name, members, tree);
+            relations.declare(claim);
+        }
+    }
+    for (at, tree) in trees.iter().enumerate() {
+        if phased.claims.contains(&at) || phased.refused.contains_key(&at) {
+            continue;
+        }
+        // A rule about syntax is a template: what it matches is not read.
+        if tree.applies() == Some("rule")
+            && tree
+                .operand()
+                .and_then(|operand| operand.items.first())
+                .and_then(Syntax::applies)
+                .is_some_and(|word| matches!(word, "syntax" | "warning"))
+        {
+            continue;
+        }
+        match ask::lower(tree, relations) {
+            Ok(Some(lowered)) => {
+                phased.trees[at] = lowered;
+                phased.rewritten.insert(at);
+                continue;
+            }
+            Ok(None) => {}
+            Err(refusal) => {
+                phased.refuse(at, tree, refusal);
+                continue;
+            }
+        }
+        let resolved = expand::expand(tree).and_then(|core| {
+            core.map(|core| resolve::resolve(&core, relations))
+                .transpose()
+        });
+        match resolved {
+            Ok(Some(resolved)) => {
+                phased.primitive.insert(at, vec![resolved.primitive.form()]);
+            }
+            Ok(None) => {}
+            Err(refusal) => phased.refuse(at, tree, refusal),
+        }
+    }
+    phased
+}

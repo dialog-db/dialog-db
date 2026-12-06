@@ -234,11 +234,9 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("named by a variable")),
         "{refused:?}"
     );
-    let refused = refusals("(select (?i :grocery/card {:title ?t :note (option ?n)}))")?;
-    assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("no spelling in a pattern yet")),
-        "{refused:?}"
-    );
+    // A member that may be missing is read `(option ?n)`
+    // (`tests/phases.rs` reads one back, present and absent).
+    assert!(refusals("(select (?i :grocery/card {:title ?t :note (option ?n)}))")?.is_empty());
     let refused = refusals(
         "(claim (entity :grocery/aisles (list text)) {:the :demo.grocery/aisles :cardinality :one})",
     )?;
@@ -251,13 +249,15 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("dotted domain")),
         "{refused:?}"
     );
-    let refused = refusals(
-        "(claim (entity :grocery/size text) {:the :demo.grocery/size :cardinality :one})
-         (claim (entity :grocery/size natural) {:the :demo.grocery/size :cardinality :one})",
-    )?;
+    // A claim is its name and its signature: two claims of one name and
+    // two value types are both kept (`tests/phases.rs` resolves a use to
+    // each).
     assert!(
-        matches!(refused.as_slice(), [Error::Twice(name, ..)] if name == ":grocery/size"),
-        "{refused:?}"
+        refusals(
+            "(claim (entity :grocery/size text) {:the :demo.grocery/size :cardinality :one})
+             (claim (entity :grocery/size natural) {:the :demo.grocery/size-n :cardinality :one})",
+        )?
+        .is_empty()
     );
     Ok(())
 }

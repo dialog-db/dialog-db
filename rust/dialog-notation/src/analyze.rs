@@ -83,6 +83,11 @@ impl Analyzer {
         self
     }
 
+    /// The relations the claims it has been given declare.
+    pub(crate) fn relations(&self) -> &crate::phase::Relations {
+        &self.expander.relations
+    }
+
     /// The policies it reads views under.
     pub(crate) fn policies(&self) -> &crate::view::policy::Policies {
         &self.expander.policies

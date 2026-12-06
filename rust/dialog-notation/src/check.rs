@@ -204,7 +204,7 @@ pub fn check(analyzer: &mut Analyzer, text: &str) -> Checked {
     let mut failed: BTreeSet<usize> = BTreeSet::new();
     for (tree, origin) in analysis.analyzed.iter().zip(&analysis.origin) {
         let tree = described(tree, &checked.written, *origin);
-        let compiled = crate::compile::compiled(&tree, analyzer.policies());
+        let compiled = crate::compile::compiled(&tree, trial.policies(), trial.relations());
         let shown = tree.to_string();
         analyzed.push(tree);
         match compiled {
@@ -292,7 +292,7 @@ pub fn check_forms(analyzer: &mut Analyzer, text: &str) -> Checked {
         let tree = described(tree, &checked.written, *origin);
         // The analyzer refused what no rule may write, so the tree is
         // compiled as `check` compiles it, and a refusal is said alike.
-        match crate::compile::compiled(&tree, analyzer.policies()) {
+        match crate::compile::compiled(&tree, analyzer.policies(), analyzer.relations()) {
             Ok(steps) => compiled.push((*origin, tree, steps)),
             Err(error) => {
                 refused.insert(*origin);
@@ -688,6 +688,7 @@ mod tests {
             Error::Read(_) => "read",
             Error::Unknown(_) => "unknown",
             Error::Undeclared(_) => "undeclared",
+            Error::Unfitting(..) => "unfitting",
             Error::Ambiguous(..) => "ambiguous",
             Error::Refused(_) => "refused",
             Error::Unkeyed(..) => "unkeyed",

@@ -224,9 +224,9 @@ mod form;
 pub mod live;
 mod parse;
 mod pattern;
+pub mod phase;
 mod primitive;
 mod print;
-mod relation;
 mod select;
 #[cfg(feature = "repository")]
 pub mod store;
@@ -326,6 +326,8 @@ impl Error {
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
             Error::Ambiguous(a, b) => Error::Ambiguous(say(&a), say(&b)),
+            // The use and the claims are shown as written.
+            Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             Error::Refused(a) => Error::Refused(say(&a)),
             // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
@@ -382,6 +384,11 @@ pub enum Error {
          :domain/name :cardinality :one}})`"
     )]
     Undeclared(String),
+    /// A use of a short name, the one given, fits none of the claims
+    /// of that name, each given by its signature: a claim is its name
+    /// and its signature, and the use's terms fit neither.
+    #[error("{0} fits no claim of its name: {claims}", claims = .1.join(", "))]
+    Unfitting(String, Vec<String>),
     /// Two rules say different things about a form.
     #[error("{0} is ambiguous: {1}")]
     Ambiguous(String, String),

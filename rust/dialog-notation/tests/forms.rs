@@ -210,18 +210,24 @@ fn compiled(text: &str) -> Result<(Vec<String>, usize)> {
     Ok((rules, facts))
 }
 
-/// Pairs after a head are about the definition, and are read and
-/// dropped: the rule, and what is written beside it, are those of the
-/// same rule written without them. A rule's description is the comment
-/// above it, as before.
+/// Pairs after a head are about the definition and no part of what it
+/// is: the rule is the one written without them. `:description` is what
+/// the comment above a form is sugar for, so the two say the same, and
+/// `:name` is carried to the compile step's result and stored nowhere
+/// yet (`tests/phases.rs`).
 #[dialog_common::test]
-fn it_reads_and_drops_the_attributes_after_a_head() -> Result<()> {
+fn it_keeps_the_attributes_after_a_head_out_of_the_rule() -> Result<()> {
     let bare = "(assert (?l :list/title ?t) (:invoke! :grocery/add {:list ?l :title ?t}))";
+    let commented = "; Adds a title.
+(assert (?l :list/title ?t) (:invoke! :grocery/add {:list ?l :title ?t}))";
     let attributed = "(assert (?l :list/title ?t) :name :list/add :description \"Adds a title.\"
        (:invoke! :grocery/add {:list ?l :title ?t}))";
     let (rules, facts) = compiled(bare)?;
     assert_eq!(rules.len(), 1, "{rules:?}");
-    assert_eq!(compiled(attributed)?, (rules, facts));
+    assert_eq!(facts, 0);
+    let described = compiled(commented)?;
+    assert_eq!(described.0, rules);
+    assert_eq!(compiled(attributed)?, described);
     Ok(())
 }
 
@@ -321,8 +327,10 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
     Ok(())
 }
 
-/// A concept named in the spelling of a fact: its members are its
-/// fields, one attribute a member, and a use of it names some of them.
+/// A concept named in the spelling of a fact declares a claim of its
+/// own, `:the` its name as written, whose value is the record of its
+/// members, one value (the maintainer, 2026-12-06); a use of it names
+/// some of them, and is answered the record.
 #[dialog_common::test]
 async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     let mut notebook = notebook().await?;
@@ -342,7 +350,7 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
             "(select (?item :grocery/item {:done false}))"
         )
         .await?,
-        ["(demo.grocery item:1 done: false)"]
+        [r#"(grocery/item item:1 is: {:done false :name "milk"})"#]
     );
     assert_eq!(
         rows(&mut notebook, "(select (?item :grocery/open ?name))").await?,
@@ -357,10 +365,15 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("a query's answer is not written")),
         "{refused:?}"
     );
-    // A relation is stored or derived, never both.
-    let refused = refusals("(concept (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))")?;
+    // A claim is its name and its signature: a concept of a name a claim
+    // has, with another value type, declares a second claim of that
+    // name, and a use whose terms fit both is refused, naming both.
+    let refused = refusals(
+        "(concept (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
+         (select (?item :grocery/name ?n))",
+    )?;
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("never both")),
+        matches!(refused.as_slice(), [Error::Several(_, heads, _)] if heads.len() == 2),
         "{refused:?}"
     );
     Ok(())

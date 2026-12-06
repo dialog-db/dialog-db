@@ -210,6 +210,7 @@ fn code(diagnostic: &Diagnostic) -> &'static str {
         Some(Error::Read(_)) => "read",
         Some(Error::Unknown(_)) => "unknown",
         Some(Error::Undeclared(_)) => "undeclared",
+        Some(Error::Unfitting(..)) => "unfitting",
         Some(Error::Ambiguous(..)) => "ambiguous",
         Some(Error::Refused(_)) => "refused",
         Some(Error::Unkeyed(..)) => "unkeyed",

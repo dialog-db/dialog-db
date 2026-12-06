@@ -637,7 +637,14 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                             after: next.after.clone(),
                             ..Mark::default()
                         });
-                        Form::symbol(name)
+                        // A member named as a type word, `{:text entity}`,
+                        // stays the keyword it was written as: the bare
+                        // word, `{text entity}`, is a dictionary's key
+                        // type, and the two are told apart here.
+                        match is_type_word(name) {
+                            true => Form::Label(name.to_string()),
+                            false => Form::symbol(name),
+                        }
                     }
                     None => {
                         let start = next.span;
@@ -728,8 +735,9 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
             if let [Part::Bare(Form::Map(entries))] = parts.as_slice()
                 && !entries.is_empty()
                 && entries.iter().all(|(key, _)| {
-                    matches!(key, Form::Symbol(name) if !name.is_empty() && name != "...")
-                        && key.field_name().is_some()
+                    (matches!(key, Form::Symbol(name) if !name.is_empty() && name != "...")
+                        && key.field_name().is_some())
+                        || matches!(key, Form::Label(name) if is_type_word(name))
                 })
             {
                 let entries = entries.clone();
@@ -741,7 +749,10 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
                 for (key, value) in entries {
                     let key_mark = inside.next().unwrap_or_default();
                     let value_mark = inside.next().unwrap_or_default();
-                    let name = key.field_name().unwrap_or_default().to_string();
+                    let name = match &key {
+                        Form::Label(name) => name.clone(),
+                        key => key.field_name().unwrap_or_default().to_string(),
+                    };
                     mark.parts.push(value_mark);
                     // `:of` is the entity, which the call writes with no
                     // parameter name.
@@ -867,6 +878,10 @@ impl Display for Form {
                         write!(f, " ")?;
                     }
                     match key.field_name() {
+                        // A type word standing bare is a dictionary's key
+                        // type, `{text entity}`; a member named so is a
+                        // label, `{:text entity}`.
+                        Some(word) if is_type_word(word) => write!(f, "{word} {value}")?,
                         Some(label) => write!(f, ":{label} {value}")?,
                         None => write!(f, "{key} {value}")?,
                     }

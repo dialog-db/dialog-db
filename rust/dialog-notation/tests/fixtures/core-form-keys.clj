@@ -37,8 +37,8 @@
 
 ; Deducing several facts.
 (rule (syntax (keyed {:deduce #{... ?fact}} ... ?rest))
-  (expand (deduce* #{... ?fact} ... ?rest)))
+  (expand (derive* #{... ?fact} ... ?rest)))
 
 ; Deducing one fact.
 (rule (syntax (keyed {:deduce #{?fact}} ?next ... ?rest))
-  (expand (deduce ?fact ?next ... ?rest)))
+  (expand (derive ?fact ?next ... ?rest)))

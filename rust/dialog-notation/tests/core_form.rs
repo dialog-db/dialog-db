@@ -1,9 +1,13 @@
 //! The core form, `(do {:effect #{…} :when #{…} …})`, and the forms over
-//! it, `assert*`, `retract*`, `deduce` and `deduce*`, defined by rules
+//! it, `assert*`, `retract*`, `derive` and `derive*`, defined by rules
 //! about syntax alone over the primitive `rule` (`fixtures/core-form.clj`),
 //! and the same in the other shape, a key for each kind of effect,
 //! `(do {:assert #{…} :retract #{…} :deduce #{…} :when #{…}})`
 //! (`fixtures/core-form-keys.clj`).
+//!
+//! The word for a deduction here is `derive`: `deduce` and `induce` are
+//! the notation's own core forms (decided 2026-12-06), and a document
+//! may not define a word of either name.
 
 #![allow(deprecated)]
 
@@ -48,10 +52,10 @@ fn rules(retag: &str) -> String {
 (assert* #{{(item ?i name: ?n) (item/tag ?i tag: "new")}} :name :add :doc "an item, tagged new"
   (item/add name: ?n)
   (id ?i name: ?n))
-(deduce (item/fresh ?i name: ?n)
+(derive (item/fresh ?i name: ?n)
   (item ?i name: ?n)
   (item/tag ?i tag: "new"))
-(deduce* #{{(item/named ?i name: ?n) (item/known ?i name: ?n)}}
+(derive* #{{(item/named ?i name: ?n) (item/known ?i name: ?n)}}
   (item ?i name: ?n))
 {retag}
 "#
@@ -91,8 +95,8 @@ fn definitions(fixture: &str) -> usize {
 /// Each effect of a `do` is a rule of its own over the same premises,
 /// whichever shape it is written in, and each form over it is the `do`
 /// it stands for: `assert*` a rule for each fact, the keyword pairs
-/// after its effects left out of the rules, `deduce` a derived rule,
-/// `deduce*` one for each fact, and a `do` that asserts one fact and
+/// after its effects left out of the rules, `derive` a derived rule,
+/// `derive*` one for each fact, and a `do` that asserts one fact and
 /// retracts another two rules.
 #[dialog_common::test]
 fn it_expands_the_core_form_and_the_forms_over_it_to_a_rule_for_each_effect() -> Result<()> {
@@ -165,7 +169,7 @@ fn it_counts_the_rules_each_shape_takes() {
 }
 
 /// The example run on a branch: adding an item names it and tags it new
-/// through `assert*`, `deduce` and `deduce*` derive what they say, and
+/// through `assert*`, `derive` and `derive*` derive what they say, and
 /// retagging it, a `do` that asserts the new tag and retracts the old,
 /// lands both in the one commit the command's document makes.
 #[dialog_common::test]
