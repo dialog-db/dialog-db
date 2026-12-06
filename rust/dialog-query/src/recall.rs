@@ -1,14 +1,17 @@
 //! Sharing one evaluation of a rule body among every head of the rule.
 //!
-//! A rule concluding several attributes is resolved as one rule per
-//! attribute, each over the same body. A concept selecting several of
-//! those attributes would evaluate that body once per attribute: the
-//! first time in full, every later time as a probe per entity. The
-//! [`Recall`] step instead evaluates the *source* rule's body once per
-//! query and binding of `this`, remembers its rows on the query's
+//! A rule concluding several facts is resolved as one rule per write,
+//! each over the same body. A concept selecting several of those
+//! attributes would evaluate that body once per attribute: the first
+//! time in full, every later time as a probe per entity. The [`Recall`]
+//! step instead evaluates the *source* rule's body once per query and
+//! binding of the head's entity, remembers its rows on the query's
 //! [`Memo`], and projects each head's attribute out of the remembered
-//! rows. The memo is per query, so it never outlives the facts it
-//! was computed from.
+//! rows. Each write names its own entity, a variable of the body: the
+//! rows of the free run are indexed by whichever variable a head asks
+//! for, so heads about different entities share the one free run. The
+//! memo is per query, so it never outlives the facts it was computed
+//! from.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -29,11 +32,11 @@ use crate::try_stream;
 use crate::types::Any;
 
 /// The rows a rule body yielded, kept for the rest of the query: for
-/// every rule, the rows under a free `this`, and the rows per bound
-/// `this`. A bound lookup is answered from the free rows when those
-/// were computed, by indexing them once, so a head evaluated with the
-/// entity bound after another head scanned the whole relation never
-/// probes the body again.
+/// every rule, the rows under a free entity, and the rows per bound
+/// entity, by the body variable the entity is. A bound lookup is
+/// answered from the free rows when those were computed, by indexing
+/// them once, so a head evaluated with its entity bound after another
+/// head scanned the whole relation never probes the body again.
 #[derive(Debug, Default)]
 pub struct Memo {
     rules: Mutex<HashMap<Vec<u8>, Remembered>>,
@@ -46,64 +49,75 @@ pub struct Memo {
 /// What one rule's body yielded so far in this query.
 #[derive(Debug, Default)]
 struct Remembered {
-    /// Every row, when the body ran with `this` free.
+    /// Every row, when the body ran with its entities free.
     all: Option<Arc<Vec<Match>>>,
-    /// Rows per `this`: computed by a bound run, or indexed from `all`.
-    by_this: HashMap<Vec<u8>, Arc<Vec<Match>>>,
-    /// Whether `by_this` holds every entity of `all`.
-    indexed: bool,
+    /// Rows per bound entity, by the body variable it binds: computed by
+    /// a bound run, or indexed from `all`.
+    by: HashMap<String, Indexed>,
+}
+
+/// The rows of one rule per value of one of its variables.
+#[derive(Debug, Default)]
+struct Indexed {
+    /// Rows per value.
+    rows: HashMap<Vec<u8>, Arc<Vec<Match>>>,
+    /// Whether `rows` holds every value of `all`.
+    complete: bool,
 }
 
 impl Memo {
-    /// The remembered rows for `rule` under `this`, if any: empty `this`
-    /// asks for the rows of the free run.
-    pub fn recall(&self, rule: &[u8], this: &[u8]) -> Option<Arc<Vec<Match>>> {
+    /// The remembered rows for `rule` with `entity`, a variable of its
+    /// body, bound to `this`: empty `this` asks for the rows of the free
+    /// run.
+    pub fn recall(&self, rule: &[u8], entity: &str, this: &[u8]) -> Option<Arc<Vec<Match>>> {
         let mut rules = self.rules.lock().expect("memo lock");
         let remembered = rules.get_mut(rule)?;
         if this.is_empty() {
             return remembered.all.clone();
         }
-        if let Some(rows) = remembered.by_this.get(this) {
+        let all = remembered.all.clone();
+        let indexed = remembered.by.entry(entity.to_string()).or_default();
+        if let Some(rows) = indexed.rows.get(this) {
             return Some(rows.clone());
         }
-        let all = remembered.all.clone()?;
-        if !remembered.indexed {
+        let all = all?;
+        if !indexed.complete {
             let mut groups: HashMap<Vec<u8>, Vec<Match>> = HashMap::new();
             for row in all.iter() {
-                if let Ok(Binding::Present(value)) = row.lookup(&Term::<Any>::var("this"))
-                    && let Ok(key) = encode(&value)
-                {
-                    groups.entry(key).or_default().push(row.clone());
+                if let Ok(Binding::Present(value)) = row.lookup(&Term::<Any>::var(entity)) {
+                    groups.entry(encode(&value)).or_default().push(row.clone());
                 }
             }
             for (key, rows) in groups {
-                remembered
-                    .by_this
-                    .entry(key)
-                    .or_insert_with(|| Arc::new(rows));
+                indexed.rows.entry(key).or_insert_with(|| Arc::new(rows));
             }
-            remembered.indexed = true;
+            indexed.complete = true;
         }
         // Indexed, and still absent: the free run had no row for this
         // entity, which is an answer.
         Some(
-            remembered
-                .by_this
+            indexed
+                .rows
                 .get(this)
                 .cloned()
                 .unwrap_or_else(|| Arc::new(Vec::new())),
         )
     }
 
-    /// Remember `rows` as what `rule` yields under `this` (every row of
-    /// the free run when `this` is empty).
-    pub fn remember(&self, rule: Vec<u8>, this: Vec<u8>, rows: Arc<Vec<Match>>) {
+    /// Remember `rows` as what `rule` yields with `entity` bound to
+    /// `this` (every row of the free run when `this` is empty).
+    pub fn remember(&self, rule: Vec<u8>, entity: &str, this: Vec<u8>, rows: Arc<Vec<Match>>) {
         let mut rules = self.rules.lock().expect("memo lock");
         let remembered = rules.entry(rule).or_default();
         if this.is_empty() {
             remembered.all = Some(rows);
         } else {
-            remembered.by_this.insert(this, rows);
+            remembered
+                .by
+                .entry(entity.to_string())
+                .or_default()
+                .rows
+                .insert(this, rows);
         }
     }
 
@@ -136,21 +150,25 @@ pub trait BodyMemo {
 
 /// A head of a rule, evaluated by recalling the source rule's body:
 /// the step a concept's rule bundle plans for a rule re-headed onto
-/// one of its attributes.
+/// one of its writes.
 #[derive(Debug, Clone)]
 pub struct Recall {
     /// The identity the memo keys on: the source rule's.
     pub rule: Vec<u8>,
-    /// The source body, planned with `this` bound iff `bound`.
+    /// The source body, planned with the head's entity bound iff
+    /// `bound`.
     pub body: Arc<Conjunction>,
-    /// Whether the scope binds `this`, so each input row is evaluated
-    /// (and remembered) for its own entity.
+    /// Whether the scope binds `this` and the head's entity is a
+    /// variable of the body, so each input row is evaluated (and
+    /// remembered) for its own entity.
     pub bound: bool,
-    /// The source body's operand for the head attribute's value.
-    pub value: String,
-    /// The source body's operand for the head attribute's key, for a
+    /// The source body's term for the entity the head is about.
+    pub entity: Term<Any>,
+    /// The source body's term for the head attribute's value.
+    pub value: Term<Any>,
+    /// The source body's term for the head attribute's key, for a
     /// keyed collection.
-    pub key: Option<String>,
+    pub key: Option<Term<Any>>,
     /// The attribute concept this head derives.
     pub attribute: ConceptDescriptor,
 }
@@ -162,6 +180,7 @@ impl PartialEq for Recall {
     fn eq(&self, other: &Self) -> bool {
         self.rule == other.rule
             && self.bound == other.bound
+            && self.entity == other.entity
             && self.value == other.value
             && self.key == other.key
             && self.attribute == other.attribute
@@ -169,8 +188,15 @@ impl PartialEq for Recall {
 }
 
 impl Recall {
+    /// The name the memo indexes this head's rows by: its entity's
+    /// variable, or nothing for a constant entity, which is matched
+    /// against the free run.
+    fn entity_name(&self) -> &str {
+        self.entity.name().unwrap_or_default()
+    }
+
     /// The source body's rows for one input: recalled from the memo under
-    /// the input's `this` when the step is bound (or the free run when it
+    /// the input's entity when the step is bound (or the free run when it
     /// is not), else computed and remembered. `this` is the bound entity
     /// the rows were asked for, when the step is bound.
     pub async fn rows_for<'a, Env>(
@@ -182,15 +208,19 @@ impl Recall {
         Env: crate::Scope<'a>,
     {
         let key = match this {
-            Some(value) => encode(value)?,
+            Some(value) => encode(value),
             None => Vec::new(),
         };
-        if let Some(rows) = env.memo().and_then(|memo| memo.recall(&self.rule, &key)) {
+        let entity = self.entity_name();
+        if let Some(rows) = env
+            .memo()
+            .and_then(|memo| memo.recall(&self.rule, entity, &key))
+        {
             return Ok(rows);
         }
         let mut seed = Match::new();
         if let Some(value) = this {
-            seed.bind(&Term::<Any>::var("this"), value.clone())?;
+            seed.bind(&self.entity, value.clone())?;
         }
         let rows: Vec<Match> = self
             .body
@@ -201,7 +231,7 @@ impl Recall {
             .await?;
         let rows = Arc::new(rows);
         if let Some(memo) = env.memo() {
-            memo.remember(self.rule.clone(), key, rows.clone());
+            memo.remember(self.rule.clone(), entity, key, rows.clone());
         }
         Ok(rows)
     }
@@ -226,8 +256,8 @@ impl Recall {
     }
 
     /// Evaluate: per input row, recall or compute the source body's rows
-    /// for its `this`, and extend the row with the head's value (and
-    /// key) from each, keeping the facts each row cites.
+    /// for its entity, and extend the row with the head's entity, value
+    /// (and key) from each, keeping the facts each row cites.
     pub fn evaluate<'a, Env, M: Selection + 'a>(
         self,
         selection: M,
@@ -256,7 +286,11 @@ impl Recall {
                 for row in rows.iter() {
                     let mut extension = input.clone();
                     if !self.bound {
-                        match row.lookup(&this_term) {
+                        // The row's entity, bound as `this`: where the
+                        // input bound `this` already (a constant entity
+                        // matched against the free run), a row of another
+                        // entity is no match.
+                        match row.lookup(&self.entity) {
                             Ok(Binding::Present(value)) => {
                                 if extension.bind(&this_term, value).is_err() {
                                     continue;
@@ -265,7 +299,7 @@ impl Recall {
                             _ => continue,
                         }
                     }
-                    match row.lookup(&Term::<Any>::var(&self.value)) {
+                    match row.lookup(&self.value) {
                         Ok(Binding::Present(value)) => {
                             if extension.bind(&value_term, value).is_err() {
                                 continue;
@@ -274,7 +308,7 @@ impl Recall {
                         _ => continue,
                     }
                     if let Some(key) = &self.key {
-                        match row.lookup(&Term::<Any>::var(key)) {
+                        match row.lookup(key) {
                             Ok(Binding::Present(value)) => {
                                 if extension.bind(&key_term, value).is_err() {
                                     continue;
@@ -291,11 +325,11 @@ impl Recall {
     }
 }
 
-/// The bytes a bound `this` is remembered by: its identity
+/// The bytes a bound entity is remembered by: its identity
 /// ([`Value::identity_key`]), so one number held as two types is one
 /// key.
-fn encode(value: &Value) -> Result<Vec<u8>, EvaluationError> {
-    Ok(value.identity_key())
+fn encode(value: &Value) -> Vec<u8> {
+    value.identity_key()
 }
 
 #[cfg(test)]
@@ -312,11 +346,34 @@ mod tests {
         let memo = Memo::default();
         let mut row = Match::new();
         row.bind(&Term::<Any>::var("this"), Value::Float(3.0))?;
-        memo.remember(b"rule".to_vec(), Vec::new(), Arc::new(vec![row]));
+        memo.remember(b"rule".to_vec(), "this", Vec::new(), Arc::new(vec![row]));
         let rows = memo
-            .recall(b"rule", &encode(&Value::UnsignedInt(3))?)
+            .recall(b"rule", "this", &encode(&Value::UnsignedInt(3)))
             .expect("the free run is remembered");
         assert_eq!(rows.len(), 1);
+        Ok(())
+    }
+
+    /// The free run is indexed by whichever variable a head asks for: two
+    /// heads about two entities of one row share it.
+    #[dialog_common::test]
+    fn it_indexes_the_free_run_by_each_entity_a_head_asks_for() -> anyhow::Result<()> {
+        let memo = Memo::default();
+        let mut row = Match::new();
+        row.bind(&Term::<Any>::var("a"), Value::UnsignedInt(1))?;
+        row.bind(&Term::<Any>::var("b"), Value::UnsignedInt(2))?;
+        memo.remember(b"rule".to_vec(), "a", Vec::new(), Arc::new(vec![row]));
+        let by_a = memo
+            .recall(b"rule", "a", &encode(&Value::UnsignedInt(1)))
+            .expect("the free run is remembered");
+        let by_b = memo
+            .recall(b"rule", "b", &encode(&Value::UnsignedInt(2)))
+            .expect("the free run is remembered");
+        assert_eq!((by_a.len(), by_b.len()), (1, 1));
+        let other = memo
+            .recall(b"rule", "b", &encode(&Value::UnsignedInt(1)))
+            .expect("indexed");
+        assert!(other.is_empty());
         Ok(())
     }
 }

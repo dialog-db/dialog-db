@@ -108,10 +108,22 @@ impl Planner {
                     .or_else(|| narrowed_cost(premise, &bound, shared.as_deref()))
                     .or_else(|| premise.estimate(&bound))
                     .unwrap_or(usize::MAX);
-                if best
-                    .as_ref()
-                    .is_none_or(|(best_cost, _, _)| cost < *best_cost)
-                {
+                // Of two premises estimated alike, the one whose bindings
+                // let more of the remaining filters run is taken: the
+                // filters then cut the rows the other is read for. Only
+                // a tie asks, so a rule whose estimates differ plans as
+                // it did, and a tie no filter decides goes to the premise
+                // listed first, as before.
+                let better = match &best {
+                    None => true,
+                    Some((best_cost, _, _)) if cost < *best_cost => true,
+                    Some((best_cost, at, best_binds)) if cost == *best_cost => {
+                        enabled_filters(&remaining, index, &bound, &binds)
+                            > enabled_filters(&remaining, *at, &bound, best_binds)
+                    }
+                    Some(_) => false,
+                };
+                if better {
                     best = Some((cost, index, binds));
                 }
             }
@@ -241,6 +253,36 @@ impl Planner {
 
         unreachable!("a non-empty remaining set has at least one premise with requirements");
     }
+}
+
+/// How many comparisons among `remaining`, other than the premise at
+/// `at`, cannot run under `bound` and can once that premise adds `binds`.
+fn enabled_filters(
+    remaining: &[Premise],
+    at: usize,
+    bound: &Environment,
+    binds: &Environment,
+) -> usize {
+    let mut after = bound.clone();
+    after.extend(binds);
+    remaining
+        .iter()
+        .enumerate()
+        .filter(|(index, premise)| {
+            *index != at
+                && matches!(
+                    premise,
+                    Premise::Assert(Proposition::Constraint(
+                        Constraint::LessThan(_)
+                            | Constraint::AtMost(_)
+                            | Constraint::GreaterThan(_)
+                            | Constraint::AtLeast(_)
+                    ))
+                )
+                && premise.feasible(bound).is_err()
+                && premise.feasible(&after).is_ok()
+        })
+        .count()
 }
 
 /// The cost of a concept read that a comparison with a constant narrows: one

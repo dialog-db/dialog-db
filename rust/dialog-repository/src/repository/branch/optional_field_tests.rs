@@ -577,17 +577,17 @@ fn it_identifies_a_release_rule_binding_an_optional_field_as_this_release_does()
         (
             "optional_bound_once",
             bound_once()?.this(),
-            "rule:9iq69NRVwX7kePq6Rp9HCGKk8VnpT6CK7hrLwGFXayT2",
+            "rule:9XSjTVSdiERCTHNUxGY6kn8oi1QtGWeaM9r4H4r16ekR",
         ),
         (
             "optional_bound_again",
             bound_again()?.this(),
-            "rule:73sYkf7LYWTPtUAsdzLjJjM6UTCuipd8K4KfYq1kku2c",
+            "rule:5V2zM99BSqTu5Ub951JR4JKaeG8hbyVgwAuHG9KWx6Gt",
         ),
         (
             "optional_bound_once_induced",
             bound_once_induced()?.this(),
-            "rule:CKPqivJ51ZrKh2mhAnxnsudbgMuf1Vhh29BgonsiKvF6",
+            "rule:2cgrp63RzWRZccgSRvyTwMqjxdGk4g2ZEozNLrzGmUPc",
         ),
     ];
     assert_eq!(

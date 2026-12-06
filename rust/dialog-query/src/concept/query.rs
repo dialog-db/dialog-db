@@ -1216,12 +1216,26 @@ impl ConceptQuery {
                 for conjunction in conjunctions {
                     match conjunction.steps.as_slice() {
                         [Plan::Recall(_, recall)] => {
-                            let shared = recall.rows_for(entity.as_ref(), env).await?;
+                            // A head whose entity is a constant reads the
+                            // free run, and keeps the rows of the entity
+                            // asked for.
+                            let seeded = entity.as_ref().filter(|_| recall.entity.name().is_some());
+                            let shared = recall.rows_for(seeded, env).await?;
                             for (index, row) in shared.iter().enumerate() {
-                                let Some(this) = row.value_of("this").cloned() else { continue };
-                                let Some(value) = row.value_of(&recall.value).cloned() else { continue };
+                                let read = |term: &Term<Any>| match row.lookup(term) {
+                                    Ok(Binding::Present(value)) => Some(value),
+                                    _ => None,
+                                };
+                                let Some(this) = read(&recall.entity) else { continue };
+                                if entity
+                                    .as_ref()
+                                    .is_some_and(|asked| asked.identity_key() != this.identity_key())
+                                {
+                                    continue;
+                                }
+                                let Some(value) = read(&recall.value) else { continue };
                                 let key = match &recall.key {
-                                    Some(operand) => match row.value_of(operand).cloned() {
+                                    Some(operand) => match read(operand) {
                                         Some(key) => Some(key),
                                         None => continue,
                                     },
@@ -1232,8 +1246,10 @@ impl ConceptQuery {
                                     this,
                                     value,
                                     key,
-                                    standing: row
-                                        .standing_of(&recall.value)
+                                    standing: recall
+                                        .value
+                                        .name()
+                                        .and_then(|name| row.standing_of(name))
                                         .or_else(|| row.standing()),
                                     source: Source::Shared(shared.clone(), index),
                                 });

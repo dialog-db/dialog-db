@@ -1,0 +1,223 @@
+use serde_json::{Value as Json, json};
+
+use super::*;
+use crate::error::TypeError;
+use crate::rule::body::{WRITES_FORMAT, format_of};
+use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRule, RuleKind};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+fn variable(name: &str) -> Json {
+    json!({ "?": { "name": name } })
+}
+
+fn write(the: &str, kind: &str, of: Json, is: Json) -> Json {
+    json!({ "attribute": { "the": the, "as": kind }, "of": of, "is": is })
+}
+
+/// `(read ?of ?is)` as a concept premise.
+fn read(the: &str, kind: &str, of: &str, is: &str) -> Json {
+    json!({
+        "assert": { "with": { "value": { "the": the, "as": kind } } },
+        "where": { "this": variable(of), "value": variable(is) }
+    })
+}
+
+fn deduce(assert: Vec<Json>, when: Vec<Json>) -> Result<DeductiveRule, TypeError> {
+    let descriptor: DeduceDescriptor =
+        serde_json::from_value(json!({ "deduce": { "when": when, "assert": assert } }))
+            .expect("a descriptor");
+    descriptor.compile()
+}
+
+fn induce(assert: Vec<Json>, retract: Vec<Json>, when: Vec<Json>) -> InductiveRule {
+    let descriptor: InduceDescriptor = serde_json::from_value(json!({
+        "induce": { "when": when, "assert": assert, "retract": retract }
+    }))
+    .expect("a descriptor");
+    descriptor.compile().expect("the rule compiles")
+}
+
+/// The toggle's body: the item's `done`, negated.
+fn toggle_body(item: &str) -> Vec<Json> {
+    vec![
+        read("demo.grocery.toggle/item", "entity:", "command", item),
+        read("demo.grocery/done", "boolean:", item, "done"),
+        json!({ "assert": "boolean/not", "where": { "value": variable("done"), "is": variable("flipped") } }),
+    ]
+}
+
+/// The writes are a set: given in another order, or under other
+/// variable names, they make one rule, of one identity and one body.
+#[dialog_common::test]
+fn it_identifies_a_rule_regardless_of_the_order_of_its_writes() {
+    let done =
+        |of: &str, is: &str| write("demo.grocery/done", "boolean:", variable(of), variable(is));
+    let seen = |of: &str| write("demo.grocery/seen", "boolean:", variable(of), json!(true));
+    let forward = induce(
+        vec![done("item", "flipped"), seen("item")],
+        vec![done("item", "done")],
+        toggle_body("item"),
+    );
+    let backward = induce(
+        vec![seen("thing"), done("thing", "flipped")],
+        vec![done("thing", "done")],
+        toggle_body("thing"),
+    );
+    assert_eq!(forward.this(), backward.this());
+    assert_eq!(forward.encode(), backward.encode());
+    assert_eq!(format_of(&forward.encode()), Some(WRITES_FORMAT));
+    let decoded = InductiveRule::decode(&forward.encode()).expect("the body reads back");
+    assert_eq!(decoded.this(), forward.this());
+    assert_eq!(decoded.encode(), forward.encode());
+
+    // An assertion is not a retraction: moving a write from one set to
+    // the other is another rule.
+    let swapped = induce(
+        vec![done("item", "done"), seen("item")],
+        vec![done("item", "flipped")],
+        toggle_body("item"),
+    );
+    assert_ne!(swapped.this(), forward.this());
+}
+
+/// A deductive rule of two writes about two entities is one rule
+/// whichever order its writes come in.
+#[dialog_common::test]
+fn it_identifies_a_deduction_of_two_entities_regardless_of_order() -> anyhow::Result<()> {
+    let body = vec![read("org/manager", "entity:", "employee", "manager")];
+    let reports = write(
+        "org/reports-to",
+        "entity:",
+        variable("employee"),
+        variable("manager"),
+    );
+    let manages = write(
+        "org/manages",
+        "entity:",
+        variable("manager"),
+        variable("employee"),
+    );
+    let one = deduce(vec![reports.clone(), manages.clone()], body.clone())?;
+    let other = deduce(vec![manages, reports], body)?;
+    assert_eq!(one.this(), other.this());
+    assert_eq!(one.encode(), other.encode());
+    assert!(!one.is_shaped(), "two entities are no concept's head");
+    let decoded = DeductiveRule::decode(&one.encode()).expect("the body reads back");
+    assert_eq!(decoded.this(), one.this());
+    let heads = one.heads()?;
+    assert_eq!(heads.len(), 2, "a head per write");
+    let entities: Vec<Option<&str>> = heads
+        .iter()
+        .map(|head| head.rule.origin().and_then(|origin| origin.entity.name()))
+        .collect();
+    assert!(entities.contains(&Some("employee")) && entities.contains(&Some("manager")));
+    Ok(())
+}
+
+/// A rule written against a concept is the set of writes of its fields
+/// about one entity: spelled either way, and whatever the entity is
+/// called, it is one rule.
+#[dialog_common::test]
+fn it_identifies_a_concept_head_with_its_writes() -> anyhow::Result<()> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": {
+            "name": { "the": "org/employee-name", "as": "text:" },
+            "role": { "the": "org/employee-role", "as": "text:" }
+        } },
+        "when": [
+            read("org/name", "text:", "this", "name"),
+            read("org/title", "text:", "this", "role")
+        ]
+    }))?;
+    let concept = descriptor.compile()?;
+    let writes = deduce(
+        vec![
+            write(
+                "org/employee-role",
+                "text:",
+                variable("person"),
+                variable("r"),
+            ),
+            write(
+                "org/employee-name",
+                "text:",
+                variable("person"),
+                variable("n"),
+            ),
+        ],
+        vec![
+            read("org/title", "text:", "person", "r"),
+            read("org/name", "text:", "person", "n"),
+        ],
+    )?;
+    assert!(concept.is_shaped() && writes.is_shaped());
+    assert_eq!(concept.this(), writes.this());
+    assert_eq!(concept.encode(), writes.encode());
+    Ok(())
+}
+
+/// A head is refused where no rule can have it: empty, retracting in a
+/// deduction, about something no entity is, or a collection's entry with
+/// no key.
+#[dialog_common::test]
+fn it_refuses_a_head_no_rule_can_have() {
+    let body = vec![read("org/name", "text:", "this", "name")];
+    assert!(matches!(
+        deduce(vec![], body.clone()),
+        Err(TypeError::NoWrites)
+    ));
+    let retracting = Writes::retracting([Write::new(
+        serde_json::from_value(json!({ "the": "org/name", "as": "text:" })).expect("an attribute"),
+        Term::<Any>::var("this"),
+        Term::<Any>::var("name"),
+    )]);
+    assert!(matches!(
+        retracting.check(RuleKind::Deductive),
+        Err(TypeError::RetractInDeduction)
+    ));
+    assert!(retracting.check(RuleKind::Inductive).is_ok());
+    let about_text = deduce(
+        vec![write(
+            "org/label",
+            "text:",
+            json!("not an entity"),
+            variable("name"),
+        )],
+        body.clone(),
+    );
+    assert!(
+        matches!(&about_text, Err(TypeError::WriteTerm { slot, .. }) if slot == "of"),
+        "{about_text:?}"
+    );
+    let unkeyed = deduce(
+        vec![json!({
+            "attribute": { "the": { "domain": "org.tag", "keyed": "dictionary" }, "as": "text:" },
+            "of": variable("this"),
+            "is": variable("name")
+        })],
+        body,
+    );
+    assert!(
+        matches!(&unkeyed, Err(TypeError::WriteKey { .. })),
+        "{unkeyed:?}"
+    );
+}
+
+/// A write's entity and value are bound by the body, or the rule is
+/// refused, as a concept's head field was.
+#[dialog_common::test]
+fn it_refuses_a_write_the_body_does_not_bind() {
+    let unbound = deduce(
+        vec![
+            write("org/a", "text:", variable("x"), variable("name")),
+            write("org/b", "text:", variable("y"), variable("name")),
+        ],
+        vec![read("org/name", "text:", "x", "name")],
+    );
+    assert!(
+        matches!(&unbound, Err(TypeError::UnboundVariable { variable, .. }) if variable == "y"),
+        "{unbound:?}"
+    );
+}

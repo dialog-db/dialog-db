@@ -25,7 +25,7 @@ use crate::recall::Recall;
 use crate::rule::deductive::Origin;
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 
 /// When a rule was installed, in the order the program analysis sets
@@ -392,19 +392,34 @@ impl ConceptRules {
     /// binds it and cached by the source rule, so every head of the
     /// source shares the plan as well as the rows.
     fn recall(&self, head: &DeductiveRule, origin: &Origin, scope: &Environment) -> Conjunction {
-        let bound = scope.contains("this");
+        // The source body is planned with the head's entity bound when the
+        // scope binds it and the entity is a variable of the body: `this`
+        // for a concept's head, any of its variables for a head of writes.
+        // A constant entity is matched against each row of the free run.
+        let entity = origin.entity.name();
+        let bound = scope.contains("this") && entity.is_some();
         let source = &origin.rule;
         let mut source_scope = Environment::new();
-        if bound {
-            source_scope.add("this");
+        if bound && let Some(entity) = entity {
+            source_scope.add(entity);
         }
-        let adornment = Adornment::binding(&source.conclusion().sorted_operands(), &source_scope);
+        let operands: Vec<String> = match source.writes().filter(|_| !source.is_shaped()) {
+            Some(writes) => writes
+                .assert
+                .iter()
+                .filter_map(|write| write.of.name().map(String::from))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            None => source.conclusion().sorted_operands().to_vec(),
+        };
+        let adornment = Adornment::binding(&operands, &source_scope);
         let body = self
             .plan_cache
             .get_or_plan(source, adornment, || source.plan(&source_scope));
         let cost = body.cost;
         let mut binds = Environment::new();
-        if !bound {
+        if !scope.contains("this") {
             binds.add("this");
         }
         binds.add(ConceptDescriptor::VALUE);
@@ -421,6 +436,7 @@ impl ConceptRules {
             rule: source.memo_key(),
             body: Arc::new(body),
             bound,
+            entity: origin.entity.clone(),
             value: origin.value.clone(),
             key: origin.key.clone(),
             attribute: head.conclusion().clone(),

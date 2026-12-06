@@ -1,0 +1,388 @@
+//! A rule's head is a set of writes: an inductive rule asserts some facts
+//! and retracts others from one match, each about the entity it names.
+//!
+//! The toggle written with an explicit retraction and an assertion is one
+//! stored rule; a command flips the item once and leaves one claim. A
+//! match that retracts and asserts one fact leaves it standing. A rule
+//! writing about two entities from one match writes both, in one commit.
+//! Run on the volatile and the filesystem providers.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_corpus::{Entity, Fact, Relation as CorpusRelation, Selector, Value};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::rule::InduceDescriptor;
+use dialog_query::rule::statement::{induces_attr, on_entity};
+use dialog_query::{AttributeStatement, Cardinality, InductiveRule, Relation};
+use futures_util::TryStreamExt as _;
+use serde_json::{Value as Json, json};
+
+use crate::Branch;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::test_repo;
+use crate::rules::source_attr;
+
+const DONE: &str = "demo.grocery/done";
+const TOGGLE: &str = "demo.grocery.toggle/item";
+
+fn relation(the: &str) -> Relation {
+    Relation::from(the.parse::<CorpusRelation>().expect("a relation"))
+}
+
+fn variable(name: &str) -> Json {
+    json!({ "?": { "name": name } })
+}
+
+/// A command premise: the command's `field` names `variable`, read in
+/// `control:`, where a dispatched claim lands.
+fn command_premise(fields: &[(&str, &str, &str)]) -> Json {
+    let mut with = serde_json::Map::new();
+    let mut bindings = serde_json::Map::new();
+    bindings.insert("this".into(), json!({ "?": {} }));
+    for (field, the, bound) in fields {
+        with.insert(
+            (*field).into(),
+            json!({ "the": the, "as": "entity:", "in": "control:" }),
+        );
+        bindings.insert((*field).into(), variable(bound));
+    }
+    json!({ "assert": { "with": with }, "where": bindings })
+}
+
+/// A write of `the` about `of`, holding `is`.
+fn write(the: &str, kind: &str, cardinality: &str, of: Json, is: Json) -> Json {
+    json!({
+        "attribute": { "the": the, "as": kind, "cardinality": cardinality },
+        "of": of,
+        "is": is
+    })
+}
+
+/// The rule `induce` spells.
+fn induce(induce: Json) -> Result<InductiveRule> {
+    let descriptor: InduceDescriptor = serde_json::from_value(json!({ "induce": induce }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// The toggle with an explicit retraction: a command naming an item
+/// retracts the `done` the item holds and asserts it negated. `done` is
+/// written under cardinality many, so nothing but the retraction removes
+/// the claim the command flips.
+fn toggle() -> Result<InductiveRule> {
+    induce(json!({
+        "when": [
+            command_premise(&[("item", TOGGLE, "item")]),
+            {
+                "assert": { "with": { "done": { "the": DONE, "as": "boolean:" } } },
+                "where": { "this": variable("item"), "done": variable("done") }
+            },
+            {
+                "assert": "boolean/not",
+                "where": { "value": variable("done"), "is": variable("flipped") }
+            }
+        ],
+        "retract": [write(DONE, "boolean:", "many", variable("item"), variable("done"))],
+        "assert": [write(DONE, "boolean:", "many", variable("item"), variable("flipped"))]
+    }))
+}
+
+/// A claim of `the` about `of`.
+fn claim(the: &str, of: &Entity, is: Value, cardinality: Cardinality) -> AttributeStatement {
+    AttributeStatement {
+        the: relation(the),
+        of: of.clone(),
+        is,
+        cause: None,
+        cardinality: Some(cardinality),
+    }
+}
+
+/// A command whose `field`s name the entities given, under a command
+/// entity of its own.
+fn command(fields: &[(&str, &Entity)]) -> Result<Vec<AttributeStatement>> {
+    let this = Entity::new()?;
+    Ok(fields
+        .iter()
+        .map(|(the, entity)| {
+            claim(
+                the,
+                &this,
+                Value::Entity((*entity).clone()),
+                Cardinality::One,
+            )
+        })
+        .collect())
+}
+
+/// The claims of `the` about `of` the branch holds.
+async fn claims_of<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+    of: &Entity,
+) -> Result<Vec<Value>> {
+    let facts: Vec<Fact> = branch
+        .claims()
+        .select(Selector::new().the(the.parse()?).of(of.clone()))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    Ok(facts.into_iter().map(|fact| fact.is).collect())
+}
+
+/// The claims of `the` about `of`, as `rule_facts` filters a rule's.
+async fn rule_facts<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rule: &Entity,
+) -> Result<Vec<Fact>> {
+    let facts: Vec<Fact> = branch
+        .claims()
+        .select(Selector::new().of(rule.clone()))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    Ok(facts
+        .into_iter()
+        .filter(|fact| fact.the.as_str().starts_with("dialog.rule/"))
+        .collect())
+}
+
+/// Commits `rule` on `branch`.
+async fn install<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rule: &InductiveRule,
+) -> Result<()> {
+    branch
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    Ok(())
+}
+
+/// Dispatches `claims`, a command, in a commit of its own.
+async fn dispatch<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    claims: Vec<AttributeStatement>,
+) -> Result<()> {
+    let mut transaction = branch.transaction();
+    for claim in claims {
+        transaction = transaction.dispatch(claim);
+    }
+    transaction.commit().publish().perform(session).await?;
+    Ok(())
+}
+
+/// The toggle is one rule: one identity, one body, an `induces` entry for
+/// the one relation it writes. Each command flips the item once and
+/// leaves it one claim, which only the toggle's retraction can do under
+/// cardinality many.
+async fn toggle_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let rule = toggle()?;
+    assert_eq!(rule.polarity(), None, "it asserts and retracts");
+    assert_eq!(rule.writes().len(), 2);
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    install(&branch, session, &rule).await?;
+
+    let facts = rule_facts(&branch, session, &rule.this()).await?;
+    let sources: Vec<&Fact> = facts
+        .iter()
+        .filter(|fact| fact.the == source_attr())
+        .collect();
+    assert_eq!(sources.len(), 1, "one body: {facts:?}");
+    assert_eq!(sources[0].is, Value::Bytes(rule.encode()));
+    let induces: Vec<&Value> = facts
+        .iter()
+        .filter(|fact| fact.the == induces_attr())
+        .map(|fact| &fact.is)
+        .collect();
+    let done = on_entity(&DONE.parse()?).expect("an on: entity");
+    assert_eq!(induces, vec![&Value::Entity(done)]);
+
+    let item = Entity::new()?;
+    branch
+        .transaction()
+        .assert(claim(DONE, &item, Value::Boolean(false), Cardinality::Many))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        dispatch(&branch, session, command(&[(TOGGLE, &item)])?).await?;
+        held.push(claims_of(&branch, session, DONE, &item).await?);
+    }
+    assert_eq!(
+        held,
+        [
+            vec![Value::Boolean(true)],
+            vec![Value::Boolean(false)],
+            vec![Value::Boolean(true)]
+        ],
+        "each command flips the item once, and leaves one claim"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_stores_a_toggle_that_retracts_and_asserts_as_one_rule_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    toggle_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. In the browser
+/// a branch is kept in IndexedDB and OPFS, and the web run of
+/// `it_stores_a_toggle_that_retracts_and_asserts_as_one_rule_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_stores_a_toggle_that_retracts_and_asserts_as_one_rule_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    toggle_scenario(&session, &peer).await
+}
+
+const TOUCH: &str = "probe.touch/target";
+const FLAG: &str = "probe/flag";
+
+/// A rule that, on a command naming an entity, retracts its flag `true`
+/// and asserts it `true`, in one match.
+fn retract_and_assert() -> Result<InductiveRule> {
+    induce(json!({
+        "when": [command_premise(&[("target", TOUCH, "target")])],
+        "retract": [write(FLAG, "boolean:", "many", variable("target"), json!(true))],
+        "assert": [write(FLAG, "boolean:", "many", variable("target"), json!(true))]
+    }))
+}
+
+/// A match that retracts and asserts one fact writes the retraction
+/// first, so the assertion stands: an entity holding the fact keeps it,
+/// one claim, and an entity holding none gets it.
+async fn retract_and_assert_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = retract_and_assert()?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    install(&branch, session, &rule).await?;
+    let held = Entity::new()?;
+    let bare = Entity::new()?;
+    branch
+        .transaction()
+        .assert(claim(FLAG, &held, Value::Boolean(true), Cardinality::Many))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    dispatch(&branch, session, command(&[(TOUCH, &held)])?).await?;
+    dispatch(&branch, session, command(&[(TOUCH, &bare)])?).await?;
+    assert_eq!(
+        claims_of(&branch, session, FLAG, &held).await?,
+        vec![Value::Boolean(true)],
+        "the fact held stands"
+    );
+    assert_eq!(
+        claims_of(&branch, session, FLAG, &bare).await?,
+        vec![Value::Boolean(true)],
+        "the fact not held is asserted"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_fact_one_match_retracts_and_asserts_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    retract_and_assert_scenario(&session, &peer).await
+}
+
+/// Native only: see
+/// `it_keeps_a_fact_one_match_retracts_and_asserts_on_a_volatile_branch`
+/// for the web run.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_fact_one_match_retracts_and_asserts_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    retract_and_assert_scenario(&session, &peer).await
+}
+
+const LINK_FROM: &str = "probe.link/from";
+const LINK_TO: &str = "probe.link/to";
+const PEER: &str = "probe/peer";
+
+/// A rule that, on a command naming two entities, writes each the other
+/// as its peer: two writes about two entities from one match.
+fn linker() -> Result<InductiveRule> {
+    induce(json!({
+        "when": [command_premise(&[("from", LINK_FROM, "a"), ("to", LINK_TO, "b")])],
+        "assert": [
+            write(PEER, "entity:", "many", variable("a"), variable("b")),
+            write(PEER, "entity:", "many", variable("b"), variable("a"))
+        ]
+    }))
+}
+
+/// The linker is one rule, and one command writes both entities.
+async fn linker_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let rule = linker()?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    install(&branch, session, &rule).await?;
+    let sources = rule_facts(&branch, session, &rule.this())
+        .await?
+        .into_iter()
+        .filter(|fact| fact.the == source_attr())
+        .count();
+    assert_eq!(sources, 1, "one stored rule");
+    let a = Entity::new()?;
+    let b = Entity::new()?;
+    dispatch(
+        &branch,
+        session,
+        command(&[(LINK_FROM, &a), (LINK_TO, &b)])?,
+    )
+    .await?;
+    assert_eq!(
+        claims_of(&branch, session, PEER, &a).await?,
+        vec![Value::Entity(b.clone())]
+    );
+    assert_eq!(
+        claims_of(&branch, session, PEER, &b).await?,
+        vec![Value::Entity(a.clone())]
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_two_entities_from_one_match_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    linker_scenario(&session, &peer).await
+}
+
+/// Native only: see
+/// `it_writes_two_entities_from_one_match_on_a_volatile_branch` for the
+/// web run.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_two_entities_from_one_match_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    linker_scenario(&session, &peer).await
+}

@@ -8,7 +8,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use crate::rule::body::{self, BodyError, FORMAT, TERMS_FORMAT};
+use crate::rule::body::{self, BodyError, FORMAT, PATTERN_FORMAT, TERMS_FORMAT};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
 use ipld_core::ipld::Ipld;
@@ -64,7 +64,7 @@ fn every_unknown_key() -> Vec<(&'static str, Value)> {
 /// refused as undecodable, and the refusal names the key.
 #[dialog_common::test]
 fn a_current_body_with_a_key_this_release_does_not_know_is_undecodable() {
-    for format in [TERMS_FORMAT, FORMAT] {
+    for format in [TERMS_FORMAT, PATTERN_FORMAT] {
         let plain = body::encode_as(format, &rule()).expect("a body");
         assert!(
             DeductiveRule::read(&plain).is_ok(),
@@ -81,6 +81,45 @@ fn a_current_body_with_a_key_this_release_does_not_know_is_undecodable() {
                 "format {format}, {place}: refused, the key named: {read:?}"
             );
         }
+    }
+}
+
+/// A body of a set of writes is read as strictly: a key this release
+/// does not know beside the head, in a write, in a write's attribute or
+/// in one of its terms refuses the body, named.
+#[dialog_common::test]
+fn a_body_of_writes_with_a_key_this_release_does_not_know_is_undecodable() {
+    let compiled = DeductiveRule::read(&body::encode_as(TERMS_FORMAT, &rule()).expect("a body"))
+        .expect("the rule reads");
+    let stored = compiled.encode();
+    assert_eq!(body::format_of(&stored), Some(FORMAT));
+    let current: Value = serde_json::to_value(compiled.canonical_descriptor()).expect("json");
+    assert!(DeductiveRule::read(&body::encode_as(FORMAT, &current).expect("a body")).is_ok());
+    type Place = (&'static str, fn(&mut Value));
+    let places: Vec<Place> = vec![
+        ("the body", |body| body["extra"] = json!(1)),
+        ("the head", |body| body["deduce"]["extra"] = json!(1)),
+        ("a write", |body| {
+            body["deduce"]["assert"][0]["extra"] = json!(1)
+        }),
+        ("a write's attribute", |body| {
+            body["deduce"]["assert"][0]["attribute"]["extra"] = json!(1)
+        }),
+        ("a write's entity", |body| {
+            body["deduce"]["assert"][0]["of"]["?"]["extra"] = json!(1)
+        }),
+    ];
+    for (place, put) in places {
+        let mut spelled = current.clone();
+        put(&mut spelled);
+        let read = DeductiveRule::read(&body::encode_as(FORMAT, &spelled).expect("a body"));
+        assert!(
+            matches!(
+                &read,
+                Err(BodyError::Undecodable(reason)) if reason.contains("unknown field `extra`")
+            ),
+            "{place}: refused, the key named: {read:?}"
+        );
     }
 }
 
@@ -489,11 +528,11 @@ fn every_object_of_every_body_refuses_a_key_this_release_does_not_know() {
             Some(rule) => rule.clone(),
             None => Ipld::Map(envelope.clone()),
         };
-        let inductive = matches!(&rule, Ipld::Map(map) if map.contains_key("assert!") || map.contains_key("retract!"));
+        let inductive = matches!(&rule, Ipld::Map(map) if map.contains_key("assert!") || map.contains_key("retract!") || map.contains_key("induce"));
         let mut places = Vec::new();
         objects(&rule, &mut Vec::new(), &mut places);
         let mut read_in = 0;
-        for format in [TERMS_FORMAT, FORMAT] {
+        for format in [TERMS_FORMAT, PATTERN_FORMAT, FORMAT] {
             let plain = body::encode_as(format, &rule).expect("a body");
             if read(inductive, &plain).is_err() {
                 continue;

@@ -52,6 +52,7 @@ use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::ReduceSpec;
+use crate::rule::write::{Write, Writes};
 use crate::term::Term;
 use crate::types::Any;
 
@@ -113,6 +114,67 @@ pub(crate) fn described<'a>(
         entries.push((text("reduce"), Type::MAP.map(aggregations)));
     }
     Some(RULE.map(entries))
+}
+
+/// The reference of a rule whose head is a set of writes: `kind` is
+/// `deduce` or `induce`, and its head maps `assert` (and `retract`, when
+/// it retracts) to the set of its writes. A write is referenced as a map
+/// of its attribute (with its options and its layer, as a concept field
+/// is keyed) to its terms, so the writes' order is no part of it.
+pub(crate) fn writes_rule(kind: &str, writes: &Writes, premises: &[Premise]) -> Option<Reference> {
+    let mut when = Vec::new();
+    let mut unless = Vec::new();
+    for premise in premises {
+        match premise {
+            Premise::Assert(proposition) => when.push(proposition_reference(proposition)?),
+            Premise::Unless(Negation(proposition)) => {
+                unless.push(proposition_reference(proposition)?)
+            }
+        }
+    }
+    let set = |list: &[Write]| -> Option<Reference> {
+        Some(
+            Type::SET.set(
+                list.iter()
+                    .map(write_reference)
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+        )
+    };
+    let mut head = vec![(text("assert"), set(&writes.assert)?)];
+    if !writes.retract.is_empty() {
+        head.push((text("retract"), set(&writes.retract)?));
+    }
+    let mut entries = vec![
+        (text(kind), Type::MAP.map(head)),
+        (text("when"), Type::SET.set(when)),
+    ];
+    if !unless.is_empty() {
+        entries.push((text("unless"), Type::SET.set(unless)));
+    }
+    Some(RULE.map(entries))
+}
+
+/// The reference of a write, for whatever orders writes by it.
+pub(crate) fn write(write: &Write) -> Option<Reference> {
+    write_reference(write)
+}
+
+/// A write: its attribute keyed as a field is, with the layer it lands
+/// in, and its terms.
+fn write_reference(write: &Write) -> Option<Reference> {
+    let layer = match write.layer() {
+        Some(layer) => Some(wire_reference(layer)?),
+        None => None,
+    };
+    let mut terms = vec![
+        (text("of"), term_reference(&write.of)?),
+        (text("is"), term_reference(&write.is)?),
+    ];
+    if let Some(key) = &write.key {
+        terms.push((text("key"), term_reference(key)?));
+    }
+    Some(Type::LIST.list([field_reference(&write.field(), layer), Type::MAP.map(terms)]))
 }
 
 /// A head: the concept, and each field bound to the variable it names,
@@ -877,11 +939,9 @@ mod tests {
             );
         }
     }
-    /// Three rules that hold no pattern, as the release before format 5
-    /// named and stored them: their entities and the blake3 of their
-    /// bodies, captured from the build before format 5 was added (the head of #778). A rule
-    /// of terms keeps its name and its bytes, so a rule already stored is
-    /// found, retracted and left alone by `upgrade_rules` as it was.
+    /// Three rules that hold no pattern: their entities and the blake3 of
+    /// their bodies, pinned, so a change to what a rule hashes or stores
+    /// is a change this test names. Each is written as a set of writes.
     #[dialog_common::test]
     fn it_keeps_the_name_and_the_bytes_of_a_rule_that_holds_no_pattern() {
         let inductive: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
@@ -920,7 +980,7 @@ mod tests {
             PINNED.map(|(a, b)| (a.to_string(), b.to_string())).to_vec()
         );
         for (_, body) in &rules {
-            assert_eq!(format_of(body), Some(4));
+            assert_eq!(format_of(body), Some(6));
         }
     }
 
@@ -1019,13 +1079,14 @@ mod tests {
     /// toggle shared one entity, it was
     /// `rule:4ZJR3ppeERC74yJuvChp6qahS15qxgpeDrj3ymZdJMBx`; the toggle
     /// types its `boolean/not` variables, and a type is now written by
-    /// its names rather than the lattice's bits, so this pins the entity
-    /// it has with its types named.
+    /// its names rather than the lattice's bits, and its head is now a set
+    /// of writes (`rule:2YKQm1KqbAs9EwGoNHtyr1UQ9c5Ga9S6E1WCHR3uV1PR` with
+    /// its types named, before that), so this pins the entity it has now.
     #[dialog_common::test]
     fn it_keeps_the_identity_of_a_rule_that_names_no_layer() {
         assert_eq!(
             toggle(None).this().to_string(),
-            "rule:2YKQm1KqbAs9EwGoNHtyr1UQ9c5Ga9S6E1WCHR3uV1PR"
+            "rule:GpXRy1jdvdXSUVnVPChvN3DNkpQD1Sny7eGCmCerzDc"
         );
     }
 
@@ -1109,6 +1170,22 @@ mod tests {
         );
     }
 
+    /// The slot a premise binds a variable layer under is notation, as a
+    /// field name is: one rule with its slots renamed is one rule, one
+    /// body. Before, the canonical spelling kept the slot's name, so
+    /// `("x", "y")` and `("y", "x")` were two rules.
+    #[dialog_common::test]
+    fn it_does_not_key_a_variable_layer_by_the_name_of_its_slot() {
+        for (first, second) in [("x", "y"), ("a", "b"), ("slot", "at")] {
+            let rule = variable_layers(first, second, ["seen", "heard"]);
+            let renamed = variable_layers(second, first, ["seen", "heard"]);
+            assert_eq!(rule.this(), renamed.this(), "{first} {second}");
+            assert_eq!(rule.encode(), renamed.encode(), "{first} {second}");
+            let other = variable_layers("p", "q", ["seen", "heard"]);
+            assert_eq!(rule.this(), other.this(), "{first} {second}");
+        }
+    }
+
     /// An attribute premise writes its layer under `in` in its wire
     /// form, so its layer is part of the rule's identity, as it was.
     #[dialog_common::test]
@@ -1142,19 +1219,22 @@ mod tests {
         assert_eq!(read(Some("control:")), read(Some("control:")));
     }
 
-    /// Captured at e0c35af, the head the format was added on.
+    /// Captured when a rule's head became a set of writes. At e0c35af,
+    /// in format 4, they were `rule:7PA3y6a4vvM4D3R2Q2ki2cZjxzQ4WakbyAQAxBDy8tdL`,
+    /// `rule:fGodzcuj6H3zSw1WNU8WdKe6Adthu7UsJXYheZPix4b` and
+    /// `rule:4saY3Sudyy5pLcqCBJ1DAgp7pYJeB5QrkMGVeGQW3JsC`.
     const PINNED: [(&str, &str); 3] = [
         (
-            "rule:7PA3y6a4vvM4D3R2Q2ki2cZjxzQ4WakbyAQAxBDy8tdL",
-            "5c586fd0a4a56194a3f6e483038ef8a1d22fe0f19b0b5a10df5039f911f0cf4c",
+            "rule:2dK3MnXUamtyEgco8PMqsPVBkqX9rEGdQqgGpvkPzzna",
+            "14bcf4dbabdb04068c69228b2c1e11d8b10a5e72bfb77b37c6e6068b1930501c",
         ),
         (
-            "rule:fGodzcuj6H3zSw1WNU8WdKe6Adthu7UsJXYheZPix4b",
-            "b5da1a2fd4d96e01e0e99f3dcbcb668eeee068716a6ab926dc65629557983ea7",
+            "rule:G6vvp1aoA2dRbUz4iaPVFDhq1zd4xqAb5dukPgzNcGXx",
+            "a6ee32c10084da8365bf6ee23efad2b7fb6f040168f9d59e945846fc5c078c3c",
         ),
         (
-            "rule:4saY3Sudyy5pLcqCBJ1DAgp7pYJeB5QrkMGVeGQW3JsC",
-            "899e10576e55cf3ef615d961d580e0c8c7682bd2c9c496e4e0bd62149c786be2",
+            "rule:772QzGGYYB4dDXkkxGRGqaD22A6FXUgwLLMvw82g34Ct",
+            "623e9782d5f30f9d6d2c02516bf3a922ffa788f2295e2ab38d09db69b5c97fb4",
         ),
     ];
 }

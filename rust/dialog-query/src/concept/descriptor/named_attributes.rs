@@ -265,6 +265,17 @@ impl ConceptFieldDescriptor {
         }
     }
 
+    /// This field reading in the layer `layer`, its other options kept.
+    pub(crate) fn in_layer(&self, layer: Term<Entity>) -> Self {
+        Self {
+            descriptor: self.descriptor.clone().in_layer(layer),
+            optional: self.optional,
+            conforms: self.conforms.clone(),
+            aggregate: self.aggregate,
+            attribute: Memo::default(),
+        }
+    }
+
     /// A required concept field wrapping the given attribute descriptor.
     pub fn required(descriptor: AttributeDescriptor) -> Self {
         Self {

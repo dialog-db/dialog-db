@@ -39,7 +39,7 @@
 //! hashes the canonical spelling.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::iter;
+use std::{iter, slice};
 
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -54,6 +54,7 @@ use crate::rule::deductive::rename::{
     Rename, blank_premises, rename_premises, rename_term, variables,
 };
 use crate::rule::reference;
+use crate::rule::write::{Polarity, Write, Writes};
 use crate::term::Term;
 use crate::types::Any;
 
@@ -83,9 +84,18 @@ pub(crate) struct Canonical {
 }
 
 /// A rule in its canonical spelling.
+///
+/// A rule's head is its set of writes, renamed and sorted, and the
+/// identity hashes them (see [`canonicalize_writes`]). A rule folding a
+/// relation (an engine's selecting rule, which no author writes) keeps
+/// the concept it concludes and its folds, and has no writes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Identity {
-    /// The head, its fields re-keyed by the labeling.
+    /// The writes, renamed, each list sorted by its encoding; `None` for
+    /// a folding rule.
+    pub writes: Option<Writes>,
+    /// A folding rule's head, its fields re-keyed by the labeling; the
+    /// writes' view for any other rule.
     pub conclusion: ConceptDescriptor,
     /// The premises renamed and sorted.
     pub premises: Vec<Premise>,
@@ -300,6 +310,288 @@ pub(crate) fn canonicalize(
         reduce,
         identity,
     })
+}
+
+/// The canonical spelling of a rule making `writes` from `premises`.
+///
+/// Every variable is labelled, the entity of each write as any other:
+/// no name is the entity's, and a head writing about several entities
+/// is spelled as one writing about one is. Each write is one more atom
+/// the labelling reads, its shape the write with its terms holed and
+/// its slots the entity, value, key and layer it names. The writes are
+/// a set: each list is sorted by its encoding under the labelling, and
+/// a write given twice is one write, so the order they were given in is
+/// no part of the identity.
+///
+/// The working spelling keeps every variable the writes name as it was
+/// given, since an evaluation reads the head by those names, and renames
+/// the body's other locals.
+pub(crate) fn canonicalize_writes(
+    writes: &Writes,
+    premises: &[Premise],
+) -> Result<Canonical, TypeError> {
+    let in_head = writes.variables();
+    let named = variables(premises);
+    let once: BTreeSet<String> = once_used_by(premises, &named)
+        .into_iter()
+        .filter(|name| !in_head.contains(name))
+        .collect();
+    let blanked;
+    let (premises, named) = if once.is_empty() {
+        (premises, named)
+    } else {
+        blanked = blank_premises(premises, &once)?;
+        let named = variables(&blanked);
+        (blanked.as_slice(), named)
+    };
+    let mut locals: BTreeSet<String> = named;
+    locals.extend(in_head.iter().cloned());
+    let locals: Vec<String> = locals.into_iter().collect();
+    let holes: Rename = locals
+        .iter()
+        .map(|name| (name.clone(), HOLE.to_string()))
+        .collect();
+
+    let given = premises;
+    let unnamed: Vec<Premise> = premises
+        .iter()
+        .map(|premise| unnamed(&without_descriptions(premise)))
+        .collect::<Result<_, TypeError>>()?;
+    let premises = unnamed.as_slice();
+    let plain = writes.without_descriptions();
+
+    let mut atoms = Vec::with_capacity(premises.len() + plain.len());
+    let holed = rename_premises(premises, &holes)?;
+    for (premise, shape) in premises.iter().zip(&holed) {
+        let shape = premise_key(shape).ok_or_else(|| TypeError::TypeInference {
+            reason: format!("a premise with no wire form: {premise}"),
+        })?;
+        let parameters = premise.parameters();
+        let slots = if parameters.has_shapes() {
+            let addressed = parameters.addressed();
+            slots(addressed.iter().map(|(key, term)| (key, *term)), &locals)
+        } else {
+            slots(parameters.iter(), &locals)
+        };
+        atoms.push(Atom { shape, slots });
+    }
+    let holed_writes = plain.map_terms(|term| rename_term(term, &holes));
+    for ((polarity, write), (_, holed)) in plain.iter().zip(holed_writes.iter()) {
+        let shape = write_key(polarity, holed)?;
+        let mut terms: Vec<(String, Term<Any>)> = vec![
+            ("of".to_string(), write.of.clone()),
+            ("is".to_string(), write.is.clone()),
+        ];
+        if let Some(key) = &write.key {
+            terms.push(("key".to_string(), key.clone()));
+        }
+        if let Some(layer) = write.layer() {
+            terms.push(("in".to_string(), layer.clone().into()));
+        }
+        atoms.push(Atom {
+            shape,
+            slots: slots(terms.iter().map(|(key, term)| (key, term)), &locals),
+        });
+    }
+
+    let spell = |names: &Rename| -> Result<(Vec<u8>, Identity), TypeError> {
+        spell_writes(&plain, premises, names)
+    };
+    // Every variable is labelled alike, a head's entities among them. The
+    // one entity a head of one subject is about (a concept's head) is the
+    // only variable structure tells apart from every other, so its name is
+    // fixed: `this`, the name such a head's entity always had. The others
+    // are numbered in the labelling's order.
+    let subject = plain.subject().map(String::from);
+    let names = labelling(
+        &locals,
+        &atoms,
+        |classes| {
+            let mut index = 0usize;
+            Ok::<_, TypeError>(
+                classes
+                    .iter()
+                    .flatten()
+                    .map(|local| {
+                        if subject.as_deref() == Some(local.as_str()) {
+                            return (local.clone(), "this".to_string());
+                        }
+                        let name = format!("{PREFIX}{index}");
+                        index += 1;
+                        (local.clone(), name)
+                    })
+                    .collect(),
+            )
+        },
+        |names| spell(names).map(|(encoded, _)| encoded),
+    )?;
+    let (_, mut identity) = spell(&names)?;
+    // The body stores its premises in the order of their wire form, the
+    // entity of a head of one subject spelled `this` there, as the bodies
+    // before writes did: a rule read back plans its premises as one read
+    // back before did, ties broken alike. The order is no part of the
+    // identity, whose premises are a set.
+    let subject: Rename = plain
+        .subject()
+        .and_then(|subject| names.get(subject))
+        .map(|named| Rename::from([(named.clone(), "this".to_string())]))
+        .unwrap_or_default();
+    let mut stored: Vec<(Vec<u8>, Premise)> = identity
+        .premises
+        .drain(..)
+        .map(|premise| {
+            let spelled = rename_premises(slice::from_ref(&premise), &subject)?;
+            let key = spelled.first().and_then(encode_premise).ok_or_else(|| {
+                TypeError::TypeInference {
+                    reason: format!("a premise with no wire form: {premise}"),
+                }
+            })?;
+            Ok((key, premise))
+        })
+        .collect::<Result<_, TypeError>>()?;
+    stored.sort_by(|a, b| a.0.cmp(&b.0));
+    identity.premises = stored.into_iter().map(|(_, premise)| premise).collect();
+
+    // The working spelling renames the locals the head does not name,
+    // under a prefix none of the head's names could be mistaken for.
+    let mut prefix = String::from(PREFIX);
+    while in_head.iter().any(|name| {
+        name.starts_with(&prefix) && name[prefix.len()..].bytes().all(|b| b.is_ascii_digit())
+    }) {
+        prefix.push_str(PREFIX);
+    }
+    let working: Rename = names
+        .iter()
+        .filter(|(from, _)| !in_head.contains(*from))
+        .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
+        .collect();
+    let premises = rename_premises(given, &working)?;
+    Ok(Canonical {
+        premises,
+        reduce: Vec::new(),
+        identity,
+    })
+}
+
+/// A premise's key under the labelling of a set of writes: its polarity
+/// and its [reference](reference::proposition), which holds each
+/// constant as the value it is, so a natural, an integer and a float of
+/// one number spell one rule and are labelled alike.
+fn premise_key(premise: &Premise) -> Option<Vec<u8>> {
+    let (tag, proposition) = match premise {
+        Premise::Assert(proposition) => (0u8, proposition),
+        Premise::Unless(negation) => (1u8, &negation.0),
+    };
+    let mut bytes = vec![tag];
+    bytes.extend(reference::proposition(proposition)?.as_bytes());
+    Some(bytes)
+}
+
+/// A write's key under the labelling: its polarity and its reference,
+/// its constants by value as a premise's are.
+fn write_key(polarity: Polarity, write: &Write) -> Result<Vec<u8>, TypeError> {
+    let reference = reference::write(write).ok_or_else(|| TypeError::TypeInference {
+        reason: format!("a write of {} with no wire form", write.the()),
+    })?;
+    let mut bytes = polarity_name(polarity).as_bytes().to_vec();
+    bytes.extend(reference.as_bytes());
+    Ok(bytes)
+}
+
+/// How a write's polarity is spelled in its atom and its reference.
+pub(crate) fn polarity_name(polarity: Polarity) -> &'static str {
+    match polarity {
+        Polarity::Assert => "assert",
+        Polarity::Retract => "retract",
+    }
+}
+
+/// The writes and premises under `names`: each list of writes and the
+/// premises sorted by their encoding, a write given twice kept once, and
+/// the whole encoded for comparison.
+fn spell_writes(
+    writes: &Writes,
+    premises: &[Premise],
+    names: &Rename,
+) -> Result<(Vec<u8>, Identity), TypeError> {
+    let renamed = writes.map_terms(|term| rename_term(term, names));
+    let sorted = |list: &[Write]| -> Result<Vec<(Vec<u8>, Write)>, TypeError> {
+        let mut keyed: Vec<(Vec<u8>, Write)> = list
+            .iter()
+            .map(|write| Ok((write_key(Polarity::Assert, write)?, write.clone())))
+            .collect::<Result<_, TypeError>>()?;
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        keyed.dedup_by(|a, b| a.0 == b.0);
+        Ok(keyed)
+    };
+    let assert = sorted(&renamed.assert)?;
+    let retract = sorted(&renamed.retract)?;
+    let renamed_premises = rename_premises(premises, names)?;
+    let mut keyed: Vec<(Vec<u8>, Premise)> = Vec::with_capacity(renamed_premises.len());
+    for premise in renamed_premises {
+        let key = premise_key(&premise).ok_or_else(|| TypeError::TypeInference {
+            reason: "a premise that encoded stopped encoding under other names".to_string(),
+        })?;
+        keyed.push((key, premise));
+    }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut encoded = Vec::new();
+    for (tag, list) in [(0u8, &assert), (1u8, &retract)] {
+        for (key, _) in list {
+            encoded.push(tag);
+            encoded.extend_from_slice(&(key.len() as u64).to_be_bytes());
+            encoded.extend_from_slice(key);
+        }
+    }
+    for (key, _) in &keyed {
+        encoded.push(2);
+        encoded.extend_from_slice(&(key.len() as u64).to_be_bytes());
+        encoded.extend_from_slice(key);
+    }
+    let writes = Writes {
+        assert: assert.into_iter().map(|(_, write)| write).collect(),
+        retract: retract.into_iter().map(|(_, write)| write).collect(),
+    };
+    Ok((
+        encoded,
+        Identity {
+            conclusion: writes.view(),
+            writes: Some(writes),
+            premises: keyed.into_iter().map(|(_, premise)| premise).collect(),
+            reduce: Vec::new(),
+        },
+    ))
+}
+
+/// The variables `premises` use exactly once: in one place of one
+/// premise. `named` is every variable the premises name.
+fn once_used_by(premises: &[Premise], named: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut uses = vec![0usize; named.len()];
+    let mut count = |name: &str| {
+        if let Some(at) = named.iter().position(|known| known == name) {
+            uses[at] += 1;
+        }
+    };
+    for premise in premises {
+        let parameters = premise.parameters();
+        if parameters.has_shapes() {
+            parameters
+                .leaves()
+                .filter_map(Term::name)
+                .for_each(&mut count);
+        } else {
+            parameters
+                .iter()
+                .filter_map(|(_, term)| term.name())
+                .for_each(&mut count);
+        }
+    }
+    named
+        .iter()
+        .zip(uses)
+        .filter(|(_, uses)| *uses == 1)
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// The variables other than `this` that a rule concluding
@@ -653,6 +945,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
     Ok((
         encoded,
         Identity {
+            writes: None,
             conclusion,
             premises: keyed.into_iter().map(|(_, premise)| premise).collect(),
             reduce,
@@ -667,20 +960,52 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
 /// encode alike keep their given relative order.
 fn unnamed(premise: &Premise) -> Result<Premise, TypeError> {
     let rekey = |query: &ConceptQuery| -> Result<ConceptQuery, TypeError> {
+        // A field that reads in a variable layer (`in: ?slot`) names the
+        // slot the premise binds the layer under. The slot is notation, as
+        // a field name is: it is ordered by with a hole in its place, and
+        // renamed `@0`, `@1`, … in the order the fields come to.
+        let slot_of = |field: &ConceptFieldDescriptor| {
+            field
+                .descriptor()
+                .layer()
+                .and_then(Term::name)
+                .map(String::from)
+        };
         let mut fields: Vec<(Vec<u8>, &str, &ConceptFieldDescriptor)> = query
             .predicate
             .with()
             .iter()
-            .map(|(name, field)| Ok((encode(field)?, name, field)))
+            .map(|(name, field)| {
+                let shape = match slot_of(field) {
+                    Some(_) => encode(&field.in_layer(Term::var(HOLE)))?,
+                    None => encode(field)?,
+                };
+                Ok((shape, name, field))
+            })
             .collect::<Result<_, TypeError>>()?;
         fields.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
         let mut renamed: Vec<(String, ConceptFieldDescriptor)> = Vec::with_capacity(fields.len());
         let mut moved: Rename = Rename::new();
+        let mut slots: Rename = Rename::new();
         for (index, (_, name, field)) in fields.iter().enumerate() {
             let key = format!("#{index}");
             moved.insert(name.to_string(), key.clone());
             moved.insert(The::key_operand(name), The::key_operand(&key));
-            renamed.push((key, (*field).clone()));
+            let field = match slot_of(field) {
+                Some(slot) => {
+                    let count = slots.len();
+                    let named = slots
+                        .entry(slot)
+                        .or_insert_with(|| format!("@{count}"))
+                        .clone();
+                    field.in_layer(Term::var(named))
+                }
+                None => (*field).clone(),
+            };
+            renamed.push((key, field));
+        }
+        for (slot, named) in slots {
+            moved.entry(slot).or_insert(named);
         }
         let terms = query
             .terms
@@ -1107,15 +1432,19 @@ mod tests {
             "authored order kept"
         );
         let canonical = authored.canonical_descriptor();
-        assert_ne!(canonical, descriptor);
+        assert_ne!(canonical.deduce.when, descriptor.when);
+        // Every variable of the head is labelled; the one entity of a
+        // concept's head is named `this`.
         assert!(
-            canonical
-                .deduce
-                .with()
-                .keys()
-                .all(|name| name.starts_with('~')),
-            "the canonical head is re-keyed: {:?}",
-            canonical.deduce.with().keys().collect::<Vec<_>>()
+            canonical.deduce.assert.iter().all(|write| {
+                write.of.name() == Some("this")
+                    && write
+                        .variables()
+                        .into_iter()
+                        .all(|name| name == "this" || name.starts_with('~'))
+            }),
+            "the canonical head is renamed: {:?}",
+            canonical.deduce.assert
         );
         let decoded = DeductiveRule::decode(&authored.encode()).expect("stored bytes decode");
         assert_eq!(decoded.this(), authored.this());
@@ -1200,30 +1529,35 @@ mod tests {
         descriptor.compile().expect("rule compiles")
     }
 
-    /// A rule whose premise names a field `a.0` beside a list under `a`
-    /// keeps the entity it had before the labelling ordered the colours
-    /// of slots under one key by colour. The concept's fields are re-keyed
-    /// `#0`, `#1` before the labelling reads them, so no rule's atom holds
-    /// two slots under one key. The entities are those computed on
-    /// `a48d84a2`, before that change.
+    /// A rule whose premise names a field `a.0` beside a list under `a`:
+    /// the concept's fields are re-keyed `#0`, `#1` before the labelling
+    /// reads them, so no rule's atom holds two slots under one key, and
+    /// the three spellings are three rules, each always named alike. The
+    /// entities are pinned as a rule's head became a set of writes; on
+    /// `a48d84a2` they were `rule:AxMUyqNy7fP1e6ARBRM7wTiTkBnFhH3t3xKxqDHHorQQ`,
+    /// `rule:EG8SVTdtQ1xjapfb45t6vRuPW3tF5z2nhmoP9nX2eYkM` and
+    /// `rule:99NvGFqiwGvaHN5ks3kikZAmnnhVBQ5MhnqmkxQGiGzJ`.
     #[dialog_common::test]
     fn it_keeps_the_entity_of_a_rule_with_a_dotted_field_beside_a_list() {
         let cases = [
             (
                 listed_beside_dotted("out", "y", "y"),
-                "rule:AxMUyqNy7fP1e6ARBRM7wTiTkBnFhH3t3xKxqDHHorQQ",
+                "rule:9b5D3LYBstkiLjdP2igFGwMyJLEL5z8Zi2c4irGFZ54e",
             ),
             (
                 listed_beside_dotted("y", "out", "y"),
-                "rule:EG8SVTdtQ1xjapfb45t6vRuPW3tF5z2nhmoP9nX2eYkM",
+                "rule:GnGCS4Tj5bWNGZZb2pZY2QtGPotjCGHf9Cm8Pi3e58br",
             ),
             (
                 listed_beside_dotted("out", "y", "out"),
-                "rule:99NvGFqiwGvaHN5ks3kikZAmnnhVBQ5MhnqmkxQGiGzJ",
+                "rule:2a7szxrSfe9AJNoupZGJ4iYKg8yUQc3xd8hceHYHtKnp",
             ),
         ];
-        for (rule, entity) in &cases {
-            assert_eq!(rule.this().to_string(), *entity);
-        }
+        let computed: Vec<String> = cases
+            .iter()
+            .map(|(rule, _)| rule.this().to_string())
+            .collect();
+        let pinned: Vec<String> = cases.iter().map(|(_, entity)| entity.to_string()).collect();
+        assert_eq!(computed, pinned);
     }
 }
