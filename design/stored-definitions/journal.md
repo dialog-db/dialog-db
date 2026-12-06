@@ -707,3 +707,40 @@ relation's name (`claim/one`, `claim/many`, `claim/max`,
 `claim/min`); a keyed collection as `:the :domain/[symbol]` with
 `:key ?k`; collecting across matches as an aggregator on a write's
 value, `(distinct ?item)`, the write's other fields being the group.
+
+## 2026-12-06, Designing: what 0.7's body format takes on
+
+**Decided by the maintainer**, on reading the gaps between the agreed
+forms and the engine.
+- An `induce` with both `:assert` and `:retract`, and writes of
+  several entities, are to be made storable: "This is why we were
+  going on defining primitive forms."
+- Aggregation in a stored rule is to be addressed, unless there is a
+  good reason against.
+- One pattern for stored and deduced facts is to be made true.
+- A negated optional read, and a `deduce` negating its own conclusion,
+  stay refused.
+- `claim/one`, `claim/many`, `claim/max`, `claim/min`: ok.
+- The layer of a deduction: the layer its asserted claim spells, and
+  when it spells none, inferred from what it was deduced from. The
+  same for a `concept` and a `view`, which spell none.
+- Whether a fact was deduced is a field of the claim record, not a
+  layer.
+
+**Learned, read in code.** Why `reduce` is refused in an author's
+rule (`rust/dialog-query/src/rule.rs:185`): "A computed value (a
+count, a sum) is none of the claims it was computed from, so concluded
+into an attribute it would compete with the claims stored there, and
+nothing could be written through it. Where such a value belongs is not
+settled". A keyed collection is, inside the engine, a variable
+relation refined by its domain and the kind of its key
+(`attribute/descriptor.rs:115`).
+
+**Proposed by the supervising session.** A deduction that spells no
+layer takes the layer of the newest fact it cites, the rule its cause
+already follows. A type stored by its wire name. The reason `reduce`
+was refused is answered by the `:deduced` field: a computed value no
+longer competes with stored claims.
+
+**Published.** `docs/guide-definitions-v2` pushed to origin at the
+maintainer's word.
