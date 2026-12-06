@@ -53,7 +53,7 @@ Bob's list has names, done flags and tags. He wants a button that toggles an ite
 (assert (?item :grocery/done ?flipped)
   (?command :toggle/item ?item)
   (?item :grocery/item {:done ?done})
-  ({:value ?done} boolean/not ?flipped))
+  (?done boolean/not ?flipped))
 
 ; An item as a line of the list.
 (view (?item :grocery/row {:html ?view})
@@ -127,7 +127,7 @@ Reading turns text into a **tree**: applications, sets, maps, variables and cons
 The relation exists on `main`, with these cells (*read*, `formula/query.rs:62`, `supplied.rs:206-218`): `notation/read` takes `text` and gives a row for each form read, with `at` (its place among the forms), `tree` (the form as data) and its range, `start-line`, `start-character`, `end-line`, `end-character`. Asked of Bob's toggle:
 
 ```clj
-({:text ?source} notation/read
+(?source notation/read
  {:at ?at :tree ?tree :start-line ?line})
 ```
 
@@ -147,7 +147,7 @@ After, an `induce` still in short names:
 (induce
   {:when   #{(?command :toggle/item ?item)
              (?item :grocery/item {:done ?done})
-             ({:value ?done} boolean/not ?flipped)}
+             (?done boolean/not ?flipped)}
    :assert #{(?item :grocery/done ?flipped)}})
 ```
 
@@ -192,7 +192,7 @@ After, the toggle fully primitive (the forms, the pattern and the resolved attri
              (_ claim/one
                {:the :demo.grocery.item/done :of ?item
                 :is (boolean ?done) :deduced true})
-             ({:value ?done} boolean/not ?flipped)}
+             (?done boolean/not ?flipped)}
    :assert #{(:memory claim/one
                {:the :demo.grocery/done :of ?item :is ?flipped})}})
 ```
@@ -249,7 +249,7 @@ Every variable in `:assert` or `:retract` is bound by `:when`. The fact pattern 
 <text class="small" x="10" y="44">(assert (?item :grocery/done ?flipped)</text>
 <text class="small" x="24" y="64">(?command :toggle/item ?item)</text>
 <text class="small" x="24" y="84">(?item :grocery/item {:done ?done})</text>
-<text class="small" x="24" y="104">({:value ?done} boolean/not ?flipped))</text>
+<text class="small" x="24" y="104">(?done boolean/not ?flipped))</text>
 <rect class="value" x="440" y="26" width="270" height="30" rx="3"/>
 <text class="small value" x="448" y="39">A0 :memory claim/one done ?$2</text>
 <text class="small muted" x="448" y="51">via the claim grocery/done</text>
@@ -279,7 +279,7 @@ Two authors who write the same rule with other variable names, or in another ord
 Before, the primitive `induce`. The relation, *proposed, not settled*, a formula because it needs nothing but its input:
 
 ```clj
-({:primitive ?primitive} definition/canonical
+(?primitive definition/canonical
  {:canonical ?canonical :this ?rule :source-map ?map})
 ```
 
@@ -328,7 +328,7 @@ The orders are permutations of the canonical parts, in terms of uses. A canonica
 <rect class="attribute" x="20" y="92" width="300" height="22" rx="3"/>
 <text class="small" x="28" y="107">(?item :grocery/item {:done ?done})</text>
 <rect class="attribute" x="20" y="120" width="300" height="22" rx="3"/>
-<text class="small" x="28" y="135">({:value ?done} boolean/not ?flipped)</text>
+<text class="small" x="28" y="135">(?done boolean/not ?flipped)</text>
 <rect class="hash" x="440" y="36" width="250" height="22" rx="3"/>
 <text class="small" x="448" y="51">:assert A0 done ?$0 ?$2</text>
 <rect class="hash" x="440" y="64" width="250" height="22" rx="3"/>
@@ -372,7 +372,7 @@ After, for the toggle on `main` today (*run*, `t1_toggle_command_in_control`):
 
 A **formula** computes: given some fields, it binds others. A **constraint** checks, or binds one side from the other. Both are relations, and both may stand in `:when` and in `:unless` (decided). Their name is a reference, as `claim/one` is.
 
-The shape is the one in `design/relations/core.md` (well-formedness rule 5): a formula is `(input name output)`, its input a record of its named parts, its name a reference, its output a term or a record. A constraint is `(term name term)`. The first position of a fact pattern is its layer; the first position of a formula is its input, so a formula has no layer. The shape is decided; each formula's part names below are the engine's own (*read*, `rust/dialog-query/src/formula/query.rs:134-166`).
+The shape is the one in `design/relations/core.md` (well-formedness rule 5): a formula is `(input name output)`, its name a reference. A formula with one input takes it bare, `(?done boolean/not ?flipped)`; one with several takes a record of its named parts, `({:of ?a :with ?b} math/sum ?c)`. The output follows the same rule: a term for one, a record for several. Which it is comes from the formula's signature, so a bare input that is itself a record is still read as the one input. A constraint is `(term name term)`. The first position of a fact pattern is its layer; the first position of a formula is its input, so a formula has no layer. The shape is decided; each formula's part names below are the engine's own (*read*, `rust/dialog-query/src/formula/query.rs:134-166`).
 
 **A formula in `:when`.** Bob wants a spare of everything he buys. The engine's `math/sum` takes `of` and `with` and gives `is`, all three of one number type (*read*, `formula/math.rs:14`):
 
@@ -498,47 +498,47 @@ formula    ::= ({:of N :with N} math/sum N)              ; math.rs:14
             |  ({:of N :times N} math/product N)          ; math.rs:146
             |  ({:of N :by N} math/quotient N)            ; math.rs:174
             |  ({:of N :by N} math/modulo N)              ; math.rs:202
-            |  ({:of N} math/floor integer)               ; math.rs:79
-            |  ({:of N} math/round integer)               ; math.rs:102
-            |  ({:of N} math/truncate integer)            ; math.rs:125
+            |  (N math/floor integer)               ; math.rs:79
+            |  (N math/round integer)               ; math.rs:102
+            |  (N math/truncate integer)            ; math.rs:125
             |  ({:first text :second text} text/concatenate text)
                                                           ; string.rs:11
-            |  ({:of text} text/length natural)           ; string.rs:34
-            |  ({:of text} text/upper-case text)          ; string.rs:54
-            |  ({:of text} text/lower-case text)          ; string.rs:74
+            |  (text text/length natural)           ; string.rs:34
+            |  (text text/upper-case text)          ; string.rs:54
+            |  (text text/lower-case text)          ; string.rs:74
             |  ({:text text :pattern text} text/like text)
                                                           ; string.rs:100
             |  ({:left boolean :right boolean} boolean/and boolean)
                                                           ; logic.rs:11
             |  ({:left boolean :right boolean} boolean/or boolean)
                                                           ; logic.rs:34
-            |  ({:value boolean} boolean/not boolean)     ; logic.rs:57
-            |  ({:value any} text/from text)              ; conversions.rs:10
-            |  ({:text text} unsigned-integer/parse natural)
+            |  (boolean boolean/not boolean)     ; logic.rs:57
+            |  (any text/from text)              ; conversions.rs:10
+            |  (text unsigned-integer/parse natural)
                                                           ; conversions.rs:43
-            |  ({:text text} signed-integer/parse integer)
+            |  (text signed-integer/parse integer)
                                                           ; conversions.rs:66
-            |  ({:text text} float/parse float)           ; conversions.rs:89
-            |  ({:of record} dialog/revision
+            |  (text float/parse float)           ; conversions.rs:89
+            |  (record dialog/revision
                 {:this entity :branch entity :issuer entity
                  :authority entity :edition natural})     ; revision.rs:58
-            |  ({:of record} dialog/revision-parent
+            |  (record dialog/revision-parent
                 {:this entity :parent entity})            ; revision.rs:108
-            |  ({:of entity} dialog/revision-slot entity) ; revision.rs:154
-            |  ({:of bytes} dialog/key-part
+            |  (entity dialog/revision-slot entity) ; revision.rs:154
+            |  (bytes dialog/key-part
                 {:part entity :at natural :kind text
                  :text text :bytes bytes})                ; key.rs:43
-            |  ({:of bytes} dialog/separator-part
+            |  (bytes dialog/separator-part
                 {:part entity :at natural :kind text
                  :text text :bytes bytes})                ; key.rs:87
             |  ({:member entity :after text :before text}
                 dialog/position text)                     ; position.rs:51
-            |  ({:of symbol} dialog/position-parts
+            |  (symbol dialog/position-parts
                 {:namespace text :position text})         ; position.rs:99
-            |  ({:of symbol} dialog/attribute-parts
+            |  (symbol dialog/attribute-parts
                 {:domain text :name text})                ; attribute.rs:21
 ; Query only, refused in a rule (rule/analyzer.rs:436):
-;   ({:text text} notation/read
+;   (text notation/read
 ;    {:at natural :tree any :start-line natural :start-character natural
 ;     :end-line natural :end-character natural})   formula/query.rs:62
 
@@ -552,18 +552,18 @@ constraint ::= (pattern = pattern)           ; Equality, equality.rs:58
                                               ; coalesce.rs:68
 
 ; Resolvers: content-addressed reads, resolver.rs:290 (proposed)
-resolver   ::= ({:of entity} tree/node {:kind text :size natural …})
+resolver   ::= (entity tree/node {:kind text :size natural …})
                                               ; resolver.rs:201-221
-            |  ({:of entity} tree/span {:span entity :at natural …})
+            |  (entity tree/span {:span entity :at natural …})
                                               ; resolver.rs:223-236
-            |  ({:of entity} tree/entry {:entry entity :key bytes …})
+            |  (entity tree/entry {:entry entity :key bytes …})
                                               ; resolver.rs:238-261
-            |  ({:of entity} tree/block {:bytes bytes})
+            |  (entity tree/block {:bytes bytes})
                                               ; resolver.rs:263-267
-            |  ({:of entity} tree/value {:size natural :bytes bytes})
+            |  (entity tree/value {:size natural :bytes bytes})
                                               ; resolver.rs:269-276
 ; Query only, refused in a rule (rule/analyzer.rs:437):
-;   ({:forms list} notation/analyze
+;   (list notation/analyze
 ;    {:at natural :severity text :code text :message text :path any})
 
 ; The phases of the way down, asked in a query (proposed, none in
@@ -575,7 +575,7 @@ phase      ::= ({:tree any :revision entity} notation/expand
                 {:form any :macro entity :path list})     ; resolver
             |  ({:form any :revision entity} definition/resolve
                 {:primitive any :uses list})              ; resolver
-            |  ({:primitive any} definition/canonical
+            |  (any definition/canonical
                 {:canonical any :this entity :source-map any}) ; formula
             |  ({:this entity :depth symbol :source-map entity
                  :revision entity}
@@ -635,29 +635,29 @@ Every variant the engine has for a stored rule body, its primitive spelling, and
 | `math/product` | `formula/math.rs:146` | `({:of N :times N} math/product N)` | as above |
 | `math/quotient` | `formula/math.rs:174` | `({:of N :by N} math/quotient N)` | as above |
 | `math/modulo` | `formula/math.rs:202` | `({:of N :by N} math/modulo N)` | as above |
-| `math/floor` | `formula/math.rs:79` | `({:of N} math/floor integer)` | as above |
-| `math/round` | `formula/math.rs:102` | `({:of N} math/round integer)` | as above |
-| `math/truncate` | `formula/math.rs:125` | `({:of N} math/truncate integer)` | as above |
+| `math/floor` | `formula/math.rs:79` | `(N math/floor integer)` | as above |
+| `math/round` | `formula/math.rs:102` | `(N math/round integer)` | as above |
+| `math/truncate` | `formula/math.rs:125` | `(N math/truncate integer)` | as above |
 | `text/concatenate` | `formula/string.rs:11` | `({:first text :second text} text/concatenate text)` | as above |
-| `text/length` | `formula/string.rs:34` | `({:of text} text/length natural)` | as above |
-| `text/upper-case` | `formula/string.rs:54` | `({:of text} text/upper-case text)` | as above |
-| `text/lower-case` | `formula/string.rs:74` | `({:of text} text/lower-case text)` | as above |
+| `text/length` | `formula/string.rs:34` | `(text text/length natural)` | as above |
+| `text/upper-case` | `formula/string.rs:54` | `(text text/upper-case text)` | as above |
+| `text/lower-case` | `formula/string.rs:74` | `(text text/lower-case text)` | as above |
 | `text/like` | `formula/string.rs:100` | `({:text text :pattern text} text/like text)` | as above |
 | `boolean/and` | `formula/logic.rs:11` | `({:left boolean :right boolean} boolean/and boolean)` | as above |
 | `boolean/or` | `formula/logic.rs:34` | `({:left boolean :right boolean} boolean/or boolean)` | as above |
-| `boolean/not` | `formula/logic.rs:57` | `({:value boolean} boolean/not boolean)` | as above |
-| `text/from` | `formula/conversions.rs:10` | `({:value any} text/from text)` | as above |
-| `unsigned-integer/parse` | `formula/conversions.rs:43` | `({:text text} unsigned-integer/parse natural)` | as above |
-| `signed-integer/parse` | `formula/conversions.rs:66` | `({:text text} signed-integer/parse integer)` | as above |
-| `float/parse` | `formula/conversions.rs:89` | `({:text text} float/parse float)` | as above |
-| `dialog/revision` | `formula/revision.rs:58` | `({:of record} dialog/revision {:this :branch :issuer :authority :edition})` | as above |
-| `dialog/revision-parent` | `formula/revision.rs:108` | `({:of record} dialog/revision-parent {:this :parent})` | as above |
-| `dialog/revision-slot` | `formula/revision.rs:154` | `({:of entity} dialog/revision-slot entity)` | as above |
-| `dialog/key-part` | `formula/key.rs:43` | `({:of bytes} dialog/key-part {:part :at :kind :text :bytes})` | as above |
-| `dialog/separator-part` | `formula/key.rs:87` | `({:of bytes} dialog/separator-part {:part :at :kind :text :bytes})` | as above |
+| `boolean/not` | `formula/logic.rs:57` | `(boolean boolean/not boolean)` | as above |
+| `text/from` | `formula/conversions.rs:10` | `(any text/from text)` | as above |
+| `unsigned-integer/parse` | `formula/conversions.rs:43` | `(text unsigned-integer/parse natural)` | as above |
+| `signed-integer/parse` | `formula/conversions.rs:66` | `(text signed-integer/parse integer)` | as above |
+| `float/parse` | `formula/conversions.rs:89` | `(text float/parse float)` | as above |
+| `dialog/revision` | `formula/revision.rs:58` | `(record dialog/revision {:this :branch :issuer :authority :edition})` | as above |
+| `dialog/revision-parent` | `formula/revision.rs:108` | `(record dialog/revision-parent {:this :parent})` | as above |
+| `dialog/revision-slot` | `formula/revision.rs:154` | `(entity dialog/revision-slot entity)` | as above |
+| `dialog/key-part` | `formula/key.rs:43` | `(bytes dialog/key-part {:part :at :kind :text :bytes})` | as above |
+| `dialog/separator-part` | `formula/key.rs:87` | `(bytes dialog/separator-part {:part :at :kind :text :bytes})` | as above |
 | `dialog/position` | `formula/position.rs:51` | `({:member entity :after text :before text} dialog/position text)` | as above |
-| `dialog/position-parts` | `formula/position.rs:99` | `({:of symbol} dialog/position-parts {:namespace :position})` | as above |
-| `dialog/attribute-parts` | `formula/attribute.rs:21` | `({:of symbol} dialog/attribute-parts {:domain :name})` | as above |
+| `dialog/position-parts` | `formula/position.rs:99` | `(symbol dialog/position-parts {:namespace :position})` | as above |
+| `dialog/attribute-parts` | `formula/attribute.rs:21` | `(symbol dialog/attribute-parts {:domain :name})` | as above |
 | `notation/read` | `formula/query.rs:62`; `supplied.rs:207` | query only: refused in a rule (`rule/analyzer.rs:436`) | none (not storable) |
 | `Proposition::Constraint` | `proposition.rs:49`; `constraint.rs:35` | `(term name term)` | agreed |
 | `Equality` `==` | `constraint.rs:38`; `constraint/equality.rs:58` | `(?a = ?b)`; either side a record or list | agreed |
@@ -670,11 +670,11 @@ Every variant the engine has for a stored rule body, its primitive spelling, and
 | `Coalesce` | `constraint.rs:42`; `constraint/coalesce.rs:68` | `({:source ?a :fallback ?b} coalesce ?c)` | proposed: it has three parts, so it takes the formula shape |
 | `!=` | none in the engine | `(?a = ?b)` in `:unless` | agreed |
 | `Proposition::Resolver` | `proposition.rs:55`; `resolver.rs:290` | `({:of entity} name {fields})` | proposed |
-| `tree/node` | `resolver.rs:201-221` | `({:of ?n} tree/node {:kind :size :count :scale :novelty :version :fanout-exponent :max-separator :inline-n :spill-prefix :max-segment :frame-ceiling-factor :anchor-selector :entry-overhead :key-overhead :link-overhead})` | proposed |
-| `tree/span` | `resolver.rs:223-236` | `({:of ?n} tree/span {:span :at :node :separator :until :scale :rank :novelty})` | proposed |
-| `tree/entry` | `resolver.rs:238-261` | `({:of ?n} tree/entry {:entry :at :span :key :rank :state :retraction :origin :edition :cause :collapsed :supersedes :spill :blob :blob-size :blob-version})` | proposed |
-| `tree/block` | `resolver.rs:263-267` | `({:of ?n} tree/block {:bytes})` | proposed |
-| `tree/value` | `resolver.rs:269-276` | `({:of ?v} tree/value {:size :bytes})` | proposed |
+| `tree/node` | `resolver.rs:201-221` | `(?n tree/node {:kind :size :count :scale :novelty :version :fanout-exponent :max-separator :inline-n :spill-prefix :max-segment :frame-ceiling-factor :anchor-selector :entry-overhead :key-overhead :link-overhead})` | proposed |
+| `tree/span` | `resolver.rs:223-236` | `(?n tree/span {:span :at :node :separator :until :scale :rank :novelty})` | proposed |
+| `tree/entry` | `resolver.rs:238-261` | `(?n tree/entry {:entry :at :span :key :rank :state :retraction :origin :edition :cause :collapsed :supersedes :spill :blob :blob-size :blob-version})` | proposed |
+| `tree/block` | `resolver.rs:263-267` | `(?n tree/block {:bytes})` | proposed |
+| `tree/value` | `resolver.rs:269-276` | `(?v tree/value {:size :bytes})` | proposed |
 | `notation/analyze` | `resolver.rs:309`; `supplied.rs:11` | query only: refused in a rule (`rule/analyzer.rs:437`) | none (not storable) |
 | `Term::Variable`, named | `term.rs:59` | `?name` | agreed |
 | `Term::Variable`, blank | `term.rs:59` | `_` | agreed |
@@ -746,7 +746,7 @@ One row per `?list`, its value the count of the `?item`s that matched with it. `
 
 Rejected:
 
-- **An aggregator in the body, `({:of ?item} collect/count ?n)` in `:when`.** A member of `:when` holds of one match; an aggregate holds of all of them, so it would read as one and mean the other, and what it groups by would be left unsaid.
+- **An aggregator in the body, `(?item collect/count ?n)` in `:when`.** A member of `:when` holds of one match; an aggregate holds of all of them, so it would read as one and mean the other, and what it groups by would be left unsaid.
 - **A `:reduce` key on `deduce`, as the engine stores it.** It adds a third set whose members name head fields, and a fact pattern has no head fields to name.
 - **A `:pick` field in the fact pattern.** A field can be a variable and a pick cannot, the argument that put cardinality in the relation's name.
 - **`claim/many` as the collection.** It gives a set of rows, with no order and no single value for markup to place.
@@ -778,7 +778,7 @@ Before, the stored toggle: `rule:<Toggle>` and its source map. The relation, *pr
              (_ claim/one
                {:the :demo.grocery.item/done :of ?item
                 :is (boolean ?done) :deduced true})
-             ({:value ?done} boolean/not ?flipped)}
+             (?done boolean/not ?flipped)}
    :assert #{(?item :grocery/done ?flipped)}})
 ```
 
