@@ -546,3 +546,78 @@ against the presentation, now that a concept use is one read.
 a tag the engine already honours: the layer is a field of an attribute
 scan only (`attribute/query/all.rs:71`). "Why does this hold" needs
 the cited claims public, the rule at each step, and the tree kept.
+
+## 2026-12-05, Designing: the primitive form of a fact
+
+**The maintainer.**
+- `:effect` becomes `:update`; then, in his own sketch, a key for each
+  kind: `:when`, `:assert`, `:retract`.
+- A primitive form names the resolved relation (`app.domain/name`),
+  in updates and in `:when`, so that nothing is left to resolve.
+- The fully desugared read should be settled, able to say the layer a
+  fact is on and, later, its cause. Sketch:
+  `(?layer claim/select {:the … :of … :is … :cause …})`.
+- Formulas and resolvers are spelled by reference, not keyword:
+  `dialog/claim`, `claim/one`, `claim/many`.
+- Layers are identified by entities. A deduction's cause is derived
+  from the facts it was derived from.
+- Cardinality is not a field: a field can be a variable and
+  cardinality cannot. It goes in the relation's name.
+- All numbers live in one band; a type matters on a variable or a
+  hole, not on a constant. A value may be a record.
+- Deducing into `:memory` is fine: "select from that layer will see
+  it, not that it will be retained." A deduction into `:control` may
+  be wanted.
+- Does not recall deciding that a session layer always wins; doubts
+  priorities are needed, since rules can express them.
+- A pitfall to avoid: a deduced relation that someone also stores
+  into, which then competes with the deduction.
+- A field to say whether a fact was deduced, as a boolean under an
+  obvious name; not `:origin`, not extensional and intensional.
+- Asked for a recommendation from prior art and not from his words.
+
+**Opinions of the supervising session, not decided.** These replace
+the earlier ones on one axis of layers and on verb-less effects, both
+withdrawn.
+- The kind of update is a key (`:deduce`, `:assert`, `:retract`), as
+  SPARQL Update's `DELETE`/`INSERT`/`WHERE`, and as Eve's `bind` and
+  `commit` into named databases (from memory). A layer is a place and
+  nothing else. Deduction as a layer joined where a fact is with how
+  it came to hold, and each wart met came from that join. The claim
+  that a grid of verbs by layers has meaningless cells was wrong: it
+  counted deduction among the places.
+- One pattern in every set:
+  `(layer claim/one|claim/many {:the :of :is :deduced :cause :this})`,
+  with `(unless …)` in `:when`. `_` as the layer is any layer.
+- No `:upsert`: an assert through `claim/one` succeeds the value
+  there, as Datomic's `:db/add` on a cardinality-one attribute.
+- `_` allowed in a retraction: `claim/one` takes the winner,
+  `claim/many` every match.
+- `:deduced` defaults from the claim: a use of a stored claim reads
+  `:deduced false`, of a concept `:deduced true`. A fact stored into a
+  deduced relation is then not read by its readers, on any replica,
+  and nothing has to be refused; a warning at install is owed. This is
+  near the `:derived` mark withdrawn earlier, as a default of the read
+  and not a limit on writes.
+- No priorities. A session layer wins because its writes stand later
+  than every commit, which is the same rule and what a what-if needs.
+
+**Learned, run** on main `9459be00` (`scratch_mixed_type_tests.rs`,
+uncommitted).
+- A read's type is applied before the election: with 7 and "seven" in
+  one cell, a natural read gives 7 and a text read "seven" whichever
+  is newer; an untyped read gives the newer.
+- A cardinality-one write replaces only the newest claim of its own
+  type group; all numbers are one group
+  (`dialog-corpus` `tree.rs:1942`, `value.rs:659`). 7, "seven", then 9
+  leaves "seven" and 9. With 7 and 8 both held, writing 9 leaves 7.
+- Retracting the winner brings the earlier value back. A retraction
+  takes no cardinality.
+- No API retracts without naming the value; a `retract!` rule whose
+  body reads the cell as one removes the winner, as many removes all.
+- Read, not run: a read cannot bind a value's type to a variable
+  (`constraint/type_of.rs:42`).
+
+**Open.** The maintainer's word on `:deduce` as a key and on
+`:deduced` defaulting from the claim. Whether a cardinality-one cell
+holding an older value that returns on retraction is wanted.
