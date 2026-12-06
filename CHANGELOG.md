@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule's head is a set of writes
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#978](https://github.com/dialog-db/dialog-db/pull/978).
 
 A rule is one body and a set of writes. Each write is a fact pattern
 over the body's variables: its attribute (with its type, cardinality and
