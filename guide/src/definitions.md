@@ -7,7 +7,7 @@ The [Queries](./queries.md) chapter ended with rules: Bob's phone pulls a rule A
 - **run**: measured, with the run cited. Runs on `main` at `9459be00` are scratch tests in `rust/dialog-repository/src/repository/branch/` that are not committed; runs of the notation are on the branch `feat/notation-stored-do` (`61181712`), in `rust/dialog-notation/tests/scratch_guide_definitions.rs`, also not committed;
 - **read**: taken from the engine's source on `main`, with a file and line.
 
-A listing that shows what a branch or `main` does today says so. Today's notation has a single `do` form; the design has withdrawn it, and it appears here only where a run used it.
+Every listing in this chapter is in the spelling of the design. Where a run was made on a branch that reads an older spelling, the chapter gives the result and not the older text.
 
 ## The design in five sentences
 
@@ -63,24 +63,7 @@ Bob's list has names, done flags and tags. He wants a button that checks an item
 
 A **claim** declares a stored relation: its short name, its value type, its cardinality and the attribute its facts are kept under (`:the`). A **concept** declares a derived relation and the rule that derives it; a **view** derives markup. Both expand to a `deduce`. Bob's check-off is an `induce` written with short names: `:grocery/done` is the claim, `:grocery/item` the concept.
 
-Nothing above runs on any branch. Everything run in this chapter was run on the same list in the spelling the notation branch reads, in which the rule is the withdrawn `do` (*as the branch reads it today*):
-
-```clj
-(do {:effect #{(retract (grocery/done ?item done: false))
-               (assert (grocery/done ?item done: true))}
-     :when #{(check-off item: ?item)
-             (item ?item done: false ...)}
-     :name :grocery/check-off})
-```
-
-With two items asserted and `(assert (check-off item: item:1))` submitted, the list reads back (*run*, notation branch):
-
-```clj
-(demo.grocery item:1 done: true)   (demo.grocery item:1 name: "Oat milk")
-(demo.grocery item:2 done: false)  (demo.grocery item:2 name: "Eggs")
-```
-
-and `pending` answers only `item:2`. Checking `item:1` off a second time changes nothing, because the rule asks for `done: false`.
+No branch reads these forms yet. The runs this chapter cites were made on the same list written for the notation branch, which reads an older spelling. There, with two items asserted and the command submitted for `item:1`, `item:1` reads back done, `item:2` not done, and `pending` answers only `item:2` (*run*, notation branch). Checking `item:1` off a second time changes nothing, because the rule asks for an item that is not done.
 
 ## The way down
 
@@ -150,7 +133,7 @@ In the design (*proposed, not settled*), `concept` and `view` expand to `deduce`
 The notation branch does it differently, and two of its differences are why the design is what it is (*run*, notation branch):
 
 - **`concept` is a macro that pastes its body.** A use of `item` is replaced by `item`'s two reads. After `item` was given a third member and Bob's rule written again, the branch held four rules named `:grocery/check-off`; the two old ones check off any item with a name, the two new ones also need a tag, and both pairs fire. In the design a use of `item` is a read of `item`'s relation, and a new definition of `item` leaves its readers untouched.
-- **A `do` is split by subject and polarity** (`src/expand/effects.rs`): a stored rule today has one head of one entity and one polarity, so Bob's `do` became one rule that asserts and one that retracts, each with the same premises. The design keeps the body once with all its writes; see the head in [the primitive forms](#the-primitive-forms-completely).
+- **A rule is split by subject and polarity** (`src/expand/effects.rs`): a stored rule today has one head of one entity and one polarity, so Bob's check-off became one rule that asserts and one that retracts, each with the same premises. The design keeps the body once with all its writes; see the head in [the primitive forms](#the-primitive-forms-completely).
 
 What the source map records for this step: each macro call, with its arguments in terms of the canonical parts it produced, so a shown definition can fold the parts back into the call.
 
@@ -533,7 +516,7 @@ Rejected:
 
 Two authors who write the same rule with other variable names, or in another order, should store one rule. Canonicalizing makes that so, and the engine does it today (*read*, `rust/dialog-query/src/rule/canonical.rs`): it renames every variable by a labelling that depends only on the rule's structure, and sorts the premises by their encoding under that labelling. The notation's `restore.rs` prints the result with `?$0`, `?$1` and on. The rule's **identity** is `rule:` and the base58 of the merkle reference of its canonical spelling. On the notation branch, writing `?thing` in place of `?item` installs the same entities (*run*).
 
-Today Bob's `do` is two rules with two identities, because the engine's head is one polarity (*run*):
+Today Bob's check-off is two rules with two identities, because the engine's head is one polarity (*run*):
 
 ```
 assert:  rule:2tfuQfnWmX4BrNCx6989BKpd2FdPb1UnAEd8KykKDAyc
@@ -600,7 +583,6 @@ Every fact the notation branch writes for Bob's rule today, read back by the scr
 | `rule:2tfuQf…` | `dialog.rule/source` | the body, 395 bytes | today |
 | `rule:2tfuQf…` | `dialog.rule/induces` | `concept:HVm9qVo9…`, the engine's name for a head writing `demo.grocery/done` | today |
 | `rule:2tfuQf…` | `dialog.rule/on` | `on:demo.grocery.check-off/item`, `on:demo.grocery/done`, `on:demo.grocery/name` | today |
-| `rule:2tfuQf…` | `syntax.meta/name`, `syntax.meta/description` | `grocery/check-off:`, the comment | today |
 | `rule:BKPs6S…` | the same, its body 396 bytes | | today |
 | `rule:<Check>` | `dialog.rule/source` | the one `induce` | proposed |
 | `rule:<Check>` | `dialog.rule/on` | `on:demo.grocery.check-off/item`, `on:demo.grocery.item/done` | proposed |
@@ -608,7 +590,7 @@ Every fact the notation branch writes for Bob's rule today, read back by the scr
 | `rule:<Item>` | `dialog.rule/source`, `derives`, `reads` | derives `item/name`, `item/done`; reads `name`, `done` | proposed |
 | source map of `rule:<Check>` | its own entity | the record above, the hash of each use's target, the name it had | proposed |
 
-`dialog.rule/on` is the index a commit probes to find the inductive rules its writes wake. A deductive rule gets `derives` and `reads` in its place. The `syntax.meta` facts are the branch's: the engine keeps `dialog.` for itself and refuses a document's write under it.
+`dialog.rule/on` is the index a commit probes to find the inductive rules its writes wake. A deductive rule gets `derives` and `reads` in its place.
 
 ## Showing it back
 
@@ -637,7 +619,7 @@ What `item` itself reads is not in Bob's rule; it is in `item`'s definitions, wh
 What renaming each thing does (each "today" *run* on the notation branch, each on a fresh branch):
 
 - **A variable**, `?item` to `?thing`. Today: the rule entities are unchanged. Design: a new source map; the definition does not change.
-- **The rule**, `:grocery/check-off` to `:grocery/tick`. Today: the entities are unchanged and `syntax.meta/name` on each now says `grocery/tick:`; since a rule is shared by everything that spells it the same way, the new name replaces the old for everyone. Design: the name moves; the definition does not change.
+- **The rule**, `:grocery/check-off` to `:grocery/tick`. Today: the entities are unchanged and the name, which the branch keeps as a fact on the rule, is overwritten; since a rule is shared by everything that spells it the same way, the new name replaces the old for everyone. Design: the name moves; the definition does not change.
 - **The concept**, `:grocery/item` to `:grocery/entry`. Today, with `concept` a macro, nothing stored said `item`. With `item` written by hand as a derived attribute `demo.grocery.item`, renaming the attribute gave Bob's rule two new entities. Design: the name moves to the same hash; the declared attribute stays (proposed), so no reader changes.
 - **The view**. Today a view is compiled in memory and nothing is stored, so there is nothing to rename.
 
@@ -767,6 +749,6 @@ Warts of the previous draft that this model dissolves: what identifies a derived
 
 <div class="aside">
 
-**Implementations.** The notation is [`dialog-notation`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-notation) on the branch `feat/notation-stored-do`: reading in `src/parse.rs` and `src/written.rs`, expansion in `src/expand.rs`, the split of a `do` in `src/expand/effects.rs`, and reading stored rules back in `src/restore.rs`. On `main`: the canonical spelling and identity of a rule in `rust/dialog-query/src/rule/canonical.rs`, the stored body in `rule/body.rs`, the index facts in `rule/statement.rs`, layers in `rust/dialog-repository/src/placement.rs`, and commit-time firing in `dialog-repository/src/repository/branch/transaction/induce.rs`. The design is in `design/stored-definitions/` on the branch `design/stored-definitions`.
+**Implementations.** The notation is [`dialog-notation`](https://github.com/dialog-db/dialog-db/tree/main/rust/dialog-notation) on the branch `feat/notation-stored-do`: reading in `src/parse.rs` and `src/written.rs`, expansion in `src/expand.rs`, the split of a rule by subject and polarity in `src/expand/effects.rs`, and reading stored rules back in `src/restore.rs`. On `main`: the canonical spelling and identity of a rule in `rust/dialog-query/src/rule/canonical.rs`, the stored body in `rule/body.rs`, the index facts in `rule/statement.rs`, layers in `rust/dialog-repository/src/placement.rs`, and commit-time firing in `dialog-repository/src/repository/branch/transaction/induce.rs`. The design is in `design/stored-definitions/` on the branch `design/stored-definitions`.
 
 </div>
