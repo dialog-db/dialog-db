@@ -38,6 +38,7 @@
 //! those names, and renames only the body's locals. Its identity
 //! hashes the canonical spelling.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
@@ -470,7 +471,7 @@ pub fn labelling<E>(
         return Ok(Some(Rename::new()));
     }
     let occurrences = Occurrences::new(locals, atoms);
-    let colours = refine(initial(&occurrences), &occurrences);
+    let colours = refine(initial(&occurrences), &occurrences, false);
     let mut walk = Walk {
         locals,
         occurrences: &occurrences,
@@ -554,7 +555,7 @@ where
         walk.path[level].member = at;
         let mut split = colours.clone();
         split[at] = hash(&[b"!", &split[at]]);
-        let refined = refine(split, walk.occurrences);
+        let refined = refine(split, walk.occurrences, true);
         search(refined, walk)?;
         if walk.refused || walk.abort.is_some_and(|abort| abort < level) {
             break;
@@ -795,16 +796,17 @@ fn permutation(locals: &[String], earlier: &Rename, names: &Rename) -> Option<Ve
 type Colour = [u8; 32];
 
 /// Where each variable occurs: for each of `locals`, by place, the atoms
-/// it occurs in and the slot it fills there, in the atoms' order, each
-/// with the hash of the atom's shape and the slot's key begun, which
-/// every round goes on from; for each slot of each atom, the place of
-/// the variable it holds, if a local; and whether each atom's slots are
-/// in key order.
+/// it occurs in and the slot it fills there, in the atoms' order; for
+/// each slot of each atom, the place of the variable it holds, if a
+/// local; whether each atom's slots are in key order; and, made only
+/// once a search branches, the hash of each occurrence's shape and key
+/// begun, which every refinement after goes on from.
 struct Occurrences<'a> {
     atoms: &'a [Atom],
-    of: Vec<Vec<(usize, blake3::Hasher)>>,
+    of: Vec<Vec<(usize, usize)>>,
     places: Vec<Vec<Option<usize>>>,
     sorted: Vec<bool>,
+    begun: OnceCell<Vec<Vec<blake3::Hasher>>>,
 }
 
 impl<'a> Occurrences<'a> {
@@ -814,21 +816,27 @@ impl<'a> Occurrences<'a> {
             .enumerate()
             .map(|(at, local)| (local.as_str(), at))
             .collect();
-        let mut of = vec![Vec::new(); locals.len()];
-        let mut places = Vec::with_capacity(atoms.len());
-        for (index, atom) in atoms.iter().enumerate() {
-            let held: Vec<Option<usize>> = atom
-                .slots
-                .iter()
-                .map(|(_, name)| at.get(name.as_str()).copied())
-                .collect();
+        let places: Vec<Vec<Option<usize>>> = atoms
+            .iter()
+            .map(|atom| {
+                atom.slots
+                    .iter()
+                    .map(|(_, name)| at.get(name.as_str()).copied())
+                    .collect()
+            })
+            .collect();
+        // Counted first, so each list is made at its size once.
+        let mut sizes = vec![0usize; locals.len()];
+        for place in places.iter().flatten().flatten() {
+            sizes[*place] += 1;
+        }
+        let mut of: Vec<Vec<(usize, usize)>> = sizes.into_iter().map(Vec::with_capacity).collect();
+        for (index, held) in places.iter().enumerate() {
             for (slot, place) in held.iter().enumerate() {
                 if let Some(place) = place {
-                    let begun = begin(&[&atom.shape, atom.slots[slot].0.as_bytes()]);
-                    of[*place].push((index, begun));
+                    of[*place].push((index, slot));
                 }
             }
-            places.push(held);
         }
         let sorted = atoms
             .iter()
@@ -839,7 +847,35 @@ impl<'a> Occurrences<'a> {
             of,
             places,
             sorted,
+            begun: OnceCell::new(),
         }
+    }
+
+    /// The hash of the shape and key of the `nth` occurrence of the
+    /// variable at `place` begun: kept once `kept` asks for it, a search
+    /// refining the same occurrences again and again, and made afresh
+    /// otherwise, a rule refined once keeping nothing.
+    fn begin(&self, place: usize, nth: usize, kept: bool) -> blake3::Hasher {
+        if kept {
+            let begun = self.begun.get_or_init(|| {
+                self.of
+                    .iter()
+                    .map(|of| {
+                        of.iter()
+                            .map(|&(index, slot)| self.start(index, slot))
+                            .collect()
+                    })
+                    .collect()
+            });
+            return begun[place][nth].clone();
+        }
+        let (index, slot) = self.of[place][nth];
+        self.start(index, slot)
+    }
+
+    fn start(&self, index: usize, slot: usize) -> blake3::Hasher {
+        let atom = &self.atoms[index];
+        begin(&[&atom.shape, atom.slots[slot].0.as_bytes()])
     }
 }
 
@@ -852,7 +888,7 @@ fn initial(occurrences: &Occurrences<'_>) -> Vec<Colour> {
         .map(|of| {
             let mut occurring: Vec<Colour> = of
                 .iter()
-                .map(|(_, begun)| *begun.finalize().as_bytes())
+                .map(|&(index, slot)| *occurrences.start(index, slot).finalize().as_bytes())
                 .collect();
             occurring.sort_unstable();
             hash_all(&occurring)
@@ -864,11 +900,13 @@ fn initial(occurrences: &Occurrences<'_>) -> Vec<Colour> {
 /// sits beside, until the partition stops splitting. A colour only
 /// ever folds its own history in, so classes never merge. A name an
 /// atom holds that is not among the variables is fixed, not labelled,
-/// and its colour is its own name.
-fn refine(mut colours: Vec<Colour>, occurrences: &Occurrences<'_>) -> Vec<Colour> {
+/// and its colour is its own name. A search, refining again after each
+/// split, `kept`s the hashes every round begins with.
+fn refine(mut colours: Vec<Colour>, occurrences: &Occurrences<'_>, kept: bool) -> Vec<Colour> {
     let mut distinct = count(&colours);
     let mut around: Vec<Option<Vec<Colour>>> = vec![None; occurrences.atoms.len()];
-    let mut occurring: Vec<Colour> = Vec::new();
+    let most = occurrences.of.iter().map(Vec::len).max().unwrap_or(0);
+    let mut occurring: Vec<Colour> = Vec::with_capacity(most);
     loop {
         // Each atom's neighbours are the same for every variable in it,
         // so they are made once a round.
@@ -877,12 +915,13 @@ fn refine(mut colours: Vec<Colour>, occurrences: &Occurrences<'_>) -> Vec<Colour
             .of
             .iter()
             .zip(&colours)
-            .map(|(of, own)| {
+            .enumerate()
+            .map(|(place, (of, own))| {
                 occurring.clear();
-                for (index, begun) in of {
+                for (nth, (index, _)) in of.iter().enumerate() {
                     let neighbours = around[*index]
                         .get_or_insert_with(|| neighbours(occurrences, *index, &colours));
-                    let mut hasher = begun.clone();
+                    let mut hasher = occurrences.begin(place, nth, kept);
                     for colour in neighbours.iter() {
                         absorb(&mut hasher, colour);
                     }
