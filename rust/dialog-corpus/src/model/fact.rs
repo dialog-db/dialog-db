@@ -365,7 +365,9 @@ impl FactView {
     }
 
     /// The layer this row was read from, when it is not the primary and
-    /// the read said so ([`in_layer`](Self::in_layer)).
+    /// the read said so ([`in_layer`](Self::in_layer)). Inlined: a scan
+    /// asks it of every row it reads.
+    #[inline]
     pub fn layer(&self) -> Option<&Entity> {
         match &self.backing {
             Backing::Owned { layer, .. } => layer.as_ref(),

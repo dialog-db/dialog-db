@@ -292,6 +292,11 @@ impl DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
+        // A read of written facts alone, a concept's scan of its stored
+        // claims among them, is the scan, and builds nothing more.
+        if self.written_only() {
+            return self.scan(env, selection);
+        }
         let Some((read, ranking)) = self.relation_read() else {
             return self.scan(env, selection);
         };

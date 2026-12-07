@@ -216,17 +216,13 @@ impl Standing {
     }
 
     /// This standing, of a claim read from `layer` (`None` for the
-    /// primary).
+    /// primary). Inlined: a scan stands every row it reads, nearly
+    /// always in the primary, where this is no more than the standing.
+    #[inline]
     pub fn within(mut self, layer: Option<&Entity>) -> Self {
-        self.layer = layer.map(LayerId::of);
-        self
-    }
-
-    /// This standing, of a claim lying in the layer `layer` names
-    /// (`None` for the primary): [`within`](Self::within) for a layer
-    /// already entered, which consults no table.
-    pub fn lying_in(mut self, layer: Option<LayerId>) -> Self {
-        self.layer = layer;
+        if let Some(layer) = layer {
+            self.layer = Some(LayerId::of(layer));
+        }
         self
     }
 

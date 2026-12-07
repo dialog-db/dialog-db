@@ -210,7 +210,11 @@ impl AttributeQueryAll {
 
     /// This scan over `layer` (`in:`). See the field.
     pub fn with_layer(mut self, layer: Term<Entity>) -> Self {
-        (self.extent, self.deduced) = boxed_layer::extent(layer, self.deduced().clone());
+        self.extent = match self.deduced {
+            // A variable `deduced:` is held beside the layer.
+            boxed_layer::Deduced::Named => boxed_layer::extent(layer, self.deduced().clone()).0,
+            _ => boxed_layer::layered(layer),
+        };
         self
     }
 
@@ -224,7 +228,13 @@ impl AttributeQueryAll {
     /// This read asking whether its rows were deduced (`deduced:`). See
     /// the field.
     pub fn with_deduced(mut self, deduced: Term<bool>) -> Self {
-        (self.extent, self.deduced) = boxed_layer::extent(self.layer().clone(), deduced);
+        let tag = boxed_layer::Deduced::of(&deduced);
+        if tag == boxed_layer::Deduced::Named || self.deduced == boxed_layer::Deduced::Named {
+            (self.extent, self.deduced) = boxed_layer::extent(self.layer().clone(), deduced);
+        } else {
+            // Blank or a constant: a byte, and the layer stays as held.
+            self.deduced = tag;
+        }
         self
     }
 
@@ -477,7 +487,7 @@ impl AttributeQueryAll {
             || absent(self.is.name())
             || absent(self.cause.name())
             || absent(self.layer().name())
-            || absent(self.deduced().name())
+            || absent(self.named_deduced().and_then(Term::name))
     }
 
     /// How this scan binds the rows it reads, decided once per scan: a
@@ -2628,6 +2638,17 @@ mod boxed_layer {
     }
 
     impl Deduced {
+        /// How a scan holds `deduced`.
+        pub(super) fn of(deduced: &Term<bool>) -> Self {
+            match deduced {
+                Term::Constant(Value::Boolean(false)) => Deduced::Written,
+                Term::Constant(Value::Boolean(true)) => Deduced::Inferred,
+                Term::Variable { name: Some(_), .. } => Deduced::Named,
+                _ if *deduced == *BLANK_DEDUCED => Deduced::Blank,
+                _ => Deduced::Named,
+            }
+        }
+
         /// The term this stands for, reading a named one from `extent`.
         pub(super) fn term(self, extent: Option<&Extent>) -> &Term<bool> {
             match (self, extent) {
@@ -2652,12 +2673,7 @@ mod boxed_layer {
         layer: Term<Entity>,
         deduced: Term<bool>,
     ) -> (Option<Box<Extent>>, Deduced) {
-        let tag = match &deduced {
-            Term::Constant(Value::Boolean(false)) => Deduced::Written,
-            Term::Constant(Value::Boolean(true)) => Deduced::Inferred,
-            _ if deduced == *BLANK_DEDUCED => Deduced::Blank,
-            _ => Deduced::Named,
-        };
+        let tag = Deduced::of(&deduced);
         let extent = match (held(layer), tag) {
             (None, Deduced::Named) => Some(Box::new(Extent {
                 layer: BLANK.clone(),
@@ -2671,6 +2687,17 @@ mod boxed_layer {
             })),
         };
         (extent, tag)
+    }
+
+    /// `layer` as a scan without a variable `deduced:` holds it: `None`
+    /// for the blank term.
+    pub(super) fn layered(layer: Term<Entity>) -> Option<Box<Extent>> {
+        held(layer).map(|layer| {
+            Box::new(Extent {
+                layer,
+                deduced: BLANK_DEDUCED.clone(),
+            })
+        })
     }
 
     /// `layer`, unless it is the blank term, which a scan does not hold.

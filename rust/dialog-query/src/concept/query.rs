@@ -1986,6 +1986,10 @@ pub(crate) const DEDUCED: &str = "~deduced";
 /// deduced fact, the cause of the newest fact it cites.
 pub(crate) const CAUSE: &str = "~cause";
 
+/// What the parameters an attribute read binds, and no field can be
+/// named, begin with.
+const ASKED: char = '~';
+
 /// The layer a deduced fact lies in: the layer its write spells, and
 /// when the write spells none, the layer of the newest fact it was
 /// deduced from, the fact its standing is; the primary when it cites
@@ -2071,8 +2075,11 @@ impl Reads {
             .as_ref()
             .and_then(|slot| query.terms.get(slot))
             .cloned();
-        let deduced = query.terms.get(DEDUCED).cloned();
-        let cause = query.terms.get(CAUSE).is_some();
+        // Only an attribute read binds a parameter no field can be named
+        // (`~`): a concept read has none, and looks up neither.
+        let asks = query.terms.keys().any(|name| name.starts_with(ASKED));
+        let deduced = asks.then(|| query.terms.get(DEDUCED).cloned()).flatten();
+        let cause = asks && query.terms.get(CAUSE).is_some();
         (layer.is_some() || deduced.is_some() || cause).then(|| {
             Box::new(Reads {
                 layer,
