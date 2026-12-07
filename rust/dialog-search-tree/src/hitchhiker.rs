@@ -1432,7 +1432,7 @@ where
 
 /// Replays a list of buffered ops as canonical inserts/deletes on an edit batch.
 async fn replay_ops<Key, Value, D, Env>(
-    mut edit: TransientTree<Key, Value, D>,
+    edit: TransientTree<Key, Value, D>,
     ops: Vec<NoveltyEntry<Value>>,
     storage: &Env,
 ) -> Result<TransientTree<Key, Value, D>, DialogSearchTreeError>
@@ -1460,17 +1460,9 @@ where
     if edit.is_unplanted() && !ops.is_empty() {
         return edit.plant(ops, storage).await;
     }
-    for entry in ops {
-        // A buffered op carries raw key bytes; the canonical edit path takes a
-        // typed key, so reconstruct it here (the same round trip a leaf read
-        // makes).
-        let key = Key::try_from_bytes(&entry.key)?;
-        edit = match entry.op {
-            NoveltyOp::Assert(value) => edit.insert(key, value, storage).await?,
-            NoveltyOp::Retract => edit.delete(&key, storage).await?,
-        };
-    }
-    Ok(edit)
+    // The ops in order through the canonical edit path, which takes the
+    // ops that land on one force-split run together.
+    edit.replay(ops, storage).await
 }
 
 /// Whether any node in the stored subtree rooted at `hash` carries buffered
