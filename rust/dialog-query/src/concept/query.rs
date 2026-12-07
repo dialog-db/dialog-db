@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::future;
+use std::iter;
 use std::mem;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1362,7 +1363,7 @@ impl ConceptQuery {
                     }
                     let layer = candidate_layer(
                         None,
-                        std::iter::once(folded.standing.as_ref().and_then(|standing| standing.layer)),
+                        iter::once(folded.standing.as_ref().and_then(|standing| standing.layer)),
                         asks_layer,
                         &relation_name,
                     )?;
