@@ -37,8 +37,8 @@ const CLAIMS: &str = r#"
   {:the :demo.grocery/card :cardinality :one})
 
 ; Marking an item done. A command: it wakes rules and is not kept.
-(claim (:grocery/pick {:item entity})
-  {:the :demo.grocery/pick :cardinality :many :in :control})
+(command (:grocery/pick {:item entity})
+  {:the :demo.grocery/pick})
 "#;
 
 /// The refusals `text`, after `CLAIMS`, meets.
@@ -70,7 +70,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
 (assert (?item :grocery/done true)
   :name :grocery/mark-picked
 
-  (:grocery/pick {:item ?item}))
+  (_ :grocery/pick {:item ?item}))
 "#,
         )
         .await?;
@@ -138,11 +138,11 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_the_older_one() -> R
        (demo.grocery/pick of: _ is: {:item ?item} in: :control cardinality: :many)
        (demo.grocery/name of: ?item is: ?name as: :text cardinality: :one))";
     let agreed_rule = "(rule (assert (?item :grocery/done true))
-       (:grocery/pick {:item ?item})
+       (_ :grocery/pick {:item ?item})
        (?item :grocery/name ?name))";
     let agreed_assert = "(assert (?item :grocery/done true)
        :name :grocery/mark-picked
-       (:grocery/pick {:item ?item})
+       (_ :grocery/pick {:item ?item})
        (?item :grocery/name ?name))";
     let older = rules("", older_induce)?;
     assert_eq!(older.len(), 1, "{older:?}");
@@ -207,15 +207,17 @@ fn it_refuses_a_relation_no_claim_declares_where_it_is_written() -> Result<()> {
     Ok(())
 }
 
-/// What a claim says of its facts is held: a subject derived, the
-/// members of a record, and that a write names every member not typed
-/// `(option …)`. A relation named by a variable is refused, and a type
+/// What a claim says of its facts is held: every fact names its
+/// entity, the members of a record, and that a write names every member
+/// not typed `(option …)`. A relation named by a variable is refused, and a type
 /// not built yet is refused as not supported.
 #[dialog_common::test]
 fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
-    let refused = refusals("(assert (item:1 :grocery/pick {:item item:1}))")?;
+    // A send reads nothing: in a premise it is refused, saying how a
+    // rule receives one.
+    let refused = refusals("(assert (item:1 :grocery/done true) (:grocery/pick {:item item:1}))")?;
     assert!(
-        matches!(refused.as_slice(), [Error::Forged(fact)] if fact == "(item:1 :grocery/pick {:item item:1})"),
+        matches!(refused.as_slice(), [Error::Subjectless(fact)] if fact == "(:grocery/pick item: item:1)"),
         "{refused:?}"
     );
     let refused = refusals("(assert (item:1 :grocery/card {:note \"x\"}))")?;
@@ -228,7 +230,7 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("the member :colour")),
         "{refused:?}"
     );
-    let refused = refusals("(select (:invoke! ?relation ?value))")?;
+    let refused = refusals("(select (:inbox ?relation ?value))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("names its relation by ?relation")),
         "{refused:?}"

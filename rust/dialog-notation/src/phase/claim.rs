@@ -8,17 +8,13 @@
 //!   {:the :demo.grocery/done :cardinality :one})
 //! ```
 //!
-//! A relation whose subject is derived, a command, is claimed with no
-//! subject, and the entity of each of its facts is derived from what the
-//! fact says ([`invocation`]):
+//! A command is a claim like any other: `(command (:todo/create {…})
+//! {:the :app.todo/create})` expands to `(claim (entity :todo/create
+//! {…}) {:the :app.todo/create :cardinality :many :in :control})`
+//! (`prelude.clj`). How a send's entity is derived is [`invocation`].
 //!
-//! ```clj
-//! (claim (:todo/create {:list entity :title text :position text})
-//!   {:the :app.todo/create :cardinality :many :in :control})
-//! ```
-//!
-//! A claim is identified by its name and its signature, the subject and
-//! the value's type, not by its name alone (the maintainer,
+//! A claim is identified by its name and its signature, the value's
+//! type, not by its name alone (the maintainer,
 //! 2026-12-06): two claims of one name and different types are both
 //! kept, and a use resolves to the one its terms fit ([`Relations::fitting`]).
 //! A claim declared again with the same signature replaces the one
@@ -323,31 +319,11 @@ pub enum Cardinality {
     Many,
 }
 
-/// What a relation's facts are of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Subject {
-    /// Any entity, the type word `entity`: `(claim (entity :todo/title
-    /// text) …)`. A fact of it names its subject, `(?todo :todo/title
-    /// ?title)`, and one written with none is refused
-    /// ([`Error::Subjectless`]).
-    Entity,
-    /// An entity derived from what each fact says, its attribute and its
-    /// value ([`invocation`]): a command, `(claim (:todo/create {…})
-    /// …)`. It is sent by asserting its fact with no subject,
-    /// `(:todo/create {…})`, so the same command with the same payload is
-    /// the same invocation; one asserted under a subject it names is
-    /// refused ([`Error::Forged`]). A read may bind the subject, to work
-    /// under the invocation, or leave it out.
-    Derived,
-}
-
 /// A relation a `claim` declares, or a `concept` declares for itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Claim {
     /// Its short name, `grocery/done`.
     pub name: String,
-    /// What its facts are of.
-    pub subject: Subject,
     /// The type of its value.
     pub value: Type,
     /// The attribute its facts are kept under: `demo.grocery/done`.
@@ -381,18 +357,14 @@ impl Claim {
     }
 
     /// Its signature, as a refusal names it: `(entity :grocery/done
-    /// boolean)`, or, for a relation whose subject is derived,
-    /// `(:todo/create {…})`.
+    /// boolean)`.
     pub fn signature(&self) -> String {
-        match self.subject {
-            Subject::Entity => format!("(entity :{} {})", self.name, self.value.form()),
-            Subject::Derived => format!("(:{} {})", self.name, self.value.form()),
-        }
+        format!("(entity :{} {})", self.name, self.value.form())
     }
 
-    /// Whether `other` has this one's signature: subject and value type.
+    /// Whether `other` has this one's signature: its value's type.
     pub fn same_signature(&self, other: &Claim) -> bool {
-        self.subject == other.subject && self.value == other.value
+        self.value == other.value
     }
 
     /// The selector its facts are read and written through.
@@ -409,8 +381,8 @@ impl Claim {
         let shape = || {
             format!(
                 "{tree} is no claim: a claim is `(claim (entity :name type) {{:the :domain/name \
-                 :cardinality :one}})`, or, for a relation whose subject is derived, `(claim \
-                 (:name type) {{…}})`"
+                 :cardinality :one}})`, and a command is declared `(command (:name {{…}}) {{:the \
+                 :domain/name}})`"
             )
         };
         let operand = tree
@@ -438,35 +410,23 @@ impl Claim {
         let Syntax::Application(subject, parts) = relation else {
             return Err(refused(vec![Segment::Item(0)], shape()));
         };
-        // `(:todo/create {…})`: no subject, the relation first.
-        let record;
-        let (subject, name, value, value_at) =
-            if let Some(value) = super::subjectless_value(relation) {
-                record = value;
-                (Subject::Derived, &**subject, &record, 0)
-            } else {
-                let [name, value] = parts.items.as_slice() else {
-                    return Err(refused(vec![Segment::Item(0)], shape()));
-                };
-                match &**subject {
-                    Syntax::Reference(word) if word == "entity" => {}
-                    other => {
-                        return Err(refused(
-                            vec![Segment::Item(0), Segment::Operator],
-                            format!(
-                                "{tree} is of {other}: a claim's subject is the type `entity`, or \
-                             none, for a relation whose subject is derived from what each fact \
-                             says, `(claim (:todo/create {{…}}) {{…}})`"
-                            ),
-                        ));
-                    }
-                }
-                (Subject::Entity, name, value, 1)
-            };
-        let name_at = match subject {
-            Subject::Entity => vec![Segment::Item(0), Segment::Item(0)],
-            Subject::Derived => vec![Segment::Item(0), Segment::Operator],
+        let [name, value] = parts.items.as_slice() else {
+            return Err(refused(vec![Segment::Item(0)], shape()));
         };
+        match &**subject {
+            Syntax::Reference(word) if word == "entity" => {}
+            other => {
+                return Err(refused(
+                    vec![Segment::Item(0), Segment::Operator],
+                    format!(
+                        "{tree} is of {other}: a claim's subject is the type `entity`, \
+                         `(claim (entity :todo/title text) {{…}})`; a command is declared \
+                         `(command (:todo/create {{…}}) {{:the :app.todo/create}})`"
+                    ),
+                ));
+            }
+        }
+        let name_at = vec![Segment::Item(0), Segment::Item(0)];
         let name = name.as_label().ok_or_else(|| {
             refused(
                 name_at,
@@ -476,11 +436,8 @@ impl Claim {
                 ),
             )
         })?;
-        let value_at = vec![Segment::Item(0), Segment::Item(value_at)];
-        let value = Type::read(value).map_err(|error| (value_at.clone(), error))?;
-        if subject == Subject::Derived {
-            derivable(tree, &value).map_err(|error| (value_at, error))?;
-        }
+        let value_at = vec![Segment::Item(0), Segment::Item(1)];
+        let value = Type::read(value).map_err(|error| (value_at, error))?;
         let Syntax::Map(entries) = map else {
             return Err(refused(vec![Segment::Item(map_at)], shape()));
         };
@@ -549,7 +506,6 @@ impl Claim {
         })?;
         Ok(Claim {
             name: name.to_string(),
-            subject,
             value,
             the,
             cardinality,
@@ -607,50 +563,24 @@ impl Relations {
         self.queries.get(name)
     }
 
-    /// The claim of `name` a use with `subject`, `None` where it is
-    /// written with none, and `value` fits; `write` where the use
-    /// asserts or retracts it, or a rule concludes it.
+    /// The claim of `name` a use `(subject :name value)` fits, by
+    /// `value`.
     ///
-    /// The subject chooses among the claims of the name first: a use
-    /// with no subject is of a claim whose subject is derived, a write
-    /// with one of a claim of any entity, and a read with one of
-    /// either. A use with no subject of a name whose every claim has a
-    /// subject is refused, [`Error::Subjectless`], and so is a write
-    /// under a named subject of a name whose every claim derives it,
-    /// [`Error::Forged`]. Of those left, a name of one claim that the
-    /// use does not fit is refused saying why; one of several, by naming
-    /// them all. A use that fits more than one is refused, naming those
-    /// it fits. The refusal says which part it is about: `Some(0)` the
-    /// subject, `Some(2)` the value, `None` the relation.
+    /// A name of one claim that the use does not fit is refused saying
+    /// why; one of several, by naming them all. A use that fits more
+    /// than one is refused, naming those it fits. The refusal says which
+    /// part it is about: `Some(2)` the value, `None` the relation.
     pub fn fitting(
         &self,
         name: &str,
-        subject: Option<&Syntax>,
+        subject: &Syntax,
         value: &Syntax,
-        write: bool,
     ) -> Result<&Claim, (Option<usize>, Error)> {
-        let all = self.claims(name);
-        if all.is_empty() {
+        let claims: Vec<&Claim> = self.claims(name).iter().collect();
+        if claims.is_empty() {
             return Err((None, Error::Undeclared(format!(":{name}"))));
         }
-        let written = match subject {
-            Some(subject) => format!("({subject} :{name} {value})"),
-            None => format!("(:{name} {value})"),
-        };
-        let claims: Vec<&Claim> = all
-            .iter()
-            .filter(|claim| match (subject, claim.subject) {
-                (None, Subject::Derived) | (Some(_), Subject::Entity) => true,
-                (None, Subject::Entity) => false,
-                (Some(_), Subject::Derived) => !write,
-            })
-            .collect();
-        if claims.is_empty() {
-            return Err(match subject {
-                None => (None, Error::Subjectless(written)),
-                Some(_) => (Some(0), Error::Forged(written)),
-            });
-        }
+        let written = format!("({subject} :{name} {value})");
         let misfit = |claim: &Claim| claim.value.misfit(value);
         let fits: Vec<&Claim> = claims
             .iter()
@@ -719,16 +649,14 @@ impl Relations {
     /// entity: the claim a concept with no `:the` of its own derives
     /// into.
     pub fn has_concept(&self, name: &str, value: &Type) -> bool {
-        self.claims(name)
-            .iter()
-            .any(|claim| claim.subject == Subject::Entity && &claim.value == value)
+        self.claims(name).iter().any(|claim| &claim.value == value)
     }
 }
 
-/// What the entity of a fact of a relation whose subject is derived is
-/// derived from, and by what: the record of its attribute, `:relation`,
-/// and its whole value, `:payload`, given to `entity/from` (the same
-/// derivation a rule asks for by `({:todo ?task} entity/from ?todo)`).
+/// What the entity of a send, a command's fact, is derived from, and by
+/// what: the record of its attribute, `:relation`, and its whole value,
+/// `:payload`, given to `entity/from` (the same derivation a rule asks
+/// for by `({:todo ?task} entity/from ?todo)`).
 /// The payload is one value, nested, so no name a payload's member may
 /// have is taken by the derivation, and a record is the same value
 /// whatever order its members are written in, and whether it is written
@@ -736,7 +664,7 @@ impl Relations {
 ///
 /// ```clj
 /// (:todo/create {:list list:home :title "Buy milk" :position "a"})
-/// ; its entity, ?invocation:
+/// ; its entity, ?invocation[0]:
 /// ({:relation :app.todo/create
 ///   :payload  {:list list:home :title "Buy milk" :position "a"}}
 ///   entity/from ?invocation)
@@ -747,11 +675,14 @@ impl Relations {
 /// an absent optional member: the send of a todo with no due date is
 /// the send written without one.
 ///
-/// This is the one place an invocation's entity is derived: a send
-/// resolved, and a handler sent from markup ([`super::handler::send`]),
-/// both derive it here. Nothing is checked when one is delivered; a
-/// check, when there is one, will assert more facts on the same entity,
-/// a refusal among them.
+/// Written, a send names its relation by its short name, `{:relation
+/// :todo/create …}` (the expansion writes it so, `prelude.clj`, and so
+/// may a rule that binds the invocation itself); resolving gives the
+/// attribute here. This is the one place the derivation is built: a
+/// send resolved, and a handler sent from markup
+/// ([`super::handler::send`]), both build it here. Nothing is checked
+/// when one is delivered; a check, when there is one, will assert more
+/// facts on the same entity, a refusal among them.
 pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitive::Premise {
     super::primitive::Premise::Formula {
         input: Syntax::Map(vec![
@@ -760,18 +691,5 @@ pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitiv
         ]),
         name: "entity/from".into(),
         output: entity.clone(),
-    }
-}
-
-/// Whether the value type of a claim whose subject is derived is one
-/// [`invocation`] can derive an entity from: no keyed collection, a fact
-/// of which is one entry of many.
-fn derivable(tree: &Syntax, value: &Type) -> Result<(), Error> {
-    match value {
-        Type::Keyed { .. } => Err(Error::Unsupported(format!(
-            "{tree} derives its subject and is a keyed collection: a fact of one is one entry, \
-             and what an invocation's entity is derived from is its whole value"
-        ))),
-        _ => Ok(()),
     }
 }

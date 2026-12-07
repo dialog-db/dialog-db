@@ -101,6 +101,18 @@ fn derives(tree: &Syntax, rules: &Rules) -> bool {
     false
 }
 
+/// The claim `tree` is, or expands to by `rules`: a `command` is one
+/// ([`super::expand::PRELUDE`]). `None` for what declares no claim, or
+/// is refused as it expands, which is said where it is expanded.
+fn claim(tree: &Syntax, rules: &Rules) -> Option<Syntax> {
+    if tree.applies() == Some("claim") {
+        return Some(tree.clone());
+    }
+    let steps = rules.steps(tree).ok()?;
+    let last = steps.last()?.form.clone();
+    (last.applies() == Some("claim")).then_some(last)
+}
+
 /// [`declare`], expanding by `rules`.
 fn declare_with(
     trees: &[Syntax],
@@ -109,10 +121,10 @@ fn declare_with(
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
-        if tree.applies() != Some("claim") {
+        let Some(tree) = claim(tree, rules) else {
             continue;
-        }
-        match Claim::read(tree) {
+        };
+        match Claim::read(&tree) {
             Ok(claim) => relations.declare(claim),
             Err(refusal) => refused.push((at, refusal)),
         }
@@ -216,12 +228,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         trees: trees.to_vec(),
         ..Phased::default()
     };
+    let (defined, refused) = define(trees, rules);
     for (at, tree) in trees.iter().enumerate() {
-        if tree.applies() == Some("claim") {
+        if claim(tree, rules).is_some() {
             phased.claims.insert(at);
         }
     }
-    let (defined, refused) = define(trees, rules);
     phased.claims.extend(defined);
     for (at, refusal) in refused {
         phased.refuse(at, &trees[at], refusal);

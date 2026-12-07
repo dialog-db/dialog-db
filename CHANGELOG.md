@@ -14,6 +14,58 @@ says how to cut a release.
 
 ## Unreleased
 
+### A command is declared with `command`, sent by its name and payload, and received as a fact of its invocation
+
+Pull request: the draft joining the notation and the engine, stacked on
+`feat/notation-macros`. A command is declared `(command (:grocery/toggle
+{:item entity}) {:the :demo.grocery/toggle})`, a written form of the
+prelude that expands to an ordinary claim, `(claim (entity
+:grocery/toggle {:item entity}) {:the :demo.grocery/toggle :cardinality
+:many :in :control})`. A send, `(:grocery/toggle {:item ?item})`, is
+written in a rule's conclusion, a handler or as data, and the expansion
+writes it as the fact of its invocation, `(?invocation :grocery/toggle
+{:item ?item})`, beside the derivation of that entity from the relation
+and the payload, `({:relation :grocery/toggle :payload {:item ?item}}
+entity/from ?invocation)`. A rule receives a command as any fact,
+`(?invocation :grocery/toggle {:item ?item})` or `(_ :grocery/toggle
+{…})`. The spelling lives in the expansion alone: resolving, compiling
+and running see ordinary claims, facts and formulas.
+
+What this changes for you:
+
+- A claim written with no subject, `(claim (:todo/create {…}) …)`, is
+  refused; write `(command (:todo/create {…}) {:the …})`.
+  `phase::Subject` and `phase::Claim::subject` are gone, and
+  `phase::Relations::fitting` takes the subject it fits by no more.
+- A send where a rule reads, `(:todo/complete {:todo ?todo})` in `:when`
+  or in `(unless …)`, is refused as `Error::Subjectless`, whose message
+  shows the receive spelling; write `(_ :todo/complete {:todo ?todo})`.
+- A rule that wants the invocation writes the derivation and the fact
+  itself, `(assert* [(?task :demo/ping {:n ?n}) (?task :demo/note "…")]
+  … ({:relation :demo/ping :payload {:n ?n}} entity/from ?task))`, and
+  may write more facts of it.
+- A command's fact written under an entity named in full is an ordinary
+  write, no longer `Error::Forged`; `Error::Forged` is a handler whose
+  entity is not the one its payload derives.
+- The variable a send's invocation is bound to is named apart,
+  `?invocation[0]`, in the core and primitive forms printed.
+- A rule about syntax's struct pattern, `(?op {... ?fields})`, takes a
+  call's `of:` part beside named ones, as the reader reads `{:of …}`.
+
+Why: the written spelling of commands may still move, and kept in one
+place, the expansion, it moves without touching anything below it; a
+command is an ordinary claim, received as any fact, with no kind of
+subject of its own.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. The claim, the attribute, the layer and
+  the derivation of an invocation's entity are those of the previous
+  spelling, so a send derives the entity it derived before. A rule that
+  sends names its invocation's variable apart, so it may be stored anew
+  under another entity beside the one stored before. A document in the
+  previous spelling is refused until rewritten.
+
 ### The written forms of the agreed spelling are rules about syntax written in the notation
 
 Pull request: the draft stacked on `feat/notation-pages`. Expanding a

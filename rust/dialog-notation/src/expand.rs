@@ -125,8 +125,8 @@ pub(crate) const SHAPES: [&str; 8] = [
 /// that is no set (`{…}`), or a variable. Two say what a part of the
 /// agreed spelling is:
 ///
-/// - `fact`: a fact, `(subject :relation value)` or a relation's value
-///   alone where its subject is derived, `(:todo/create {…})`; or the
+/// - `fact`: a fact, `(subject :relation value)` or a send, a
+///   relation and its payload with no entity, `(:todo/create {…})`; or the
 ///   set a fact of several relations is read as, one fact a relation
 ///   ([`crate::phase::read::facts`]).
 /// - `relation`: a keyword that names a relation written in full, a

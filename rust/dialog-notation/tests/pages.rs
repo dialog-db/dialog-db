@@ -272,7 +272,7 @@ fn it_refuses_a_page_handler_of_no_claim() -> Result<()> {
         matches!(refused.as_slice(), [refusal]
             if matches!(&refusal.refusal, Some(Error::Undeclared(name)) if name == ":todo/finish")
                 && refusal.path == [Segment::Item(at), Segment::Item(3), Segment::Item(1),
-                                    Segment::Item(1), Segment::Value(0), Segment::Operator]),
+                                    Segment::Item(1), Segment::Value(0)]),
         "{refused:?}"
     );
     Ok(())

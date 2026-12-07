@@ -433,7 +433,20 @@ fn called(tree: &Syntax) -> Option<Syntax> {
             return None;
         }
     }
-    Some(Syntax::Application(operator.clone(), parameters))
+    Some(Syntax::Application(operator.clone(), primary(parameters)))
+}
+
+/// `parameters` as the reader makes them: a part named `of:`, where no
+/// part is written without a parameter name, is that part
+/// (`syntax.rs`), so a call a template fills is the tree its text reads
+/// back as.
+fn primary(mut parameters: Parameters) -> Parameters {
+    if parameters.items.is_empty()
+        && let Some(of) = parameters.terms.remove("of")
+    {
+        parameters.items.push(of);
+    }
+    parameters
 }
 
 /// What `pattern` binds against `tree`, on top of `bindings`, or `None`
@@ -456,7 +469,8 @@ fn called(tree: &Syntax) -> Option<Syntax> {
 ///   takes the named parts, and a template's map or call is given them
 ///   back. A call written as one struct of field names,
 ///   `(do {:effect ?e ... ?rest})`, is the call it reads as,
-///   `(do effect: ?e ... ?rest)`.
+///   `(do effect: ?e ... ?rest)`, an entry `:of` the part with no
+///   parameter name beside named ones, as the reader reads it.
 /// - A key or a named part the tree leaves out matches a pattern of
 ///   variables, which binds nothing, and a set or a list that is a rest
 ///   alone, `#{... ?w}` or `[... ?w]`, which takes nothing, as of the
@@ -479,14 +493,23 @@ pub fn matches_in(
 ) -> Option<Bindings> {
     if let Some((wanted, fields)) = struct_call(pattern)
         && let Syntax::Application(operator, operand) = tree
-        && operand.items.is_empty()
+        && (operand.items.is_empty() || (operand.items.len() == 1 && !operand.terms.is_empty()))
     {
-        // The call's named parts are the struct's entries.
+        // The call's named parts are the struct's entries, and the part
+        // with no parameter name beside them is its `of:`, as the reader
+        // reads `{:of e :is d}`.
         let bindings = matches_in(operator, wanted, bindings, order)?;
         let entries = operand
-            .terms
-            .iter()
-            .map(|(label, term)| (Syntax::Reference(label.clone()), term.clone()))
+            .items
+            .first()
+            .map(|of| (Syntax::Reference("of".to_string()), of.clone()))
+            .into_iter()
+            .chain(
+                operand
+                    .terms
+                    .iter()
+                    .map(|(label, term)| (Syntax::Reference(label.clone()), term.clone())),
+            )
             .collect();
         return matches_in(&Syntax::Map(entries), fields, bindings, order);
     }
@@ -857,8 +880,10 @@ pub fn fill_in(
                     }
                 }
             }
-            let made =
-                Syntax::Application(Box::new(fill_in(operator, bindings, fresh, order)?), filled);
+            let made = Syntax::Application(
+                Box::new(fill_in(operator, bindings, fresh, order)?),
+                primary(filled),
+            );
             called(&made).unwrap_or(made)
         }
         literal => literal.clone(),

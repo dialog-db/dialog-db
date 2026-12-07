@@ -611,11 +611,19 @@ impl Asking<'_> {
                 )),
             ));
         };
-        let (markup, derived) = super::resolve::markup(&markup, &member, self.relations)?;
+        // A send a handler holds is the fact of its invocation, and the
+        // derivation of that entity is read beside the markup, as the
+        // expansion writes a view's ([`super::expand::sends`]).
+        let mut names = super::expand::Invocations::of(item);
+        let mut derivations = Vec::new();
+        let markup = super::expand::sends(&markup, &mut names, &mut derivations);
+        let markup = super::resolve::markup(&markup, &member, self.relations)?;
         let mut read = Vec::new();
-        for derivation in &derived {
+        for derivation in derivations {
+            let (derivation, _) =
+                super::resolve::premise(&Member::at(derivation, at.clone()), self.relations)?;
             read.push(
-                super::compile::engine_premise(derivation)
+                super::compile::engine_premise(&derivation)
                     .map_err(|error| (member.written(&[]), error))?,
             );
         }

@@ -28,6 +28,22 @@
 ; several, `(all form…)`, to each of them. The first rule written here
 ; that applies is the step; a document's rules come after these.
 
+; A command: a claim of a relation whose facts are kept in the control
+; layer, many of them, each of the invocation a send derives. What
+; follows the head is the claim's attributes, then the map that says its
+; attribute. Its payload is a record: the reader reads a record of
+; field names applied, `(:name {:title text})`, as the call of its
+; fields, which `{... ?fields}` takes and gives back as the record.
+(deduce {:when   #{(expand (command (?relation {... ?fields}) ... {?key ?attribute} {:the ?the}))
+                   (:keyword ?relation)}
+         :assert #{(syntax (claim (entity ?relation {... ?fields})
+                             ... {?key ?attribute}
+                             {:the ?the :cardinality :many :in :control}))}
+         :name   :command})
+(deduce {:when   #{(expand (command ?head ... _))}
+         :assert #{(refusal ?head "is no command: a command is declared `(command (:todo/create {:title text}) {:the :app.todo/create})`, its name, its payload's type and its attribute")}
+         :name   :command})
+
 ; A fact on its own is data: it is asserted.
 (deduce {:when   #{(expand ?fact) (:fact ?fact)}
          :assert #{(syntax (assert ?fact))}
@@ -179,6 +195,36 @@
                                     ... {?key ?value}
                                     ... ?premise}))}
          :name   :rule})
+
+; A send a rule concludes, `(:grocery/toggle {:item ?item})`, its name
+; and its payload: the fact of the invocation, an entity derived from
+; the relation and the payload, and that derivation among the premises.
+; A send held in markup, a handler, is written so where the form is
+; expanded (`expand.rs`, "Not a rule about syntax"). A rule that wants
+; the invocation writes the derivation and the fact itself. The payload
+; is a record, read as the call of its fields, `{... ?fields}`, or a
+; variable bound to one; a fact of any other value written with no
+; entity is no send, and is refused where it is resolved.
+(deduce {:when   #{(expand (?core {:assert #{(?relation {... ?fields}) ... ?head}
+                                   :when   #{... ?premise}
+                                   ... ?keys}))
+                   (:keyword ?relation)}
+         :assert #{(syntax (?core {:when   #{... ?premise
+                                             ({:relation ?relation :payload {... ?fields}}
+                                              entity/from ?invocation)}
+                                   :assert #{... ?head (?invocation ?relation {... ?fields})}
+                                   ... ?keys}))}
+         :name   :send})
+(deduce {:when   #{(expand (?core {:assert #{(?relation ?payload) ... ?head}
+                                   :when   #{... ?premise}
+                                   ... ?keys}))
+                   (:keyword ?relation) (:variable ?payload)}
+         :assert #{(syntax (?core {:when   #{... ?premise
+                                             ({:relation ?relation :payload ?payload}
+                                              entity/from ?invocation)}
+                                   :assert #{... ?head (?invocation ?relation ?payload)}
+                                   ... ?keys}))}
+         :name   :send})
 
 ; `(unless premise…)` among the premises: what must not hold, the core
 ; form's `:unless`.

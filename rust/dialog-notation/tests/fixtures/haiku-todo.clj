@@ -1,6 +1,6 @@
 ; A todo list, written in the relation notation as sketched on 2026-12-04.
-; Nothing here runs: no implementation reads this notation yet. Read it
-; with guide.md, beside this file.
+; It runs: `dialog-notation` reads every form here through its phases
+; (`tests/relations.rs`, `tests/pages.rs`). Read it with guide.md.
 
 
 ; ---- Standard library: what every space has ----
@@ -79,18 +79,18 @@
 
 ; ---- Commands ----
 ;
-; A command is a relation whose subject is derived: it is claimed with no
-; subject, and the entity of each of its facts, the invocation, is derived
-; from what the fact says, its attribute and its payload. Asserting the
-; fact with no subject sends it; a rule's premise reads what was
-; delivered, leaving the subject out or binding the invocation to work
-; under it.
+; A command is declared with `command`, a claim of facts kept in the
+; control layer. Sending one, `(:todo/create {…})`, its name and its
+; payload, writes its fact of the invocation, an entity derived from the
+; relation and the payload. A rule's premise reads what was delivered as
+; any fact, binding the invocation to work under it or writing `_` where
+; it needs none.
 
 ; Add a todo to a list.
-(claim (:todo/create {:list entity       ; The list it goes on.
-                      :title text        ; What has to be done.
-                      :position text})   ; Where in the list.
-  {:the :app.todo/create :cardinality :many :in :control})
+(command (:todo/create {:list entity       ; The list it goes on.
+                        :title text        ; What has to be done.
+                        :position text})   ; Where in the list.
+  {:the :app.todo/create})
 
 ; Makes a new todo and puts it on the list. The todo is derived from the
 ; invocation, so sending the same command again makes the same todo.
@@ -103,19 +103,19 @@
   ({:todo ?task} entity/from ?todo))
 
 ; Mark a todo done.
-(claim (:todo/complete {:todo entity})   ; The todo.
-  {:the :app.todo/complete :cardinality :many :in :control})
+(command (:todo/complete {:todo entity})   ; The todo.
+  {:the :app.todo/complete})
 
-; No receipt is wanted, so the rule leaves the invocation out.
+; No receipt is wanted, so the rule does not bind the invocation.
 (assert (?todo :todo/status :done)
   :name :todo/mark-done
 
-  (:todo/complete {:todo ?todo}))
+  (_ :todo/complete {:todo ?todo}))
 
 ; Rename a todo.
-(claim (:todo/rename {:todo entity       ; The todo.
-                      :title text})      ; Its new title.
-  {:the :app.todo/rename :cardinality :many :in :control})
+(command (:todo/rename {:todo entity       ; The todo.
+                        :title text})      ; Its new title.
+  {:the :app.todo/rename})
 
 (assert* [(?todo :todo/title ?title)
           (?task :command/status :done)]

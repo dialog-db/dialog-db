@@ -1,8 +1,8 @@
 ; Bob's grocery list, as `guide/src/definitions.md` ("What Bob wrote")
-; writes it, a command's subject derived from what it says. Where a
-; concept's or a view's attribute comes from is not decided: `item` and
-; `row` each derive into a claim declared for it, which the chapter's
-; listing leaves out.
+; writes it, a command's entity derived from what it says. A concept's
+; or a view's attribute is a claim declared for it, or its relation
+; spelled in full in its head: `item` and `row` each derive into a claim
+; declared for it, which the chapter's listing leaves out.
 
 ; A grocery item's name.
 (claim (entity :grocery/name text)
@@ -16,10 +16,10 @@
 (claim (entity :grocery/tag text)
   {:the :demo.grocery/tag :cardinality :many})
 
-; Toggling an item. A command: its subject is derived from what it
-; says, and it wakes rules and is not kept.
-(claim (:grocery/toggle {:item entity})
-  {:the :demo.grocery/toggle :cardinality :many :in :control})
+; Toggling an item. A command: sent, its entity is derived from what
+; it says, and it wakes rules and is not kept.
+(command (:grocery/toggle {:item entity})
+  {:the :demo.grocery/toggle})
 
 ; An item of the list, as one record.
 (claim (entity :grocery/item {:name text :done boolean})
@@ -37,7 +37,7 @@
 (assert (?item :grocery/done ?flipped)
   :name :grocery/flip
 
-  (:grocery/toggle {:item ?item})
+  (_ :grocery/toggle {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped))
 

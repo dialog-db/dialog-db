@@ -392,23 +392,23 @@ pub enum Error {
     /// and its signature, and the use's terms fit neither.
     #[error("{0} fits no claim of its name: {claims}", claims = .1.join(", "))]
     Unfitting(String, Vec<String>),
-    /// A fact asserted under a subject it names, the fact given as
-    /// written, of a relation whose subject is derived from what each of
-    /// its facts says, a command: its subject is never chosen, so an
-    /// invocation cannot be made under an entity of the writer's
+    /// A handler built for a row whose entity is not the one its payload
+    /// derives, the handler given as written: a handler changed after
+    /// the rule built it is not sent under an entity of the changer's
     /// choosing.
     #[error(
-        "{0} writes under a subject it names a relation whose subject is derived from what each \
-         fact says: send it with no subject, as `(:relation value)`, and its entity is derived"
+        "{0} is a send whose entity is not the one its relation and payload derive: a send's \
+         entity is derived, `(:relation {{…}})`"
     )]
     Forged(String),
-    /// A fact written with no subject, the fact given as written, of a
-    /// relation every claim of which has one: a subject left out by
-    /// mistake does not become a derived one.
+    /// A fact written with no entity, the fact given as written: a send,
+    /// `(:relation {…})`, where a rule reads, or where a rule retracts.
+    /// A send writes; a rule receives a command as a fact of its
+    /// invocation.
     #[error(
-        "{0} has no subject, and the relation's facts are each of an entity: write its subject, \
-         `(?entity :relation value)`; only a relation claimed with no subject, `(claim \
-         (:relation type) {{…}})`, is written without one"
+        "{0} names no entity: a send, `(:relation {{…}})`, is written where a rule writes, in a \
+         handler or as data; a rule receives a command as a fact of its invocation, \
+         `(?invocation :relation {{…}})`, or `(_ :relation {{…}})`"
     )]
     Subjectless(String),
     /// Two rules say different things about a form.

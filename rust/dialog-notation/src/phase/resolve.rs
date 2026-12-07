@@ -25,41 +25,43 @@
 //!   `(option ?x)` reads a member that may be missing.
 //! - A keyed collection's entry is a relation of the collection's
 //!   domain at the key: `{:domain :app.list.item :name ?position}`.
-//! - A fact of a relation whose subject is derived, a command, is
-//!   written with no subject. Read, its subject is a hole, `:of _`, or
-//!   the variable a rule binds to work under the invocation, `(?task
-//!   :todo/create {…})`. Written, in a head or as data, it is a send: the
-//!   write, its subject a variable of its own, and in `:when` the
-//!   derivation of that entity from what the fact says
+//! - Every fact names its entity. A send, a command written as its name
+//!   and its payload, is gone by the time a form gets here: the
+//!   expansion wrote it as a fact of the invocation and the derivation
+//!   of that entity (`prelude.clj`, [`super::expand`]). A fact still
+//!   written with no entity, a send in a premise among them, is refused,
+//!   [`Error::Subjectless`].
+//! - The derivation of an invocation, `({:relation :todo/create
+//!   :payload {…}} entity/from ?invocation)`, names its relation by its
+//!   short name; it resolves to the attribute of the claim the payload
+//!   fits, and the payload is typed as the write's value is
 //!   ([`super::claim::invocation`]):
 //!
 //!   ```clj
-//!   (:todo/create {:list list:home :title "Buy milk" :position "a"})
+//!   (induce {:when   #{({:relation :todo/create :payload {:list list:home
+//!                        :title "Buy milk" :position "a"}} entity/from ?invocation[0])}
+//!            :assert #{(?invocation[0] :todo/create
+//!                        {:list list:home :title "Buy milk" :position "a"})}})
 //!   ; resolves to
 //!   (induce {:when   #{({:relation :app.todo/create :payload {:list list:home
-//!                        :title "Buy milk" :position "a"}} entity/from ?invocation)}
+//!                        :title "Buy milk" :position "a"}} entity/from ?invocation[0])}
 //!            :assert #{(:control claim/many
-//!                        {:the :app.todo/create :of ?invocation
+//!                        {:the :app.todo/create :of ?invocation[0]
 //!                         :is {:list list:home :title "Buy milk" :position "a"}})}})
 //!   ```
 //!
-//!   A write of one under a subject it names is refused,
-//!   [`Error::Forged`], and a fact of a relation whose facts each have a
-//!   subject, written with none, [`Error::Subjectless`].
 //! - A relation is named by a keyword; one named by a variable is
 //!   refused.
 //! - Formulas and constraints are kept as they are written, but for a
-//!   send an `=` constraint's value holds, a handler in markup: it is
-//!   resolved as a send in a head is, the write in its place and the
-//!   derivation of its entity in `:when` ([`sends`]):
+//!   fact an `=` constraint's value holds, a handler in markup: it is
+//!   resolved as a fact a rule writes is, in its place ([`sends`]):
 //!
 //!   ```clj
-//!   (?view = [:input {:onchange (:grocery/toggle {:item ?item})}])
+//!   (?view = [:input {:onchange (?invocation :grocery/toggle {:item ?item})}])
 //!   ; resolves to
 //!   (?view = [:input {:onchange (:control claim/many
 //!                                 {:the :demo.grocery/toggle :of ?invocation
 //!                                  :is {:item ?item}})}])
-//!   ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)
 //!   ```
 //!
 //! A refusal says the part of the form as written it is about.
@@ -71,7 +73,7 @@ use crate::compile::ENGINE_FORMULAS;
 use crate::syntax::Syntax;
 use crate::written::Segment;
 
-use super::claim::{Claim, Field, Relations, Subject, Type};
+use super::claim::{Claim, Field, Relations, Type};
 use super::core::{Core, Kind, Member};
 use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, The};
 use super::{Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed};
@@ -164,10 +166,6 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         retract: Vec::new(),
         keys: core.keys.clone(),
     };
-    let mut fresh = Fresh::of(core);
-    // The derivations of the entities of the sends a value holds, a
-    // handler in markup: premises of `:when`, after those written.
-    let mut derived = Vec::new();
     for (set, members, into) in [
         ("when", &core.when, &mut primitive.when),
         ("unless", &core.unless, &mut primitive.unless),
@@ -178,7 +176,7 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                 used.produced = (set.into(), at);
                 uses.push(used);
             }
-            let (premise, sent) = sends(premise, member, relations, &mut fresh)?;
+            let (premise, sent) = sends(premise, member, relations)?;
             if !sent.is_empty() && set == "unless" {
                 return Err((
                     member.written(&[]),
@@ -189,15 +187,13 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                     )),
                 ));
             }
-            for (mut used, derivation) in sent {
+            for mut used in sent {
                 used.produced = (set.into(), at);
                 uses.push(used);
-                derived.extend(derivation);
             }
             into.push(premise);
         }
     }
-    primitive.when.extend(derived);
     let role = match core.kind {
         Kind::Deduce => Role::Conclude,
         Kind::Induce => Role::Write,
@@ -220,111 +216,32 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
                     )),
                 ));
             }
-            let (fact, mut used, derived) = write(member, relations, role, &mut fresh)?;
+            let (fact, mut used) = fact(member, relations, role)?;
             used.produced = (set.into(), at);
             uses.push(used);
             into.push(fact);
-            // A send: its entity is derived where its premises are.
-            primitive.when.extend(derived);
         }
     }
     Ok(Resolved { primitive, uses })
 }
 
-/// The names of the variables a send's entity is derived into, each
-/// one no member of the form uses: `?invocation`, `?invocation-2`, …
-struct Fresh {
-    used: std::collections::BTreeSet<String>,
-}
-
-impl Fresh {
-    fn of(core: &Core) -> Self {
-        fn collect(tree: &Syntax, into: &mut std::collections::BTreeSet<String>) {
-            match tree {
-                Syntax::Variable(name) => {
-                    into.insert(name.clone());
-                }
-                Syntax::Application(operator, operand) => {
-                    collect(operator, into);
-                    operand.items.iter().for_each(|item| collect(item, into));
-                    operand.terms.values().for_each(|term| collect(term, into));
-                }
-                Syntax::Tuple(items) => items.iter().for_each(|item| collect(item, into)),
-                Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
-                    collect(key, into);
-                    collect(value, into);
-                }),
-                _ => {}
-            }
-        }
-        let mut used = std::collections::BTreeSet::new();
-        for member in core
-            .when
-            .iter()
-            .chain(&core.unless)
-            .chain(&core.assert)
-            .chain(&core.retract)
-        {
-            collect(&member.form, &mut used);
-        }
-        Fresh { used }
-    }
-
-    fn next(&mut self) -> Syntax {
-        let name = (1..)
-            .map(|at| match at {
-                1 => "invocation".to_string(),
-                at => format!("invocation-{at}"),
-            })
-            .find(|name| !self.used.contains(name))
-            .unwrap_or_default();
-        self.used.insert(name.clone());
-        Syntax::Variable(name)
-    }
-}
-
-/// The fact `member` writes or concludes, its use, and, where it is a
-/// send, a fact with no subject of a relation whose subject is derived,
-/// the derivation of its entity.
-fn write(
-    member: &Member,
-    relations: &Relations,
-    role: Role,
-    fresh: &mut Fresh,
-) -> Result<(Fact, Use, Option<Premise>), Refusal> {
-    let (mut fact, used, claim) = resolved(member, relations, role)?;
-    if claim.subject != Subject::Derived || fact.of != Syntax::Blank {
-        return Ok((fact, used, None));
-    }
-    let entity = fresh.next();
-    // The payload as the write holds it: a member that may be missing
-    // typed, `(option (text ?due))`, for the record it is built into.
-    let derived = super::claim::invocation(&claim.the, &fact.is, &entity);
-    fact.of = entity;
-    Ok((fact, used, Some(derived)))
-}
-
-/// A send and its use, with the derivation of its entity where it is a
-/// fact of a relation whose subject is derived.
-type Sent = (Use, Option<Premise>);
-
-/// `premise`, a premise of `:when` resolved, with each send its value
+/// `premise`, a premise of `:when` resolved, with each fact its value
 /// holds resolved: a handler in markup, `(?view = [:input {:onchange
-/// (:grocery/toggle {:item ?item})}])`, is a fact to assert when the
-/// event fires, a send inside a value (`guide/src/definitions.md`,
-/// "Resolving and inlining", E3). It resolves through its claim as a
-/// send in a head does ([`write`]): the write, its subject the entity
-/// derived, `(:control claim/many {:the :demo.grocery/toggle :of
-/// ?invocation :is {:item ?item}})`, stands where the handler was
-/// written, and the derivation of that entity is given back, for
-/// `:when`. A refusal of a handler is said at the handler as written.
-/// How a handler is kept in a stored value is [`super::handler`]'s.
+/// (?invocation :grocery/toggle {:item ?item})}])`, is a fact to
+/// assert when the event fires, a fact inside a value
+/// (`guide/src/definitions.md`, "Resolving and inlining", E3). It
+/// resolves through its claim as a fact a rule writes does: the write,
+/// `(:control claim/many {:the :demo.grocery/toggle :of ?invocation
+/// :is {:item ?item}})`, stands where the handler was written. What
+/// derives its entity, when it was written as a send, the expansion put
+/// in `:when` ([`super::expand`]). A refusal of a handler is said at the
+/// handler as written. How a handler is kept in a stored value is
+/// [`super::handler`]'s.
 fn sends(
     premise: Premise,
     member: &Member,
     relations: &Relations,
-    fresh: &mut Fresh,
-) -> Result<(Premise, Vec<Sent>), Refusal> {
+) -> Result<(Premise, Vec<Use>), Refusal> {
     let Premise::Constraint { left, name, right } = premise else {
         return Ok((premise, Vec::new()));
     };
@@ -336,7 +253,6 @@ fn sends(
             vec![Segment::Item(1)],
             vec![Syntax::Constant(Value::UnsignedInt(2u64.into()))],
             relations,
-            fresh,
             &mut sent,
         )?,
         _ => right,
@@ -346,15 +262,14 @@ fn sends(
 
 /// `value`, written at `at` inside `member` and at `inside` inside the
 /// part it produced, with each fact an attribute of it holds resolved
-/// as a send ([`sends`]).
+/// as a write ([`sends`]).
 fn within(
     value: &Syntax,
     member: &Member,
     at: Vec<Segment>,
     inside: Vec<Syntax>,
     relations: &Relations,
-    fresh: &mut Fresh,
-    sent: &mut Vec<Sent>,
+    sent: &mut Vec<Use>,
 ) -> Result<Syntax, Refusal> {
     let place = |at: usize| Syntax::Constant(Value::UnsignedInt((at as u64).into()));
     // A repeat, `(... X)`, holds markup as an element does: a handler in
@@ -375,7 +290,6 @@ fn within(
                     super::joined(&at, [Segment::Item(index)]),
                     [inside.clone(), vec![place(index)]].concat(),
                     relations,
-                    fresh,
                     sent,
                 )
             })
@@ -400,7 +314,6 @@ fn within(
                         super::joined(&at, [Segment::Item(index)]),
                         [inside.clone(), vec![place(index)]].concat(),
                         relations,
-                        fresh,
                         sent,
                     )
                 })
@@ -416,15 +329,20 @@ fn within(
                     let inside = [inside.clone(), vec![named]].concat();
                     if is_fact(entry) && matches!(Fact::read(entry), Ok(None)) {
                         let handler = Member::at(entry.clone(), member.written(&path));
-                        let (fact, mut used, derivation) =
-                            write(&handler, relations, Role::Write, fresh)?;
+                        // A handler is refused at the handler as
+                        // written: one written as a send, `(:relation
+                        // {…})`, the expansion made the fact of its
+                        // invocation, so its parts are not where the
+                        // fact has them.
+                        let (fact, mut used) = fact(&handler, relations, Role::Write)
+                            .map_err(|(_, error)| (member.written(&path), error))?;
                         used.inside = inside;
-                        sent.push((used, derivation));
+                        sent.push(used);
                         return Ok((key.clone(), fact.form()));
                     }
                     Ok((
                         key.clone(),
-                        within(entry, member, path, inside, relations, fresh, sent)?,
+                        within(entry, member, path, inside, relations, sent)?,
                     ))
                 })
                 .collect::<Result<_, Refusal>>()?,
@@ -433,34 +351,23 @@ fn within(
     })
 }
 
-/// `value`, written as part 1 of `member`, with each send an attribute
-/// of it holds resolved ([`sends`]), and the derivations of their
-/// entities: markup a query binds, `(?view :html/render [:button
-/// {:onclick (:todo/complete {:todo ?todo})}])`.
+/// `value`, written as part 1 of `member`, with each fact an attribute
+/// of it holds resolved as a write ([`sends`]): markup a query binds,
+/// `(?view :html/render [:button {:onclick (?invocation
+/// :todo/complete {:todo ?todo})}])`.
 pub(crate) fn markup(
     value: &Syntax,
     member: &Member,
     relations: &Relations,
-) -> Result<(Syntax, Vec<Premise>), Refusal> {
-    let mut core = Core::new(Kind::Deduce);
-    core.when.push(member.clone());
-    let mut fresh = Fresh::of(&core);
-    let mut sent = Vec::new();
-    let value = within(
+) -> Result<Syntax, Refusal> {
+    within(
         value,
         member,
         vec![Segment::Item(1)],
         Vec::new(),
         relations,
-        &mut fresh,
-        &mut sent,
-    )?;
-    Ok((
-        value,
-        sent.into_iter()
-            .filter_map(|(_, derivation)| derivation)
-            .collect(),
-    ))
+        &mut Vec::new(),
+    )
 }
 
 /// The primitive fact `member` already is, where it is one.
@@ -484,7 +391,7 @@ pub(crate) fn premise(
     if typed(&member.form).is_some() || formula_parts(&member.form).is_some() {
         let premise = Premise::read(&member.form).map_err(|error| (member.written(&[]), error))?;
         formula(&premise).map_err(|error| (member.written(&[]), error))?;
-        return Ok((premise, None));
+        return derivation(premise, member, relations);
     }
     Err((
         member.written(&[]),
@@ -494,6 +401,69 @@ pub(crate) fn premise(
             member.form
         )),
     ))
+}
+
+/// `premise` with the relation the derivation of an invocation names,
+/// `({:relation :todo/create :payload {…}} entity/from ?invocation)`,
+/// resolved: its short name the attribute of the claim the payload fits,
+/// and the payload typed as a write of that claim holds it
+/// ([`super::claim::invocation`]), with the use of the relation. A
+/// relation already written as an attribute, `:app.todo/create`, is
+/// kept as it is.
+fn derivation(
+    premise: Premise,
+    member: &Member,
+    relations: &Relations,
+) -> Result<(Premise, Option<Use>), Refusal> {
+    let Premise::Formula {
+        input: Syntax::Map(entries),
+        name,
+        output,
+    } = &premise
+    else {
+        return Ok((premise, None));
+    };
+    if name != "entity/from" {
+        return Ok((premise, None));
+    }
+    let get = |wanted: &str| {
+        entries
+            .iter()
+            .position(|(key, _)| super::member(key) == Some(wanted))
+    };
+    let (Some(relation_at), Some(payload_at)) = (get("relation"), get("payload")) else {
+        return Ok((premise, None));
+    };
+    let Some(short) = entries[relation_at]
+        .1
+        .as_label()
+        .filter(|label| relations.query(label).is_none())
+    else {
+        return Ok((premise, None));
+    };
+    let attribute = short
+        .split_once('/')
+        .is_some_and(|(domain, _)| domain.contains('.'));
+    if attribute && relations.claims(short).is_empty() {
+        return Ok((premise, None));
+    }
+    let payload = &entries[payload_at].1;
+    let claim = relations
+        .fitting(short, output, payload)
+        .map_err(|(_, error)| (member.written(&[]), error))?;
+    let used = Use {
+        name: keyword(short),
+        refers: vec![claim.refers()],
+        produced: (String::new(), 0),
+        inside: Vec::new(),
+        args: None,
+    };
+    let derived = super::claim::invocation(
+        &claim.the,
+        &annotate(payload, &claim.value, Role::Write),
+        output,
+    );
+    Ok((derived, Some(used)))
 }
 
 /// Whether the formula or constraint `premise` names one there is.
@@ -537,9 +507,9 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
 }
 
 /// The fact `member`, a fact of one relation in short names, resolves
-/// to as `role`, and its use. A fact written with no subject has the
-/// subject `_`: a read of any invocation, or, written, the entity
-/// [`write`] derives.
+/// to as `role`, and its use. A fact written with no entity is a send
+/// the expansion left where a rule reads, and is refused
+/// ([`Error::Subjectless`]).
 pub(crate) fn fact(
     member: &Member,
     relations: &Relations,
@@ -562,16 +532,16 @@ fn resolved(
         ));
     };
     let value = &value;
-    // Where the relation and the value are written: a fact with no
-    // subject is its relation applied to its value, or to the fields of
-    // its record.
-    let (relation_at, value_at) = match (subject, form.operand()) {
-        (Some(_), _) => (vec![Segment::Item(0)], vec![Segment::Item(1)]),
-        (None, Some(operand)) if operand.terms.is_empty() => {
-            (vec![Segment::Operator], vec![Segment::Item(0)])
-        }
-        (None, _) => (vec![Segment::Operator], Vec::new()),
+    // Every fact names its entity: a send was written as a fact of its
+    // invocation where it was expanded, and one left with none, a send
+    // in a premise among them, is no fact.
+    let Some(subject) = subject else {
+        return Err((
+            member.written(&[Segment::Operator]),
+            Error::Subjectless(form.to_string()),
+        ));
     };
+    let (relation_at, value_at) = (vec![Segment::Item(0)], vec![Segment::Item(1)]);
     if let Syntax::Variable(name) = relation {
         return Err((
             member.written(&relation_at),
@@ -606,12 +576,11 @@ fn resolved(
         ));
     }
     let claim = relations
-        .fitting(name, subject, value, role != Role::Read)
+        .fitting(name, subject, value)
         .map_err(|(part, error)| {
-            let inside = match (part, subject) {
-                (Some(0), Some(_)) => vec![Segment::Operator],
-                (Some(_), _) => value_at.clone(),
-                _ => relation_at.clone(),
+            let inside = match part {
+                Some(_) => value_at.clone(),
+                None => relation_at.clone(),
             };
             (member.written(&inside), error)
         })?;
@@ -682,7 +651,7 @@ fn resolved(
         layer,
         selector: claim.selector(),
         the,
-        of: subject.cloned().unwrap_or(Syntax::Blank),
+        of: subject.clone(),
         is,
         deduced: None,
     };

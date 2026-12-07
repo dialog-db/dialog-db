@@ -143,6 +143,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         [
             "{:name :grocery/item :refers claim:‹› :produced [:when 0]}",
             "{:name :grocery/toggle :refers claim:‹› :produced [:when 1 2 1 1 :onchange]}",
+            "{:name :grocery/toggle :refers claim:‹› :produced [:when 2]}",
             "{:name :grocery/row :refers claim:‹› :produced [:assert 0]}",
         ]
     );
@@ -182,7 +183,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 fn it_compiles_the_primitive_row_view_to_the_rule_of_the_written_one() -> Result<()> {
     let claims: String = phase::read(GROCERY)?
         .iter()
-        .filter(|form| form.applies() == Some("claim"))
+        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
@@ -281,7 +282,15 @@ async fn it_reads_the_row_view_and_toggles_an_item_through_its_handler() -> Resu
         &relations(GROCERY)?,
     )
     .map_err(|(_, error)| error)?;
-    assert_eq!(written.primitive.form(), send.form());
+    // The rule that sends names its variable apart, `?invocation[0]`.
+    assert_eq!(
+        written
+            .primitive
+            .form()
+            .to_string()
+            .replace("?invocation[0]", "?invocation"),
+        send.form().to_string()
+    );
 
     let (_, said) = notebook.submit(&send.form().to_string()).await?;
     assert!(said.is_empty(), "{said:?}");
@@ -455,7 +464,7 @@ fn it_refuses_a_handler_whose_entity_its_payload_does_not_derive() -> Result<()>
 #[dialog_common::test]
 fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<()> {
     let renamed = GROCERY.replace(":grocery/toggle", ":grocery/check");
-    assert!(renamed.contains("(claim (:grocery/check {:item entity})"));
+    assert!(renamed.contains("(command (:grocery/check {:item entity})"));
     assert!(renamed.contains(":onchange (:grocery/check {:item ?item})"));
     let resolve = |text: &str| -> Result<phase::Resolved> {
         let core = phase::expand(&form(text, "view")?)
@@ -511,8 +520,9 @@ fn it_expands_and_resolves_a_view_that_repeats_and_refuses_to_store_it() -> Resu
         core_form(
             r#"(deduce
                  {:when   #{(?item :grocery/name ?name)
-                            (?view = [:ul (... [:li [:button {:onclick (:grocery/toggle {:item ?item})}]
-                                                    ?name])])}
+                            (?view = [:ul (... [:li [:button {:onclick (?invocation :grocery/toggle {:item ?item})}]
+                                                    ?name])])
+                            ({:relation :grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
                   :assert #{(?item :grocery/listing {:html ?view})}
                   :name   :grocery/listing})"#
         )
@@ -578,7 +588,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
     );
     let claims: String = phase::read(&format!("{GROCERY}\n{MORE}"))?
         .iter()
-        .filter(|form| form.applies() == Some("claim"))
+        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
@@ -607,9 +617,9 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
 }
 
 /// A handler is a send like any other: one of a relation no claim
-/// declares, and one under a subject the command derives, are refused at
-/// the handler as written; a view of a short name no claim declares is
-/// refused naming it.
+/// declares is refused at the handler as written, and one that names the
+/// entity it writes is a write like any; a view of a short name no claim
+/// declares is refused naming it.
 #[dialog_common::test]
 fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     let view = |handler: &str| {
@@ -640,10 +650,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
         "{refused:?}"
     );
     let refused = refusals(&view("(?item :grocery/toggle {:item ?item})"))?;
-    assert!(
-        matches!(refused.as_slice(), [(path, Error::Forged(_))] if path.starts_with(&at(forms))),
-        "{refused:?}"
-    );
+    assert!(refused.is_empty(), "{refused:?}");
     let refused = refusals(
         "(view (?item :grocery/line {:html ?view})
            (?item :grocery/name ?name)

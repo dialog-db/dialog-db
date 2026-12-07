@@ -10,6 +10,7 @@
 //!
 //! | written | expands to | rule |
 //! |---|---|---|
+//! | `(command (:todo/create {field type…}) {:the attribute})` | `(claim (entity :todo/create {…}) {:the attribute :cardinality :many :in :control})` | `command` |
 //! | a fact on its own, `(item:1 :grocery/done false)` | `(assert fact)` | `fact` |
 //! | `(assert head attribute… premise…)` | `(induce {:when #{premise…} :assert #{head} attribute…})` | `assert` |
 //! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head} …})` | `retract` |
@@ -18,6 +19,7 @@
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
 //! | `(view head attribute… premise…)` | the same as `concept`, the markup an `=` constraint | `view` |
 //! | `(rule fact premise…)`, `(rule (assert fact) …)`, `(rule (retract fact) …)` | `(deduce …)`, `(induce …)` | `rule` |
+//! | a send, `(:todo/create {…})`, among the heads | the fact of its invocation, `(?invocation :todo/create {…})`, and `({:relation :todo/create :payload {…}} entity/from ?invocation)` among the premises | `send` |
 //! | `(unless premise…)` among the premises | the premises in `:unless` | `unless` |
 //! | `(?a != ?b)` among the premises | `(?a = ?b)` in `:unless`: the engine has no "not equal" | `unequal` |
 //!
@@ -65,6 +67,18 @@
 //!    order the template writes them and the attributes in the order
 //!    written. This is printing, not rewriting: the core form read back
 //!    is the one the template filled.
+//! 4. **A send held in a value, a handler in markup**, `(?view = [:input
+//!    {:onchange (:grocery/toggle {:item ?item})}])`, is written as the
+//!    fact of its invocation, and the derivation of that entity is put
+//!    among the premises ([`sends`]), as the prelude's `send` rule does
+//!    for a send a rule concludes. A rule about syntax applies to a whole
+//!    form, and its pattern takes the members of a core form's sets, so
+//!    no rule reaches a part inside a member's value. A query's markup,
+//!    which no rule expands, is lowered by the same function
+//!    ([`super::ask`]). Pinned by
+//!    `it_receives_one_invocation_from_data_a_rule_and_a_handler`
+//!    (`tests/commands.rs`): the handler, the send a rule concludes and
+//!    the send as data derive one entity.
 //!
 //! Nothing of what each written form means is here: take the prelude's
 //! rule for a word away and that word expands to nothing
@@ -768,6 +782,7 @@ impl Rules {
             return Ok(None);
         };
         locate(&mut core, form, &read);
+        handlers(&mut core);
         Ok(Some((core, claim)))
     }
 
@@ -781,6 +796,138 @@ impl Rules {
     /// `concept` or a `view` that writes its relation in full.
     pub fn declared(&self, form: &Syntax) -> Result<Option<Syntax>, Refusal> {
         Ok(self.expanded(form)?.and_then(|(_, claim)| claim))
+    }
+}
+
+/// `core` with each send a value of its `:when` holds, a handler in
+/// markup an `=` constraint binds, written as the fact of its
+/// invocation, and the derivation of that entity among the premises
+/// after it ([`sends`]).
+fn handlers(core: &mut Core) {
+    let mut names = Invocations::of(&core.form());
+    let mut derived = Vec::new();
+    for member in &mut core.when {
+        let Some((left, "=", right)) = super::formula_parts(&member.form) else {
+            continue;
+        };
+        let mut derivations = Vec::new();
+        let right = sends(right, &mut names, &mut derivations);
+        if derivations.is_empty() {
+            continue;
+        }
+        member.form = super::apply_parts(left.clone(), "=", right);
+        derived.extend(derivations.into_iter().map(|derivation| Member {
+            form: derivation,
+            at: member.at.clone(),
+            pair: None,
+            made: true,
+        }));
+    }
+    core.when.extend(derived);
+}
+
+/// `value` with each send an attribute of it holds, `(:grocery/toggle
+/// {:item ?item})`, written as the fact of its invocation,
+/// `(?invocation :grocery/toggle {:item ?item})`, and the derivation of
+/// that entity, `({:relation :grocery/toggle :payload {:item ?item}}
+/// entity/from ?invocation)`, put in `derivations`, each entity named by
+/// `names`. What is held in a list, a map or a repeat, `(... X)`, is
+/// looked through.
+pub(crate) fn sends(
+    value: &Syntax,
+    names: &mut Invocations,
+    derivations: &mut Vec<Syntax>,
+) -> Syntax {
+    let mut each = |item: &Syntax| sends(item, names, derivations);
+    match value {
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(&mut each).collect()),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, entry)| (key.clone(), sent(entry, names, derivations)))
+                .collect(),
+        ),
+        Syntax::Application(operator, operand)
+            if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
+                && operand.terms.is_empty() =>
+        {
+            Syntax::Application(
+                operator.clone(),
+                crate::syntax::Parameters {
+                    items: operand.items.iter().map(each).collect(),
+                    terms: Default::default(),
+                },
+            )
+        }
+        other => other.clone(),
+    }
+}
+
+/// `entry`, an attribute's value in markup: a send written as the fact
+/// of its invocation ([`sends`]), or what it holds looked through.
+fn sent(entry: &Syntax, names: &mut Invocations, derivations: &mut Vec<Syntax>) -> Syntax {
+    // The reader reads a record of field names applied as the call of
+    // its fields; the payload is the record.
+    let (Syntax::Application(relation, operand), Some(payload)) =
+        (entry, super::subjectless_value(entry))
+    else {
+        return sends(entry, names, derivations);
+    };
+    // A send's payload is a record, or a variable bound to one, as the
+    // prelude's `send` says.
+    let record = operand.items.is_empty() && !operand.terms.is_empty();
+    let bound =
+        matches!(operand.items.as_slice(), [Syntax::Variable(_)]) && operand.terms.is_empty();
+    if !record && !bound {
+        return sends(entry, names, derivations);
+    }
+    let payload = &payload;
+    let invocation = names.next();
+    derivations.push(super::apply_parts(
+        Syntax::Map(vec![
+            (Syntax::Reference("relation".into()), (**relation).clone()),
+            (Syntax::Reference("payload".into()), payload.clone()),
+        ]),
+        "entity/from",
+        invocation.clone(),
+    ));
+    Syntax::Application(
+        Box::new(invocation),
+        crate::syntax::Parameters {
+            items: vec![(**relation).clone(), payload.clone()],
+            terms: Default::default(),
+        },
+    )
+}
+
+/// The names the entities of a form's handlers are derived into:
+/// `?invocation`, `?invocation-2`, …, each one no variable of the form
+/// has. A handler is kept in a stored value with its entity's variable
+/// ([`super::handler`]), so it is a name that reads back.
+pub(crate) struct Invocations {
+    used: std::collections::BTreeSet<String>,
+}
+
+impl Invocations {
+    /// The names no variable of `form` has.
+    pub(crate) fn of(form: &Syntax) -> Self {
+        let mut names = Vec::new();
+        form.variables(&mut names);
+        Invocations {
+            used: names.into_iter().collect(),
+        }
+    }
+
+    fn next(&mut self) -> Syntax {
+        let name = (1..)
+            .map(|at| match at {
+                1 => "invocation".to_string(),
+                at => format!("invocation-{at}"),
+            })
+            .find(|name| !self.used.contains(name))
+            .unwrap_or_default();
+        self.used.insert(name.clone());
+        Syntax::Variable(name)
     }
 }
 

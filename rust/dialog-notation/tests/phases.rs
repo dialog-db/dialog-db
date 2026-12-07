@@ -71,7 +71,7 @@ fn it_reads_the_comment_above_a_form_as_its_description() -> Result<()> {
         one(r#"(assert (?item :grocery/done ?flipped)
                  :description "Toggling an item flips whether it is done."
                  :name :grocery/flip
-                 (:grocery/toggle {:item ?item})
+                 (_ :grocery/toggle {:item ?item})
                  (?item :grocery/item {:done ?done})
                  (?done boolean/not ?flipped))"#)
     );
@@ -94,7 +94,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
         step.form,
         core_form(
             r#"(induce
-                 {:when        #{(:grocery/toggle {:item ?item})
+                 {:when        #{(_ :grocery/toggle {:item ?item})
                                  (?item :grocery/item {:done ?done})
                                  (?done boolean/not ?flipped)}
                   :assert      #{(?item :grocery/done ?flipped)}
@@ -227,6 +227,16 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
                 vec![],
                 "(induce {:assert #{(:grocery/toggle {:item item:1})}})"
             ),
+            // A variable a rule makes is named apart, `?invocation[0]`,
+            // which is printed and not written.
+            (
+                "send".to_string(),
+                vec![],
+                "(induce {:when #{({:relation :grocery/toggle :payload {:item item:1}} \
+                 entity/from ?invocation[0])} :assert #{(?invocation[0] :grocery/toggle \
+                 {:item item:1})}})"
+                    .to_string()
+            ),
         ]
     );
     assert_eq!(
@@ -235,7 +245,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
             "assert",
             vec![],
             r#"(induce
-                 {:when        #{(:grocery/toggle {:item ?item})
+                 {:when        #{(_ :grocery/toggle {:item ?item})
                                  (?item :grocery/item {:done ?done})
                                  (?done boolean/not ?flipped)}
                   :assert      #{(?item :grocery/done ?flipped)}
@@ -318,9 +328,9 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
     assert_eq!(
         names,
         [
-            "fact", "assert", "retract", "assert*", "assert*", "retract*", "retract*", "deduce",
-            "deduce*", "deduce*", "concept", "concept", "concept", "view", "view", "view", "the",
-            "rule", "rule", "rule", "unless", "unequal",
+            "command", "command", "fact", "assert", "retract", "assert*", "assert*", "retract*",
+            "retract*", "deduce", "deduce*", "deduce*", "concept", "concept", "concept", "view",
+            "view", "view", "the", "rule", "rule", "rule", "send", "send", "unless", "unequal",
         ]
     );
 }
@@ -440,7 +450,7 @@ fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> 
 async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
     const TOGGLE: &str = r#"(deduce {:when   #{(expand (toggle ?flag ?command))}
          :assert #{(syntax (assert (?item ?flag ?flipped)
-                             (?command {:item ?item})
+                             (_ ?command {:item ?item})
                              (?item ?flag ?was)
                              (?was boolean/not ?flipped)))}
          :name   :grocery/toggle})"#;
@@ -457,13 +467,13 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
             (
                 "grocery/toggle",
                 vec![],
-                "(assert (?item[0] :grocery/done ?flipped[0]) (:grocery/toggle item: ?item[0]) \
+                "(assert (?item[0] :grocery/done ?flipped[0]) (_ :grocery/toggle {:item ?item[0]}) \
                  (?item[0] :grocery/done ?was[0]) (?was[0] boolean/not ?flipped[0]))"
             ),
             (
                 "assert",
                 vec![],
-                "(induce {:when #{(:grocery/toggle item: ?item[0]) (?item[0] :grocery/done \
+                "(induce {:when #{(_ :grocery/toggle {:item ?item[0]}) (?item[0] :grocery/done \
                  ?was[0]) (?was[0] boolean/not ?flipped[0])} :assert #{(?item[0] :grocery/done \
                  ?flipped[0])}})"
             ),
@@ -482,7 +492,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
     // its use is a rule like any.
     let claims: String = forms(GROCERY)?
         .iter()
-        .filter(|form| form.applies() == Some("claim"))
+        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
@@ -599,7 +609,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() -> Result<()> {
     let claims: String = forms(GROCERY)?
         .iter()
-        .filter(|form| form.applies() == Some("claim"))
+        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
@@ -655,12 +665,12 @@ fn it_gives_the_name_after_a_head_from_the_compile_step() -> Result<()> {
     };
     let flip = compile(
         "(assert (?item :grocery/done ?flipped) :name :grocery/flip
-           (:grocery/toggle {:item ?item})
+           (_ :grocery/toggle {:item ?item})
            (?item :grocery/done ?done) (?done boolean/not ?flipped))",
     )?;
     let invert = compile(
         "(assert (?item :grocery/done ?flipped) :name :grocery/invert
-           (:grocery/toggle {:item ?item})
+           (_ :grocery/toggle {:item ?item})
            (?item :grocery/done ?done) (?done boolean/not ?flipped))",
     )?;
     assert_eq!(flip.name, Some(one(":grocery/flip")));
@@ -875,8 +885,8 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim (:todo/create {:title text :due (option text)})
-                 {:the :app.todo/create :cardinality :many :in :control})
+            r#"(command (:todo/create {:title text :due (option text)})
+                 {:the :app.todo/create})
                (claim (entity :todo/title text) {:the :app.todo/title :cardinality :one})
                (claim (entity :todo/due text) {:the :app.todo/due :cardinality :one})
                (claim (entity :todo/card {:title text :due (option text)})
@@ -884,7 +894,7 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
 
                (assert* [(?todo :todo/title ?title :todo/due (option ?due))
                          (?todo :todo/card {:title ?title :due (option ?due)})]
-                 (:todo/create {:title ?title :due (option ?due)})
+                 (_ :todo/create {:title ?title :due (option ?due)})
                  ({:title ?title} entity/from ?todo))"#,
         )
         .await?;
@@ -967,7 +977,7 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
 fn refusals(text: &str) -> Result<Vec<Error>> {
     let claims: String = forms(GROCERY)?
         .iter()
-        .filter(|form| form.applies() == Some("claim"))
+        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");

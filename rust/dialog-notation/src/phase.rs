@@ -57,7 +57,7 @@ pub mod resolve;
 pub(crate) mod ask;
 pub(crate) mod document;
 
-pub use self::claim::{Claim, Relations, Subject, Type, invocation};
+pub use self::claim::{Claim, Relations, Type, invocation};
 pub use self::compile::{Compiled, compile};
 pub use self::core::{Core, Kind, Member};
 pub use self::document::declare;
@@ -84,9 +84,11 @@ pub fn is_type_word(word: &str) -> bool {
 /// an application whose operator is a subject, a variable, `_` or an
 /// entity, and whose first part is a relation. A variable in the first
 /// part is a relation only where the subject is an entity: a pattern of
-/// a rule about syntax, `(?name ?this … ?fields)`, is no fact. A fact of
-/// a relation whose subject is derived is written with none,
-/// `(:todo/create {…})` ([`subjectless`]).
+/// a rule about syntax, `(?name ?this … ?fields)`, is no fact. A send,
+/// a relation and its payload written with no entity,
+/// `(:todo/create {…})`, is a fact too ([`subjectless`]): the `fact` rule
+/// asserts it, and the `send` rule writes it as the fact of its
+/// invocation.
 pub(crate) fn is_fact(tree: &Syntax) -> bool {
     if subjectless(tree) {
         return true;
@@ -113,8 +115,9 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 
 /// Whether `tree` is a fact written with no subject, `(:todo/create
 /// {:title "Buy milk"})`: a relation, a keyword of a domain and a name,
-/// and its value alone. Its subject is derived from what it says
-/// ([`claim::Subject::Derived`]). A keyword with no `/`, `(:text ?n)`,
+/// and its value alone: a send, whose entity, the invocation, the
+/// expansion derives from the relation and the payload (`prelude.clj`,
+/// `send`). A keyword with no `/`, `(:text ?n)`,
 /// is a wrapper of the older spelling, no relation.
 ///
 /// The reader gives a call written as one record of field names as the
@@ -279,6 +282,17 @@ pub(crate) fn apply(name: &str, items: Vec<Syntax>) -> Syntax {
         Box::new(Syntax::Reference(name.to_string())),
         Parameters {
             items,
+            terms: Default::default(),
+        },
+    )
+}
+
+/// `(input name output)`: a formula or a constraint.
+pub(crate) fn apply_parts(input: Syntax, name: &str, output: Syntax) -> Syntax {
+    Syntax::Application(
+        Box::new(input),
+        Parameters {
+            items: vec![Syntax::Reference(name.to_string()), output],
             terms: Default::default(),
         },
     )

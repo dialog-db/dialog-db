@@ -32,10 +32,10 @@ const CLAIMS: &str = r#"
   {:the :demo.list/title :cardinality :many})
 (claim (entity :list/slot {text entity})
   {:the :demo.list/slot :cardinality :one})
-(claim (:grocery/add {:list entity :title text})
-  {:the :demo.grocery/add :cardinality :many :in :control})
-(claim (:grocery/toggle {:item entity})
-  {:the :demo.grocery/toggle :cardinality :many :in :control})
+(command (:grocery/add {:list entity :title text})
+  {:the :demo.grocery/add})
+(command (:grocery/toggle {:item entity})
+  {:the :demo.grocery/toggle})
 "#;
 
 /// The refusals `text`, after `CLAIMS`, meets.
@@ -69,7 +69,7 @@ async fn it_keeps_the_record_of_each_command_whole() -> Result<()> {
     notebook
         .submit(
             "(assert (?list :list/title ?title)
-               (:grocery/add {:list ?list :title ?title}))",
+               (_ :grocery/add {:list ?list :title ?title}))",
         )
         .await?;
     notebook
@@ -119,11 +119,11 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
             r#"(assert* [(?item :grocery/name ?title :grocery/done false)
                          (?list :list/title ?title)]
                  :name :grocery/add
-                 (:grocery/add {:list ?list :title ?title})
+                 (_ :grocery/add {:list ?list :title ?title})
                  ({:list ?list :title ?title} entity/from ?item))
                (retract* [(?item :grocery/done false)
                           (?item :grocery/note "new")]
-                 (:grocery/toggle {:item ?item}))
+                 (_ :grocery/toggle {:item ?item}))
                (retract (?list :list/title ?title)
                  (?list :list/title ?title)
                  (?item :grocery/name ?title :grocery/done true))"#,
@@ -217,11 +217,11 @@ fn compiled(text: &str) -> Result<(Vec<String>, usize)> {
 /// yet (`tests/phases.rs`).
 #[dialog_common::test]
 fn it_keeps_the_attributes_after_a_head_out_of_the_rule() -> Result<()> {
-    let bare = "(assert (?l :list/title ?t) (:grocery/add {:list ?l :title ?t}))";
+    let bare = "(assert (?l :list/title ?t) (_ :grocery/add {:list ?l :title ?t}))";
     let commented = "; Adds a title.
-(assert (?l :list/title ?t) (:grocery/add {:list ?l :title ?t}))";
+(assert (?l :list/title ?t) (_ :grocery/add {:list ?l :title ?t}))";
     let attributed = "(assert (?l :list/title ?t) :name :list/add :description \"Adds a title.\"
-       (:grocery/add {:list ?l :title ?t}))";
+       (_ :grocery/add {:list ?l :title ?t}))";
     let (rules, facts) = compiled(bare)?;
     assert_eq!(rules.len(), 1, "{rules:?}");
     assert_eq!(facts, 0);
@@ -243,7 +243,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
                (assert (item:2 :grocery/name "eggs" :grocery/done true :grocery/count 12))
                (assert (?item :grocery/done ?flipped)
                  :name :grocery/toggle
-                 (:grocery/toggle {:item ?item})
+                 (_ :grocery/toggle {:item ?item})
                  (?item :grocery/done ?done)
                  (?done boolean/not ?flipped))"#,
         )
@@ -416,7 +416,7 @@ async fn it_keeps_a_keyed_collection_an_entry_a_key() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_relation_named_by_a_variable() -> Result<()> {
     for text in [
-        "(assert (?t :grocery/note \"invoked\") (:invoke! ?command ?payload))",
+        "(assert (?t :grocery/note \"invoked\") (:inbox ?command ?payload))",
         "(assert (?l :list/title \"done\") (item:1 ?relation ?value))",
     ] {
         let refused = refusals(text)?;
