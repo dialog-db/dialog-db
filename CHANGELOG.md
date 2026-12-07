@@ -14,6 +14,41 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule derives an entity from a record with `entity/from`
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+
+A formula, `entity/from`, gives the entity a record names: `{"assert":
+"entity/from", "where": {"of": <record>, "is": ?entity}}`. The record
+is a map whose keys are text, usually a map pattern the rule builds
+from what it bound, `{"relation": "demo/toggle", "payload": {"item":
+?item}}`. The entity is derived from the text `entity.from` with the
+record's keys, sorted and joined by a space, and then with each value
+in the order of its key (`dialog_query::formula::entity::record`), so
+one record names one entity on every replica, whatever order its
+entries were written in.
+
+What this changes for you:
+
+- New: `entity/from` (`dialog_query::formula::entity::FromRecord`, also
+  `formula::EntityFromFormula`), with `entity::record` and
+  `entity::derive`. It gives no row for an `of` that is not a map, is
+  empty, or has a key that is not text.
+- A rule that names an entity it did not read (a command's invocation,
+  a record it creates) can state it as one premise instead of a chain
+  of derivations.
+
+Why: the notation derives a command's invocation entity from its
+relation and payload. A stored rule has to say that derivation as a
+premise the engine runs, so that a rule reads back as the form it was
+compiled from.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten: no rule stored before uses `entity/from`.
+  A rule body that does names a formula the previous release does not
+  know, which it refuses, so such a rule is inert there.
+
 ### A read sees written and deduced facts alike, and a deduced fact has a layer
 
 [#981](https://github.com/dialog-db/dialog-db/pull/981), absorbing

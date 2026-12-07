@@ -140,6 +140,9 @@ mod succession_tests;
 #[cfg(test)]
 mod pick_order_tests;
 
+/// `entity/from` in a rule, pinned as tests.
+#[cfg(test)]
+mod entity_from_tests;
 /// Arithmetic over numbers of different types, pinned as tests.
 #[cfg(test)]
 mod mixed_arithmetic_tests;
