@@ -24,13 +24,20 @@ use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
-use crate::source::SelectRules;
+use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
 use dialog_capability::Provider;
 
 /// The parameter the attribute concept a read reads through binds a
 /// variable layer under.
 const LAYER: &str = "~in";
+
+/// The variables a query of an attribute binds the entity and the value
+/// of each row under when it leaves them blank, so a claim a row of the
+/// relation's candidates answers can be spelled from its bindings. No
+/// premise can spell them: a variable's name begins with a letter.
+const OF: &str = "~of";
+const IS: &str = "~is";
 
 /// Type-erased attribute query that dispatches between cardinality variants.
 ///
@@ -274,20 +281,40 @@ impl DynamicAttributeQuery {
     /// Evaluate: the facts written under the relation and the facts
     /// rules deduce into it, alike.
     ///
-    /// A read of a named relation asks the environment for the rules
-    /// deducing into it, as a concept read of the relation does, once per
-    /// evaluation. While none does, it is the scan of the written facts,
-    /// which each cardinality variant boxes where it builds it. When some
-    /// rule does, it reads the relation's candidates as the relation's
-    /// attribute concept gathers them, written and deduced, so an
-    /// attribute premise and a concept premise over one relation give
-    /// the same rows ([`ConceptQuery::read_relation`]). A read of written
-    /// facts alone (`deduced: false`), and a read whose relation is a
-    /// variable, are the scan.
+    /// A read of a named relation first asks the environment whether
+    /// any rule derives the relation ([`DerivesRelation`]), which it
+    /// answers from the relations its rule set derives, kept beside that
+    /// set, without reading storage. While none does, the read is the
+    /// scan of the written facts, which each cardinality variant boxes
+    /// where it builds it, and asks for no rules. When one may, it asks
+    /// for the rules deducing into the relation, as a concept read of
+    /// the relation does, and reads the relation's candidates as the
+    /// relation's attribute concept gathers them, written and deduced,
+    /// so an attribute premise and a concept premise over one relation
+    /// give the same rows ([`ConceptQuery::read_relation`]). A read of
+    /// written facts alone (`deduced: false`), and a read whose relation
+    /// is a variable, are the scan.
     pub fn evaluate<'a, Env, M: Selection + 'a>(
         self,
         env: &'a Env,
         selection: M,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        self.read(env, selection, false)
+    }
+
+    /// [`evaluate`](Self::evaluate), naming the entity and the value
+    /// when they are blank and the relation's candidates answer
+    /// (`name_blanks`): what a query of the attribute does, which spells
+    /// each row's claim from its bindings. A premise reads with its
+    /// blanks as they are: a name would join premises that share it.
+    fn read<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        name_blanks: bool,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -297,19 +324,79 @@ impl DynamicAttributeQuery {
         if self.written_only() {
             return self.scan(env, selection);
         }
-        let Some((read, ranking)) = self.relation_read() else {
+        let Term::Constant(Value::Symbol(relation)) = self.the() else {
             return self.scan(env, selection);
         };
+        let relation = relation.clone();
         Box::pin(try_stream! {
-            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
-            let rows = if rules.installed().is_empty() {
-                self.scan(env, selection)
+            let rows = if Provider::<DerivesRelation>::execute(env, relation).await? {
+                let read = if name_blanks { self.with_blanks_named() } else { self };
+                read.derived(env, selection).await?
             } else {
-                read.read_relation(rules, ranking, selection, env)
+                self.scan(env, selection)
             };
             for await row in rows {
                 yield row?;
             }
+        })
+    }
+
+    /// This read with a blank entity bound under [`OF`] and a blank
+    /// value under [`IS`], each as the blank was typed.
+    fn with_blanks_named(self) -> Self {
+        if !self.of().is_blank() && !self.is().is_blank() {
+            return self;
+        }
+        let of = match self.of() {
+            Term::Variable {
+                name: None,
+                descriptor,
+            } => Term::Variable {
+                name: Some(OF.into()),
+                descriptor: descriptor.clone(),
+            },
+            of => of.clone(),
+        };
+        let is = match self.is() {
+            Term::Variable {
+                name: None,
+                descriptor,
+            } => Term::Variable {
+                name: Some(IS.into()),
+                descriptor: descriptor.clone(),
+            },
+            is => is.clone(),
+        };
+        DynamicAttributeQuery::new(
+            self.the().clone(),
+            of,
+            is,
+            self.cause().clone(),
+            Some(self.cardinality()),
+        )
+        .with_layer(self.layer().clone())
+        .with_deduced(self.deduced().clone())
+    }
+
+    /// The read of a relation some rule may derive: the relation's
+    /// candidates as its attribute concept gathers them, written and
+    /// deduced, or the scan when the rules found for it are none.
+    async fn derived<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+    ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some((read, ranking)) = self.relation_read() else {
+            return Ok(self.scan(env, selection));
+        };
+        let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+        Ok(if rules.installed().is_empty() {
+            self.scan(env, selection)
+        } else {
+            read.read_relation(rules, ranking, selection, env)
         })
     }
 
@@ -394,17 +481,26 @@ impl DynamicAttributeQuery {
         let the = Relation::try_from(the.clone()).map_err(|_| {
             EvaluationError::Store("an attribute read names no relation".to_string())
         })?;
-        let of = Entity::try_from(input.lookup(&Term::<Any>::from(self.of()))?.content()?)?;
-        let is = input.lookup(self.is())?.content()?;
+        // A blank entity or value was read under the name a query of
+        // the attribute gives it (see `with_blanks_named`).
+        let of = match self.of() {
+            of if of.is_blank() => Term::<Any>::var(OF),
+            of => Term::<Any>::from(of),
+        };
+        let is = match self.is() {
+            is if is.is_blank() => Term::<Any>::var(IS),
+            is => is.clone(),
+        };
         let cause = match self.cause().name() {
             Some(_) => Cause::try_from(input.lookup(&Term::<Any>::from(self.cause()))?.content()?)?,
-            None => self
-                .is()
+            None => is
                 .name()
                 .and_then(|name| input.standing_of(name))
                 .map(|standing| standing.cause)
                 .unwrap_or(Cause([0; 32])),
         };
+        let of = Entity::try_from(input.lookup(&of)?.content()?)?;
+        let is = input.lookup(&is)?.content()?;
         Ok(Claim { the, of, is, cause })
     }
 
@@ -430,6 +526,24 @@ impl Application for DynamicAttributeQuery {
 
     fn realize(&self, input: Match) -> Result<Claim, EvaluationError> {
         self.claim_of(&input)
+    }
+
+    /// Evaluate, then spell each row's claim. A row of the relation's
+    /// candidates holds no fact to cite, so its claim is spelled from its
+    /// bindings: the read names a blank entity or value (see `read`), and
+    /// a blank still matches any.
+    fn perform<'a, Env>(self, env: &'a Env) -> impl Output<Claim> + 'a
+    where
+        Env: crate::Scope<'a>,
+        Self: Sized,
+    {
+        let query = self.clone();
+        let results = self.read(env, Match::new().seed(), true);
+        try_stream! {
+            for await each in results {
+                yield query.realize(each?)?;
+            }
+        }
     }
 
     fn bindings(&self, claim: &Claim) -> Option<Match> {
