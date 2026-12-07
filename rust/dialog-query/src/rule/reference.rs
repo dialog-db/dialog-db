@@ -324,7 +324,7 @@ fn unbound_slots(query: &ConceptQuery, collections: &BTreeSet<&str>) -> Option<V
         let Some(slot) = field.descriptor().layer().and_then(Term::name) else {
             continue;
         };
-        if slot_binding(query, slot)?.is_some() {
+        if slot_binding(query, slot)?.is_some() || field_parameter(query, slot).is_some() {
             continue;
         }
         let binding = match field_binding(query, name, collections)? {
@@ -379,14 +379,50 @@ fn layer_reference(
     let Some(slot) = layer.name() else {
         return Some(Some(wire_reference(layer)?));
     };
-    let reference = match slot_binding(query, slot)? {
-        Some(bound) => bound,
-        None => {
-            let place = slots.iter().position(|known| known == slot)?;
-            Type::LIST.list([field::IN, text(&place.to_string())])
+    // A slot named like a field is the field's parameter, bound or not:
+    // it is said by the field it names, never by its own name.
+    let reference = match field_parameter(query, slot) {
+        Some((target, keyed)) => {
+            let mut parts = vec![field::IN, text("field"), field_reference(target, None)];
+            if keyed {
+                parts.push(text("key"));
+            }
+            Type::LIST.list(parts)
         }
+        None => match slot_binding(query, slot)? {
+            Some(bound) => bound,
+            None => {
+                let place = slots.iter().position(|known| known == slot)?;
+                Type::LIST.list([field::IN, text(&place.to_string())])
+            }
+        },
     };
     Some(Some(reference))
+}
+
+/// The field whose parameter `name` is in `query`, and whether it is the
+/// field's key: the parameters an application binds, its fields, a
+/// collection field's key and its layer slots, share one name space, so a
+/// layer slot named like a field is that field's.
+fn field_parameter<'q>(
+    query: &'q ConceptQuery,
+    name: &str,
+) -> Option<(&'q ConceptFieldDescriptor, bool)> {
+    query
+        .predicate
+        .with()
+        .iter()
+        .find_map(|(field, descriptor)| {
+            if field == name {
+                Some((descriptor, false))
+            } else if matches!(descriptor.the(), The::Collection { .. })
+                && The::is_key_operand(name, field)
+            {
+                Some((descriptor, true))
+            } else {
+                None
+            }
+        })
 }
 
 /// A concept field, as a binding's key: its attribute's reference and its
@@ -1687,5 +1723,209 @@ mod tests {
             assert_eq!(rule.this(), unbound.this(), "{binding}");
             assert_eq!(rule.encode(), unbound.encode(), "{binding}");
         }
+    }
+
+    /// A rule deriving `log/out` from `?x`, whose one premise has the
+    /// fields `with` (each named, its attribute, and the layer slot it
+    /// reads in, if any) and binds `bind`.
+    fn parameters(with: &[(&str, &str, Option<&str>)], bind: serde_json::Value) -> DeductiveRule {
+        let mut fields = serde_json::Map::new();
+        for (name, the, slot) in with {
+            let mut field = serde_json::json!({ "the": the, "as": "entity:" });
+            if let Some(slot) = slot {
+                field["in"] = serde_json::json!({ "?": { "name": slot } });
+            }
+            fields.insert((*name).into(), field);
+        }
+        let mut bind = bind;
+        bind["this"] = serde_json::json!({ "?": { "name": "this" } });
+        compile(serde_json::json!({
+            "deduce": { "with": { "x": { "the": "log/out", "as": "entity:" } } },
+            "when": [{ "assert": { "with": fields }, "where": bind }]
+        }))
+    }
+
+    fn var(name: &str) -> serde_json::Value {
+        serde_json::json!({ "?": { "name": name } })
+    }
+
+    /// The body a rule stores reads back as the rule.
+    fn round_trips(rule: &DeductiveRule) {
+        let decoded = DeductiveRule::decode(&rule.encode()).expect("the body decodes");
+        assert_eq!(decoded.this(), rule.this(), "the body is the rule");
+        assert_eq!(decoded.encode(), rule.encode(), "the body writes itself");
+    }
+
+    /// A layer slot named like a field is that field's parameter: bound,
+    /// the field and the layer are both what it is bound to; unbound, the
+    /// layer is the field's value. Neither is the rule leaving the field
+    /// unbound, and the field's binding survives the stored body.
+    #[dialog_common::test]
+    fn it_reads_a_slot_named_like_a_field_as_the_fields_parameter() {
+        fn fields(slot: &str) -> [(&str, &str, Option<&str>); 2] {
+            [("at", "probe/at", None), ("v", "probe/v", Some(slot))]
+        }
+        let shared = parameters(
+            &fields("at"),
+            serde_json::json!({ "at": var("l"), "v": var("x") }),
+        );
+        let split = parameters(
+            &fields("s"),
+            serde_json::json!({ "at": var("l"), "s": var("l"), "v": var("x") }),
+        );
+        let loose = parameters(
+            &fields("s"),
+            serde_json::json!({ "s": var("l"), "v": var("x") }),
+        );
+        assert_ne!(shared.this(), loose.this(), "the field bound, or not");
+        assert_ne!(shared.encode(), loose.encode(), "the field bound, or not");
+        // One parameter and two bound alike read the same rows, but are
+        // not merged: the slot named like a field is spelled as the field.
+        round_trips(&shared);
+        round_trips(&split);
+        round_trips(&loose);
+
+        let joined = parameters(&fields("at"), serde_json::json!({ "v": var("x") }));
+        let apart = parameters(&fields("s"), serde_json::json!({ "v": var("x") }));
+        assert_ne!(
+            joined.this(),
+            apart.this(),
+            "the layer is the field's value, or any"
+        );
+        round_trips(&joined);
+        round_trips(&apart);
+        let renamed = parameters(
+            &[("f", "probe/at", None), ("w", "probe/v", Some("f"))],
+            serde_json::json!({ "w": var("x") }),
+        );
+        assert_eq!(
+            joined.this(),
+            renamed.this(),
+            "the field and its reader renamed"
+        );
+        assert_eq!(joined.encode(), renamed.encode());
+    }
+
+    /// Fields, slots and variables have names of their own: a slot named
+    /// like a variable, a field named like a variable and a slot named as
+    /// the canonical spelling names a field are each the rule they would
+    /// be under any other name, in identity and in body.
+    #[dialog_common::test]
+    fn it_keeps_the_names_of_fields_slots_and_variables_apart() {
+        let slotted = |slot: &str, field: &str, bound: &str| {
+            parameters(
+                &[(field, "probe/v", Some(slot)), ("w", "probe/w", None)],
+                serde_json::json!({ field: var("x"), slot: var(bound), "w": var(bound) }),
+            )
+        };
+        let plain = slotted("s", "v", "y");
+        for (slot, field, bound) in [
+            ("x", "v", "y"),
+            ("s", "x", "y"),
+            ("s", "v", "s"),
+            ("#0", "v", "y"),
+            ("#2", "#0", "y"),
+            ("#1", "#0", "#1"),
+        ] {
+            let rule = slotted(slot, field, bound);
+            assert_eq!(rule.this(), plain.this(), "{slot} {field} {bound}");
+            assert_eq!(rule.encode(), plain.encode(), "{slot} {field} {bound}");
+            round_trips(&rule);
+        }
+        let unbound = |slot: &str| {
+            parameters(
+                &[("v", "probe/v", Some(slot)), ("w", "probe/w", None)],
+                serde_json::json!({ "v": var("x"), "w": var("y") }),
+            )
+        };
+        for slot in ["x", "#0", "#1", "#2", "y"] {
+            assert_eq!(unbound(slot).this(), unbound("s").this(), "{slot}");
+            assert_eq!(unbound(slot).encode(), unbound("s").encode(), "{slot}");
+        }
+    }
+
+    /// A rule whose premise has `count` fields nothing but their
+    /// variables tells apart, which a second premise joins one for one,
+    /// its variables named `?{prefix}{n}` in the order `order` gives.
+    fn tied(count: usize, prefix: &str, order: impl Fn(usize) -> usize) -> DeductiveRule {
+        let mut read = serde_json::Map::new();
+        let mut join = serde_json::Map::new();
+        let mut bind = serde_json::Map::new();
+        let mut joined = serde_json::Map::new();
+        for at in 0..count {
+            read.insert(
+                format!("f{at}"),
+                serde_json::json!({ "the": "probe/v", "as": "entity:" }),
+            );
+            join.insert(
+                format!("g{at}"),
+                serde_json::json!({ "the": "probe/w", "as": "entity:" }),
+            );
+            let name = format!("{prefix}{}", order(at));
+            bind.insert(format!("f{at}"), var(&name));
+            joined.insert(format!("g{at}"), var(&name));
+        }
+        bind.insert("this".into(), var("this"));
+        joined.insert("this".into(), var("x"));
+        compile(serde_json::json!({
+            "deduce": { "with": { "x": { "the": "log/out", "as": "entity:" } } },
+            "when": [
+                { "assert": { "with": read }, "where": bind },
+                { "assert": { "with": join }, "where": joined }
+            ]
+        }))
+    }
+
+    /// Sixteen fields only their variables tell apart, joined by a second
+    /// premise, are one rule however their variables are named, and
+    /// naming them takes no search past the first of each class: every
+    /// swap of two of them is a symmetry of the rule.
+    #[dialog_common::test]
+    fn it_names_many_tied_fields_alike_for_every_spelling() {
+        let forward = tied(16, "a", |at| at);
+        let backward = tied(16, "z", |at| 15 - at);
+        let shuffled = tied(16, "m", |at| (at * 7) % 16);
+        assert_eq!(forward.this(), backward.this());
+        assert_eq!(forward.this(), shuffled.this());
+        assert_eq!(forward.encode(), backward.encode());
+        round_trips(&forward);
+    }
+
+    /// A rule whose variables no structure tells apart and no swap of two
+    /// leaves alike, four directed three-cycles, would take more spellings
+    /// than the search tries to name. The best it found would depend on
+    /// the names it was written with, so it is refused rather than given
+    /// an identity those names decide.
+    #[dialog_common::test]
+    fn it_refuses_a_rule_too_symmetric_to_name() {
+        let edge = serde_json::json!({
+            "from": { "the": "probe/from", "as": "entity:" },
+            "to": { "the": "probe/to", "as": "entity:" }
+        });
+        let mut when = vec![serde_json::json!({
+            "assert": { "with": edge },
+            "where": { "this": var("this"), "from": var("x"), "to": var("x") }
+        })];
+        for at in 0..12 {
+            let next = at / 3 * 3 + (at + 1) % 3;
+            when.push(serde_json::json!({
+                "assert": { "with": edge },
+                "where": {
+                    "this": var(&format!("e{at}")),
+                    "from": var(&format!("v{at}")),
+                    "to": var(&format!("v{next}"))
+                }
+            }));
+        }
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "x": { "the": "log/out", "as": "entity:" } } },
+            "when": when
+        }))
+        .expect("descriptor parses");
+        let refused = descriptor.compile();
+        assert!(
+            matches!(refused, Err(TypeError::Unlabellable { bound: 1024 })),
+            "{refused:?}"
+        );
     }
 }

@@ -133,6 +133,20 @@ What this changes for you:
   order set by what it reads and binds, so two spellings of one rule
   store one body, however fields alike in all but their names are
   named.
+- A layer slot named like one of the premise's fields, or like a
+  collection field's key, is that field's parameter: the field's value
+  is the layer read in, whether the premise binds it or not. It is
+  spelled as the field, never as a slot of its own, so the premise
+  binding that field is never the premise leaving it unbound.
+- The labelling now tries one of two variables that swap without
+  changing the rule, so a premise with many fields alike in all but
+  their variables, joined by another premise, compiles without a search
+  through every order of them.
+- A rule whose variables the labelling cannot name apart within 1024
+  spellings is refused as it compiles with `TypeError::Unlabellable`.
+  Before, it was given the smallest of the spellings tried, which the
+  names it was written with could decide. `rule::canonical::labelling`
+  returns `Ok(None)` for such atoms, and `Ok(Some(names))` otherwise.
 - A head field writing into a variable layer (`in: ?at`) writes into
   the layer its body binds `at` to. Before, the body's `at` was renamed
   or dropped when the rule compiled, so the head wrote into the primary
@@ -170,7 +184,10 @@ their body is stored under, or one replaces the other and neither fires.
   body bytes of rules naming no layer, or only constant ones.
 - A stored rule whose head writes into a variable layer its body binds
   nowhere no longer compiles: `Branch::upgrade_rules` lists it under
-  `undecodable` and leaves it in place, where it stays inert.
+  `undecodable` and leaves it in place, where it stays inert. So does a
+  stored rule too symmetric to name within the labelling's bound
+  (`TypeError::Unlabellable`), whose stored entity the earlier release
+  could have computed differently from another spelling of it.
 - An earlier release reads what this one writes, but finds a layered
   rule under an entity it does not compute, so the rule is inert there.
 - A replica on the earlier release must not run `Branch::upgrade_rules`
