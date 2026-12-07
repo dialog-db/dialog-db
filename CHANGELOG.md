@@ -30,10 +30,17 @@ of writes of its fields about one entity, `this`.
 
 What this changes for you:
 
-- A rule is stored in body format 6, `{"deduce": {"when", "unless",
-  "assert"}}` or `{"induce": {"when", "unless", "assert", "retract"}}`,
-  a write spelled `{"attribute", "of", "is", "key"?, "optional"?}`. It
-  is read strictly, as formats 4 and 5 are.
+- A rule is stored in body format 6, `{"deduce": writes, "when",
+  "unless"?}` or `{"induce": {"assert"?: writes, "retract"?: writes},
+  "when", "unless"?}`. A list of writes about `this`, each holding a
+  variable of its own, is spelled as the concept's fields it is, a map
+  from each value's variable to its attribute (`{"status": {"the":
+  "account/status", "as": "text:"}}`), so the entity, the value and the
+  key are said once, by the name, and a concept's rule is stored in
+  fewer bytes than in format 4. Any other list is a list of writes, each
+  `{"attribute", "of", "is", "key"?, "optional"?}`. It is read strictly,
+  as formats 4 and 5 are. `DeduceDescriptor` and `InduceDescriptor` are
+  read and written in this shape, in JSON as in a stored body.
 - A rule's identity hashes its kind, its body and its writes as a set:
   writes given in another order, or under other variable names, are one
   rule. Every rule has a new identity. The slot a premise binds a

@@ -16,13 +16,22 @@
 //! The stored forms are
 //!
 //! ```text
-//! { "deduce": { "when": [...], "unless": [...], "assert": [write, ...] } }
-//! { "induce": { "when": [...], "unless": [...], "assert": [...], "retract": [...] } }
+//! { "deduce": writes, "when": [...], "unless": [...] }
+//! { "induce": { "assert": writes, "retract": writes }, "when": [...], "unless": [...] }
 //! ```
 //!
-//! with a write spelled `{ "attribute": <attribute>, "of": term, "is":
-//! term, "key"?: term, "optional"?: true }`. The writes are a set: two
-//! rules whose writes were given in another order are one rule (see
+//! the head beside the body, as a rule of one concept's head was stored.
+//! A list of writes is spelled in one of two ways. Where every write is
+//! about `this` and holds a variable of its own (the writes of a
+//! concept's fields, which nearly every rule's head is), it is a map from
+//! each value's variable to the attribute written, `optional` beside the
+//! attribute's keys as a concept's field spells it: `{ "status": {
+//! "the": "account/status", "as": "text:" } }`, a collection's entry
+//! keyed by the variable's key operand (`status/key`). The entity, the
+//! value and the key are then said once, by the name. Any other list is
+//! a list of writes, each spelled `{ "attribute": <attribute>, "of": term,
+//! "is": term, "key"?: term, "optional"?: true }`. The writes are a set:
+//! two rules whose writes were given in another order are one rule (see
 //! [`canonical`](crate::rule::canonical)).
 //!
 //! A rule written against a concept (`DeductiveRule::new`,
@@ -31,10 +40,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::ser::{self, SerializeMap};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::attribute::{AttributeDescriptor, The};
-use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor, serialize_field};
 use crate::corpus::{Entity, Value};
 use crate::error::TypeError;
 use crate::negation::Negation;
@@ -449,27 +462,30 @@ impl Writes {
     }
 }
 
-/// The stored form of a deductive rule: `{ "deduce": { ... } }`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The stored form of a deductive rule: `{ "deduce": writes, "when":
+/// [...], "unless": [...] }` (see the [module](self) for how the writes
+/// are spelled).
+#[derive(Debug, Clone, PartialEq)]
 pub struct DeduceDescriptor {
     /// The rule.
     pub deduce: Deduce,
 }
 
 /// A deductive rule: its body and the facts it concludes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Deduce {
     /// The positive premises.
     pub when: Vec<Proposition>,
     /// The negated premises.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unless: Vec<Proposition>,
     /// The facts concluded.
     pub assert: Vec<Write>,
 }
 
-/// The stored form of an inductive rule: `{ "induce": { ... } }`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The stored form of an inductive rule: `{ "induce": { "assert":
+/// writes, "retract": writes }, "when": [...], "unless": [...] }` (see
+/// the [module](self) for how the writes are spelled).
+#[derive(Debug, Clone, PartialEq)]
 pub struct InduceDescriptor {
     /// The rule.
     pub induce: Induce,
@@ -477,43 +493,305 @@ pub struct InduceDescriptor {
 
 /// An inductive rule: its body, and the facts a match asserts and
 /// retracts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Induce {
     /// The positive premises.
     pub when: Vec<Proposition>,
     /// The negated premises.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unless: Vec<Proposition>,
     /// The facts a match asserts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assert: Vec<Write>,
     /// The facts a match retracts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retract: Vec<Write>,
 }
 
-/// A canonical body borrowed for its encoding, spelled as
-/// [`DeduceDescriptor`] or [`InduceDescriptor`] is (the same keys in the
-/// same order), so a body is encoded without copying the rule.
+/// A list of writes as it is written: a map of fields when every write
+/// is one of a concept's fields ([`as_fields`]), else a list.
+struct Spelled<'a>(&'a [Write]);
+
+impl Spelled<'_> {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Serialize for Spelled<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !as_fields(self.0) {
+            return serializer.collect_seq(self.0);
+        }
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for write in self.0 {
+            let name = write
+                .is
+                .name()
+                .ok_or_else(|| <S::Error as ser::Error>::custom("a field's value is a variable"))?;
+            map.serialize_entry(name, &AsField(write))?;
+        }
+        map.end()
+    }
+}
+
+/// A write as the field of a concept it is ([`as_fields`]).
+struct AsField<'a>(&'a Write);
+
+impl Serialize for AsField<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_field(&self.0.attribute, self.0.optional, serializer)
+    }
+}
+
+/// The variable `term` is, when it is one of no type: what a name alone
+/// says.
+fn untyped(term: &Term<Any>) -> Option<&str> {
+    match term {
+        Term::Variable {
+            name: Some(name),
+            descriptor: Any(None),
+        } => Some(name),
+        _ => None,
+    }
+}
+
+/// Whether `writes` are a concept's fields, spelled as a map from each
+/// value's variable: every write about `this`, its value a variable of
+/// no type and its own (no two writes of the list share one, and none is
+/// `this` or a key operand), and a collection's entry keyed by the
+/// value's key operand. Read back, the map gives these writes, each term
+/// as it was.
+fn as_fields(writes: &[Write]) -> bool {
+    writes.iter().enumerate().all(|(at, write)| {
+        let Some(name) = untyped(&write.is) else {
+            return false;
+        };
+        untyped(&write.of) == Some("this")
+            && name != "this"
+            && !name.contains('/')
+            && writes[..at]
+                .iter()
+                .all(|before| before.is.name() != Some(name))
+            && match (write.the(), &write.key) {
+                (The::Relation(_), None) => true,
+                (The::Collection { .. }, Some(key)) => {
+                    untyped(key).is_some_and(|key| The::is_key_operand(key, name))
+                }
+                _ => false,
+            }
+    })
+}
+
+/// A list of writes as it is read: either spelling.
+#[derive(Default)]
+struct Read(Vec<Write>);
+
+impl<'de> Deserialize<'de> for Read {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ReadVisitor)
+    }
+}
+
+struct ReadVisitor;
+
+impl<'de> Visitor<'de> for ReadVisitor {
+    type Value = Read;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a list of writes, or a map of a concept's fields")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Read, A::Error> {
+        let mut writes = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        while let Some(write) = seq.next_element::<Write>()? {
+            writes.push(write);
+        }
+        Ok(Read(writes))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Read, A::Error> {
+        let mut writes = Vec::with_capacity(map.size_hint().unwrap_or(0));
+        while let Some((name, field)) = map.next_entry::<String, ConceptFieldDescriptor>()? {
+            // A write is made as its attribute says: how a concept reads
+            // an attribute is no part of it.
+            if field.pick().is_some() || field.conforms().is_some() {
+                return Err(<A::Error as de::Error>::custom(format!(
+                    "the write of `{name}` picks or conforms, which a write does not"
+                )));
+            }
+            let key = matches!(field.the(), The::Collection { .. })
+                .then(|| Term::var(The::key_operand(&name)));
+            writes.push(Write {
+                attribute: field.descriptor().clone(),
+                of: Term::var("this"),
+                is: Term::var(name),
+                key,
+                optional: field.is_optional(),
+            });
+        }
+        if !as_fields(&writes) {
+            return Err(<A::Error as de::Error>::custom(
+                "a map of writes names each value by a variable of its own",
+            ));
+        }
+        Ok(Read(writes))
+    }
+}
+
+/// What a deductive rule is written as, borrowed.
 #[derive(Serialize)]
+struct DeduceOut<'a, P: Serialize> {
+    deduce: Spelled<'a>,
+    when: &'a [P],
+    #[serde(skip_serializing_if = "<[P]>::is_empty")]
+    unless: &'a [P],
+}
+
+/// What an inductive rule is written as, borrowed.
+#[derive(Serialize)]
+struct InduceOut<'a, P: Serialize> {
+    induce: InduceHeadOut<'a>,
+    when: &'a [P],
+    #[serde(skip_serializing_if = "<[P]>::is_empty")]
+    unless: &'a [P],
+}
+
+#[derive(Serialize)]
+struct InduceHeadOut<'a> {
+    #[serde(skip_serializing_if = "Spelled::is_empty")]
+    assert: Spelled<'a>,
+    #[serde(skip_serializing_if = "Spelled::is_empty")]
+    retract: Spelled<'a>,
+}
+
+#[derive(Deserialize)]
+struct DeduceIn {
+    deduce: Read,
+    when: Vec<Proposition>,
+    #[serde(default)]
+    unless: Vec<Proposition>,
+}
+
+#[derive(Deserialize)]
+struct InduceIn {
+    induce: InduceHeadIn,
+    when: Vec<Proposition>,
+    #[serde(default)]
+    unless: Vec<Proposition>,
+}
+
+#[derive(Deserialize)]
+struct InduceHeadIn {
+    #[serde(default)]
+    assert: Read,
+    #[serde(default)]
+    retract: Read,
+}
+
+impl Serialize for DeduceDescriptor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        DeduceOut {
+            deduce: Spelled(&self.deduce.assert),
+            when: &self.deduce.when,
+            unless: &self.deduce.unless,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DeduceDescriptor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let DeduceIn {
+            deduce,
+            when,
+            unless,
+        } = DeduceIn::deserialize(deserializer)?;
+        Ok(DeduceDescriptor {
+            deduce: Deduce {
+                when,
+                unless,
+                assert: deduce.0,
+            },
+        })
+    }
+}
+
+impl Serialize for InduceDescriptor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        InduceOut {
+            induce: InduceHeadOut {
+                assert: Spelled(&self.induce.assert),
+                retract: Spelled(&self.induce.retract),
+            },
+            when: &self.induce.when,
+            unless: &self.induce.unless,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for InduceDescriptor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let InduceIn {
+            induce,
+            when,
+            unless,
+        } = InduceIn::deserialize(deserializer)?;
+        Ok(InduceDescriptor {
+            induce: Induce {
+                when,
+                unless,
+                assert: induce.assert.0,
+                retract: induce.retract.0,
+            },
+        })
+    }
+}
+
+/// A canonical body borrowed for its encoding, spelled as
+/// [`DeduceDescriptor`] or [`InduceDescriptor`] is, so a body is encoded
+/// without copying the rule.
 pub(crate) enum Borrowed<'a> {
-    #[serde(rename = "deduce")]
     Deduce {
         when: Vec<&'a Proposition>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
         unless: Vec<&'a Proposition>,
         assert: &'a [Write],
     },
-    #[serde(rename = "induce")]
     Induce {
         when: Vec<&'a Proposition>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
         unless: Vec<&'a Proposition>,
-        #[serde(skip_serializing_if = "<[Write]>::is_empty")]
         assert: &'a [Write],
-        #[serde(skip_serializing_if = "<[Write]>::is_empty")]
         retract: &'a [Write],
     },
+}
+
+impl Serialize for Borrowed<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Borrowed::Deduce {
+                when,
+                unless,
+                assert,
+            } => DeduceOut {
+                deduce: Spelled(assert),
+                when,
+                unless,
+            }
+            .serialize(serializer),
+            Borrowed::Induce {
+                when,
+                unless,
+                assert,
+                retract,
+            } => InduceOut {
+                induce: InduceHeadOut {
+                    assert: Spelled(assert),
+                    retract: Spelled(retract),
+                },
+                when,
+                unless,
+            }
+            .serialize(serializer),
+        }
+    }
 }
 
 impl<'a> Borrowed<'a> {

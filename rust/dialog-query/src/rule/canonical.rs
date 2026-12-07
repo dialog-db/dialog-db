@@ -41,6 +41,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
+use std::mem;
 
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -666,10 +667,7 @@ fn sort_in_step<T>(keys: &mut Vec<Vec<u8>>, items: &mut Vec<T>) {
         }
         return;
     }
-    let mut pairs: Vec<(Vec<u8>, T)> = std::mem::take(keys)
-        .into_iter()
-        .zip(std::mem::take(items))
-        .collect();
+    let mut pairs: Vec<(Vec<u8>, T)> = mem::take(keys).into_iter().zip(mem::take(items)).collect();
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
     keys.reserve_exact(pairs.len());
     items.reserve_exact(pairs.len());

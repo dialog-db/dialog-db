@@ -1255,15 +1255,15 @@ mod tests {
     const PINNED: [(&str, &str); 3] = [
         (
             "rule:2dK3MnXUamtyEgco8PMqsPVBkqX9rEGdQqgGpvkPzzna",
-            "14bcf4dbabdb04068c69228b2c1e11d8b10a5e72bfb77b37c6e6068b1930501c",
+            "e90f9e04bb93c7d66fd48372b35a1aab9bef5260a9e61dcf4cabac3f85aee22a",
         ),
         (
             "rule:G6vvp1aoA2dRbUz4iaPVFDhq1zd4xqAb5dukPgzNcGXx",
-            "a6ee32c10084da8365bf6ee23efad2b7fb6f040168f9d59e945846fc5c078c3c",
+            "e14c4fabcebe1fd41b06b542d34171c3ba24c567af83f80cd1111396b75f8a11",
         ),
         (
             "rule:772QzGGYYB4dDXkkxGRGqaD22A6FXUgwLLMvw82g34Ct",
-            "623e9782d5f30f9d6d2c02516bf3a922ffa788f2295e2ab38d09db69b5c97fb4",
+            "78fa77eefb7bda5eebcfb87cfbff76a5edd9913b749d99cab915519e41fdb6d4",
         ),
     ];
 }
