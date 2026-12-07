@@ -146,6 +146,10 @@ mod entity_from_tests;
 /// Arithmetic over numbers of different types, pinned as tests.
 #[cfg(test)]
 mod mixed_arithmetic_tests;
+/// A pattern in a rule's cell, and a read of a collection by key, pinned
+/// as tests.
+#[cfg(test)]
+mod value_pattern_tests;
 
 /// Equality and joins over numbers of several types, pinned as tests.
 #[cfg(test)]

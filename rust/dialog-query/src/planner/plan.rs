@@ -183,6 +183,13 @@ impl Plan {
             Proposition::Formula(query) => Plan::Formula(header, query),
             Proposition::Constraint(constraint) => Plan::Constraint(header, constraint),
             Proposition::Resolver(query) => Plan::Resolver(header, query),
+            // A planner lowers a positive shaped premise before it plans
+            // (`Planner::new`), and a rule or a query holding a negated
+            // one is refused where it is made (`compile_rule_as`,
+            // `PremiseQuery::new`): no plan is made of one.
+            Proposition::Shaped(shaped) => {
+                unreachable!("a shaped premise is lowered before it is planned: {shaped}")
+            }
         }
     }
 

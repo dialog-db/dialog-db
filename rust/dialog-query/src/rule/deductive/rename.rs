@@ -142,6 +142,16 @@ fn rename_proposition(
                 .with_deduced(change_term(inner.deduced(), map)),
             ))
         }
+        // A shaped formula keeps its names as a formula does; a shaped
+        // read's are blanked as a read's are, inside its pattern too,
+        // where a variable used once takes the value apart and binds
+        // nothing.
+        Proposition::Shaped(shaped) if shaped.is_formula() && matches!(map, Renaming::Blank(_)) => {
+            proposition.clone()
+        }
+        Proposition::Shaped(shaped) => {
+            Proposition::Shaped(Box::new(shaped.map_terms(&|term| change_term(term, map))?))
+        }
         Proposition::Formula(_) | Proposition::Resolver(_) | Proposition::Constraint(_)
             if matches!(map, Renaming::Blank(_)) =>
         {
