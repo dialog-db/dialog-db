@@ -327,7 +327,12 @@ async fn it_deletes_index_cuts_into_canonical_trees() -> Result<()> {
             }
         }
     }
-    assert!(tried > 1000, "the trees must have index cuts to delete");
+    // 1,567 deletes natively and fewer on wasm, which runs fewer seeds.
+    let least = if cfg!(target_arch = "wasm32") { 100 } else { 1000 };
+    assert!(
+        tried > least,
+        "the trees must have index cuts to delete ({tried})"
+    );
 
     let storage = Blocks::new();
     let manifest = manifests()[2].clone();
