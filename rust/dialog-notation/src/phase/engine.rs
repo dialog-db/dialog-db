@@ -153,7 +153,13 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
             }])
         }
         Proposition::Constraint(constraint_of) => match constraint_of {
-            Constraint::Equality(_) => constraint("this", "=", "is"),
+            // A handler markup holds is stored as its data, and shown
+            // back as the write it is.
+            Constraint::Equality(_) => Ok(vec![Premise::Constraint {
+                left: bare(cell("this")?),
+                name: "=".into(),
+                right: super::handler::decoded(&bare(cell("is")?)),
+            }]),
             Constraint::LessThan(_) => constraint("of", "<", "with"),
             Constraint::AtMost(_) => constraint("of", "<=", "with"),
             Constraint::GreaterThan(_) => constraint("of", ">", "with"),
@@ -258,7 +264,7 @@ fn read(
             None => return Err(Error::Refused("an attribute read of nothing".into())),
         },
         of: bare(cell("of")?),
-        is: match optional {
+        is: match optional && option(&is).is_none() {
             true => super::apply("option", vec![is]),
             false => is,
         },
@@ -300,7 +306,7 @@ pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
         selector: selector(attribute.get("cardinality").and_then(Json::as_str), None),
         the,
         of: bare(term(spelled.get("of").unwrap_or(&Json::Null))?),
-        is: match optional {
+        is: match optional && option(&is).is_none() {
             true => super::apply("option", vec![is]),
             false => is,
         },
@@ -604,20 +610,28 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
     }
 }
 
-/// The primitive term the engine's term is.
+/// The primitive term the engine's term is: a variable or a blank
+/// `(boolean ?x)`, `(entity _)` where it is typed, and `(option (text
+/// ?x))` or `(option ?x)` where it may be missing.
 fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
-    Ok(match term {
-        Term::Constant(constant) => Syntax::Constant(constant.clone()),
+    let bare = match term {
+        Term::Constant(constant) => return Ok(Syntax::Constant(constant.clone())),
         Term::Variable { name: None, .. } => Syntax::Blank,
         Term::Variable {
             name: Some(name), ..
-        } => {
-            let bare = Syntax::Variable(name.trim_start_matches('?').to_string());
-            match term.content_type() {
-                Some(kind) => super::apply(&kind.uri().replace(':', ""), vec![bare]),
-                None => bare,
-            }
-        }
+        } => Syntax::Variable(name.trim_start_matches('?').to_string()),
+    };
+    let Some(kind) = term.kind() else {
+        return Ok(bare);
+    };
+    let optional = kind.is_optional();
+    let typed = match kind.required().as_value_type() {
+        Some(kind) => super::apply(&kind.uri().replace(':', ""), vec![bare]),
+        None => bare,
+    };
+    Ok(match optional {
+        true => super::apply("option", vec![typed]),
+        false => typed,
     })
 }
 

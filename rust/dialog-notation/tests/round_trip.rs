@@ -1,30 +1,28 @@
 //! The round trip of a primitive form through the engine: each `deduce`
 //! and `induce` a fixture resolves to compiles to one engine rule, whose
 //! stored body, read back and shown as a primitive form
-//! (`phase::engine::shown`), holds what the form holds member for
-//! member: a fact an attribute premise of its relation, cardinality,
-//! layer, entity and value, a formula a formula premise of its name, a
-//! constraint a constraint, and each asserted or retracted fact a write
-//! of its relation, cardinality, layer and value.
+//! (`phase::engine::shown`), is the form written, compared whole: every
+//! member, and in each every cell, record, type, `... _`, layer and
+//! `:deduced`.
 //!
-//! Nothing is added and nothing is folded away: a record in a fact's
-//! value, in `entity/from`'s input or in a write's value is the pattern
-//! in that cell, with no `==` beside it; a constraint building a record
-//! only a write holds, `(?view = [:li …])`, is the constraint it was; and
-//! a retraction of a value no premise binds is a write of a blank, with
-//! no read of the cell beside it. The proof counts each of the three and
-//! holds each count at zero.
+//! What may differ is what the engine does not keep: the names of
+//! variables (the comparison pairs each variable written with one shown,
+//! one for one), a variable a premise names once, which binds nothing
+//! and is stored as `_`, and the order of what has none (the members of
+//! a set, the entries of a record). One known exception is normalised,
+//! pending a decision: a record a fact reads is open whether `... _` is
+//! written or not ([`open_reads`]).
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow, bail, ensure};
 use dialog_notation::Step;
 use dialog_notation::Syntax;
-use dialog_notation::phase::{self, Definition, Fact, Kind, Premise, Relations, engine};
-use dialog_query::{DeductiveRule, InductiveRule, Proposition};
+use dialog_notation::phase::{self, Definition, Fact, Kind, Relations, engine};
+use dialog_query::{DeductiveRule, InductiveRule};
 
 /// Bob's grocery list.
 const GROCERY: &str = include_str!("fixtures/grocery.clj");
@@ -63,6 +61,16 @@ const KEYED: &str =
 (claim (entity :todo/listed text) {:the :app.todo/listed :cardinality :many})
 (assert (?todo :todo/listed ?position) (?list :list/item {?position ?todo}))";
 
+/// A record read with no `...`, a typed member among them, which is
+/// stored open ([`open_reads`]); and one with `... _`, a member typed and
+/// blank.
+const RECORDS: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/item :of ?item
+                                         :is {:title (text ?title) :done true}})}
+         :assert #{(:memory claim/one {:the :demo.grocery/title :of ?item :is ?title})}})
+(induce {:when   #{(_ claim/many {:the :demo.grocery/item :of ?item
+                                         :is {:title (text ?title) :done (boolean _) ... _}})}
+         :assert #{(:memory claim/one {:the :demo.grocery/name :of ?item :is ?title})}})"#;
+
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
 const PING: &str = r#"(command (:demo/ping {:n text}) {:the :demo.test/ping})
@@ -90,7 +98,7 @@ const SCHEDULE: &str = r#"(claim (entity :todo/due text) {:the :app.todo/due :ca
 
 /// What the round trip found of one fixture: for each rule, a line
 /// naming what it holds.
-fn round_trip(text: &str) -> Result<Vec<String>> {
+fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
     let trees = phase::read(text)?;
     let mut relations = Relations::new();
     let refused = phase::declare(&trees, &mut relations);
@@ -113,7 +121,7 @@ fn round_trip(text: &str) -> Result<Vec<String>> {
         match rules.as_slice() {
             // A form with no fact premise is data, written once.
             [] => continue,
-            [rule] => found.push(compare(&definition, rule)?),
+            [rule] => found.push(compare(&definition, rule)),
             more => bail!("{tree} compiles to {} rules", more.len()),
         }
     }
@@ -122,7 +130,7 @@ fn round_trip(text: &str) -> Result<Vec<String>> {
 
 /// The stored body of `rule`, read back and shown as a primitive form,
 /// beside what it reads back as: its premises, and its writes.
-fn stored(rule: &Step) -> Result<(Definition, Vec<Proposition>, Vec<Proposition>)> {
+fn stored(rule: &Step) -> Result<Definition> {
     match rule {
         Step::Deduce(rule) => {
             let back = DeductiveRule::read(&rule.encode())?;
@@ -130,318 +138,293 @@ fn stored(rule: &Step) -> Result<(Definition, Vec<Proposition>, Vec<Proposition>
                 .definition()
                 .ok_or_else(|| anyhow!("a rule of writes"))?;
             let deduce = descriptor.deduce;
-            Ok((
-                engine::shown(
-                    Kind::Deduce,
-                    &deduce.when,
-                    &deduce.unless,
-                    &deduce.assert,
-                    &[],
-                )?,
-                deduce.when,
-                deduce.unless,
-            ))
+            Ok(engine::shown(
+                Kind::Deduce,
+                &deduce.when,
+                &deduce.unless,
+                &deduce.assert,
+                &[],
+            )?)
         }
         Step::Induce(rule) => {
             let back = InductiveRule::read(&rule.encode())?;
             let induce = back.descriptor().induce;
-            Ok((
-                engine::shown(
-                    Kind::Induce,
-                    &induce.when,
-                    &induce.unless,
-                    &induce.assert,
-                    &induce.retract,
-                )?,
-                induce.when,
-                induce.unless,
-            ))
+            Ok(engine::shown(
+                Kind::Induce,
+                &induce.when,
+                &induce.unless,
+                &induce.assert,
+                &induce.retract,
+            )?)
         }
         other => bail!("{other:?} is no rule"),
     }
 }
 
-/// The variables `trees` name.
-fn variables<'a>(trees: impl IntoIterator<Item = &'a Syntax>) -> BTreeSet<String> {
-    let mut names = Vec::new();
-    for tree in trees {
-        tree.variables(&mut names);
-    }
-    names.into_iter().collect()
+/// A pairing of the variables of the form written with those of the form
+/// shown back, one for one: a name the engine gives a variable is its
+/// own, so two forms are the same where one is the other with each
+/// variable renamed and no two renamed to one.
+#[derive(Clone, Default)]
+struct Renaming {
+    written: BTreeMap<String, String>,
+    shown: BTreeMap<String, String>,
 }
 
-/// `is` with `(option …)` taken off.
-fn bare(is: &Syntax) -> &Syntax {
-    match is.applies() {
-        Some("option") => is
-            .operand()
-            .and_then(|operand| operand.items.first())
-            .unwrap_or(is),
-        _ => is,
-    }
-}
-
-/// What identifies a fact as a member: its relation, selector, layer,
-/// entity, whether it may be missing and whether it asks `deduced`, and
-/// its value where the value is no record.
-fn identity(fact: &Fact) -> String {
-    let layer = match &fact.layer {
-        Syntax::Blank => "_".to_string(),
-        layer => match layer.as_label() {
-            Some(label) if !label.ends_with(':') => format!("{label}:"),
-            _ => layer.to_string(),
-        },
-    };
-    let value = match bare(&fact.is) {
-        Syntax::Map(_) | Syntax::Tuple(_) => "record".to_string(),
-        value => value.to_string(),
-    };
-    format!(
-        "{layer} {:?} {} of {} is {value} optional {} deduced {:?}",
-        fact.selector,
-        fact.the.form(),
-        fact.of,
-        fact.is.applies() == Some("option"),
-        fact.deduced.as_ref().map(ToString::to_string)
-    )
-}
-
-/// `text` with every variable's name taken off, a blank a variable: the
-/// stored rule names its variables its own way, and one it uses once is
-/// blank.
-fn anonymous(text: &str) -> String {
-    let boundary = |character: Option<char>| {
-        character.is_none_or(|character| {
-            character.is_whitespace() || matches!(character, '(' | ')' | '[' | ']' | '{' | '}')
-        })
-    };
-    let characters: Vec<char> = text.chars().collect();
-    let text: String = characters
-        .iter()
-        .enumerate()
-        .map(|(at, character)| {
-            let before = at.checked_sub(1).map(|at| characters[at]);
-            let after = characters.get(at + 1).copied();
-            match *character == '_' && boundary(before) && boundary(after) {
-                true => '?',
-                false => *character,
+impl Renaming {
+    /// Pair `written` with `shown`, where neither is paired with another.
+    fn pair(&mut self, written: &str, shown: &str) -> bool {
+        match (self.written.get(written), self.shown.get(shown)) {
+            (None, None) => {
+                self.written.insert(written.into(), shown.into());
+                self.shown.insert(shown.into(), written.into());
+                true
             }
-        })
-        .collect();
-    let mut out = String::new();
-    // A name may hold an index, `?invocation[0]`.
-    let mut naming = false;
-    let mut indexing = false;
-    for character in text.chars() {
-        if naming {
-            match character {
-                '[' => indexing = true,
-                ']' if indexing => indexing = false,
-                ')' | ']' | '}' | '(' | '"' => naming = false,
-                character if character.is_whitespace() => naming = false,
-                _ => {}
-            }
-            if naming {
-                continue;
-            }
-        }
-        out.push(character);
-        if character == '?' {
-            naming = true;
+            (Some(paired), Some(back)) => paired == shown && back == written,
+            _ => false,
         }
     }
-    out
 }
 
-/// The identities of `facts`, sorted, their variables unnamed.
-fn identities<'a>(facts: impl IntoIterator<Item = &'a Fact>) -> Vec<String> {
-    let mut all: Vec<String> = facts
-        .into_iter()
-        .map(|fact| anonymous(&identity(fact)))
-        .collect();
-    all.sort();
+/// The renamings under which `written` is `shown`: every node the same,
+/// a variable the variable it is renamed to, `_` only `_`. What has no
+/// order (the entries of a map, a record's and a set's among them, and an
+/// application's named parts) is matched in any order; what has one (a
+/// list, an application's items) in its order.
+fn same(written: &Syntax, shown: &Syntax, renaming: Renaming) -> Vec<Renaming> {
+    match (written, shown) {
+        (Syntax::Variable(left), Syntax::Variable(right)) => {
+            let mut renaming = renaming;
+            match renaming.pair(left, right) {
+                true => vec![renaming],
+                false => Vec::new(),
+            }
+        }
+        (Syntax::Blank, Syntax::Blank) => vec![renaming],
+        (Syntax::Constant(left), Syntax::Constant(right)) if left == right => vec![renaming],
+        (Syntax::Reference(left), Syntax::Reference(right)) if left == right => vec![renaming],
+        (Syntax::Tuple(left), Syntax::Tuple(right)) => in_order(left, right, renaming),
+        (Syntax::Map(left), Syntax::Map(right)) => {
+            let entry =
+                |(key, value): &(Syntax, Syntax)| Syntax::Tuple(vec![key.clone(), value.clone()]);
+            let left: Vec<Syntax> = left.iter().map(entry).collect();
+            let right: Vec<Syntax> = right.iter().map(entry).collect();
+            in_any_order(&left, &right, renaming)
+        }
+        (Syntax::Application(left, written), Syntax::Application(right, shown))
+            if written.terms.keys().eq(shown.terms.keys()) =>
+        {
+            let named = |parameters: &dialog_notation::Parameters| -> Vec<Syntax> {
+                parameters.terms.values().cloned().collect()
+            };
+            same(left, right, renaming)
+                .into_iter()
+                .flat_map(|renaming| in_order(&written.items, &shown.items, renaming))
+                .flat_map(|renaming| in_order(&named(written), &named(shown), renaming))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The renamings under which each of `written` is the one of `shown` in
+/// its place.
+fn in_order(written: &[Syntax], shown: &[Syntax], renaming: Renaming) -> Vec<Renaming> {
+    if written.len() != shown.len() {
+        return Vec::new();
+    }
+    let mut found = vec![renaming];
+    for (left, right) in written.iter().zip(shown) {
+        found = found
+            .into_iter()
+            .flat_map(|renaming| same(left, right, renaming))
+            .collect();
+    }
+    found
+}
+
+/// A renaming under which each of `written` is one of `shown` and each
+/// of `shown` one of `written`: the same members, in any order.
+fn in_any_order(written: &[Syntax], shown: &[Syntax], renaming: Renaming) -> Vec<Renaming> {
+    if written.len() != shown.len() {
+        return Vec::new();
+    }
+    let Some((first, rest)) = written.split_first() else {
+        return vec![renaming];
+    };
+    for at in 0..shown.len() {
+        for paired in same(first, &shown[at], renaming.clone()) {
+            let mut others = shown.to_vec();
+            others.remove(at);
+            let found = in_any_order(rest, &others, paired);
+            if !found.is_empty() {
+                return found;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// `form` with each variable of `once` a blank. A variable a rule names
+/// once binds nothing anything else reads, so it matches what `_`
+/// matches, and the engine stores it as `_` (`rule::canonical`, "a body
+/// variable used once"): a name, not a member, and names are not kept.
+fn blanked(form: &Syntax, once: &[String]) -> Syntax {
+    let all = |forms: &[Syntax]| forms.iter().map(|form| blanked(form, once)).collect();
+    match form {
+        Syntax::Variable(name) if once.contains(name) => Syntax::Blank,
+        Syntax::Tuple(items) => Syntax::Tuple(all(items)),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (blanked(key, once), blanked(value, once)))
+                .collect(),
+        ),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(blanked(operator, once)),
+            dialog_notation::Parameters {
+                items: all(&operand.items),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(name, term)| (name.clone(), blanked(term, once)))
+                    .collect(),
+            },
+        ),
+        other => other.clone(),
+    }
+}
+
+/// THE ONE KNOWN EXCEPTION, pending a decision: a record a fact reads,
+/// in a premise's `:is`, is stored open, taking members it does not
+/// name, whether the author wrote `... _` or not. Whether a record with
+/// no `...` is closed instead is the maintainer's to decide; until then
+/// `definition` is compared with `... _` added to every such record, and
+/// to nothing else (a record built, in a write, `entity/from` or a
+/// constraint, is compared as written).
+fn open_reads(definition: &Definition) -> Definition {
+    fn opened(value: &Syntax) -> Syntax {
+        match value {
+            Syntax::Map(entries) => {
+                let rest = |key: &Syntax| matches!(key, Syntax::Reference(name) if name == "...");
+                let mut entries: Vec<(Syntax, Syntax)> = entries
+                    .iter()
+                    .map(|(key, value)| match rest(key) {
+                        true => (key.clone(), value.clone()),
+                        false => (key.clone(), opened(value)),
+                    })
+                    .collect();
+                if !entries.iter().any(|(key, _)| rest(key)) {
+                    entries.push((Syntax::Reference("...".into()), Syntax::Blank));
+                }
+                Syntax::Map(entries)
+            }
+            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(opened).collect()),
+            other => other.clone(),
+        }
+    }
+    let open = |premises: &[phase::Premise]| -> Vec<phase::Premise> {
+        premises
+            .iter()
+            .map(|premise| match premise {
+                phase::Premise::Fact(fact) => phase::Premise::Fact(Box::new(Fact {
+                    is: opened(&fact.is),
+                    ..(**fact).clone()
+                })),
+                other => other.clone(),
+            })
+            .collect()
+    };
+    Definition {
+        when: open(&definition.when),
+        unless: open(&definition.unless),
+        ..definition.clone()
+    }
+}
+
+/// Every member of `definition`, as one set: its kind, each premise,
+/// each negated premise, each fact asserted and each retracted, under
+/// the name of the part it stands in.
+fn members(definition: &Definition) -> Vec<Syntax> {
+    let under =
+        |part: &str, form: Syntax| Syntax::Tuple(vec![Syntax::Reference(part.into()), form]);
+    let mut all = vec![under(
+        "kind",
+        Syntax::Reference(format!("{:?}", definition.kind)),
+    )];
+    all.extend(
+        definition
+            .when
+            .iter()
+            .map(|premise| under("when", premise.form())),
+    );
+    all.extend(
+        definition
+            .unless
+            .iter()
+            .map(|premise| under("unless", premise.form())),
+    );
+    all.extend(
+        definition
+            .assert
+            .iter()
+            .map(|fact| under("assert", fact.form())),
+    );
+    all.extend(
+        definition
+            .retract
+            .iter()
+            .map(|fact| under("retract", fact.form())),
+    );
     all
 }
 
-/// The facts among `premises`.
-fn facts(premises: &[Premise]) -> Vec<&Fact> {
-    premises
-        .iter()
-        .filter_map(|premise| match premise {
-            Premise::Fact(fact) => Some(&**fact),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The names of the formulas among `premises`, sorted.
-fn formulas(premises: &[Premise]) -> Vec<String> {
-    let mut names: Vec<String> = premises
-        .iter()
-        .filter_map(|premise| match premise {
-            Premise::Formula { name, .. } => Some(name.clone()),
-            _ => None,
-        })
-        .collect();
-    names.sort();
-    names
-}
-
-/// How many constraints and types are among `premises`.
-fn constraints(premises: &[Premise]) -> usize {
-    premises
-        .iter()
-        .filter(|premise| matches!(premise, Premise::Constraint { .. } | Premise::Type { .. }))
-        .count()
-}
-
-/// How many of `premises` are equalities, `(?a = ?b)`.
-fn equalities(premises: &[Premise]) -> usize {
-    premises
-        .iter()
-        .filter(|premise| matches!(premise, Premise::Constraint { name, .. } if name == "="))
-        .count()
-}
-
-/// Hold the rule `rule` that `definition` compiles to to it, member for
-/// member, and name what it holds.
+/// Hold the rule `rule` that `definition` compiles to to it: the stored
+/// rule, shown back as a primitive form, is the form written, member for
+/// member and cell for cell (every fact's layer, selector, relation,
+/// entity, value and `:deduced`, every record's members, types and
+/// whether it is open, every formula and constraint with its terms), but
+/// for the names of its variables and the order of what has none.
 fn compare(definition: &Definition, rule: &Step) -> Result<String> {
-    let (back, when, unless) = stored(rule)?;
-    let form = definition.bare().form();
-
-    // What must hold: each fact an attribute premise, each formula one of
-    // its name, each constraint one, `!=` the absence of `==`.
-    let unequal =
-        |premise: &&Premise| matches!(premise, Premise::Constraint { name, .. } if name == "!=");
-    let kept: Vec<Premise> = definition
-        .when
+    let back = stored(rule)?;
+    let written = open_reads(&definition.bare());
+    let members_written = members(&written);
+    let mut named = Vec::new();
+    for member in &members_written {
+        member.variables(&mut named);
+    }
+    let once: Vec<String> = named
         .iter()
-        .filter(|premise| !unequal(premise))
+        .filter(|name| named.iter().filter(|other| other == name).count() == 1)
         .cloned()
         .collect();
-
-    // The three ways a rule could hold other than what it says, each
-    // counted: an `==` beside a record, a constraint folded into a
-    // write, a read of a cell a retraction takes back.
-    let stored_equalities = equalities(&back.when);
-    let written_equalities = equalities(&kept);
-    let added = stored_equalities.saturating_sub(written_equalities);
-    let folded = written_equalities.saturating_sub(stored_equalities);
-    let wanted = identities(facts(&kept));
-    let held = identities(facts(&back.when));
-    let mut unread = held.clone();
-    for wanted in &wanted {
-        if let Some(at) = unread.iter().position(|held| held == wanted) {
-            unread.remove(at);
-        }
-    }
-    let reads = unread
-        .iter()
-        .filter(|identity| identity.contains("optional true"))
-        .count();
-    ensure!(
-        (added, folded, reads) == (0, 0, 0),
-        "{form}: +{added} record ==, -{folded} built, +{reads} retraction reads: {}",
-        back.form()
-    );
-
-    // Each fact it says is one it reads, its value as written, and none
-    // is left over.
-    ensure!(
-        held == wanted,
-        "{form}: reads\n  {held:#?}\nwhere it says\n  {wanted:#?}"
-    );
-    ensure!(
-        formulas(&back.when) == formulas(&kept),
-        "{form}: its formulas {:?} where it says {:?}",
-        formulas(&back.when),
-        formulas(&kept)
-    );
-    ensure!(
-        constraints(&back.when) == constraints(&kept),
-        "{form}: {} constraints where it says {}: {}",
-        constraints(&back.when),
-        constraints(&kept),
-        back.form()
-    );
-    ensure!(
-        when.len() == kept.len(),
-        "{form}: {} premises where it says {}",
-        when.len(),
-        kept.len()
-    );
-
-    // What must not hold.
-    let negated = definition.unless.len() + definition.when.iter().filter(unequal).count();
-    ensure!(
-        unless.len() == negated,
-        "{form}: {} negated premises where it says {negated}",
-        unless.len()
-    );
-    ensure!(
-        identities(facts(&back.unless)) == identities(facts(&definition.unless)),
-        "{form}: the facts it must not read"
-    );
-
-    // What it writes: each fact a write of its relation, cardinality,
-    // layer and value, a value no premise binds a blank.
-    let bound = variables(kept.iter().map(Premise::form).collect::<Vec<_>>().iter());
-    let writes = |facts: &[Fact], retract: bool| {
-        let mut writes: Vec<String> = facts
-            .iter()
-            .map(|fact| {
-                let layer = match &fact.layer {
-                    Syntax::Blank => "_".to_string(),
-                    layer => match layer.as_label() {
-                        Some(label) if !label.ends_with(':') => format!("{label}:"),
-                        _ => layer.to_string(),
-                    },
-                };
-                let value = match bare(&fact.is) {
-                    Syntax::Map(_) | Syntax::Tuple(_) => "record".to_string(),
-                    Syntax::Variable(name) if retract && !bound.contains(name) => "_".into(),
-                    value => value.to_string(),
-                };
-                anonymous(&format!(
-                    "{layer} {:?} {} of {} is {value}",
-                    fact.selector,
-                    fact.the.form(),
-                    fact.of
-                ))
-            })
-            .collect();
-        writes.sort();
-        writes
+    // Only in a premise: a write's value no premise binds names nothing,
+    // and is `_` where the author means whatever the cell holds.
+    let premise = |member: &Syntax| {
+        matches!(member, Syntax::Tuple(parts)
+            if matches!(parts.first(), Some(Syntax::Reference(part)) if part == "when" || part == "unless"))
     };
+    let members_written: Vec<Syntax> = members_written
+        .iter()
+        .map(|member| match premise(member) {
+            true => blanked(member, &once),
+            false => member.clone(),
+        })
+        .collect();
     ensure!(
-        writes(&back.assert, false) == writes(&definition.assert, false),
-        "{form}: it asserts {:?} where it says {:?}",
-        writes(&back.assert, false),
-        writes(&definition.assert, false)
+        !in_any_order(&members_written, &members(&back), Renaming::default()).is_empty(),
+        "the stored rule is not the form written:\n    written {}\n    shown   {}",
+        written.form(),
+        back.form()
     );
-    ensure!(
-        writes(&back.retract, true) == writes(&definition.retract, true),
-        "{form}: it retracts {:?} where it says {:?}",
-        writes(&back.retract, true),
-        writes(&definition.retract, true)
-    );
-    Ok(format!(
-        "{:?}: {} facts, {} formulas, {} constraints, {} unless; {} asserted, {} retracted; \
-         +{added} record ==, +{reads} retraction reads, -{folded} built",
-        definition.kind,
-        facts(&kept).len(),
-        formulas(&kept).len(),
-        constraints(&kept),
-        negated,
-        definition.assert.len(),
-        definition.retract.len(),
-    ))
+    Ok(back.form().to_string())
 }
 
 /// Every fixture's rules round trip, member for member; each line says
 /// what one rule holds.
 #[dialog_common::test]
 fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Result<()> {
+    let mut differ = Vec::new();
     for (name, text, rules) in [
         ("grocery", GROCERY, 3),
         ("haiku-todo", TODO, 3),
@@ -451,14 +434,22 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("schedule", SCHEDULE, 2),
         ("clear", CLEAR, 1),
         ("keyed", KEYED, 1),
+        ("records", RECORDS, 2),
     ] {
         let found = round_trip(text).map_err(|error| anyhow!("{name}: {error}"))?;
         println!("{name}:");
         for line in &found {
-            println!("  {line}");
+            match line {
+                Ok(form) => println!("  same: {form}"),
+                Err(error) => {
+                    println!("  DIFFERS: {error}");
+                    differ.push(format!("{name}: {error}"));
+                }
+            }
         }
         assert_eq!(found.len(), rules, "{name}: {found:#?}");
     }
+    ensure!(differ.is_empty(), "{}", differ.join("\n"));
     Ok(())
 }
 
@@ -530,5 +521,29 @@ fn it_shows_a_form_with_no_fact_premise_back_as_it_was_written() -> Result<()> {
     );
     let (_, again, _) = written_and_stated(send)?;
     assert_eq!(again, shown, "{send}: one entity however often it is sent");
+    Ok(())
+}
+
+/// A retraction of a variable no premise binds is refused, naming `_`:
+/// the variable names nothing, so the rule would store a blank and show
+/// back other than written. `_` says it, and shows back as written
+/// (the `clear` fixture).
+#[dialog_common::test]
+fn it_refuses_a_retraction_of_a_variable_no_premise_binds() -> Result<()> {
+    let form = r#"(induce {:when    #{(:control claim/many {:the :demo.grocery/clear :of _
+                                                       :is {:item (entity ?item) ... _}})}
+                          :retract #{(:memory claim/many {:the :demo.grocery/done :of ?item
+                                                          :is ?gone})}})"#;
+    let trees = phase::read(form)?;
+    let [tree] = trees.as_slice() else {
+        bail!("{form} is one form");
+    };
+    let definition = Definition::read(tree).map_err(|(_, error)| error)?;
+    let refused = phase::compile(&definition);
+    assert!(
+        matches!(&refused, Err(dialog_notation::Error::Refused(message))
+            if message.contains("?gone") && message.contains("write `_`")),
+        "{refused:?}"
+    );
     Ok(())
 }

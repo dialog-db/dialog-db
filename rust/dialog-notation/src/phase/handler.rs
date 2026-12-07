@@ -137,6 +137,36 @@ pub fn encoded(value: &Syntax) -> Result<Syntax, Error> {
     })
 }
 
+/// `value` as [`encoded`] was given it: each record a map's entry holds
+/// that is a handler kept as [`data`] the write it stands for, as written.
+/// A record of these five members compiles to the handler's data, so it is
+/// shown back as the write it is.
+pub fn decoded(value: &Syntax) -> Syntax {
+    match value {
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(decoded).collect()),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, entry)| {
+                    let entry = match fact(entry) {
+                        Some(fact) => fact.form(),
+                        None => decoded(entry),
+                    };
+                    (key.clone(), entry)
+                })
+                .collect(),
+        ),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            operator.clone(),
+            crate::syntax::Parameters {
+                items: operand.items.iter().map(decoded).collect(),
+                terms: operand.terms.clone(),
+            },
+        ),
+        other => other.clone(),
+    }
+}
+
 /// Every handler `markup` holds, as built for a row, each the write it
 /// stands for, in the order written.
 pub fn handlers(markup: &Syntax) -> Vec<Fact> {

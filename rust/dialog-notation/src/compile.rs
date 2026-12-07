@@ -1313,10 +1313,10 @@ pub(crate) struct Written {
 /// each write about its own entity (`rule::write`, body format 6). With
 /// no premise it is a write made once, a statement a fact.
 ///
-/// A retraction of a value no premise binds, `_` or a variable written
-/// there alone, takes back every claim of the field: the engine's write
-/// of a blank, which retracts nothing where the cell holds none and
-/// leaves the rule's other writes to be made.
+/// A retraction of `_` takes back every claim of the field: the engine's
+/// write of a blank, which retracts nothing where the cell holds none and
+/// leaves the rule's other writes to be made. A retraction of a variable
+/// no premise binds is refused, for `_`.
 ///
 /// A record, in a fact's value, in what `entity/from` is given or in a
 /// value written, is the pattern in the cell it was written in, and
@@ -1360,19 +1360,28 @@ pub(crate) fn rule_of(
             })
             .collect();
     }
-    // A retraction of what no premise binds, `_` or a variable written
-    // there alone, retracts whatever the cell holds: its value is a
-    // blank, and the engine reads nothing the author did not write.
+    // A retraction of `_` retracts whatever the cell holds: its value is
+    // a blank, and the engine reads nothing the author did not write. A
+    // variable no premise binds names nothing, so one the author wrote is
+    // refused for `_`, which says what it means; one the notation wrote,
+    // for a field the author left out, is the blank it stands for.
     let mut heads = heads;
     let bound = rule.bound();
     for head in heads.iter_mut().filter(|head| head.retract) {
         for field in &mut head.read.fields {
-            if matches!(&field.term, Term::Variable(name) if !bound.contains(name)) {
-                field.term = Term::Blank;
+            match &field.term {
+                Term::Variable(name) if !bound.contains(name) && !syntax::unwritten(name) => {
+                    return Err(Error::Refused(format!(
+                        "{} retracts ?{name}, and no premise binds ?{name}: write `_` to \
+                         retract whatever the cell holds",
+                        field.attribute
+                    )));
+                }
+                Term::Variable(name) if !bound.contains(name) => field.term = Term::Blank,
+                _ => {}
             }
         }
     }
-    let bound = rule.bound();
     for head in &heads {
         let read = &head.read;
         if kind == Kind::Deduce
@@ -1854,6 +1863,22 @@ fn shape(
                 };
                 Pattern::Term(optional_member(word, named.to_string())?)
             }
+            // A member of a type, `(boolean ?done)` or `(entity _)`: a
+            // variable or a blank of the type, which takes only a value
+            // the type reads.
+            Syntax::Application(..) if crate::phase::typed(node).is_some() => {
+                let Some((word, inner)) = crate::phase::typed(node) else {
+                    return Err(Error::Refused(format!("{node} types nothing")));
+                };
+                let hole = match inner {
+                    Syntax::Variable(variable) => name(Some(variable)),
+                    _ => name(None),
+                };
+                let Variable::Variable { name: named, .. } = hole else {
+                    return Err(Error::Refused(format!("{node} types a constant")));
+                };
+                Pattern::Term(typed_member(word, named.map(|named| named.to_string()))?)
+            }
             Syntax::Application(..) => {
                 return Err(Error::Refused(format!(
                     "{node} where a value stands: a list is `[1 2 3]`, and a form as data \
@@ -1893,6 +1918,37 @@ fn optional_member(word: &str, name: String) -> Result<Variable<Any>, Error> {
         other => {
             return Err(Error::Unsupported(format!(
                 "a member of type {other} that may be missing"
+            )));
+        }
+    })
+}
+
+/// A variable named `name`, or a blank where there is none, of the type
+/// `word`: a member of a record pattern that takes only a value the type
+/// reads.
+fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error> {
+    fn of<T>(name: Option<String>) -> Variable<Any>
+    where
+        T: dialog_query::types::Typed,
+        Variable<T>: Into<Variable<Any>>,
+    {
+        match name {
+            Some(name) => Variable::<T>::var(name).into(),
+            None => Variable::<T>::blank().into(),
+        }
+    }
+    Ok(match crate::primitive::sized(word).0 {
+        "text" => of::<String>(name),
+        "boolean" => of::<bool>(name),
+        "entity" => of::<Entity>(name),
+        "natural" => of::<usize>(name),
+        "integer" => of::<i64>(name),
+        "float" => of::<f64>(name),
+        "bytes" => of::<Vec<u8>>(name),
+        "symbol" => of::<Relation>(name),
+        other => {
+            return Err(Error::Unsupported(format!(
+                "a member of a record of the type {other}"
             )));
         }
     })
@@ -2561,8 +2617,10 @@ impl Scope {
     /// names (`:control` as any other, `_` for any) and whether it asks
     /// for deduced facts.
     ///
-    /// A value that is a record, `{:item ?item ... _}`, is the pattern in
-    /// the premise's value. A fact of a keyed collection's entry reads the
+    /// A value that is a record is the pattern in the premise's value: it
+    /// takes a record holding the members it names and any more, and a
+    /// typed member, `(boolean ?done)`, takes only a value of its type. A
+    /// fact of a keyed collection's entry reads the
     /// collection by the entry's key, `key`.
     fn fact(&mut self, read: &Read, field: &Field) -> Result<Json, Error> {
         let described = attribute(field, Role::Field)?;
@@ -2627,7 +2685,9 @@ impl Scope {
                 }
                 term
             }
-            // A record read takes the members it names, and any more.
+            // A record read takes the members it names, and any more,
+            // `... _` written or not. Whether a record with no `...` is
+            // closed is pending a decision; until then it is open.
             (Term::Struct(form), _) => {
                 let pattern = shape(form, true, &mut |name| match name {
                     Some(name) => Variable::var(self.name(name)),
