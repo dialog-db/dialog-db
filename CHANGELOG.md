@@ -69,6 +69,19 @@ What this changes for you:
   the body per query.
 - The planner breaks a tie between two premises estimated alike in
   favour of the one whose bindings let a comparison run.
+- A head with two assertions of one cardinality-one cell (one relation,
+  one entity term, one key and one layer) whose values are not one term
+  is refused when the rule compiles, with
+  `TypeError::ConflictingWrites`: one match would write two values where
+  the cell holds one, and which stood was decided by the values' hashes.
+  This includes a concept's head with two fields over one such
+  attribute. Writes about two different entity variables, in two
+  layers, or under cardinality many are accepted.
+- A deduction that retracts is refused with the error
+  `TypeError::RetractInDeduction` names, whether `retract` stands beside
+  `deduce` or a `deduce` map holds `assert` or `retract`, in JSON as in
+  a stored body. `DeduceDescriptor`, `InduceDescriptor` and `Write` read
+  from JSON refuse a key they do not know, named, as a stored body does.
 
 Why: a rule that both retracts and asserts, or writes about two
 entities, was stored as several rules over copies of one body, each
@@ -86,6 +99,11 @@ with its own identity, evaluated apart. The design has two forms,
   from the earlier entity. An embedder runs it on each branch after
   upgrading, and again after pulling rules a replica on the previous
   release wrote.
+- A stored rule of a concept whose head has two fields over one
+  cardinality-one attribute no longer compiles: it is refused as
+  `ConflictingWrites` when read, stays inert, and `upgrade_rules` leaves
+  it where it is, listed under `RulesUpgraded::undecodable`. Nothing is
+  rewritten; its author writes the rule again with one value per cell.
 - The previous release does not read a format 6 body: it refuses it as
   a later format, so every rule this release writes is inert there.
 

@@ -181,6 +181,123 @@ fn a_body_of_writes_with_a_key_this_release_does_not_know_is_undecodable() {
     );
 }
 
+/// A write of the rule [`rule`] concludes, in the list spelling.
+fn friend_write() -> Value {
+    json!({
+        "attribute": { "the": "social/friend", "as": "entity:" },
+        "of": { "?": { "name": "this" } },
+        "is": { "?": { "name": "friend" } }
+    })
+}
+
+/// A deduction retracts nothing, and a spelling that has it retract is
+/// refused with [`TypeError::RetractInDeduction`] wherever it is read:
+/// from JSON as a [`DeduceDescriptor`], and from a stored body as
+/// undecodable. Both spellings are tried, `retract` beside `deduce` and
+/// a `deduce` map holding `assert` and `retract`. A `deduce` map holding
+/// only `assert` is refused, the key named, rather than read as a field
+/// of that name.
+#[dialog_common::test]
+fn a_deduction_that_retracts_is_refused_wherever_it_is_read() {
+    use crate::error::TypeError;
+    let refusal = TypeError::RetractInDeduction.to_string();
+    let when = rule()["when"].clone();
+    let plain = json!({ "deduce": [friend_write()], "when": when });
+    assert!(serde_json::from_value::<DeduceDescriptor>(plain.clone()).is_ok());
+    assert!(DeductiveRule::read(&body::encode_as(FORMAT, &plain).expect("a body")).is_ok());
+
+    let beside = json!({ "deduce": [friend_write()], "retract": [friend_write()], "when": when });
+    let nested = json!({
+        "deduce": { "assert": [friend_write()], "retract": [friend_write()] },
+        "when": when
+    });
+    for (place, spelled) in [("beside `deduce`", beside), ("in a map of writes", nested)] {
+        let json = serde_json::from_value::<DeduceDescriptor>(spelled.clone());
+        assert!(
+            matches!(&json, Err(error) if error.to_string().contains(&refusal)),
+            "JSON, {place}: refused as retracting: {:?}",
+            json.map(|_| ())
+        );
+        let stored = DeductiveRule::read(&body::encode_as(FORMAT, &spelled).expect("a body"));
+        assert!(
+            matches!(&stored, Err(BodyError::Undecodable(reason)) if reason.contains(&refusal)),
+            "stored, {place}: refused as retracting: {:?}",
+            stored.map(|_| ())
+        );
+    }
+
+    let asserting = json!({ "deduce": { "assert": [friend_write()] }, "when": when });
+    let json = serde_json::from_value::<DeduceDescriptor>(asserting.clone());
+    assert!(
+        matches!(&json, Err(error) if error.to_string().contains("`assert`")),
+        "JSON: an `assert` of writes under `deduce` refused, named: {:?}",
+        json.map(|_| ())
+    );
+    let stored = DeductiveRule::read(&body::encode_as(FORMAT, &asserting).expect("a body"));
+    assert!(
+        matches!(&stored, Err(BodyError::Undecodable(reason)) if reason.contains("`assert`")),
+        "stored: an `assert` of writes under `deduce` refused, named: {:?}",
+        stored.map(|_| ())
+    );
+}
+
+/// A descriptor of writes read from JSON is as strict as a stored body:
+/// a key it does not know beside the head, in an inductive head, or in
+/// a write is refused, named, rather than dropped.
+#[dialog_common::test]
+fn a_descriptor_of_writes_read_from_json_refuses_a_key_it_does_not_know() {
+    use crate::rule::{InduceDescriptor, Write};
+    let when = rule()["when"].clone();
+    let deduction = json!({ "deduce": [friend_write()], "when": when });
+    let induction = json!({ "induce": { "assert": [friend_write()] }, "when": when });
+    assert!(serde_json::from_value::<DeduceDescriptor>(deduction.clone()).is_ok());
+    assert!(serde_json::from_value::<InduceDescriptor>(induction.clone()).is_ok());
+    assert!(serde_json::from_value::<Write>(friend_write()).is_ok());
+
+    let unknown = |result: Result<(), serde_json::Error>, place: &str| {
+        assert!(
+            matches!(&result, Err(error) if error.to_string().contains("unknown field `extra`")),
+            "{place}: refused, the key named: {result:?}"
+        );
+    };
+    let mut beside = deduction.clone();
+    beside["extra"] = json!(1);
+    unknown(
+        serde_json::from_value::<DeduceDescriptor>(beside).map(|_| ()),
+        "beside a deduction",
+    );
+    let mut in_write = deduction;
+    in_write["deduce"][0]["extra"] = json!(1);
+    unknown(
+        serde_json::from_value::<DeduceDescriptor>(in_write).map(|_| ()),
+        "in a deduction's write",
+    );
+    let mut beside = induction.clone();
+    beside["extra"] = json!(1);
+    unknown(
+        serde_json::from_value::<InduceDescriptor>(beside).map(|_| ()),
+        "beside an induction",
+    );
+    let mut in_head = induction.clone();
+    in_head["induce"]["extra"] = json!(1);
+    unknown(
+        serde_json::from_value::<InduceDescriptor>(in_head).map(|_| ()),
+        "in an induction's head",
+    );
+    let mut in_write = induction;
+    in_write["induce"]["assert"][0]["extra"] = json!(1);
+    unknown(
+        serde_json::from_value::<InduceDescriptor>(in_write).map(|_| ()),
+        "in an induction's write",
+    );
+    let mut write = friend_write();
+    write["extra"] = json!(1);
+    unknown(
+        serde_json::from_value::<Write>(write).map(|_| ()),
+        "a write",
+    );
+}
+
 /// In an earlier format, the same keys are read as the release that
 /// wrote the body read them, and the rule is the rule without the key. A
 /// key in a struct is ignored. A binding of a name the concept does not

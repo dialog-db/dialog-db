@@ -271,6 +271,113 @@ fn it_refuses_a_head_no_rule_can_have() {
     );
 }
 
+/// Two assertions of one head that write one cell of cardinality one
+/// (one relation, entity term and layer) with values that are not one
+/// term are refused, in a deduction and in an induction alike, as is a
+/// concept's head of two fields over one such attribute. Writes the cell
+/// cannot be proven one for are accepted: about two entity variables,
+/// in two layers, under cardinality many, or of one value term.
+#[dialog_common::test]
+fn it_refuses_two_values_for_one_cell_of_cardinality_one() {
+    let body = || {
+        vec![
+            read("org/name", "text:", "this", "name"),
+            read("org/other", "entity:", "this", "other"),
+        ]
+    };
+    let label = |of: &str, is: Json| write("org/label", "text:", variable(of), is);
+    let constants = deduce(
+        vec![label("this", json!("alpha")), label("this", json!("beta"))],
+        body(),
+    );
+    assert!(
+        matches!(&constants, Err(TypeError::ConflictingWrites { the, .. }) if the == "org/label"),
+        "{constants:?}"
+    );
+    let variables = deduce(
+        vec![
+            label("this", variable("name")),
+            label("this", json!("beta")),
+        ],
+        body(),
+    );
+    assert!(
+        matches!(&variables, Err(TypeError::ConflictingWrites { .. })),
+        "{variables:?}"
+    );
+    let induced: InduceDescriptor = serde_json::from_value(json!({
+        "induce": { "assert": [label("this", json!("alpha")), label("this", json!("beta"))] },
+        "when": body()
+    }))
+    .expect("a descriptor");
+    let induced = induced.compile();
+    assert!(
+        matches!(&induced, Err(TypeError::ConflictingWrites { .. })),
+        "{induced:?}"
+    );
+    let concept: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": {
+            "name": { "the": "org/label", "as": "text:" },
+            "alias": { "the": "org/label", "as": "text:" }
+        } },
+        "when": [
+            read("org/name", "text:", "this", "name"),
+            read("org/alias", "text:", "this", "alias")
+        ]
+    }))
+    .expect("a descriptor");
+    let concept = concept.compile();
+    assert!(
+        matches!(&concept, Err(TypeError::ConflictingWrites { .. })),
+        "{concept:?}"
+    );
+
+    // Not provably one cell, or one value: accepted.
+    assert!(
+        deduce(
+            vec![label("this", json!("alpha")), label("other", json!("beta"))],
+            body()
+        )
+        .is_ok(),
+        "two entity variables"
+    );
+    let layered = |layer: &str, is: &str| {
+        json!({
+            "attribute": { "the": "org/label", "as": "text:", "in": layer },
+            "of": variable("this"), "is": json!(is)
+        })
+    };
+    assert!(
+        deduce(
+            vec![layered("memory:", "alpha"), layered("session:x", "beta")],
+            body()
+        )
+        .is_ok(),
+        "two layers"
+    );
+    let many = |is: &str| {
+        json!({
+            "attribute": { "the": "org/label", "as": "text:", "cardinality": "many" },
+            "of": variable("this"), "is": json!(is)
+        })
+    };
+    assert!(
+        deduce(vec![many("alpha"), many("beta")], body()).is_ok(),
+        "cardinality many"
+    );
+    assert!(
+        deduce(
+            vec![
+                label("this", variable("name")),
+                label("this", variable("name"))
+            ],
+            body()
+        )
+        .is_ok(),
+        "one value term"
+    );
+}
+
 /// A write's entity and value are bound by the body, or the rule is
 /// refused, as a concept's head field was.
 #[dialog_common::test]

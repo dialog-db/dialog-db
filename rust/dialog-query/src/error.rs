@@ -56,6 +56,22 @@ pub enum TypeError {
         expected: String,
     },
 
+    /// Two assertions of one head write one cell of cardinality one
+    /// (one relation, entity, key and layer) with values that are not
+    /// one term: one match would write two values where the cell holds
+    /// one.
+    #[error("The writes of {the} about {of} hold {is} and {other}, and the cell holds one value")]
+    ConflictingWrites {
+        /// The relation written.
+        the: String,
+        /// The entity term both writes are about.
+        of: String,
+        /// The value of one write.
+        is: String,
+        /// The value of the other.
+        other: String,
+    },
+
     /// A write's key is missing or misplaced: a write into a keyed
     /// collection names the key of its entry, and a write of one
     /// relation names none.

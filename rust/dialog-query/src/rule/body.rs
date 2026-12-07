@@ -289,12 +289,20 @@ pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
 
 /// [`decode`] of a body whose stamp is read.
 pub(crate) fn decode_stamped<T: DeserializeOwned>(stamp: Stamp<'_>) -> Result<T, String> {
+    decode_up_to(FORMAT, stamp)
+}
+
+/// [`decode_stamped`] by a release that reads up to format `latest`: a
+/// body in a later format is refused by its number, before any of it is
+/// read, as the release before this one, which read up to format 5,
+/// refuses a body in format 6.
+fn decode_up_to<T: DeserializeOwned>(latest: u64, stamp: Stamp<'_>) -> Result<T, String> {
     let bytes = stamp.bytes();
     match stamp.enveloped() {
         None => earlier(|| serde_ipld_dagcbor::from_slice::<T>(bytes)),
-        Some(format) if format > FORMAT => {
+        Some(format) if format > latest => {
             return Err(format!(
-                "the rule body is in format {format}, and this release reads up to {FORMAT}"
+                "the rule body is in format {format}, and this release reads up to {latest}"
             ));
         }
         Some(format) if format >= TERMS_FORMAT => return read_strictly(format, bytes),
@@ -520,6 +528,48 @@ mod tests {
         .expect("encodes");
         let error = decode::<Body>(&later).expect_err("a later format is refused");
         assert!(error.contains(&format!("format {}", FORMAT + 1)), "{error}");
+    }
+
+    /// A body of a set of writes, in format 6, read by a release that
+    /// reads up to format 5, as the release before this one does, is
+    /// refused by the number of its format, deductive and inductive
+    /// alike, and not read as a rule of the earlier spelling: the rule is
+    /// inert there.
+    #[dialog_common::test]
+    fn a_body_of_writes_is_refused_by_a_release_that_reads_up_to_format_5() {
+        use crate::rule::InductiveRuleDescriptor;
+        use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
+        use crate::rule::{DeduceDescriptor, InduceDescriptor};
+        let deduction: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "friend": { "the": "social/friend", "as": "entity:" } },
+            "when": [{
+                "assert": { "with": { "knows": { "the": "social/knows", "as": "entity:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "knows": { "?": { "name": "friend" } } }
+            }]
+        }))
+        .expect("a deduction");
+        let deduction = deduction.compile().expect("it compiles").encode();
+        let induction: InduceDescriptor = serde_json::from_value(serde_json::json!({
+            "induce": { "assert": { "seen": { "the": "social/seen", "as": "entity:" } } },
+            "when": [{
+                "assert": { "with": { "knows": { "the": "social/knows", "as": "entity:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "knows": { "?": { "name": "seen" } } }
+            }]
+        }))
+        .expect("an induction");
+        let induction = induction.compile().expect("it compiles").encode();
+        let refusal = format!(
+            "the rule body is in format {WRITES_FORMAT}, and this release reads up to {PATTERN_FORMAT}"
+        );
+        for (kind, body) in [("deductive", &deduction), ("inductive", &induction)] {
+            assert_eq!(format_of(body), Some(WRITES_FORMAT), "{kind}");
+        }
+        assert!(decode::<DeduceDescriptor>(&deduction).is_ok());
+        assert!(decode::<InduceDescriptor>(&induction).is_ok());
+        let read = decode_up_to::<DeductiveRuleDescriptor>(PATTERN_FORMAT, Stamp::of(&deduction));
+        assert_eq!(read.map(|_| ()), Err(refusal.clone()), "deductive");
+        let read = decode_up_to::<InductiveRuleDescriptor>(PATTERN_FORMAT, Stamp::of(&induction));
+        assert_eq!(read.map(|_| ()), Err(refusal), "inductive");
     }
 
     /// A body whose decode panics.
