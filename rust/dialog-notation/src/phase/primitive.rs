@@ -84,7 +84,9 @@ pub enum The {
 }
 
 impl The {
-    fn form(&self) -> Syntax {
+    /// The relation as written: `:demo.grocery/done`, `{:domain … :name
+    /// …}`, or a variable.
+    pub fn form(&self) -> Syntax {
         match self {
             The::Attribute(attribute) => super::keyword(attribute),
             The::Entry { domain, key } => Syntax::Map(vec![

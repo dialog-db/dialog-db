@@ -85,12 +85,16 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                 },
                 selector: selector(
                     head.get("cardinality").and_then(Json::as_str),
-                    head.get("pick").and_then(Json::as_str),
+                    head.get("pick")
+                        .and_then(|pick| pick.get("aggregate").and_then(Json::as_str)),
                 ),
                 the: match head.get("the") {
                     Some(Json::String(the)) => The::Attribute(the.clone()),
                     Some(other) => match term(other)? {
                         Syntax::Variable(name) => The::Variable(name),
+                        Syntax::Constant(dialog_query::Value::Symbol(relation)) => {
+                            The::Attribute(relation.to_string())
+                        }
                         other => {
                             return Err(Error::Refused(format!("an attribute read of {other}")));
                         }
@@ -102,7 +106,7 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                     true => super::apply("option", vec![is]),
                     false => is,
                 },
-                deduced: None,
+                deduced: cells.get("deduced").map(term).transpose()?,
             }))])
         }
         Proposition::Concept(_) => {
@@ -222,6 +226,76 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
     }
 }
 
+/// The fact a rule's write `write` writes, as the primitive forms say
+/// it: `(layer claim/one {:the … :of … :is …})`, its value `(option …)`
+/// where the write is made only where the body binds it. A write into a
+/// keyed collection is a write of the entry its key names:
+/// `{:the (:app.list/item "a") …}`.
+pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
+    let spelled = serde_json::to_value(write).map_err(|error| refused("a write", error))?;
+    let attribute = spelled.get("attribute").cloned().unwrap_or_default();
+    let the = match (attribute.get("the"), spelled.get("key")) {
+        (Some(Json::String(the)), None) => The::Attribute(the.clone()),
+        (Some(Json::Object(collection)), Some(key)) => match collection.get("domain") {
+            Some(Json::String(domain)) => The::Entry {
+                domain: domain.clone(),
+                key: term(key)?,
+            },
+            _ => return Err(Error::Refused(format!("a write of {spelled}"))),
+        },
+        (other, _) => {
+            return Err(Error::Refused(format!(
+                "a write of {}",
+                other.cloned().unwrap_or_default()
+            )));
+        }
+    };
+    let is = term(spelled.get("is").unwrap_or(&Json::Null))?;
+    let optional = spelled.get("optional").and_then(Json::as_bool) == Some(true);
+    Ok(Fact {
+        layer: match attribute.get("in") {
+            Some(layer) => term(layer)?,
+            None => Syntax::Blank,
+        },
+        selector: selector(attribute.get("cardinality").and_then(Json::as_str), None),
+        the,
+        of: bare(term(spelled.get("of").unwrap_or(&Json::Null))?),
+        is: match optional {
+            true => super::apply("option", vec![is]),
+            false => is,
+        },
+        deduced: None,
+    })
+}
+
+/// A stored rule shown back as the primitive form it is, member for
+/// member: each premise of its body ([`premises`]), each of what must
+/// not hold, and each write a fact it asserts or retracts ([`written`]).
+/// `kind` says whether it deduces or induces.
+pub fn shown(
+    kind: super::Kind,
+    when: &[Proposition],
+    unless: &[Proposition],
+    assert: &[dialog_query::rule::Write],
+    retract: &[dialog_query::rule::Write],
+) -> Result<super::Definition, Error> {
+    let all = |propositions: &[Proposition]| -> Result<Vec<Premise>, Error> {
+        let mut shown = Vec::new();
+        for proposition in propositions {
+            shown.extend(premises(proposition)?);
+        }
+        Ok(shown)
+    };
+    Ok(super::Definition {
+        kind,
+        when: all(when)?,
+        unless: all(unless)?,
+        assert: assert.iter().map(written).collect::<Result<_, _>>()?,
+        retract: retract.iter().map(written).collect::<Result<_, _>>()?,
+        keys: Vec::new(),
+    })
+}
+
 /// The selector a cardinality and a pick say.
 fn selector(cardinality: Option<&str>, pick: Option<&str>) -> Selector {
     match (cardinality, pick) {
@@ -241,7 +315,7 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             head.insert(
                 "the".into(),
                 match &fact.the {
-                    The::Attribute(attribute) => json!(attribute),
+                    The::Attribute(attribute) => json!({ "symbol:": attribute }),
                     The::Variable(name) => variable(name, None, false)?,
                     The::Entry { .. } => {
                         return Err(Error::Unsupported(format!(
@@ -260,7 +334,7 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             };
             head.insert("cardinality".into(), json!(cardinality));
             if let Some(pick) = pick {
-                head.insert("pick".into(), json!(pick));
+                head.insert("pick".into(), json!({ "aggregate": pick, "listed": [] }));
             }
             let (is, optional) = match option(&fact.is) {
                 Some(inner) => (inner, true),
@@ -274,6 +348,9 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             cells.insert("is".into(), value(is)?);
             if fact.layer != Syntax::Blank {
                 cells.insert("in".into(), value(&fact.layer)?);
+            }
+            if let Some(deduced) = &fact.deduced {
+                cells.insert("deduced".into(), value(deduced)?);
             }
             json!({ "assert": head, "where": cells })
         }
@@ -398,9 +475,59 @@ fn variable(name: &str, word: Option<&str>, _optional: bool) -> Result<Json, Err
 
 /// The primitive term the engine's term `json` is.
 fn term(json: &Json) -> Result<Syntax, Error> {
+    if json.get("match").is_some() {
+        let pattern: dialog_query::Pattern =
+            serde_json::from_value(json.clone()).map_err(|error| refused("a pattern", error))?;
+        return shape(&pattern);
+    }
     let term: Term<Any> =
         serde_json::from_value(json.clone()).map_err(|error| refused("a term", error))?;
-    Ok(match &term {
+    leaf(&term)
+}
+
+/// The primitive record or list a pattern of the engine is: a map its
+/// entries, `{:item ?item ... _}` where it takes what it does not name,
+/// a list its items.
+fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
+    use dialog_query::Pattern;
+    let rest = |term: Option<&Term<Any>>| -> Result<Vec<Syntax>, Error> {
+        Ok(match term {
+            Some(term) => vec![Syntax::Reference(crate::pattern::REST.into()), leaf(term)?],
+            None => Vec::new(),
+        })
+    };
+    match pattern {
+        Pattern::Term(term) => leaf(term),
+        Pattern::Map(map) => {
+            let mut entries = Vec::new();
+            for (key, value) in map.entries() {
+                let key = match key {
+                    dialog_query::Value::String(name) => Syntax::Reference(name.clone()),
+                    other => Syntax::Constant(other.clone()),
+                };
+                entries.push((key, shape(value)?));
+            }
+            let mut rest = rest(map.rest())?;
+            if let (Some(value), Some(word)) = (rest.pop(), rest.pop()) {
+                entries.push((word, value));
+            }
+            Ok(Syntax::Map(entries))
+        }
+        Pattern::List(list) => {
+            let mut items = list
+                .items()
+                .iter()
+                .map(shape)
+                .collect::<Result<Vec<_>, _>>()?;
+            items.extend(rest(list.run())?);
+            Ok(Syntax::Tuple(items))
+        }
+    }
+}
+
+/// The primitive term the engine's term is.
+fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
+    Ok(match term {
         Term::Constant(constant) => Syntax::Constant(constant.clone()),
         Term::Variable { name: None, .. } => Syntax::Blank,
         Term::Variable {

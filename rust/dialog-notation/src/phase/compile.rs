@@ -197,11 +197,19 @@ fn repeated(tree: &Syntax) -> Option<Syntax> {
 }
 
 /// The entity the derivation `premise` gives, where it derives from
-/// constants alone.
+/// constants alone: what the engine's `entity/from` gives the record
+/// (`dialog_query::formula::entity::record`).
 pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>, Error> {
     match primitive::premise(&engine_premise(premise)?)? {
-        primitive::Premise::Formula(formula) => crate::compile::derived(&formula),
-        primitive::Premise::Read(_) => Ok(None),
+        primitive::Premise::Formula(formula) if formula.name == "entity/from" => {
+            match &formula.subject {
+                Some(subject) => Ok(crate::compile::value(subject, None)?
+                    .as_ref()
+                    .and_then(dialog_query::formula::entity::record)),
+                None => Ok(None),
+            }
+        }
+        primitive::Premise::Formula(_) | primitive::Premise::Read(_) => Ok(None),
     }
 }
 
@@ -295,10 +303,22 @@ fn head(fact: &Fact) -> Result<primitive::Read, Error> {
     primitive::read(&engine_read(fact)?)
 }
 
-/// A premise as the engine reads it.
+/// A premise as the engine reads it: a fact one attribute premise,
+/// asking `deduced` where the fact does ([`crate::compile::rule_of`]).
 fn premise(premise: &Premise) -> Result<primitive::Premise, Error> {
     match premise {
-        Premise::Fact(fact) => primitive::read(&engine_read(fact)?).map(primitive::Premise::Read),
+        Premise::Fact(fact) => {
+            let asked = fact.deduced.as_ref().map(primitive::term).transpose()?;
+            let bare = Fact {
+                deduced: None,
+                ..(**fact).clone()
+            };
+            let mut read = primitive::read(&engine_read(&bare)?)?;
+            for field in &mut read.fields {
+                field.deduced = asked.clone();
+            }
+            Ok(primitive::Premise::Read(read))
+        }
         other => primitive::premise(&engine_premise(other)?),
     }
 }
@@ -398,12 +418,13 @@ fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
 /// The fact `fact`, a read or a write, as the engine
 /// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
-    // A read the engine makes of a fact is a concept read, which asks no
-    // `deduced`: what the author asked is refused, never dropped.
+    // This spelling has no place for `deduced`: a rule's premise asks it
+    // ([`premise`]), and any other read that asks it is refused, never
+    // dropped.
     if let Some(deduced) = &fact.deduced {
         return Err(Error::Unsupported(format!(
             "{} asks `:deduced {deduced}`: the engine's attribute premise asks it, and a fact \
-             compiles to a concept read here, which does not",
+             read here compiles to a concept read, which does not",
             fact.form()
         )));
     }
@@ -566,23 +587,21 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     .collect()
             };
             match name.as_str() {
+                // The engine's `entity/from`, of the record as written: its
+                // keys are names, which hold no `/` or `.`.
                 "entity/from" => {
-                    // A key's name is a parameter name of `(:id …)`, which
-                    // holds no `/` or `.`.
                     let record = record("`entity/from`")?;
                     if let Some((key, _)) = record.iter().find(|(key, _)| key.contains(['/', '.']))
                     {
                         return Err(Error::Unsupported(format!(
                             "{tree} derives from the key :{key}: a key of what an entity is \
-                             derived from is a parameter name, with no `/` or `.`"
+                             derived from is a name, with no `/` or `.`"
                         )));
                     }
-                    let mut parts: BTreeMap<String, Syntax> = record.into_iter().collect();
-                    parts.insert("is".into(), output.clone());
                     Ok(application(
-                        label("id")?,
-                        vec![Syntax::Reference("entity.from".into())],
-                        parts,
+                        label("entity/from")?,
+                        vec![input.clone()],
+                        BTreeMap::from([("is".into(), output.clone())]),
                     ))
                 }
                 engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => {
@@ -602,5 +621,47 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
             "{tree}: the resolver `{name}` is read in a query, and a rule of the notation \
              reads none yet"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::parse;
+
+    /// The engine's `entity/from` names the entity the notation derived
+    /// before it, `(:id entity.from …)` through `entity/derive`, so an
+    /// invocation and a record derived before name the same entity now.
+    #[dialog_common::test]
+    fn it_derives_the_entity_the_notation_derived_before() -> Result<(), Error> {
+        for (record, parts) in [
+            (
+                "{:relation :demo.grocery/toggle :payload {:item item:1}}",
+                "relation: :demo.grocery/toggle payload: {:item item:1}",
+            ),
+            (
+                r#"{:relation :app.todo/create :payload {:title "Buy milk" :position "a"}}"#,
+                r#"payload: {:title "Buy milk" :position "a"} relation: :app.todo/create"#,
+            ),
+            ("{:todo todo:1}", "todo: todo:1"),
+            (
+                r#"{:list list:1 :title "Oats"}"#,
+                r#"title: "Oats" list: list:1"#,
+            ),
+        ] {
+            let premise = Premise::Formula {
+                input: parse(record)?.remove(0),
+                name: "entity/from".into(),
+                output: Syntax::Variable("e".into()),
+            };
+            let now = derived(&premise)?.expect("an entity from constants");
+            let before = parse(&format!("(:id entity.from {parts} is: ?e)"))?.remove(0);
+            let primitive::Premise::Formula(before) = primitive::premise(&before)? else {
+                panic!("{record}: a formula");
+            };
+            let before = crate::compile::derived(&before)?.expect("an entity from constants");
+            assert_eq!(now, before, "{record}");
+        }
+        Ok(())
     }
 }

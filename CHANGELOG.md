@@ -49,6 +49,45 @@ compiled from.
   A rule body that does names a formula the previous release does not
   know, which it refuses, so such a rule is inert there.
 
+### A rule's fact premise is the engine's attribute premise, and asks `:deduced`
+
+[#987](https://github.com/dialog-db/dialog-db/pull/987). A fact in a
+primitive form's `:when` or `:unless`, `(layer claim/one {:the … :of …
+:is … :deduced …})`, compiles to one attribute premise of its relation,
+cardinality, layer, entity and value, where it compiled to a read of a
+concept of one field. A command's invocation is derived by the engine's
+`entity/from` (#989), one premise, where it was a chain of
+derivations. A stored rule reads back as the form it was compiled from,
+member for member (`phase::engine::shown`).
+
+What this changes for you:
+
+- A read written with `:deduced true` reads only what a rule deduced,
+  `:deduced false` only what was written, and `:deduced ?d` both,
+  binding which each is. Without it, both are read, as before. It was
+  refused as `Error::Unsupported`.
+- A read of the control layer names it (`in: control:`) as any other
+  layer; it read every layer before.
+- A rule's entity differs from the one it had: its body changed.
+- A record in a premise's value, or the record `entity/from` derives
+  from, is a variable there and an equality of it with the record's
+  pattern beside it: a premise's cell holds a term, not a pattern.
+- New: `phase::engine::written` and `phase::engine::shown`, and
+  `phase::The::form` is public.
+
+Why: a primitive form and the rule it compiles to say the same members,
+so that what a replica stores reads back as what was written.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A document applied again installs its
+  rules under their new entities beside the ones stored before; retract
+  those, or apply to a fresh branch. A command's invocation is the same
+  entity as before: `entity/from` derives what the chain did (pinned by
+  `it_derives_the_entity_the_notation_derived_before`). The previous
+  release does not know `entity/from` or `deduced`, so these rules are
+  inert there.
+
 ### A primitive `deduce` or `induce` is one engine rule, its facts the rule's writes
 
 Pull request: the draft joining the notation and the engine, stacked on
@@ -75,9 +114,6 @@ What this changes for you:
   writes are made where `?x` has no value. A retraction of a value no
   premise binds reads it optionally, so the rule's other writes do not
   wait on it.
-- A read written with `:deduced` is refused as `Error::Unsupported`
-  where it is compiled: a fact compiles to a concept read, which does
-  not ask it. It was dropped before.
 - `phase::compile` no longer gives `Step::Transient` beside a rule that
   sends a command: the write names the control layer.
 

@@ -790,8 +790,9 @@ fn it_says_a_refusal_of_the_resolve_phase_at_the_written_part() -> Result<()> {
 
 /// Every kind of premise a stored rule body holds on this branch has a
 /// primitive spelling, both ways: read, made the engine's premise, and
-/// given back, it is the form it was. A concept read, which the compile
-/// step makes of every fact, is given back a fact a field.
+/// given back, it is the form it was. A fact the compile step makes is
+/// the attribute premise of its relation, given back as that fact; a
+/// concept read is given back a fact a field.
 #[dialog_common::test]
 fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
     use dialog_notation::phase::{Premise, engine};
@@ -848,7 +849,8 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         );
         assert_eq!(back[0].form().to_string(), one(text).to_string(), "{text}");
     }
-    // A fact as the compile step makes it: a concept read of one field.
+    // A fact as the compile step makes it: the attribute premise of its
+    // relation, its value typed as it is written.
     let compiled = phase::compile(
         &phase::Definition::read(&one(
             "(deduce {:when #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
@@ -860,7 +862,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         panic!("{:?}", compiled.steps);
     };
     let when = &rule.descriptor().when;
-    assert_eq!(kind(&when[0]), "concept");
+    assert_eq!(kind(&when[0]), "attribute");
     let back = engine::premises(&when[0])?;
     let [Premise::Fact(fact)] = back.as_slice() else {
         panic!("{back:?}");

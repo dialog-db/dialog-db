@@ -278,6 +278,7 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
+            deduced: None,
             layer: None,
             key: None,
             optional: false,
@@ -1277,6 +1278,7 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
                 pick: None,
                 cardinality: Some("one".into()),
                 listed: Vec::new(),
+                deduced: None,
                 layer: None,
                 key: None,
                 optional: false,
@@ -1419,7 +1421,10 @@ pub(crate) fn rule_of(
         }
         whole(read, &bound)?;
     }
-    let mut scope = Scope::default();
+    let mut scope = Scope {
+        facts: true,
+        ..Scope::default()
+    };
     scope.body(&rule)?;
     let mut asserted = Vec::new();
     let mut retracted = Vec::new();
@@ -1558,6 +1563,7 @@ pub(crate) fn rule_of(
                 pick: None,
                 cardinality: Some("one".into()),
                 listed: Vec::new(),
+                deduced: None,
                 layer: None,
                 key: None,
                 optional: false,
@@ -1642,7 +1648,10 @@ fn seed(formula: &Formula) -> Result<(Entity, Vec<&Term>), Error> {
 
 /// The entity `(:id domain label: term … is: ?e)`, a derivation as a
 /// premise, gives `?e` when every part it derives from is a constant:
-/// what [`id`] works out. `None` when a rule has to bind a part.
+/// what [`id`] works out. `None` when a rule has to bind a part. The
+/// notation derived an invocation's entity so before the engine's
+/// `entity/from`, which the tests hold it to.
+#[cfg(test)]
 pub(crate) fn derived(formula: &Formula) -> Result<Option<Entity>, Error> {
     id(&Formula {
         labelled: formula
@@ -1972,7 +1981,7 @@ fn constant(term: &Term, kind: Option<&str>) -> Result<Option<Json>, Error> {
 
 /// The value a term is, where it is one: a constant, or a struct with
 /// no variable in it.
-fn value(term: &Term, kind: Option<&str>) -> Result<Option<Value>, Error> {
+pub(crate) fn value(term: &Term, kind: Option<&str>) -> Result<Option<Value>, Error> {
     if let Term::Struct(form) = term {
         return Ok(shape(form, false, &mut |name| match name {
             Some(name) => Variable::var(name.to_string()),
@@ -2299,6 +2308,10 @@ struct Scope {
     /// The premises asking such a formula, each with its name, kept apart
     /// from [`when`](Self::when): they have no form as data.
     asked: Vec<(&'static str, DialogPremise)>,
+    /// Whether what is compiled is a rule of the primitive forms, whose
+    /// each fact is one attribute premise ([`rule_of`]): anything else
+    /// reads a fact through a concept of its fields.
+    facts: bool,
 }
 
 impl Scope {
@@ -2491,6 +2504,29 @@ impl Scope {
     }
 
     fn read(&mut self, read: &Read) -> Result<Json, Error> {
+        if self.facts {
+            return match read.fields.as_slice() {
+                [field] if field.key.is_none() => self.fact(read, field),
+                [field] => Err(Error::Unsupported(format!(
+                    "{} is read as every entry of a keyed collection: the engine's attribute \
+                     premise reads one relation, and an entry is a relation of its own, the \
+                     collection's domain and the entry's key, so a premise binding the key \
+                     reads no one relation",
+                    field.attribute
+                ))),
+                _ => Err(Error::Refused(format!(
+                    "{} is read as several facts at once: a rule's fact is one",
+                    read.domain
+                ))),
+            };
+        }
+        if let Some(field) = read.fields.iter().find(|field| field.deduced.is_some()) {
+            return Err(Error::Unsupported(format!(
+                "{} is read asking whether it was deduced: the engine's attribute premise asks \
+                 it, and this read is of a concept, which does not",
+                field.attribute
+            )));
+        }
         layer_operand(read)?;
         if let [field] = read.fields.as_slice()
             && field.optional
@@ -2520,6 +2556,102 @@ impl Scope {
             }
         }
         Ok(json!({ "assert": { "with": with }, "where": terms }))
+    }
+
+    /// One fact of a rule of the primitive forms, `(layer claim/one {:the
+    /// … :of … :is …})`, as the engine's attribute premise of its relation
+    /// (`rust/dialog-query/src/proposition/attribute.rs`): its relation,
+    /// its cardinality, the elector a `claim/max` or `claim/min` chooses
+    /// its claim by, whether it may be missing, its entity, its value,
+    /// typed where it is written so, `(boolean ?done)`, the layer it
+    /// names (`:control` as any other, `_` for any) and whether it asks
+    /// for deduced facts.
+    ///
+    /// A value that is a record, `{:item ?item ... _}`, stands as a
+    /// variable here, and the record is matched by the engine's equality
+    /// with its pattern beside the premise ([`Self::equalities`]): an
+    /// attribute premise's value is a term, not a pattern.
+    fn fact(&mut self, read: &Read, field: &Field) -> Result<Json, Error> {
+        let described = attribute(field, Role::Field)?;
+        let mut head = Map::new();
+        head.insert("the".into(), json!({ "symbol:": field.attribute }));
+        match described.get("pick").and_then(Json::as_str) {
+            Some(pick) => {
+                let aggregate: dialog_query::selective::Selective =
+                    pick.parse().map_err(|error| refused("the pick", error))?;
+                let listed = field
+                    .listed
+                    .iter()
+                    .map(|case| {
+                        format!("{case}:")
+                            .parse()
+                            .map(Value::Entity)
+                            .map_err(|error| refused("the case", error))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                head.insert("cardinality".into(), json!("one"));
+                head.insert(
+                    "pick".into(),
+                    serde_json::to_value(dialog_query::selective::Ranking::new(aggregate, listed))
+                        .map_err(|error| refused("the pick", error))?,
+                );
+            }
+            None => {
+                head.insert(
+                    "cardinality".into(),
+                    described
+                        .get("cardinality")
+                        .cloned()
+                        .unwrap_or(json!("many")),
+                );
+            }
+        }
+        if field.optional {
+            head.insert("optional".into(), json!(true));
+        }
+        let mut terms = Map::new();
+        terms.insert("of".into(), self.term(&read.entity, None)?);
+        let is = match (&field.term, field.kind.as_deref()) {
+            (Term::Variable(_) | Term::Blank, Some(kind)) => {
+                let mut term = self.term(&field.term, Some(kind))?;
+                let corpus: dialog_query::types::Type =
+                    serde_json::from_value(json!(type_uri(kind)))
+                        .map_err(|error| refused("the type", error))?;
+                let kind = serde_json::to_value(dialog_query::type_system::Type::from(corpus))
+                    .map_err(|error| refused("the type", error))?;
+                if let Some(variable) = term.get_mut("?").and_then(Json::as_object_mut) {
+                    variable.insert("type".into(), kind);
+                }
+                term
+            }
+            (term, kind) => self.term(term, kind)?,
+        };
+        terms.insert("is".into(), is);
+        match &field.layer {
+            Some(Term::Entity(layer)) => {
+                terms.insert("in".into(), json!({ "entity:": layer }));
+            }
+            Some(layer) => {
+                terms.insert("in".into(), self.term(layer, None)?);
+            }
+            None => {}
+        }
+        match &field.deduced {
+            None | Some(Term::Blank) => {}
+            Some(Term::Symbol(word)) if word == "true" || word == "false" => {
+                terms.insert("deduced".into(), json!(word == "true"));
+            }
+            Some(deduced @ Term::Variable(_)) => {
+                terms.insert("deduced".into(), self.term(deduced, None)?);
+            }
+            Some(other) => {
+                return Err(Error::Refused(format!(
+                    "{} asks `:deduced` {other:?}: it is true, false or a variable",
+                    field.attribute
+                )));
+            }
+        }
+        Ok(json!({ "assert": head, "where": terms }))
     }
 
     /// A read of one field that may be missing, `(option ?due)`, on its
@@ -2632,6 +2764,39 @@ impl Scope {
                 self.when
                     .pop()
                     .ok_or_else(|| Error::Refused("(:id …) derived nothing".into()))
+            }
+            // `(:entity/from {:relation … :payload …} is: ?e)`: the
+            // engine's `entity/from` of the record. A record is built
+            // from what the rule binds, the record it says and no more:
+            // the formula's cell holds a term, so the record stands there
+            // as a variable, and the engine's equality with its pattern
+            // builds it ([`Self::equalities`]).
+            "entity/from" => {
+                if self.negated {
+                    return Err(Error::Unsupported(
+                        "`entity/from` inside what must not hold: Dialog-DB negates one \
+                         proposition"
+                            .into(),
+                    ));
+                }
+                let of = match subject()? {
+                    Term::Struct(form) => {
+                        let pattern = shape(form, false, &mut |name| match name {
+                            Some(name) => Variable::var(self.name(name)),
+                            None => Variable::var(self.fresh()),
+                        })?;
+                        let place = self.fresh();
+                        self.shapes.push((place.clone(), form.clone(), pattern));
+                        variable(&place)
+                    }
+                    other => self.term(other, None)?,
+                };
+                let is = match (&result, formula.at("is")) {
+                    (Some(result), None) => result.clone(),
+                    (None, Some(is)) => self.term(is, None)?,
+                    _ => return Err(missing("`is:` part, or a place where its value stands")),
+                };
+                Ok(json!({ "assert": "entity/from", "where": { "of": of, "is": is } }))
             }
             // `(dialog/position ?b after: ?lo before: ?hi is: ?at)`: the
             // position between two, `""` an open bound, biased by the
@@ -3412,6 +3577,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                         pick: None,
                         cardinality: None,
                         listed: Vec::new(),
+                        deduced: None,
                         layer: None,
                         key: None,
                         optional: false,
@@ -3438,6 +3604,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     pick: None,
                     cardinality: None,
                     listed: Vec::new(),
+                    deduced: None,
                     layer: None,
                     key: None,
                     // A column only a field that may be missing binds is
@@ -3467,6 +3634,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
+            deduced: None,
             layer: None,
             key: None,
             optional: false,
@@ -3508,6 +3676,7 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             pick: None,
             cardinality: None,
             listed: Vec::new(),
+            deduced: None,
             layer: None,
             key: None,
             optional: false,

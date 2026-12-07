@@ -183,23 +183,59 @@ const TODO_DEDUCE: usize = 0;
 /// The todo list's inductive rules.
 const TODO_INDUCE: usize = 3;
 
-/// A read that asks whether its fact was deduced, `:deduced true`, is
-/// refused where it is compiled, and nothing of the rule is installed:
-/// the fact compiles to a concept read, which does not ask it, and the
-/// question is not dropped.
+/// A read that asks whether its fact was deduced passes the question
+/// to the engine's attribute premise: `:deduced true` reads what a rule
+/// deduced, `:deduced false` what was written, and a variable reads both
+/// and binds which each is. A read that asks nothing reads both alike.
 #[dialog_common::test]
-fn it_refuses_a_read_asking_deduced_rather_than_dropping_it() -> Result<()> {
+async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
     let text = r#"(claim (entity :grocery/name text) {:the :demo.grocery/name :cardinality :one})
-                  (claim (entity :grocery/seen text) {:the :demo.grocery/seen :cardinality :many})
-                  (induce {:when   #{(_ claim/one {:the :demo.grocery/name :of ?i :is ?n :deduced true})}
-                           :assert #{(:memory claim/many {:the :demo.grocery/seen :of ?i :is ?n})}})"#;
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(&mut analyzer, text);
-    let refused: Vec<_> = checked.refusals().collect();
-    assert!(
-        matches!(refused.as_slice(), [one] if matches!(&one.refusal, Some(dialog_notation::Error::Unsupported(why)) if why.contains(":deduced"))),
-        "{refused:?}"
+                  (claim (entity :grocery/label text) {:the :demo.grocery/label :cardinality :many})
+                  (claim (entity :grocery/deduced text) {:the :demo.grocery/deduced :cardinality :many})
+                  (claim (entity :grocery/written text) {:the :demo.grocery/written :cardinality :many})
+                  (claim (entity :grocery/any text) {:the :demo.grocery/any :cardinality :many})
+                  (claim (entity :grocery/how boolean) {:the :demo.grocery/how :cardinality :many})
+                  (deduce {:when   #{(_ claim/one {:the :demo.grocery/name :of ?i :is ?n})}
+                           :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}})
+                  (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n :deduced true})}
+                           :assert #{(:memory claim/many {:the :demo.grocery/deduced :of ?i :is ?n})}})
+                  (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n :deduced false})}
+                           :assert #{(:memory claim/many {:the :demo.grocery/written :of ?i :is ?n})}})
+                  (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}
+                           :assert #{(:memory claim/many {:the :demo.grocery/any :of ?i :is ?n})}})
+                  (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is _ :deduced ?d})}
+                           :assert #{(:memory claim/many {:the :demo.grocery/how :of ?i :is ?d})}})"#;
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(text).await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook
+        .submit(r#"(item:1 :grocery/name "milk") (item:2 :grocery/label "jam")"#)
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?i :grocery/deduced ?n))").await?,
+        [r#"(demo.grocery item:1 deduced: "milk")"#]
     );
-    assert_eq!(installed(text)?.0.len(), 0);
+    assert_eq!(
+        rows(&mut notebook, "(select (?i :grocery/written ?n))").await?,
+        [r#"(demo.grocery item:2 written: "jam")"#]
+    );
+    let mut any = rows(&mut notebook, "(select (?i :grocery/any ?n))").await?;
+    any.sort();
+    assert_eq!(
+        any,
+        [
+            r#"(demo.grocery item:1 any: "milk")"#,
+            r#"(demo.grocery item:2 any: "jam")"#
+        ]
+    );
+    let mut how = rows(&mut notebook, "(select (?i :grocery/how ?d))").await?;
+    how.sort();
+    assert_eq!(
+        how,
+        [
+            "(demo.grocery item:1 how: true)",
+            "(demo.grocery item:2 how: false)"
+        ]
+    );
     Ok(())
 }

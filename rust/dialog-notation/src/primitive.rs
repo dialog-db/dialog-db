@@ -205,6 +205,10 @@ pub struct Field {
     /// Whether the field is optional: a read binds it present or absent,
     /// and a write may leave it out.
     pub optional: bool,
+    /// Whether a read asks for deduced facts: `true` deduced ones only,
+    /// `false` written ones only, a variable both, binding which each
+    /// row is. `None` reads both. A write asks nothing.
+    pub deduced: Option<Term>,
 }
 
 /// An application of a relation: one entity and the fields named.
@@ -563,6 +567,7 @@ fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
         pick: wrapped.pick,
         cardinality: wrapped.cardinality,
         listed: wrapped.listed,
+        deduced: None,
         layer: wrapped.layer,
         key: wrapped
             .key
