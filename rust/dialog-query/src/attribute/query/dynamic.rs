@@ -67,13 +67,7 @@ impl DynamicAttributeQuery {
     pub(crate) fn ranked(self, ranking: Ranking) -> Self {
         let query = match self {
             DynamicAttributeQuery::Only(query) => query,
-            DynamicAttributeQuery::All(query) => AttributeQueryOnly::new(
-                query.the().clone(),
-                query.of().clone(),
-                query.is().clone(),
-                query.cause().clone(),
-            )
-            .with_layer(query.layer().clone()),
+            DynamicAttributeQuery::All(query) => AttributeQueryOnly::electing(query, None),
         };
         DynamicAttributeQuery::Only(query.ranked(ranking))
     }
@@ -162,6 +156,38 @@ impl DynamicAttributeQuery {
             DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.with_layer(layer)),
             DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.with_layer(layer)),
         }
+    }
+
+    /// The `deduced:` term: blank for a read that does not ask whether
+    /// its rows were deduced. See [`AttributeQueryAll::with_deduced`].
+    pub fn deduced(&self) -> &Term<bool> {
+        match self {
+            DynamicAttributeQuery::All(q) => q.deduced(),
+            DynamicAttributeQuery::Only(q) => q.deduced(),
+        }
+    }
+
+    /// This read asking whether its rows were deduced (`deduced:`): a
+    /// constant `true` reads deduced facts only, `false` written facts
+    /// only, a variable both, binding which each row is.
+    pub fn with_deduced(self, deduced: Term<bool>) -> Self {
+        match self {
+            DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.with_deduced(deduced)),
+            DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.with_deduced(deduced)),
+        }
+    }
+
+    /// The read of every claim, the one this read elects among.
+    fn every(&self) -> &AttributeQueryAll {
+        match self {
+            DynamicAttributeQuery::All(q) => q,
+            DynamicAttributeQuery::Only(q) => q.every(),
+        }
+    }
+
+    /// Whether this read takes written facts alone (`deduced: false`).
+    pub(crate) fn written_only(&self) -> bool {
+        self.every().written_only()
     }
 
     /// The [`Selector`] this scan would issue against a store *given*
@@ -296,6 +322,7 @@ impl Application for DynamicAttributeQuery {
             self.is().name(),
             self.cause().name(),
             self.layer().name(),
+            self.deduced().name(),
         ]
         .into_iter()
         .flatten()
@@ -320,6 +347,7 @@ impl Application for DynamicAttributeQuery {
                 self.is().name(),
                 self.cause().name(),
                 self.layer().name(),
+                self.deduced().name(),
             ]
             .into_iter()
             .flatten()
@@ -337,7 +365,8 @@ impl Application for DynamicAttributeQuery {
                     self.cause().clone(),
                     Some(self.cardinality()),
                 )
-                .with_layer(self.layer().clone()),
+                .with_layer(self.layer().clone())
+                .with_deduced(self.deduced().clone()),
             ),
         }
     }
@@ -424,6 +453,73 @@ mod tests {
                 .await
                 .unwrap();
         }};
+    }
+
+    /// A relation nothing deduces into holds written facts alone: asked
+    /// for deduced facts only (`deduced: true`) it reads nothing, asked
+    /// for written ones (`false`) or left to say (a variable) it reads
+    /// the written fact, the variable bound to `false`; under one and
+    /// under many alike.
+    #[dialog_common::test]
+    async fn it_reads_a_relation_nothing_deduces_as_written() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let alice = Entity::new()?;
+        branch
+            .transaction()
+            .assert(
+                the!("person/name")
+                    .of(alice.clone())
+                    .is("Alice".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        for cardinality in [Cardinality::One, Cardinality::Many] {
+            let rows = async |deduced: Term<bool>| -> anyhow::Result<Vec<(Value, Option<Value>)>> {
+                let query = DynamicAttributeQuery::new(
+                    Term::from(the!("person/name")),
+                    Term::var("person"),
+                    Term::var("name"),
+                    Term::blank(),
+                    Some(cardinality),
+                )
+                .with_deduced(deduced);
+                let rows =
+                    Selection::try_vec(Application::evaluate(query, Match::new().seed(), &source))
+                        .await?;
+                Ok(rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.value_of("name").cloned().expect("a name"),
+                            row.value_of("made").cloned(),
+                        )
+                    })
+                    .collect())
+            };
+            let alice = Value::String("Alice".to_string());
+            assert_eq!(rows(Term::from(true)).await?, vec![], "{cardinality:?}");
+            assert_eq!(
+                rows(Term::from(false)).await?,
+                vec![(alice.clone(), None)],
+                "{cardinality:?}"
+            );
+            assert_eq!(
+                rows(Term::var("made")).await?,
+                vec![(alice.clone(), Some(Value::Boolean(false)))],
+                "{cardinality:?}"
+            );
+            assert_eq!(
+                rows(Term::blank()).await?,
+                vec![(alice, None)],
+                "{cardinality:?}"
+            );
+        }
+        Ok(())
     }
 
     #[dialog_common::test]

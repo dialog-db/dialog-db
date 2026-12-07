@@ -235,6 +235,10 @@ impl DeductiveRule {
                 .map(|head| head.rule));
         }
         let read = |query: &AttributeQuery, optional: bool| -> Option<Proposition> {
+            // A read of written facts alone is the scan it is.
+            if query.written_only() {
+                return None;
+            }
             let Term::Constant(the) = query.the() else {
                 return None;
             };
@@ -920,6 +924,9 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
         // The scan reads under the field's cardinality: the newest
         // claim under one, every claim under many; a field that
         // declares an aggregate, the one claim of each cell it elects.
+        // It reads the claims written under the relation alone
+        // (`deduced: false`): what rules deduce into it is gathered
+        // beside it, by the rules the concept read installs.
         let scanned = Some(field.descriptor().cardinality());
         let layer = field
             .descriptor()
@@ -934,7 +941,8 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
                 Term::blank(),
                 scanned,
             )
-            .with_layer(layer.clone());
+            .with_layer(layer.clone())
+            .with_deduced(Term::from(false));
             match field.ranking() {
                 Some(ranking) => query.ranked(ranking).into(),
                 None => query.into(),
@@ -947,7 +955,8 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
                 Term::blank(),
                 scanned,
             )
-            .with_layer(layer);
+            .with_layer(layer)
+            .with_deduced(Term::from(false));
             match field.ranking() {
                 Some(ranking) => query.ranked(ranking).into(),
                 None => query.into(),

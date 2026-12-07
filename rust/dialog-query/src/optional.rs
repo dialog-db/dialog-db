@@ -84,6 +84,13 @@ impl OptionalAttributeQuery {
         }
     }
 
+    /// This left-join asking whether its rows were deduced (`deduced:`).
+    pub fn with_deduced(self, deduced: Term<bool>) -> Self {
+        Self {
+            query: self.query.with_deduced(deduced),
+        }
+    }
+
     /// Unwrap into the scalar lookup, dropping the left-join. The
     /// planner uses this to demote an optional lookup whose value variable was
     /// narrowed to non-optional by rule inference: when a sibling

@@ -1248,6 +1248,53 @@ mod tests {
         assert_eq!(read(Some("control:")), read(Some("control:")));
     }
 
+    /// Whether an attribute premise asks for deduced facts is part of
+    /// its rule's identity: a rule that fixes `deduced` is another rule
+    /// than one that leaves it out, `true` another than `false`, and two
+    /// rules alike in everything are one. A variable in its place is
+    /// named canonically, as any other variable is, and one nothing
+    /// else reads is a blank.
+    #[dialog_common::test]
+    fn it_tells_rules_apart_by_whether_an_attribute_premise_asks_for_deduced_facts() {
+        use crate::attribute::query::AttributeQuery;
+        use crate::{Cardinality, ConceptDescriptor, Term, the};
+        let head: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+            "with": { "out": { "the": "probe/out" } }
+        }))
+        .expect("a concept");
+        let read = |deduced: Term<bool>| {
+            let query = AttributeQuery::new(
+                Term::from(the!("probe.source/out")),
+                Term::<Entity>::var("this"),
+                Term::var("out"),
+                Term::blank(),
+                Some(Cardinality::Many),
+            )
+            .with_deduced(deduced);
+            DeductiveRule::new(head.clone(), vec![query.into()])
+                .expect("the rule compiles")
+                .this()
+        };
+        let both = read(Term::blank());
+        let deduced = read(Term::from(true));
+        let written = read(Term::from(false));
+        assert_ne!(deduced, both, "fixing it to true is another rule");
+        assert_ne!(written, both, "fixing it to false is another rule");
+        assert_ne!(deduced, written, "true and false are two rules");
+        assert_eq!(read(Term::from(true)), deduced, "alike, one rule");
+        assert_eq!(read(Term::blank()), both, "alike, one rule");
+        assert_eq!(
+            read(Term::var("made")),
+            read(Term::var("how")),
+            "a variable is named canonically"
+        );
+        assert_eq!(
+            read(Term::var("made")),
+            both,
+            "a variable nothing else reads is the blank"
+        );
+    }
+
     /// Captured when a rule's head became a set of writes. At e0c35af,
     /// in format 4, they were `rule:7PA3y6a4vvM4D3R2Q2ki2cZjxzQ4WakbyAQAxBDy8tdL`,
     /// `rule:fGodzcuj6H3zSw1WNU8WdKe6Adthu7UsJXYheZPix4b` and

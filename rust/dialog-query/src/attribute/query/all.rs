@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
 use std::pin::Pin;
+use std::sync::Arc;
 
 /// A scan's binding policy ([`AttributeQueryAll::placement`]).
 pub(crate) struct Placement {
@@ -76,6 +77,22 @@ pub struct AttributeQueryAll {
     /// plan and every evaluation's state.
     #[serde(with = "boxed_layer")]
     layer: Option<Box<Term<Entity>>>,
+    /// Whether the rows read were deduced (`deduced:`): a constant
+    /// `true` reads deduced facts only, `false` written facts only, a
+    /// named variable both and binds which each row is, blank both.
+    /// Shared, and `None` for the blank term: a scan is resolved against
+    /// every row it reads, and a shared term is resolved without a copy
+    /// unless a row binds its variable. A scan reads
+    /// written facts alone, so it reads nothing under `true` and binds
+    /// `false`; the read of a relation some rule deduces into gathers
+    /// the deduced facts beside it (see
+    /// [`DynamicAttributeQuery`](super::DynamicAttributeQuery)).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "boxed_layer::shared_deduced"
+    )]
+    deduced: Option<Arc<Term<bool>>>,
     /// Internal handle for claim storage.
     source: Term<Record>,
     /// Whether a comparison of the same rule filters each row, so that the
@@ -130,6 +147,7 @@ impl AttributeQueryAll {
             is,
             cause,
             layer: None,
+            deduced: None,
             source,
             ranged: false,
         }
@@ -144,6 +162,49 @@ impl AttributeQueryAll {
     /// The layer term (`in:`).
     pub fn layer(&self) -> &Term<Entity> {
         self.layer.as_deref().unwrap_or(&boxed_layer::BLANK)
+    }
+
+    /// This read asking whether its rows were deduced (`deduced:`). See
+    /// the field.
+    pub fn with_deduced(mut self, deduced: Term<bool>) -> Self {
+        self.deduced = boxed_layer::boxed_deduced(deduced);
+        self
+    }
+
+    /// The `deduced:` term: blank for a read that does not ask.
+    pub fn deduced(&self) -> &Term<bool> {
+        self.deduced
+            .as_deref()
+            .unwrap_or(&boxed_layer::BLANK_DEDUCED)
+    }
+
+    /// Whether this read takes written facts alone (`deduced: false`):
+    /// the scan a concept reads its stored claims by.
+    pub(crate) fn written_only(&self) -> bool {
+        matches!(
+            self.deduced.as_deref(),
+            Some(Term::Constant(Value::Boolean(false)))
+        )
+    }
+
+    /// Whether this scan can yield no row at all for its `deduced:`: a
+    /// scan reads written facts, so it yields none under `true`.
+    pub(crate) fn deduced_only(&self) -> bool {
+        matches!(
+            self.deduced.as_deref(),
+            Some(Term::Constant(Value::Boolean(true)))
+        )
+    }
+
+    /// Bind `deduced:`, when it names a variable, to `false`: a scanned
+    /// row was written.
+    fn bind_written(&self, candidate: &mut Match) -> Result<(), EvaluationError> {
+        if let Some(term) = self.deduced.as_deref()
+            && let Some(name) = term.shared_name()
+        {
+            candidate.bind_variable(name, term.binding_kind(), Value::Boolean(false))?;
+        }
+        Ok(())
     }
 
     /// Whether this scan binds each row's layer to a named variable: a
@@ -337,7 +398,7 @@ impl AttributeQueryAll {
                 Value::Bytes(claim.cause().clone().0.into()),
             )?;
         }
-        Ok(())
+        self.bind_written(candidate)
     }
 
     /// True when the row pins one of this scan's named parameters to
@@ -355,6 +416,7 @@ impl AttributeQueryAll {
             || absent(self.is.name())
             || absent(self.cause.name())
             || absent(self.layer().name())
+            || absent(self.deduced().name())
     }
 
     /// How this scan binds the rows it reads, decided once per scan: a
@@ -505,6 +567,7 @@ impl AttributeQueryAll {
                 Value::Bytes(cause.0.into()),
             )?;
         }
+        self.bind_written(candidate)?;
         candidate.cite_scanned(&self.source, &row);
         match self.is.shared_name() {
             Some(name) => candidate.cite_variable_standing(name, standing),
@@ -553,6 +616,15 @@ impl AttributeQueryAll {
             .layer
             .as_deref()
             .and_then(|layer| boxed_layer::boxed(layer.resolve(source)));
+        let deduced = match self.deduced.as_deref() {
+            Some(Term::Variable {
+                name: Some(name), ..
+            }) if source.get(name).is_some() => self
+                .deduced
+                .as_deref()
+                .and_then(|deduced| boxed_layer::boxed_deduced(deduced.resolve(source))),
+            _ => self.deduced.clone(),
+        };
 
         Self {
             the,
@@ -560,6 +632,7 @@ impl AttributeQueryAll {
             is,
             cause,
             layer,
+            deduced,
             source: self.source.clone(),
             ranged: self.ranged,
         }
@@ -637,6 +710,20 @@ impl AttributeQueryAll {
             },
         );
 
+        // Asked only by a read that names it, so every other scan's
+        // schema is what it was.
+        if self.deduced.is_some() {
+            schema.insert(
+                "deduced".to_string(),
+                Field {
+                    description: "Whether the fact was deduced".to_string(),
+                    content_type: Some(Kind::from(Type::Boolean)),
+                    requirement: Requirement::Optional,
+                    cardinality: Cardinality::One,
+                },
+            );
+        }
+
         schema
     }
 
@@ -661,6 +748,9 @@ impl AttributeQueryAll {
         params.insert("is".to_string(), self.is.clone());
         params.insert("cause".to_string(), Term::<Any>::from(&self.cause));
         params.insert("in".to_string(), Term::<Any>::from(self.layer()));
+        if let Some(deduced) = self.deduced.as_deref() {
+            params.insert("deduced".to_string(), Term::<Any>::from(deduced));
+        }
         params
     }
 
@@ -711,6 +801,11 @@ impl AttributeQueryAll {
                 }
 
                 let selection = selector.resolve(&base);
+                // A scan reads written facts: asked for deduced ones
+                // alone, it has none.
+                if selection.deduced_only() {
+                    continue;
+                }
                 let input: Selector<Constrained> = (&selection).try_into()?;
 
                 // A scan still binding each row's layer, `in` a variable
@@ -1220,6 +1315,9 @@ impl Display for AttributeQueryAll {
         write!(f, "cause: {},", self.cause)?;
         if !self.layer().is_blank() {
             write!(f, "in: {},", self.layer())?;
+        }
+        if let Some(deduced) = self.deduced.as_deref() {
+            write!(f, "deduced: {deduced},")?;
         }
         write!(f, "}}")
     }
@@ -2417,10 +2515,44 @@ mod boxed_layer {
     use crate::types::EntityType;
     use crate::{Entity, Term};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::sync::LazyLock;
+    use std::sync::{Arc, LazyLock};
 
     /// The blank layer term a scan without `in:` reads as.
     pub(super) static BLANK: LazyLock<Term<Entity>> = LazyLock::new(Term::blank);
+
+    /// The blank `deduced:` term a read that does not ask reads as.
+    pub(super) static BLANK_DEDUCED: LazyLock<Term<bool>> = LazyLock::new(Term::blank);
+
+    /// `deduced` as a scan holds it: `None` for the plain blank term.
+    pub(super) fn boxed_deduced(deduced: Term<bool>) -> Option<Arc<Term<bool>>> {
+        match &deduced {
+            Term::Variable { name: None, .. } if deduced == *BLANK_DEDUCED => None,
+            _ => Some(Arc::new(deduced)),
+        }
+    }
+
+    /// `deduced` read and written on the wire as the term itself.
+    pub(super) mod shared_deduced {
+        use crate::Term;
+        use serde::{Deserialize, Deserializer, Serialize, Serializer};
+        use std::sync::Arc;
+
+        pub(crate) fn serialize<S: Serializer>(
+            deduced: &Option<Arc<Term<bool>>>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            deduced
+                .as_deref()
+                .unwrap_or(&super::BLANK_DEDUCED)
+                .serialize(serializer)
+        }
+
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<Arc<Term<bool>>>, D::Error> {
+            Term::<bool>::deserialize(deserializer).map(super::boxed_deduced)
+        }
+    }
 
     /// `layer` as a scan holds it: `None` for the blank term.
     /// Asked each time a scan is resolved against a row, so it matches
