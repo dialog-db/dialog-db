@@ -812,6 +812,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         Proposition::Constraint(Constraint::TypeOf(_)) => "type",
         Proposition::Constraint(Constraint::Coalesce(_)) => "coalesce",
         Proposition::Resolver(_) => "resolver",
+        Proposition::Shaped(_) => "shaped",
     };
     for (text, expected) in [
         (
@@ -873,6 +874,42 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         fact.is.to_string().starts_with("(text ?"),
         "{}",
         fact.form()
+    );
+    // A record in a fact's value, in what `entity/from` is given, and a
+    // read of a keyed collection's entry by its key: each one premise
+    // holding what was written in its cell, given back as written (the
+    // entity a write is about named `?this`, as a stored rule names it).
+    let compiled = phase::compile(
+        &phase::Definition::read(&one(
+            "(induce {:when #{(_ claim/many {:the :demo.grocery/item :of ?item :is {:name ?name ... _}})
+                              ({:payload {:item ?item}} entity/from ?e)
+                              (_ claim/one {:the {:domain :app.list.item :name ?key} :of ?list :is ?item})}
+                      :assert #{(:memory claim/many {:the :demo.grocery/tag :of ?e :is ?name})}})",
+        ))
+        .map_err(|(_, e)| e)?,
+    )?;
+    let [Step::Induce(rule)] = compiled.steps.as_slice() else {
+        panic!("{:?}", compiled.steps);
+    };
+    let when = &rule.descriptor().induce.when;
+    assert_eq!(when.len(), 3, "{when:?}");
+    let mut shown = Vec::new();
+    for proposition in when {
+        assert_eq!(kind(proposition), "shaped", "{proposition}");
+        let back = engine::premises(proposition)?;
+        let [premise] = back.as_slice() else {
+            panic!("{back:?}");
+        };
+        shown.push(premise.form().to_string());
+    }
+    shown.sort();
+    assert_eq!(
+        shown,
+        [
+            "(_ claim/many {:the :demo.grocery/item :of ?item :is {:name ?name ... _}})",
+            "(_ claim/one {:the {:domain :app.list.item :name ?key} :of ?list :is ?item})",
+            "({:payload {:item ?item}} entity/from ?this)",
+        ]
     );
     Ok(())
 }

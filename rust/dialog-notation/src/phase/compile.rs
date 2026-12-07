@@ -1,8 +1,9 @@
 //! Compiling: a primitive `deduce` or `induce` to the rules and facts
 //! Dialog-DB runs (`guide/src/definitions.md`, "The way down").
 //!
-//! Each fact of the form is put as the engine reads one, a concept read
-//! of one field, and each formula and constraint as its proposition. A
+//! Each fact of the form is put as the engine reads one, an attribute
+//! premise of its relation, and each formula and constraint as its
+//! proposition, a record standing in the cell it was written in. A
 //! form is one engine rule: every fact it asserts and retracts is a
 //! write of it, each about its own entity and landing in the layer its
 //! fact names (`rust/dialog-query/src/rule/write.rs`, body format 6),
@@ -65,7 +66,7 @@ pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
              concludes is read by rules still deriving. A page, a query, repeats markup"
         )));
     }
-    let steps = rules(&built(&sent(definition)?)?, description.as_deref())?;
+    let steps = rules(&sent(definition)?, description.as_deref())?;
     Ok(Compiled {
         steps,
         name,
@@ -123,60 +124,6 @@ fn sent(definition: &Definition) -> Result<Definition, Error> {
         sent.retract = sent.retract.iter().map(fact).collect();
     }
     Ok(sent)
-}
-
-/// `definition` with each value a constraint builds in `:when` built in
-/// the facts it writes or concludes: `(?view = [:li … ?name])` beside
-/// `(?item :grocery/row {:html ?view})` concludes `{:html [:li …
-/// ?name]}`, each handler in it kept as data ([`super::handler`]).
-///
-/// Dialog-DB builds a record or a list where a rule writes it, from what
-/// its premises bind (`Pattern::build`, `rust/dialog-query/src/pattern.rs`),
-/// and refuses a rule whose head reads a variable only an equality with
-/// a pattern binds. So a constraint whose left is a variable and whose
-/// right a record or a list, the variable written in a head and in no
-/// other premise, is the value in place of the variable.
-fn built(definition: &Definition) -> Result<Definition, Error> {
-    let mut built = definition.clone();
-    let mut kept = Vec::new();
-    for (at, premise) in definition.when.iter().enumerate() {
-        let Premise::Constraint {
-            left: Syntax::Variable(variable),
-            name,
-            right: value @ (Syntax::Tuple(_) | Syntax::Map(_)),
-        } = premise
-        else {
-            kept.push(premise.clone());
-            continue;
-        };
-        let mentions = |tree: &Syntax| {
-            let mut names = Vec::new();
-            tree.variables(&mut names);
-            names.contains(variable)
-        };
-        let elsewhere = definition
-            .when
-            .iter()
-            .enumerate()
-            .filter(|(other, _)| *other != at)
-            .map(|(_, premise)| premise)
-            .chain(&definition.unless)
-            .any(|premise| mentions(&premise.form()));
-        let written = built.assert.iter().any(|fact| mentions(&fact.form()));
-        if name != "=" || elsewhere || !written {
-            kept.push(premise.clone());
-            continue;
-        }
-        let by = super::handler::encoded(value)?;
-        let place = |fact: &Fact| Fact {
-            is: substitute(&fact.is, variable, &by),
-            ..fact.clone()
-        };
-        built.assert = built.assert.iter().map(place).collect();
-        built.retract = built.retract.iter().map(place).collect();
-    }
-    built.when = kept;
-    Ok(built)
 }
 
 /// The first repeat `(... X)` in `tree`.
@@ -307,18 +254,9 @@ fn head(fact: &Fact) -> Result<primitive::Read, Error> {
 /// asking `deduced` where the fact does ([`crate::compile::rule_of`]).
 fn premise(premise: &Premise) -> Result<primitive::Premise, Error> {
     match premise {
-        Premise::Fact(fact) => {
-            let asked = fact.deduced.as_ref().map(primitive::term).transpose()?;
-            let bare = Fact {
-                deduced: None,
-                ..(**fact).clone()
-            };
-            let mut read = primitive::read(&engine_read(&bare)?)?;
-            for field in &mut read.fields {
-                field.deduced = asked.clone();
-            }
-            Ok(primitive::Premise::Read(read))
-        }
+        Premise::Fact(fact) => Ok(primitive::Premise::Read(primitive::read(&engine_read(
+            fact,
+        )?)?)),
         other => primitive::premise(&engine_premise(other)?),
     }
 }
@@ -418,16 +356,6 @@ fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
 /// The fact `fact`, a read or a write, as the engine
 /// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
-    // This spelling has no place for `deduced`: a rule's premise asks it
-    // ([`premise`]), and any other read that asks it is refused, never
-    // dropped.
-    if let Some(deduced) = &fact.deduced {
-        return Err(Error::Unsupported(format!(
-            "{} asks `:deduced {deduced}`: the engine's attribute premise asks it, and a fact \
-             read here compiles to a concept read, which does not",
-            fact.form()
-        )));
-    }
     let (operator, label, key) = match &fact.the {
         The::Attribute(attribute) => {
             let (domain, name) = attribute.split_once('/').ok_or_else(|| {
@@ -465,6 +393,13 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     // value, as the query machinery reads it: every claim of it, so no
     // cardinality, and of whatever type the claims are.
     if super::wrapped(&term, "distinct").is_some() && key.is_none() {
+        if let Some(deduced) = &fact.deduced {
+            return Err(Error::Unsupported(format!(
+                "{} gathers every claim and asks `:deduced {deduced}`: a gathered value is \
+                 every claim the read finds, and asks nothing of each",
+                fact.form()
+            )));
+        }
         return Ok(Syntax::Application(
             Box::new(Syntax::Reference(operator)),
             Parameters {
@@ -489,6 +424,20 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     }
     if let Some(elector) = elector {
         held = wrap(elector, held)?;
+    }
+    // What the read asks of `deduced`: the engine's attribute premise
+    // reads what a rule deduced, what was written, or both.
+    if let Some(deduced) = &fact.deduced {
+        held = Syntax::Application(
+            Box::new(Syntax::Constant(syntax::entity(&format!(
+                "{}:",
+                primitive::DEDUCED
+            ))?)),
+            Parameters {
+                items: vec![held],
+                terms: BTreeMap::from([("is".into(), deduced.clone())]),
+            },
+        );
     }
     held = match &fact.layer {
         Syntax::Blank => held,

@@ -239,3 +239,107 @@ async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
     );
     Ok(())
 }
+
+/// A `select` asks whether a fact was deduced as a rule's premise does:
+/// its fact is the engine's attribute premise, and `:deduced` passes
+/// through to it. `true` answers what the rule deduced, `false` what was
+/// written, and a variable both.
+#[dialog_common::test]
+async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
+    let text = r#"(claim (entity :grocery/name text) {:the :demo.grocery/name :cardinality :one})
+                  (claim (entity :grocery/label text) {:the :demo.grocery/label :cardinality :many})
+                  (deduce {:when   #{(_ claim/one {:the :demo.grocery/name :of ?i :is ?n})}
+                           :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}})"#;
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(text).await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook
+        .submit(r#"(item:1 :grocery/name "milk") (item:2 :grocery/label "jam")"#)
+        .await?;
+    let select = |deduced: &str| {
+        format!(
+            "(select (_ claim/many {{:the :demo.grocery/label :of ?i :is ?n :deduced {deduced}}}))"
+        )
+    };
+    let mut deduced = rows(&mut notebook, &select("true")).await?;
+    deduced.sort();
+    let mut written = rows(&mut notebook, &select("false")).await?;
+    written.sort();
+    let mut both = rows(&mut notebook, &select("?d")).await?;
+    both.sort();
+    assert_eq!(deduced, [r#"(demo.grocery item:1 label: "milk")"#]);
+    assert_eq!(written, [r#"(demo.grocery item:2 label: "jam")"#]);
+    assert_eq!(
+        both,
+        [
+            r#"(demo.grocery item:1 label: "milk")"#,
+            r#"(demo.grocery item:2 label: "jam")"#
+        ]
+    );
+    Ok(())
+}
+
+/// A retraction of `_` retracts whatever the cell holds, and nothing
+/// else: the rule is one premise and one write, and an entity whose cell
+/// holds nothing is left as it was.
+#[dialog_common::test]
+async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
+    let text = "(claim (entity :grocery/name text) {:the :demo.grocery/name :cardinality :one})
+                (claim (entity :grocery/tag text) {:the :demo.grocery/tag :cardinality :many})
+                (command (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
+                (induce {:when    #{(_ :grocery/clear {:item ?item})}
+                         :retract #{(?item :grocery/tag _)}})";
+    let (rules, deduce, induce) = installed(text)?;
+    assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(text).await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook
+        .submit(
+            r#"(item:1 :grocery/tag "red") (item:1 :grocery/tag "blue") (item:1 :grocery/name "milk")
+               (item:2 :grocery/tag "green") (item:3 :grocery/name "eggs")"#,
+        )
+        .await?;
+    notebook.submit("(:grocery/clear {:item item:1})").await?;
+    notebook.submit("(:grocery/clear {:item item:3})").await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?i :grocery/tag ?t))").await?,
+        [r#"(demo.grocery item:2 tag: "green")"#]
+    );
+    let mut names = rows(&mut notebook, "(select (?i :grocery/name ?n))").await?;
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            r#"(demo.grocery item:1 name: "milk")"#,
+            r#"(demo.grocery item:3 name: "eggs")"#
+        ]
+    );
+    Ok(())
+}
+
+/// A rule reads a keyed collection's entries, each by its key.
+#[dialog_common::test]
+async fn it_reads_a_collections_entries_by_key_in_a_rule() -> Result<()> {
+    let text = "(claim (entity :list/item {text entity}) {:the :app.list/item :cardinality :one})
+                (claim (entity :todo/listed text) {:the :app.todo/listed :cardinality :many})
+                (assert (?todo :todo/listed ?position) (?list :list/item {?position ?todo}))";
+    let (rules, deduce, induce) = installed(text)?;
+    assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(text).await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook
+        .submit(r#"(list:1 :list/item {"a" todo:1}) (list:1 :list/item {"b" todo:2})"#)
+        .await?;
+    let mut listed = rows(&mut notebook, "(select (?t :todo/listed ?p))").await?;
+    listed.sort();
+    assert_eq!(
+        listed,
+        [
+            r#"(app.todo todo:1 listed: "a")"#,
+            r#"(app.todo todo:2 listed: "b")"#
+        ]
+    );
+    Ok(())
+}

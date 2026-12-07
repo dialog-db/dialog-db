@@ -1314,9 +1314,13 @@ pub(crate) struct Written {
 /// no premise it is a write made once, a statement a fact.
 ///
 /// A retraction of a value no premise binds, `_` or a variable written
-/// there alone, takes back every claim of the field: it reads them,
-/// optionally, so a match whose entity holds none still makes the rule's
-/// other writes, and the retraction makes nothing there.
+/// there alone, takes back every claim of the field: the engine's write
+/// of a blank, which retracts nothing where the cell holds none and
+/// leaves the rule's other writes to be made.
+///
+/// A record, in a fact's value, in what `entity/from` is given or in a
+/// value written, is the pattern in the cell it was written in, and
+/// each fact, formula, constraint and write is one member of the rule.
 pub(crate) fn rule_of(
     kind: Kind,
     description: Option<&str>,
@@ -1328,7 +1332,7 @@ pub(crate) fn rule_of(
     let Some(first) = heads.first().map(|head| head.read.clone()) else {
         return Err(Error::Refused(format!("{form} writes nothing")));
     };
-    let mut rule = Rule {
+    let rule = Rule {
         description: description.map(str::to_string),
         once: false,
         head: Head::Derive(first.clone()),
@@ -1356,40 +1360,16 @@ pub(crate) fn rule_of(
             })
             .collect();
     }
-    // A retraction of what no premise binds reads it, optionally.
+    // A retraction of what no premise binds, `_` or a variable written
+    // there alone, retracts whatever the cell holds: its value is a
+    // blank, and the engine reads nothing the author did not write.
     let mut heads = heads;
-    let mut fresh = 0;
     let bound = rule.bound();
     for head in heads.iter_mut().filter(|head| head.retract) {
-        let (domain, written, entity) = (
-            head.read.domain.clone(),
-            head.read.written.clone(),
-            head.read.entity.clone(),
-        );
         for field in &mut head.read.fields {
-            let unbound = match &field.term {
-                Term::Blank => true,
-                Term::Variable(name) => !bound.contains(name),
-                _ => false,
-            };
-            if !unbound || field.key.is_some() {
-                continue;
+            if matches!(&field.term, Term::Variable(name) if !bound.contains(name)) {
+                field.term = Term::Blank;
             }
-            if let Term::Blank = field.term {
-                fresh += 1;
-                field.term = Term::Variable(format!("retracted[{fresh}]"));
-            }
-            let mut every = field.clone();
-            every.cardinality = Some("many".into());
-            every.pick = None;
-            every.optional = true;
-            field.optional = true;
-            rule.when.push(Premise::Read(Read {
-                domain: domain.clone(),
-                written: written.clone(),
-                entity: entity.clone(),
-                fields: vec![every],
-            }));
         }
     }
     let bound = rule.bound();
@@ -1459,6 +1439,7 @@ pub(crate) fn rule_of(
                 _ => {}
             }
             let is = match &field.term {
+                Term::Blank if head.retract => json!({ "?": {} }),
                 Term::Blank => {
                     return Err(Error::Refused(format!(
                         "{} is concluded with no value",
@@ -1466,15 +1447,13 @@ pub(crate) fn rule_of(
                     )));
                 }
                 // A record the write holds is built of what the premises
-                // bind.
+                // bind, the pattern in the write's value.
                 Term::Struct(form) if has_variable(form) => {
                     let pattern = shape(form, false, &mut |name| match name {
                         Some(name) => Variable::var(scope.name(name)),
                         None => Variable::blank(),
                     })?;
-                    let place = scope.fresh();
-                    scope.built.push((place.clone(), pattern));
-                    variable(&place)
+                    spelled(&pattern)?
                 }
                 Term::Formula(formula)
                     if formula.name != "id" && !TYPES.contains(&formula.name.as_str()) =>
@@ -2274,6 +2253,11 @@ fn variable(name: &str) -> Json {
     json!({ "?": { "name": name } })
 }
 
+/// The engine's spelling of a pattern, which a rule's cell holds.
+fn spelled(pattern: &Pattern) -> Result<Json, Error> {
+    serde_json::to_value(pattern).map_err(|error| refused("the pattern", error))
+}
+
 /// One Dialog-DB rule being put together: the names its variables go
 /// by there, and its premises.
 #[derive(Default)]
@@ -2418,6 +2402,18 @@ impl Scope {
             }
             Term::Variable(name) => Ok(variable(&self.name(name))),
             Term::Blank => Ok(json!({ "?": {} })),
+            // In a rule of the primitive forms the record is the pattern
+            // in the cell it was written in, a blank in it anything: the
+            // record it says and no more, so that a constraint can build
+            // it. A fact's value reads a record holding more
+            // ([`Self::fact`]).
+            Term::Struct(form) if self.facts && !self.negated => {
+                let pattern = shape(form, false, &mut |name| match name {
+                    Some(name) => Variable::var(self.name(name)),
+                    None => Variable::blank(),
+                })?;
+                spelled(&pattern)
+            }
             Term::Struct(form) => {
                 // A blank is a variable of its own here, which binds
                 // what stood there and joins nothing, so that a row can
@@ -2506,26 +2502,24 @@ impl Scope {
     fn read(&mut self, read: &Read) -> Result<Json, Error> {
         if self.facts {
             return match read.fields.as_slice() {
-                [field] if field.key.is_none() => self.fact(read, field),
-                [field] => Err(Error::Unsupported(format!(
-                    "{} is read as every entry of a keyed collection: the engine's attribute \
-                     premise reads one relation, and an entry is a relation of its own, the \
-                     collection's domain and the entry's key, so a premise binding the key \
-                     reads no one relation",
-                    field.attribute
-                ))),
+                [field] => self.fact(read, field),
                 _ => Err(Error::Refused(format!(
                     "{} is read as several facts at once: a rule's fact is one",
                     read.domain
                 ))),
             };
         }
+        // A fact that asks whether it was deduced is the engine's
+        // attribute premise of its relation, which asks it ([`Self::fact`]).
         if let Some(field) = read.fields.iter().find(|field| field.deduced.is_some()) {
-            return Err(Error::Unsupported(format!(
-                "{} is read asking whether it was deduced: the engine's attribute premise asks \
-                 it, and this read is of a concept, which does not",
-                field.attribute
-            )));
+            return match read.fields.as_slice() {
+                [field] => self.fact(read, field),
+                _ => Err(Error::Refused(format!(
+                    "{} is read asking whether it was deduced beside other fields: a read that \
+                     asks it is of one fact",
+                    field.attribute
+                ))),
+            };
         }
         layer_operand(read)?;
         if let [field] = read.fields.as_slice()
@@ -2567,14 +2561,20 @@ impl Scope {
     /// names (`:control` as any other, `_` for any) and whether it asks
     /// for deduced facts.
     ///
-    /// A value that is a record, `{:item ?item ... _}`, stands as a
-    /// variable here, and the record is matched by the engine's equality
-    /// with its pattern beside the premise ([`Self::equalities`]): an
-    /// attribute premise's value is a term, not a pattern.
+    /// A value that is a record, `{:item ?item ... _}`, is the pattern in
+    /// the premise's value. A fact of a keyed collection's entry reads the
+    /// collection by the entry's key, `key`.
     fn fact(&mut self, read: &Read, field: &Field) -> Result<Json, Error> {
         let described = attribute(field, Role::Field)?;
         let mut head = Map::new();
-        head.insert("the".into(), json!({ "symbol:": field.attribute }));
+        match collection(field) {
+            Some((domain, keyed)) => {
+                head.insert("the".into(), json!({ "domain": domain, "keyed": keyed }));
+            }
+            None => {
+                head.insert("the".into(), json!({ "symbol:": field.attribute }));
+            }
+        }
         match described.get("pick").and_then(Json::as_str) {
             Some(pick) => {
                 let aggregate: dialog_query::selective::Selective =
@@ -2611,6 +2611,9 @@ impl Scope {
         }
         let mut terms = Map::new();
         terms.insert("of".into(), self.term(&read.entity, None)?);
+        if let Some((key, _)) = &field.key {
+            terms.insert("key".into(), self.term(key, None)?);
+        }
         let is = match (&field.term, field.kind.as_deref()) {
             (Term::Variable(_) | Term::Blank, Some(kind)) => {
                 let mut term = self.term(&field.term, Some(kind))?;
@@ -2623,6 +2626,14 @@ impl Scope {
                     variable.insert("type".into(), kind);
                 }
                 term
+            }
+            // A record read takes the members it names, and any more.
+            (Term::Struct(form), _) => {
+                let pattern = shape(form, true, &mut |name| match name {
+                    Some(name) => Variable::var(self.name(name)),
+                    None => Variable::blank(),
+                })?;
+                spelled(&pattern)?
             }
             (term, kind) => self.term(term, kind)?,
         };
@@ -2768,9 +2779,10 @@ impl Scope {
             // `(:entity/from {:relation … :payload …} is: ?e)`: the
             // engine's `entity/from` of the record. A record is built
             // from what the rule binds, the record it says and no more:
-            // the formula's cell holds a term, so the record stands there
-            // as a variable, and the engine's equality with its pattern
-            // builds it ([`Self::equalities`]).
+            // in a rule of the primitive forms the formula's cell holds
+            // its pattern; elsewhere the record stands there as a
+            // variable, and the engine's equality with its pattern builds
+            // it ([`Self::equalities`]).
             "entity/from" => {
                 if self.negated {
                     return Err(Error::Unsupported(
@@ -2780,6 +2792,15 @@ impl Scope {
                     ));
                 }
                 let of = match subject()? {
+                    // In a rule of the primitive forms the record is the
+                    // pattern in the formula's cell.
+                    Term::Struct(form) if self.facts => {
+                        let pattern = shape(form, false, &mut |name| match name {
+                            Some(name) => Variable::var(self.name(name)),
+                            None => Variable::var(self.fresh()),
+                        })?;
+                        spelled(&pattern)?
+                    }
                     Term::Struct(form) => {
                         let pattern = shape(form, false, &mut |name| match name {
                             Some(name) => Variable::var(self.name(name)),
@@ -3455,10 +3476,11 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             && fields
                 .iter()
                 .any(|field| matches!(field.term, Term::Struct(_)));
-    // A read of one field that may be missing is an attribute read
-    // (`Scope::optional`), which no concept select is: it is reported
-    // by the relation derived below.
-    let attribute_read = |read: &Read| matches!(read.fields.as_slice(), [field] if field.optional);
+    // A read of one field that may be missing, or that asks whether it
+    // was deduced, is an attribute read (`Scope::optional`,
+    // `Scope::fact`), which no concept select is: it is reported by the
+    // relation derived below.
+    let attribute_read = |read: &Read| matches!(read.fields.as_slice(), [field] if field.optional || field.deduced.is_some());
     if let ([Premise::Read(only)], []) = (rule.when.as_slice(), rule.unless.as_slice())
         && !recorded
         && !attribute_read(only)

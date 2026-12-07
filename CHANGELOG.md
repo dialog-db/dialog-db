@@ -112,6 +112,44 @@ compiled from.
   A rule body that does names a formula the previous release does not
   know, which it refuses, so such a rule is inert there.
 
+### A primitive form's record, `_` retraction and keyed read are each one member of its rule
+
+[#987](https://github.com/dialog-db/dialog-db/pull/987), on the engine's
+patterns in cells ([#990](https://github.com/dialog-db/dialog-db/pull/990)).
+A record in a fact's value, in what `entity/from` is given, or in a
+value a rule writes, compiles to the pattern in that cell. A constraint
+building a record only a write holds, `(?view = [:li …])`, stays the
+constraint it was. A retraction of `_`, or of a variable no premise
+binds, is a write of a blank, which retracts whatever the cell holds.
+A fact of a keyed collection's entry, `{:the {:domain :app.list.item
+:name ?k} …}`, is read in a rule's body by its key. A `select` of a
+fact that asks `:deduced` reads it through the engine's attribute
+premise. A stored rule shows back as the form it was compiled from with
+nothing added and nothing folded away (`tests/round_trip.rs`).
+
+What this changes for you:
+
+- A rule's body holds no `==` beside a record, no optional read of a
+  cell a retraction takes back, and keeps a record-building constraint;
+  its entity differs from the one it had.
+- A rule reading a keyed collection's entries by key compiles; it was
+  refused as `Error::Unsupported`.
+- `(select (_ claim/many {… :deduced true}))` reads only what a rule
+  deduced, `false` only what was written, a variable both; it was
+  refused as `Error::Unsupported`.
+- New: `phase::engine::stated`, the facts a form with no fact premise
+  writes, shown back from the statements it compiles to.
+
+Why: a primitive form and the rule it compiles to say the same members.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A document applied again installs these
+  rules under their new entities beside the ones stored before; retract
+  those, or apply to a fresh branch. The rules are format 6 bodies
+  holding the forms #990 adds, which an earlier build refuses, so they
+  are inert there.
+
 ### A rule's fact premise is the engine's attribute premise, and asks `:deduced`
 
 [#987](https://github.com/dialog-db/dialog-db/pull/987). A fact in a
@@ -132,9 +170,6 @@ What this changes for you:
 - A read of the control layer names it (`in: control:`) as any other
   layer; it read every layer before.
 - A rule's entity differs from the one it had: its body changed.
-- A record in a premise's value, or the record `entity/from` derives
-  from, is a variable there and an equality of it with the record's
-  pattern beside it: a premise's cell holds a term, not a pattern.
 - New: `phase::engine::written` and `phase::engine::shown`, and
   `phase::The::form` is public.
 
@@ -175,8 +210,8 @@ What this changes for you:
   spelling.
 - A head written `(option ?x)` is an optional write: the rule's other
   writes are made where `?x` has no value. A retraction of a value no
-  premise binds reads it optionally, so the rule's other writes do not
-  wait on it.
+  premise binds retracts whatever the cell holds, so the rule's other
+  writes do not wait on it.
 - `phase::compile` no longer gives `Step::Transient` beside a rule that
   sends a command: the write names the control layer.
 

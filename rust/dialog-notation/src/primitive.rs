@@ -114,6 +114,11 @@ pub const OPTIONAL: &str = "optional";
 /// A line spells it `in:`.
 pub const IN: &str = "in";
 
+/// The wrapper of a read that asks whether its facts were deduced,
+/// `(:deduced held is: true)`: `true` reads what a rule deduced, `false`
+/// what was written, a variable both, binding which each is.
+pub const DEDUCED: &str = "deduced";
+
 /// The folds a term may be: `(count ?t)`. Each makes one value of the
 /// many a variable is bound to, a group at a time.
 pub const FOLDS: [&str; 6] = ["count", "count-distinct", "sum", "min", "max", "avg"];
@@ -401,6 +406,8 @@ pub(crate) struct Wrapped<'a> {
     pub key: Option<(&'a Syntax, String, Keyed)>,
     /// Whether the value is written under `(:optional …)`.
     pub optional: bool,
+    /// What the read asks of `deduced`, `(:deduced … is: true)`.
+    pub deduced: Option<&'a Syntax>,
     /// The value under every wrapper.
     pub inner: &'a Syntax,
 }
@@ -419,6 +426,7 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
         layer: None,
         key: None,
         optional: false,
+        deduced: None,
         inner: node,
     };
     // `(:entry ?x key: ?p by: :position)`: every entry of a collection.
@@ -460,6 +468,21 @@ pub(crate) fn wrapped(mut node: &Syntax) -> Result<Wrapped<'_>, Error> {
                 })
                 .collect::<Result<_, Error>>()?;
             wrapped.cases = Some(cases.clone());
+            node = inner;
+            continue;
+        }
+        if let (Some(DEDUCED), [inner], Some(asked), 1) = (
+            operator.as_label(),
+            operand.items.as_slice(),
+            operand.terms.get("is"),
+            operand.terms.len(),
+        ) {
+            if wrapped.deduced.is_some() {
+                return Err(Error::Refused(format!(
+                    "{node} asks `deduced` twice: a read asks it once"
+                )));
+            }
+            wrapped.deduced = Some(asked);
             node = inner;
             continue;
         }
@@ -567,7 +590,7 @@ fn field(domain: &str, label: &str, node: &Syntax) -> Result<Field, Error> {
         pick: wrapped.pick,
         cardinality: wrapped.cardinality,
         listed: wrapped.listed,
-        deduced: None,
+        deduced: wrapped.deduced.map(term).transpose()?,
         layer: wrapped.layer,
         key: wrapped
             .key

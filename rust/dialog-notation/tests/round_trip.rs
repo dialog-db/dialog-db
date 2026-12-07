@@ -5,20 +5,15 @@
 //! member: a fact an attribute premise of its relation, cardinality,
 //! layer, entity and value, a formula a formula premise of its name, a
 //! constraint a constraint, and each asserted or retracted fact a write
-//! of its relation, cardinality and layer.
+//! of its relation, cardinality, layer and value.
 //!
-//! Where the engine cannot say a member as one premise, the compiled
-//! rule holds what the engine says it with instead, and the proof counts
-//! it as that, so a member gained or lost elsewhere fails it:
-//!
-//! - a record where an attribute premise's value or `entity/from`'s
-//!   input stands is a variable there, and an `==` of the variable with
-//!   the record's pattern beside it: a premise's term is no pattern;
-//! - a retraction of a value no premise binds reads the claims it takes
-//!   back, optionally: a write retracts a value, not every value;
-//! - a record a constraint builds and only a write holds, `(?view =
-//!   [:li …])`, is built in the write and is no premise: the engine
-//!   refuses a write of a variable only an equality binds.
+//! Nothing is added and nothing is folded away: a record in a fact's
+//! value, in `entity/from`'s input or in a write's value is the pattern
+//! in that cell, with no `==` beside it; a constraint building a record
+//! only a write holds, `(?view = [:li …])`, is the constraint it was; and
+//! a retraction of a value no premise binds is a write of a blank, with
+//! no read of the cell beside it. The proof counts each of the three and
+//! holds each count at zero.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -29,7 +24,6 @@ use anyhow::{Result, anyhow, bail, ensure};
 use dialog_notation::Step;
 use dialog_notation::Syntax;
 use dialog_notation::phase::{self, Definition, Fact, Kind, Premise, Relations, engine};
-use dialog_query::constraint::Constraint;
 use dialog_query::{DeductiveRule, InductiveRule, Proposition};
 
 /// Bob's grocery list.
@@ -55,6 +49,19 @@ const PAIR: &str = r#"(claim (entity :pair/left text) {:the :demo.pair/left :car
 (claim (entity :pair/with entity) {:the :demo.pair/with :cardinality :many})
 (assert* [(?a :pair/right "seen") (?b :pair/left "seen")]
   (?a :pair/with ?b))"#;
+
+/// A retraction of whatever a cell holds.
+const CLEAR: &str =
+    "(claim (entity :grocery/done boolean) {:the :demo.grocery/done :cardinality :many})
+(command (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
+(induce {:when    #{(_ :grocery/clear {:item ?item})}
+         :retract #{(?item :grocery/done _)}})";
+
+/// A read of a keyed collection's entries, each by its key.
+const KEYED: &str =
+    "(claim (entity :list/item {text entity}) {:the :app.list/item :cardinality :one})
+(claim (entity :todo/listed text) {:the :app.todo/listed :cardinality :many})
+(assert (?todo :todo/listed ?position) (?list :list/item {?position ?todo}))";
 
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
@@ -246,13 +253,6 @@ fn anonymous(text: &str) -> String {
     out
 }
 
-/// `identity` with its value said as a record's.
-fn unvalued(identity: &str) -> String {
-    let (head, tail) = identity.split_once(" is ").unwrap_or((identity, ""));
-    let tail = tail.split_once(" optional ").map_or("", |(_, tail)| tail);
-    format!("{head} is record optional {tail}")
-}
-
 /// The identities of `facts`, sorted, their variables unnamed.
 fn identities<'a>(facts: impl IntoIterator<Item = &'a Fact>) -> Vec<String> {
     let mut all: Vec<String> = facts
@@ -295,30 +295,12 @@ fn constraints(premises: &[Premise]) -> usize {
         .count()
 }
 
-/// Whether `premise` is a constraint building a record only a write
-/// holds, which compiles into the write.
-fn built(definition: &Definition, at: usize) -> bool {
-    let Premise::Constraint {
-        left: Syntax::Variable(name),
-        name: equal,
-        right: Syntax::Map(_) | Syntax::Tuple(_),
-    } = &definition.when[at]
-    else {
-        return false;
-    };
-    let elsewhere = definition
-        .when
+/// How many of `premises` are equalities, `(?a = ?b)`.
+fn equalities(premises: &[Premise]) -> usize {
+    premises
         .iter()
-        .enumerate()
-        .filter(|(other, _)| *other != at)
-        .map(|(_, premise)| premise.form())
-        .chain(definition.unless.iter().map(Premise::form))
-        .any(|form| variables([&form]).contains(name));
-    let written = definition
-        .assert
-        .iter()
-        .any(|fact| variables([&fact.form()]).contains(name));
-    equal == "=" && !elsewhere && written
+        .filter(|premise| matches!(premise, Premise::Constraint { name, .. } if name == "="))
+        .count()
 }
 
 /// Hold the rule `rule` that `definition` compiles to to it, member for
@@ -334,71 +316,40 @@ fn compare(definition: &Definition, rule: &Step) -> Result<String> {
     let kept: Vec<Premise> = definition
         .when
         .iter()
-        .enumerate()
-        .filter(|(at, premise)| !built(definition, *at) && !unequal(premise))
-        .map(|(_, premise)| premise.clone())
-        .collect();
-    let folded = definition.when.len()
-        - kept.len()
-        - definition
-            .when
-            .iter()
-            .filter(|premise| unequal(premise))
-            .count();
-    let records = facts(&kept)
-        .into_iter()
-        .chain(&definition.assert)
-        .chain(&definition.retract)
-        .filter(|fact| matches!(bare(&fact.is), Syntax::Map(_) | Syntax::Tuple(_)))
-        .count()
-        + kept
-            .iter()
-            .filter(|premise| {
-                matches!(premise, Premise::Formula { name, input: Syntax::Map(_), .. }
-                    if name == "entity/from")
-            })
-            .count();
-    let bound = variables(kept.iter().map(Premise::form).collect::<Vec<_>>().iter());
-    let unbound: Vec<&Fact> = definition
-        .retract
-        .iter()
-        .filter(|fact| match bare(&fact.is) {
-            Syntax::Blank => true,
-            Syntax::Variable(name) => !bound.contains(name),
-            _ => false,
-        })
+        .filter(|premise| !unequal(premise))
+        .cloned()
         .collect();
 
-    let shown_facts = facts(&back.when);
+    // The three ways a rule could hold other than what it says, each
+    // counted: an `==` beside a record, a constraint folded into a
+    // write, a read of a cell a retraction takes back.
+    let stored_equalities = equalities(&back.when);
+    let written_equalities = equalities(&kept);
+    let added = stored_equalities.saturating_sub(written_equalities);
+    let folded = written_equalities.saturating_sub(stored_equalities);
     let wanted = identities(facts(&kept));
-    let mut held = identities(shown_facts.iter().copied());
-    // A retraction's read of what it takes back is a fact of the
-    // retracted relation, optional.
-    for fact in &unbound {
-        let read = held
-            .iter()
-            .position(|identity| {
-                identity.contains(&anonymous(&fact.the.form().to_string()))
-                    && identity.contains("optional true")
-            })
-            .ok_or_else(|| anyhow!("{form}: no read of what {} retracts", fact.form()))?;
-        held.remove(read);
-    }
-    // Each fact it says is one it reads, a record value a variable in
-    // its place, and none is left over.
-    let mut unmatched = held.clone();
+    let held = identities(facts(&back.when));
+    let mut unread = held.clone();
     for wanted in &wanted {
-        let at = unmatched
-            .iter()
-            .position(|held| {
-                held == wanted || (wanted.contains(" is record ") && &unvalued(held) == wanted)
-            })
-            .ok_or_else(|| anyhow!("{form}: reads no\n  {wanted}\namong\n  {held:#?}"))?;
-        unmatched.remove(at);
+        if let Some(at) = unread.iter().position(|held| held == wanted) {
+            unread.remove(at);
+        }
     }
+    let reads = unread
+        .iter()
+        .filter(|identity| identity.contains("optional true"))
+        .count();
     ensure!(
-        unmatched.is_empty(),
-        "{form}: reads facts it does not say: {unmatched:#?}"
+        (added, folded, reads) == (0, 0, 0),
+        "{form}: +{added} record ==, -{folded} built, +{reads} retraction reads: {}",
+        back.form()
+    );
+
+    // Each fact it says is one it reads, its value as written, and none
+    // is left over.
+    ensure!(
+        held == wanted,
+        "{form}: reads\n  {held:#?}\nwhere it says\n  {wanted:#?}"
     );
     ensure!(
         formulas(&back.when) == formulas(&kept),
@@ -406,28 +357,18 @@ fn compare(definition: &Definition, rule: &Step) -> Result<String> {
         formulas(&back.when),
         formulas(&kept)
     );
-    let equalities = when
-        .iter()
-        .filter(|proposition| {
-            matches!(
-                proposition,
-                Proposition::Constraint(Constraint::Equality(_))
-            )
-        })
-        .count();
     ensure!(
-        constraints(&back.when) == constraints(&kept) + records,
-        "{form}: {} constraints where it says {} and holds {records} records ({equalities} ==): {}",
+        constraints(&back.when) == constraints(&kept),
+        "{form}: {} constraints where it says {}: {}",
         constraints(&back.when),
         constraints(&kept),
         back.form()
     );
     ensure!(
-        when.len() == kept.len() + records + unbound.len(),
-        "{form}: {} premises where it says {}, with {records} records and {} retractions",
+        when.len() == kept.len(),
+        "{form}: {} premises where it says {}",
         when.len(),
-        kept.len(),
-        unbound.len()
+        kept.len()
     );
 
     // What must not hold.
@@ -442,9 +383,10 @@ fn compare(definition: &Definition, rule: &Step) -> Result<String> {
         "{form}: the facts it must not read"
     );
 
-    // What it writes: each fact a write of its relation, cardinality and
-    // layer.
-    let writes = |facts: &[Fact]| {
+    // What it writes: each fact a write of its relation, cardinality,
+    // layer and value, a value no premise binds a blank.
+    let bound = variables(kept.iter().map(Premise::form).collect::<Vec<_>>().iter());
+    let writes = |facts: &[Fact], retract: bool| {
         let mut writes: Vec<String> = facts
             .iter()
             .map(|fact| {
@@ -455,8 +397,13 @@ fn compare(definition: &Definition, rule: &Step) -> Result<String> {
                         _ => layer.to_string(),
                     },
                 };
+                let value = match bare(&fact.is) {
+                    Syntax::Map(_) | Syntax::Tuple(_) => "record".to_string(),
+                    Syntax::Variable(name) if retract && !bound.contains(name) => "_".into(),
+                    value => value.to_string(),
+                };
                 anonymous(&format!(
-                    "{layer} {:?} {} of {}",
+                    "{layer} {:?} {} of {} is {value}",
                     fact.selector,
                     fact.the.form(),
                     fact.of
@@ -467,20 +414,20 @@ fn compare(definition: &Definition, rule: &Step) -> Result<String> {
         writes
     };
     ensure!(
-        writes(&back.assert) == writes(&definition.assert),
+        writes(&back.assert, false) == writes(&definition.assert, false),
         "{form}: it asserts {:?} where it says {:?}",
-        writes(&back.assert),
-        writes(&definition.assert)
+        writes(&back.assert, false),
+        writes(&definition.assert, false)
     );
     ensure!(
-        writes(&back.retract) == writes(&definition.retract),
+        writes(&back.retract, true) == writes(&definition.retract, true),
         "{form}: it retracts {:?} where it says {:?}",
-        writes(&back.retract),
-        writes(&definition.retract)
+        writes(&back.retract, true),
+        writes(&definition.retract, true)
     );
     Ok(format!(
         "{:?}: {} facts, {} formulas, {} constraints, {} unless; {} asserted, {} retracted; \
-         +{records} record ==, +{} retraction reads, -{folded} built",
+         +{added} record ==, +{reads} retraction reads, -{folded} built",
         definition.kind,
         facts(&kept).len(),
         formulas(&kept).len(),
@@ -488,7 +435,6 @@ fn compare(definition: &Definition, rule: &Step) -> Result<String> {
         negated,
         definition.assert.len(),
         definition.retract.len(),
-        unbound.len(),
     ))
 }
 
@@ -503,6 +449,8 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("pair", PAIR, 1),
         ("ping", PING, 3),
         ("schedule", SCHEDULE, 2),
+        ("clear", CLEAR, 1),
+        ("keyed", KEYED, 1),
     ] {
         let found = round_trip(text).map_err(|error| anyhow!("{name}: {error}"))?;
         println!("{name}:");
@@ -511,5 +459,76 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         }
         assert_eq!(found.len(), rules, "{name}: {found:#?}");
     }
+    Ok(())
+}
+
+/// The facts `form`, a primitive form with no fact premise, writes, and
+/// the facts the statements it compiles to show back
+/// (`phase::engine::stated`), each sorted by its form.
+fn written_and_stated(form: &str) -> Result<(Vec<String>, Vec<String>, Vec<Step>)> {
+    let trees = phase::read(form)?;
+    let [tree] = trees.as_slice() else {
+        bail!("{form} is one form");
+    };
+    let definition = Definition::read(tree).map_err(|(_, error)| error)?;
+    let compiled = phase::compile(&definition)?;
+    let sorted = |facts: Vec<&Fact>| {
+        let mut forms: Vec<String> = facts.iter().map(|fact| fact.form().to_string()).collect();
+        forms.sort();
+        forms
+    };
+    let written = sorted(
+        definition
+            .assert
+            .iter()
+            .chain(&definition.retract)
+            .collect(),
+    );
+    let shown: Vec<Fact> = compiled.steps.iter().flat_map(engine::stated).collect();
+    Ok((written, sorted(shown.iter().collect()), compiled.steps))
+}
+
+/// A form with no fact premise is written once, as data, not stored as
+/// a rule: a rule with nothing to read is never woken. What is stored
+/// is the statement of each fact it asserts, retracts or issues; shown
+/// back, each is the fact that was written (a record's keys in order of
+/// their written form, a map having no order of its own). A send as data has its
+/// entity worked out from the constants it is sent with, so it is shown
+/// about that entity, the same however often it is sent.
+#[dialog_common::test]
+fn it_shows_a_form_with_no_fact_premise_back_as_it_was_written() -> Result<()> {
+    for form in [
+        r#"(induce {:assert #{(:memory claim/one {:the :demo.grocery/name :of item:1 :is "milk"})
+                             (:memory claim/many {:the :demo.grocery/done :of item:1 :is false})}})"#,
+        r#"(induce {:retract #{(:memory claim/many {:the :demo.grocery/done :of item:1 :is false})}})"#,
+        r#"(induce {:assert #{(:memory claim/one {:the :demo.grocery/item :of item:1
+                                                  :is {:done false :name "milk"}})}})"#,
+    ] {
+        let (written, shown, steps) = written_and_stated(form)?;
+        ensure!(
+            steps
+                .iter()
+                .all(|step| matches!(step, Step::Assert(_) | Step::Retract(_) | Step::Issue(_))),
+            "{form}: {steps:?}"
+        );
+        assert_eq!(shown, written, "{form}");
+    }
+    let send = r#"(induce {:when   #{({:relation :demo.test/ping :payload {:n "1"}} entity/from ?invocation)}
+                          :assert #{(:control claim/many {:the :demo.test/ping :of ?invocation :is {:n "1"}})}})"#;
+    let (written, shown, steps) = written_and_stated(send)?;
+    let [Step::Issue(statement)] = steps.as_slice() else {
+        bail!("{send}: {steps:?}");
+    };
+    let entity = format!("{}", statement.this);
+    assert_eq!(
+        shown,
+        written
+            .iter()
+            .map(|fact| fact.replace("?invocation", &entity))
+            .collect::<Vec<_>>(),
+        "{send}"
+    );
+    let (_, again, _) = written_and_stated(send)?;
+    assert_eq!(again, shown, "{send}: one entity however often it is sent");
     Ok(())
 }
