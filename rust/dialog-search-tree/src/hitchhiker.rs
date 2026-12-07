@@ -1460,6 +1460,12 @@ where
     if edit.is_unplanted() && !ops.is_empty() {
         return edit.plant(ops, storage).await;
     }
+    // Most writes buffer every op and replay none: return before building
+    // the replay, whose future is large enough that setting it up costs
+    // a measurable share of a write that does nothing else here.
+    if ops.is_empty() {
+        return Ok(edit);
+    }
     // The ops in order through the canonical edit path, which takes the
     // ops that land on one force-split run together.
     edit.replay(ops, storage).await

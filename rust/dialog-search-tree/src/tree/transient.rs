@@ -362,23 +362,7 @@ where
             // The first entry of an empty tree becomes a lone segment wrapped in
             // a single-child index, matching the canonical root invariant that
             // the root is always an index.
-            None => {
-                // The first segment of a tree sits at the global leftmost
-                // seam. Its separator is seeded through the distribution's
-                // own rule (re-derived over the empty floor) rather than
-                // hardcoded: later min-moves refresh it with `reseparate`,
-                // and a seed the rule would not itself reproduce makes the
-                // tree's bytes depend on edit history. Under the production
-                // rule the empty floor is a fixed point, so this IS the
-                // empty separator there.
-                let separator = D::reseparate(entry.key.as_ref(), &[]);
-                TransientNode::Index(TransientIndex {
-                    children: vec![Node::Transient(TransientNode::Segment(
-                        TransientSegment::new(vec![entry], separator),
-                    ))],
-                    novelty: Novelty::new(),
-                })
-            }
+            None => Self::seed(entry),
             Some(root) => Edit::Upsert(entry)
                 .apply::<Env, D>(root, env, reading, &manifest, &mut Upcoming::none())
                 .await?
@@ -409,31 +393,45 @@ where
     {
         let mut upcoming = Upcoming::new(ops);
         while let Some(edit) = upcoming.pop_front()? {
-            let (env, reading) = (storage, &self.reading);
-            let (loaded, manifest) =
-                Self::load(self.root, env, reading, self.manifest.take()).await?;
-            self.manifest = Some(manifest.clone());
-            let Some(root) = loaded else {
-                // An empty tree has no run to batch into: the op takes the
-                // single-edit path, which seeds the first segment.
-                self.root = TransientRoot::Empty;
-                self = match edit {
-                    Edit::Upsert(entry) => {
-                        let entry = entry.into_entry();
-                        self.insert(entry.key, entry.value, storage).await?
-                    }
-                    Edit::Delete(key) => self.delete(&key, storage).await?,
-                };
-                continue;
-            };
-            let edited = edit
-                .apply::<Env, D>(root, env, reading, &manifest, &mut upcoming)
-                .await?;
-            self.root = match edited {
+            self = self.apply_one(edit, &mut upcoming, storage).await?;
+        }
+        Ok(self)
+    }
+
+    /// Applies one edit of a batch, handing it the edits after it.
+    ///
+    /// Its own future, rather than inline in [`replay`](Self::replay)'s
+    /// loop, so the loop's future holds the queue and this one, not every
+    /// local of an edit's path. A write that replays nothing still sets up
+    /// the future of a write that could, and a smaller one costs it less.
+    async fn apply_one<Env>(
+        mut self,
+        edit: Edit<Key, Value>,
+        ahead: &mut Upcoming<Key, Value>,
+        storage: &Env,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let (env, reading) = (storage, &self.reading);
+        let (loaded, manifest) = Self::load(self.root, env, reading, self.manifest.take()).await?;
+        self.manifest = Some(manifest.clone());
+        self.root = match (loaded, edit) {
+            // The first entry of an empty tree: the lone segment
+            // `insert` seeds.
+            (None, Edit::Upsert(entry)) => TransientRoot::Loaded(Self::seed(entry)),
+            // Deleting from an empty tree leaves it empty.
+            (None, Edit::Delete(_)) => TransientRoot::Empty,
+            (Some(root), edit) => match edit
+                .apply::<Env, D>(root, env, reading, &manifest, ahead)
+                .await?
+            {
                 Some(node) => TransientRoot::Loaded(node),
                 None => TransientRoot::Empty,
-            };
-        }
+            },
+        };
         Ok(self)
     }
 
@@ -467,6 +465,27 @@ where
             None => TransientRoot::Empty,
         };
         Ok(self)
+    }
+
+    /// The root a tree's first entry makes: a lone segment wrapped in a
+    /// single-child index, matching the canonical root invariant that the
+    /// root is always an index.
+    fn seed(entry: SegmentEntry<Key, Value>) -> TransientNode<Key, Value> {
+        // The first segment of a tree sits at the global leftmost
+        // seam. Its separator is seeded through the distribution's
+        // own rule (re-derived over the empty floor) rather than
+        // hardcoded: later min-moves refresh it with `reseparate`,
+        // and a seed the rule would not itself reproduce makes the
+        // tree's bytes depend on edit history. Under the production
+        // rule the empty floor is a fixed point, so this IS the
+        // empty separator there.
+        let separator = D::reseparate(entry.key.as_ref(), &[]);
+        TransientNode::Index(TransientIndex {
+            children: vec![Node::Transient(TransientNode::Segment(
+                TransientSegment::new(vec![entry], separator),
+            ))],
+            novelty: Novelty::new(),
+        })
     }
 
     /// Whether this tree is empty and unedited — the bulk-load
@@ -1536,13 +1555,21 @@ where
                 _ => true,
             }
         };
-        let mut piece_origins = if changes_membership {
+        // A leaf that is no piece of a force-split run has nothing to check
+        // or merge: the scan for the run's extent is the one the quiet check
+        // and the merge would each make and find empty.
+        let run = if changes_membership {
+            forced_run_extent::<Key, Value>(&mut root, &path, &manifest)?
+        } else {
+            None
+        };
+        let mut piece_origins = if let Some((lo, hi)) = run {
             // Edits right behind this one that land on the same force-split
             // run will widen it too. The quiet check below would prove only
             // this edit leaves the run's partition alone, and a merge per
             // edit is what batching them avoids, so with followers the run
             // is widened at once.
-            let followers = run_followers::<Key, Value>(&root, &path, ahead, &manifest)?;
+            let followers = run_followers::<Key, Value>(&root, &path, (lo, hi), ahead)?;
             let verdict = if followers > 0 {
                 RunVerdict::Widen
             } else {
@@ -2237,6 +2264,26 @@ pub(crate) mod run_work {
         static MERGES: Cell<usize> = const { Cell::new(0) };
         static RECUTS: Cell<usize> = const { Cell::new(0) };
         static TAKEN: Cell<usize> = const { Cell::new(0) };
+        static REFUSED_MINIMUM: Cell<usize> = const { Cell::new(0) };
+        static REFUSED_TERMINAL: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// How many edits a merged run refused so far on this thread because
+    /// they would have moved its minimum, and because they would have
+    /// changed the cut that closes it.
+    pub(crate) fn refusals() -> (usize, usize) {
+        (
+            REFUSED_MINIMUM.with(Cell::get),
+            REFUSED_TERMINAL.with(Cell::get),
+        )
+    }
+
+    pub(super) fn refused_minimum() {
+        REFUSED_MINIMUM.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(super) fn refused_terminal() {
+        REFUSED_TERMINAL.with(|count| count.set(count.get() + 1));
     }
 
     /// The run merges, leaf re-cuts and taken edits so far on this thread.
@@ -3929,31 +3976,26 @@ fn land<Key, Value>(
     });
 }
 
-/// How many edits at the front of `ahead` route into the force-split run
-/// around the leaf at `path`. Counted from separators alone, before the
-/// run is merged: it decides whether the run is widened at once, and which
-/// edits the merged segment is sized for. Which of them are applied to the
-/// run is decided after the merge, by [`take_run_edits`].
-fn run_followers<Key, Value>(
-    root: &TransientNode<Key, Value>,
+/// The children `lo..=hi` of the leaf's parent that make up the
+/// force-split run around the leaf at `path`, or `None` when the leaf is
+/// no piece of one: the maximal stretch joined by forced (over-bound)
+/// separators, as [`forced_run_quiet`] and [`merge_forced_run`] find it.
+fn forced_run_extent<Key, Value>(
+    root: &mut TransientNode<Key, Value>,
     path: &[usize],
-    ahead: &mut Upcoming<Key, Value>,
     manifest: &Manifest,
-) -> Result<usize, DialogSearchTreeError>
+) -> Result<Option<(usize, usize)>, DialogSearchTreeError>
 where
     Key: self::Key,
     Value: self::Value,
 {
     let Some((&at, parent_path)) = path.split_last() else {
-        return Ok(0);
+        return Ok(None);
     };
     if manifest.max_segment == 0 {
-        return Ok(0);
+        return Ok(None);
     }
-    let Some(TransientNode::Index(parent)) = reach(root, parent_path, None)? else {
-        return Ok(0);
-    };
-    let children = &parent.children;
+    let children = &follow(root, parent_path)?.as_index()?.children;
     let bound = manifest.max_separator as usize;
     let mut lo = at;
     while lo > 0 && children[lo].separator()?.len() > bound {
@@ -3963,9 +4005,32 @@ where
     while hi + 1 < children.len() && children[hi + 1].separator()?.len() > bound {
         hi += 1;
     }
-    if lo == hi {
+    Ok((lo != hi).then_some((lo, hi)))
+}
+
+/// How many edits at the front of `ahead` route into the force-split run
+/// `lo..=hi` among the children of the leaf's parent. Counted from
+/// separators alone, before the run is merged: it decides whether the run
+/// is widened at once, and which edits the merged segment is sized for.
+/// Which of them are applied to the run is decided after the merge, by
+/// [`take_run_edits`].
+fn run_followers<Key, Value>(
+    root: &TransientNode<Key, Value>,
+    path: &[usize],
+    (lo, hi): (usize, usize),
+    ahead: &mut Upcoming<Key, Value>,
+) -> Result<usize, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+{
+    let Some((_, parent_path)) = path.split_last() else {
         return Ok(0);
-    }
+    };
+    let Some(TransientNode::Index(parent)) = reach(root, parent_path, None)? else {
+        return Ok(0);
+    };
+    let children = &parent.children;
     let mut followers = 0;
     while let Some(edit) = ahead.get(followers)? {
         if reach(root, parent_path, Some(edit.key()))?.is_none()
@@ -4016,11 +4081,11 @@ where
 /// would reach the same plain re-shape of the run the batch's first edit
 /// reached, with no neighbor in it:
 ///
-/// - it sorts strictly between the run's first and last keys (an update or
-///   delete of neither), so it routes to this leaf and its window is this
-///   run, and the run's left separator, which only a new minimum moves,
-///   and its last entry, which a boundary delete or an orphan append would
-///   fuse rightward, stand;
+/// - it sorts strictly above the run's first key, so it routes to this
+///   leaf (a key below it may route to the leaf on the left) and leaves the
+///   run's minimum, and with it the run's left separator, where they are;
+/// - it sorts strictly below the run's last key, so its last entry, which
+///   a boundary delete or an orphan append would fuse rightward, stands;
 /// - the run's terminal decision ([`terminal_cut`]) comes out the same
 ///   after it, so the cut that closes the run on the right neither
 ///   dissolves (the rightward fusion a single edit takes when a delete
@@ -4053,23 +4118,33 @@ where
             break;
         };
         let entries = segment.entries();
-        let count = entries.len();
-        let inside = match edit {
-            Edit::Upsert(entry) => match entries.binary_search_by(|e| e.key.cmp(&entry.key)) {
-                Ok(at) if 0 < at && at + 1 < count => Some(Landing::Update(at, entry)),
-                Err(at) if 0 < at && at < count => Some(Landing::Insert(at, entry)),
-                _ => None,
-            },
-            Edit::Delete(key) => match entries.binary_search_by(|e| e.key.cmp(key)) {
-                Ok(at) if 0 < at && at + 1 < count => Some(Landing::Remove(at)),
-                Err(at) if 0 < at && at < count => Some(Landing::Absent),
-                _ => None,
-            },
-        };
-        let Some(landing) = inside else {
+        let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
             break;
         };
+        // The run's minimum stands: the edit sorts above its first entry.
+        if edit.key() <= &first.key {
+            #[cfg(test)]
+            run_work::refused_minimum();
+            break;
+        }
+        // The run's last entry stands: the edit sorts below it.
+        if edit.key() >= &last.key {
+            break;
+        }
+        let landing = match edit {
+            Edit::Upsert(entry) => match entries.binary_search_by(|e| e.key.cmp(&entry.key)) {
+                Ok(at) => Landing::Update(at, entry),
+                Err(at) => Landing::Insert(at, entry),
+            },
+            Edit::Delete(key) => match entries.binary_search_by(|e| e.key.cmp(key)) {
+                Ok(at) => Landing::Remove(at),
+                Err(_) => Landing::Absent,
+            },
+        };
+        // The cut closing the run is decided as it was.
         if terminal_cut::<Key, Value, D>(entries, Some(landing), manifest) != terminal {
+            #[cfg(test)]
+            run_work::refused_terminal();
             break;
         }
         let edit = ahead
@@ -11613,6 +11688,12 @@ mod replay_tests {
                 max_segment: 12288,
                 ..Manifest::default()
             },
+            Manifest {
+                max_separator: 8,
+                max_segment: 6144,
+                frame_ceiling_factor: 0,
+                ..Manifest::default()
+            },
         ]
     }
 
@@ -11646,14 +11727,15 @@ mod replay_tests {
     const NATURAL: u32 = 96;
 
     /// A tree of `clusters` runs of up to `width` entries each, and up to
-    /// [`NATURAL`] natural keys after each, built from scratch.
+    /// [`NATURAL`] natural keys after each, built from scratch, and the
+    /// keys it holds, in order.
     async fn base(
         manifest: &Manifest,
         clusters: u32,
         width: u32,
         rng: &mut u64,
         storage: &Blocks,
-    ) -> Result<Tree> {
+    ) -> Result<(Tree, Vec<TreeKey>)> {
         let mut ops = Vec::new();
         for cluster in 0..clusters {
             for suffix in 0..width {
@@ -11676,9 +11758,71 @@ mod replay_tests {
         let edit =
             TransientTree::empty_with_manifest(crate::helpers::test_subject(), manifest.clone());
         let mut delta = Delta::zero();
+        let held: Vec<TreeKey> = ops
+            .iter()
+            .map(|op| op.key.as_slice().try_into().expect("a 40-byte key"))
+            .collect();
         let tree = edit.replay(ops, storage).await?.persist(&mut delta)?;
         store(&mut delta, storage);
-        Ok(tree)
+        Ok((tree, held))
+    }
+
+    /// A key between `key` and the next key [`base`] can hold: the cluster
+    /// suffix or the natural key's number one up.
+    fn successor(mut key: TreeKey) -> TreeKey {
+        let field = if key[0] == 1 { 36..40 } else { 0..4 };
+        let mut number = [0u8; 4];
+        number.copy_from_slice(&key[field.clone()]);
+        let next = u32::from_be_bytes(number) + 1;
+        if key[0] == 1 {
+            key[36..40].copy_from_slice(&next.to_be_bytes());
+        } else {
+            key[1..4].copy_from_slice(&next.to_be_bytes()[1..]);
+        }
+        key
+    }
+
+    /// Batches of the two shapes a merged run refuses edits of, so they
+    /// come often rather than by luck:
+    ///
+    /// - a run's minimum moving under a follower: a held key deleted and a
+    ///   key just above it inserted (and sometimes the next held key
+    ///   deleted too), so after the first edit the follower sorts at or
+    ///   below the run's first entry;
+    /// - the cut closing a run left to the coin: one cluster's or natural
+    ///   stretch's held keys mostly deleted around an insert, so a run just
+    ///   over the target drops under it and a delete decides its last cut.
+    fn edges(held: &[TreeKey], rng: &mut u64) -> Vec<NoveltyEntry<Vec<u8>>> {
+        let mut ops = Vec::new();
+        for _ in 0..1 + xorshift(rng) % 4 {
+            let at = (xorshift(rng) % (held.len() as u64 - 1)) as usize;
+            ops.push(retract_op(held[at]));
+            ops.push(assert_op(
+                successor(held[at]),
+                1 + (xorshift(rng) % 40) as usize,
+            ));
+            if xorshift(rng).is_multiple_of(3) {
+                ops.push(retract_op(held[at + 1]));
+            }
+        }
+        let at = (xorshift(rng) % held.len() as u64) as usize;
+        let prefix = if held[at][0] == 1 { 36 } else { 1 };
+        let stretch: Vec<TreeKey> = held
+            .iter()
+            .filter(|key| key[..prefix] == held[at][..prefix])
+            .copied()
+            .collect();
+        if stretch.len() > 2 {
+            let keep = 2 + xorshift(rng) % 6;
+            ops.push(assert_op(successor(stretch[1]), 12));
+            for key in &stretch[1..stretch.len() - 1] {
+                if !xorshift(rng).is_multiple_of(keep) {
+                    ops.push(retract_op(*key));
+                }
+            }
+        }
+        ops.sort_by(|a, b| a.key.cmp(&b.key));
+        ops
     }
 
     /// A batch of `count` ops on the clusters and the natural keys: new
@@ -11753,36 +11897,59 @@ mod replay_tests {
         Ok(root)
     }
 
+    /// The tree seed `seed` builds under `manifest`, the keys it holds, and
+    /// the four batches the property test replays on it: two random
+    /// batches in key order (as a drain hands them over), one in arrival
+    /// order, and one of the edge shapes ([`edges`]) in key order.
+    async fn seeded(
+        manifest: &Manifest,
+        seed: u64,
+        storage: &Blocks,
+    ) -> Result<(Tree, Vec<TreeKey>, Vec<Vec<NoveltyEntry<Vec<u8>>>>)> {
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (seed + 1);
+        let clusters = 1 + (xorshift(&mut rng) % 3) as u32;
+        let width = 40 + (xorshift(&mut rng) % 200) as u32;
+        let (tree, held) = base(manifest, clusters, width, &mut rng, storage).await?;
+        let mut batches = Vec::new();
+        for round in 0..4 {
+            let count = 1 + (xorshift(&mut rng) % 96) as usize;
+            let mut ops = if round == 3 {
+                edges(&held, &mut rng)
+            } else {
+                batch(clusters, width, count, &mut rng)
+            };
+            if round != 1 {
+                // A key's ops stay in the order they were written.
+                ops.sort_by(|a, b| a.key.cmp(&b.key));
+            }
+            batches.push(ops);
+        }
+        Ok((tree, held, batches))
+    }
+
     /// For many random batches over trees full of force-split runs, under
-    /// several manifests, in key order (as a drain hands them over) and in
-    /// arrival order: the batch makes the same root as its edits one at a
-    /// time. A root is the hash of its node's bytes, which hold the hash of
-    /// every child, so the same root is the same tree, every node byte for
-    /// byte. A batch of distinct keys makes the same tree in any order.
+    /// several manifests, in key order and in arrival order, and for
+    /// batches of the shapes a merged run refuses edits of: the batch makes
+    /// the same root as its edits one at a time. A root is the hash of its
+    /// node's bytes, which hold the hash of every child, so the same root
+    /// is the same tree, every node byte for byte. A batch of distinct keys
+    /// makes the same tree in any order.
     ///
     /// Would fail if a taken edit changed what the run's re-shape decides
-    /// (an edit at a run's edge, or one that moves the cut closing it,
-    /// taken into the batch), or if the origins of unchanged pieces drifted
-    /// from the entries they name.
+    /// (an edit at a run's edge, one that moves its minimum, or one that
+    /// changes the cut closing it, taken into the batch), or if the origins
+    /// of unchanged pieces drifted from the entries they name.
     #[dialog_common::test]
     async fn it_replays_a_batch_as_its_edits_one_at_a_time() -> Result<()> {
         let storage = Blocks::new();
         let seeds: u64 = if cfg!(target_arch = "wasm32") { 6 } else { 24 };
         let (merges, _, taken) = run_work::counts();
+        let refused = run_work::refusals();
+        let mut shuffle = 0x2545_F491_4F6C_DD1Du64;
         for manifest in manifests() {
             for seed in 0..seeds {
-                let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (seed + 1);
-                let clusters = 1 + (xorshift(&mut rng) % 3) as u32;
-                let width = 40 + (xorshift(&mut rng) % 200) as u32;
-                let tree = base(&manifest, clusters, width, &mut rng, &storage).await?;
-                for round in 0..3 {
-                    let count = 1 + (xorshift(&mut rng) % 96) as usize;
-                    let mut ops = batch(clusters, width, count, &mut rng);
-                    if round != 1 {
-                        // A drain hands its ops over sorted by key, a key's
-                        // ops in the order they were written.
-                        ops.sort_by(|a, b| a.key.cmp(&b.key));
-                    }
+                let (tree, _, batches) = seeded(&manifest, seed, &storage).await?;
+                for (round, ops) in batches.into_iter().enumerate() {
                     let expected = one_at_a_time(&tree, &ops, &storage).await?;
                     let actual = replayed(&tree, &ops, &storage).await?;
                     assert_eq!(
@@ -11805,7 +11972,7 @@ mod replay_tests {
                         sorted
                     };
                     for at in (1..distinct.len()).rev() {
-                        let other = (xorshift(&mut rng) % (at as u64 + 1)) as usize;
+                        let other = (xorshift(&mut shuffle) % (at as u64 + 1)) as usize;
                         distinct.swap(at, other);
                     }
                     assert_eq!(
@@ -11818,12 +11985,120 @@ mod replay_tests {
             }
         }
         let (merged, _, took) = run_work::counts();
+        let (minimum, terminal) = run_work::refusals();
         assert!(
             merged > merges && took > taken,
             "the batches must reach force-split runs and take edits into them \
              (merges {}, taken {})",
             merged - merges,
             took - taken
+        );
+        assert!(
+            minimum > refused.0 && terminal > refused.1,
+            "the batches must reach both refusals (minimum {}, terminal {})",
+            minimum - refused.0,
+            terminal - refused.1
+        );
+        Ok(())
+    }
+
+    /// A cluster key's suffix.
+    fn suffix(key: &TreeKey) -> u32 {
+        u32::from_be_bytes([key[36], key[37], key[38], key[39]])
+    }
+
+    /// A batch whose edits would move the cut that closes a run: seed 73's
+    /// tree under the first manifest holds cluster 0 as one force-split
+    /// run, and the batch deletes most of it in key order. After enough of
+    /// the deletes the run weighs less than the target and the coin, given
+    /// the smaller bank, no longer cuts after its last entry, so one edit
+    /// at a time fuses the run with the leaf on its right. A merged run
+    /// that kept taking the deletes would re-cut the run alone and keep
+    /// that cut. The run refuses the edit that would change the decision
+    /// ([`terminal_cut`]), and the tree is the one the edits make one at a
+    /// time.
+    ///
+    /// Fails with the refusal removed (checked by mutation when written).
+    #[dialog_common::test]
+    async fn it_refuses_an_edit_that_would_move_the_cut_closing_a_run() -> Result<()> {
+        let storage = Blocks::new();
+        let manifest = manifests()[0].clone();
+        let (tree, held, _) = seeded(&manifest, 73, &storage).await?;
+        let ops: Vec<NoveltyEntry<Vec<u8>>> = held
+            .iter()
+            .filter(|key| key[..4] == [1, 0, 0, 0] && (28..=372).contains(&suffix(key)))
+            .map(|key| retract_op(*key))
+            .collect();
+        assert!(ops.len() > 40, "the batch deletes most of the cluster");
+        let (_, terminal) = run_work::refusals();
+        let actual = replayed(&tree, &ops, &storage).await?;
+        let refused = run_work::refusals().1 > terminal;
+        assert_eq!(actual, one_at_a_time(&tree, &ops, &storage).await?);
+        assert!(
+            refused,
+            "the run must refuse a delete that moves the cut closing it"
+        );
+        Ok(())
+    }
+
+    /// Batches whose follower sorts at or below the run's first entry, on
+    /// seed 0's tree under the first manifest, where cluster 1 is a
+    /// force-split run:
+    ///
+    /// - in key order, the run's first key deleted (the first edit, which
+    ///   widens the run) and a key just above it inserted: the follower is
+    ///   below the run's new first entry;
+    /// - in arrival order, two deletes inside the run (the second makes the
+    ///   first widen the run) followed by a delete, and then an insert, of
+    ///   a key below the run (the last of cluster 0), which routes to the
+    ///   leaf on the run's left.
+    ///
+    /// The run refuses every follower, and each batch makes the tree its
+    /// edits make one at a time. Taken into the run, the delete of a key
+    /// it does not hold would be lost and the insert would land in the
+    /// wrong leaf: with the refusal removed the roots differ (checked by
+    /// mutation when written). A new minimum that does route to the run
+    /// (the first batch) is refused by the same test; no input here shows
+    /// taking it to change the tree, and the refusal keeps the run's left
+    /// separator out of the batch's reach.
+    #[dialog_common::test]
+    async fn it_refuses_an_edit_below_a_runs_minimum() -> Result<()> {
+        let storage = Blocks::new();
+        let manifest = manifests()[0].clone();
+        let (tree, held, _) = seeded(&manifest, 0, &storage).await?;
+        let run: Vec<TreeKey> = held
+            .iter()
+            .filter(|key| key[..4] == [1, 0, 0, 1])
+            .copied()
+            .collect();
+        let before = *held
+            .iter()
+            .rfind(|key| key[..4] == [1, 0, 0, 0])
+            .expect("cluster 0 holds keys");
+        let (inside, next) = (run[run.len() / 2], run[run.len() / 2 + 1]);
+        let batches = [
+            vec![retract_op(run[0]), assert_op(successor(run[0]), 12)],
+            vec![retract_op(inside), retract_op(next), retract_op(before)],
+            vec![
+                retract_op(inside),
+                retract_op(next),
+                assert_op(successor(before), 12),
+            ],
+        ];
+        let mut refused = Vec::new();
+        for (at, ops) in batches.iter().enumerate() {
+            let (minimum, _) = run_work::refusals();
+            let actual = replayed(&tree, ops, &storage).await?;
+            refused.push(run_work::refusals().0 > minimum);
+            assert_eq!(
+                actual,
+                one_at_a_time(&tree, ops, &storage).await?,
+                "batch {at}"
+            );
+        }
+        assert_eq!(
+            refused, [true; 3],
+            "the run must refuse an edit at or below its first entry"
         );
         Ok(())
     }
