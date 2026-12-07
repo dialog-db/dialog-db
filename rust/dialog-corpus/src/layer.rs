@@ -57,6 +57,18 @@ impl LayerId {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         layers[self.0.get() as usize - 1].clone()
     }
+
+    /// Whether this is the id of the primary, [`MEMORY`].
+    pub fn is_primary(self) -> bool {
+        static PRIMARY: LazyLock<LayerId> = LazyLock::new(|| LayerId::of(&MEMORY_LAYER));
+        self == *PRIMARY
+    }
+
+    /// The id as a number, never zero: a key to tell layers apart by
+    /// without reading the table.
+    pub fn get(self) -> u32 {
+        self.0.get()
+    }
 }
 
 /// The name of the primary: the base durable branch of a session.

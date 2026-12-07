@@ -1288,13 +1288,20 @@ where
         .collect();
     let (shares, primary) = route_shares(shares, &held)?;
     changes.apply(primary);
-    let shares = Box::pin(without_deduced_retractions(
-        &composite,
-        shared_metadata(from_ref(&view), &operator),
-        shares,
-        env,
-    ))
-    .await?;
+    // Only a link retracting something into a layer has a retraction
+    // to check; every other commit goes on as it did, building no view
+    // and boxing no future for it.
+    let shares = if retracts_into_layers(&shares) {
+        Box::pin(without_deduced_retractions(
+            &composite,
+            shared_metadata(from_ref(&view), &operator),
+            shares,
+            env,
+        ))
+        .await?
+    } else {
+        shares
+    };
     // The link's commands and its writes into channels, before the rows
     // the channels' outside ends sent and the stack's revision rows join
     // its stimulus: what its publish lands on the stack's channels.
@@ -1412,6 +1419,16 @@ where
     Ok((outcome, induced, ticks, durables, dispatched, ran))
 }
 
+/// Whether any of `shares` retracts a fact: what
+/// [`without_deduced_retractions`] has to look at.
+fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
+    shares.iter().any(|(_, share)| {
+        share
+            .iter()
+            .any(|(_, _, change)| matches!(change, Change::Retract(_)))
+    })
+}
+
 /// `shares` without each retraction of a fact no layer holds written and
 /// a rule deduces.
 ///
@@ -1422,20 +1439,14 @@ where
 /// be hidden by a retraction of something that was never written. So it
 /// is not placed. A retraction of a fact some layer holds written is
 /// kept: that is the what-if a session layer is for.
+///
+/// Called for `shares` that [retract](retracts_into_layers) something.
 async fn without_deduced_retractions(
     composite: &Composite,
     metadata: Ephemeral,
     shares: Vec<(Entity, Changes)>,
     env: &Erased,
 ) -> Result<Vec<(Entity, Changes)>, CommitError> {
-    let retracts = |share: &Changes| {
-        share
-            .iter()
-            .any(|(_, _, change)| matches!(change, Change::Retract(_)))
-    };
-    if !shares.iter().any(|(_, share)| retracts(share)) {
-        return Ok(shares);
-    }
     let view = QueryEnv::over(composite.clone(), metadata, env);
     let mut kept = Vec::with_capacity(shares.len());
     for (layer, mut share) in shares {

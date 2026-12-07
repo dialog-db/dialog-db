@@ -222,6 +222,14 @@ impl Standing {
         self
     }
 
+    /// This standing, of a claim lying in the layer `layer` names
+    /// (`None` for the primary): [`within`](Self::within) for a layer
+    /// already entered, which consults no table.
+    pub fn lying_in(mut self, layer: Option<LayerId>) -> Self {
+        self.layer = layer;
+        self
+    }
+
     /// The layer the claim was read from, `None` for the primary or a
     /// read that did not say.
     pub fn layer(&self) -> Option<Entity> {

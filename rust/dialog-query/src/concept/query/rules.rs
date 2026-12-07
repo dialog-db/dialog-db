@@ -456,7 +456,7 @@ impl ConceptRules {
             value: origin.value.clone(),
             key: origin.key.clone(),
             attribute: head.conclusion().clone(),
-            layer: head.write_layer().cloned(),
+            layer: head.write_layer().cloned().map(Box::new),
         };
         Conjunction {
             steps: vec![Plan::Recall(header, recall)],

@@ -230,8 +230,9 @@ pub struct Recall {
     /// The attribute concept this head derives.
     pub attribute: ConceptDescriptor,
     /// The layer the head's write spells, when it spells one: a
-    /// constant, or the source body's variable for it.
-    pub layer: Option<Term<Entity>>,
+    /// constant, or the source body's variable for it. Boxed: a plan
+    /// holds a recall inline, and most heads spell no layer.
+    pub layer: Option<Box<Term<Entity>>>,
 }
 
 impl PartialEq for Recall {
