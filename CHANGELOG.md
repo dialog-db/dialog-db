@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A stored deduction may fold a write's value: a count, or a list ordered by position
 
-[PR pending](https://github.com/dialog-db/dialog-db/pulls).
+[#991](https://github.com/dialog-db/dialog-db/pull/991).
 
 A write of a deductive rule may hold its value folded over the
 matches of its group: `{"is": ?entry, "fold": {"apply": "count"}}`
