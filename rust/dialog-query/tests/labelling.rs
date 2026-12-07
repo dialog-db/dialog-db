@@ -9,6 +9,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
+use dialog_query::TypeError;
+use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::canonical::{Atom, labelling};
 
 /// An atom of `shape` naming `slots`, each a key and the variable
@@ -253,21 +255,178 @@ fn it_tries_one_of_members_that_swap() {
     );
 }
 
-/// Four directed three-cycles nothing tells apart have no swap of two
-/// variables that leaves them spelled alike, and telling them apart
-/// takes 12 * 9 * 6 * 3 = 1944 leaves, past the bound: the best of the
-/// leaves visited would depend on the names given, so there is no
-/// labelling.
+/// Four directed three-cycles nothing tells apart take 12 * 9 * 6 * 3 =
+/// 1944 leaves to tell apart, but the cycles swap with each other and
+/// turn in place: the search finds those symmetries in the leaves it
+/// visits and visits a few dozen, and every spelling of the cycles is
+/// spelled alike.
+#[dialog_common::test]
+fn it_tries_one_of_branches_that_swap() {
+    let cycles = |order: &dyn Fn(usize) -> usize| -> Vec<Atom> {
+        let names: Vec<String> = (0..12).map(|at| format!("v{:02}", order(at))).collect();
+        (0..12)
+            .map(|at| {
+                let next = at / 3 * 3 + (at + 1) % 3;
+                atom("edge", &[("from", &names[at]), ("to", &names[next])])
+            })
+            .collect()
+    };
+    let given = cycles(&|at| at);
+    let (names, spellings) = labelled(&given);
+    assert!(names.is_some(), "a labelling within the bound");
+    assert!(spellings <= 100, "{spellings} spellings asked for");
+    for order in [|at: usize| 11 - at, |at: usize| (at * 5 + 7) % 12] {
+        assert_eq!(canonical(&given), canonical(&cycles(&order)));
+    }
+}
+
+/// A Steiner triple system on `points`: triples of them, every two in
+/// exactly one, found by Stinson's hill climb from `seed`.
+fn steiner(points: usize, mut seed: u64) -> Vec<[usize; 3]> {
+    let mut random = move |bound: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % bound as u64) as usize
+    };
+    // The third point of the triple each pair is in.
+    let mut third = vec![vec![None; points]; points];
+    let mut triples = 0;
+    let wanted = points * (points - 1) / 6;
+    while triples < wanted {
+        let uncovered = |third: &Vec<Vec<Option<usize>>>, x: usize| -> Vec<usize> {
+            (0..points)
+                .filter(|&y| y != x && third[x][y].is_none())
+                .collect()
+        };
+        let live: Vec<usize> = (0..points)
+            .filter(|&x| !uncovered(&third, x).is_empty())
+            .collect();
+        let x = live[random(live.len())];
+        let open = uncovered(&third, x);
+        let y = open[random(open.len())];
+        let z = loop {
+            let z = open[random(open.len())];
+            if z != y || open.len() == 1 {
+                break z;
+            }
+        };
+        if z == y {
+            continue;
+        }
+        if let Some(w) = third[y][z] {
+            for (a, b) in [(y, z), (y, w), (z, w)] {
+                third[a][b] = None;
+                third[b][a] = None;
+            }
+            triples -= 1;
+        }
+        for (a, b, c) in [(x, y, z), (y, z, x), (x, z, y)] {
+            third[a][b] = Some(c);
+            third[b][a] = Some(c);
+        }
+        triples += 1;
+    }
+    let mut found = Vec::with_capacity(wanted);
+    for (a, row) in third.iter().enumerate() {
+        for (b, c) in row.iter().enumerate().skip(a + 1) {
+            if let Some(c) = *c
+                && c > b
+            {
+                found.push([a, b, c]);
+            }
+        }
+    }
+    found
+}
+
+/// The triples of `system` as atoms, each its points as places of a set,
+/// the points named after `order`.
+fn triples(system: &[[usize; 3]], order: &dyn Fn(usize) -> usize) -> Vec<Atom> {
+    system
+        .iter()
+        .map(|points| {
+            let names: Vec<String> = points
+                .iter()
+                .map(|point| format!("p{:02}", order(*point)))
+                .collect();
+            atom(
+                "triple",
+                &[("in", &names[0]), ("in", &names[1]), ("in", &names[2])],
+            )
+        })
+        .collect()
+}
+
+/// A Steiner triple system on fifteen points: refinement tells no
+/// point apart from another until three are fixed, and few permutations
+/// of the points keep it, so its leaves spell more ways than the bound. There is no labelling, and the search finds that out
+/// whatever the points are named: each spelling of the leaves is found
+/// whichever leaves the search skips, so every naming finds as many.
 #[dialog_common::test]
 fn it_gives_no_labelling_past_its_bound() {
-    let names: Vec<String> = (0..12).map(|at| format!("v{at:02}")).collect();
-    let atoms: Vec<Atom> = (0..12)
-        .map(|at| {
-            let next = at / 3 * 3 + (at + 1) % 3;
-            atom("edge", &[("from", &names[at]), ("to", &names[next])])
-        })
-        .collect();
-    let (names, spellings) = labelled(&atoms);
-    assert_eq!(names, None);
-    assert!(spellings > 1024, "{spellings} spellings asked for");
+    let system = steiner(15, 0x5eed);
+    assert_eq!(system.len(), 35);
+    for order in [
+        |at: usize| at,
+        |at: usize| 14 - at,
+        |at: usize| (at * 7 + 3) % 15,
+    ] {
+        let (names, spellings) = labelled(&triples(&system, &order));
+        assert_eq!(names, None);
+        assert!(spellings > 1024, "{spellings} spellings asked for");
+    }
+}
+
+/// The triple system as a rule: each triple a premise of three fields
+/// alike, the points its variables, beside a premise binding the head.
+/// Refinement tells the fields of a premise apart only by the points
+/// they hold, so the rule is the triple system, and it is refused as it
+/// compiles, whatever its points are named and its premises ordered: 35
+/// premises over 15 variables, the smallest rule known to be refused.
+/// (The triple systems on 7, 9 and 13 points compile.)
+#[dialog_common::test]
+fn it_refuses_a_rule_whose_leaves_spell_past_its_bound() {
+    let system = steiner(15, 0x5eed);
+    let rule = |order: &dyn Fn(usize) -> usize, reversed: bool| {
+        let var = |name: String| serde_json::json!({ "?": { "name": name } });
+        let field = serde_json::json!({ "the": "p/c", "as": "entity:" });
+        let mut when: Vec<serde_json::Value> = system
+            .iter()
+            .map(|points| {
+                serde_json::json!({
+                    "assert": { "with": { "a": field, "b": field, "c": field } },
+                    "where": {
+                        "this": { "?": {} },
+                        "a": var(format!("p{:02}", order(points[0]))),
+                        "b": var(format!("p{:02}", order(points[1]))),
+                        "c": var(format!("p{:02}", order(points[2])))
+                    }
+                })
+            })
+            .collect();
+        if reversed {
+            when.reverse();
+        }
+        when.push(serde_json::json!({
+            "assert": { "with": { "k": { "the": "p/k", "as": "entity:" } } },
+            "where": { "this": var("this".into()), "k": var("x".into()) }
+        }));
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
+            "when": when
+        }))
+        .expect("descriptor parses");
+        descriptor.compile()
+    };
+    for refused in [
+        rule(&|at| at, false),
+        rule(&|at| 14 - at, true),
+        rule(&|at| (at * 7 + 3) % 15, false),
+    ] {
+        assert!(
+            matches!(refused, Err(TypeError::Unlabellable { bound: 1024 })),
+            "{refused:?}"
+        );
+    }
 }

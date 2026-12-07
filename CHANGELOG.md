@@ -131,8 +131,18 @@ stored two bodies under that entity, and the rule stopped firing.
 What this changes for you:
 
 - A rule that names a layer, in a concept premise's field or a head
-  field, has another entity than it had. A rule that names none keeps
-  its entity: a test pins one to what it was.
+  field, has another entity than it had.
+- So may a rule that names no layer but has a premise reading two or
+  more fields of one attribute (`a` and `b`, both `p/c`). The release
+  before read such fields by their names, so its entity could depend on
+  what they were called, and two spellings of one rule could be two
+  entities; this one reads them by what they bind, which is a fix. So
+  may a rule whose labelling the release before cut off at 1024 leaves
+  (seven or more branches alike, as "`this` knows seven people, each at
+  a school in one city"), whose entity was the best of the leaves it
+  reached, which the rule's names decided. Every other rule naming no
+  layer keeps its entity: tests pin some to what they were, and one
+  rule of two `p/c` fields to its entity before and after.
 - A variable layer (`in: ?at`) is part of the identity as the variable
   the premise binds it to, labelled like any other, so which field reads
   in which layer tells two rules apart. A slot the premise leaves
@@ -150,18 +160,29 @@ What this changes for you:
   named.
 - A layer slot named like one of the premise's fields, or like a
   collection field's key, is that field's parameter: the field's value
-  is the layer read in, whether the premise binds it or not. It is
-  spelled as the field, never as a slot of its own, so the premise
-  binding that field is never the premise leaving it unbound.
-- The labelling now tries one of two variables that swap without
-  changing the rule, so a premise with many fields alike in all but
-  their variables, joined by another premise, compiles without a search
-  through every order of them.
-- A rule whose variables the labelling cannot name apart within 1024
-  spellings is refused as it compiles with `TypeError::Unlabellable`.
-  Before, it was given the smallest of the spellings tried, which the
-  names it was written with could decide. `rule::canonical::labelling`
-  returns `Ok(None)` for such atoms, and `Ok(Some(names))` otherwise.
+  is the layer read in, whether the premise binds it or not. The
+  premise is read as reading in a slot of its own bound to what the
+  field binds (to a variable of its own the field binds too, when the
+  premise leaves the field unbound), and two slots bound to one
+  variable or constant as one slot, so every way of writing one rule
+  has one identity and one body, however its fields and slots are
+  named.
+- The labelling keeps every symmetry it finds, two leaves of its search
+  spelled alike, and tries a member of a class only when no symmetry
+  found so far takes a member already tried to it. Branches of
+  variables that swap together are tried once each: a rule of sixteen
+  alike branches of three variables labels in milliseconds, where the
+  release before cut its search off.
+- A rule whose search leaves spell more than 1024 ways is refused as it
+  compiles with `TypeError::Unlabellable`. The search finds every one of
+  those spellings whichever leaves its symmetries let it skip, so a
+  rule is refused for every way of writing it or for none; the smallest
+  rule known to be refused is a Steiner triple system on 15 points, 35
+  premises of three fields alike. A search is also cut off past 65536
+  leaves, a guard no measured rule comes near. Before, such a rule was
+  given the smallest of the spellings tried, which the names it was
+  written with could decide. `rule::canonical::labelling` returns
+  `Ok(None)` for such atoms, and `Ok(Some(names))` otherwise.
 - A head field writing into a variable layer (`in: ?at`) writes into
   the layer its body binds `at` to. Before, the body's `at` was renamed
   or dropped when the rule compiled, so the head wrote into the primary
@@ -194,9 +215,15 @@ their body is stored under, or one replaces the other and neither fires.
   that moves is withdrawn from it in the one run, however many there
   are. No format changes. A rule reading or writing a constant layer is
   stored in the bytes the earlier release wrote; one naming a variable
-  layer is stored in its new canonical spelling, its slots renamed. A
-  rule that names no layer is left as it is; tests pin the entities and
-  body bytes of rules naming no layer, or only constant ones.
+  layer is stored in its new canonical spelling, its slots renamed.
+- A rule naming no layer whose premise reads two fields of one
+  attribute, or whose labelling the earlier release cut off, may be
+  under an entity that is not its identity now: it is inert in the same
+  way until `Branch::upgrade_rules` moves it, in its new canonical body.
+  Run `Branch::upgrade_rules` after upgrading whether or not your rules
+  name a layer. Other rules naming no layer are left as they are; tests
+  pin the entities and body bytes of rules naming no layer, or only
+  constant ones.
 - A stored rule whose head writes into a variable layer its body binds
   nowhere no longer compiles: `Branch::upgrade_rules` lists it under
   `undecodable` and leaves it in place, where it stays inert. So does a
