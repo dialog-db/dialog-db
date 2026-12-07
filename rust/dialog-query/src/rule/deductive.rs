@@ -235,8 +235,16 @@ impl DeductiveRule {
                 .map(|head| head.rule));
         }
         let read = |query: &AttributeQuery, optional: bool| -> Option<Proposition> {
-            // A read of written facts alone is the scan it is.
-            if query.written_only() {
+            // A read of written facts alone is the scan it is. A read
+            // asking for a fact's cause, layer or whether it was deduced
+            // stays an attribute read, which reads the deduced facts
+            // beside the written ones as it is evaluated and binds what
+            // it asks of each (see `AttributeQuery::evaluate`).
+            if query.written_only()
+                || !query.cause().is_blank()
+                || !query.layer().is_blank()
+                || !query.deduced().is_blank()
+            {
                 return None;
             }
             let Term::Constant(the) = query.the() else {
@@ -665,6 +673,28 @@ impl DeductiveRule {
     /// The source this head was split from, when it was.
     pub fn origin(&self) -> Option<&Origin> {
         self.origin.as_deref()
+    }
+
+    /// The layer the write this head concludes spells (`in:`), when it
+    /// spells one: a constant, or a variable of the body. `None` for a
+    /// write naming no layer, whose deduced facts lie where what they
+    /// were deduced from lies (see
+    /// [`deduced_layer`](crate::concept::query::deduced_layer)).
+    pub(crate) fn write_layer(&self) -> Option<&Term<Entity>> {
+        match self.origin() {
+            Some(origin) => match origin.rule.writes() {
+                Some(writes) => writes.assert.get(origin.at).and_then(Write::layer),
+                None => origin
+                    .rule
+                    .concluded()
+                    .get(origin.at)
+                    .and_then(|field| field.descriptor().layer()),
+            },
+            None => self
+                .concluded()
+                .first()
+                .and_then(|field| field.descriptor().layer()),
+        }
     }
 
     /// This rule marked as a head split from `origin`.

@@ -307,6 +307,13 @@ fn admitted(
     constraint: Option<&Value>,
     layer: Option<&Entity>,
 ) -> Result<Option<Match>, EvaluationError> {
+    // The layer the winner lies in, as `AttributeQueryAll::extend` takes
+    // it: the read's, or the one a row of another layer says.
+    let stamp = match layer {
+        Some(layer) => Some(layer.clone()),
+        None => winner.layer().cloned(),
+    };
+    let layer = stamp.as_ref();
     // A winner the scan's kinds admit as stored is bound in place (see
     // `AttributeQueryAll::place`); one checked against a constant value
     // is materialized to compare it.
@@ -518,6 +525,10 @@ where
         let Some(winner) = winner else {
             return;
         };
+        let stamp = match selector.pinned_layer() {
+            Some(layer) => Some(layer.clone()),
+            None => winner.layer().cloned(),
+        };
         let Some((winner, standing)) = materialize_winner(winner)? else {
             return;
         };
@@ -535,7 +546,7 @@ where
             }
         }
         let mut row = base;
-        selector.merge(&mut row, winner, standing, selector.pinned_layer())?;
+        selector.merge(&mut row, winner, standing, stamp.as_ref())?;
         yield row;
     }
 }

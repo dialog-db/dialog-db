@@ -192,6 +192,11 @@ pub struct Standing {
     /// successor stands strictly after what it succeeds, as a written
     /// one does, and before every claim of a newer version.
     pub succession: u32,
+    /// The layer the claim was read from, when the read knew it and it
+    /// is not the primary: what a conclusion drawn from the claim lies
+    /// in when it names no layer of its own. `None` for the primary.
+    /// No part of the order: a layer has no priority over another.
+    pub layer: Option<Entity>,
 }
 
 impl Standing {
@@ -202,7 +207,15 @@ impl Standing {
             version,
             cause,
             succession: 0,
+            layer: None,
         }
+    }
+
+    /// This standing, of a claim read from `layer` (`None` for the
+    /// primary).
+    pub fn within(mut self, layer: Option<Entity>) -> Self {
+        self.layer = layer;
+        self
     }
 }
 

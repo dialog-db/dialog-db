@@ -269,6 +269,29 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<(ConceptDescriptor, Polarity)> {
             Premise::Unless(Negation(Proposition::Concept(query))) => {
                 Some((query.predicate.clone(), Polarity::Negative))
             }
+            // An attribute premise reads what rules deduce into its
+            // relation as the relation's attribute concept does, so it
+            // depends on that concept as a premise over it would. A read
+            // under one decides on the value it elects.
+            Premise::Assert(Proposition::Attribute(read)) => {
+                let (query, _) = read.relation_read()?;
+                let polarity = if positive != Polarity::Positive {
+                    positive
+                } else if read.cardinality() == Cardinality::One {
+                    Polarity::Electing { decides: true }
+                } else {
+                    positive
+                };
+                Some((query.predicate, polarity))
+            }
+            Premise::Assert(Proposition::OptionalAttribute(read)) => {
+                let (query, _) = read.query().relation_read()?;
+                Some((query.predicate, Polarity::Optional))
+            }
+            Premise::Unless(Negation(Proposition::Attribute(read))) => {
+                let (query, _) = read.relation_read()?;
+                Some((query.predicate, Polarity::Negative))
+            }
             _ => None,
         })
         .collect()

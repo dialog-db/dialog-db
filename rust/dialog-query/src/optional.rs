@@ -227,6 +227,8 @@ impl OptionalAttributeQuery {
                     fallback.bind_absent(&cause_term)?;
                     let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
                     fallback.bind_absent(&layer_term)?;
+                    let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
+                    fallback.bind_absent(&deduced_term)?;
                     yield fallback;
                 }
             }

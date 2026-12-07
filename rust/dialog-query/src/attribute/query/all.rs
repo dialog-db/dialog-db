@@ -330,7 +330,7 @@ impl AttributeQueryAll {
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
         let claim = Claim::from(fact);
-        let standing = Standing::new(version, claim.cause().clone());
+        let standing = Standing::new(version, claim.cause().clone()).within(layer.cloned());
         self.bind_claim(candidate, &claim, layer)?;
         candidate.cite_owned(&self.source, claim);
         // The fact's standing is cited once, under the variable its
@@ -526,7 +526,7 @@ impl AttributeQueryAll {
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
         let cause = row.cause().cloned().unwrap_or(Cause([0; 32]));
-        let standing = Standing::new(version, cause.clone());
+        let standing = Standing::new(version, cause.clone()).within(layer.cloned());
         let row = Scanned::new(row, viewed);
         // `in` is bound as `merge` binds it: only by a scan naming it.
         let binds = self
@@ -887,6 +887,15 @@ impl AttributeQueryAll {
         layer: Option<&Entity>,
     ) -> Result<Option<Match>, EvaluationError> {
         let placement = placement.get_or_insert_with(|| self.placement());
+        // The layer the row lies in: the one the read named or bound, or
+        // the one a row of another layer than the primary says it came
+        // from. The standing carries it, so what is deduced from the row
+        // can lie there too; a row of the primary carries none.
+        let stamp = match layer {
+            Some(layer) => Some(layer.clone()),
+            None => fact.layer().cloned(),
+        };
+        let layer = stamp.as_ref();
         let fact = match self.place(placement, base, fact)? {
             Placed::InPlace(row, standing, viewed) => {
                 let mut extension = base.clone();

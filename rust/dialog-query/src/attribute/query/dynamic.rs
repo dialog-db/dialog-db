@@ -21,6 +21,16 @@ use std::pin::Pin;
 
 use super::all::AttributeQueryAll;
 use super::only::AttributeQueryOnly;
+use crate::attribute::{AttributeDescriptor, The};
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
+use crate::source::SelectRules;
+use crate::try_stream;
+use dialog_capability::Provider;
+
+/// The parameter the attribute concept a read reads through binds a
+/// variable layer under.
+const LAYER: &str = "~in";
 
 /// Type-erased attribute query that dispatches between cardinality variants.
 ///
@@ -261,12 +271,46 @@ impl DynamicAttributeQuery {
         }
     }
 
-    /// Evaluate, dispatching to the appropriate cardinality variant.
+    /// Evaluate: the facts written under the relation and the facts
+    /// rules deduce into it, alike.
     ///
-    /// Each variant boxes its own stream where it builds it, so this
-    /// hands that box on rather than wrapping it in an enum as large as
-    /// either.
+    /// A read of a named relation asks the environment for the rules
+    /// deducing into it, as a concept read of the relation does, once per
+    /// evaluation. While none does, it is the scan of the written facts,
+    /// which each cardinality variant boxes where it builds it. When some
+    /// rule does, it reads the relation's candidates as the relation's
+    /// attribute concept gathers them, written and deduced, so an
+    /// attribute premise and a concept premise over one relation give
+    /// the same rows ([`ConceptQuery::read_relation`]). A read of written
+    /// facts alone (`deduced: false`), and a read whose relation is a
+    /// variable, are the scan.
     pub fn evaluate<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some((read, ranking)) = self.relation_read() else {
+            return self.scan(env, selection);
+        };
+        Box::pin(try_stream! {
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            let rows = if rules.installed().is_empty() {
+                self.scan(env, selection)
+            } else {
+                read.read_relation(rules, ranking, selection, env)
+            };
+            for await row in rows {
+                yield row?;
+            }
+        })
+    }
+
+    /// The scan of the facts written under the relation, dispatching to
+    /// the cardinality variant.
+    fn scan<'a, Env, M: Selection + 'a>(
         self,
         env: &'a Env,
         selection: M,
@@ -278,6 +322,85 @@ impl DynamicAttributeQuery {
             DynamicAttributeQuery::All(query) => query.evaluate(env, selection),
             DynamicAttributeQuery::Only(query) => query.evaluate(env, selection),
         }
+    }
+
+    /// This read as a read of its relation's attribute concept, which
+    /// gathers what rules deduce into the relation beside what is written
+    /// under it, with the ranking it elects by when it picks; `None` for
+    /// a read of written facts alone and for one whose relation is not
+    /// named.
+    ///
+    /// The concept's field reads the relation under this read's
+    /// cardinality and layer, and the concept read binds this read's
+    /// entity, value and layer, and whether each fact was deduced and
+    /// its cause, under parameters no field can name.
+    pub(crate) fn relation_read(&self) -> Option<(ConceptQuery, Option<Ranking>)> {
+        if self.written_only() {
+            return None;
+        }
+        let Term::Constant(the) = self.the() else {
+            return None;
+        };
+        let relation = The::from(Relation::try_from(the.clone()).ok()?);
+        let mut descriptor = AttributeDescriptor::over(relation, "", self.cardinality(), None);
+        let mut terms = Parameters::new();
+        terms.insert("this".to_string(), self.of().clone().into());
+        terms.insert(ConceptDescriptor::VALUE.to_string(), self.is().clone());
+        match self.layer() {
+            layer @ Term::Constant(_) => descriptor = descriptor.in_layer(layer.clone()),
+            layer @ Term::Variable { name: Some(_), .. } => {
+                descriptor = descriptor.in_layer(Term::var(LAYER));
+                terms.insert(LAYER.to_string(), Term::<Any>::from(layer));
+            }
+            _ => {}
+        }
+        if !self.deduced().is_blank() {
+            terms.insert(DEDUCED.to_string(), Term::<Any>::from(self.deduced()));
+        }
+        if !self.cause().is_blank() {
+            terms.insert(CAUSE.to_string(), Term::<Any>::from(self.cause()));
+        }
+        let ranking = match self {
+            DynamicAttributeQuery::Only(query) => query.ranking().cloned(),
+            DynamicAttributeQuery::All(_) => None,
+        };
+        Some((
+            ConceptQuery {
+                predicate: ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
+                    descriptor,
+                )),
+                terms,
+            },
+            ranking,
+        ))
+    }
+
+    /// The claim a row of this read holds: the one its scan cited, or,
+    /// for a row the relation's candidates answered (a deduced fact, or
+    /// a written one read beside deduced ones), the one its bindings
+    /// spell.
+    fn claim_of(&self, input: &Match) -> Result<Claim, EvaluationError> {
+        if let Ok(claim) = input.prove(self.source()) {
+            return Ok(claim);
+        }
+        let Term::Constant(the) = self.the() else {
+            return input.prove(self.source());
+        };
+        let the = Relation::try_from(the.clone()).map_err(|_| {
+            EvaluationError::Store("an attribute read names no relation".to_string())
+        })?;
+        let of = Entity::try_from(input.lookup(&Term::<Any>::from(self.of()))?.content()?)?;
+        let is = input.lookup(self.is())?.content()?;
+        let cause = match self.cause().name() {
+            Some(_) => Cause::try_from(input.lookup(&Term::<Any>::from(self.cause()))?.content()?)?,
+            None => self
+                .is()
+                .name()
+                .and_then(|name| input.standing_of(name))
+                .map(|standing| standing.cause)
+                .unwrap_or(Cause([0; 32])),
+        };
+        Ok(Claim { the, of, is, cause })
     }
 
     /// Execute this query, returning a stream of claims.
@@ -301,10 +424,7 @@ impl Application for DynamicAttributeQuery {
     }
 
     fn realize(&self, input: Match) -> Result<Claim, EvaluationError> {
-        match self {
-            DynamicAttributeQuery::All(q) => q.realize(input),
-            DynamicAttributeQuery::Only(q) => q.realize(input),
-        }
+        self.claim_of(&input)
     }
 
     fn bindings(&self, claim: &Claim) -> Option<Match> {
