@@ -248,6 +248,108 @@ async fn it_writes_into_session_through_a_bare_branch_on_a_filesystem_branch() -
     writes_into_session_through_a_bare_branch(&branch, &operator).await
 }
 
+/// The claims and the toggle of [`writes_back_into_the_layer_it_read`],
+/// in the generic form: the toggle reads the layer `?layer` the item's
+/// state is in and writes the flipped state into that same layer.
+const LAYERED_TOGGLE: &str = "
+(claim (entity :grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
+(command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})
+(induce {:when   #{(_ :grocery/toggle {:item ?item})
+                   (?layer claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+                   (?done boolean/not ?flipped)}
+         :assert #{(?layer claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})";
+
+/// A rule of the generic form whose write names the layer a premise
+/// bound, `?layer`, writes into the layer the value was read from: an
+/// item whose state is in the stack's session layer is flipped there,
+/// and the primary holds no state of it, before or after.
+async fn writes_back_into_the_layer_it_read<E: Writer>(
+    branch: &Branch,
+    operator: &E,
+) -> Result<()> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    answers(&mut analyzer, branch, operator, LAYERED_TOGGLE).await?;
+    let stack = branch.stack().perform(operator).await?;
+    staged(
+        &mut analyzer,
+        branch,
+        &stack,
+        operator,
+        "(induce {:assert #{(:session claim/one {:the :demo.grocery/done :of item:1 :is false})}})",
+    )
+    .await?;
+    let held = |stack: &Stack| -> Result<Vec<String>> {
+        let own = stack
+            .layer(&dialog_repository::session_layer())
+            .and_then(|layer| layer.ephemeral())
+            .ok_or_else(|| anyhow::anyhow!("the stack's own layer"))?;
+        let mut held: Vec<String> = own
+            .scan(
+                &dialog_corpus::Selector::new()
+                    .the("demo.grocery/done".parse::<dialog_corpus::Relation>()?)
+                    .of("item:1".parse()?),
+            )
+            .into_iter()
+            .map(|fact| format!("{:?}", fact.is))
+            .collect();
+        held.sort();
+        Ok(held)
+    };
+    assert_eq!(
+        held(&stack)?,
+        ["Boolean(false)"],
+        "the state is in session:"
+    );
+
+    staged(
+        &mut analyzer,
+        branch,
+        &stack,
+        operator,
+        "(:grocery/toggle {:item item:1})",
+    )
+    .await?;
+    assert_eq!(
+        held(&stack)?,
+        ["Boolean(true)"],
+        "the flipped state is written into the layer it was read from"
+    );
+    assert_eq!(
+        answers(
+            &mut analyzer,
+            branch,
+            operator,
+            "(select (?i :grocery/done ?d))"
+        )
+        .await?,
+        Vec::<String>::new(),
+        "and the primary holds no state of the item"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_back_into_the_layer_it_read_on_a_volatile_stack() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    writes_back_into_the_layer_it_read(&branch, &operator).await
+}
+
+/// On the filesystem provider.
+///
+/// Native only: the filesystem provider is the native one. In the
+/// browser the web run of
+/// `it_writes_back_into_the_layer_it_read_on_a_volatile_stack` pins the
+/// same write there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_back_into_the_layer_it_read_on_a_filesystem_stack() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    writes_back_into_the_layer_it_read(&branch, &operator).await
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod support {
     pub mod filesystem;
