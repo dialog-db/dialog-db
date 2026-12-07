@@ -241,12 +241,16 @@ pub(crate) fn canonicalize(
                 apply: spec.apply,
                 of: rename_term(&spec.of, &holes),
                 listed: spec.listed.clone(),
+                by: spec.by.as_ref().map(|by| rename_term(by, &holes)),
             },
         ))?;
-        let terms = [
+        let mut terms = vec![
             ("of".to_string(), spec.of.clone()),
             ("field".to_string(), Term::<Any>::var(field)),
         ];
+        if let Some(by) = &spec.by {
+            terms.push(("by".to_string(), by.clone()));
+        }
         atoms.push(Atom {
             shape,
             slots: slots(terms.iter().map(|(key, term)| (key, term)), &locals),
@@ -304,6 +308,7 @@ pub(crate) fn canonicalize(
                     apply: spec.apply,
                     of: rename_term(&spec.of, &working),
                     listed: spec.listed.clone(),
+                    by: spec.by.as_ref().map(|by| rename_term(by, &working)),
                 },
             )
         })
@@ -433,6 +438,9 @@ pub(crate) fn canonicalize_writes(
         }
         if let Some(layer) = write.layer() {
             terms.push(("in".to_string(), layer.clone().into()));
+        }
+        if let Some(by) = write.fold.as_ref().and_then(|fold| fold.by.as_ref()) {
+            terms.push(("by".to_string(), by.clone()));
         }
         atoms.push(Atom {
             shape,
@@ -596,6 +604,13 @@ fn write_key(polarity: Polarity, attribute: &[u8], write: &Write) -> Result<Vec<
     term(&mut bytes, write.key.as_ref())?;
     if let Some(layer @ Term::Variable { .. }) = write.layer() {
         term(&mut bytes, Some(&Term::<Any>::from(layer.clone())))?;
+    }
+    // A fold, after every part a write that folds nothing has, so such
+    // a write keeps the key it had.
+    if let Some(fold) = &write.fold {
+        bytes.push(6);
+        part(&mut bytes, fold.apply.to_string().as_bytes());
+        term(&mut bytes, fold.by.as_ref())?;
     }
     Ok(bytes)
 }
@@ -792,7 +807,12 @@ pub(crate) fn once_used(
                     && The::is_key_operand(name, field))
         })
     };
-    let in_reduce = |name: &str| reduce.iter().any(|(_, spec)| spec.of.name() == Some(name));
+    // A fold's position is read as its value is.
+    let in_reduce = |name: &str| {
+        reduce.iter().any(|(_, spec)| {
+            spec.of.name() == Some(name) || spec.by.as_ref().and_then(Term::name) == Some(name)
+        })
+    };
     named
         .iter()
         .zip(uses)
@@ -1094,6 +1114,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
                     apply: spec.apply,
                     of: rename_term(&spec.of, names),
                     listed: spec.listed.clone(),
+                    by: spec.by.as_ref().map(|by| rename_term(by, names)),
                 },
             ))
         })

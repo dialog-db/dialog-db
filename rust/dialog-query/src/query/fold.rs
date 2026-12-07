@@ -272,6 +272,11 @@ impl<G, Q> Fold<G, Q> {
                     if !row.contains(&entry.input) {
                         row.bind_absent(&entry.input)?;
                     }
+                    if let Some(by) = &entry.by
+                        && !row.contains(by)
+                    {
+                        row.bind_absent(by)?;
+                    }
                 }
                 rows.push(row);
             } else {

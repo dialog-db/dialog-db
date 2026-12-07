@@ -14,6 +14,53 @@ says how to cut a release.
 
 ## Unreleased
 
+### A stored deduction may fold a write's value: a count, or a list ordered by position
+
+[#991](https://github.com/dialog-db/dialog-db/pull/991).
+
+A write of a deductive rule may hold its value folded over the
+matches of its group: `{"is": ?entry, "fold": {"apply": "count"}}`
+holds how many matches bind `?entry`, and `{"is": ?title, "fold":
+{"apply": "list", "by": ?position}}` the titles in the order of the
+positions read beside them. The group is the write's entity and the
+values of the head's other writes. Positions order as the values they
+are (texts as texts, numbers as numbers); two values at one position
+come in the order of their identities, and a value held at one
+position twice is listed once. A group with no match has no fold: the
+fact is not there, and it goes when the group's last match does. A
+subscription reading the folded relation through its concept
+maintains the group a change touches and no other.
+
+What this changes for you:
+
+- `rule::Write` has `fold: Option<rule::Fold>` (`Fold::count()`,
+  `Fold::list(by)`), and `Write::folded`. A write that folds nothing
+  is spelled, stored and identified as before.
+- `reduce::Aggregator::List` is new, and `ReduceSpec` and
+  `ReduceEntry` take `by`, the position a `list` orders by.
+- `TypeError::WriteFold` refuses a fold no write can make: in an
+  induction, in a retraction, a `list` with no position, a `count`
+  with one, into a keyed collection's entry, an optional write, a
+  variable layer, or a head whose writes are about more than one
+  entity.
+- `DeductiveRule::with_reduce` still refuses a `reduce` clause
+  (`ReduceInOpenRule`): a rule folds through its writes.
+
+Why: a view shows a list, and a list a view shows is derived data
+like any other, so it is a deduction whose head folds
+(`design/stored-definitions/plan.md`, step 6). A computed value no
+longer competes with stored claims: a read tells deduced facts from
+written ones.
+
+#### Compatibility and migration
+
+- Format 6 is unreleased (0.5.0 writes format 3), so the fold extends
+  it in place and no format number moves. A rule with no fold keeps
+  its body and its identity, byte for byte. A build of format 6 from
+  before this change refuses a body holding a fold (`fold` is an
+  unknown key of a write), so such a rule is inert there. Nothing
+  stored is rewritten.
+
 ### A rule's cell holds a pattern, a retraction may take a whole cell, and a read may name a collection's key
 
 [#990](https://github.com/dialog-db/dialog-db/pull/990).

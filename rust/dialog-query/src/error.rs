@@ -41,6 +41,18 @@ pub enum TypeError {
     #[error("A deductive rule concludes facts and retracts none")]
     RetractInDeduction,
 
+    /// A write folds its value where no write can: only a deductive
+    /// rule's assertion folds, by `count` or into a `list` ordered by a
+    /// position, of a relation that is no collection, in a layer it
+    /// names.
+    #[error("The write of {the} folds its value, which {reason}")]
+    WriteFold {
+        /// The relation written.
+        the: String,
+        /// Why the fold cannot be made.
+        reason: String,
+    },
+
     /// A write's term is not one a write can hold: the entity a write
     /// is about is a variable or an entity, and a key a variable or a
     /// text.
