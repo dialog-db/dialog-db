@@ -197,9 +197,16 @@ impl<'de> Deserialize<'de> for Proposition {
             // and resolver names are fixed sets, tried in that order;
             // FormulaQuery is the catchall fallback for any other
             // formula name.
-            serde_json::Value::String(_) => {
-                if let Ok(constraint) = body::from_value::<Constraint>(raw.clone()) {
+            // A constraint's name that does not read as that constraint
+            // is refused with why, not read as the formula it is not.
+            serde_json::Value::String(name) => {
+                let constraint = body::from_value::<Constraint>(raw.clone());
+                if let Ok(constraint) = constraint {
                     Ok(Proposition::Constraint(constraint))
+                } else if let Err(error) = constraint
+                    && Constraint::NAMES.contains(&name.as_str())
+                {
+                    Err(de::Error::custom(format!("`{name}`: {error}")))
                 } else if let Ok(pq) = body::from_value::<ResolverQuery>(raw.clone()) {
                     Ok(Proposition::Resolver(Box::new(pq)))
                 } else {

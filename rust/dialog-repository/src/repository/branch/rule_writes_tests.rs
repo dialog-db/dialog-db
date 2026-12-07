@@ -523,3 +523,92 @@ async fn it_derives_both_entities_of_a_deduction_on_a_filesystem_branch() -> Res
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     reporting_scenario(&session, &peer).await
 }
+
+const LABEL: &str = "probe.cell/label";
+const ITEM: &str = "probe.cell.command/item";
+const PEER_ITEM: &str = "probe.cell.command/peer";
+
+/// A rule asserting `alpha` and `beta` as the label of the entities the
+/// command's `item` and `peer` name: `of` gives the variable of each.
+fn labeller(of: [&str; 2]) -> Result<InductiveRule> {
+    induce(json!({
+        "when": [command_premise(&[("item", ITEM, "item"), ("peer", PEER_ITEM, "peer")])],
+        "assert": [
+            write(LABEL, "text:", "one", variable(of[0]), json!("alpha")),
+            write(LABEL, "text:", "one", variable(of[1]), json!("beta"))
+        ]
+    }))
+}
+
+/// Two assertions of one head into one cardinality-one cell with two
+/// values are refused when the rule compiles, so there is no rule to
+/// install: the branch holds no rule fact and a command writes no label.
+/// The same writes about two entity variables, which may bind two
+/// entities, are accepted, installed and fire, each into its own cell.
+async fn one_cell_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let refused = labeller(["item", "item"]);
+    assert!(
+        matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<dialog_query::TypeError>()),
+            Err(Some(dialog_query::TypeError::ConflictingWrites { .. }))
+        ),
+        "two values for one cell: {:?}",
+        refused.as_ref().map(|_| ())
+    );
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let [item, other] = [Entity::new()?, Entity::new()?];
+    dispatch(
+        &branch,
+        session,
+        command(&[(ITEM, &item), (PEER_ITEM, &item)])?,
+    )
+    .await?;
+    assert_eq!(claims_of(&branch, session, LABEL, &item).await?, vec![]);
+    let rules: Vec<Fact> = branch
+        .claims()
+        .select(Selector::new().the(source_attr()))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    assert!(rules.is_empty(), "no rule installed: {rules:?}");
+
+    let accepted = labeller(["item", "peer"])?;
+    install(&branch, session, &accepted).await?;
+    dispatch(
+        &branch,
+        session,
+        command(&[(ITEM, &item), (PEER_ITEM, &other)])?,
+    )
+    .await?;
+    assert_eq!(
+        claims_of(&branch, session, LABEL, &item).await?,
+        vec![Value::String("alpha".into())]
+    );
+    assert_eq!(
+        claims_of(&branch, session, LABEL, &other).await?,
+        vec![Value::String("beta".into())]
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_two_values_for_one_cell_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    one_cell_scenario(&session, &peer).await
+}
+
+/// Native only: see
+/// `it_refuses_two_values_for_one_cell_on_a_volatile_branch` for the web
+/// run.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_two_values_for_one_cell_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    one_cell_scenario(&session, &peer).await
+}
