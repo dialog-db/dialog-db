@@ -425,6 +425,20 @@ fn compile_rule_as<T: Compile>(
             variable,
         });
     }
+    // A head field writing into a variable layer (`in: ?at`) writes into
+    // the layer the body binds the variable to. One the body binds
+    // nowhere, or only under `unless`, which binds nothing, names no
+    // layer, so the rule is refused rather than written into the primary.
+    let unbound_layer = conclusion
+        .with()
+        .iter()
+        .filter_map(|(_, field)| field.descriptor().layer().and_then(Term::name))
+        .find(|layer| !join.binds.contains(layer));
+    if let Some(layer) = unbound_layer {
+        let mut required = Environment::new();
+        required.add(layer);
+        return Err(TypeError::RequiredBindings { required });
+    }
 
     // The rule's canonical spelling: variables renamed by the body's
     // structure, a variable used once spelled as a blank and premises

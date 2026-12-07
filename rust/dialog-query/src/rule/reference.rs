@@ -37,7 +37,7 @@
 //! premise writes its layer in its wire form, under `in`, and so always
 //! had it in its reference.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::{error, fmt};
 
 use dialog_corpus::identity::{BOOLEAN, ENTITY, NUMBER, RECORD, SYMBOL, TEXT};
@@ -172,6 +172,11 @@ pub(crate) fn proposition(proposition: &Proposition) -> Option<Reference> {
     proposition_reference(proposition)
 }
 
+/// The reference of a pattern, for whatever orders bindings by it.
+pub(crate) fn pattern(pattern: &Pattern) -> Option<Reference> {
+    pattern_reference(pattern)
+}
+
 /// A pattern, by its parts: a leaf as the term it is, and a map
 /// or a list of terms as a map from its shape to its parts' references,
 /// with what takes the entries or items it did not name beside them.
@@ -241,29 +246,26 @@ fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
         .map(|(name, _)| name)
         .collect();
     let mut named: BTreeSet<String> = BTreeSet::new();
-    let slots = layer_slots(query);
-    named.extend(slots.iter().cloned());
+    named.extend(
+        query
+            .predicate
+            .with()
+            .iter()
+            .filter_map(|(_, field)| field.descriptor().layer().and_then(Term::name))
+            .map(String::from),
+    );
+    let slots = unbound_slots(query, &collections)?;
     let mut bindings = Vec::new();
     for (name, field) in query.predicate.with().iter() {
         named.insert(name.to_string());
+        if collections.contains(name) {
+            named.insert(The::key_operand(name));
+        }
         let layer = layer_reference(query, field, &slots)?;
-        let key_operand = The::key_operand(name);
-        let binding = if collections.contains(name) {
-            named.insert(key_operand.clone());
-            let mut entry = Vec::new();
-            if let Some(the) = binding_reference(query, &key_operand)? {
-                entry.push((text("the"), the));
-            }
-            if let Some(is) = binding_reference(query, name)? {
-                entry.push((text("is"), is));
-            }
-            Type::MAP.map(entry)
-        } else {
-            match binding_reference(query, name)? {
-                Some(binding) => binding,
-                None if layer.is_some() => blank()?,
-                None => continue,
-            }
+        let binding = match field_binding(query, name, &collections)? {
+            Some(binding) => binding,
+            None if layer.is_some() => blank()?,
+            None => continue,
         };
         bindings.push((field_reference(field, layer), binding));
     }
@@ -280,37 +282,92 @@ fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
     ]))
 }
 
-/// The variable layers (`in: ?at`) the fields of `query` read in, each
-/// once, in the order the fields first read in them, the fields taken in
-/// the order of their keys without their layers: an order no name sets.
-fn layer_slots(query: &ConceptQuery) -> Vec<String> {
-    let mut fields: Vec<(Reference, &str, &str)> = query
-        .predicate
-        .with()
-        .iter()
-        .filter_map(|(name, field)| {
-            let slot = field.descriptor().layer().and_then(Term::name)?;
-            Some((field_reference(field, None), name, slot))
+/// What a concept application binds to the field `name`: a term, or
+/// the map or list of terms it holds there, and a collection field its
+/// key and its value, under `the` and `is`.
+fn field_binding(
+    query: &ConceptQuery,
+    name: &str,
+    collections: &BTreeSet<&str>,
+) -> Option<Option<Reference>> {
+    if !collections.contains(name) {
+        return binding_reference(query, name);
+    }
+    let mut entry = Vec::new();
+    if let Some(the) = binding_reference(query, &The::key_operand(name))? {
+        entry.push((text("the"), the));
+    }
+    if let Some(is) = binding_reference(query, name)? {
+        entry.push((text("is"), is));
+    }
+    Some(Some(Type::MAP.map(entry)))
+}
+
+/// What a concept application binds its layer slot `slot` to, `Some(None)`
+/// where it binds it to nothing or to a blank: a slot so bound reads in
+/// any layer, as one left unbound does.
+fn slot_binding(query: &ConceptQuery, slot: &str) -> Option<Option<Reference>> {
+    match query.terms.get(slot) {
+        Some(term) if term.is_blank() => Some(None),
+        _ => binding_reference(query, slot),
+    }
+}
+
+/// The variable layers (`in: ?at`) the fields of `query` read in that the
+/// premise binds to nothing, each once, in an order no name sets: each
+/// slot by the fields that read in it, each field by its key without its
+/// layer and what the premise binds to it. Slots that tie hold fields
+/// alike, so either may come first and the rule reads the same.
+fn unbound_slots(query: &ConceptQuery, collections: &BTreeSet<&str>) -> Option<Vec<String>> {
+    let mut slots: BTreeMap<&str, Vec<(Reference, Reference)>> = BTreeMap::new();
+    for (name, field) in query.predicate.with().iter() {
+        let Some(slot) = field.descriptor().layer().and_then(Term::name) else {
+            continue;
+        };
+        if slot_binding(query, slot)?.is_some() {
+            continue;
+        }
+        let binding = match field_binding(query, name, collections)? {
+            Some(binding) => binding,
+            None => blank()?,
+        };
+        slots
+            .entry(slot)
+            .or_default()
+            .push((field_reference(field, None), binding));
+    }
+    let mut slots: Vec<(Vec<(Reference, Reference)>, &str)> = slots
+        .into_iter()
+        .map(|(slot, mut fields)| {
+            fields.sort_by(|a, b| {
+                (a.0.as_bytes(), a.1.as_bytes()).cmp(&(b.0.as_bytes(), b.1.as_bytes()))
+            });
+            (fields, slot)
         })
         .collect();
-    fields.sort_by(|a, b| (a.0.as_bytes(), a.1).cmp(&(b.0.as_bytes(), b.1)));
-    let mut slots: Vec<String> = Vec::new();
-    for (_, _, slot) in fields {
-        if !slots.iter().any(|known| known == slot) {
-            slots.push(slot.to_string());
-        }
-    }
-    slots
+    let read = |fields: &[(Reference, Reference)]| {
+        fields
+            .iter()
+            .map(|(field, binding)| (*field.as_bytes(), *binding.as_bytes()))
+            .collect::<Vec<_>>()
+    };
+    slots.sort_by_cached_key(|(fields, _)| read(fields));
+    Some(
+        slots
+            .into_iter()
+            .map(|(_, slot)| slot.to_string())
+            .collect(),
+    )
 }
 
 /// The layer `field` reads in, as a premise over it names it: a constant
 /// layer as the entity it is, a variable layer as the variable the
 /// premise binds its slot to, or, where the premise binds it to none (no
 /// term, or a blank), as the slot's place among `slots`, the premise's
-/// layer slots. A slot the premise leaves unbound still joins the fields
-/// that read in it, so which fields share one is part of the rule, and
-/// what it is called is not. `Some(None)` when the field names no layer;
-/// `None` when the layer has no wire form.
+/// unbound layer slots. A slot the premise leaves unbound still joins the
+/// fields that read in it, so which fields share one is part of the rule,
+/// and what it is called is not. `Some(None)` when the field names no
+/// layer; `None` when the layer has no wire form.
 fn layer_reference(
     query: &ConceptQuery,
     field: &ConceptFieldDescriptor,
@@ -322,11 +379,7 @@ fn layer_reference(
     let Some(slot) = layer.name() else {
         return Some(Some(wire_reference(layer)?));
     };
-    let bound = match query.terms.get(slot) {
-        Some(term) if term.is_blank() => None,
-        _ => binding_reference(query, slot)?,
-    };
-    let reference = match bound {
+    let reference = match slot_binding(query, slot)? {
         Some(bound) => bound,
         None => {
             let place = slots.iter().position(|known| known == slot)?;
@@ -742,6 +795,7 @@ mod tests {
     use crate::Value;
     use crate::attribute::Relation;
     use crate::corpus::Entity;
+    use crate::error::TypeError;
     use crate::rule::body::format_of;
     use crate::rule::{
         DeductiveRule, DeductiveRuleDescriptor, InductiveRule, InductiveRuleDescriptor,
@@ -1278,6 +1332,35 @@ mod tests {
         );
     }
 
+    /// A head writing into a layer its body binds nowhere names no layer
+    /// to write into: it is refused as it compiles, as a variable a
+    /// premise needs bound and nothing binds is, not written into the
+    /// primary layer. Nor is one bound only under `unless`, which binds
+    /// nothing.
+    #[dialog_common::test]
+    fn it_refuses_a_head_writing_into_a_layer_its_body_binds_nowhere() {
+        let mut nowhere = head_layer("probe.source/at");
+        nowhere["deduce"]["with"]["out"]["in"] = serde_json::json!({ "?": { "name": "nowhere" } });
+        let mut negated = nowhere.clone();
+        negated["unless"] = serde_json::json!([{
+            "assert": { "with": { "at": { "the": "probe.source/else", "as": "entity:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "at": { "?": { "name": "nowhere" } } }
+        }]);
+        for rule in [nowhere, negated] {
+            let descriptor: DeductiveRuleDescriptor =
+                serde_json::from_value(rule).expect("descriptor parses");
+            let compiled = descriptor.compile();
+            assert!(
+                matches!(
+                    &compiled,
+                    Err(TypeError::RequiredBindings { required }) if required.contains("nowhere")
+                ),
+                "{:?}",
+                compiled.map(|rule| rule.this())
+            );
+        }
+    }
+
     /// An attribute premise writes its layer under `in` in its wire
     /// form, so its layer is part of the rule's identity, as it was.
     #[dialog_common::test]
@@ -1326,4 +1409,272 @@ mod tests {
             "899e10576e55cf3ef615d961d580e0c8c7682bd2c9c496e4e0bd62149c786be2",
         ),
     ];
+
+    /// Rules that name no variable layer: none at all, a constant one on
+    /// a premise, on the head or on both, and one on a negated premise.
+    /// Each by its entity and the blake3 of its body.
+    fn constant_layer_rules() -> Vec<(String, String)> {
+        let named = |this: Entity, body: Vec<u8>| {
+            (this.to_string(), blake3::hash(&body).to_hex().to_string())
+        };
+        let toggled = |layer: Option<&str>| {
+            let rule = toggle(layer);
+            named(rule.this(), rule.encode())
+        };
+        let employed = |head: Option<&str>, premise: Option<&str>, flag: Option<&str>| {
+            let mut rule = employee("", serde_json::json!({ "integer:": 5 }));
+            if let Some(layer) = head {
+                rule["deduce"]["with"]["name"]["in"] = layer.into();
+            }
+            if let Some(layer) = premise {
+                rule["when"][0]["assert"]["with"]["name"]["in"] = layer.into();
+            }
+            if let Some(layer) = flag {
+                rule["unless"] = serde_json::json!([{
+                    "assert": { "with": { "flag": {
+                        "the": "org/flag", "as": "text:", "in": layer
+                    } } },
+                    "where": { "this": { "?": { "name": "this" } } }
+                }]);
+            }
+            let rule = compile(rule);
+            named(rule.this(), rule.encode())
+        };
+        vec![
+            toggled(None),
+            toggled(Some("control:")),
+            toggled(Some("memory:")),
+            employed(Some("memory:"), None, None),
+            employed(None, Some("control:"), None),
+            employed(Some("memory:"), Some("control:"), None),
+            employed(None, None, Some("control:")),
+        ]
+    }
+
+    /// A rule naming no variable layer has the entity and the body it had
+    /// before variable layers were spelled by place: captured at 7c143bf5,
+    /// so no later change to how slots are spelled moves them unnoticed.
+    #[dialog_common::test]
+    fn it_keeps_the_entity_and_the_body_of_a_rule_naming_no_variable_layer() {
+        let expected: Vec<(String, String)> = CONSTANT_LAYERS
+            .iter()
+            .map(|(entity, body)| (entity.to_string(), body.to_string()))
+            .collect();
+        assert_eq!(constant_layer_rules(), expected);
+    }
+
+    /// Captured at 7c143bf5, in the order of [`constant_layer_rules`].
+    const CONSTANT_LAYERS: [(&str, &str); 7] = [
+        (
+            "rule:4ZJR3ppeERC74yJuvChp6qahS15qxgpeDrj3ymZdJMBx",
+            "ca05d1a0484fdf84c8e4faa348ea9fe81c38c30dd3588a84e4ee15df94e8068e",
+        ),
+        (
+            "rule:2JEV1wr6DALNGbSk7pgbTUAcPQhQgZf3ZrmTSn5m9sFL",
+            "f6a41c995e39312b8449a65eb842a04eb74e8512e08dace6fc2b445d7e8774b5",
+        ),
+        (
+            "rule:AbHyefqA74F33erMK2vNJtXorraTGWiX3AA8Dihnn1cf",
+            "b3f6ded8b6b0fedf127bbc75893d009cac06d2ac28a02d445263e2b6f23ff339",
+        ),
+        (
+            "rule:9tGe2vfVyNnpfzWEBzoFypdLKTgUcuCNmuUzhe3F9ST",
+            "180bdb35d1806ac43c4891f1e8a45da543e1aa1086c0144a4fc019f63c61c352",
+        ),
+        (
+            "rule:B5u54NwbwLpyZz9ZoekTApBc411PkGgm7F5Ky5QFFnWJ",
+            "e21956f5b346b6c7dd1243ebc3db4ba25305e2b59ee88465607f6420f155fc58",
+        ),
+        (
+            "rule:Gmg3oEP5aeTEhgy8iRF1CBwm4GAm4x344XJ1oL7zsUUU",
+            "6614ec72c64ca8f993561e0891e9b5fe12955d241e0be186cc5e8064e1e21533",
+        ),
+        (
+            "rule:FPbYYnJbqh72Xc4XajDVf5nHWdbfqAfq68GVHdBc63FP",
+            "ed41a462a4a1989d9f4980a762918ab0e4a3105f46abb4dc847e8b93a6cc5199",
+        ),
+    ];
+
+    /// A rule whose one premise reads `log/at` once for each of
+    /// `fields`, each `(field, layer slot, the variable it binds)`,
+    /// beside `ping` bound to `seen`. The head derives `seen`, and each
+    /// of `heads`, `(variable, attribute)`.
+    fn at_layers(fields: &[(&str, &str, Option<&str>)], heads: &[(&str, &str)]) -> DeductiveRule {
+        let mut with = serde_json::Map::new();
+        let mut bind = serde_json::Map::new();
+        let mut deduce = serde_json::Map::new();
+        with.insert(
+            "ping".into(),
+            serde_json::json!({ "the": "cmd/ping", "as": "entity:" }),
+        );
+        bind.insert(
+            "this".into(),
+            serde_json::json!({ "?": { "name": "this" } }),
+        );
+        bind.insert(
+            "ping".into(),
+            serde_json::json!({ "?": { "name": "seen" } }),
+        );
+        deduce.insert(
+            "seen".into(),
+            serde_json::json!({ "the": "log/seen", "as": "entity:" }),
+        );
+        for (field, slot, variable) in fields {
+            with.insert(
+                (*field).into(),
+                serde_json::json!({
+                    "the": "log/at", "as": "entity:", "in": { "?": { "name": slot } }
+                }),
+            );
+            if let Some(variable) = variable {
+                bind.insert(
+                    (*field).into(),
+                    serde_json::json!({ "?": { "name": variable } }),
+                );
+            }
+        }
+        for (variable, the) in heads {
+            deduce.insert(
+                (*variable).into(),
+                serde_json::json!({ "the": the, "as": "entity:" }),
+            );
+        }
+        compile(serde_json::json!({
+            "deduce": { "with": deduce },
+            "when": [{ "assert": { "with": with }, "where": bind }]
+        }))
+    }
+
+    /// Every order of `items`.
+    fn permutations<'a>(items: &[&'a str]) -> Vec<Vec<&'a str>> {
+        if items.len() <= 1 {
+            return vec![items.to_vec()];
+        }
+        let mut all = Vec::new();
+        for (at, first) in items.iter().enumerate() {
+            let mut rest = items.to_vec();
+            rest.remove(at);
+            for mut tail in permutations(&rest) {
+                tail.insert(0, first);
+                all.push(tail);
+            }
+        }
+        all
+    }
+
+    /// One rule, however its premise's symmetric fields are named and
+    /// whatever its slots and variables are called: `p` reading `?first`
+    /// in `?a` and `q` reading `?second` in `?b` is `p` reading
+    /// `?second` in `?b` and `q` reading `?first` in `?a`.
+    #[dialog_common::test]
+    fn it_identifies_a_rule_however_its_symmetric_fields_and_slots_are_named() {
+        let swapped = |names: [&str; 2], slots: [&str; 2], values: [&str; 2]| {
+            at_layers(
+                &[
+                    (names[0], slots[0], Some(values[0])),
+                    (names[1], slots[1], Some(values[1])),
+                ],
+                &[(values[0], "log/x"), (values[1], "log/y")],
+            )
+        };
+        let rule = swapped(["p", "q"], ["a", "b"], ["first", "second"]);
+        let mut spellings = Vec::new();
+        for names in permutations(&["p", "q"]) {
+            for slots in [["a", "b"], ["b", "a"], ["z", "y"]] {
+                for values in [["first", "second"], ["u", "v"]] {
+                    spellings.push(swapped([names[0], names[1]], slots, values));
+                }
+            }
+        }
+        for spelling in &spellings {
+            assert_eq!(spelling.this(), rule.this(), "one identity");
+            assert_eq!(spelling.encode(), rule.encode(), "one body");
+        }
+        let shared = swapped(["p", "q"], ["a", "a"], ["first", "second"]);
+        assert_ne!(shared.this(), rule.this(), "one slot for both, or one each");
+        let renamed = swapped(["q", "p"], ["c", "c"], ["v", "u"]);
+        assert_eq!(renamed.this(), shared.this());
+        assert_eq!(renamed.encode(), shared.encode());
+    }
+
+    /// Fields alike in all but their slots: which fields share a slot is
+    /// the rule, and which of them is named what, and what each slot is
+    /// called, is not.
+    #[dialog_common::test]
+    fn it_identifies_a_partition_of_alike_fields_into_slots_by_its_shape() {
+        let partitioned = |names: &[&str], slots: &[&str]| {
+            let fields: Vec<(&str, &str, Option<&str>)> = names
+                .iter()
+                .zip(slots)
+                .map(|(name, slot)| (*name, *slot, None))
+                .collect();
+            at_layers(&fields, &[])
+        };
+        let mut shapes = Vec::new();
+        for slots in [
+            ["a", "a", "a", "a"],
+            ["a", "a", "b", "b"],
+            ["a", "a", "a", "b"],
+            ["a", "a", "b", "c"],
+            ["a", "b", "c", "d"],
+        ] {
+            let rule = partitioned(&["p", "q", "r", "s"], &slots);
+            for names in permutations(&["p", "q", "r", "s"]) {
+                for renamed in [
+                    slots,
+                    slots.map(|slot| match slot {
+                        "a" => "d",
+                        "b" => "c",
+                        "c" => "b",
+                        _ => "a",
+                    }),
+                ] {
+                    let spelling = partitioned(&names, &renamed);
+                    assert_eq!(spelling.this(), rule.this(), "{names:?} {renamed:?}");
+                    assert_eq!(spelling.encode(), rule.encode(), "{names:?} {renamed:?}");
+                }
+            }
+            shapes.push(rule.this());
+        }
+        let distinct: BTreeSet<_> = shapes.iter().collect();
+        assert_eq!(distinct.len(), shapes.len(), "each partition its own rule");
+    }
+
+    /// A slot bound to a blank, or to a variable nothing else reads, is a
+    /// slot left unbound: one rule, one body.
+    #[dialog_common::test]
+    fn it_spells_a_slot_bound_to_nothing_read_as_unbound() {
+        let bound = |binding: Option<serde_json::Value>| {
+            let mut rule = serde_json::json!({
+                "deduce": { "with": {
+                    "seen": { "the": "log/seen", "as": "entity:" },
+                    "heard": { "the": "log/heard", "as": "entity:" }
+                } },
+                "when": [{
+                    "assert": { "with": {
+                        "ping": { "the": "cmd/ping", "as": "entity:", "in": { "?": { "name": "a" } } },
+                        "pong": { "the": "cmd/pong", "as": "entity:", "in": { "?": { "name": "b" } } }
+                    } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "ping": { "?": { "name": "seen" } },
+                        "pong": { "?": { "name": "heard" } }
+                    }
+                }]
+            });
+            if let Some(binding) = binding {
+                rule["when"][0]["where"]["a"] = binding;
+            }
+            compile(rule)
+        };
+        let unbound = bound(None);
+        for binding in [
+            serde_json::json!({ "?": {} }),
+            serde_json::json!({ "?": { "name": "lonely" } }),
+        ] {
+            let rule = bound(Some(binding.clone()));
+            assert_eq!(rule.this(), unbound.this(), "{binding}");
+            assert_eq!(rule.encode(), unbound.encode(), "{binding}");
+        }
+    }
 }
