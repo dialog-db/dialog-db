@@ -72,12 +72,21 @@ fn spelled(atoms: &[Atom], names: &BTreeMap<String, String>) -> Vec<String> {
 
 /// The canonical spelling of `atoms`: labelled, then spelled.
 fn canonical(atoms: &[Atom]) -> Vec<String> {
+    let names = labelled(atoms).0.expect("a labelling within the bound");
+    spelled(atoms, &names)
+}
+
+/// The labelling of `atoms`, none when the search would pass its bound,
+/// and how many spellings it asked for.
+fn labelled(atoms: &[Atom]) -> (Option<BTreeMap<String, String>>, usize) {
     let locals = locals(atoms);
+    let mut spellings = 0;
     let names = labelling(&locals, atoms, named, |names| {
+        spellings += 1;
         Ok::<_, Infallible>(spelled(atoms, names).join(";").into_bytes())
     })
     .unwrap_or_else(|never: Infallible| match never {});
-    spelled(atoms, &names)
+    (names, spellings)
 }
 
 /// Two spellings of one structure, its variables named apart and its
@@ -143,7 +152,7 @@ fn it_renames_nothing_where_there_is_no_variable() {
         |_| -> Result<BTreeMap<String, String>, &'static str> { Err("not asked") },
         |_| -> Result<Vec<u8>, &'static str> { Err("not asked") },
     );
-    assert_eq!(names, Ok(BTreeMap::new()));
+    assert_eq!(names, Ok(Some(BTreeMap::new())));
 }
 
 /// An error the caller's spelling gives ends the labelling with that
@@ -194,7 +203,8 @@ fn it_keeps_a_name_not_among_the_locals_fixed() {
     let names = labelling(&locals, &atoms, named, |names| {
         Ok::<_, Infallible>(spelled(&atoms, names).join(";").into_bytes())
     })
-    .unwrap_or_else(|never: Infallible| match never {});
+    .unwrap_or_else(|never: Infallible| match never {})
+    .expect("a labelling within the bound");
     assert!(!names.contains_key("this"), "a fixed name is not renamed");
     assert_ne!(
         names.get("n"),
@@ -221,4 +231,47 @@ fn it_names_variables_under_one_key_apart_from_their_spelling() {
         atom("line", &[("key", "at"), ("of", "book"), ("is", "item")]),
     ];
     assert_eq!(canonical(&one), canonical(&other));
+}
+
+/// Sixteen variables nothing tells apart, each in one place of a set
+/// and each in an atom of its own, swap pairwise without changing the
+/// spelling: the search tries one of each class and skips the rest, so
+/// it asks for a few hundred spellings, not the sixteen factorial its
+/// leaves number, and every spelling of the structure is spelled alike.
+#[dialog_common::test]
+fn it_tries_one_of_members_that_swap() {
+    let symmetric = |names: &[String]| -> Vec<Atom> {
+        let set: Vec<(&str, &str)> = names.iter().map(|name| ("in", name.as_str())).collect();
+        let mut atoms = vec![atom("set", &set)];
+        atoms.extend(names.iter().map(|name| atom("member", &[("is", name)])));
+        atoms
+    };
+    let forward: Vec<String> = (0..16).map(|at| format!("x{at:02}")).collect();
+    let backward: Vec<String> = (0..16).map(|at| format!("y{:02}", 15 - at)).collect();
+    let (names, spellings) = labelled(&symmetric(&forward));
+    assert!(names.is_some(), "a labelling within the bound");
+    assert!(spellings <= 200, "{spellings} spellings asked for");
+    assert_eq!(
+        canonical(&symmetric(&forward)),
+        canonical(&symmetric(&backward))
+    );
+}
+
+/// Four directed three-cycles nothing tells apart have no swap of two
+/// variables that leaves them spelled alike, and telling them apart
+/// takes 12 * 9 * 6 * 3 = 1944 leaves, past the bound: the best of the
+/// leaves visited would depend on the names given, so there is no
+/// labelling.
+#[dialog_common::test]
+fn it_gives_no_labelling_past_its_bound() {
+    let names: Vec<String> = (0..12).map(|at| format!("v{at:02}")).collect();
+    let atoms: Vec<Atom> = (0..12)
+        .map(|at| {
+            let next = at / 3 * 3 + (at + 1) % 3;
+            atom("edge", &[("from", &names[at]), ("to", &names[next])])
+        })
+        .collect();
+    let (names, spellings) = labelled(&atoms);
+    assert_eq!(names, None);
+    assert!(spellings > 1024, "{spellings} spellings asked for");
 }
