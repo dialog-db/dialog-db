@@ -1286,6 +1286,293 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     Ok(steps)
 }
 
+/// What a rule of the primitive forms is: one that deduces while its
+/// premises hold, or one that writes when they come to hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// `deduce`.
+    Deduce,
+    /// `induce`.
+    Induce,
+}
+
+/// One write of a rule of the primitive forms: the fact it writes, and
+/// whether it retracts it.
+#[derive(Clone, Debug)]
+pub(crate) struct Written {
+    /// Whether the write retracts the fact.
+    pub retract: bool,
+    /// The fact, a read of one entity's fields.
+    pub read: Read,
+}
+
+/// The one rule a primitive `deduce` or `induce` is: every fact it
+/// asserts and retracts a write of one Dialog-DB rule over its premises,
+/// each write about its own entity (`rule::write`, body format 6). With
+/// no premise it is a write made once, a statement a fact.
+///
+/// A retraction of a value no premise binds, `_` or a variable written
+/// there alone, takes back every claim of the field: it reads them,
+/// optionally, so a match whose entity holds none still makes the rule's
+/// other writes, and the retraction makes nothing there.
+pub(crate) fn rule_of(
+    kind: Kind,
+    description: Option<&str>,
+    when: Vec<Premise>,
+    unless: Vec<Premise>,
+    heads: Vec<Written>,
+    form: &Syntax,
+) -> Result<Vec<Step>, Error> {
+    let Some(first) = heads.first().map(|head| head.read.clone()) else {
+        return Err(Error::Refused(format!("{form} writes nothing")));
+    };
+    let mut rule = Rule {
+        description: description.map(str::to_string),
+        once: false,
+        head: Head::Derive(first.clone()),
+        when,
+        unless,
+    };
+    for head in &heads {
+        unlisted(&head.read)?;
+    }
+    if rule.when.is_empty() {
+        if !rule.unless.is_empty() {
+            return Err(Error::Refused(format!(
+                "{form} says what must not hold and nothing that must"
+            )));
+        }
+        return heads
+            .iter()
+            .map(|head| match (kind, head.retract) {
+                (Kind::Deduce, _) => ground(&Head::Derive(head.read.clone())),
+                (Kind::Induce, true) => ground(&Head::Retract(head.read.clone())),
+                (Kind::Induce, false) if on_control(&head.read) => {
+                    ground(&Head::Hold(head.read.clone()))
+                }
+                (Kind::Induce, false) => ground(&Head::Assert(head.read.clone())),
+            })
+            .collect();
+    }
+    // A retraction of what no premise binds reads it, optionally.
+    let mut heads = heads;
+    let mut fresh = 0;
+    let bound = rule.bound();
+    for head in heads.iter_mut().filter(|head| head.retract) {
+        let (domain, written, entity) = (
+            head.read.domain.clone(),
+            head.read.written.clone(),
+            head.read.entity.clone(),
+        );
+        for field in &mut head.read.fields {
+            let unbound = match &field.term {
+                Term::Blank => true,
+                Term::Variable(name) => !bound.contains(name),
+                _ => false,
+            };
+            if !unbound || field.key.is_some() {
+                continue;
+            }
+            if let Term::Blank = field.term {
+                fresh += 1;
+                field.term = Term::Variable(format!("retracted[{fresh}]"));
+            }
+            let mut every = field.clone();
+            every.cardinality = Some("many".into());
+            every.pick = None;
+            every.optional = true;
+            field.optional = true;
+            rule.when.push(Premise::Read(Read {
+                domain: domain.clone(),
+                written: written.clone(),
+                entity: entity.clone(),
+                fields: vec![every],
+            }));
+        }
+    }
+    let bound = rule.bound();
+    for head in &heads {
+        let read = &head.read;
+        if kind == Kind::Deduce
+            && let Some(field) = read
+                .fields
+                .iter()
+                .find(|field| matches!(field.term, Term::Fold { .. }))
+        {
+            return Err(Error::Unsupported(format!(
+                "{} is a fold in a rule that derives: Dialog-DB admits a fold where nothing is \
+                 still being derived, in a query, a subscription or a rule that writes, and \
+                 refuses one in a rule that derives",
+                field.attribute
+            )));
+        }
+        // A write's layer variable is bound by what the rule reads.
+        if let Some((field, layer)) = read.fields.iter().find_map(|field| match &field.layer {
+            Some(Term::Variable(layer)) if !bound.contains(layer) => Some((field, layer)),
+            _ => None,
+        }) {
+            return Err(Error::Refused(format!(
+                "{} is written in: ?{layer}, and no premise binds ?{layer}: name its layer, \
+                 `in: :session`, or read ?{layer} in the rule's premises",
+                field.attribute
+            )));
+        }
+        whole(read, &bound)?;
+    }
+    let mut scope = Scope::default();
+    scope.body(&rule)?;
+    let mut asserted = Vec::new();
+    let mut retracted = Vec::new();
+    for head in &heads {
+        let read = &head.read;
+        let of = match &read.entity {
+            Term::Blank => {
+                return Err(Error::Refused(format!(
+                    "{} is concluded of no entity",
+                    read.domain
+                )));
+            }
+            Term::Formula(formula)
+                if formula.name == "id" && constant(&read.entity, None)?.is_none() =>
+            {
+                scope.id(formula, None)?
+            }
+            other => scope.term(other, None)?,
+        };
+        for field in &read.fields {
+            let mut attribute = attribute(field, Role::Attribute)?;
+            let optional = attribute
+                .as_object_mut()
+                .and_then(|attribute| attribute.remove("optional"))
+                .is_some();
+            // The layer a write lands in is the one its fact names: a
+            // command's is the control layer, and a variable layer is
+            // the one the premises bind it to.
+            match &field.layer {
+                Some(Term::Entity(layer)) => attribute["in"] = json!(layer),
+                Some(Term::Variable(name)) => attribute["in"] = variable(&scope.name(name)),
+                _ => {}
+            }
+            let is = match &field.term {
+                Term::Blank => {
+                    return Err(Error::Refused(format!(
+                        "{} is concluded with no value",
+                        field.attribute
+                    )));
+                }
+                // A record the write holds is built of what the premises
+                // bind.
+                Term::Struct(form) if has_variable(form) => {
+                    let pattern = shape(form, false, &mut |name| match name {
+                        Some(name) => Variable::var(scope.name(name)),
+                        None => Variable::blank(),
+                    })?;
+                    let place = scope.fresh();
+                    scope.built.push((place.clone(), pattern));
+                    variable(&place)
+                }
+                Term::Formula(formula)
+                    if formula.name != "id" && !TYPES.contains(&formula.name.as_str()) =>
+                {
+                    let place = scope.fresh();
+                    let lifted = scope.formula(formula, Some(variable(&place)))?;
+                    scope.when.push(lifted);
+                    variable(&place)
+                }
+                other => scope.term(other, field.kind.as_deref())?,
+            };
+            let mut write = json!({ "attribute": attribute, "of": of.clone(), "is": is });
+            if let Some((key, _)) = &field.key {
+                write["key"] = scope.term(key, None)?;
+            }
+            if optional || field.optional {
+                write["optional"] = json!(true);
+            }
+            match head.retract {
+                true => retracted.push(write),
+                false => asserted.push(write),
+            }
+        }
+    }
+    let patterns = scope.equalities();
+    let mut body = Map::new();
+    match kind {
+        Kind::Deduce => {
+            body.insert("deduce".into(), Json::Array(asserted));
+        }
+        Kind::Induce => {
+            let mut writes = Map::new();
+            if !asserted.is_empty() {
+                writes.insert("assert".into(), Json::Array(asserted));
+            }
+            if !retracted.is_empty() {
+                writes.insert("retract".into(), Json::Array(retracted));
+            }
+            body.insert("induce".into(), Json::Object(writes));
+        }
+    }
+    body.insert("when".into(), Json::Array(scope.when));
+    if !scope.unless.is_empty() {
+        body.insert("unless".into(), Json::Array(scope.unless));
+    }
+    let body = Json::Object(body);
+    let mut steps = vec![match kind {
+        Kind::Deduce => {
+            let mut descriptor: dialog_query::rule::DeduceDescriptor =
+                serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
+            descriptor.deduce.when.extend(patterns);
+            Step::Deduce(Box::new(
+                descriptor
+                    .compile()
+                    .map_err(|error| rule_refused(error, &first))?,
+            ))
+        }
+        Kind::Induce => {
+            let mut descriptor: dialog_query::rule::InduceDescriptor =
+                serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
+            descriptor.induce.when.extend(patterns);
+            Step::Induce(Box::new(
+                descriptor
+                    .compile()
+                    .map_err(|error| rule_refused(error, &first))?,
+            ))
+        }
+    }];
+    // What a rule says it is for is a fact about the rule, kept beside
+    // it: Dialog-DB leaves a description out of what a rule is.
+    let entity = match &steps[0] {
+        Step::Deduce(rule) => rule.this(),
+        Step::Induce(rule) => rule.this(),
+        _ => unreachable!("a rule is made above"),
+    };
+    if let Some(description) = description {
+        steps.push(Step::Assert(statement(&Read {
+            domain: DESCRIBED.into(),
+            written: None,
+            entity: Term::Entity(entity.as_str().to_string()),
+            fields: vec![Field {
+                label: "description".into(),
+                attribute: format!("{DESCRIBED}/description"),
+                term: Term::Text(description.to_string()),
+                kind: Some("text".into()),
+                pick: None,
+                cardinality: Some("one".into()),
+                listed: Vec::new(),
+                layer: None,
+                key: None,
+                optional: false,
+            }],
+        })?));
+    }
+    Ok(steps)
+}
+
+/// Whether every field `read` writes is on the control layer: a
+/// command's.
+fn on_control(read: &Read) -> bool {
+    read.fields.iter().all(Field::on_control)
+}
+
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
     Error::Refused(format!("Dialog-DB refuses {what}: {error}"))
 }

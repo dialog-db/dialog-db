@@ -127,16 +127,18 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 }
 
 /// A rule written in the agreed spelling, its head and its premises,
-/// compiles to the engine rule the same rule in the older spelling does:
-/// the same entity. Written with `(rule (assert …) …)`, with `assert`
-/// and premises (which, with a head in the agreed spelling, is a rule),
-/// and as a derived `(rule fact …)`.
+/// compiles to the engine rule its primitive form does: the same entity.
+/// Written with `(rule (assert …) …)`, with `assert` and premises
+/// (which, with a head in the agreed spelling, is a rule), and as a
+/// derived `(rule fact …)`. (The older spelling's compiler ties a
+/// constant in a head with an equality among the premises, a body of
+/// its own; a write here holds the constant.)
 #[dialog_common::test]
-fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_the_older_one() -> Result<()> {
-    let older_induce =
-        "(rule (assert (demo.grocery/done of: ?item is: true as: :boolean cardinality: :one))
-       (demo.grocery/pick of: _ is: {:item ?item} in: :control cardinality: :many)
-       (demo.grocery/name of: ?item is: ?name as: :text cardinality: :one))";
+fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form() -> Result<()> {
+    let older_induce = "(induce
+         {:when   #{(:control claim/many {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
+                    (_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
+          :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
     let agreed_rule = "(rule (assert (?item :grocery/done true))
        (_ :grocery/pick {:item ?item})
        (?item :grocery/name ?name))";
@@ -144,39 +146,45 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_the_older_one() -> R
        :name :grocery/mark-picked
        (_ :grocery/pick {:item ?item})
        (?item :grocery/name ?name))";
-    let older = rules("", older_induce)?;
+    let older = rules(CLAIMS, older_induce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("induce rule:"), "{older:?}");
     assert_eq!(rules(CLAIMS, agreed_rule)?, older);
     assert_eq!(rules(CLAIMS, agreed_assert)?, older);
 
-    let older_deduce = "(rule (demo.grocery/tag of: ?i is: \"done\" as: :text cardinality: :many)
-       (demo.grocery/done of: ?i is: true as: :boolean cardinality: :one))";
+    let older_deduce = r#"(deduce
+         {:when   #{(_ claim/one {:the :demo.grocery/done :of ?i :is true})}
+          :assert #{(_ claim/many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
     let agreed_deduce = "(rule (?i :grocery/tag \"done\") (?i :grocery/done true))";
-    let older = rules("", older_deduce)?;
+    let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("deduce rule:"), "{older:?}");
     assert_eq!(rules(CLAIMS, agreed_deduce)?, older);
     Ok(())
 }
 
-/// A fact of several relations as a head is a rule a relation over the
-/// same premises: each is the rule its relation alone makes.
+/// A fact of several relations as a head is one rule over the
+/// premises, a write a relation: the rule `deduce*` makes of the facts
+/// written apart, and not the rules each relation alone makes.
 #[dialog_common::test]
-fn it_makes_a_rule_a_relation_of_a_head_of_several() -> Result<()> {
+fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     let both = rules(
         CLAIMS,
         "(rule (?i :grocery/tag \"done\" :grocery/name \"x\") (?i :grocery/done true))",
     )?;
-    let mut each = rules(
+    assert_eq!(both.len(), 1, "{both:?}");
+    assert_eq!(
+        rules(
+            CLAIMS,
+            "(deduce* [(?i :grocery/tag \"done\") (?i :grocery/name \"x\")] (?i :grocery/done true))",
+        )?,
+        both
+    );
+    let tag = rules(
         CLAIMS,
         "(rule (?i :grocery/tag \"done\") (?i :grocery/done true))",
     )?;
-    each.extend(rules(
-        CLAIMS,
-        "(rule (?i :grocery/name \"x\") (?i :grocery/done true))",
-    )?);
-    assert_eq!(both, each);
+    assert_ne!(tag, both);
     Ok(())
 }
 

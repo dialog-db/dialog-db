@@ -636,8 +636,9 @@ impl Asking<'_> {
     /// A fact of one relation read, as the analyzer reads it.
     fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
         match super::resolve::body(member, self.relations)? {
-            Ok(fact) => super::compile::engine_read(&fact, false)
-                .map_err(|error| (member.written(&[]), error)),
+            Ok(fact) => {
+                super::compile::engine_read(&fact).map_err(|error| (member.written(&[]), error))
+            }
             Err(Some(query)) => {
                 let Syntax::Application(subject, operand) = &member.form else {
                     return Ok(member.form.clone());

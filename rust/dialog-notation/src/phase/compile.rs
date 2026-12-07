@@ -2,17 +2,14 @@
 //! Dialog-DB runs (`guide/src/definitions.md`, "The way down").
 //!
 //! Each fact of the form is put as the engine reads one, a concept read
-//! of one field, and each formula and constraint as its proposition;
-//! the rules are then built as every rule of the notation is
-//! ([`crate::compile`]).
+//! of one field, and each formula and constraint as its proposition. A
+//! form is one engine rule: every fact it asserts and retracts is a
+//! write of it, each about its own entity and landing in the layer its
+//! fact names (`rust/dialog-query/src/rule/write.rs`, body format 6),
+//! built over the premises ([`crate::compile::rule_of`]).
 //!
-//! What lives here and nowhere else, until the engine has what it
-//! takes:
+//! What lives here and nowhere else:
 //!
-//! - **The split.** The engine stores one head of one entity and one
-//!   polarity a rule (`rule/inductive/descriptor.rs:72`, `ConflictingHead`),
-//!   so a form that asserts and retracts, or writes several facts, is a
-//!   rule a fact, over the same premises.
 //! - **A send as data.** A send's entity is derived in its `:when`
 //!   ([`super::claim::invocation`]); where that derivation is all a
 //!   write's premises are and it derives from constants alone, the
@@ -25,8 +22,9 @@ use std::collections::BTreeMap;
 use dialog_corpus::Value;
 
 use crate::Error;
+use crate::compile::Written;
 use crate::compile::{ENGINE_FORMULAS, Step};
-use crate::primitive::{self, Head, Rule};
+use crate::primitive;
 use crate::syntax::{self, Parameters, Syntax};
 
 use super::core::Kind;
@@ -242,8 +240,9 @@ fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
     }
 }
 
-/// The rules of one definition: one a fact it writes or concludes, each
-/// over all its premises. With no premise it is a write made once.
+/// The one rule of one definition: every fact it writes or concludes a
+/// write of it, over all its premises ([`crate::compile::rule_of`]).
+/// With no premise it is a write made once.
 fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>, Error> {
     let form = definition.bare().form();
     let when = definition
@@ -258,15 +257,10 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
         .collect::<Result<Vec<_>, _>>()?;
     let mut heads = Vec::new();
     for fact in &definition.assert {
-        let read = head(fact)?;
-        heads.push((
-            fact,
-            match definition.kind {
-                Kind::Deduce => Head::Derive(read),
-                Kind::Induce if control(fact) => Head::Hold(read),
-                Kind::Induce => Head::Assert(read),
-            },
-        ));
+        heads.push(Written {
+            retract: false,
+            read: head(fact)?,
+        });
     }
     for fact in &definition.retract {
         if control(fact) {
@@ -275,34 +269,16 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
                  holds for one tick and nothing keeps it"
             )));
         }
-        heads.push((fact, Head::Retract(head(fact)?)));
+        heads.push(Written {
+            retract: true,
+            read: head(fact)?,
+        });
     }
-    let mut steps = Vec::new();
-    for (fact, head) in heads {
-        let mut when = when.clone();
-        // A head written `(option (text ?x))` writes when `?x` has a
-        // value and is left out when it has none: the rule that writes
-        // it holds only where `?x` is of its type, so it is present.
-        if let Some(inner) = option(&fact.is)
-            && let Some((kind, term @ Syntax::Variable(_))) = typed(inner)
-        {
-            when.push(premise(&Premise::Type {
-                kind: kind.to_string(),
-                of: term.clone(),
-            })?);
-        }
-        let rule = Rule {
-            description: description.map(str::to_string),
-            once: false,
-            head,
-            when,
-            unless: unless.clone(),
-        };
-        for rule in crate::compile::retracted(rule, &form)? {
-            steps.extend(crate::compile::ruled(rule, &form)?);
-        }
-    }
-    Ok(steps)
+    let kind = match definition.kind {
+        Kind::Deduce => crate::compile::Kind::Deduce,
+        Kind::Induce => crate::compile::Kind::Induce,
+    };
+    crate::compile::rule_of(kind, description, when, unless, heads, &form)
 }
 
 /// Whether `fact` is on the control layer: a command's.
@@ -310,28 +286,19 @@ fn control(fact: &Fact) -> bool {
     fact.layer.as_label() == Some(primitive::CONTROL)
 }
 
-/// A fact as the engine reads it: a read of one field of one entity,
-/// with its type, cardinality, optionality and layer.
-///
-/// A head written `(option ?x)` writes when `?x` has a value and is
-/// left out when it has none (`design/relations/haiku/guide.md`,
-/// "assert"). A rule here writes one fact, and the engine's head holds
-/// at least one field that is not optional, so the fact is the rule's
-/// one required field: a match with `?x` absent concludes nothing.
+/// A fact as the engine writes it: one field of one entity, with its
+/// type, cardinality, layer and optionality. A head written `(option
+/// ?x)` writes when `?x` has a value and is left out when it has none
+/// (`design/relations/haiku/guide.md`, "assert"): an optional write,
+/// made only where the body binds its value, beside the rule's others.
 fn head(fact: &Fact) -> Result<primitive::Read, Error> {
-    let mut read = primitive::read(&engine_read(fact, true)?)?;
-    for field in &mut read.fields {
-        field.optional = false;
-    }
-    Ok(read)
+    primitive::read(&engine_read(fact)?)
 }
 
 /// A premise as the engine reads it.
 fn premise(premise: &Premise) -> Result<primitive::Premise, Error> {
     match premise {
-        Premise::Fact(fact) => {
-            primitive::read(&engine_read(fact, false)?).map(primitive::Premise::Read)
-        }
+        Premise::Fact(fact) => primitive::read(&engine_read(fact)?).map(primitive::Premise::Read),
         other => primitive::premise(&engine_premise(other)?),
     }
 }
@@ -428,9 +395,18 @@ fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
     Ok(Some(name.to_string()))
 }
 
-/// The fact `fact`, a read or, where `write`, a write, as the engine
+/// The fact `fact`, a read or a write, as the engine
 /// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`.
-pub(crate) fn engine_read(fact: &Fact, write: bool) -> Result<Syntax, Error> {
+pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
+    // A read the engine makes of a fact is a concept read, which asks no
+    // `deduced`: what the author asked is refused, never dropped.
+    if let Some(deduced) = &fact.deduced {
+        return Err(Error::Unsupported(format!(
+            "{} asks `:deduced {deduced}`: the engine's attribute premise asks it, and a fact \
+             compiles to a concept read here, which does not",
+            fact.form()
+        )));
+    }
     let (operator, label, key) = match &fact.the {
         The::Attribute(attribute) => {
             let (domain, name) = attribute.split_once('/').ok_or_else(|| {
@@ -495,7 +471,6 @@ pub(crate) fn engine_read(fact: &Fact, write: bool) -> Result<Syntax, Error> {
     }
     held = match &fact.layer {
         Syntax::Blank => held,
-        layer if write && layer.as_label() == Some("memory") => held,
         layer if layer.as_label() == Some(primitive::CONTROL) => wrap(primitive::CONTROL, held)?,
         layer => Syntax::Application(
             Box::new(Syntax::Constant(syntax::entity(&format!(
@@ -535,7 +510,7 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
         Syntax::Application(Box::new(operator), Parameters { items, terms })
     };
     match premise {
-        Premise::Fact(fact) => engine_read(fact, false),
+        Premise::Fact(fact) => engine_read(fact),
         Premise::Type { kind, of } => {
             Ok(application(label(kind)?, vec![of.clone()], BTreeMap::new()))
         }

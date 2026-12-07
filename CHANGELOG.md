@@ -14,6 +14,50 @@ says how to cut a release.
 
 ## Unreleased
 
+### A primitive `deduce` or `induce` is one engine rule, its facts the rule's writes
+
+Pull request: the draft joining the notation and the engine, stacked on
+`feat/notation-macros`. A primitive form compiles to one Dialog-DB rule
+in body format 6: every fact it asserts and retracts is a write of that
+rule, each about its own entity, over the form's premises. Before, the
+notation split a form into a rule a fact, each over a copy of the
+premises. A write lands in the layer its fact names: `:memory` for a
+claim with no `:in`, `:control` for a command.
+
+What this changes for you:
+
+- A toggle that retracts the value it reads and asserts the other is
+  one stored rule (one `dialog.rule/source`), and a rule that writes two
+  entities from one match is one rule. The todo list installs three
+  engine rules where it installed seven; the grocery list three, as
+  before.
+- A rule's entity differs from the one the split made, and a rule that
+  writes a claim of the memory layer names `in: memory:`; a rule of the
+  older spelling, which ties a constant in its head with an equality
+  among its premises, is no longer the same entity as its agreed
+  spelling.
+- A head written `(option ?x)` is an optional write: the rule's other
+  writes are made where `?x` has no value. A retraction of a value no
+  premise binds reads it optionally, so the rule's other writes do not
+  wait on it.
+- A read written with `:deduced` is refused as `Error::Unsupported`
+  where it is compiled: a fact compiles to a concept read, which does
+  not ask it. It was dropped before.
+- `phase::compile` no longer gives `Step::Transient` beside a rule that
+  sends a command: the write names the control layer.
+
+Why: the engine's rule is a body and a set of writes (#978), so the
+split that copied a body per fact is no longer needed, and the layer a
+fact names is where it lands.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A document applied again installs its
+  rules under their new entities; the rules the split stored stay
+  installed beside them, and keep firing, until retracted (`(retract
+  rule:…)`). Retract the earlier rules, or apply to a fresh branch. The previous release reads no format 6 body, so these
+  rules are inert there.
+
 ### A command is declared with `command`, sent by its name and payload, and received as a fact of its invocation
 
 Pull request: the draft joining the notation and the engine, stacked on
