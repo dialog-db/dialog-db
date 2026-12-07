@@ -1586,7 +1586,16 @@ impl<'a> QueryEnv<'a> {
                 if !succeeded.is_empty() {
                     hidden = hidden.facts(hidden_in(&line.manifest));
                 }
-                lines.push(filter_hidden(raw, hidden, line.manifest.clone()));
+                let rows = filter_hidden(raw, hidden, line.manifest.clone());
+                // A read naming no layer reads every line as one stream,
+                // and a row of a durable layer says which it came from,
+                // so what is deduced from it lies there too. The primary's
+                // rows are read as they are.
+                lines.push(if index > 0 && layer.is_none() {
+                    stamped(rows, self.line_layer(index))
+                } else {
+                    rows
+                });
                 layers.extend(layer.map(|layer| (Group::Lines, layer)));
             }
 
@@ -1635,10 +1644,13 @@ impl<'a> QueryEnv<'a> {
                     continue;
                 }
                 let session = *session.get_or_insert_with(newest);
+                // Each row says which layer it lies in, unless it is the
+                // primary's, as a read binding `in` would name it.
+                let stamp = Some(self.overlay_layer(index)).filter(|at| *at != memory_layer());
                 let rows: FactStream<'a> = Box::pin(stream::iter(
                     ordered(rows)
                         .into_iter()
-                        .map(move |fact| Ok(FactView::pending(fact, session))),
+                        .map(move |fact| Ok(pending_in(fact, session, stamp.as_ref()))),
                 ));
                 sessions.push(filter_hidden(
                     rows,
@@ -1660,10 +1672,11 @@ impl<'a> QueryEnv<'a> {
                     continue;
                 }
                 let session = *session.get_or_insert_with(newest);
+                let stamp = Some(name.clone()).filter(|at| *at != memory_layer());
                 let rows: FactStream<'a> = Box::pin(stream::iter(
                     ordered(rows)
                         .into_iter()
-                        .map(move |fact| Ok(FactView::pending(fact, session))),
+                        .map(move |fact| Ok(pending_in(fact, session, stamp.as_ref()))),
                 ));
                 sessions.push(filter_hidden(rows, format.staged.clone(), manifest.clone()));
                 layers.extend(layer.map(|layer| (Group::Sessions, layer)));
@@ -1681,8 +1694,11 @@ impl<'a> QueryEnv<'a> {
             if let Some(layer) = layer(&session_layer) {
                 let overlay = self.overlay.select_within(&window, &manifest);
                 if !overlay.is_empty() {
+                    let at = session_layer();
                     changes.push(Box::pin(stream::iter(
-                        ordered(overlay).into_iter().map(|fact| Ok(fact.into())),
+                        ordered(overlay)
+                            .into_iter()
+                            .map(move |fact| Ok(FactView::from(fact).in_layer(at.clone()))),
                     )));
                     layers.extend(layer.map(|layer| (Group::Changes, layer)));
                 }
@@ -1711,10 +1727,11 @@ impl<'a> QueryEnv<'a> {
                     .map(|fact| sort_key(fact, &manifest))
                     .collect();
                 let pending = pending();
+                let stamp = store.layer().cloned().filter(|at| *at != memory_layer());
                 let rows: FactStream<'a> = Box::pin(stream::iter(
                     ordered(rows)
                         .into_iter()
-                        .map(move |fact| Ok(FactView::pending(fact, pending))),
+                        .map(move |fact| Ok(pending_in(fact, pending, stamp.as_ref()))),
                 ));
                 if held.is_empty() {
                     staged.push(rows);
@@ -1762,6 +1779,21 @@ impl<'a> QueryEnv<'a> {
             }))
         }
     }
+}
+
+/// A write `fact` pending at `edition`, read from `layer` when that is
+/// not the primary (see [`FactView::in_layer`]).
+fn pending_in(fact: Fact, edition: Edition, layer: Option<&Entity>) -> FactView {
+    let view = FactView::pending(fact, edition);
+    match layer {
+        Some(layer) => view.in_layer(layer.clone()),
+        None => view,
+    }
+}
+
+/// `rows`, each read from `layer` (see [`FactView::in_layer`]).
+fn stamped<'a>(rows: FactStream<'a>, layer: Entity) -> FactStream<'a> {
+    Box::pin(rows.map(move |row| row.map(|view| view.in_layer(layer.clone()))))
 }
 
 /// The groups a read's streams go into the merge by, in that order.
@@ -2720,28 +2752,30 @@ impl<'a> QueryEnv<'a> {
         Ok(resolved)
     }
 
-    /// The head of `rule` re-spelled onto the attribute concept
-    /// `attribute`, cached on the first line by content address.
+    /// The heads of `rule` re-spelled onto the attribute concept
+    /// `attribute`, cached on the first line by content address: one per
+    /// write of the relation, which a rule writing it about two entities
+    /// makes twice.
     fn head_for(
         &self,
         rule: &DeductiveRule,
         on: &Entity,
-    ) -> Result<Option<DeductiveRule>, EvaluationError> {
+    ) -> Result<Arc<[DeductiveRule]>, EvaluationError> {
         let cache = self
             .sources
             .first()
             .map(|source| source.as_view().rule_cache());
         let identity = rule.compiled_identity();
         if let (Some(cache), Some(identity)) = (&cache, &identity)
-            && let Some(head) = cache.head(identity, on)
+            && let Some(heads) = cache.head(identity, on)
         {
-            return Ok(Some(head));
+            return Ok(heads);
         }
-        let head = head_onto(rule, on)?;
-        if let (Some(cache), Some(identity), Some(head)) = (cache, identity, &head) {
-            cache.record_head(identity, on.clone(), head.clone());
+        let heads: Arc<[DeductiveRule]> = head_onto(rule, on)?.into();
+        if let (Some(cache), Some(identity)) = (cache, identity) {
+            cache.record_head(identity, on.clone(), heads.clone());
         }
-        Ok(head)
+        Ok(heads)
     }
 
     /// Whether some rule derives the relation `the` names, as
@@ -2842,9 +2876,9 @@ impl<'a> QueryEnv<'a> {
             ));
             if let Some(on) = derives_keys(&single).into_iter().next() {
                 for (rule, installed) in self.resolve_rules(Index::Deriving, &on, skipped).await? {
-                    if let Some(head) = self.head_for(&rule, &on)? {
+                    for head in self.head_for(&rule, &on)?.iter().cloned() {
                         note(&head);
-                        bundle.install_at(head, installed);
+                        bundle.install_at(head, installed.clone());
                     }
                 }
             }

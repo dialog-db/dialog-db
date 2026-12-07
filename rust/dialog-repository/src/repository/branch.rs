@@ -151,7 +151,17 @@ mod premise_maintenance_tests;
 ))]
 mod read_amplification;
 #[cfg(test)]
+mod read_deduced_tests;
+#[cfg(test)]
 mod report_tests;
+#[cfg(test)]
+mod rule_layer_tests;
+#[cfg(test)]
+mod rule_type_name_tests;
+#[cfg(test)]
+mod rule_writes_migration_tests;
+#[cfg(test)]
+mod rule_writes_tests;
 #[cfg(test)]
 mod segment_tests;
 #[cfg(test)]

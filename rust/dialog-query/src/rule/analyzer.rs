@@ -42,6 +42,7 @@ use crate::resolver::ResolverQuery;
 use crate::rule::RuleKind;
 use crate::rule::canonical::Identity;
 use crate::rule::types::TypeEnv;
+use crate::rule::write::Writes;
 use crate::supplied::{ANALYZE, READ};
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
@@ -219,6 +220,16 @@ pub struct AnalyzedRule {
     /// compiles. `None` for a rule the engine writes for itself, which takes
     /// its spelling on first ask (`DeductiveRule::canonical_spelling`).
     pub canonical: Option<Arc<Identity>>,
+    /// The rule's head as a set of writes, over the working spelling's
+    /// variables: what it asserts and retracts. `None` for a folding
+    /// rule, whose head is `conclusion` and its folds.
+    pub writes: Option<Arc<Writes>>,
+    /// Whether `conclusion` is the rule's head: a concept whose operands
+    /// (`this`, each field and each key) are body variables. A head of
+    /// writes about several entities, or holding a constant, is shown
+    /// as the concept its writes form ([`Writes::view`]) and is
+    /// evaluated by its writes alone.
+    pub shaped: bool,
 }
 
 /// A rule body as its author spelled it.
@@ -244,7 +255,14 @@ impl AnalyzedRule {
             reduce: Vec::new(),
             authored: None,
             canonical: None,
+            writes: None,
+            shaped: true,
         }
+    }
+
+    /// The rule's head as a set of writes, when it has one.
+    pub fn writes(&self) -> Option<&Writes> {
+        self.writes.as_deref()
     }
 
     /// Iterate over the analyzed premises.
@@ -289,7 +307,10 @@ impl AnalyzedRule {
     /// premises: its folds read the whole relation, so one entity's
     /// fact change moves its entire group's row.
     pub fn is_entity_local(&self) -> bool {
-        self.reduce.is_empty()
+        // A head of several entities, or of a constant one, has no one
+        // subject a fact change is local to.
+        self.shaped
+            && self.reduce.is_empty()
             && self
                 .premises
                 .iter()
@@ -417,6 +438,73 @@ pub fn analyze_with(
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<AnalyzedRule, AnalysisError> {
+    analyze_head(conclusion, premises, kind, reduce, None)
+}
+
+/// One variable a head reads, with what the head declares of it: the
+/// relation it is written into, its declared type, and whether the head
+/// writes it only where the body binds it.
+struct HeadOperand {
+    variable: String,
+    the: The,
+    declared: Option<Kind>,
+    optional: bool,
+}
+
+/// The variables a head reads: a concept's `this` and fields, or each
+/// write's entity, value and key. A write's layer is read where it is
+/// bound and checked nowhere else, as a concept field's is.
+fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec<HeadOperand> {
+    match writes {
+        None => conclusion
+            .with()
+            .iter()
+            .map(|(field, descriptor)| HeadOperand {
+                variable: field.to_string(),
+                the: descriptor.the().clone(),
+                declared: descriptor.content_type().map(Kind::from),
+                optional: descriptor.is_optional(),
+            })
+            .collect(),
+        Some(writes) => writes
+            .iter()
+            .flat_map(|(_, write)| {
+                let mut operands = Vec::new();
+                if let Some(name) = write.is.name() {
+                    operands.push(HeadOperand {
+                        variable: name.to_string(),
+                        the: write.the().clone(),
+                        declared: write.attribute.content_type().map(Kind::from),
+                        optional: write.optional,
+                    });
+                }
+                for term in [Some(&write.of), write.key.as_ref()].into_iter().flatten() {
+                    if let Some(name) = term.name() {
+                        operands.push(HeadOperand {
+                            variable: name.to_string(),
+                            the: write.the().clone(),
+                            declared: None,
+                            optional: false,
+                        });
+                    }
+                }
+                operands
+            })
+            .collect(),
+    }
+}
+
+/// [`analyze_with`] for a rule whose head is a set of writes, when
+/// `writes` is given: the head's checks read each write's terms, not the
+/// fields of `conclusion`, which is then only how the head is shown.
+pub(crate) fn analyze_head(
+    conclusion: ConceptDescriptor,
+    premises: Vec<Premise>,
+    kind: RuleKind,
+    reduce: Vec<(String, ReduceSpec)>,
+    writes: Option<&Writes>,
+) -> Result<AnalyzedRule, AnalysisError> {
+    let operands = head_operands(&conclusion, writes);
     // No rule holds a formula or resolver the engine declares and another
     // crate supplies (`crate::supplied`). A built-in formula is on every
     // replica. One whose implementation comes from another crate is only
@@ -446,17 +534,16 @@ pub fn analyze_with(
             formula: formula.to_string(),
         });
     }
-    let head: Vec<(String, Kind)> = conclusion
-        .with()
+    let head: Vec<(String, Kind)> = operands
         .iter()
-        .filter_map(|(field, descriptor)| {
-            let declared = Kind::from(descriptor.content_type()?);
-            let declared = if descriptor.is_optional() {
+        .filter_map(|operand| {
+            let declared = operand.declared.clone()?;
+            let declared = if operand.optional {
                 declared.optional()
             } else {
                 declared
             };
-            Some((field.to_string(), declared))
+            Some((operand.variable.clone(), declared))
         })
         .collect();
     let mut types =
@@ -533,16 +620,15 @@ pub fn analyze_with(
     // have a fraction is not an integer), anything else as its own
     // type. A failing field names the premise that gave the variable
     // the shape it does not read.
-    for (field, descriptor) in conclusion.with().iter() {
-        let Some(declared) = descriptor.content_type().map(Kind::from) else {
+    for operand in &operands {
+        let field = operand.variable.as_str();
+        let Some(declared) = operand.declared.clone() else {
             continue;
         };
         let Some(inferred) = types.get(field) else {
             continue;
         };
-        if let Some((offending, reason)) =
-            head_mismatch(field, descriptor.the(), &declared, inferred)
-        {
+        if let Some((offending, reason)) = head_mismatch(field, &operand.the, &declared, inferred) {
             let bound_by = types
                 .narrowings()
                 .iter()
@@ -600,8 +686,16 @@ pub fn analyze_with(
     let types = Arc::new(types);
 
     // Required heads must not admit `Nothing`.
-    if let Some(variable) = conclusion
-        .required_operands()
+    let required: Vec<String> = match writes {
+        None => conclusion.required_operands().collect(),
+        Some(_) => operands
+            .iter()
+            .filter(|operand| !operand.optional)
+            .map(|operand| operand.variable.clone())
+            .collect(),
+    };
+    if let Some(variable) = required
+        .into_iter()
         .find(|name| types.get(name).is_some_and(Kind::is_optional))
     {
         return Err(AnalysisError::RequiredHeadFromOptional {
@@ -651,12 +745,23 @@ pub fn analyze_with(
     // deductive resolution, so the head is base data to the same-
     // instant program and no global negative edge arises either.
     if kind == RuleKind::Deductive {
+        // A head of writes concludes each write's relation, and its
+        // concept is the one its writes form: negating either is
+        // negating what the rule concludes.
+        let mut concluded: Vec<Entity> = vec![conclusion.this()];
+        if let Some(writes) = writes {
+            concluded.extend(
+                writes
+                    .iter()
+                    .map(|(_, write)| ConceptDescriptor::of_attribute(&write.field()).this()),
+            );
+        }
         for premise in &premises {
             if let Premise::Unless(Negation(Proposition::Concept(query))) = premise
-                && query.predicate.this() == conclusion.this()
+                && concluded.contains(&query.predicate.this())
             {
                 return Err(AnalysisError::SelfNegation {
-                    concept: conclusion.this().to_string(),
+                    concept: query.predicate.this().to_string(),
                 });
             }
         }
@@ -671,6 +776,8 @@ pub fn analyze_with(
         reduce: entries,
         authored: None,
         canonical: None,
+        writes: writes.map(|writes| Arc::new(writes.clone())),
+        shaped: writes.is_none(),
     })
 }
 

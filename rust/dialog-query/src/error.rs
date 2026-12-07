@@ -32,6 +32,41 @@ pub enum TypeError {
     #[error("An inductive rule must have an `assert!` or `retract!` head")]
     MissingHead,
 
+    /// A rule writes nothing: its head is an empty set of writes.
+    #[error("A rule must write at least one fact")]
+    NoWrites,
+
+    /// A deductive rule retracts: a deduction holds while its match
+    /// holds and is never kept, so retracting one does nothing.
+    #[error("A deductive rule concludes facts and retracts none")]
+    RetractInDeduction,
+
+    /// A write's term is not one a write can hold: the entity a write
+    /// is about is a variable or an entity, and a key a variable or a
+    /// text.
+    #[error("The write of {the} holds {term} as its {slot}, which is no {expected}")]
+    WriteTerm {
+        /// The relation written.
+        the: String,
+        /// The slot: `of` or `key`.
+        slot: String,
+        /// What the slot holds.
+        term: String,
+        /// What it must be.
+        expected: String,
+    },
+
+    /// A write's key is missing or misplaced: a write into a keyed
+    /// collection names the key of its entry, and a write of one
+    /// relation names none.
+    #[error("The write of {the} {reason}")]
+    WriteKey {
+        /// The relation written.
+        the: String,
+        /// What is wrong.
+        reason: String,
+    },
+
     /// A binding has the wrong type.
     #[error("Expected binding \"{binding}\" with {expected} type, instead got {actual}")]
     TypeMismatch {
@@ -313,6 +348,21 @@ pub enum TypeError {
     SuppliedInRule {
         /// The formula's or resolver's name.
         formula: String,
+    },
+
+    /// An inductive rule has a premise that reads an attribute directly
+    /// through a relation that is not a constant relation: a variable,
+    /// or a constant of another type. A commit wakes an inductive rule
+    /// by the relations its premises read, which are written down when
+    /// the rule is installed, and such a read names none, so a write it
+    /// would match could never wake the rule.
+    #[error(
+        "An inductive rule cannot read {premise}: the relation a premise reads directly must \
+         be a constant, so that a write to it can wake the rule"
+    )]
+    UnnamedRelation {
+        /// The premise, as it is displayed.
+        premise: String,
     },
 
     /// A premise query selects a variable none of its premises binds.

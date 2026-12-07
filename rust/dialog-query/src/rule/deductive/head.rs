@@ -10,17 +10,18 @@
 //!
 //! See `notes/attribute-heads.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::rename::{Rename, fresh_name, rename_premises, variables};
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
-use crate::constraint::{Constraint, TypeOf};
+use crate::constraint::{Constraint, Equality, TypeOf};
 use crate::error::TypeError;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::ReduceSpec;
 use crate::rule::deductive::{DeductiveRule, Origin};
+use crate::rule::write::{Polarity, Write, Writes};
 use crate::rule::{compile_internal, compile_selective};
 use crate::term::Term;
 use crate::type_system::{Primitive, Type as Kind};
@@ -81,6 +82,24 @@ impl DeductiveRule {
 
         let premises: Vec<_> = self.analysis().premises().cloned().collect();
         let taken = variables(&premises);
+        if self.reduce().is_empty() {
+            // A rule the engine writes for itself keeps no writes: they are
+            // its concept's fields.
+            let concept;
+            let writes = match self.writes() {
+                Some(writes) => writes,
+                None => {
+                    concept = Writes::of_concept(self.conclusion(), Polarity::Assert);
+                    &concept
+                }
+            };
+            return writes
+                .assert
+                .iter()
+                .enumerate()
+                .filter_map(|(at, write)| self.head_of(at, write, &premises, &taken).transpose())
+                .collect();
+        }
         let mut heads = Vec::new();
 
         for (name, field) in self.conclusion().with().iter() {
@@ -141,16 +160,6 @@ impl DeductiveRule {
                 Ok(rule) => {
                     // A plain head shares its source's body through the
                     // memo; a reducing head folds its own.
-                    let rule = if self.reduce().is_empty() {
-                        rule.with_origin(Origin {
-                            rule: self.clone(),
-                            value: name.to_string(),
-                            key: matches!(field.the(), The::Collection { .. })
-                                .then(|| The::key_operand(name)),
-                        })
-                    } else {
-                        rule
-                    };
                     heads.push(Head {
                         field: field.clone(),
                         rule,
@@ -162,6 +171,90 @@ impl DeductiveRule {
         }
 
         Ok(heads)
+    }
+
+    /// The head concluding the write at `at` of this rule's writes: the
+    /// rule concluding the write's attribute concept from this rule's
+    /// body, its entity renamed `this`, its value `is` and its key
+    /// `is/key`. A term the body does not bind under a name of its own (a
+    /// constant, or a variable another operand already takes) is equated
+    /// with the operand instead. The head shares this rule's body through
+    /// the memo ([`Origin`]). `None` for an optional write the body may
+    /// leave absent, which derives nothing.
+    fn head_of(
+        &self,
+        at: usize,
+        write: &Write,
+        premises: &[Premise],
+        taken: &BTreeSet<String>,
+    ) -> Result<Option<Head>, TypeError> {
+        let value = ConceptDescriptor::VALUE.to_string();
+        let mut operands: Vec<(String, &Term<Any>)> =
+            vec![("this".to_string(), &write.of), (value.clone(), &write.is)];
+        if let Some(key) = &write.key {
+            operands.push((The::key_operand(&value), key));
+        }
+        let mut map = Rename::new();
+        // The variables standing for an operand, renamed or already so
+        // named.
+        let mut claimed: BTreeSet<&str> = BTreeSet::new();
+        let mut equated: Vec<(String, Term<Any>)> = Vec::new();
+        for (operand, term) in &operands {
+            match term.name() {
+                Some(name) if claimed.insert(name) => {
+                    if name != operand {
+                        map.insert(name.to_string(), operand.clone());
+                    }
+                }
+                _ => equated.push((operand.clone(), (*term).clone())),
+            }
+        }
+        // A body variable named like an operand it does not stand for
+        // moves aside.
+        for (operand, _) in &operands {
+            if taken.contains(operand) && !claimed.contains(operand.as_str()) {
+                let fresh = fresh_name(operand, taken, &map);
+                map.insert(operand.clone(), fresh);
+            }
+        }
+        let mut body = rename_premises(premises, &map)?;
+        for (operand, term) in equated {
+            let term = super::rename::rename_term(&term, &map);
+            body.push(Premise::Assert(Proposition::Constraint(
+                Constraint::Equality(Equality::new(Term::<Any>::var(&operand), term)),
+            )));
+        }
+        // An optional write derives a value only where the body bound
+        // one: the relation holds values, never absences.
+        if write.optional {
+            let present = write
+                .attribute
+                .content_type()
+                .map(Kind::from)
+                .unwrap_or_else(|| Kind::from(Primitive::ALL))
+                .required();
+            body.push(Premise::Assert(Proposition::Constraint(
+                Constraint::TypeOf(TypeOf::new(Term::<Any>::var(&value), present)),
+            )));
+        }
+        // The head derives into the relation, whatever domain the write
+        // lists over it.
+        let relation = ConceptFieldDescriptor::required(write.attribute.clone().plain());
+        let conclusion = ConceptDescriptor::of_attribute(&relation);
+        match compile_internal::<DeductiveRule>(conclusion, body) {
+            Ok(rule) => Ok(Some(Head {
+                field: write.field(),
+                rule: rule.with_origin(Origin {
+                    rule: self.clone(),
+                    at,
+                    entity: write.of.clone(),
+                    value: write.is.clone(),
+                    key: write.key.clone(),
+                }),
+            })),
+            Err(TypeError::RequiredHeadFromOptional { .. }) if write.optional => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 

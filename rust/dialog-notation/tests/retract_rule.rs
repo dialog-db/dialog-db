@@ -410,18 +410,23 @@ async fn it_stops_a_rule_on_a_branch_that_pulls_its_retraction() -> Result<()> {
     Ok(())
 }
 
-/// `bytes`, a stored body, stamped with `format` instead.
-fn restamped(bytes: &[u8], format: u64) -> Result<Vec<u8>> {
-    use ipld_core::ipld::Ipld;
-    let mut body: Ipld = serde_ipld_dagcbor::from_slice(bytes)?;
-    let Ipld::Map(envelope) = &mut body else {
-        anyhow::bail!("a body is a map");
-    };
-    envelope.insert("format".into(), Ipld::Integer(i128::from(format)));
-    Ok(serde_ipld_dagcbor::to_vec(&body)?)
+/// `rule` as a release before body format 6 stored it: its concept's
+/// descriptor, in format 4, which this release still reads, under the
+/// identity its writes give. A transaction refuses a body that is no
+/// rule as it stands, so the earlier body is one the engine reads.
+fn in_format_4(rule: &dialog_query::DeductiveRule) -> Result<Vec<u8>> {
+    #[derive(serde::Serialize)]
+    struct Envelope {
+        format: u64,
+        rule: dialog_query::DeductiveRuleDescriptor,
+    }
+    Ok(serde_ipld_dagcbor::to_vec(&Envelope {
+        format: 4,
+        rule: rule.descriptor(),
+    })?)
 }
 
-/// A rule whose body is stored in an earlier format, 3, as a release
+/// A rule whose body is stored in an earlier format, 4, as a release
 /// before this one wrote it: encoding the rule again gives other bytes,
 /// so the engine's retraction of the rule, which encodes it, leaves its
 /// body behind, as this pins. `(retract rule:…)` retracts the body as it
@@ -450,7 +455,7 @@ async fn retracts_a_rule_stored_in_an_earlier_format<E: Writer>(
         .ok_or_else(|| anyhow::anyhow!("no deductive rule"))?;
     assert_eq!(compiled.this().to_string(), rule);
     let current = compiled.encode();
-    let earlier = restamped(&current, 3)?;
+    let earlier = in_format_4(&compiled)?;
     assert_ne!(earlier, current);
     let source = |bytes: Vec<u8>| dialog_query::AttributeStatement {
         the: dialog_query::attribute::Relation::from(dialog_query::rule::statement::source_attr()),

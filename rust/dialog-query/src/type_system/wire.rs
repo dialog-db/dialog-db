@@ -1,11 +1,16 @@
-//! The wire form of a [`Type`]: what a `/query` request body carries.
+//! The spelling of a [`Type`]: what a `/query` request body carries, and
+//! what a stored rule body, and so a rule's identity, holds.
 //!
 //! [`Type`] is a bitset (`Primitive`) optionally narrowed by a
-//! [`Refinement`], and its derived serde form published both — a
-//! `{"bits": 128}` field whose meaning depends on enum discriminant
-//! order, and a positional `[set, refinement]` tuple. This module is
-//! the stable form instead: named variants, named constraints, and
-//! nothing whose spelling changes when a `ValueType` is added.
+//! [`Refinement`], and its derived serde form wrote both: a
+//! `{"bits": 2}` field whose meaning depends on which bit this build
+//! gives each type, and a positional `[set, refinement]` tuple. A rule
+//! stored that way meant something else, and had another identity, as
+//! soon as the bits were reordered or extended. This module is the
+//! stable form instead: named variants, named constraints, and nothing
+//! whose spelling changes when a `ValueType` is added or a bit moves.
+//! [`Type`]'s own `Serialize` writes it, so every place a type reaches
+//! a stored body (a typed variable, the `type` constraint) writes it.
 //!
 //! ```json
 //! {"type": {"symbol": {}},
@@ -19,28 +24,53 @@
 //! - An **object is a union** where entries are alternatives of one
 //!   kind. `type` is the case: a value matching any present key is
 //!   admitted, and intersecting two sets keeps the shared keys —
-//!   which is what `Primitive::intersect` does to the bits.
+//!   which is what `Primitive::intersect` does to the bits. dag-cbor
+//!   writes a map's keys sorted, so a set has one spelling whatever
+//!   order its members are listed in.
 //! - An **array is an intersection** where entries are independent
 //!   obligations. `as` (conformance) is the case: every listed
-//!   concept must hold.
+//!   concept must hold. It is written sorted by concept, and `views`
+//!   in the fixed order of [`Views`](super::Views)' table of sized number
+//!   types, which names them and holds no bit.
 //! - A **record of fixed slots** is neither. The constraint object
 //!   itself is one: each slot appears at most once, and two
 //!   constraints on one slot merge rather than accumulate.
 //!
-//! Reading is deliberately looser than writing: the legacy
-//! `{"primitive": …}` / `{"refined": …}` forms still parse, so a rule
-//! stored before this module loads unchanged. Only the form above is
-//! ever written.
+//! Every refinement has a slot: a prefix is `domain` when it ends at the
+//! name boundary and `starts-with` otherwise, a name shape is `name`,
+//! sized number types are `views`, conformance is `as`, and an interval
+//! is its bounds, `>=`/`>` and `<=`/`<`, each the literal it came from.
+//! A literal is written bare when a bare JSON value reads back as that
+//! very value (a natural, a negative integer, a float, text, a boolean)
+//! and otherwise tagged by the entity naming its type, as a rule body
+//! writes a constant (`{"symbol:": "todo.list/name"}`,
+//! `{"integer:": 3}`), so an interval over symbols, entities or
+//! non-negative integers reads back as it was.
+//!
+//! Two readers:
+//!
+//! - [`decode`] reads a `/query` request: missing `type` admits anything,
+//!   and each constraint narrows the set as it would narrow a variable
+//!   (a prefix keeps only the textual types).
+//! - [`Type`]'s `Deserialize` reads what was written, exactly: the set
+//!   as named and each slot as the refinement it spells, so a stored
+//!   body read and written again is the same bytes, and the rule keeps
+//!   its identity.
+//!
+//! Both still read the legacy derived `{"primitive": …}` /
+//! `{"refined": …}` forms, which a rule body a release before named
+//! types stored holds. Only the named form is ever written.
 
 use serde::de::Error as DeError;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value as Json};
 use std::error::Error as StdError;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
-use crate::corpus::{Type as ValueType, Value, decode_value};
+use crate::corpus::{Type as ValueType, Value, decode_value, encode_value_owned};
+use crate::rule::body;
 
-use super::{ConceptRef, NameShape, Primitive, Refinement, Type};
+use super::{ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinement, Type, Views};
 
 /// The wire name for each admissible type, and the `Primitive` bit it
 /// denotes. `option` has no `ValueType`: it is the synthetic absence
@@ -67,6 +97,29 @@ fn variant_name(value_type: ValueType) -> &'static str {
         .iter()
         .find_map(|(name, vt)| (*vt == Some(value_type)).then_some(*name))
         .expect("every ValueType has a wire name")
+}
+
+/// The type as a release before named types wrote it: the derived serde
+/// of the lattice, read and never written.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Legacy {
+    Primitive(Primitive),
+    Refined(Primitive, Refinement),
+}
+
+impl From<Legacy> for Type {
+    fn from(legacy: Legacy) -> Self {
+        match legacy {
+            Legacy::Primitive(primitive) => Type::Primitive(primitive),
+            Legacy::Refined(primitive, refinement) => Type::Refined(primitive, refinement),
+        }
+    }
+}
+
+/// Whether `map` is the legacy derived spelling.
+fn is_legacy(map: &Map<String, Json>) -> bool {
+    map.contains_key("primitive") || map.contains_key("refined")
 }
 
 /// Why a constraint object could not be read.
@@ -100,21 +153,46 @@ impl Display for WireError {
 
 impl StdError for WireError {}
 
-/// A [`Type`] in its wire form: `serialize` writes the named shape,
-/// `deserialize` accepts it and the legacy derived shape alike.
+/// A [`Type`] in its wire form, read as a `/query` request reads it:
+/// `serialize` writes the named shape, `deserialize` reads it with
+/// [`decode`], and the legacy derived shape alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wire(pub Type);
 
 impl Serialize for Wire {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        encode(&self.0).serialize(serializer)
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for Wire {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let json = Json::deserialize(deserializer)?;
         decode(&json).map(Wire).map_err(DeError::custom)
+    }
+}
+
+/// A type is written by its names, the spelling [`encode`] gives, never
+/// by the lattice's bits.
+impl Serialize for Type {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        encode(self).serialize(serializer)
+    }
+}
+
+/// A type is read as it was written: the named spelling exactly (see
+/// [`read`]), or the legacy derived one a release before named types
+/// stored. Within a rule body read strictly, a key the legacy spelling
+/// does not know refuses the body, as anywhere else in it.
+impl<'de> Deserialize<'de> for Type {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let json = Json::deserialize(deserializer)?;
+        match &json {
+            Json::Object(map) if is_legacy(map) => body::from_value::<Legacy>(json)
+                .map(Type::from)
+                .map_err(DeError::custom),
+            _ => read(&json).map_err(DeError::custom),
+        }
     }
 }
 
@@ -149,13 +227,13 @@ fn encode_refinement(refinement: &Refinement, out: &mut Map<String, Json>) {
         // from being something a writer has to remember: omit it and
         // the scan silently degrades from a range narrowing to a
         // per-row filter.
-        match prefix.strip_suffix('/') {
-            Some(domain) if !domain.is_empty() && !domain.contains('/') => {
+        match as_domain(prefix) {
+            Some(domain) => {
                 let mut slot = Map::new();
                 slot.insert("is".into(), Json::String(domain.into()));
                 out.insert("domain".into(), Json::Object(slot));
             }
-            _ => {
+            None => {
                 out.insert("starts-with".into(), Json::String(prefix.clone()));
             }
         }
@@ -192,13 +270,17 @@ fn encode_refinement(refinement: &Refinement, out: &mut Map<String, Json>) {
     if let Some(interval) = &refinement.interval {
         // Bounds are stored order-preservingly encoded under the
         // literal's own type; decode back to the value that was
-        // written so the wire carries `>=: 5`, not a byte array.
-        let mut bound = |side: &Option<super::IntervalBound>, inclusive: &str, strict: &str| {
+        // written so the wire carries `>=: 5`, not a byte array. A
+        // bound with no spelling (a number past 64 bits, which no rule
+        // body holds) is left out: a weaker interval is sound, since
+        // the comparison premise enforces the bound.
+        let mut bound = |side: &Option<IntervalBound>, inclusive: &str, strict: &str| {
             if let Some(bound) = side
                 && let Some((value, _)) = decode_value(interval.value_type, &bound.encoded)
+                && let Some(literal) = value_to_json(&value)
             {
                 let key = if bound.inclusive { inclusive } else { strict };
-                out.insert(key.into(), value_to_json(&value));
+                out.insert(key.into(), literal);
             }
         };
         bound(&interval.lower, ">=", ">");
@@ -206,32 +288,38 @@ fn encode_refinement(refinement: &Refinement, out: &mut Map<String, Json>) {
     }
 }
 
-/// A bound literal as JSON. Only the comparable types can appear.
-fn value_to_json(value: &Value) -> Json {
-    match value {
-        Value::UnsignedInt(n) => Json::Number((*n as u64).into()),
-        Value::SignedInt(n) => Json::Number((*n as i64).into()),
-        Value::Float(n) => serde_json::Number::from_f64(*n)
-            .map(Json::Number)
-            .unwrap_or(Json::Null),
-        Value::String(text) => Json::String(text.clone()),
-        Value::Symbol(symbol) => Json::String(String::from(symbol)),
-        Value::Entity(entity) => Json::String(entity.as_str().to_string()),
-        Value::Boolean(flag) => Json::Bool(*flag),
-        other => Json::String(format!("{other:?}")),
-    }
+/// The domain a prefix names, when it ends at the name boundary.
+fn as_domain(prefix: &str) -> Option<&str> {
+    prefix
+        .strip_suffix('/')
+        .filter(|domain| !domain.is_empty() && !domain.contains('/'))
 }
 
-/// Read a [`Type`] from either the named wire form or the legacy
-/// derived one.
+/// A bound literal as JSON: bare where a bare value reads back as this
+/// one, and otherwise tagged by the entity naming its type, as a rule
+/// body writes a constant. `None` when it has no JSON spelling.
+fn value_to_json(value: &Value) -> Option<Json> {
+    let bare = serde_json::to_value(value.untagged()).ok()?;
+    if json_to_value(&bare).is_ok_and(|read| read == *value) {
+        return Some(bare);
+    }
+    let mut tagged = Map::new();
+    tagged.insert(value.data_type().uri().into(), bare);
+    Some(Json::Object(tagged))
+}
+
+/// Read a [`Type`] from a `/query` request, in either the named wire
+/// form or the legacy derived one. Each constraint narrows the set as it
+/// narrows a variable.
 pub fn decode(json: &Json) -> Result<Type, WireError> {
     let Json::Object(map) = json else {
         return Err(WireError::Malformed("type: expected an object"));
     };
     // Legacy: the derived `Type` shape, kept readable so a rule
     // written before this module still loads.
-    if map.contains_key("primitive") || map.contains_key("refined") {
-        return serde_json::from_value::<Type>(json.clone())
+    if is_legacy(map) {
+        return serde_json::from_value::<Legacy>(json.clone())
+            .map(Type::from)
             .map_err(|_| WireError::Malformed("legacy type"));
     }
 
@@ -251,31 +339,16 @@ pub fn decode(json: &Json) -> Result<Type, WireError> {
                     .ok_or(WireError::Uninhabited("domain"))?
             }
             "views" => {
-                let Json::Array(views) = value else {
-                    return Err(WireError::Malformed("views: expected an array"));
-                };
-                for view in views {
-                    let view = view
-                        .as_str()
-                        .and_then(ValueType::named)
-                        .filter(|view| view.is_view())
-                        .ok_or(WireError::Malformed("views: entry"))?;
+                for view in decode_views(value)? {
                     kind = kind
                         .intersect(&Type::from(view))
                         .ok_or(WireError::Uninhabited("views"))?;
                 }
                 kind
             }
-            "name" => {
-                let case = field(value, "case", "name")?;
-                let shape = match case {
-                    "position" => NameShape::Position,
-                    "symbol" => NameShape::Symbol,
-                    _ => return Err(WireError::Malformed("name: case")),
-                };
-                kind.with_name_shape(shape)
-                    .ok_or(WireError::Uninhabited("name"))?
-            }
+            "name" => kind
+                .with_name_shape(decode_shape(value)?)
+                .ok_or(WireError::Uninhabited("name"))?,
             "starts-with" => {
                 let Json::String(prefix) = value else {
                     return Err(WireError::Malformed("starts-with"));
@@ -284,23 +357,15 @@ pub fn decode(json: &Json) -> Result<Type, WireError> {
                     .ok_or(WireError::Uninhabited("starts-with"))?
             }
             "as" => {
-                let Json::Array(targets) = value else {
-                    return Err(WireError::Malformed("as: expected an array"));
-                };
-                for target in targets {
-                    let Json::Object(entry) = target else {
-                        return Err(WireError::Malformed("as: entry"));
-                    };
-                    for concept in entry.keys() {
-                        kind = kind
-                            .with_conformance(ConceptRef(concept.clone()))
-                            .ok_or(WireError::Uninhabited("as"))?;
-                    }
+                for concept in decode_conformance(value)? {
+                    kind = kind
+                        .with_conformance(concept)
+                        .ok_or(WireError::Uninhabited("as"))?;
                 }
                 kind
             }
             ">=" | ">" | "<=" | "<" => {
-                let bound = json_to_value(value)?;
+                let bound = bound_value(value)?;
                 let inclusive = slot == ">=" || slot == "<=";
                 let lower = slot.starts_with('>');
                 kind.with_interval(&bound, inclusive, lower)
@@ -312,6 +377,87 @@ pub fn decode(json: &Json) -> Result<Type, WireError> {
     Ok(kind)
 }
 
+/// Read a [`Type`] as it was written: the set exactly as named and each
+/// slot as exactly the refinement it spells, with nothing narrowed, so a
+/// type read and written again has the same spelling. What [`Type`]'s
+/// `Deserialize` reads, for the named form.
+///
+/// A slot it does not know, or a key in a slot or a member's parameter
+/// record, is noted as a key the rule body being read does not know
+/// (see [`body::unknown`]): a body in a format this release writes is
+/// refused for it, by name, as for a key anywhere else in it.
+pub fn read(json: &Json) -> Result<Type, WireError> {
+    let Json::Object(map) = json else {
+        return Err(WireError::Malformed("type: expected an object"));
+    };
+    let primitive = match map.get("type") {
+        Some(set) => read_set(set)?,
+        None => Primitive::ANY,
+    };
+    let mut refinement = Refinement::default();
+    let mut lower = None;
+    let mut upper = None;
+    let mut bound_type = None;
+    for (slot, value) in map {
+        match slot.as_str() {
+            "type" => {}
+            "domain" | "starts-with" => {
+                if refinement.prefix.is_some() {
+                    return Err(WireError::Malformed("a type has one prefix"));
+                }
+                refinement.prefix = Some(if slot == "domain" {
+                    only(value, "is", slot)?;
+                    format!("{}/", field(value, "is", "domain")?)
+                } else {
+                    value
+                        .as_str()
+                        .ok_or(WireError::Malformed("starts-with"))?
+                        .to_string()
+                });
+            }
+            "name" => {
+                only(value, "case", slot)?;
+                refinement.name_shape = Some(decode_shape(value)?);
+            }
+            "views" => refinement.views = decode_views(value)?.into_iter().collect::<Views>(),
+            "as" => refinement.conforms = decode_conformance(value)?.into_iter().collect(),
+            ">=" | ">" | "<=" | "<" => {
+                let literal = bound_value(value)?;
+                let value_type = literal.data_type();
+                if bound_type.is_some_and(|known| known != value_type) {
+                    return Err(WireError::Malformed("bounds of two types"));
+                }
+                bound_type = Some(value_type);
+                let bound = IntervalBound {
+                    encoded: encode_value_owned(&literal),
+                    inclusive: slot == ">=" || slot == "<=",
+                };
+                let side = if slot.starts_with('>') {
+                    &mut lower
+                } else {
+                    &mut upper
+                };
+                if side.replace(bound).is_some() {
+                    return Err(WireError::Malformed("two bounds on one side"));
+                }
+            }
+            other => body::unknown(|| other.to_string()),
+        }
+    }
+    if let Some(value_type) = bound_type {
+        refinement.interval = Some(Box::new(Interval {
+            value_type,
+            lower,
+            upper,
+        }));
+    }
+    Ok(if refinement.is_empty() {
+        Type::Primitive(primitive)
+    } else {
+        Type::Refined(primitive, refinement)
+    })
+}
+
 /// Read one string field out of a constraint slot.
 fn field<'a>(value: &'a Json, key: &str, slot: &'static str) -> Result<&'a str, WireError> {
     value
@@ -320,26 +466,116 @@ fn field<'a>(value: &'a Json, key: &str, slot: &'static str) -> Result<&'a str, 
         .ok_or(WireError::Malformed(slot))
 }
 
-/// Read the `type` set: an object whose keys are variant names.
+/// Note every key of the slot `slot` but `key` as one a body does not
+/// know.
+fn only(value: &Json, key: &str, slot: &str) -> Result<(), WireError> {
+    let Json::Object(entries) = value else {
+        return Err(WireError::Malformed("slot: expected an object"));
+    };
+    for name in entries.keys().filter(|name| *name != key) {
+        body::unknown(|| format!("{slot}.{name}"));
+    }
+    Ok(())
+}
+
+/// The name shape a `name` slot spells.
+fn decode_shape(value: &Json) -> Result<NameShape, WireError> {
+    match field(value, "case", "name")? {
+        "position" => Ok(NameShape::Position),
+        "symbol" => Ok(NameShape::Symbol),
+        _ => Err(WireError::Malformed("name: case")),
+    }
+}
+
+/// The sized number types a `views` slot lists.
+fn decode_views(value: &Json) -> Result<Vec<ValueType>, WireError> {
+    let Json::Array(views) = value else {
+        return Err(WireError::Malformed("views: expected an array"));
+    };
+    views
+        .iter()
+        .map(|view| {
+            view.as_str()
+                .and_then(ValueType::named)
+                .filter(|view| view.is_view())
+                .ok_or(WireError::Malformed("views: entry"))
+        })
+        .collect()
+}
+
+/// The concepts an `as` slot lists.
+fn decode_conformance(value: &Json) -> Result<Vec<ConceptRef>, WireError> {
+    let Json::Array(targets) = value else {
+        return Err(WireError::Malformed("as: expected an array"));
+    };
+    let mut concepts = Vec::new();
+    for target in targets {
+        let Json::Object(entry) = target else {
+            return Err(WireError::Malformed("as: entry"));
+        };
+        concepts.extend(entry.keys().map(|concept| ConceptRef(concept.clone())));
+    }
+    Ok(concepts)
+}
+
+/// Read the `type` set of a `/query` request: an object whose keys are
+/// variant names.
 fn decode_set(json: &Json) -> Result<Primitive, WireError> {
     let Json::Object(entries) = json else {
         return Err(WireError::Malformed("type: expected an object"));
     };
     let mut primitive = Primitive::EMPTY;
     for name in entries.keys() {
-        let (_, value_type) = VARIANTS
-            .iter()
-            .find(|(variant, _)| variant == name)
-            .ok_or_else(|| WireError::UnknownVariant(name.clone()))?;
-        primitive = primitive.union(match value_type {
-            Some(value_type) => Primitive::from(*value_type),
-            None => Primitive::NOTHING,
-        });
+        primitive = primitive.union(member(name)?);
     }
     Ok(primitive)
 }
 
-/// A bound literal from JSON.
+/// [`decode_set`] for [`read`]: a key in a member's parameter record,
+/// which no member has yet, is one a body does not know.
+fn read_set(json: &Json) -> Result<Primitive, WireError> {
+    let Json::Object(entries) = json else {
+        return Err(WireError::Malformed("type: expected an object"));
+    };
+    let mut primitive = Primitive::EMPTY;
+    for (name, parameters) in entries {
+        // The name first: a key that names no type is refused by name.
+        primitive = primitive.union(member(name)?);
+        match parameters {
+            Json::Object(parameters) => {
+                for key in parameters.keys() {
+                    body::unknown(|| format!("type.{name}.{key}"));
+                }
+            }
+            _ => return Err(WireError::Malformed("type: a member's parameters")),
+        }
+    }
+    Ok(primitive)
+}
+
+/// The set the variant `name` names.
+fn member(name: &str) -> Result<Primitive, WireError> {
+    let (_, value_type) = VARIANTS
+        .iter()
+        .find(|(variant, _)| *variant == name)
+        .ok_or_else(|| WireError::UnknownVariant(name.to_string()))?;
+    Ok(match value_type {
+        Some(value_type) => Primitive::from(*value_type),
+        None => Primitive::NOTHING,
+    })
+}
+
+/// A bound literal, bare or tagged by the entity naming its type.
+fn bound_value(json: &Json) -> Result<Value, WireError> {
+    match json {
+        Json::Object(_) => {
+            Value::deserialize(json.clone()).map_err(|_| WireError::Malformed("bound: tagged"))
+        }
+        bare => json_to_value(bare),
+    }
+}
+
+/// A bare bound literal from JSON.
 fn json_to_value(json: &Json) -> Result<Value, WireError> {
     Ok(match json {
         Json::Number(number) => {
@@ -357,6 +593,23 @@ fn json_to_value(json: &Json) -> Result<Value, WireError> {
         Json::Bool(flag) => Value::Boolean(*flag),
         _ => return Err(WireError::Malformed("bound")),
     })
+}
+
+/// `kind` as a release before named types wrote it: the derived serde
+/// of the lattice, bits and all.
+#[cfg(test)]
+pub(crate) fn legacy(kind: &Type) -> Json {
+    #[derive(Serialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Derived<'a> {
+        Primitive(&'a Primitive),
+        Refined(&'a Primitive, &'a Refinement),
+    }
+    let derived = match kind {
+        Type::Primitive(primitive) => Derived::Primitive(primitive),
+        Type::Refined(primitive, refinement) => Derived::Refined(primitive, refinement),
+    };
+    serde_json::to_value(derived).expect("the derived spelling")
 }
 
 #[cfg(test)]
@@ -587,9 +840,19 @@ mod tests {
             .expect("symbol is textual")
             .with_name_shape(NameShape::Position)
             .expect("shapes compose");
-        let legacy = serde_json::to_value(&kind).expect("the derived form");
+        let legacy = legacy(&kind);
+        assert!(legacy.get("refined").is_some(), "{legacy}");
 
-        assert_eq!(decode(&legacy), Ok(kind), "a stored type still loads");
+        assert_eq!(
+            decode(&legacy),
+            Ok(kind.clone()),
+            "a stored type still loads"
+        );
+        assert_eq!(
+            serde_json::from_value::<Type>(legacy).expect("reads"),
+            kind,
+            "and reads as the type it was"
+        );
     }
 
     /// A constraint that cannot narrow anything is refused rather
@@ -651,6 +914,227 @@ mod tests {
                 "domain": {"is": "xyz.tonk.notebook"},
                 "name": {"case": "position"}
             })
+        );
+    }
+
+    /// `kind` as a stored body holds it: its dag-cbor bytes.
+    fn stored(kind: &Type) -> Vec<u8> {
+        serde_ipld_dagcbor::to_vec(kind).expect("a type encodes")
+    }
+
+    /// The type stored `bytes` hold.
+    fn restored(bytes: &[u8]) -> Type {
+        serde_ipld_dagcbor::from_slice(bytes).expect("a stored type decodes")
+    }
+
+    /// Every number anywhere in `json`.
+    fn numbers(json: &Json) -> Vec<Json> {
+        match json {
+            Json::Number(_) => vec![json.clone()],
+            Json::Array(items) => items.iter().flat_map(numbers).collect(),
+            Json::Object(entries) => entries.values().flat_map(numbers).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// EVERY set of types is stored as the names of its members and
+    /// nothing else: the stored bytes are those of `{"type": {name: {},
+    /// ...}}` built from the names alone, with no number in them. So the
+    /// spelling, and the identity of a rule holding it, is a function of
+    /// which types are in the set, whichever bit the lattice gives each:
+    /// reordering or extending the bits changes no stored body and no
+    /// identity.
+    #[dialog_common::test]
+    async fn it_stores_every_type_set_by_its_names_alone() {
+        for bits in 0u16..(1 << VARIANTS.len()) {
+            let mut primitive = Primitive::EMPTY;
+            let mut names = Map::new();
+            for (index, (name, value_type)) in VARIANTS.iter().enumerate() {
+                if bits & (1 << index) == 0 {
+                    continue;
+                }
+                names.insert((*name).into(), Json::Object(Map::new()));
+                primitive = primitive.union(match value_type {
+                    Some(value_type) => Primitive::from(*value_type),
+                    None => Primitive::NOTHING,
+                });
+            }
+            let kind = Type::from(primitive);
+            let bytes = stored(&kind);
+            let mut by_names = Map::new();
+            by_names.insert("type".into(), Json::Object(names));
+            assert_eq!(
+                bytes,
+                serde_ipld_dagcbor::to_vec(&Json::Object(by_names)).expect("encodes"),
+                "set {bits:#014b} is stored as its names"
+            );
+            let json: Json = serde_ipld_dagcbor::from_slice(&bytes).expect("decodes");
+            assert_eq!(numbers(&json), Vec::<Json>::new(), "{json}");
+            assert_eq!(restored(&bytes), kind, "set {bits:#014b} reads back");
+        }
+    }
+
+    /// Two lattice values that are one set of types are stored as the
+    /// same bytes, however each was built.
+    #[dialog_common::test]
+    async fn it_stores_one_set_built_two_ways_as_the_same_bytes() {
+        let pairs = [
+            (
+                Type::from(ValueType::Number),
+                Type::from(
+                    Primitive::from(ValueType::Float)
+                        .union(Primitive::from(ValueType::SignedInt))
+                        .union(Primitive::from(ValueType::UnsignedInt)),
+                ),
+            ),
+            (
+                Type::from(ValueType::Composite),
+                Type::from(Primitive::from(ValueType::List).union(Primitive::from(ValueType::Map))),
+            ),
+            (
+                Type::from(ValueType::CompositeRecord),
+                Type::from(ValueType::Map),
+            ),
+            (
+                Type::from(ValueType::Boolean).optional(),
+                Type::from(Primitive::NOTHING.union(Primitive::from(ValueType::Boolean))),
+            ),
+        ];
+        for (one, other) in pairs {
+            assert_eq!(stored(&one), stored(&other), "{one} and {other}");
+        }
+        // The order a set's members are written in is not part of it.
+        let forward: Type =
+            serde_json::from_str(r#"{"type": {"int": {}, "text": {}, "uint": {}}}"#)
+                .expect("reads");
+        let backward: Type =
+            serde_json::from_str(r#"{"type": {"uint": {}, "text": {}, "int": {}}}"#)
+                .expect("reads");
+        assert_eq!(stored(&forward), stored(&backward));
+    }
+
+    /// Every refinement a type can carry has a stored spelling that reads
+    /// back as exactly the type it was, and writes the same bytes again:
+    /// a prefix as a domain or as `starts-with`, a name shape, sized
+    /// number types, conformance, and an interval over each comparable
+    /// type, whose bound literal keeps its type.
+    #[dialog_common::test]
+    async fn it_reads_every_refinement_back_as_it_was_stored() {
+        let symbol = Value::Symbol("todo.list/name".parse().expect("a relation"));
+        let entity = Value::Entity("did:key:z6Mkabc".parse().expect("an entity"));
+        let mut kinds = vec![
+            Type::from(ValueType::Symbol)
+                .with_prefix("todo.list/")
+                .expect("textual"),
+            Type::from(ValueType::String)
+                .with_prefix("ali")
+                .expect("textual")
+                .optional(),
+            Type::from(ValueType::Symbol)
+                .with_prefix("xyz.tonk.notebook/")
+                .and_then(|kind| kind.with_name_shape(NameShape::Position))
+                .expect("a keyed collection"),
+            Type::from(ValueType::U8),
+            Type::from(ValueType::U16)
+                .intersect(&Type::from(ValueType::I8))
+                .expect("views meet"),
+            Type::from(ValueType::Entity)
+                .with_conformance(ConceptRef("concept:abc".into()))
+                .and_then(|kind| kind.with_conformance(ConceptRef("concept:def".into())))
+                .expect("entities conform"),
+        ];
+        for (bound, kind) in [
+            (Value::UnsignedInt(5), Type::from(Primitive::NUMERIC)),
+            (Value::SignedInt(3), Type::from(Primitive::NUMERIC)),
+            (Value::SignedInt(-3), Type::from(Primitive::NUMERIC)),
+            (Value::Float(2.5), Type::from(Primitive::NUMERIC)),
+            (Value::Float(5.0), Type::from(Primitive::NUMERIC)),
+            (
+                Value::String("did:key:z".into()),
+                Type::from(ValueType::String),
+            ),
+            (symbol.clone(), Type::from(ValueType::Symbol)),
+            (entity.clone(), Type::from(ValueType::Entity)),
+            (Value::Bytes(vec![1, 2, 3]), Type::from(ValueType::Bytes)),
+        ] {
+            kinds.push(
+                kind.with_interval(&bound, true, true)
+                    .and_then(|kind| kind.with_interval(&bound, false, false))
+                    .expect("comparable"),
+            );
+        }
+        // Built directly, wider than a constructor leaves it: still read
+        // back as built, not narrowed.
+        kinds.push(Type::Refined(
+            Primitive::ALL,
+            Refinement {
+                prefix: Some("a".into()),
+                ..Refinement::default()
+            },
+        ));
+        for kind in kinds {
+            let bytes = stored(&kind);
+            let json: Json = serde_ipld_dagcbor::from_slice(&bytes).expect("decodes");
+            for legacy in ["primitive", "refined", "bits"] {
+                assert!(json.get(legacy).is_none(), "{json}");
+            }
+            assert_eq!(restored(&bytes), kind, "{json} reads back as written");
+            assert_eq!(
+                stored(&restored(&bytes)),
+                bytes,
+                "{json} writes the same bytes"
+            );
+        }
+    }
+
+    /// A bound whose bare JSON would read back as another type is written
+    /// tagged by its type, as a rule body writes a constant; one that
+    /// reads back as itself stays bare.
+    #[dialog_common::test]
+    async fn it_tags_a_bound_that_would_read_back_as_another_type() {
+        let symbol = Value::Symbol("todo.list/name".parse().expect("a relation"));
+        let kind = Type::from(ValueType::Symbol)
+            .with_interval(&symbol, true, true)
+            .expect("comparable");
+        assert_eq!(
+            encode(&kind).get(">="),
+            Some(&serde_json::json!({"symbol:": "todo.list/name"}))
+        );
+        let natural = Type::from(Primitive::NUMERIC)
+            .with_interval(&Value::UnsignedInt(5), true, true)
+            .expect("comparable");
+        assert_eq!(encode(&natural).get(">="), Some(&serde_json::json!(5)));
+        assert_eq!(decode(&encode(&kind)), Ok(kind), "a /query reads it too");
+    }
+
+    /// Every legacy derived spelling, of a set and of each refinement,
+    /// stored in dag-cbor as a release before named types stored it,
+    /// still reads as the type it was.
+    #[dialog_common::test]
+    async fn it_reads_a_type_a_release_before_names_stored() {
+        let kinds = [
+            Type::from(ValueType::Boolean),
+            Type::from(ValueType::String).optional(),
+            Type::from(ValueType::U8),
+            Type::from(ValueType::Symbol)
+                .with_prefix("todo.list/")
+                .and_then(|kind| kind.with_name_shape(NameShape::Symbol))
+                .expect("refined"),
+            Type::from(Primitive::NUMERIC)
+                .with_interval(&Value::SignedInt(-3), false, true)
+                .expect("comparable"),
+            Type::from(ValueType::Entity)
+                .with_conformance(ConceptRef("concept:abc".into()))
+                .expect("entities conform"),
+        ];
+        for kind in kinds {
+            let bytes = serde_ipld_dagcbor::to_vec(&legacy(&kind)).expect("encodes");
+            assert_eq!(restored(&bytes), kind, "{}", legacy(&kind));
+        }
+        assert_eq!(
+            legacy(&Type::from(ValueType::Boolean)),
+            serde_json::json!({"primitive": {"bits": 2}}),
+            "the shape a stored toggle rule held"
         );
     }
 }

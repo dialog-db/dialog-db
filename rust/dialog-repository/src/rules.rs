@@ -441,6 +441,9 @@ fn projection_rule(conclusion: ConceptDescriptor, formula: FormulaQuery) -> Dedu
         Term::blank(),
         Some(Cardinality::One),
     )
+    // The revision a layer's pointer names is written by the engine and
+    // deduced by no rule: read as written, it asks for no rules.
+    .with_deduced(Term::from(false))
     .into();
 
     DeductiveRule::new(conclusion, vec![slot.into(), scan, formula.into()])
@@ -548,7 +551,7 @@ pub(crate) struct RuleContent {
     /// A rule's head re-spelled onto an attribute concept, keyed by
     /// (rule entity, attribute concept entity). Both halves are
     /// content-addressed, so an entry is never stale.
-    heads: Cache<(Entity, Entity), DeductiveRule>,
+    heads: Cache<(Entity, Entity), Arc<[DeductiveRule]>>,
     /// Hydrated rule bodies, keyed by the rule entity and the hash of the
     /// bytes they were decoded from. A body is looked up only with bytes
     /// the reader read itself, so the cache decodes and never answers
@@ -757,15 +760,15 @@ impl RuleCache {
         self.inner.write().derived.insert(on, (head, entities));
     }
 
-    /// The head of `rule` deriving the relation indexed by `attribute`, if recorded.
-    pub(crate) fn head(&self, rule: &Entity, attribute: &Entity) -> Option<DeductiveRule> {
+    /// The heads of `rule` deriving the relation indexed by `attribute`, if recorded.
+    pub(crate) fn head(&self, rule: &Entity, attribute: &Entity) -> Option<Arc<[DeductiveRule]>> {
         self.content
             .heads
             .get_cached(&(rule.clone(), attribute.clone()))
     }
 
-    /// Record the head of `rule` re-spelled onto `attribute`.
-    pub(crate) fn record_head(&self, rule: Entity, attribute: Entity, head: DeductiveRule) {
+    /// Record the heads of `rule` re-spelled onto `attribute`.
+    pub(crate) fn record_head(&self, rule: Entity, attribute: Entity, head: Arc<[DeductiveRule]>) {
         self.content.heads.insert((rule, attribute), head);
     }
 
@@ -1042,20 +1045,22 @@ pub(crate) fn assemble(
     concept_rules
 }
 
-/// The head of `rule` deriving the relation indexed by `on`, if it has
-/// one: the head concluding that relation's attribute concept, whatever
-/// type or cardinality the reader declares over it.
+/// The heads of `rule` deriving the relation indexed by `on`: each head
+/// concluding that relation's attribute concept, whatever type or
+/// cardinality the reader declares over it. A rule writing one relation
+/// about two entities has two.
 pub(crate) fn head_onto(
     rule: &DeductiveRule,
     on: &Entity,
-) -> Result<Option<DeductiveRule>, EvaluationError> {
+) -> Result<Vec<DeductiveRule>, EvaluationError> {
     let heads = rule
         .heads()
         .map_err(|error| EvaluationError::Store(format!("rule head: {error}")))?;
     Ok(heads
         .into_iter()
-        .find(|head| Reach::of(head.field.the()).on_entity() == Some(on.clone()))
-        .map(|head| head.rule))
+        .filter(|head| Reach::of(head.field.the()).on_entity() == Some(on.clone()))
+        .map(|head| head.rule)
+        .collect())
 }
 
 // Re-export a shared cache handle type alias for the branch to hold.

@@ -1,0 +1,294 @@
+//! A stored rule names its types.
+//!
+//! A typed variable and the `type` constraint wrote their type through
+//! the derived serde of the query's type lattice, `{"primitive":
+//! {"bits": 2}}`, so a stored body, and the identity hashed from it, held
+//! a bit mask that changes meaning if the lattice's bits are reordered or
+//! extended. A type is now written by the names of its members (see
+//! [`wire`](crate::type_system::wire)). These pin that a body holds no
+//! bits, that a rule's identity is computed from the names, that every
+//! refinement survives a body's round trip, and that the bodies the
+//! release before stored still read as the rules they were, under the
+//! identity this release gives them.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use serde_json::{Value as Json, json};
+use std::iter::once;
+
+use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRule, InductiveRuleDescriptor};
+use crate::type_system::wire::{encode, legacy};
+use crate::type_system::{ConceptRef, NameShape, Primitive, Type as Kind};
+use crate::{Entity, Type, Value};
+
+/// The toggle reading its command in `control:`, as the dialog-repository
+/// layer tests write it: its `boolean/not` premise types both of its
+/// variables boolean.
+fn toggle() -> InductiveRule {
+    let rule: InductiveRuleDescriptor = serde_json::from_value(json!({
+        "assert!": { "with": { "flipped": { "the": "demo.grocery/done", "as": "boolean:" } } },
+        "when": [
+            {
+                "assert": { "with": { "item": {
+                    "the": "demo.grocery.toggle/item", "as": "entity:", "in": "control:"
+                } } },
+                "where": { "this": { "?": {} }, "item": { "?": { "name": "this" } } }
+            },
+            {
+                "assert": { "with": { "done": { "the": "demo.grocery/done", "as": "boolean:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "done": { "?": { "name": "done" } }
+                }
+            },
+            {
+                "assert": "boolean/not",
+                "where": {
+                    "value": { "?": { "name": "done" } },
+                    "is": { "?": { "name": "flipped" } }
+                }
+            }
+        ]
+    }))
+    .expect("a toggle descriptor");
+    rule.compile().expect("the toggle compiles")
+}
+
+/// A rule whose `type` constraint demands text of the name it derives,
+/// with the constraint's type spelled `is`.
+fn typed(is: Json) -> DeductiveRule {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "label": { "the": "demo.t/label", "as": "text:" } } },
+        "when": [
+            {
+                "assert": { "with": {
+                    "size": { "the": "demo.t/size", "as": "natural:8" },
+                    "name": { "the": "demo.t/name" }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "size": { "?": { "name": "size" } },
+                    "name": { "?": { "name": "label" } }
+                }
+            },
+            { "assert": "type", "where": { "of": { "?": { "name": "label" } }, "is": is } }
+        ]
+    }))
+    .expect("a typed descriptor");
+    rule.compile().expect("the typed rule compiles")
+}
+
+/// A rule reading any value of `demo.t/value` and demanding it be of
+/// `kind`.
+fn demanding(kind: &Kind) -> DeductiveRule {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+        "when": [
+            {
+                "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            },
+            { "assert": "type", "where": { "of": { "?": { "name": "value" } }, "is": encode(kind) } }
+        ]
+    }))
+    .expect("a demanding descriptor");
+    rule.compile().expect("the demanding rule compiles")
+}
+
+/// The toggle's body as the release before this one stored it, format 4,
+/// measured on that release: both variables of its `boolean/not`
+/// premise typed `{"primitive": {"bits": 2}}`.
+const TOGGLE_BEFORE: &str = "a26472756c65a2647768656e83a2657768657265a2622330a1613fa1646e616d65627e316474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617368626f6f6c65616e3a637468657164656d6f2e67726f636572792f646f6e65a2657768657265a2622330a1613fa1646e616d6564746869736474686973a1613fa066617373657274a16477697468a1622330a362617367656e746974793a62696ea167656e746974793a68636f6e74726f6c3a63746865781864656d6f2e67726f636572792e746f67676c652f6974656da2657768657265a2626973a1613fa2646e616d65627e306474797065a1697072696d6974697665a16462697473026576616c7565a1613fa2646e616d65627e316474797065a1697072696d6974697665a1646269747302666173736572746b626f6f6c65616e2f6e6f746761737365727421a16477697468a1627e30a262617368626f6f6c65616e3a637468657164656d6f2e67726f636572792f646f6e6566666f726d617404";
+
+/// The entity the release before this one stored the toggle under.
+const TOGGLE_ENTITY_BEFORE: &str = "rule:2JEV1wr6DALNGbSk7pgbTUAcPQhQgZf3ZrmTSn5m9sFL";
+
+/// The typed rule's body as the release before this one stored it, its
+/// `type` constraint `{"primitive": {"bits": 1}}`.
+const TYPED_BEFORE: &str = "a26472756c65a2647768656e82a2657768657265a2626973a1697072696d6974697665a1646269747301626f66a1613fa1646e616d65627e30666173736572746474797065a2657768657265a3622330a1613fa1646e616d65627e30622331a1613fa06474686973a1613fa1646e616d65647468697366617373657274a16477697468a2622330a1637468656b64656d6f2e742f6e616d65622331a2626173696e61747572616c3a38637468656b64656d6f2e742f73697a6566646564756365a16477697468a1627e30a262617365746578743a637468656c64656d6f2e742f6c6162656c66666f726d617404";
+
+/// The entity the release before this one stored the typed rule under.
+const TYPED_ENTITY_BEFORE: &str = "rule:GmJgCSzC72NTQXsaVPbWT8TdbMCSRAry9gRaKyHRrag4";
+
+fn unhex(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// A stored body as JSON.
+fn body_json(bytes: &[u8]) -> Json {
+    serde_ipld_dagcbor::from_slice(bytes).expect("a body is dag-cbor")
+}
+
+/// Every key anywhere in `json`.
+fn keys(json: &Json) -> Vec<String> {
+    match json {
+        Json::Array(items) => items.iter().flat_map(keys).collect(),
+        Json::Object(entries) => entries
+            .iter()
+            .flat_map(|(key, value)| once(key.clone()).chain(keys(value)))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// No key of the lattice's derived spelling anywhere in `bytes`.
+fn assert_named(bytes: &[u8]) {
+    let json = body_json(bytes);
+    for key in keys(&json) {
+        assert!(
+            !["bits", "primitive", "refined"].contains(&key.as_str()),
+            "`{key}` in {json}"
+        );
+    }
+}
+
+/// The measured shape: a stored toggle typed its variables by the bit
+/// mask. It is now written by the names, and holds no bits anywhere.
+#[dialog_common::test]
+fn it_stores_a_toggle_by_the_names_of_its_types() {
+    let before = body_json(&unhex(TOGGLE_BEFORE));
+    let typed_before = &before["rule"]["when"][2]["where"]["is"]["?"]["type"];
+    assert_eq!(typed_before, &json!({"primitive": {"bits": 2}}));
+
+    let bytes = toggle().encode();
+    assert_named(&bytes);
+    let now = body_json(&bytes);
+    let premise = now["rule"]["when"]
+        .as_array()
+        .expect("premises")
+        .iter()
+        .find(|premise| premise["assert"] == json!("boolean/not"))
+        .expect("the boolean/not premise");
+    for slot in ["is", "value"] {
+        assert_eq!(
+            premise["where"][slot]["?"]["type"],
+            json!({"type": {"boolean": {}}}),
+            "{slot}"
+        );
+    }
+}
+
+/// The toggle the release before stored reads as the same rule: it
+/// decodes, is identified by the names of its types (not the entity it
+/// was stored under), and writes the body this release writes for it.
+#[dialog_common::test]
+fn it_reads_a_toggle_a_release_before_names_stored() {
+    let stored = InductiveRule::decode(&unhex(TOGGLE_BEFORE)).expect("the earlier body decodes");
+    let fresh = toggle();
+    assert_eq!(stored.this(), fresh.this(), "one rule");
+    assert_eq!(stored.encode(), fresh.encode(), "one body");
+    let before: Entity = TOGGLE_ENTITY_BEFORE.parse().expect("an entity");
+    assert_ne!(
+        stored.this(),
+        before,
+        "its identity is computed from the names, so it moved"
+    );
+}
+
+/// The same for a rule holding a `type` constraint: it reads, demands
+/// text as it did, and its body now names the type.
+#[dialog_common::test]
+fn it_reads_a_type_constraint_a_release_before_stored() {
+    let stored = DeductiveRule::decode(&unhex(TYPED_BEFORE)).expect("the earlier body decodes");
+    let fresh = typed(json!({"type": {"text": {}}}));
+    assert_eq!(stored.this(), fresh.this(), "one rule");
+    assert_eq!(stored.encode(), fresh.encode(), "one body");
+    let before: Entity = TYPED_ENTITY_BEFORE.parse().expect("an entity");
+    assert_ne!(stored.this(), before);
+
+    let bytes = stored.encode();
+    assert_named(&bytes);
+    let json = body_json(&bytes);
+    let constraint = json["rule"]["when"]
+        .as_array()
+        .expect("premises")
+        .iter()
+        .find(|premise| premise["assert"] == json!("type"))
+        .expect("the type constraint");
+    assert_eq!(constraint["where"]["is"], json!({"type": {"text": {}}}));
+}
+
+/// A rule spelled with the legacy type and the same rule spelled with
+/// the named one are one rule: one identity and one body. The identity
+/// is a function of the names, however the type was given.
+#[dialog_common::test]
+fn it_identifies_a_rule_by_its_type_names_however_spelled() {
+    let named = typed(json!({"type": {"text": {}}}));
+    let derived = typed(legacy(&Kind::from(Type::String)));
+    assert_eq!(derived.this(), named.this());
+    assert_eq!(derived.encode(), named.encode());
+
+    let numeric = demanding(&Kind::from(Primitive::NUMERIC));
+    let by_number = demanding(&Kind::from(Type::Number));
+    assert_eq!(numeric.this(), by_number.this(), "one set, one identity");
+    let text = demanding(&Kind::from(Type::String));
+    assert_ne!(numeric.this(), text.this(), "two sets, two identities");
+}
+
+/// Every refinement a `type` constraint can carry survives its body's
+/// round trip: the body decodes to a rule with the same identity, which
+/// writes the same bytes, and none of it is bits.
+#[dialog_common::test]
+fn it_keeps_a_refined_type_through_its_body() {
+    let symbol = Value::Symbol("todo.list/name".parse().expect("a relation"));
+    let kinds = [
+        Kind::from(Type::Symbol)
+            .with_prefix("todo.list/")
+            .and_then(|kind| kind.with_name_shape(NameShape::Position))
+            .expect("a keyed collection"),
+        Kind::from(Type::String)
+            .with_prefix("ali")
+            .expect("textual"),
+        Kind::from(Type::U8),
+        Kind::from(Type::Entity)
+            .with_conformance(ConceptRef("concept:abc".into()))
+            .expect("an entity conforms"),
+        Kind::from(Type::Symbol)
+            .with_interval(&symbol, true, true)
+            .expect("comparable"),
+        Kind::from(Primitive::NUMERIC)
+            .with_interval(&Value::SignedInt(3), false, false)
+            .expect("comparable"),
+    ];
+    for kind in kinds {
+        let rule = demanding(&kind);
+        let bytes = rule.encode();
+        assert_named(&bytes);
+        let read = DeductiveRule::decode(&bytes).expect("the body decodes");
+        assert_eq!(read.this(), rule.this(), "{kind}: one identity");
+        assert_eq!(read.encode(), bytes, "{kind}: the same bytes");
+    }
+}
+
+/// A body in a format this release writes is read strictly: a slot of
+/// a named type this release does not know refuses it, by name, as a
+/// key anywhere else in it does. So does a key the legacy spelling does
+/// not know.
+#[dialog_common::test]
+fn it_refuses_a_type_slot_it_does_not_know() {
+    let bytes = typed(json!({"type": {"text": {}}})).encode();
+    let mut json = body_json(&bytes);
+    let constraint = json["rule"]["when"]
+        .as_array_mut()
+        .expect("premises")
+        .iter_mut()
+        .find(|premise| premise["assert"] == json!("type"))
+        .expect("the type constraint");
+    constraint["where"]["is"]["colour"] = json!("red");
+    let bytes = serde_ipld_dagcbor::to_vec(&json).expect("encodes");
+    let error = DeductiveRule::decode(&bytes).expect_err("an unknown slot is refused");
+    assert!(error.contains("colour"), "{error}");
+
+    let mut json = body_json(&unhex(TYPED_BEFORE));
+    json["rule"]["when"][0]["where"]["is"]["primitive"]["shade"] = json!(1);
+    let bytes = serde_ipld_dagcbor::to_vec(&json).expect("encodes");
+    let error = DeductiveRule::decode(&bytes).expect_err("an unknown legacy key is refused");
+    assert!(error.contains("shade"), "{error}");
+}

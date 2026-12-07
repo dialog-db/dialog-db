@@ -125,6 +125,12 @@ mod head_type_tests;
 #[cfg(test)]
 mod stored_constant_tests;
 
+/// A stored rule names its types: no lattice bits in a body or an
+/// identity, and the bodies an earlier release stored still read,
+/// pinned as tests.
+#[cfg(test)]
+mod type_name_tests;
+
 /// Cardinality-one succession across the types of one attribute,
 /// pinned as tests.
 #[cfg(test)]
@@ -150,6 +156,11 @@ mod range_order_tests;
 /// constant, pinned as tests.
 #[cfg(test)]
 mod deduced_constant_tests;
+
+/// A deductive rule whose head is a set of writes, evaluated once per
+/// query, pinned as tests.
+#[cfg(test)]
+mod deduced_writes_tests;
 
 /// A typed read of a relation a rule deduces, pinned as tests.
 #[cfg(test)]

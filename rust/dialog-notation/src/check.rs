@@ -1060,10 +1060,9 @@ mod tests {
         let mut described = Vec::new();
         for step in &checked.steps {
             match step {
-                Step::Induce(rule) => {
-                    assert_eq!(rule.descriptor().description, None);
-                    rules.push(rule.this());
-                }
+                // An inductive rule's descriptor has no description at
+                // all (format 6).
+                Step::Induce(rule) => rules.push(rule.this()),
                 Step::Deduce(rule) => {
                     assert_eq!(rule.descriptor().description, None);
                     rules.push(rule.this());

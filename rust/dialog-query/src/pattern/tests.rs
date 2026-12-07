@@ -1596,17 +1596,17 @@ fn it_types_a_pattern_by_its_shape() {
     );
 }
 
-/// A rule that holds a pattern is stored: format 5 of a rule body
-/// writes a map or a list of terms where a parameter stands. The body
-/// names format 5, reads back as the rule it was, under the name it had
-/// before it could be written, and encodes to the bytes it was read
-/// from. A rule that holds no pattern is still written in format 4.
+/// A rule that holds a pattern is stored: the format of a set of writes
+/// writes a map or a list of terms where a parameter stands, as format 5
+/// did. The body reads back as the rule it was, under its name, and
+/// encodes to the bytes it was read from. A rule that holds no pattern is
+/// written in the same format.
 #[dialog_common::test]
 fn it_stores_a_rule_that_holds_a_pattern() {
     let rule = card_rule([0, 1, 2]).expect("compiles");
     let named = rule.this();
     let stored = rule.encode();
-    assert_eq!(body::format_of(&stored), Some(5));
+    assert_eq!(body::format_of(&stored), Some(6));
     let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
     assert_eq!(decoded.this(), named.clone());
     assert_eq!(decoded.encode(), stored.clone());
@@ -1640,14 +1640,14 @@ fn it_stores_a_rule_that_holds_a_pattern() {
     assert_ne!(other.this(), named);
     assert_ne!(other.encode(), stored);
 
-    // A rule with no pattern is stored as before, in format 4.
+    // A rule with no pattern is stored in the same format, as a set of writes.
     let plain = DeductiveRule::new(
         concept("heading", "note/heading", "text:"),
         vec![read("note/title", "text:", var("heading"))],
     )
     .expect("compiles");
     let stored = plain.encode();
-    assert_eq!(body::format_of(&stored), Some(4));
+    assert_eq!(body::format_of(&stored), Some(6));
 }
 
 /// A rule that compiles is stored, and the stored body holds integers
@@ -1725,7 +1725,7 @@ fn it_installs_a_rule_that_holds_a_pattern() {
 fn it_stores_a_rule_that_builds_a_record_keyed_by_symbols() {
     let rule = symbol_rule();
     let stored = rule.encode();
-    assert_eq!(body::format_of(&stored), Some(5));
+    assert_eq!(body::format_of(&stored), Some(6));
     let decoded = DeductiveRule::decode(&stored).expect("reads back");
     assert!(decoded.stored_as(&rule.this()));
     assert_eq!(decoded.encode(), stored);
@@ -1738,7 +1738,7 @@ fn it_stores_a_rule_that_builds_a_record_keyed_by_symbols() {
 fn it_stores_a_rule_that_holds_a_composite_constant_inside_a_pattern() {
     let rule = constant_rule();
     let stored = rule.encode();
-    assert_eq!(body::format_of(&stored), Some(5));
+    assert_eq!(body::format_of(&stored), Some(6));
     let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
     assert!(decoded.stored_as(&rule.this()), "under its name");
     assert_eq!(decoded.encode(), stored);
@@ -1793,11 +1793,11 @@ fn constant_rule() -> DeductiveRule {
 fn it_refuses_a_pattern_in_a_body_of_an_earlier_format() {
     let rule = card_rule([0, 1, 2]).expect("compiles");
     for format in [0, 3, 4] {
-        let stamped = body::encode_as(format, &rule.canonical_descriptor()).expect("a body");
+        let stamped = body::encode_as(format, &rule.descriptor()).expect("a body");
         let error = DeductiveRule::decode(&stamped).expect_err("refused");
         assert!(error.contains("writes no pattern"), "{format}: {error}");
     }
-    let stamped = body::encode_as(5, &rule.canonical_descriptor()).expect("a body");
+    let stamped = body::encode_as(5, &rule.descriptor()).expect("a body");
     assert_eq!(
         DeductiveRule::decode(&stamped).expect("reads").this(),
         rule.this()
@@ -1812,7 +1812,7 @@ fn it_refuses_a_pattern_in_a_body_of_an_earlier_format() {
 fn it_refuses_a_pattern_in_a_bare_body_and_in_an_earlier_inductive_body() {
     use crate::rule::InductiveRule;
     let rule = card_rule([0, 1, 2]).expect("compiles");
-    let bare = serde_ipld_dagcbor::to_vec(&rule.canonical_descriptor()).expect("a body");
+    let bare = serde_ipld_dagcbor::to_vec(&rule.descriptor()).expect("a body");
     let error = DeductiveRule::decode(&bare).expect_err("refused");
     assert!(error.contains("writes no pattern"), "{error}");
 
@@ -1833,15 +1833,21 @@ fn it_refuses_a_pattern_in_a_bare_body_and_in_an_earlier_inductive_body() {
             .is(Term::<Any>::var("card")),
     ];
     let inductive = InductiveRule::new(card(), premises).expect("compiles");
-    let bare = serde_ipld_dagcbor::to_vec(&inductive.canonical_descriptor()).expect("a body");
+    let bare = serde_ipld_dagcbor::to_vec(&inductive.concept_descriptor().expect("one concept"))
+        .expect("a body");
     let error = InductiveRule::decode(&bare).expect_err("refused");
     assert!(error.contains("writes no pattern"), "bare: {error}");
     for format in [0, 3, 4] {
-        let stamped = body::encode_as(format, &inductive.canonical_descriptor()).expect("a body");
+        let stamped = body::encode_as(
+            format,
+            &inductive.concept_descriptor().expect("one concept"),
+        )
+        .expect("a body");
         let error = InductiveRule::decode(&stamped).expect_err("refused");
         assert!(error.contains("writes no pattern"), "{format}: {error}");
     }
-    let stamped = body::encode_as(5, &inductive.canonical_descriptor()).expect("a body");
+    let stamped =
+        body::encode_as(5, &inductive.concept_descriptor().expect("one concept")).expect("a body");
     assert!(InductiveRule::decode(&stamped).is_ok());
 }
 
@@ -2088,7 +2094,7 @@ fn it_stores_a_composite_constant_inside_a_pattern() {
         )
         .expect("compiles");
         let stored = rule.encode();
-        assert_eq!(body::format_of(&stored), Some(5), "{constant:?}");
+        assert_eq!(body::format_of(&stored), Some(6), "{constant:?}");
         let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
         assert!(decoded.stored_as(&rule.this()));
         assert_eq!(decoded.encode(), stored);
@@ -2111,7 +2117,7 @@ fn it_stores_a_rule_that_negates_a_pattern() {
     )
     .expect("compiles");
     let stored = rule.encode();
-    assert_eq!(body::format_of(&stored), Some(5));
+    assert_eq!(body::format_of(&stored), Some(6));
     let decoded = DeductiveRule::decode(&stored).expect("reads back");
     assert!(decoded.stored_as(&rule.this()), "under its name");
     assert_eq!(decoded.encode(), stored);
@@ -2181,7 +2187,7 @@ fn it_reads_back_a_rule_that_holds_a_composite_constant() {
             )
             .expect("compiles");
             let stored = rule.encode();
-            assert_eq!(body::format_of(&stored), Some(4), "no pattern is held");
+            assert_eq!(body::format_of(&stored), Some(6), "a set of writes");
             let decoded = DeductiveRule::decode(&stored).expect("the body reads back");
             assert!(decoded.stored_as(&rule.this()));
             assert_eq!(decoded.encode(), stored);
@@ -2232,7 +2238,7 @@ fn it_buffers_a_body_without_composites_as_json_does() {
         symbol_rule().encode(),
     ];
     for format in [0, 2, 3] {
-        bodies.push(body::encode_as(format, &plain.canonical_descriptor()).expect("a body"));
+        bodies.push(body::encode_as(format, &plain.descriptor()).expect("a body"));
     }
     for stored in bodies {
         let json: serde_json::Value = serde_ipld_dagcbor::from_slice(&stored).expect("reads");
@@ -2302,15 +2308,15 @@ fn rules_holding(constant: &Value, declared: &str) -> Vec<(u64, Rule)> {
     let head = || concept("heading", "note/heading", "text:");
     vec![
         (
-            4,
+            6,
             Rule::from(DeductiveRule::new(head(), term()).expect("compiles")),
         ),
         (
-            4,
+            6,
             Rule::from(InductiveRule::new(head(), term()).expect("compiles")),
         ),
         (
-            5,
+            6,
             Rule::from(
                 DeductiveRule::new(head(), vec![read("note/payload", "composite:map", inside)])
                     .expect("compiles"),

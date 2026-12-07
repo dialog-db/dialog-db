@@ -52,6 +52,10 @@
 //! - A retraction touches its attribute as an assertion does, so what
 //!   is derived from it is derived-touched alike.
 //!
+//! A candidate with a premise reading a touched attribute directly (an
+//! attribute read, not a concept premise) is evaluated in full too: a
+//! seed binds rows into concept premises only.
+//!
 //! A narrower test, firing in full only when a rule can derive for an
 //! entity other than the one its touched premises read, is not sound:
 //! the second and third cases above derive at the entity read and are
@@ -393,13 +397,20 @@ where
             // cost follows the delta's join fan-out rather than
             // relation size. The full-body fallback covers what a
             // seed cannot express: enabling by removal (`unless` over
-            // a retracted or superseded fact) and premises that
-            // changed derivedly through the deductive closure.
-            let (positive, unless) = premise_reach(&rule);
+            // a retracted or superseded fact), premises that changed
+            // derivedly through the deductive closure, and a touched
+            // relation a premise reads directly, which a seed binds
+            // into no premise.
+            let PremiseReach {
+                positive,
+                unless,
+                direct,
+            } = premise_reach(&rule);
             let full = installed.contains(&entity)
                 || expanded
                     .iter()
                     .any(|a| positive.iter().chain(unless.iter()).any(|p| p.overlaps(a)))
+                || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
                 || retract_attrs
                     .iter()
                     .any(|a| unless.iter().any(|u| u.covers(a)))
@@ -1257,25 +1268,51 @@ async fn fire<'a>(
     .await
 }
 
-/// The reach of a rule's concept premises, split by polarity:
-/// positive premises (seedable by an assert/replace row) and `unless`
-/// premises (only enabled by removal — never seedable).
-fn premise_reach(rule: &InductiveRule) -> (BTreeSet<Reach>, BTreeSet<Reach>) {
+/// The reach of a rule's premises, split three ways: positive concept
+/// premises (seedable by an assert/replace row), `unless` premises
+/// (only enabled by removal, never seedable), and positive premises
+/// that read an attribute directly, which a seed does not bind: a
+/// round touching one evaluates the rule in full. A direct read under
+/// `unless` is an `unless` premise like any other.
+fn premise_reach(rule: &InductiveRule) -> PremiseReach {
     use dialog_query::Negation;
+    use dialog_query::rule::statement::direct_reach;
 
-    let mut positive = BTreeSet::new();
-    let mut unless = BTreeSet::new();
+    let mut reach = PremiseReach::default();
     for premise in &rule.analysis().premises {
-        let (target, query) = match premise {
-            Premise::Assert(Proposition::Concept(query)) => (&mut positive, query),
-            Premise::Unless(Negation(Proposition::Concept(query))) => (&mut unless, query),
-            _ => continue,
+        let (proposition, negated) = match premise {
+            Premise::Assert(proposition) => (proposition, false),
+            Premise::Unless(Negation(proposition)) => (proposition, true),
         };
-        for (_, field) in query.predicate.with().iter() {
-            target.insert(Reach::of(field.descriptor().the()));
+        if let Proposition::Concept(query) = proposition {
+            let target = if negated {
+                &mut reach.unless
+            } else {
+                &mut reach.positive
+            };
+            for (_, field) in query.predicate.with().iter() {
+                target.insert(Reach::of(field.descriptor().the()));
+            }
+        } else if let Some(read) = direct_reach(proposition) {
+            if negated {
+                reach.unless.insert(read);
+            } else {
+                reach.direct.insert(read);
+            }
         }
     }
-    (positive, unless)
+    reach
+}
+
+/// What a rule's premises read, as [`premise_reach`] splits it.
+#[derive(Default)]
+struct PremiseReach {
+    /// What positive concept premises read.
+    positive: BTreeSet<Reach>,
+    /// What `unless` premises read, through a concept or directly.
+    unless: BTreeSet<Reach>,
+    /// What positive premises reading an attribute directly read.
+    direct: BTreeSet<Reach>,
 }
 
 /// Delta-restricted firing: bind stimulus rows into every positive
@@ -1485,6 +1522,7 @@ fn subject_named(rule: &InductiveRule, at: usize) -> Option<(Vec<Premise>, Conce
         taken.insert(name.to_string());
         taken.insert(The::key_operand(name));
     }
+    taken.extend(rule.writes().variables());
     let mut subject = String::from("subject");
     while taken.contains(&subject) {
         subject.push('\'');
@@ -1644,20 +1682,36 @@ fn bind_seed(
     }
 }
 
-/// What a head writes, as `emit_matches` tells two heads apart: its
-/// subject, then each field's attribute, value, cardinality and layer.
-type WrittenHead = (
+/// One cell a match writes: the write's polarity, the entity it is
+/// about, its attribute, value, cardinality and layer.
+type WrittenCell = (
+    Polarity,
     Entity,
-    Vec<(Relation, Value, dialog_corpus::Cardinality, Option<Entity>)>,
+    Relation,
+    Value,
+    dialog_corpus::Cardinality,
+    Option<Entity>,
 );
 
-/// Emit a rule's head for every produced match: the cells landing in
+/// What a match writes, as `emit_matches` tells two matches apart: each
+/// of its cells, the retractions first.
+type WrittenHead = Vec<WrittenCell>;
+
+/// Emit a rule's writes for every produced match: the cells landing in
 /// `control:` into `transients`, the rest (novelty-checked against the
 /// frozen view) into `novelty`, and what they say of claims the view
 /// holds into `held_claims` (see [`note_held_claim`]). A cell lands in
 /// `control:` when its descriptor names it (`in: control:`), or names no
 /// layer and the head is a command (`transient_head`); a command's cell
 /// naming another layer, a channel say, lands there as any head does.
+///
+/// Each write has its own polarity and its own entity. The writes of one
+/// match land together, the retractions first: a fact the match both
+/// retracts and asserts is asserted. Its retraction is written before
+/// its assertion, and where the view holds the fact already the
+/// assertion is no news and reaffirms it, so the round withdraws the
+/// retraction (see [`Changes::withdraw_retractions`]) and the fact keeps
+/// the row it had.
 #[allow(clippy::too_many_arguments)]
 async fn emit_matches<'a>(
     rule: &InductiveRule,
@@ -1689,11 +1743,14 @@ async fn emit_matches<'a>(
     }
 
     let control = control_layer();
-    for ((this, cells), first) in heads.into_iter().zip(first) {
+    for (cells, first) in heads.into_iter().zip(first) {
         if !first {
             continue;
         }
-        let mut head = Changes::new();
+        // The cells bound for the primary, by polarity: the retractions
+        // first, then the assertions, which succession resolves.
+        let mut retracted = Changes::new();
+        let mut asserted = Changes::new();
         // The cells landing in the loopback, or another channel: the next
         // round's stimulus.
         let mut dispatched = Changes::new();
@@ -1701,11 +1758,11 @@ async fn emit_matches<'a>(
         // the primary. The layer elects among its own rows of a cell,
         // so a head landing there keeps its cardinality and succeeds no
         // claim of the line.
-        let mut shared: Vec<(Entity, Instruction)> = Vec::new();
-        for (attribute, value, cardinality, layer) in cells {
+        let mut shared: Vec<(Entity, Instruction, Polarity)> = Vec::new();
+        for (polarity, of, attribute, value, cardinality, layer) in cells {
             let fact = Fact {
                 the: attribute,
-                of: this.clone(),
+                of,
                 is: value,
                 cause: None,
             };
@@ -1714,7 +1771,7 @@ async fn emit_matches<'a>(
                 layer => layer,
             };
             if layer.as_ref() == Some(&control) {
-                match rule.polarity() {
+                match polarity {
                     Polarity::Retract => dialog_corpus::Update::dissociate(
                         &mut dispatched,
                         fact.the,
@@ -1734,7 +1791,7 @@ async fn emit_matches<'a>(
             // A cell landing in another channel is the next round's
             // stimulus too, read as a row of that channel.
             if let Some(channel) = layer.as_ref().filter(|layer| view.is_channel(layer)) {
-                match rule.polarity() {
+                match polarity {
                     Polarity::Retract => dialog_corpus::Update::dissociate_in(
                         &mut dispatched,
                         channel.clone(),
@@ -1753,9 +1810,9 @@ async fn emit_matches<'a>(
                 }
                 continue;
             }
-            match (layer, rule.polarity()) {
+            match (layer, polarity) {
                 (Some(layer), Polarity::Retract) => {
-                    shared.push((layer, Instruction::Retract(fact)));
+                    shared.push((layer, Instruction::Retract(fact), Polarity::Retract));
                 }
                 (Some(layer), Polarity::Assert) => {
                     // The session's own layer is read live, and its row of
@@ -1771,23 +1828,31 @@ async fn emit_matches<'a>(
                         let cell = Selector::new().the(fact.the.clone()).of(fact.of.clone());
                         for held in own.scan(&cell) {
                             if held.is != fact.is {
-                                shared.push((layer.clone(), Instruction::Retract(held)));
+                                shared.push((
+                                    layer.clone(),
+                                    Instruction::Retract(held),
+                                    Polarity::Assert,
+                                ));
                             }
                         }
                     }
-                    shared.push((layer, Instruction::Assert(fact, cardinality)));
+                    shared.push((
+                        layer,
+                        Instruction::Assert(fact, cardinality),
+                        Polarity::Assert,
+                    ));
                 }
-                // A retracting head dissociates the exact bound
-                // triple, cardinality-independent.
+                // A retracting write dissociates the exact bound triple,
+                // cardinality-independent.
                 (_, Polarity::Retract) => {
-                    dialog_corpus::Update::dissociate(&mut head, fact.the, fact.of, fact.is);
+                    dialog_corpus::Update::dissociate(&mut retracted, fact.the, fact.of, fact.is);
                 }
-                // An asserting head writes as the field's cardinality
-                // says: many appends, and one succeeds the newest
-                // claim, resolved against the view at commit.
+                // An asserting write writes as its attribute's cardinality
+                // says: many appends, and one succeeds the newest claim,
+                // resolved against the view at commit.
                 (_, Polarity::Assert) => {
                     dialog_corpus::Update::associate(
-                        &mut head,
+                        &mut asserted,
                         fact.the,
                         fact.of,
                         fact.is,
@@ -1798,18 +1863,12 @@ async fn emit_matches<'a>(
         }
 
         dispatched.assert(transients);
-        if shared.is_empty() && head.is_empty() {
+        if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
             continue;
         }
-        for (layer, instruction) in shared {
+        for (layer, instruction, polarity) in shared {
             let novel = is_novel_in(view, &instruction, Some(&layer)).await?;
-            note_held_claim(
-                held_claims,
-                Some(&layer),
-                &instruction,
-                novel,
-                rule.polarity(),
-            );
+            note_held_claim(held_claims, Some(&layer), &instruction, novel, polarity);
             if novel {
                 match instruction {
                     Instruction::Assert(a, cardinality) => dialog_corpus::Update::associate_in(
@@ -1831,20 +1890,22 @@ async fn emit_matches<'a>(
         // against the line at commit.
         Box::pin(super::succession::resolve_against(
             view,
-            &mut head,
+            &mut asserted,
             held_claims,
         ))
         .await?;
-        for instruction in head.into_instructions() {
-            let novel = is_novel(view, &instruction).await?;
-            note_held_claim(held_claims, None, &instruction, novel, rule.polarity());
-            if novel {
-                match instruction {
-                    Instruction::Assert(a, policy) => {
-                        dialog_corpus::Update::associate(novelty, a.the, a.of, a.is, policy)
-                    }
-                    Instruction::Retract(a) => {
-                        dialog_corpus::Update::dissociate(novelty, a.the, a.of, a.is)
+        for (polarity, changes) in [(Polarity::Retract, retracted), (Polarity::Assert, asserted)] {
+            for instruction in changes.into_instructions() {
+                let novel = is_novel(view, &instruction).await?;
+                note_held_claim(held_claims, None, &instruction, novel, polarity);
+                if novel {
+                    match instruction {
+                        Instruction::Assert(a, policy) => {
+                            dialog_corpus::Update::associate(novelty, a.the, a.of, a.is, policy)
+                        }
+                        Instruction::Retract(a) => {
+                            dialog_corpus::Update::dissociate(novelty, a.the, a.of, a.is)
+                        }
                     }
                 }
             }
@@ -1853,13 +1914,13 @@ async fn emit_matches<'a>(
     Ok(())
 }
 
-/// Note in `held_claims` what a head write of a rule of `polarity` says of
-/// a claim the round view holds: an assertion of it that is no news
-/// (`novel` false) reaffirms it, and a retraction of it that an
-/// `assert!` head wrote, the claim a write under one succeeds, replaces
-/// it. Every other write says nothing of a held claim the round must
-/// weigh: a `retract!` head's retraction is what a reaffirmation
-/// withdraws (see [`Changes::withdraw_retractions`]).
+/// Note in `held_claims` what a write of `polarity` says of a claim the
+/// round view holds: an assertion of it that is no news (`novel` false)
+/// reaffirms it, and a retraction of it that an assertion under one
+/// wrote, the claim a write under one succeeds, replaces it. Every other
+/// write says nothing of a held claim the round must weigh: a retracting
+/// write's retraction is what a reaffirmation withdraws (see
+/// [`Changes::withdraw_retractions`]).
 fn note_held_claim(
     held_claims: &mut Changes,
     layer: Option<&Entity>,
@@ -1894,51 +1955,49 @@ fn note_held_claim(
     }
 }
 
-/// The head each of `matches` writes, in order: its subject and the
-/// cells of the fields it binds. A match that leaves `this` unbound
-/// writes nothing and is left out. A cell whose descriptor names no
-/// layer lands in `selected`, the layer a session selects, unless its
-/// attribute is machinery under `dialog.`.
+/// The cells each of `matches` writes, in order: for each write of the
+/// rule, the retractions first, the entity and value the match binds its
+/// terms to. A write whose entity or value the match leaves unbound (an
+/// optional value the body found absent) writes nothing for it. A cell
+/// whose descriptor names no layer lands in `selected`, the layer a
+/// session selects, unless its attribute is machinery under `dialog.`.
 fn written_heads(
     rule: &InductiveRule,
     selected: Option<&Entity>,
     matches: &[Match],
 ) -> Result<Vec<WrittenHead>, CommitError> {
-    let conclusion = rule.conclusion();
+    let writes = rule.writes();
     let mut heads: Vec<WrittenHead> = Vec::with_capacity(matches.len());
     for matched in matches {
-        // The head subject. A rule whose premises leave `this` unbound
-        // has no cell to write; skip the binding.
-        let this = match matched.lookup(&Term::<Any>::var("this")) {
-            Ok(Binding::Present(Value::Entity(entity))) => entity,
-            _ => continue,
-        };
-
-        let mut cells = Vec::new();
-        for (name, field) in conclusion.with().iter() {
-            let Ok(Binding::Present(value)) = matched.lookup(&Term::<Any>::var(name)) else {
-                // Optional head fields the frame didn't bind emit
-                // nothing.
+        let mut cells = Vec::with_capacity(writes.len());
+        for (polarity, write) in writes.iter() {
+            let of = match matched.lookup(&write.of) {
+                Ok(Binding::Present(Value::Entity(entity))) => entity,
+                _ => continue,
+            };
+            let Ok(Binding::Present(value)) = matched.lookup(&write.is) else {
                 continue;
             };
-            // A collection head writes under `domain/key`, the key
-            // being what the body bound to the field's key operand.
-            let relation = field.descriptor().the();
+            // A collection write lands under `domain/key`, the key being
+            // what the body bound to the write's key.
+            let relation = write.the();
             let attribute = match relation.attribute() {
                 Some(attribute) => attribute,
                 None => {
-                    let key = Term::<Any>::var(The::key_operand(name));
-                    let key = match matched.lookup(&key) {
+                    let Some(key) = &write.key else {
+                        continue;
+                    };
+                    let key = match matched.lookup(key) {
                         Ok(Binding::Present(Value::String(key))) => key,
                         // A key of no text type names no attribute: the
                         // entry is refused, never dropped unsaid.
                         Ok(Binding::Present(other)) => {
                             return Err(CommitError::Induction(format!(
-                                "head field {name}: its key is {other:?}, and a key is text, \
+                                "write of {relation}: its key is {other:?}, and a key is text, \
                                  the name half of the attribute the entry is written under"
                             )));
                         }
-                        // A head that leaves the key unbound concludes no
+                        // A write that leaves the key unbound concludes no
                         // entry, as an unbound field concludes no value.
                         _ => continue,
                     };
@@ -1952,7 +2011,7 @@ fn written_heads(
             // constant, or the layer the body bound its variable to, or,
             // with none named, the selected one; the primary's own name
             // is no layer apart.
-            let named = match field.descriptor().layer() {
+            let named = match write.layer() {
                 Some(Term::Constant(layer)) => Entity::try_from(layer.clone()).ok(),
                 Some(Term::Variable {
                     name: Some(name), ..
@@ -1968,9 +2027,16 @@ fn written_heads(
                 None => None,
             }
             .filter(|layer| *layer != memory_layer());
-            cells.push((attribute, value, field.cardinality(), layer));
+            cells.push((
+                polarity,
+                of,
+                attribute,
+                value,
+                write.attribute.cardinality(),
+                layer,
+            ));
         }
-        heads.push((this, cells));
+        heads.push(cells);
     }
     Ok(heads)
 }
@@ -2185,6 +2251,9 @@ mod retract_assert_tests;
 
 #[cfg(test)]
 mod derived_premise_tests;
+
+#[cfg(test)]
+mod attribute_read_tests;
 
 #[cfg(test)]
 mod tests {

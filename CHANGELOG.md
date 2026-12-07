@@ -1702,6 +1702,313 @@ What this changes for you:
 Why: #858 ranks `max` and `min` over a listed type by the listing and
 deprecates `top`; the notation does not keep a spelling the engine is
 taking away.
+
+### A read sees written and deduced facts alike, and a deduced fact has a layer
+
+[#981](https://github.com/dialog-db/dialog-db/pull/981), absorbing
+[#968](https://github.com/dialog-db/dialog-db/pull/968).
+
+A read of an attribute sees what is written under it and what rules
+deduce into it, whichever premise spells the read: an attribute premise
+(and a query of the attribute) now gives the rows a concept premise over
+the attribute gives, elected under its cardinality from the written and
+the deduced candidates alike. A deduced fact lies in a layer: the one its
+write names (`in:`), and when the write names none, the layer of the
+newest fact it was deduced from. A read narrowed to a layer keeps to it
+for deduced facts as for written ones, and `in: ?where` binds a deduced
+row's layer. An attribute premise may ask whether a fact was deduced,
+with `deduced` beside `cause` and `in`. There are no priorities: an
+election is still by standing, then by value.
+
+What this changes for you:
+
+- An attribute premise over a relation some rule deduces into answers
+  the deduced facts too: in a query, in an inductive rule's body and in
+  a deductive rule's body. Before, it answered the written facts alone.
+  Its `cause` binds the cause of the fact a deduced row stands as: the
+  newest fact it cites. A query of an attribute answers a deduced fact
+  as a `Claim` spelled from its bindings.
+- An attribute premise holds `deduced`: `true` reads deduced facts only,
+  `false` written facts only, a variable both, binding which each row
+  is; left out, both. A read binding it elects within each kind, as a
+  read binding its layer elects within each layer. New:
+  `AttributeQuery::{deduced, with_deduced}`, and the same on
+  `AttributeQueryAll`, `AttributeQueryOnly` and `OptionalAttributeQuery`.
+- A read narrowed to a layer (`in: memory:`) no longer returns a deduced
+  row of another layer, and a variable layer is bound for a deduced row
+  where it was left unbound. A deduction from facts written only in a
+  session layer lies in that layer, and a read of the branch, which
+  holds no session layer, does not see it.
+- A relation derived on a cycle of rules is read by its fixpoint, whose
+  rows keep no layer or deduction: an attribute read of one that names a
+  layer, a cause, a pick or `deduced` is refused with an evaluation
+  error.
+- The program analysis counts an attribute premise as a dependency on
+  the relation it reads, so a cycle closed through one is found and
+  stratified as one closed through a concept premise is.
+- A retraction placed in a session layer of a fact that no layer holds
+  written and a rule deduces is dropped: it does nothing to the
+  deduction, and kept as a tombstone it hid a fact of the same value
+  written beneath it later.
+- New in `dialog-corpus`: `Standing::layer` (a `LayerId`, the layer's
+  place in the process's table of layers, so a standing keeps its size)
+  with `Standing::within` and `Standing::layer()`, and
+  `FactView::{in_layer, layer}`: a row of a layer other than the primary
+  says which it came from.
+- From #968: an attribute premise naming its relation by a constant
+  files its rule under the relation, so an inductive rule reading it
+  fires on a write of it, and on it coming to hold by deduction;
+  `TypeError::UnnamedRelation` refuses an inductive rule whose direct
+  read names no relation.
+
+Why: one pattern reads a fact however it came to hold, so a rule written
+against an attribute and one written against a concept agree, and a
+what-if through a session layer reaches what is deduced from it. The
+layer a deduction lies in is where what it was deduced from lies, which
+is the same rule its standing already follows.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A body leaves `deduced` out when a read
+  does not ask, so every body stored before keeps its bytes and its
+  identity, and format 6 reads it as it did. Formats 4 and 5 read as
+  before. A body that asks writes `deduced` in format 6; the previous
+  release refuses it as holding a key it does not know, so such a rule
+  is inert there. Format 6 is unreleased.
+- A stored rule whose body reads a deduced relation through an attribute
+  premise now sees the deduced facts: its conclusions, and what an
+  inductive one fires on, can differ from what the previous release
+  gave. Nothing has to be run.
+- A tombstone an earlier release placed in a session layer for a
+  deduced fact is not removed (a session layer is not kept across a
+  process).
+
+### A rule's head is a set of writes
+
+[#978](https://github.com/dialog-db/dialog-db/pull/978).
+
+A rule is one body and a set of writes. Each write is a fact pattern
+over the body's variables: its attribute (with its type, cardinality and
+the layer it lands in), the entity it is about (any variable the body
+binds, or an entity), its value (a variable or a constant) and, for a
+keyed collection, the key of its entry. A deductive rule concludes its
+writes; an inductive rule asserts some and retracts others, every write
+of one match in one commit, the retractions first, so a fact one match
+retracts and asserts stands. A rule written against a concept is the set
+of writes of its fields about one entity, `this`.
+
+What this changes for you:
+
+- A rule is stored in body format 6, `{"deduce": writes, "when",
+  "unless"?}` or `{"induce": {"assert"?: writes, "retract"?: writes},
+  "when", "unless"?}`. A list of writes about `this`, each holding a
+  variable of its own, is spelled as the concept's fields it is, a map
+  from each value's variable to its attribute (`{"status": {"the":
+  "account/status", "as": "text:"}}`), so the entity, the value and the
+  key are said once, by the name, and a concept's rule is stored in
+  fewer bytes than in format 4. Any other list is a list of writes, each
+  `{"attribute", "of", "is", "key"?, "optional"?}`. It is read strictly,
+  as formats 4 and 5 are. `DeduceDescriptor` and `InduceDescriptor` are
+  read and written in this shape, in JSON as in a stored body.
+- A rule's identity hashes its kind, its body and its writes as a set:
+  writes given in another order, or under other variable names, are one
+  rule. Every rule has a new identity. The slot a premise binds a
+  variable layer under (`in: ?slot`) is no longer part of it.
+- New: `rule::{Write, Writes, DeduceDescriptor, InduceDescriptor}`,
+  `DeductiveRule::deduce(writes, premises)`,
+  `InductiveRule::induce(writes, premises)`, `writes()` on both kinds,
+  `DeductiveRule::is_shaped`, `DeductiveRule::definition`,
+  `InductiveRule::concept_descriptor`, and the errors
+  `TypeError::{NoWrites, RetractInDeduction, WriteTerm, WriteKey}`.
+- Changed: `InductiveRule::polarity` answers `Option<Polarity>`, `None`
+  for a rule that asserts and retracts; `with_polarity` is gone (build
+  the writes instead). `InductiveRule::descriptor` and both kinds'
+  `canonical_descriptor` answer the format 6 descriptors;
+  `DeductiveRule::descriptor` still answers the concept's descriptor.
+  `Origin` names the head's entity, value and key as terms and the
+  write it concludes (`at`); `Recall` and `Memo` take the entity a head
+  is about.
+- `dialog.rule/induces` holds one `on:` entity per relation a rule
+  writes, where it held the concept it concluded.
+- A head field's `conforms` and `pick` are no part of a write: neither
+  changed what a head wrote, and a rule that differs from another only
+  in them is now the same rule.
+- A deductive rule may conclude of several entities from one body. Each
+  write is a head of its own, and every head shares one evaluation of
+  the body per query.
+- The planner breaks a tie between two premises estimated alike in
+  favour of the one whose bindings let a comparison run.
+
+Why: a rule that both retracts and asserts, or writes about two
+entities, was stored as several rules over copies of one body, each
+with its own identity, evaluated apart. The design has two forms,
+`deduce` and `induce`, each a set of fact patterns.
+
+#### Compatibility and migration
+
+- A replica on the previous release holds every rule in format 4 (or 5)
+  under the entity computed from its concept's head. This release reads
+  such a body as the set of writes of its fields, and it means what it
+  meant, but its identity is now computed from the writes, so the rule
+  is inert until `Branch::upgrade_rules` runs. The upgrade reinstalls
+  every rule under its identity in format 6 and withdraws its rule facts
+  from the earlier entity. An embedder runs it on each branch after
+  upgrading, and again after pulling rules a replica on the previous
+  release wrote.
+- The previous release does not read a format 6 body: it refuses it as
+  a later format, so every rule this release writes is inert there.
+
+### A stored rule names its types
+
+[#976](https://github.com/dialog-db/dialog-db/pull/976).
+
+A type in a rule, the type of a typed variable and the one a `type`
+constraint demands, is now written by the names of its members, as a
+`/query` request already wrote it: `{"type": {"boolean": {}}}`, with
+its refinements in named slots beside it (`domain` or `starts-with`,
+`name`, `views`, `as`, and the bounds `>=`, `>`, `<=`, `<`). Before, it
+was written by the derived serde of the query's type lattice,
+`{"primitive": {"bits": 2}}` or `{"refined": [...]}`, so a stored body,
+and the identity hashed from it, held a bit mask: a stored toggle typed
+its variables `{"primitive": {"bits": 2}}`.
+
+What this changes for you:
+
+- A rule that types a variable, or holds a `type` constraint, has
+  another body and another entity than it had. A rule that types
+  nothing keeps both. Every rule whose body holds a `boolean/not`, a
+  comparison or any formula whose slots carry a type is among the ones
+  that move.
+- `type_system::Type` serializes as its named form everywhere (in a
+  rule descriptor, a schema's `Field`, a formula's `Cell`). It reads the
+  named form exactly as written and still reads the derived one.
+  `Primitive`, `Refinement`, `Interval` and `IntervalBound` no longer
+  implement `Serialize`: nothing writes the bits.
+- An interval bound is written as the literal it came from, tagged by
+  its type where bare JSON would read back as another
+  (`{"symbol:": "todo.list/name"}`, `{"integer:": 3}`); a `/query`
+  request reads the tagged form too. A bare bound reads as it did.
+- Within a format 4 or 5 body, a slot of a named type this release does
+  not know refuses the body, by name, as an unknown key anywhere else
+  in it does.
+
+Why: a bit mask means something else once the lattice's bits are
+reordered or extended, and a rule's identity must not depend on them.
+
+#### Compatibility and migration
+
+- A replica on the previous release holds every rule that types a
+  variable with its types as bit masks, under the entity computed from
+  that spelling. This release reads such a body as the rule it was, but
+  its identity is now computed from the names, so it is not the entity
+  the body is under, and the rule is inert (no read finds it, no commit
+  fires it) until `Branch::upgrade_rules` runs. The upgrade reinstalls
+  it under its identity, in the bytes this release writes, and
+  withdraws its rule facts from the earlier entity. The body format
+  number does not change (4, or 5 for a rule holding a pattern). An
+  embedder runs `Branch::upgrade_rules` on each branch after upgrading,
+  and again after pulling rules a replica on the previous release
+  wrote.
+- The previous release does not read a body this one writes for a rule
+  that types a variable: it refuses the named type, so the rule is
+  inert there.
+
+### The layer a rule reads or writes is part of its identity
+
+[#974](https://github.com/dialog-db/dialog-db/pull/974).
+
+A rule whose premise reads a field in a layer (`in: "control:"`), or
+whose head writes a field into one, is now a different rule from the
+same rule reading or writing another layer, or any layer. Before, the
+layer was left out of a rule's identity, as it is left out of an
+attribute's and a concept's: a toggle reading its command in
+`control:`, the same toggle reading it in `memory:` and one reading it
+in any layer had one entity. Installing two of them on one branch
+stored two bodies under that entity, and the rule stopped firing.
+
+What this changes for you:
+
+- A rule that names a layer, in a concept premise's field or a head
+  field, has another entity than it had. A rule that names none keeps
+  its entity: a test pins one to what it was.
+- A variable layer (`in: ?at`) is part of the identity as the variable
+  the premise binds it to, labelled like any other, so which field reads
+  in which layer tells two rules apart.
+- An attribute premise's `in` was already part of its rule's identity;
+  nothing changes for it.
+- An attribute's and a concept's identities do not change.
+- `Branch::upgrade_rules` reinstalls each body stored under an entity
+  that is not its identity under its own, and no longer drops a second
+  body stored under the same entity.
+
+Why: two rules that fire on different facts must not share the entity
+their body is stored under, or one replaces the other and neither fires.
+
+#### Compatibility and migration
+
+- A rule naming a layer that an earlier release stored is under its
+  previous entity, which is not its identity now, so it is inert (no
+  read finds it, no commit fires it) until `Branch::upgrade_rules` runs.
+  The upgrade retracts its rule facts from the previous entity and
+  asserts it under its identity. Two or more bodies under one entity are
+  each moved; where one of them is the rule reading in any layer, which
+  belongs there, it keeps its body and indexes. Stored bodies are not
+  rewritten: no format changes, and the bytes are the ones the earlier
+  release wrote. A rule that names no layer is left as it is.
+- An earlier release reads what this one writes, but finds a layered
+  rule under an entity it does not compute, so the rule is inert there.
+
+### A rule wakes on an attribute its premise reads directly
+
+[#968](https://github.com/dialog-db/dialog-db/pull/968), fixing [#965](https://github.com/dialog-db/dialog-db/issues/965).
+
+A premise that reads an attribute directly (an attribute read, not a
+concept premise) with a constant relation now files its rule under that
+relation, as a concept premise's fields do: an inductive rule gets a
+`dialog.rule/on` entry for it and a deductive rule a `dialog.rule/reads`
+entry. A commit that asserts or retracts the relation wakes an inductive
+rule reading it, under `when` or `unless`, and an inductive rule reading
+the conclusion of a deductive rule that reads it. Before, such a rule was
+stored and never woke on that relation. An inductive rule whose direct
+read names its relation by a variable is refused as it compiles.
+
+What this changes for you:
+
+- An inductive rule with a direct read whose relation is a variable, or a
+  constant that is no relation (a string), no longer compiles: it fails
+  with the new `TypeError::UnnamedRelation { premise }`, which names the
+  premise. It could never wake on what that read reads. A body holding
+  one, written as a plain fact, is refused at commit with
+  `CommitError::InvalidRule` and an `ill-typed` reason. Before, a free
+  variable relation failed the install commit with `Commit-time
+  induction failed: rule body: Empty selector`.
+- A deductive rule may still read a relation through a variable; that
+  read has no `dialog.rule/reads` entry, so a write to the relation it
+  binds does not wake an inductive rule reading its conclusion.
+- A commit touching a relation an inductive rule reads directly
+  evaluates that rule in full rather than seeded by the commit's rows.
+- New in `dialog-query`: `rule::statement::direct_reach`.
+
+Why: a rule that is stored and silently never fires on one of its
+premises looks installed and is not; and a refusal should say which
+premise it refuses and why.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and no format or identity moves: an older
+  release reads what this one writes. The entries are written when a
+  rule is asserted and never recomputed, and `Branch::upgrade_rules`
+  leaves a current-format body as it is. A rule an earlier release
+  stored with a constant direct read therefore still has no entry for
+  that relation after the upgrade, and still does not wake on it. To fix
+  one, assert the rule again: its identity is the same, the commit
+  writes the missing entries and evaluates the rule in full once, and
+  from then on it wakes on the relation.
+- An inductive rule an earlier release stored with a direct read through
+  a variable relation (possible when another premise bound it) reads as
+  `ill-typed` here, is not evaluated, and is answered under
+  `dialog.rule/error`. Before, it fired on its other premises only.
+
 ### A leaf holding a key that does not parse is stored with its keys whole
 
 [#970](https://github.com/dialog-db/dialog-db/pull/970).
@@ -4944,7 +5251,6 @@ and names the rule.
   in its own cycle stays installed and is evaluated again once the cycle
   it closed is gone. Replicas on releases either side of this one can
   answer a query over such a cycle differently.
-
 
 ## 0.5.0 (2026-11-19)
 

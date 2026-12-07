@@ -84,6 +84,13 @@ impl OptionalAttributeQuery {
         }
     }
 
+    /// This left-join asking whether its rows were deduced (`deduced:`).
+    pub fn with_deduced(self, deduced: Term<bool>) -> Self {
+        Self {
+            query: self.query.with_deduced(deduced),
+        }
+    }
+
     /// Unwrap into the scalar lookup, dropping the left-join. The
     /// planner uses this to demote an optional lookup whose value variable was
     /// narrowed to non-optional by rule inference: when a sibling
@@ -220,6 +227,8 @@ impl OptionalAttributeQuery {
                     fallback.bind_absent(&cause_term)?;
                     let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
                     fallback.bind_absent(&layer_term)?;
+                    let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
+                    fallback.bind_absent(&deduced_term)?;
                     yield fallback;
                 }
             }
