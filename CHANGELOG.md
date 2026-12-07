@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### A subscription reading a deduced relation by attribute moves with the rules' inputs
+
+[#993](https://github.com/dialog-db/dialog-db/pull/993)
+
+A subscription whose body reads a relation that stored rules derive through
+an attribute premise is now maintained through those rules. It is
+maintained as a read of the relation's concept already was.
+
+What this changes for you:
+
+- A commit of a fact a deriving rule reads moves the rows of such a
+  subscription. Before, the rows stood until the subscription was
+  evaluated again.
+
+Why: the maintenance followed concept premises to the rules behind them,
+but took an attribute premise to read only what is written under its
+relation.
+
 ### A read sees written and deduced facts alike, and a deduced fact has a layer
 
 [#981](https://github.com/dialog-db/dialog-db/pull/981), absorbing
