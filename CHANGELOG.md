@@ -14,6 +14,52 @@ says how to cut a release.
 
 ## Unreleased
 
+### The written forms of the agreed spelling are rules about syntax written in the notation
+
+Pull request: the draft stacked on `feat/notation-pages`. Expanding a
+written form, `assert`, `retract`, `assert*`, `retract*`, `deduce`,
+`deduce*`, `concept`, `view`, `rule`, a fact on its own, `(unless …)`
+and `!=`, is done by the rules about syntax of a prelude written in the
+notation (`rust/dialog-notation/src/phase/prelude.clj`), each a `deduce`
+whose premise is `(expand pattern)` and whose conclusion is `(syntax
+template)`, applied one a step. A document may write rules of its own in
+the same spelling, and they expand through the same steps. A fact of
+several relations is read as one fact a relation before any rule
+applies.
+
+What this changes for you:
+
+- `phase::Expansion::step` is `rule`: the name of the rule about syntax
+  that applied. A concept or a view of a relation written in full gives
+  `(all (claim …) (deduce …))` as its form; `Expansion::forms` gives
+  the two as before.
+- New: `phase::Rules` (`prelude`, `of`, `define`, `expand_once`,
+  `steps`, `expand`, `declared`), `phase::Rule`, `phase::steps`,
+  `phase::read::facts`, and the short `deduce` and `deduce*` forms.
+- In a rule about syntax, a pattern's `... {?key ?value}` takes the
+  attributes after a head, each a keyword and its value, and a
+  template's map gives them back as keys; `(:fact ?f)` and
+  `(:relation ?r)` test what a part is; `(refusal ?part "why")` refuses
+  a form at a part. `refusal` is one of the notation's own words.
+- Refusals that moved from expanding to resolving, said at the same
+  part: a part after a head that is neither an attribute nor a premise
+  (`is no fact, formula or constraint`), a fact whose last relation has
+  no value (`is no fact of one relation`), and a head of `assert*` or
+  `retract*` that is no fact (`is no fact`).
+- In `:unless`, the members `!=` makes come after those of `(unless …)`,
+  not in the order the premises were written.
+- The older spelling's `concept` rules no longer take a head whose name
+  is a variable or a keyword: such a head is the agreed spelling's.
+
+Why: the design defines the written forms as macros over the two core
+forms (`guide/src/definitions.md`, "Expanding"); they were a Rust step.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or syncs changes: every core form expanding
+  gives is the one it gave before, and so is every rule compiled from
+  it.
+
 ### A page repeats its markup once per row, and a handler drawn on a page is sent back by its id
 
 Pull request: the draft stacked on `feat/notation-views-2`. Every form
