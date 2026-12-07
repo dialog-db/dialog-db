@@ -121,19 +121,33 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 /// call of its fields (`form.rs`): `(:todo/create {:title "Buy milk"})`
 /// reads as `(:todo/create title: "Buy milk")`, and a member `:of` as the
 /// call's first part. Such a call is the fact of that record
-/// ([`subjectless_value`]); one with an `is:` part is a formula of the
-/// older spelling, `(:boolean/not ?d is: ?f)`, and no fact: what a
-/// command's entity is derived from names no member `:is`
-/// ([`claim::invocation`]).
+/// ([`subjectless_value`]), whatever its members are named. A call of a
+/// formula of the older spelling has the same shape, `(:boolean/not ?d
+/// is: ?f)`, and is told apart by its name: one of the formulas the
+/// notation compiles ([`formula_name`]) is no fact.
 pub(crate) fn subjectless(tree: &Syntax) -> bool {
     let Syntax::Application(relation, operand) = tree else {
         return false;
     };
     let shaped = match operand.terms.is_empty() {
         true => operand.items.len() == 1,
-        false => operand.items.len() <= 1 && !operand.terms.contains_key("is"),
+        false => operand.items.len() <= 1,
     };
-    shaped && relation.as_label().is_some_and(|name| name.contains('/'))
+    shaped
+        && relation
+            .as_label()
+            .is_some_and(|name| name.contains('/') && !formula_name(name))
+}
+
+/// Whether `name` names a formula the notation compiles, called in the
+/// older spelling as `(:boolean/not ?d is: ?f)`: one of Dialog-DB's
+/// ([`crate::compile::ENGINE_FORMULAS`]), or one whose code is the
+/// notation's (`notation/read`, `notation/analyze`).
+pub(crate) fn formula_name(name: &str) -> bool {
+    crate::compile::ENGINE_FORMULAS
+        .iter()
+        .any(|(known, _)| *known == name)
+        || [crate::supplied::READ, crate::supplied::ANALYZE].contains(&name)
 }
 
 /// The value of a fact written with no subject: its one part, or the

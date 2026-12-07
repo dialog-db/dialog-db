@@ -304,7 +304,7 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
                                                         :of ?invocation
                                                         :is {:item ?item}})}]
                                   ?name])
-                        ({:the :demo.grocery/toggle :item ?item} entity/from ?invocation)}
+                        ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
               :assert #{(_ claim/many {:the :demo.grocery/row :of ?item :is {:html ?view}})}})"#,
     )?;
     assert_eq!(primitive, written);

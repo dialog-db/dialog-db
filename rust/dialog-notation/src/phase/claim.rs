@@ -726,79 +726,48 @@ impl Relations {
 }
 
 /// What the entity of a fact of a relation whose subject is derived is
-/// derived from, and by what: the record of its attribute, `:the`, and
-/// its value, given to `entity/from` (the same derivation a rule asks
-/// for by `({:todo ?task} entity/from ?todo)`). A record value gives
-/// its members beside `:the`, so that the same members, written in any
-/// order, are the same invocation; another value is given as `:value`.
+/// derived from, and by what: the record of its attribute, `:relation`,
+/// and its whole value, `:payload`, given to `entity/from` (the same
+/// derivation a rule asks for by `({:todo ?task} entity/from ?todo)`).
+/// The payload is one value, nested, so no name a payload's member may
+/// have is taken by the derivation, and a record is the same value
+/// whatever order its members are written in, and whether it is written
+/// member by member or bound whole.
 ///
 /// ```clj
 /// (:todo/create {:list list:home :title "Buy milk" :position "a"})
 /// ; its entity, ?invocation:
-/// ({:the :app.todo/create :list list:home :title "Buy milk" :position "a"}
+/// ({:relation :app.todo/create
+///   :payload  {:list list:home :title "Buy milk" :position "a"}}
 ///   entity/from ?invocation)
 /// ```
 ///
-/// This is the one place an invocation's entity is derived. Nothing is
-/// checked when one is delivered; a check, when there is one, will
-/// assert more facts on the same entity, a refusal among them.
-pub fn invocation(
-    claim: &Claim,
-    value: &Syntax,
-    entity: &Syntax,
-) -> Result<super::primitive::Premise, Error> {
-    let the = (Syntax::Reference("the".into()), super::keyword(&claim.the));
-    let input = match (&claim.value, value) {
-        (Type::Record(_), Syntax::Map(entries)) => {
-            let mut input = vec![the];
-            for (key, member_value) in entries {
-                if option(member_value).is_some() {
-                    return Err(Error::Unsupported(format!(
-                        "(:{} {value}) sends {member_value}, a member that may be missing: the \
-                         entity of an invocation is derived from every member it names, and a \
-                         send whose members depend on a match is a later step",
-                        claim.name
-                    )));
-                }
-                input.push((key.clone(), member_value.clone()));
-            }
-            input
-        }
-        (Type::Record(_), other) => {
-            return Err(Error::Unsupported(format!(
-                "(:{} {other}) sends its record as one term: the entity of an invocation is \
-                 derived from each member of its record, so a send names them, `(:{} {{:member \
-                 value}})`",
-                claim.name, claim.name
-            )));
-        }
-        (_, other) => vec![the, (Syntax::Reference("value".into()), other.clone())],
-    };
-    Ok(super::primitive::Premise::Formula {
-        input: Syntax::Map(input),
+/// A member that may be missing, `(option ?due)`, is left out of the
+/// payload where it has no value, as a record built in a rule leaves out
+/// an absent optional member: the send of a todo with no due date is
+/// the send written without one.
+///
+/// This is the one place an invocation's entity is derived: a send
+/// resolved, and a handler sent from markup ([`super::handler::send`]),
+/// both derive it here. Nothing is checked when one is delivered; a
+/// check, when there is one, will assert more facts on the same entity,
+/// a refusal among them.
+pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitive::Premise {
+    super::primitive::Premise::Formula {
+        input: Syntax::Map(vec![
+            (Syntax::Reference("relation".into()), super::keyword(the)),
+            (Syntax::Reference("payload".into()), value.clone()),
+        ]),
         name: "entity/from".into(),
         output: entity.clone(),
-    })
+    }
 }
 
 /// Whether the value type of a claim whose subject is derived is one
-/// [`invocation`] can derive an entity from: a record names no member
-/// `:the`, which the derivation gives the attribute, or `:is`, which is
-/// what `entity/from` gives, and the value is no keyed collection, a
-/// fact of which is one entry of many.
+/// [`invocation`] can derive an entity from: no keyed collection, a fact
+/// of which is one entry of many.
 fn derivable(tree: &Syntax, value: &Type) -> Result<(), Error> {
     match value {
-        Type::Record(members) => match members
-            .iter()
-            .find(|(name, _)| name == "the" || name == "is")
-        {
-            Some((name, _)) => Err(Error::Refused(format!(
-                "{tree} has a member `:{name}`: the entity of each of its facts is derived from \
-                 `:the`, its attribute, and its members, and `:is` is the entity derived; name \
-                 the member otherwise"
-            ))),
-            None => Ok(()),
-        },
         Type::Keyed { .. } => Err(Error::Unsupported(format!(
             "{tree} derives its subject and is a keyed collection: a fact of one is one entry, \
              and what an invocation's entity is derived from is its whole value"

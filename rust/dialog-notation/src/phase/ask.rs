@@ -194,6 +194,30 @@ fn beside<'a>(other: &'a mut Syntax, read: &Syntax) -> Option<&'a mut BTreeMap<S
     together.then_some(&mut operand.terms)
 }
 
+/// `value`, the record a use of a query names, holding the members it
+/// does not name, `{:title ?x ... _}`: a use names the members it wants
+/// (`design/relations/haiku/guide.md`, "A record is read by naming the
+/// members you want"), as a read of a stored record does. A set, an
+/// entry `{?k ?v}` and a record that says what takes the rest are as
+/// written.
+fn open(value: Syntax) -> Syntax {
+    let Syntax::Map(mut entries) = value else {
+        return value;
+    };
+    let named = !entries.is_empty()
+        && entries.iter().all(|(key, _)| {
+            member(key).is_some()
+                && !matches!(key, Syntax::Reference(name) if name == crate::pattern::REST)
+        });
+    if named {
+        entries.push((
+            Syntax::Reference(crate::pattern::REST.into()),
+            Syntax::Blank,
+        ));
+    }
+    Syntax::Map(entries)
+}
+
 /// What `(distinct x)` or `(option x)` holds, or `x` itself.
 fn bare(written: &Syntax) -> Syntax {
     super::wrapped(written, "distinct")
@@ -424,7 +448,7 @@ impl Asking<'_> {
                 let Syntax::Application(subject, operand) = &member.form else {
                     return Ok(member.form.clone());
                 };
-                let value = operand.items.get(1).cloned().unwrap_or(Syntax::Blank);
+                let value = open(operand.items.get(1).cloned().unwrap_or(Syntax::Blank));
                 Ok(Syntax::Application(
                     Box::new(Syntax::Reference(query)),
                     Parameters {

@@ -23,8 +23,8 @@ use session::Notebook;
 const TODO: &str = include_str!("fixtures/haiku-todo.clj");
 
 /// The milk and the plumber the fixture's two sends make.
-const MILK: &str = "id:6wM1W765zQtP761uUVFkYJ9LUwGxkSkdz5niADDBMDto";
-const PLUMBER: &str = "id:5NBEV6aFEcJ799inUENnAfP3e9NiXKNcJSN4tgEycjB7";
+const MILK: &str = "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo";
+const PLUMBER: &str = "id:AQdKFJwDJUsE323DZTZVhBM2cCjyrGyKwkDaUxVhD6u3";
 
 /// The forms of the todo list the notation accepts, as one document: all
 /// but the page that repeats markup (`tests/relations.rs`).
@@ -140,27 +140,76 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
 }
 
 /// The fixture's `:todo/card`, an optional member beside two required
-/// ones, is accepted, and asking it is refused by Dialog-DB: the rule
-/// the query machinery derives for a query of several columns reports
-/// `?due` as a field the conclusion requires
-/// (`rust/dialog-query/src/rule/analyzer.rs:603`). So is the fixture's
-/// `:todo/page`, which reads it.
+/// ones and a gathered one: the todo with a due date has it in its
+/// record, and the one with none is answered with the member left out.
+/// The row is reported as one record that holds the due date as a member
+/// that may be missing, which the rule leaves out where it is absent.
 #[dialog_common::test]
-fn it_refuses_asking_the_card_whose_due_date_may_be_missing() -> Result<()> {
-    for asked in [
-        "(select (?t :todo/card {:title ?x}))",
-        "(select (?s :todo/page ?v))",
-    ] {
-        let mut analyzer = Analyzer::new()?;
-        let checked = check(&mut analyzer, &format!("{}\n{asked}", accepted()?));
-        let refused: Vec<_> = checked.refusals().collect();
-        assert!(
-            matches!(refused.as_slice(), [refusal]
-                if matches!(&refusal.refusal, Some(Error::Refused(message))
-                    if message.contains("is optional but the conclusion requires a value"))),
-            "{asked}: {refused:?}"
-        );
-    }
+async fn it_answers_the_card_with_and_without_a_due_date() -> Result<()> {
+    let mut notebook = todos().await?;
+    notebook
+        .submit(&format!(r#"({MILK} :todo/due "monday" :todo/tag "dairy")"#))
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/card ?c))").await?,
+        [
+            format!(
+                r#"(todo/card {PLUMBER} is: {{:title "Call the plumber" :status :todo :tags #{{}}}})"#
+            ),
+            format!(
+                r#"(todo/card {MILK} is: {{:title "Buy milk" :status :todo :due "monday" :tags #{{"dairy"}}}})"#
+            ),
+        ]
+    );
+    Ok(())
+}
+
+/// A use of a query names the members it wants and the record holds the
+/// others: asked by fewer members than its answer has, a query answers
+/// every row, each with the members asked. A member asked that a row
+/// leaves out, the due date of a todo with none, has no row.
+#[dialog_common::test]
+async fn it_answers_a_query_asked_by_fewer_members_than_its_record_holds() -> Result<()> {
+    let mut notebook = todos().await?;
+    notebook
+        .submit(&format!(r#"({MILK} :todo/due "monday")"#))
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/card {:title ?x}))").await?,
+        [
+            format!(r#"(todo/card {PLUMBER} is: {{:title "Call the plumber"}})"#),
+            format!(r#"(todo/card {MILK} is: {{:title "Buy milk"}})"#),
+        ]
+    );
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/card {:due ?d}))").await?,
+        [format!(r#"(todo/card {MILK} is: {{:due "monday"}})"#)]
+    );
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?l :list/entry {:todo ?t :title ?x}))"
+        )
+        .await?,
+        [
+            format!(r#"(list/entry list:home is: {{:todo {PLUMBER} :title "Call the plumber"}})"#),
+            format!(r#"(list/entry list:home is: {{:todo {MILK} :title "Buy milk"}})"#),
+        ]
+    );
+    // A query reading another by fewer members.
+    notebook
+        .submit(
+            "(query (?todo :todo/heading ?title)
+               (?todo :todo/card {:title ?title}))",
+        )
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/heading ?x))").await?,
+        [
+            format!(r#"(todo/heading {PLUMBER} is: "Call the plumber")"#),
+            format!(r#"(todo/heading {MILK} is: "Buy milk")"#),
+        ]
+    );
     Ok(())
 }
 
@@ -190,7 +239,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
         .await?;
     let page = |status: &str| {
         format!(
-            r#"(todo/sheet site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :control :claim :many :the :app.todo/complete :of id:HhLQFeX1Rgu277uzhYHu3n9rxQhM9xSJtYCgnUa62N8d :is {{:todo {MILK}}}}}}} "Done"]])"#
+            r#"(todo/sheet site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :control :claim :many :the :app.todo/complete :of id:GgryNxr6cZ8rVmaX5FsdzCsKXrbsREVm2Xx8am9hXQ1Q :is {{:todo {MILK}}}}}}} "Done"]])"#
         )
     };
     let found = rows(&mut notebook, "(select (?s :todo/sheet ?v))").await?;

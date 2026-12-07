@@ -1374,11 +1374,10 @@ pub(crate) fn derived(formula: &Formula) -> Result<Option<Entity>, Error> {
 fn id(formula: &Formula) -> Result<Option<Entity>, Error> {
     let (mut entity, terms) = seed(formula)?;
     for term in terms {
-        let Some(value) = constant(term, None)? else {
+        // A record of constants is one value, as the rule builds it.
+        let Some(value) = self::value(term, None)? else {
             return Ok(None);
         };
-        let value: Value =
-            serde_json::from_value(value).map_err(|error| refused("the value", error))?;
         entity = derive(&Value::Entity(entity), &value);
     }
     Ok(Some(entity))
@@ -1548,6 +1547,24 @@ fn shape(
             // the claim of the record gives.
             Syntax::Application(..) if crate::phase::option(node).is_some() => {
                 let inner = crate::phase::option(node).unwrap_or(node);
+                // A record a query reports its row as holds a column only
+                // a field that may be missing binds as `(option ?c)`: the
+                // record is built, never taken apart, so the member is of
+                // any type, and left out where the column is absent.
+                if let (Syntax::Variable(variable), false) = (inner, open) {
+                    let Variable::Variable {
+                        name: Some(named), ..
+                    } = name(Some(variable))
+                    else {
+                        return Err(Error::Refused(format!("{node} names no variable")));
+                    };
+                    return Ok(Pattern::Term(dialog_query::Term::<Any>::typed_var(
+                        named.to_string(),
+                        dialog_query::type_system::Type::Primitive(
+                            dialog_query::type_system::Primitive::ANY,
+                        ),
+                    )));
+                }
                 let Some((word, Syntax::Variable(variable))) = crate::phase::typed(inner) else {
                     return Err(Error::Unsupported(format!(
                         "{node}: a member that may be missing is read by its type, \
@@ -2157,7 +2174,22 @@ impl Scope {
         let mut entity = json!({ "entity:": seed.to_string() });
         let last = terms.len().saturating_sub(1);
         for (at, term) in terms.into_iter().enumerate() {
-            let with = self.term(term, None)?;
+            let with = match term {
+                // A record derived from is built of what the rule binds,
+                // the record it says and no more, as `value` makes it of
+                // constants: a member that may be missing is left out
+                // where it has no value.
+                Term::Struct(form) => {
+                    let pattern = shape(form, false, &mut |name| match name {
+                        Some(name) => Variable::var(self.name(name)),
+                        None => Variable::var(self.fresh()),
+                    })?;
+                    let place = self.fresh();
+                    self.shapes.push((place.clone(), form.clone(), pattern));
+                    variable(&place)
+                }
+                term => self.term(term, None)?,
+            };
             let is = match result {
                 Some(name) if at == last => variable(name),
                 _ => variable(&self.fresh()),
@@ -2173,6 +2205,11 @@ impl Scope {
 
     fn read(&mut self, read: &Read) -> Result<Json, Error> {
         layer_operand(read)?;
+        if let [field] = read.fields.as_slice()
+            && field.optional
+        {
+            return self.optional(read, field);
+        }
         let mut with = Map::new();
         let mut terms = Map::new();
         terms.insert("this".into(), self.term(&read.entity, None)?);
@@ -2196,6 +2233,53 @@ impl Scope {
             }
         }
         Ok(json!({ "assert": { "with": with }, "where": terms }))
+    }
+
+    /// A read of one field that may be missing, `(option ?due)`, on its
+    /// own: Dialog-DB's optional attribute read, a left join of the
+    /// entity with the field's claims, which binds the value absent where
+    /// the entity has none (`Proposition::OptionalAttribute`,
+    /// `rust/dialog-query/src/optional.rs`). As a field of a concept read
+    /// it would be a read of no required field, which Dialog-DB refuses
+    /// (`TypeError::EmptyConcept`), so a rule could not read a value that
+    /// may be missing unless it read another of the same entity in the
+    /// same form.
+    fn optional(&mut self, read: &Read, field: &Field) -> Result<Json, Error> {
+        let unsupported = |what: &str| {
+            Err(Error::Unsupported(format!(
+                "{} {what}, read where it may be missing: an optional read on its own is of one \
+                 attribute, on any layer or a named one",
+                field.attribute
+            )))
+        };
+        if field.key.is_some() {
+            return unsupported("is every entry of a collection");
+        }
+        if matches!(field.pick.as_deref(), Some(pick) if pick != "last" && pick != "all") {
+            return unsupported("chooses its claim by an elector");
+        }
+        let described = attribute(field, Role::Attribute)?;
+        let mut head = Map::new();
+        head.insert("the".into(), json!({ "symbol:": field.attribute }));
+        head.insert(
+            "cardinality".into(),
+            described
+                .get("cardinality")
+                .cloned()
+                .unwrap_or(json!("many")),
+        );
+        head.insert("optional".into(), json!(true));
+        let mut terms = Map::new();
+        terms.insert("of".into(), self.term(&read.entity, None)?);
+        terms.insert("is".into(), self.term(&field.term, field.kind.as_deref())?);
+        match &field.layer {
+            None => {}
+            Some(Term::Entity(layer)) if !field.on_control() => {
+                terms.insert("in".into(), json!({ "entity:": layer }));
+            }
+            Some(_) => return unsupported("is read on a layer a variable or a command names"),
+        }
+        Ok(json!({ "assert": head, "where": terms }))
     }
 
     /// A formula as a premise. `result` is the variable its value goes
@@ -2919,8 +3003,13 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             && fields
                 .iter()
                 .any(|field| matches!(field.term, Term::Struct(_)));
+    // A read of one field that may be missing is an attribute read
+    // (`Scope::optional`), which no concept select is: it is reported
+    // by the relation derived below.
+    let attribute_read = |read: &Read| matches!(read.fields.as_slice(), [field] if field.optional);
     if let ([Premise::Read(only)], []) = (rule.when.as_slice(), rule.unless.as_slice())
         && !recorded
+        && !attribute_read(only)
     {
         let mut scope = Scope::default();
         let select = scope.read(only)?;
@@ -3064,7 +3153,10 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
                     listed: Vec::new(),
                     layer: None,
                     key: None,
-                    optional: false,
+                    // A column only a field that may be missing binds is
+                    // one in the head, so a row with it absent is
+                    // concluded and read, the column absent.
+                    optional: field.optional,
                 });
                 Slot::Bound(column)
             }

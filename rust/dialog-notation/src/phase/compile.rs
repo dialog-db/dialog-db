@@ -77,7 +77,7 @@ pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
 
 /// `definition`, where it is a send as data, with the entity of each
 /// write worked out: its premises are each the derivation of an entity,
-/// `({:the :app.todo/create :title "Buy milk"} entity/from ?invocation)`,
+/// `({:relation :app.todo/create :payload {:title "Buy milk"}} entity/from ?invocation)`,
 /// from constants alone. Any other definition is as it is.
 fn sent(definition: &Definition) -> Result<Definition, Error> {
     let derivation = |premise: &Premise| {

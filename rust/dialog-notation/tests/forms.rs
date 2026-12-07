@@ -462,8 +462,8 @@ fn accepted_forms() -> Result<String> {
 async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     // The todos `:todo/add` derives from the two `:todo/create`
     // invocations.
-    const MILK: &str = "id:6wM1W765zQtP761uUVFkYJ9LUwGxkSkdz5niADDBMDto";
-    const PLUMBER: &str = "id:5NBEV6aFEcJ799inUENnAfP3e9NiXKNcJSN4tgEycjB7";
+    const MILK: &str = "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo";
+    const PLUMBER: &str = "id:AQdKFJwDJUsE323DZTZVhBM2cCjyrGyKwkDaUxVhD6u3";
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook.submit(&accepted_forms()?).await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -507,22 +507,18 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
             ),
         ]
     );
-    // `:todo/card` is accepted, and the engine refuses to answer it: the
-    // rule its rows are reported by concludes `?due`, which only an
-    // optional read binds, as a value it requires (`tests/pages.rs`).
-    let mut analyzer = Analyzer::new()?;
-    let checked = check(
-        &mut analyzer,
-        &format!(
-            "{}\n(select (?t :todo/card {{:title ?x :status ?s}}))",
-            accepted_forms()?
-        ),
-    );
-    assert!(
-        checked.refusals().any(|diagnostic| matches!(&diagnostic.refusal,
-            Some(Error::Refused(message)) if message.contains("is optional but the conclusion requires a value"))),
-        "{:?}",
-        checked.diagnostics()
+    // `:todo/card` answers each todo, asked by two of its members; neither
+    // has a due date (`tests/pages.rs` asks it with one).
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(select (?t :todo/card {:title ?x :status ?s}))"
+        )
+        .await?,
+        [
+            format!(r#"(todo/card {PLUMBER} is: {{:title "Call the plumber" :status :todo}})"#),
+            format!(r#"(todo/card {MILK} is: {{:title "Buy milk" :status :todo}})"#),
+        ]
     );
     // Marking the milk done takes it off what is open.
     notebook

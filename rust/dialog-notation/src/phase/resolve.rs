@@ -36,8 +36,8 @@
 //!   ```clj
 //!   (:todo/create {:list list:home :title "Buy milk" :position "a"})
 //!   ; resolves to
-//!   (induce {:when   #{({:the :app.todo/create :list list:home
-//!                        :title "Buy milk" :position "a"} entity/from ?invocation)}
+//!   (induce {:when   #{({:relation :app.todo/create :payload {:list list:home
+//!                        :title "Buy milk" :position "a"}} entity/from ?invocation)}
 //!            :assert #{(:control claim/many
 //!                        {:the :app.todo/create :of ?invocation
 //!                         :is {:list list:home :title "Buy milk" :position "a"}})}})
@@ -59,7 +59,7 @@
 //!   (?view = [:input {:onchange (:control claim/many
 //!                                 {:the :demo.grocery/toggle :of ?invocation
 //!                                  :is {:item ?item}})}])
-//!   ({:the :demo.grocery/toggle :item ?item} entity/from ?invocation)
+//!   ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)
 //!   ```
 //!
 //! A refusal says the part of the form as written it is about.
@@ -297,9 +297,9 @@ fn write(
         return Ok((fact, used, None));
     }
     let entity = fresh.next();
-    let value = fact_parts(&member.form).map_or(Syntax::Blank, |(_, _, value)| value);
-    let derived = super::claim::invocation(&claim, &value, &entity)
-        .map_err(|error| (member.written(&[]), error))?;
+    // The payload as the write holds it: a member that may be missing
+    // typed, `(option (text ?due))`, for the record it is built into.
+    let derived = super::claim::invocation(&claim.the, &fact.is, &entity);
     fact.of = entity;
     Ok((fact, used, Some(derived)))
 }

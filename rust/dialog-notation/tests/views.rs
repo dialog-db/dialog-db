@@ -132,7 +132,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
                                                             :of ?invocation
                                                             :is {:item ?item}})}]
                                       ?name])
-                            ({:the :demo.grocery/toggle :item ?item} entity/from ?invocation)}
+                            ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
                   :assert #{(_ claim/many {:the :demo.grocery/row :of ?item :is {:html ?view}})}
                   :name        :grocery/row
                   :description "An item as a line of the list."})"#
@@ -202,7 +202,7 @@ fn it_compiles_the_primitive_row_view_to_the_rule_of_the_written_one() -> Result
                                                         :of ?invocation
                                                         :is {:item ?item}})}]
                                   ?name])
-                        ({:the :demo.grocery/toggle :item ?item} entity/from ?invocation)}
+                        ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
               :assert #{(_ claim/many {:the :demo.grocery/row :of ?item :is {:html ?view}})}})"#,
     )?;
     assert_eq!(primitive, written);
@@ -251,8 +251,8 @@ async fn it_reads_the_row_view_and_toggles_an_item_through_its_handler() -> Resu
         .await?;
     // The entity a handler holds is the invocation `(:grocery/toggle
     // {:item …})` derives: the same for a row and for a send.
-    let milk = r#"(demo.grocery item:1 row: {:html [:li [:input {:checked false :onchange {:claim :many :in :control :is {:item item:1} :of id:BbBNKieXJozFoquLfSrQwN6RC2nP6PnSUScA6RbxcyRw :the :demo.grocery/toggle} :type "checkbox"}] "milk"]})"#;
-    let eggs = r#"(demo.grocery item:2 row: {:html [:li [:input {:checked true :onchange {:claim :many :in :control :is {:item item:2} :of id:DtgFydyRuWv411gXDTbmUiTJ6yfrz2aDCUp3YdA9eusL :the :demo.grocery/toggle} :type "checkbox"}] "eggs"]})"#;
+    let milk = r#"(demo.grocery item:1 row: {:html [:li [:input {:checked false :onchange {:claim :many :in :control :is {:item item:1} :of id:2GTqegQoHRKazhLCqPxexbi1FR79Ug3j4YR2sYzpYMYE :the :demo.grocery/toggle} :type "checkbox"}] "milk"]})"#;
+    let eggs = r#"(demo.grocery item:2 row: {:html [:li [:input {:checked true :onchange {:claim :many :in :control :is {:item item:2} :of id:C5bZttZ1D8CCmjPxBJXvL8sr3p7f4erP4rxi1238H5iH :the :demo.grocery/toggle} :type "checkbox"}] "eggs"]})"#;
     assert_eq!(row(&mut notebook, "item:1").await?, milk);
     assert_eq!(row(&mut notebook, "item:2").await?, eggs);
 
@@ -262,13 +262,13 @@ async fn it_reads_the_row_view_and_toggles_an_item_through_its_handler() -> Resu
     assert_eq!(
         handler.form(),
         one("(:control claim/many {:the :demo.grocery/toggle \
-               :of id:BbBNKieXJozFoquLfSrQwN6RC2nP6PnSUScA6RbxcyRw :is {:item item:1}})")
+               :of id:2GTqegQoHRKazhLCqPxexbi1FR79Ug3j4YR2sYzpYMYE :is {:item item:1}})")
     );
     let send = phase::handler::send(&handler)?;
     assert_eq!(
         send.form(),
         core_form(
-            r#"(induce {:when #{({:the :demo.grocery/toggle :item item:1} entity/from ?invocation)}
+            r#"(induce {:when #{({:relation :demo.grocery/toggle :payload {:item item:1}} entity/from ?invocation)}
                         :assert #{(:control claim/many {:the :demo.grocery/toggle :of ?invocation
                                                         :is {:item item:1}})}})"#
         )
@@ -306,7 +306,7 @@ async fn it_reads_the_row_view_and_toggles_an_item_through_its_handler() -> Resu
 fn it_refuses_a_handler_whose_entity_its_payload_does_not_derive() -> Result<()> {
     let markup = one(
         "[:input {:onchange {:claim :many :in :control :is {:item item:2} \
-           :of id:BbBNKieXJozFoquLfSrQwN6RC2nP6PnSUScA6RbxcyRw :the :demo.grocery/toggle}}]",
+           :of id:2GTqegQoHRKazhLCqPxexbi1FR79Ug3j4YR2sYzpYMYE :the :demo.grocery/toggle}}]",
     );
     let [handler] = phase::handler::handlers(&markup)
         .try_into()

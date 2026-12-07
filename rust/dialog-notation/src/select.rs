@@ -1188,6 +1188,30 @@ fn unify(pattern: &Syntax, value: &Syntax, row: &mut Row) -> bool {
             let Syntax::Map(entries) = value else {
                 return false;
             };
+            // A record that names some members and holds the others,
+            // `{:title ?x ... _}`: a use of a query that asks for fewer
+            // members than its answer has. What follows `...` takes the
+            // members not named, as a record.
+            if let Some(at) = patterns.iter().position(|(key, _)| rest(key)) {
+                let named: Vec<(Syntax, Syntax)> = patterns
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| *index != at)
+                    .map(|(_, entry)| entry.clone())
+                    .collect();
+                let others: Vec<(Syntax, Syntax)> = entries
+                    .iter()
+                    .filter(|(given, _)| !named.iter().any(|(key, _)| key == given))
+                    .cloned()
+                    .collect();
+                let held: Vec<(Syntax, Syntax)> = entries
+                    .iter()
+                    .filter(|(given, _)| named.iter().any(|(key, _)| key == given))
+                    .cloned()
+                    .collect();
+                return unify(&Syntax::Map(named), &Syntax::Map(held), row)
+                    && unify(&patterns[at].1, &Syntax::Map(others), row);
+            }
             if patterns.len() != entries.len() {
                 return false;
             }
@@ -1215,6 +1239,11 @@ fn unify(pattern: &Syntax, value: &Syntax, row: &mut Row) -> bool {
         },
         literal => literal == value,
     }
+}
+
+/// Whether `key` is `...`, what takes the members of a record not named.
+fn rest(key: &Syntax) -> bool {
+    matches!(key, Syntax::Reference(name) if name == crate::pattern::REST)
 }
 
 /// A tree with each variable a row binds put in by what it is bound to.
@@ -1247,9 +1276,12 @@ fn fill(tree: &Syntax, row: &Row, absent: &BTreeSet<String>) -> Result<Syntax, E
                     .collect::<Result<_, Error>>()?,
             },
         ),
+        // A record that holds members it does not name, `... _`, is
+        // answered with those it names.
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
+                .filter(|(key, value)| !(rest(key) && matches!(value, Syntax::Blank)))
                 .map(|(key, value)| Ok((fill(key, row, absent)?, fill(value, row, absent)?)))
                 .collect::<Result<_, Error>>()?,
         ),

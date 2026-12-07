@@ -1270,21 +1270,27 @@ impl Expander {
             .filter(|about| matches!(about, Syntax::Variable(name) if columns.contains(name)));
         let rule = match about {
             Some(about) => {
-                if required.len() > 2 {
-                    terms.insert(
-                        ROW_FIELD.into(),
-                        Syntax::Map(
-                            required
-                                .iter()
-                                .map(|(at, name)| {
-                                    (
-                                        Syntax::Reference(format!("c{at}")),
-                                        Syntax::Variable((*name).clone()),
-                                    )
-                                })
-                                .collect(),
-                        ),
-                    );
+                // A column only optional fields bind is a member of the
+                // record that may be missing, `(option ?c)`: a record a
+                // rule builds leaves an absent one out. It is no field of
+                // the head of its own, which Dialog-DB would conclude as
+                // a derived field that may be missing, and a read of one
+                // of those drops the row where it is absent.
+                if required.len() > 2 || !optional.is_empty() {
+                    let members = columns.iter().enumerate().map(|(at, name)| {
+                        let value = Syntax::Variable(name.clone());
+                        let value = match optional.contains(name) {
+                            true => apply("option", vec![value]),
+                            false => value,
+                        };
+                        (Syntax::Reference(format!("c{at}")), value)
+                    });
+                    for (at, name) in columns.iter().enumerate() {
+                        if optional.contains(name) {
+                            terms.remove(&format!("c{at}"));
+                        }
+                    }
+                    terms.insert(ROW_FIELD.into(), Syntax::Map(members.collect()));
                 }
                 let mut parts = vec![apply(
                     "report",

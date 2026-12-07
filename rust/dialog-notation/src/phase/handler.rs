@@ -12,7 +12,7 @@
 //!                                                     {:the :demo.grocery/toggle
 //!                                                      :of ?invocation
 //!                                                      :is {:item ?item}})}]])
-//!                  ({:the :demo.grocery/toggle :item ?item} entity/from ?invocation)}
+//!                  ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
 //!          …})
 //! ```
 //!
@@ -40,7 +40,7 @@ use crate::Error;
 use crate::syntax::Syntax;
 
 use super::core::Kind;
-use super::primitive::{Definition, Fact, Premise, Selector, The};
+use super::primitive::{Definition, Fact, Selector, The};
 use super::{keyword, member};
 
 /// The record `fact`, a resolved write, is kept as inside a value.
@@ -151,7 +151,7 @@ pub fn handlers(markup: &Syntax) -> Vec<Fact> {
 /// compiles to the one write.
 ///
 /// ```clj
-/// (induce {:when #{({:the :demo.grocery/toggle :item item:1} entity/from ?invocation)}
+/// (induce {:when #{({:relation :demo.grocery/toggle :payload {:item item:1}} entity/from ?invocation)}
 ///          :assert #{(:control claim/many {:the :demo.grocery/toggle :of ?invocation
 ///                                         :is {:item item:1}})}})
 /// ```
@@ -167,7 +167,7 @@ pub fn send(handler: &Fact) -> Result<Definition, Error> {
         )));
     };
     let entity = Syntax::Variable("invocation".into());
-    let derivation = derivation(the, &handler.is, &entity);
+    let derivation = super::claim::invocation(the, &handler.is, &entity);
     if let Syntax::Constant(Value::Entity(held)) = &handler.of {
         match super::compile::derived(&derivation)? {
             Some(derived) if &derived == held => {}
@@ -185,21 +185,4 @@ pub fn send(handler: &Fact) -> Result<Definition, Error> {
         retract: Vec::new(),
         keys: Vec::new(),
     })
-}
-
-/// The derivation of the entity of a fact of the attribute `the` whose
-/// value is `is`: a record gives its members beside `:the`, another
-/// value is given as `:value` ([`super::claim::invocation`], which says
-/// what a claim's type lets a send derive from).
-pub(crate) fn derivation(the: &str, is: &Syntax, entity: &Syntax) -> Premise {
-    let mut input = vec![(Syntax::Reference("the".into()), keyword(the))];
-    match is {
-        Syntax::Map(entries) => input.extend(entries.iter().cloned()),
-        other => input.push((Syntax::Reference("value".into()), other.clone())),
-    }
-    Premise::Formula {
-        input: Syntax::Map(input),
-        name: "entity/from".into(),
-        output: entity.clone(),
-    }
 }
