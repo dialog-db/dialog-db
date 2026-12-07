@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A read sees written and deduced facts alike, and a deduced fact has a layer
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), absorbing
+[#981](https://github.com/dialog-db/dialog-db/pull/981), absorbing
 [#968](https://github.com/dialog-db/dialog-db/pull/968).
 
 A read of an attribute sees what is written under it and what rules
