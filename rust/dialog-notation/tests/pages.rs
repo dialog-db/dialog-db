@@ -26,33 +26,21 @@ const TODO: &str = include_str!("fixtures/haiku-todo.clj");
 const MILK: &str = "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo";
 const PLUMBER: &str = "id:AQdKFJwDJUsE323DZTZVhBM2cCjyrGyKwkDaUxVhD6u3";
 
-/// The forms of the todo list the notation accepts, as one document: all
-/// but the page that repeats markup (`tests/relations.rs`).
+/// The todo list as written: the notation accepts every form of it
+/// (`tests/relations.rs`).
 fn accepted() -> Result<String> {
-    let parsed = dialog_notation::parse_document(TODO);
     let mut analyzer = Analyzer::new()?;
     let checked = dialog_notation::check_forms(&mut analyzer, TODO);
-    let lines: Vec<&str> = TODO.lines().collect();
-    let mut kept = String::new();
-    for (at, _) in parsed.trees.iter().enumerate() {
-        if checked
-            .refusals()
-            .any(|diagnostic| diagnostic.path.first() == Some(&Segment::Item(at)))
-        {
-            continue;
-        }
-        let span = parsed
-            .written
-            .span(&[Segment::Item(at)])
-            .ok_or_else(|| anyhow::anyhow!("a place for form {at}"))?;
-        kept.push_str(&lines[span.start.line as usize..=span.end.line as usize].join("\n"));
-        kept.push('\n');
-    }
-    Ok(kept)
+    anyhow::ensure!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    Ok(TODO.to_string())
 }
 
-/// A notebook holding the todo list and its data: two todos on the home
-/// list, each still to do.
+/// A notebook holding the todo list as written and its data: two todos
+/// on the home list, each still to do.
 async fn todos() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(&accepted()?).await?;
@@ -287,5 +275,192 @@ fn it_refuses_a_page_handler_of_no_claim() -> Result<()> {
                                     Segment::Item(1), Segment::Value(0), Segment::Operator]),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// The list page as `:list/page` renders the home list holding `todos`,
+/// each `(todo title)`, in that order, `remaining` still to do.
+fn list_page(site: &str, name: &str, remaining: usize, todos: &[(&str, &str)]) -> String {
+    let rows: String = todos
+        .iter()
+        .map(|(todo, title)| format!(r#" [:li [:a {{:href "/todos/{todo}"}} "{title}"]]"#))
+        .collect();
+    format!(
+        r#"(list/page {site} is: [:section [:h1 "{name}"] [:p {remaining} " to do"] [:ul{rows}]])"#
+    )
+}
+
+/// The fixture's `:list/page`, as written: its `(... [:li …])` repeats
+/// the item once for each row of `:list/entry`, the premise only the
+/// repeated markup names, in the order `:list/entry` answers them, its
+/// record by its members, so by position. A todo put at a position
+/// between the others is shown between them, though its title sorts
+/// after both; one row per todo.
+#[dialog_common::test]
+async fn it_asks_the_list_page_its_rows_in_position_order() -> Result<()> {
+    let mut notebook = todos().await?;
+    notebook
+        .submit("(site:1 :site/param {:list list:home})")
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?s :list/page ?v))").await?,
+        [list_page(
+            "site:1",
+            "Home",
+            2,
+            &[(MILK, "Buy milk"), (PLUMBER, "Call the plumber")]
+        )]
+    );
+    notebook
+        .submit(r#"(:todo/create {:list list:home :title "Water the plants" :position "aa"})"#)
+        .await?;
+    let titles = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
+    let plants = titles
+        .iter()
+        .find(|row| row.contains("Water the plants"))
+        .and_then(|row| row.split_whitespace().nth(1))
+        .ok_or_else(|| anyhow::anyhow!("{titles:?}"))?
+        .to_string();
+    assert_eq!(
+        rows(&mut notebook, "(select (?s :list/page ?v))").await?,
+        [list_page(
+            "site:1",
+            "Home",
+            3,
+            &[
+                (MILK, "Buy milk"),
+                (&plants, "Water the plants"),
+                (PLUMBER, "Call the plumber")
+            ]
+        )]
+    );
+    Ok(())
+}
+
+/// A repeat with no row is omitted: the list with no todo. The fixture's
+/// own `:list/page` reads `:list/remaining`, which answers no count for a
+/// list with no item (its rows are the list's items, as the fixture
+/// writes it), so that page has no answer for it; a page of the same
+/// markup that does not read the count shows the list with no `[:li …]`.
+#[dialog_common::test]
+async fn it_omits_a_repeat_with_no_row() -> Result<()> {
+    let mut notebook = todos().await?;
+    notebook
+        .submit(
+            r#"(list:work :list/name "Work")
+               (site:2 :site/param {:list list:work})"#,
+        )
+        .await?;
+    assert!(
+        rows(&mut notebook, "(select (?s :list/page ?v))")
+            .await?
+            .is_empty()
+    );
+    // `(?list :list/entry …)` is named by the repeat alone, so none of
+    // its rows is no page: the list is shown, its list empty.
+    notebook
+        .submit(
+            r#"(query (?site :list/rows ?view)
+                 (?site :site/param {:list ?list})
+                 (?list :list/name ?name)
+                 (?list :list/entry {:todo ?todo :title ?title})
+                 (?view :html/render [:section [:h1 ?name] [:ul (... [:li ?title])]]))"#,
+        )
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?s :list/rows ?v))").await?,
+        [r#"(list/rows site:2 is: [:section [:h1 "Work"] [:ul]])"#]
+    );
+    // A repeat that no premise of its own repeats over is refused.
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(
+        &mut analyzer,
+        &format!(
+            r#"{}
+               (query (?site :list/bare ?view)
+                 (?site :site/param {{:list ?list}})
+                 (?list :list/name ?name)
+                 (?view :html/render [:section [:h1 ?name] [:ul (... [:li ?title])]]))"#,
+            accepted()?
+        ),
+    );
+    let refused: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refused.as_slice(), [refusal]
+            if matches!(&refusal.refusal, Some(Error::Refused(message))
+                if message.starts_with("(... [:li ?title]) repeats once per row"))),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// The fixture's `:todo/page`, as written: it reads `:todo/card` by two
+/// of its members. Its markup is exact, its handler the send of
+/// `:todo/complete` for the todo shown; the handler taken from it and
+/// sent completes that todo, and the page asked again shows it done.
+#[dialog_common::test]
+async fn it_asks_the_todo_page_as_written_and_completes_its_todo() -> Result<()> {
+    let mut notebook = todos().await?;
+    notebook
+        .submit(&format!(r#"(site:1 :site/param {{:todo {MILK}}})"#))
+        .await?;
+    let page = |status: &str| {
+        format!(
+            r#"(todo/page site:1 is: [:article [:h1 "Buy milk"] [:p :{status}] [:button {{:onclick {{:in :control :claim :many :the :app.todo/complete :of id:GgryNxr6cZ8rVmaX5FsdzCsKXrbsREVm2Xx8am9hXQ1Q :is {{:todo {MILK}}}}}}} "Done"]])"#
+        )
+    };
+    let found = rows(&mut notebook, "(select (?s :todo/page ?v))").await?;
+    assert_eq!(found, [page("todo")]);
+    let parsed = dialog_notation::parse(&found[0])?;
+    let [Syntax::Application(_, operand)] = parsed.as_slice() else {
+        panic!("{found:?}");
+    };
+    let markup = operand.terms.get("is").expect("the markup");
+    let [handler] = phase::handler::handlers(markup)
+        .try_into()
+        .expect("one handler");
+    let (_, said) = notebook
+        .submit(&phase::handler::send(&handler)?.form().to_string())
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(
+        rows(&mut notebook, "(select (?s :todo/page ?v))").await?,
+        [page("done")]
+    );
+    Ok(())
+}
+
+/// An element that uses an optional variable with no value is left out
+/// (`design/relations/haiku/guide.md`, "Pages"): the card of a todo with
+/// a due date gives `[:p "Due " …]`, and the card of one with none gives
+/// the page without it, read from `:todo/card` by `(option ?due)` and
+/// from the stored relation as the guide's own page reads it.
+#[dialog_common::test]
+async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Result<()> {
+    let mut notebook = todos().await?;
+    notebook
+        .submit(&format!(
+            r#"({MILK} :todo/due "monday")
+               (site:1 :site/param {{:todo {MILK}}})
+               (site:2 :site/param {{:todo {PLUMBER}}})
+               (query (?site :todo/due-page ?view)
+                 (?site :site/param {{:todo ?todo}})
+                 (?todo :todo/card {{:title ?title :due (option ?due)}})
+                 (?view :html/render [:article [:h1 ?title] [:p "Due " ?due]]))
+               (query (?site :todo/stored-due-page ?view)
+                 (?site :site/param {{:todo ?todo}})
+                 (?todo :todo/title ?title :todo/due (option ?due))
+                 (?view :html/render [:article [:h1 ?title] [:p "Due " ?due]]))"#
+        ))
+        .await?;
+    for page in ["todo/due-page", "todo/stored-due-page"] {
+        assert_eq!(
+            rows(&mut notebook, &format!("(select (?s :{page} ?v))")).await?,
+            [
+                format!(r#"({page} site:1 is: [:article [:h1 "Buy milk"] [:p "Due " "monday"]])"#),
+                format!(r#"({page} site:2 is: [:article [:h1 "Call the plumber"]])"#),
+            ]
+        );
+    }
     Ok(())
 }

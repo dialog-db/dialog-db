@@ -343,6 +343,139 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
     Ok(())
 }
 
+/// Claims a view of the grocery list may conclude into, and a note an
+/// item may have.
+const MORE: &str = r#"(claim (entity :grocery/note text) {:the :demo.grocery/note :cardinality :one})
+(claim (entity :grocery/card {:html any}) {:the :demo.grocery/card :cardinality :many})
+(claim (entity :grocery/listing {:html any}) {:the :demo.grocery/listing :cardinality :many})"#;
+
+/// `text`'s one form expanded, then resolved through the grocery list's
+/// claims and `MORE`'s.
+fn phases(text: &str) -> Result<(Syntax, Syntax)> {
+    let core = phase::expand(&one(text))
+        .map_err(|(_, error)| error)?
+        .expect("a core form");
+    let resolved = phase::resolve(&core, &relations(&format!("{GROCERY}\n{MORE}"))?)
+        .map_err(|(_, error)| error)?;
+    Ok((core.form(), resolved.primitive.form()))
+}
+
+/// A view whose markup repeats, `(... X)`: it expands and resolves with
+/// the repeat kept where it is written, a handler in it resolved where it
+/// stands. A view is a rule that derives, and repeating markup once per
+/// match is a fold over the matches, which Dialog-DB refuses in a rule
+/// that derives (`TypeError::ReduceInOpenRule`,
+/// `rust/dialog-query/src/rule.rs:199`): the written view and its
+/// primitive form given as text are refused alike, `Unsupported`, where
+/// they are compiled. A page, a query, repeats markup
+/// (`tests/pages.rs`).
+#[dialog_common::test]
+fn it_expands_and_resolves_a_view_that_repeats_and_refuses_to_store_it() -> Result<()> {
+    let view = r#"(view (?item :grocery/listing {:html ?view})
+                   (?item :grocery/name ?name)
+                   (?view = [:ul (... [:li [:button {:onclick (:grocery/toggle {:item ?item})}]
+                                           ?name])]))"#;
+    let (expanded, resolved) = phases(view)?;
+    assert_eq!(
+        expanded,
+        core_form(
+            r#"(deduce
+                 {:when   #{(?item :grocery/name ?name)
+                            (?view = [:ul (... [:li [:button {:onclick (:grocery/toggle {:item ?item})}]
+                                                    ?name])])}
+                  :assert #{(?item :grocery/listing {:html ?view})}
+                  :name   :grocery/listing})"#
+        )
+    );
+    let primitive = r#"(deduce
+         {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                    (?view = [:ul (... [:li [:button {:onclick (:control claim/many
+                                                                 {:the :demo.grocery/toggle
+                                                                  :of ?invocation
+                                                                  :is {:item ?item}})}]
+                                            ?name])])
+                    ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
+          :assert #{(_ claim/many {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
+    assert_eq!(
+        resolved,
+        core_form(&primitive.replace("}})}})", "}})}\n :name :grocery/listing})"))
+    );
+    for text in [view, primitive] {
+        let refused = refusals(&format!("{MORE}\n{text}"))?;
+        assert!(
+            matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
+                if message.starts_with("(... [:li") && message.contains("ReduceInOpenRule")),
+            "{text}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A view with an element that uses an optional variable, `[:small
+/// ?note]`: it expands and resolves as written, and the written view and
+/// its primitive form given as text compile to one rule. Stored, the
+/// element is not left out where the variable has no value: Dialog-DB
+/// builds a list of what its items are, and an item holding a variable
+/// with no value makes no list (`Pattern::build`,
+/// `rust/dialog-query/src/pattern.rs:419`; only a record's member is left
+/// out where it is absent), so the item with no note has no card at all.
+/// A page, a query, leaves the element out (`tests/pages.rs`).
+#[dialog_common::test]
+async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()> {
+    let view = r#"(view (?item :grocery/card {:html ?view})
+                   (?item :grocery/name ?name :grocery/note (option ?note))
+                   (?view = [:li ?name [:small ?note]]))"#;
+    let (expanded, resolved) = phases(view)?;
+    assert_eq!(
+        expanded,
+        core_form(
+            r#"(deduce
+                 {:when   #{(?item :grocery/name ?name)
+                            (?item :grocery/note (option ?note))
+                            (?view = [:li ?name [:small ?note]])}
+                  :assert #{(?item :grocery/card {:html ?view})}
+                  :name   :grocery/card})"#
+        )
+    );
+    let primitive = r#"(deduce
+         {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                    (_ claim/one {:the :demo.grocery/note :of ?item :is (option (text ?note))})
+                    (?view = [:li ?name [:small ?note]])}
+          :assert #{(_ claim/many {:the :demo.grocery/card :of ?item :is {:html ?view}})}})"#;
+    assert_eq!(
+        resolved,
+        core_form(&primitive.replace("}})}})", "}})}\n :name :grocery/card})"))
+    );
+    let claims: String = phase::read(&format!("{GROCERY}\n{MORE}"))?
+        .iter()
+        .filter(|form| form.applies() == Some("claim"))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let written = rules(&claims, view)?;
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert_eq!(rules(&claims, primitive)?, written);
+
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!("{GROCERY}\n{MORE}\n{view}"))
+        .await?;
+    notebook
+        .submit(
+            r#"(item:1 :grocery/name "milk" :grocery/note "oat")
+               (item:2 :grocery/name "eggs")"#,
+        )
+        .await?;
+    assert_eq!(
+        notebook
+            .submit("(select (?i :grocery/card {:html ?h}))")
+            .await?
+            .0,
+        [r#"(demo.grocery item:1 card: {:html [:li "milk" [:small "oat"]]})"#]
+    );
+    Ok(())
+}
+
 /// A handler is a send like any other: one of a relation no claim
 /// declares, and one under a subject the command derives, are refused at
 /// the handler as written; a view of a short name no claim declares is

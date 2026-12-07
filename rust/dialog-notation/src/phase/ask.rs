@@ -98,6 +98,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
                 premises = counting(premises, &head, &count, &counted)
                     .map_err(|error| (at.clone(), error))?;
             }
+            premises = repeats(premises, &head).map_err(|error| (Path::new(), error))?;
             premises.extend(answer);
             let mut items = vec![head];
             items.extend(premises);
@@ -303,6 +304,191 @@ fn counting(
         ],
     ));
     Ok(kept)
+}
+
+/// `premises`, a query's premises as the analyzer's query machinery reads
+/// them, with each repeat in its markup, `(... X)`, said as that
+/// machinery repeats: `X` is built once for each row the premises that
+/// only it names match, beside the rest (`design/relations/haiku/
+/// guide.md`, "Pages": "`(... X)` repeats `X` once per row the premises
+/// match; with none it is omitted"). Those premises are taken out of the
+/// query's and given to the repeat, `(... X READ)`, `READ` one of them
+/// or `(and READ…)`; the rest of the markup is built once.
+///
+/// ```clj
+/// (?list :list/entry {:todo ?todo :title ?title})
+/// (?view :html/render [:ul (... [:li ?title])])
+/// ; is asked as
+/// (is ?view [:ul (... [:li ?title] (list/entry ?list is: {:todo ?todo :title ?title ... _}))])
+/// ```
+fn repeats(premises: Vec<Syntax>, head: &Syntax) -> Result<Vec<Syntax>, Error> {
+    /// Premises, each with its place among them.
+    type Numbered = Vec<(usize, Syntax)>;
+    let names = |tree: &Syntax| {
+        let mut names = Vec::new();
+        tree.variables(&mut names);
+        names
+    };
+    let mut premises = premises;
+    let mut at = 0;
+    while at < premises.len() {
+        let premise = premises[at].clone();
+        let Some([view, markup]) = (premise.applies() == Some("is"))
+            .then(|| premise.operand().map(|operand| operand.items.as_slice()))
+            .flatten()
+            .and_then(|items| <&[Syntax; 2]>::try_from(items).ok())
+        else {
+            at += 1;
+            continue;
+        };
+        let mut found = Vec::new();
+        repeated_in(markup, &mut found)?;
+        if found.is_empty() {
+            at += 1;
+            continue;
+        }
+        // What the markup names outside its repeats, the head and the
+        // variable it binds are given by the query's own rows.
+        let mut outside = names(head);
+        outside.extend(names(view));
+        outside.extend(names(&without_repeats(markup)));
+        let mut rewritten = markup.clone();
+        for repeated in found {
+            let own: Vec<String> = names(&repeated)
+                .into_iter()
+                .filter(|name| !outside.contains(name))
+                .collect();
+            let (reads, kept): (Numbered, Numbered) = premises
+                .iter()
+                .cloned()
+                .enumerate()
+                .filter(|(index, _)| *index != at)
+                .partition(|(_, premise)| names(premise).iter().any(|name| own.contains(name)));
+            if reads.is_empty() {
+                return Err(Error::Refused(format!(
+                    "(... {repeated}) repeats once per row, and no premise but the markup's names \
+                     what it holds"
+                )));
+            }
+            let reads: Vec<Syntax> = reads.into_iter().map(|(_, read)| read).collect();
+            let read = match reads.as_slice() {
+                [one] => one.clone(),
+                _ => apply(crate::expand::query::AND, reads),
+            };
+            rewritten = replace_repeat(&rewritten, &repeated, &read);
+            let position = kept.iter().filter(|(index, _)| *index < at).count();
+            let mut rest: Vec<Syntax> = kept.into_iter().map(|(_, premise)| premise).collect();
+            rest.insert(position, premise.clone());
+            premises = rest;
+            at = position;
+        }
+        premises[at] = apply("is", vec![view.clone(), rewritten]);
+        at += 1;
+    }
+    Ok(premises)
+}
+
+/// Each `X` of a repeat `(... X)` in `markup`; a repeat inside another is
+/// a later step.
+fn repeated_in(markup: &Syntax, found: &mut Vec<Syntax>) -> Result<(), Error> {
+    match markup {
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) =>
+        {
+            let [repeated] = operand.items.as_slice() else {
+                return Err(Error::Refused(format!(
+                    "{markup}: a repeat holds the markup it repeats, `(... [:li ?title])`"
+                )));
+            };
+            let mut inner = Vec::new();
+            repeated_in(repeated, &mut inner)?;
+            if !inner.is_empty() {
+                return Err(Error::Unsupported(format!(
+                    "{markup} repeats markup that repeats: a repeat inside another is a later \
+                     step"
+                )));
+            }
+            found.push(repeated.clone());
+            Ok(())
+        }
+        Syntax::Application(_, operand) => {
+            for item in &operand.items {
+                repeated_in(item, found)?;
+            }
+            Ok(())
+        }
+        Syntax::Tuple(items) => items.iter().try_for_each(|item| repeated_in(item, found)),
+        Syntax::Map(entries) => entries
+            .iter()
+            .try_for_each(|(_, value)| repeated_in(value, found)),
+        _ => Ok(()),
+    }
+}
+
+/// `markup` with each repeat in it taken out.
+fn without_repeats(markup: &Syntax) -> Syntax {
+    match markup {
+        Syntax::Application(operator, _) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
+            Syntax::Blank
+        }
+        Syntax::Application(operator, operand) => Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: operand.items.iter().map(without_repeats).collect(),
+                terms: operand.terms.clone(),
+            },
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(without_repeats).collect()),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), without_repeats(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// `markup` with the repeat of `repeated` given what it repeats over,
+/// `(... X READ)`.
+fn replace_repeat(markup: &Syntax, repeated: &Syntax, read: &Syntax) -> Syntax {
+    match markup {
+        Syntax::Application(operator, operand)
+            if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
+                && operand.items.as_slice() == std::slice::from_ref(repeated) =>
+        {
+            Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items: vec![repeated.clone(), read.clone()],
+                    terms: Default::default(),
+                },
+            )
+        }
+        Syntax::Application(operator, operand) => Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(|item| replace_repeat(item, repeated, read))
+                    .collect(),
+                terms: operand.terms.clone(),
+            },
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(
+            items
+                .iter()
+                .map(|item| replace_repeat(item, repeated, read))
+                .collect(),
+        ),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), replace_repeat(value, repeated, read)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// `tree` with every variable but those of `kept` written `_`.

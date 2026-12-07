@@ -357,16 +357,35 @@ fn within(
     sent: &mut Vec<Sent>,
 ) -> Result<Syntax, Refusal> {
     let place = |at: usize| Syntax::Constant(Value::UnsignedInt((at as u64).into()));
-    if let Syntax::Application(operator, _) = value
+    // A repeat, `(... X)`, holds markup as an element does: a handler in
+    // `X` is resolved where it stands. What repeats it is the asking's
+    // (`super::ask`) or, in a rule, refused where it is compiled.
+    if let Syntax::Application(operator, operand) = value
         && matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
+        && operand.terms.is_empty()
     {
-        return Err((
-            member.written(&at),
-            Error::Unsupported(format!(
-                "{value} repeats its markup once per row the premises match: markup is one \
-                 value a rule or a query builds of one match, and a list of them in an order \
-                 the markup states needs a query that collects markup, which is not built"
-            )),
+        let items = operand
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                within(
+                    item,
+                    member,
+                    super::joined(&at, [Segment::Item(index)]),
+                    [inside.clone(), vec![place(index)]].concat(),
+                    relations,
+                    fresh,
+                    sent,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        return Ok(Syntax::Application(
+            operator.clone(),
+            crate::syntax::Parameters {
+                items,
+                terms: Default::default(),
+            },
         ));
     }
     Ok(match value {

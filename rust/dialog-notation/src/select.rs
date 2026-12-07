@@ -68,6 +68,16 @@ pub const PART: &str = "part";
 /// The one function of a collection there is yet.
 pub const COUNT: &str = "count";
 
+/// What a query's analyzed tree collects a repeat with, `(repeat ?x
+/// ITEM SOURCE)`, and what a shape splices it in with, `(... ?x)`: markup
+/// written `(... X)` repeats `X` once per row (`design/relations/haiku/
+/// guide.md`, "Pages").
+pub const REPEAT: &str = "repeat";
+
+/// The text of each part in turn, `(str "/todos/" ?todo)`: a function a
+/// shape may apply, which markup builds an address with.
+pub const STR: &str = "str";
+
 /// What collects the whole of a field.
 pub const COLLECT: &str = "collect";
 
@@ -187,6 +197,10 @@ struct Collect {
     source: Source,
     /// The fold Dialog-DB gives the whole by, where it gives it.
     folded: Option<Lowered>,
+    /// Whether the whole is a repeat, `(... X)` in markup: a list of the
+    /// item built once per row the source matches, in the order it
+    /// answers them, rather than the set of the distinct items.
+    repeat: bool,
 }
 
 /// A read that collects, as Dialog-DB folds it.
@@ -475,7 +489,10 @@ impl Selection {
                         defined.required = Some(selection.rows(columns, rules)?);
                     }
                     (Some("call"), [call]) => defined.calls.push(call.clone()),
-                    (Some("collect"), [Syntax::Variable(target), item, source]) => {
+                    (
+                        Some(word @ ("collect" | REPEAT)),
+                        [Syntax::Variable(target), item, source],
+                    ) => {
                         let source = match (source.applies(), items(source)) {
                             (Some("rows"), [columns, rules @ ..]) => {
                                 Source::Rows(selection.rows(columns, rules)?)
@@ -488,6 +505,7 @@ impl Selection {
                             item: item.clone(),
                             source,
                             folded: None,
+                            repeat: word == REPEAT,
                         });
                     }
                     (Some("is"), [Syntax::Variable(target), shape]) => {
@@ -531,6 +549,11 @@ impl Selection {
         let Source::Rows(rows) = &collect.source else {
             return None;
         };
+        // A repeat keeps every row in order, which a fold to the
+        // distinct values does not.
+        if collect.repeat {
+            return None;
+        }
         let (groups, inputs) = (self.one(required)?, self.one(rows)?);
         let mut wanted = Vec::new();
         collect.item.variables(&mut wanted);
@@ -863,9 +886,20 @@ impl Evaluation<'_> {
                 row.insert(collect.target.clone(), whole);
             }
         }
+        // The variables only a field that may be missing binds: a row
+        // may have them absent.
+        let mut optional: BTreeSet<String> = defined
+            .required
+            .iter()
+            .flat_map(|rows| rows.optional.iter().cloned())
+            .collect();
+        for call in &defined.calls {
+            optional.extend(self.selection.absent_in(call));
+            optional.extend(options_in(call));
+        }
         for (target, shape) in &defined.shapes {
             for row in &mut rows {
-                let built = build(shape, row)?;
+                let built = build(shape, row, &optional)?;
                 row.insert(target.clone(), built);
             }
         }
@@ -876,7 +910,21 @@ impl Evaluation<'_> {
                 kept.push(row);
             }
         }
-        self.done.insert(key, kept);
+        // The answers in the order of their values, the order a select
+        // reports them in: a repeat over a call lists its rows so.
+        let head = &defined.head;
+        let mut keyed: Vec<(String, Row)> = kept
+            .into_iter()
+            .map(|row| {
+                let answer = fill(head, &row, &optional)
+                    .map(|answer| answer.to_string())
+                    .unwrap_or_default();
+                (answer, row)
+            })
+            .collect();
+        keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
+        self.done
+            .insert(key, keyed.into_iter().map(|(_, row)| row).collect());
         Ok(())
     }
 
@@ -1107,6 +1155,29 @@ impl Evaluation<'_> {
             Source::Rows(rows) => rows.optional.clone(),
             Source::Call(call) => self.selection.absent_in(call),
         };
+        if collect.repeat {
+            // The rows of a read in the order of their values, column by
+            // column; a call's in the order of its answers.
+            let mut matched = matched;
+            if let Source::Rows(rows) = &collect.source {
+                matched.sort_by_key(|found| {
+                    rows.columns
+                        .iter()
+                        .map(|column| {
+                            found
+                                .get(column)
+                                .map(ToString::to_string)
+                                .unwrap_or_default()
+                        })
+                        .collect::<Vec<_>>()
+                });
+            }
+            let items = matched
+                .iter()
+                .map(|found| build(&collect.item, found, &absent))
+                .collect::<Result<Vec<_>, Error>>()?;
+            return Ok(Syntax::Tuple(items));
+        }
         let mut entries: Vec<(Syntax, Syntax)> = Vec::new();
         for found in &matched {
             let entry = match &collect.item {
@@ -1193,15 +1264,33 @@ fn unify(pattern: &Syntax, value: &Syntax, row: &mut Row) -> bool {
             // members than its answer has. What follows `...` takes the
             // members not named, as a record.
             if let Some(at) = patterns.iter().position(|(key, _)| rest(key)) {
-                let named: Vec<(Syntax, Syntax)> = patterns
+                // A member named `(option ?x)` may be missing: where the
+                // record holds it, `?x` is its value, and where it does
+                // not, `?x` is left with none.
+                let mut named: Vec<(Syntax, Syntax)> = Vec::new();
+                for (index, (key, wanted)) in patterns.iter().enumerate() {
+                    if index == at {
+                        continue;
+                    }
+                    match crate::phase::option(wanted) {
+                        Some(inner) => {
+                            if entries.iter().any(|(given, _)| given == key) {
+                                named.push((key.clone(), inner.clone()));
+                            }
+                        }
+                        None => named.push((key.clone(), wanted.clone())),
+                    }
+                }
+                let optional: Vec<&Syntax> = patterns
                     .iter()
-                    .enumerate()
-                    .filter(|(index, _)| *index != at)
-                    .map(|(_, entry)| entry.clone())
+                    .filter(|(_, wanted)| crate::phase::option(wanted).is_some())
+                    .map(|(key, _)| key)
                     .collect();
                 let others: Vec<(Syntax, Syntax)> = entries
                     .iter()
-                    .filter(|(given, _)| !named.iter().any(|(key, _)| key == given))
+                    .filter(|(given, _)| {
+                        !named.iter().any(|(key, _)| key == given) && !optional.contains(&given)
+                    })
                     .cloned()
                     .collect();
                 let held: Vec<(Syntax, Syntax)> = entries
@@ -1239,6 +1328,29 @@ fn unify(pattern: &Syntax, value: &Syntax, row: &mut Row) -> bool {
         },
         literal => literal == value,
     }
+}
+
+/// The variables `tree` reads as members that may be missing, `(option
+/// ?x)`.
+fn options_in(tree: &Syntax) -> Vec<String> {
+    let mut found = Vec::new();
+    fn walk(tree: &Syntax, found: &mut Vec<String>) {
+        if let Some(Syntax::Variable(name)) = crate::phase::option(tree) {
+            found.push(name.clone());
+            return;
+        }
+        match tree {
+            Syntax::Application(_, operand) => {
+                operand.items.iter().for_each(|item| walk(item, found));
+                operand.terms.values().for_each(|term| walk(term, found));
+            }
+            Syntax::Map(entries) => entries.iter().for_each(|(_, value)| walk(value, found)),
+            Syntax::Tuple(items) => items.iter().for_each(|item| walk(item, found)),
+            _ => {}
+        }
+    }
+    walk(tree, &mut found);
+    found
 }
 
 /// Whether `key` is `...`, what takes the members of a record not named.
@@ -1296,8 +1408,18 @@ fn fill(tree: &Syntax, row: &Row, absent: &BTreeSet<String>) -> Result<Syntax, E
 }
 
 /// What `(is ?x shape)` binds `?x` to in `row`: a record, a function of
-/// what was collected, or a term.
-fn build(shape: &Syntax, row: &Row) -> Result<Syntax, Error> {
+/// what was collected, or a term. `optional` holds the variables only a
+/// field that may be missing binds, which `row` may have absent.
+///
+/// Markup is built so too (`design/relations/haiku/guide.md`, "Pages"):
+///
+/// - an element, a list whose first item is a keyword, that uses an
+///   optional variable with no value is left out of what holds it;
+/// - `(... ?x)`, where a repeat was collected, puts each item of it in
+///   place, so `[:ul (... ?rows)]` holds one `[:li …]` per row, and none
+///   where nothing matched.
+fn build(shape: &Syntax, row: &Row, optional: &BTreeSet<String>) -> Result<Syntax, Error> {
+    let build = |shape: &Syntax| build(shape, row, optional);
     Ok(match shape {
         Syntax::Variable(name) => row
             .get(name)
@@ -1312,21 +1434,61 @@ fn build(shape: &Syntax, row: &Row) -> Result<Syntax, Error> {
                 .filter(|(_, value)| {
                     !matches!(value, Syntax::Variable(name) if !row.contains_key(name))
                 })
-                .map(|(key, value)| Ok((build(key, row)?, build(value, row)?)))
+                .map(|(key, value)| Ok((build(key)?, build(value)?)))
                 .collect::<Result<_, Error>>()?,
         ),
-        Syntax::Tuple(items) => Syntax::Tuple(
-            items
-                .iter()
-                .map(|item| build(item, row))
-                .collect::<Result<_, Error>>()?,
-        ),
+        Syntax::Tuple(items) => {
+            let mut built = Vec::new();
+            for item in items {
+                if let Some(Syntax::Variable(whole)) = spliced(item) {
+                    match row.get(whole) {
+                        Some(Syntax::Tuple(each)) => built.extend(each.iter().cloned()),
+                        Some(other) => {
+                            return Err(Error::Refused(format!(
+                                "{item} repeats ?{whole}, which is {other} and no list of rows"
+                            )));
+                        }
+                        None => {
+                            return Err(Error::Refused(format!(
+                                "{item} repeats ?{whole}, which nothing collected"
+                            )));
+                        }
+                    }
+                    continue;
+                }
+                if element(item) && absent_in(item, row, optional) {
+                    continue;
+                }
+                built.push(build(item)?);
+            }
+            Syntax::Tuple(built)
+        }
+        Syntax::Application(..) if shape.applies() == Some(STR) => {
+            let mut text = String::new();
+            for part in items(shape) {
+                match build(part)? {
+                    Syntax::Constant(Value::String(part)) => text.push_str(&part),
+                    Syntax::Constant(Value::Entity(entity)) => text.push_str(entity.as_str()),
+                    Syntax::Constant(part @ (Value::UnsignedInt(_)
+                    | Value::SignedInt(_)
+                    | Value::Float(_)
+                    | Value::Boolean(_))) => text.push_str(&Syntax::Constant(part).to_string()),
+                    other => {
+                        return Err(Error::Refused(format!(
+                            "{shape}: {other} is no text, entity, number or boolean, which is \
+                             what `str` puts in text"
+                        )));
+                    }
+                }
+            }
+            Syntax::Constant(Value::String(text))
+        }
         Syntax::Application(..) if shape.applies() == Some(COUNT) => match items(shape) {
             // The whole of a read Dialog-DB folded, which counted it.
             [Syntax::Variable(whole)] if row.contains_key(&counted(whole)) => {
                 row[&counted(whole)].clone()
             }
-            [whole] => match build(whole, row)? {
+            [whole] => match build(whole)? {
                 built if entries_of(&built).is_some() => Syntax::Constant(Value::UnsignedInt(
                     (entries_of(&built).map_or(0, <[_]>::len) as u64).into(),
                 )),
@@ -1350,6 +1512,38 @@ fn build(shape: &Syntax, row: &Row) -> Result<Syntax, Error> {
         Syntax::Application(..) => return Err(unknown_function(shape)),
         other => other.clone(),
     })
+}
+
+/// The variable `(... ?x)` splices in, where `item` is that.
+fn spliced(item: &Syntax) -> Option<&Syntax> {
+    match item {
+        Syntax::Application(operator, operand)
+            if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
+                && operand.terms.is_empty() =>
+        {
+            match operand.items.as_slice() {
+                [whole @ Syntax::Variable(_)] => Some(whole),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `item` is an element of markup: a list whose first item is a
+/// keyword, its tag, `[:p "Due " ?due]`.
+fn element(item: &Syntax) -> bool {
+    matches!(item, Syntax::Tuple(items) if items.first().is_some_and(|tag| tag.as_label().is_some()))
+}
+
+/// Whether `tree` uses a variable of `optional` that `row` has no value
+/// for.
+fn absent_in(tree: &Syntax, row: &Row, optional: &BTreeSet<String>) -> bool {
+    let mut names = Vec::new();
+    tree.variables(&mut names);
+    names
+        .iter()
+        .any(|name| optional.contains(name) && !row.contains_key(name))
 }
 
 /// What a function of a collection other than `count` is refused with.

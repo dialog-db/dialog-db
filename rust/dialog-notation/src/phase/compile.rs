@@ -53,6 +53,20 @@ pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
         _ => None,
     };
     let name = definition.key("name").cloned();
+    if let Some(repeat) = definition
+        .when
+        .iter()
+        .map(Premise::form)
+        .chain(definition.assert.iter().map(Fact::form))
+        .find_map(|form| repeated(&form))
+    {
+        return Err(Error::Unsupported(format!(
+            "{repeat} repeats markup once per row its premises match, in a rule: a list made of \
+             every match is a fold, and Dialog-DB refuses a fold in a rule that derives \
+             (`TypeError::ReduceInOpenRule`, rust/dialog-query/src/rule.rs:199), since what it \
+             concludes is read by rules still deriving. A page, a query, repeats markup"
+        )));
+    }
     let steps = rules(&built(&sent(definition)?)?, description.as_deref())?;
     Ok(Compiled {
         steps,
@@ -165,6 +179,23 @@ fn built(definition: &Definition) -> Result<Definition, Error> {
     }
     built.when = kept;
     Ok(built)
+}
+
+/// The first repeat `(... X)` in `tree`.
+fn repeated(tree: &Syntax) -> Option<Syntax> {
+    match tree {
+        Syntax::Application(operator, _) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
+            Some(tree.clone())
+        }
+        Syntax::Application(operator, operand) => repeated(operator)
+            .or_else(|| operand.items.iter().find_map(repeated))
+            .or_else(|| operand.terms.values().find_map(repeated)),
+        Syntax::Tuple(items) => items.iter().find_map(repeated),
+        Syntax::Map(entries) => entries
+            .iter()
+            .find_map(|(key, value)| repeated(key).or_else(|| repeated(value))),
+        _ => None,
+    }
 }
 
 /// The entity the derivation `premise` gives, where it derives from

@@ -69,6 +69,9 @@ struct Collecting {
     place: Place,
     /// Whether it calls a query.
     call: bool,
+    /// Whether it is a repeat, `(... ITEM READ)`: every row in order,
+    /// not the set of the distinct items.
+    repeat: bool,
 }
 
 /// A query's body, sorted.
@@ -587,6 +590,7 @@ impl Expander {
                 condition: condition.clone(),
                 place: place.clone(),
                 call,
+                repeat: false,
             }),
             _ => {
                 return Err(Error::Refused(format!(
@@ -604,6 +608,9 @@ impl Expander {
     /// scope is on the page: a variable bound outside it correlates, one
     /// first bound in it is its own (checked in `safe`).
     fn within(&mut self, shape: &Syntax, body: &mut Body) -> Result<Syntax, Error> {
+        if let Some(repeated) = self.repeated(shape, body)? {
+            return Ok(repeated);
+        }
         if shape.applies() == Some(DISTINCT) {
             let operand = shape.operand().cloned().unwrap_or_default();
             match operand.items.as_slice() {
@@ -660,6 +667,7 @@ impl Expander {
                         condition: read.clone(),
                         place: Place::Within(item.clone()),
                         call: false,
+                        repeat: false,
                     });
                     return Ok(Syntax::Variable(target));
                 }
@@ -703,6 +711,71 @@ impl Expander {
             ),
             other => other.clone(),
         })
+    }
+
+    /// `shape`, where it is a repeat, `(... ITEM READ)`, put in by `(...
+    /// ?x)`, `?x` the list of ITEM built once for each row READ matches
+    /// beside the rest of the query, in the order READ answers them, and
+    /// READ kept as a collect of `body`; `None` for anything else. READ
+    /// is one read, `(and READ…)` of several, or one call of a query,
+    /// whose rows are its answers: what the phases make of `(... X)` in
+    /// markup, X repeated once per row the premises it alone names
+    /// match (`phase/ask.rs`).
+    fn repeated(&mut self, shape: &Syntax, body: &mut Body) -> Result<Option<Syntax>, Error> {
+        let Syntax::Application(operator, operand) = shape else {
+            return Ok(None);
+        };
+        if !matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) {
+            return Ok(None);
+        }
+        let [item, read] = operand.items.as_slice() else {
+            return Ok(None);
+        };
+        let reads = match read.applies() {
+            Some(AND) => items(read).to_vec(),
+            _ => vec![read.clone()],
+        };
+        let call = match reads.as_slice() {
+            [one] => one
+                .applies()
+                .is_some_and(|name| self.queries.contains_key(name)),
+            _ => false,
+        };
+        for each in &reads {
+            let Some(called) = each.applies() else {
+                return Err(Error::Refused(format!(
+                    "{shape}: what a repeat repeats over is reads or one query"
+                )));
+            };
+            if !call && (each.is_formula() || matches!(called, "is" | "view" | "unless" | AND)) {
+                return Err(Error::Unsupported(format!(
+                    "{shape} repeats over {each}: a repeat is collected over the rows of reads, \
+                     `(and READ…)`, or of one query; a formula or a query beside them, among \
+                     the premises only the repeated markup names, is a later step"
+                )));
+            }
+            if !call && self.queries.contains_key(called) {
+                return Err(Error::Unsupported(format!(
+                    "{shape} repeats over the query {called} beside other premises: a repeat is \
+                     collected over the rows of one query, or of reads"
+                )));
+            }
+        }
+        let target = format!("[repeat-{}]", body.collects.len());
+        body.collects.push(Collecting {
+            target: target.clone(),
+            condition: read.clone(),
+            place: Place::Within(item.clone()),
+            call,
+            repeat: true,
+        });
+        Ok(Some(Syntax::Application(
+            operator.clone(),
+            Parameters {
+                items: vec![Syntax::Variable(target)],
+                terms: Default::default(),
+            },
+        )))
     }
 
     /// The safety of a query: what every answer is bound by.
@@ -1102,6 +1175,23 @@ impl Expander {
         for (index, collect) in body.collects.iter().enumerate() {
             // A read distinct collects from in a shape: its rows, grouped
             // by what it shares with the rest, each giving the item.
+            let word = match collect.repeat {
+                true => crate::select::REPEAT,
+                false => COLLECT,
+            };
+            // A repeat over a query: its rows are the call's answers,
+            // each extending the row it is collected for.
+            if let (Place::Within(item), true) = (&collect.place, collect.call) {
+                parts.push(apply(
+                    word,
+                    vec![
+                        Syntax::Variable(collect.target.clone()),
+                        item.clone(),
+                        apply("call", vec![collect.condition.clone()]),
+                    ],
+                ));
+                continue;
+            }
             if let Place::Within(item) = &collect.place {
                 let mut read = Vec::new();
                 collect.condition.variables(&mut read);
@@ -1130,7 +1220,7 @@ impl Expander {
                 )];
                 rows.extend(rules);
                 parts.push(apply(
-                    COLLECT,
+                    word,
                     vec![
                         Syntax::Variable(collect.target.clone()),
                         item.clone(),
@@ -1511,11 +1601,15 @@ fn built(tree: &Syntax) -> BTreeSet<String> {
     built
 }
 
-/// Refuse a function of what was collected other than `count`.
+/// Refuse a function of what was collected other than `count`, of text
+/// other than `str`, and a repeat other than `(... ?x)` where one was
+/// collected.
 fn functions(shape: &Syntax) -> Result<(), Error> {
     match shape {
-        Syntax::Application(_, operand) => {
-            if shape.applies() != Some(COUNT) {
+        Syntax::Application(operator, operand) => {
+            let repeat = matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
+                && matches!(operand.items.as_slice(), [Syntax::Variable(_)]);
+            if !repeat && !matches!(shape.applies(), Some(COUNT | crate::select::STR)) {
                 return Err(unknown_function(shape));
             }
             operand.items.iter().try_for_each(functions)

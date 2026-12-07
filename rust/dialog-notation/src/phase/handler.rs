@@ -120,6 +120,19 @@ pub fn encoded(value: &Syntax) -> Result<Syntax, Error> {
                 })
                 .collect::<Result<_, Error>>()?,
         ),
+        // What markup applies, a repeat `(... X)` or `(str …)`, holds
+        // markup and values in its parts.
+        Syntax::Application(operator, operand) => Syntax::Application(
+            operator.clone(),
+            crate::syntax::Parameters {
+                items: operand
+                    .items
+                    .iter()
+                    .map(encoded)
+                    .collect::<Result<_, _>>()?,
+                terms: operand.terms.clone(),
+            },
+        ),
         other => other.clone(),
     })
 }

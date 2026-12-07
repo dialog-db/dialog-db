@@ -262,11 +262,10 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
 }
 
 /// What became of each top-level form of `design/relations/haiku/todo.clj`
-/// as this step reads it: accepted, or refused and by which error. The
-/// table is what the next step widens. 24 of 25 (20 of 23 before the
-/// views): the standard library declares `:site/param` and
-/// `:html/render`, a count in a query is asked, and the one form refused
-/// is the page that repeats markup once per row, `(... X)`.
+/// as this step reads it: accepted, or refused and by which error. 25 of
+/// 25 (24 of 25 before the pages): the page that repeats markup once per
+/// row, `(... X)`, is accepted and asked (`tests/pages.rs`), as are
+/// `:todo/card` and `:todo/page`, which reads it.
 #[dialog_common::test]
 fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
     let text = include_str!("fixtures/haiku-todo.clj");
@@ -310,43 +309,37 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
     assert_eq!(
         table,
         [
-            (9, "accepted"),      // claim :command/status
-            (13, "accepted"),     // claim :route/path
-            (17, "accepted"),     // claim :site/param {keyword any}
-            (22, "accepted"),     // claim :html/render
-            (29, "accepted"),     // claim :todo/title
-            (33, "accepted"),     // claim :todo/status
-            (37, "accepted"),     // claim :todo/due
-            (41, "accepted"),     // claim :todo/tag
-            (46, "accepted"),     // claim :list/item {text entity}
-            (50, "accepted"),     // claim :list/name
-            (58, "accepted"),     // query :todo/card (asking it is refused, tests/pages.rs)
-            (65, "accepted"),     // query :todo/open
-            (69, "accepted"),     // query :list/entry
-            (74, "accepted"),     // query :list/remaining: (?count count ?todo)
-            (90, "accepted"),     // claim :todo/create, its subject derived
-            (97, "accepted"),     // assert* :todo/add, under the invocation
-            (106, "accepted"),    // claim :todo/complete
-            (110, "accepted"),    // assert :todo/mark-done, the invocation left out
-            (116, "accepted"),    // claim :todo/rename
-            (120, "accepted"),    // assert* :todo/retitle
-            (130, "unsupported"), // query :list/page: (... X) repeats markup
-            (143, "accepted"),    // query :todo/page (asking it is refused, as :todo/card)
-            (156, "accepted"),    // list:home's name
-            (158, "accepted"),    // send :todo/create
-            (159, "accepted"),    // send :todo/create
+            (9, "accepted"),   // claim :command/status
+            (13, "accepted"),  // claim :route/path
+            (17, "accepted"),  // claim :site/param {keyword any}
+            (22, "accepted"),  // claim :html/render
+            (29, "accepted"),  // claim :todo/title
+            (33, "accepted"),  // claim :todo/status
+            (37, "accepted"),  // claim :todo/due
+            (41, "accepted"),  // claim :todo/tag
+            (46, "accepted"),  // claim :list/item {text entity}
+            (50, "accepted"),  // claim :list/name
+            (58, "accepted"),  // query :todo/card, asked in tests/pages.rs
+            (65, "accepted"),  // query :todo/open
+            (69, "accepted"),  // query :list/entry
+            (74, "accepted"),  // query :list/remaining: (?count count ?todo)
+            (90, "accepted"),  // claim :todo/create, its subject derived
+            (97, "accepted"),  // assert* :todo/add, under the invocation
+            (106, "accepted"), // claim :todo/complete
+            (110, "accepted"), // assert :todo/mark-done, the invocation left out
+            (116, "accepted"), // claim :todo/rename
+            (120, "accepted"), // assert* :todo/retitle
+            (130, "accepted"), // query :list/page: (... X) repeats markup
+            (143, "accepted"), // query :todo/page, reads :todo/card
+            (156, "accepted"), // list:home's name
+            (158, "accepted"), // send :todo/create
+            (159, "accepted"), // send :todo/create
         ]
     );
-    // The one refusal: markup repeated once per row, `(... X)`, said at
-    // the repeat as written.
-    let refused: Vec<_> = checked.refusals().collect();
-    let [list_page] = refused.as_slice() else {
-        panic!("{refused:?}");
-    };
     assert!(
-        matches!(&list_page.refusal, Some(Error::Unsupported(message))
-            if message.starts_with("(... [:li") && message.contains("repeats its markup")),
-        "{list_page:?}"
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
     );
     Ok(())
 }
