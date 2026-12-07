@@ -343,6 +343,103 @@ fn one_integer(bounds: &mut [Value]) {
     }
 }
 
+/// Why two bounds of different types are not one interval: an interval
+/// orders by the one type its bounds share, and integers are of one once
+/// [`one_integer`] has done what it can.
+fn apart(first: &Value, second: &Value) -> String {
+    let spelled =
+        |value: &Value| value_to_json(value).map_or_else(|| "?".into(), |json| json.to_string());
+    let integer = |value: &Value| matches!(value, Value::UnsignedInt(_) | Value::SignedInt(_));
+    let (one, other) = (spelled(first), spelled(second));
+    if integer(first) && integer(second) {
+        format!(
+            "{one} and {other} are integers no one integer type holds: a natural past the \
+             greatest integer beside a negative one"
+        )
+    } else if (integer(first) && matches!(second, Value::Float(_)))
+        || (matches!(first, Value::Float(_)) && integer(second))
+    {
+        format!(
+            "{one} and {other} are a float and an integer, and an interval's bounds are of one \
+             type: write both as floats"
+        )
+    } else {
+        format!(
+            "{one} is {} and {other} is {}, and an interval's bounds are of one type",
+            first.data_type().uri(),
+            second.data_type().uri()
+        )
+    }
+}
+
+/// The bounds of `kind`'s interval as a phrase, when no value of `kind`
+/// lies within them: an integer lower bound past the upper one, or a type
+/// whose only numbers are naturals bounded below zero. The interval is
+/// advisory, so such a type would otherwise admit every value of its
+/// members. A rule holding one is refused when it compiles.
+pub(crate) fn uninhabited(kind: &Type) -> Option<String> {
+    let interval = kind.refinement()?.interval.as_ref()?;
+    let mut bounds = Vec::with_capacity(2);
+    let mut slots = Vec::with_capacity(2);
+    for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
+        let Some(bound) = bound else { continue };
+        let (value, _) = decode_value(interval.value_type, &bound.encoded)?;
+        bounds.push(value);
+        slots.push(match (lower, bound.inclusive) {
+            (true, true) => ">=",
+            (true, false) => ">",
+            (false, true) => "<=",
+            (false, false) => "<",
+        });
+    }
+    empty(kind.primitive_part(), &bounds, &slots)
+}
+
+/// The integer bounds `bounds`, under `slots`, as a phrase, when no value
+/// of `primitive` lies between them: a lower bound past the upper one, or
+/// a type whose only numbers are naturals bounded below zero. Bounds that
+/// are not integers are left to the comparison.
+fn empty(primitive: Primitive, bounds: &[Value], slots: &[&str]) -> Option<String> {
+    let side = |lower: bool| {
+        bounds
+            .iter()
+            .zip(slots)
+            .find(|(_, slot)| slot.starts_with('>') == lower)
+            .map(|(value, slot)| (value, *slot))
+    };
+    let spelled = |(value, slot): (&Value, &str)| {
+        format!(
+            "{slot} {}",
+            value_to_json(value).map_or_else(|| "?".into(), |json| json.to_string())
+        )
+    };
+    let (lower, upper) = (side(true), side(false));
+    if let (Some(low), Some(high)) = (lower, upper) {
+        let order = match (low.0, high.0) {
+            (Value::UnsignedInt(low), Value::UnsignedInt(high)) => Some(low.cmp(high)),
+            (Value::SignedInt(low), Value::SignedInt(high)) => Some(low.cmp(high)),
+            _ => None,
+        };
+        let inclusive = low.1 == ">=" && high.1 == "<=";
+        if order.is_some_and(|order| order.is_gt() || (order.is_eq() && !inclusive)) {
+            return Some(format!("between {} and {}", spelled(low), spelled(high)));
+        }
+    }
+    let naturals = primitive.required().intersect(Primitive::NUMERIC)
+        == Some(Primitive::from(ValueType::UnsignedInt));
+    if naturals && let Some(high) = upper {
+        let below = match high.0 {
+            Value::SignedInt(bound) => *bound < 0,
+            Value::UnsignedInt(0) => high.1 == "<",
+            _ => false,
+        };
+        if below {
+            return Some(format!("{}: a natural is never below zero", spelled(high)));
+        }
+    }
+    None
+}
+
 /// The domain a prefix names, when it ends at the name boundary.
 fn as_domain(prefix: &str) -> Option<&str> {
     prefix
@@ -502,6 +599,14 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
         }
     }
     one_integer(&mut bounds);
+    if let [first, second] = bounds.as_slice()
+        && first.data_type() != second.data_type()
+    {
+        return Err(WireError::Bound {
+            slot: slots[1].to_string(),
+            reason: apart(first, second),
+        });
+    }
     for (literal, slot) in bounds.iter().zip(slots) {
         let value_type = literal.data_type();
         if bound_type.is_some_and(|known| known != value_type) {

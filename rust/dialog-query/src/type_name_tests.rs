@@ -17,6 +17,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use serde_json::{Value as Json, json};
 use std::iter::once;
 
+use crate::error::TypeError;
 use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRule, InductiveRuleDescriptor};
 use crate::type_system::wire::{encode, legacy, read as read_type};
 use crate::type_system::{ConceptRef, NameShape, Primitive, Type as Kind};
@@ -373,7 +374,6 @@ fn it_keeps_a_bound_past_64_bits_through_its_body() {
 fn it_refuses_a_type_bounded_by_a_float_that_is_not_finite() {
     use crate::attribute::query::AttributeQuery;
     use crate::constraint::type_of::TypeOf;
-    use crate::error::TypeError;
     use crate::{Cardinality, ConceptDescriptor, Constraint, Premise, Proposition, Term, the};
     let head: ConceptDescriptor = serde_json::from_value(json!({
         "with": { "value": { "the": "demo.t/kept" } }
@@ -464,6 +464,96 @@ fn it_names_a_bound_that_does_not_read() {
         assert!(
             error.contains(">=") && error.contains(why) && !error.contains("unknown variant"),
             "{bound}: {error}"
+        );
+    }
+}
+
+/// A rule demanding `value` be of the type `is`, parsed and compiled,
+/// or why it was not.
+fn demanding_or_why(is: Json) -> Result<DeductiveRule, String> {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+        "when": [
+            {
+                "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            },
+            { "assert": "type", "where": { "of": { "?": { "name": "value" } }, "is": is } }
+        ]
+    }))
+    .map_err(|error| error.to_string())?;
+    rule.compile().map_err(|error| error.to_string())
+}
+
+/// Bounds no value of the type lies between are refused when the rule
+/// compiles, saying so, rather than read as a type that admits every
+/// value of it: no natural is at most -1, and no number is at least 5
+/// and at most 3.
+#[dialog_common::test]
+fn it_refuses_bounds_no_value_of_the_type_lies_between() {
+    for is in [
+        json!({ "type": { "uint": {} }, "<=": -1 }),
+        json!({ "type": { "uint": {} }, "<": 0 }),
+        json!({ "type": { "uint": {} }, ">=": -5, "<=": -1 }),
+        json!({ "type": { "int": {} }, ">=": 5, "<=": 3 }),
+        json!({ "type": { "int": {} }, ">": 3, "<": 3 }),
+    ] {
+        let error = demanding_or_why(is.clone()).expect_err("an empty interval is refused");
+        assert!(error.contains("no value"), "{is}: {error}");
+        let parsed: DeductiveRuleDescriptor = serde_json::from_value(json!({
+            "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+            "when": [
+                {
+                    "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "value": { "?": { "name": "value" } }
+                    }
+                },
+                { "assert": "type", "where": { "of": { "?": { "name": "value" } }, "is": is } }
+            ]
+        }))
+        .expect("the bounds read as written");
+        assert!(
+            matches!(parsed.compile(), Err(TypeError::EmptyInterval { .. })),
+            "{is}"
+        );
+    }
+    for is in [
+        json!({ "type": { "uint": {} }, "<=": 0 }),
+        json!({ "type": { "int": {} }, "<=": -1 }),
+        json!({ "type": { "uint": {}, "int": {} }, "<=": -1 }),
+        json!({ "type": { "int": {} }, ">=": 3, "<=": 3 }),
+    ] {
+        demanding_or_why(is.clone()).unwrap_or_else(|error| panic!("{is}: {error}"));
+    }
+}
+
+/// Bounds that cannot be one interval say what is wrong with them: a
+/// float beside an integer, or integers that no one integer type holds.
+#[dialog_common::test]
+fn it_says_why_bounds_are_not_one_interval() {
+    for (is, why) in [
+        (
+            json!({ "type": { "int": {} }, ">=": 1.5, "<=": 5 }),
+            "a float and an integer",
+        ),
+        (
+            json!({
+                "type": { "int": {} },
+                ">=": -3,
+                "<=": { "natural:": "340282366920938463463374607431768211455" }
+            }),
+            "no one integer type",
+        ),
+    ] {
+        let error = demanding_or_why(is.clone()).expect_err("the bounds are refused");
+        assert!(
+            error.contains(why) && !error.contains("two types"),
+            "{is}: {error}"
         );
     }
 }

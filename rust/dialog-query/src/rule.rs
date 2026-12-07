@@ -28,7 +28,7 @@ use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
-use crate::type_system::wire::unspellable;
+use crate::type_system::wire::{uninhabited, unspellable};
 use crate::{Environment, Type};
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -542,12 +542,17 @@ fn encodable_constants(
     // A type bounded by a float that is not finite has no spelling a body
     // reads back (see `wire::unspellable`): the bound is refused as a
     // constant no body can carry is.
+    // Neither is a type whose bounds no value of it lies within: its
+    // interval is advisory, so it would admit every value of its members.
     let spelled = |kind: Option<Kind>| -> Result<(), TypeError> {
-        match kind.as_ref().and_then(unspellable) {
-            Some((bound, reason)) => Err(TypeError::UnencodableConstant {
+        if let Some((bound, reason)) = kind.as_ref().and_then(unspellable) {
+            return Err(TypeError::UnencodableConstant {
                 value: format!("{bound:?}"),
                 reason: reason.to_string(),
-            }),
+            });
+        }
+        match kind.as_ref().and_then(uninhabited) {
+            Some(bounds) => Err(TypeError::EmptyInterval { bounds }),
             None => Ok(()),
         }
     };

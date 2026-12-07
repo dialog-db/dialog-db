@@ -65,6 +65,15 @@ What this changes for you:
   infinity or NaN, which `Type::with_interval` accepts) is refused when
   it compiles, with `TypeError::UnencodableConstant`, as a constant no
   body can carry is: no body could read such a bound back.
+- A rule whose type is bounded so no value of it lies within (a `uint`
+  at most -1, an integer at least 5 and at most 3) is refused when it
+  compiles, with the new `TypeError::EmptyInterval`. Before, it
+  compiled, and since a type's interval is advisory, its `type`
+  constraint admitted every `uint`.
+- Bounds of two types say what is wrong with them: a float beside an
+  integer (write both as floats), or integers no one integer type holds
+  (`>= -3` beside a natural past the greatest integer). Before, both
+  read as "malformed bounds of two types".
 - Within a format 4 or 5 body, a slot of a named type this release does
   not know refuses the body, by name, as an unknown key anywhere else
   in it does.
@@ -99,6 +108,12 @@ reordered or extended, and a rule's identity must not depend on them.
 - A body the previous release stored with an integer bound tagged by
   another integer type than its value takes reads as the same rule and
   is rewritten by `Branch::upgrade_rules` in the one spelling.
+- A body the previous release stored whose type is bounded so no value
+  of it lies within decodes, but the rule it holds is refused when it
+  compiles: `Branch::upgrade_rules` lists its entity under `undecodable`
+  and leaves it in place, inert. Under the previous release it admitted
+  every value of the type's members; its author drops or fixes the
+  bounds.
 
 ### The layer a rule reads or writes is part of its identity
 
