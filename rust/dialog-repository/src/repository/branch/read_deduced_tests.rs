@@ -658,3 +658,74 @@ async fn it_fires_an_attribute_reader_on_a_written_and_a_deduced_fact_on_a_files
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     trigger_scenario(&session, &peer).await
 }
+
+/// Criterion 8: retracting, in the session layer, a fact that holds only
+/// by deduction does nothing to the deduction, and the retraction must
+/// not hide a fact of the same value written after it.
+async fn tombstone_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    install(&branch, session, &deduction("one", None)?).await?;
+    commit(
+        &branch,
+        session,
+        vec![claim(SOURCE, &entity("a"), "same", Cardinality::One)],
+    )
+    .await?;
+    let stack = branch.stack().perform(session).await?;
+    stack
+        .transaction()
+        .retract(claim(DEDUCED, &entity("a"), "same", Cardinality::One).at(session_layer()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let select = ["this", "value", "made"];
+    let read = || attribute_read(Cardinality::One, Term::blank(), Term::var("made"));
+    assert_eq!(
+        stack_rows(&stack, session, read(), &select).await?,
+        vec!["id:a same true".to_string()],
+        "retracting a deduction does nothing to it"
+    );
+    // A fact of the same value, written in the primary after the
+    // retraction, and the source withdrawn: what is left is written.
+    stack
+        .transaction()
+        .assert(claim(DEDUCED, &entity("a"), "same", Cardinality::One))
+        .retract(claim(SOURCE, &entity("a"), "same", Cardinality::One))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        written(&branch, session, DEDUCED).await?,
+        vec!["id:a String(\"same\")".to_string()],
+        "the primary holds the written fact"
+    );
+    assert_eq!(
+        stack_rows(&stack, session, read(), &select).await?,
+        vec!["id:a same false".to_string()],
+        "the retraction of the deduction hides no written fact"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_hides_no_written_fact_behind_a_retracted_deduction_on_a_volatile_branch() -> Result<()>
+{
+    let (session, peer) = test_session_with_peer().await;
+    tombstone_scenario(&session, &peer).await
+}
+
+/// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_hides_no_written_fact_behind_a_retracted_deduction_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    tombstone_scenario(&session, &peer).await
+}
