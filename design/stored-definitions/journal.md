@@ -870,3 +870,83 @@ gate passes on all three.
 **Open.** `:name`: an assertion a built-in rule reacts to, or a
 reversed relation. A rule that writes and has no name. Merging main
 into `feat/notation-poc`. Expansion by rules about syntax.
+
+## 2026-12-07, Designing: how a command is spelled
+
+**Asked.** How a command is declared, sent and received, so that a
+send writes no subject the author has to spell and a receive reads as
+any fact; whether a rule that writes may go without a name, and how a
+name is kept; in what order the rows of a repeat come; and what layer
+a deduction takes when the facts it cites lie in several layers.
+
+**Learned.** Every spelling set aside had one cause: a claim's entity
+slot was being asked to say "derived". `command` removes the slot from
+what is written. Built and tested on `feat/notation-engine`
+(`rust/dialog-notation/src/phase/prelude.clj`, `tests/commands.rs`);
+the formula's record is `{:relation … :payload …}`.
+
+**Decided by the maintainer.**
+- A command is declared with `command`, a written form like `concept`
+  and `view`:
+
+  ```clj
+  (command (:grocery/toggle {:item entity})
+    {:the :demo.grocery/toggle})
+  ```
+
+  It expands to an ordinary claim with `:cardinality :many :in
+  :control` filled in, `(claim (entity :grocery/toggle {:item entity})
+  {:the :demo.grocery/toggle :cardinality :many :in :control})`.
+- A send is the short form, from a view's handler, a rule's conclusion
+  or plain data: `:onchange (:grocery/toggle {:item ?item})`. The
+  invocation's entity is computed from the relation and the payload by
+  an ordinary formula, `entity/from`. A send in a rule expands to that
+  formula as a premise and the write, so the primitive forms gain
+  nothing new:
+
+  ```clj
+  :when   #{({:relation :demo.grocery/toggle :payload ?payload}
+             entity/from ?invocation)}
+  :assert #{(:control claim/many
+              {:the :demo.grocery/toggle :of ?invocation :is ?payload})}
+  ```
+
+- A receive is an ordinary fact whose entity is the invocation,
+  `(?invocation :grocery/toggle {:item ?item})`. It always writes the
+  entity, as a variable or `_`. The short form is a send only: in a
+  rule's `:when` or `:unless` it is refused, and the error shows the
+  receive spelling.
+- The payload is stored as one value. Two sends with equal payloads
+  are one invocation.
+- Set aside, each for one reason:
+  - A reserved subject word, `(invoke! :grocery/toggle {…})`: a word
+    in the entity slot that is no entity, which every reader of a fact
+    has to know is special.
+  - A variable subject on a send, `(?invocation :grocery/toggle {…})`
+    in a conclusion: a variable no premise binds, the slot again saying
+    "derived" in the place of an entity.
+  - A reversed, payload-first spelling: a fact whose parts are out of
+    the `(entity relation value)` order every other fact keeps, the
+    slot moved rather than removed.
+  - A `!` mark on the relation, `(:grocery/toggle! {…})`: "derived"
+    said by a variant of the name, one relation with two spellings for
+    renames and uses to keep apart.
+  - A keyed record on one `:command` relation,
+    `(:command {:grocery/toggle {…}})`: a command's name becomes a key
+    in a value, outside what `:the`, the source map and renames track.
+- A rule that writes and has no name is stored but not active: a name
+  is what keeps a definition active. `:name` on a rule is an assertion
+  a built-in rule reacts to.
+- The rows of a repeat come in the order of the positional attribute
+  they are read from. To order them by something else, derive a second
+  positional relation and read the rows from that.
+
+**Decided by the supervising session, unattended, open to overruling.**
+The layer of a deduction that cites facts in several layers is the
+topmost layer of the stack among them, not that of the newest fact.
+This replaces the proposal of 2026-12-06, "what 0.7's body format
+takes on".
+
+**Open.** Whether a write of a command under an entity its author
+spells, `(task:1 :todo/create {…})`, is refused now that `command` is a
+claim of any entity.
