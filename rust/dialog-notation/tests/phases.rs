@@ -88,7 +88,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     let step = phase::expand_once(&toggle)
         .map_err(|(_, error)| error)?
         .expect("a step");
-    assert_eq!(step.step, "assert");
+    assert_eq!(step.rule, "assert");
     assert!(step.path.is_empty());
     assert_eq!(
         step.form,
@@ -118,7 +118,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     let item = phase::expand_once(&form(GROCERY, "concept")?)
         .map_err(|(_, error)| error)?
         .expect("a step");
-    assert_eq!(item.step, "concept");
+    assert_eq!(item.rule, "concept");
     let [deduce] = item.forms().try_into().expect("one form");
     assert_eq!(
         deduce,
@@ -159,7 +159,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
         .map_err(|(_, e)| e)?
         .expect("a step");
     assert_eq!(
-        (first.step.as_str(), &first.form),
+        (first.rule.as_str(), &first.form),
         ("fact", &one("(assert (item:1 :grocery/done false))"))
     );
     let second = phase::expand_once(&first.form)
@@ -168,6 +168,335 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     assert_eq!(
         second.form,
         core_form("(induce {:assert #{(item:1 :grocery/done false)}})")
+    );
+    Ok(())
+}
+
+/// `form` as a step shows it: a core form printed the one way, and each
+/// of `(all form…)` so.
+fn shown(form: &Syntax) -> String {
+    let one_way = |form: &Syntax| match Core::read(form) {
+        Ok(Some(core)) => core.form().to_string(),
+        _ => form.to_string(),
+    };
+    match (form.applies(), form.operand()) {
+        (Some("all"), Some(operand)) => format!(
+            "(all {})",
+            operand
+                .items
+                .iter()
+                .map(one_way)
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        _ => one_way(form),
+    }
+}
+
+/// Every step `form` takes by `rules`: the rule that applied, where,
+/// and the form it gave.
+fn chain(rules: &phase::Rules, form: &Syntax) -> Result<Vec<(String, Vec<Segment>, String)>> {
+    Ok(rules
+        .steps(form)
+        .map_err(|(_, error)| error)?
+        .iter()
+        .map(|step| (step.rule.clone(), step.path.clone(), shown(&step.form)))
+        .collect())
+}
+
+/// `rule` applied at `path`, giving `text`.
+fn step(rule: &str, path: Vec<Segment>, text: &str) -> (String, Vec<Segment>, String) {
+    (rule.to_string(), path, shown(&one(text)))
+}
+
+/// Expanding is the prelude's rules about syntax, one applied a step,
+/// each step naming the rule and where in the form it applied: the
+/// toggle sent is a fact, asserted by the rule `fact` and made an
+/// `induce` by the rule `assert`; the flip is made an `induce` by
+/// `assert` in one step (listing E1); `item` a `deduce` by `concept`
+/// (listing E2).
+#[dialog_common::test]
+fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
+    let prelude = phase::Rules::prelude();
+    assert_eq!(
+        chain(prelude, &one("(:grocery/toggle {:item item:1})"))?,
+        [
+            step("fact", vec![], "(assert (:grocery/toggle {:item item:1}))"),
+            step(
+                "assert",
+                vec![],
+                "(induce {:assert #{(:grocery/toggle {:item item:1})}})"
+            ),
+        ]
+    );
+    assert_eq!(
+        chain(prelude, &form(GROCERY, "assert")?)?,
+        [step(
+            "assert",
+            vec![],
+            r#"(induce
+                 {:when        #{(:grocery/toggle {:item ?item})
+                                 (?item :grocery/item {:done ?done})
+                                 (?done boolean/not ?flipped)}
+                  :assert      #{(?item :grocery/done ?flipped)}
+                  :name        :grocery/flip
+                  :description "Toggling an item flips whether it is done."})"#
+        )]
+    );
+    assert_eq!(
+        chain(prelude, &form(GROCERY, "concept")?)?,
+        [step(
+            "concept",
+            vec![],
+            r#"(deduce
+                 {:when        #{(?item :grocery/name ?name)
+                                 (?item :grocery/done ?done)}
+                  :assert      #{(?item :grocery/item {:name ?name :done ?done})}
+                  :name        :grocery/item
+                  :description "Something on the list."})"#
+        )]
+    );
+    // A concept of a relation written in full stands for two forms, the
+    // claim and the `deduce`; the rules for `(unless …)` and `!=` then
+    // apply to the `deduce`, the second of them, one step each.
+    assert_eq!(
+        chain(
+            prelude,
+            &one(r#"(concept (?item :demo.grocery/open {:name ?name})
+                      (?item :grocery/name ?name)
+                      (unless (?item :grocery/done true))
+                      (?name != "milk"))"#)
+        )?,
+        [
+            step(
+                "concept",
+                vec![],
+                r#"(all (claim (entity :demo.grocery/open {:name ?name})
+                          {:the :demo.grocery/open :cardinality :many})
+                        (deduce {:when   #{(?item :grocery/name ?name)
+                                           (unless (?item :grocery/done true))
+                                           (?name != "milk")}
+                                 :assert #{(?item :demo.grocery/open {:name ?name})}
+                                 :name   :demo.grocery/open}))"#
+            ),
+            step(
+                "unless",
+                vec![Segment::Item(1)],
+                r#"(all (claim (entity :demo.grocery/open {:name ?name})
+                          {:the :demo.grocery/open :cardinality :many})
+                        (deduce {:when   #{(?item :grocery/name ?name) (?name != "milk")}
+                                 :unless #{(?item :grocery/done true)}
+                                 :assert #{(?item :demo.grocery/open {:name ?name})}
+                                 :name   :demo.grocery/open}))"#
+            ),
+            step(
+                "unequal",
+                vec![Segment::Item(1)],
+                r#"(all (claim (entity :demo.grocery/open {:name ?name})
+                          {:the :demo.grocery/open :cardinality :many})
+                        (deduce {:when   #{(?item :grocery/name ?name)}
+                                 :unless #{(?item :grocery/done true) (?name = "milk")}
+                                 :assert #{(?item :demo.grocery/open {:name ?name})}
+                                 :name   :demo.grocery/open}))"#
+            ),
+        ]
+    );
+    Ok(())
+}
+
+/// The prelude has a rule about syntax for each written form of the
+/// agreed spelling, in this order, and no other: a written form given a
+/// rule here, or a rule taken away, is a change to the table in
+/// `src/phase/expand.rs` and to what is done in Rust beside it.
+#[dialog_common::test]
+fn it_has_a_rule_for_each_written_form_and_no_other() {
+    let names: Vec<&str> = phase::Rules::prelude()
+        .rules()
+        .iter()
+        .map(|rule| rule.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "fact", "assert", "retract", "assert*", "assert*", "retract*", "retract*", "deduce",
+            "deduce*", "deduce*", "concept", "concept", "concept", "view", "view", "view", "the",
+            "rule", "rule", "rule", "unless", "unequal",
+        ]
+    );
+}
+
+/// A fact of several relations is split, one fact a relation, by the
+/// reader's work and before any rule applies, not by a rule about
+/// syntax: the first step is the rule `fact`, and what it asserts is
+/// already the set of the facts. Were the split a rule, the first step
+/// would be that rule's; were it both, the rule would never apply, and
+/// the table of the prelude's rules says there is none.
+#[dialog_common::test]
+fn it_reads_a_fact_of_several_relations_before_any_rule_applies() -> Result<()> {
+    let written = one(r#"(item:1 :grocery/name "milk" :grocery/done false)"#);
+    assert_eq!(
+        phase::read::facts(&written),
+        one(r#"#{(item:1 :grocery/name "milk") (item:1 :grocery/done false)}"#)
+    );
+    assert_eq!(
+        chain(phase::Rules::prelude(), &written)?,
+        [
+            step(
+                "fact",
+                vec![],
+                r#"(assert #{(item:1 :grocery/name "milk") (item:1 :grocery/done false)})"#
+            ),
+            step(
+                "assert",
+                vec![],
+                r#"(induce {:assert #{(item:1 :grocery/name "milk") (item:1 :grocery/done false)}})"#
+            ),
+        ]
+    );
+    // Each member is said where it was written: the fact, and which of
+    // its relations it is.
+    let core = phase::expand(&written)
+        .map_err(|(_, error)| error)?
+        .expect("a core form");
+    assert_eq!(
+        core.assert
+            .iter()
+            .map(|member| (member.at.clone(), member.pair))
+            .collect::<Vec<_>>(),
+        [(vec![], Some(0)), (vec![], Some(1))]
+    );
+    Ok(())
+}
+
+/// What a written form means is its rule about syntax and nothing else:
+/// without the prelude's rule for `assert`, the flip expands to nothing.
+#[dialog_common::test]
+fn it_expands_nothing_the_prelude_has_no_rule_for() -> Result<()> {
+    let flip = form(GROCERY, "assert")?;
+    assert!(
+        phase::expand_once(&flip)
+            .map_err(|(_, error)| error)?
+            .is_some()
+    );
+    let without = dialog_notation::parse(phase::expand::PRELUDE)?
+        .iter()
+        .map(|form| phase::Rule::read(form).map_err(|(_, error)| error))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .filter(|rule| rule.name != "assert")
+        .collect();
+    let rules = phase::Rules::of(without);
+    assert!(
+        rules
+            .expand_once(&flip)
+            .map_err(|(_, error)| error)?
+            .is_none()
+    );
+    Ok(())
+}
+
+/// A rule about syntax the prelude writes refuses a form at the part the
+/// author wrote: the head of `assert*` not in a list, and the relation a
+/// concept says after `:the`.
+#[dialog_common::test]
+fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> {
+    let refused = |text: &str| -> Result<Vec<(Vec<Segment>, Error)>> {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, &format!("{GROCERY}\n{text}"));
+        Ok(checked
+            .refusals()
+            .filter_map(|diagnostic| {
+                diagnostic
+                    .refusal
+                    .clone()
+                    .map(|error| (diagnostic.path.clone(), error))
+            })
+            .collect())
+    };
+    let starred = refused("(assert* (?i :grocery/done true) (?i :grocery/name \"x\"))")?;
+    assert!(
+        matches!(starred.as_slice(), [(path, Error::Refused(message))]
+            if path == &[Segment::Item(9), Segment::Item(0)] && message.contains("in a list")),
+        "{starred:?}"
+    );
+    let the = refused(
+        "(concept (?item :grocery/entry {:name ?name}) :the :demo.grocery/entry
+           (?item :grocery/name ?name))",
+    )?;
+    assert!(
+        matches!(the.as_slice(), [(path, Error::Refused(message))]
+            if path == &[Segment::Item(9), Segment::Item(2)] && message.contains("says `:the`")),
+        "{the:?}"
+    );
+    Ok(())
+}
+
+/// A document may write a rule about syntax for a written form of its
+/// own, in the same spelling as the prelude's: here `toggle`, which
+/// expands to an `assert`. Its use expands through the same steps, its
+/// own named first, and runs: the command flips the flag.
+#[dialog_common::test]
+async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
+    const TOGGLE: &str = r#"(deduce {:when   #{(expand (toggle ?flag ?command))}
+         :assert #{(syntax (assert (?item ?flag ?flipped)
+                             (?command {:item ?item})
+                             (?item ?flag ?was)
+                             (?was boolean/not ?flipped)))}
+         :name   :grocery/toggle})"#;
+    const USE: &str = "(toggle :grocery/done :grocery/toggle)";
+    let mut rules = phase::Rules::prelude().clone();
+    rules.define(&one(TOGGLE)).map_err(|(_, error)| error)?;
+    let steps = chain(&rules, &one(USE))?;
+    assert_eq!(
+        steps
+            .iter()
+            .map(|(rule, path, form)| (rule.as_str(), path.clone(), form.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "grocery/toggle",
+                vec![],
+                "(assert (?item[0] :grocery/done ?flipped[0]) (:grocery/toggle item: ?item[0]) \
+                 (?item[0] :grocery/done ?was[0]) (?was[0] boolean/not ?flipped[0]))"
+            ),
+            (
+                "assert",
+                vec![],
+                "(induce {:when #{(:grocery/toggle item: ?item[0]) (?item[0] :grocery/done \
+                 ?was[0]) (?was[0] boolean/not ?flipped[0])} :assert #{(?item[0] :grocery/done \
+                 ?flipped[0])}})"
+            ),
+        ]
+    );
+    // A document's rule may not take a word of the prelude.
+    let taken = rules.define(&one(
+        "(deduce {:when #{(expand (assert ?x))} :assert #{(syntax ?x)} :name :mine})",
+    ));
+    assert!(
+        matches!(&taken, Err((_, Error::Refused(message))) if message.contains("written form of the prelude")),
+        "{taken:?}"
+    );
+
+    // Through the analyzer, with the claims alone: the rule is kept, and
+    // its use is a rule like any.
+    let claims: String = forms(GROCERY)?
+        .iter()
+        .filter(|form| form.applies() == Some("claim"))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(&format!("{claims}\n{TOGGLE}\n{USE}"))
+        .await?;
+    notebook
+        .submit(r#"(item:1 :grocery/name "milk" :grocery/done false)"#)
+        .await?;
+    notebook.submit("(:grocery/toggle {:item item:1})").await?;
+    assert_eq!(
+        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+        ["(demo.grocery item:1 done: true)"]
     );
     Ok(())
 }

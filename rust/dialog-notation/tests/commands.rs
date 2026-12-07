@@ -203,7 +203,7 @@ fn it_expands_a_command_as_a_fact_with_no_subject() -> Result<()> {
         .map_err(|(_, e)| e)?
         .expect("a step");
     assert_eq!(
-        (step.step.as_str(), &step.form),
+        (step.rule.as_str(), &step.form),
         ("fact", &one("(assert (:grocery/toggle {:item item:1}))"))
     );
     Ok(())

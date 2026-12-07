@@ -98,7 +98,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     let step = phase::expand_once(&view)
         .map_err(|(_, error)| error)?
         .expect("a step");
-    assert_eq!(step.step, "view");
+    assert_eq!(step.rule, "view");
     let [deduce] = step.forms().try_into().expect("one form");
     assert_eq!(
         deduce,

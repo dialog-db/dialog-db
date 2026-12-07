@@ -1,455 +1,807 @@
-//! Expanding: a written form rewritten, one step at a time, until it is
-//! a core form, `deduce` or `induce`, still in short names
-//! (`guide/src/definitions.md`, "Expanding").
+//! Expanding: a written form rewritten by rules about syntax, one rule
+//! at a time, until it is a core form, `deduce` or `induce`, still in
+//! short names (`guide/src/definitions.md`, "Expanding").
 //!
-//! | written | expands to |
-//! |---|---|
-//! | `(assert head attribute… premise…)` | `(induce {:when #{premise…} :assert #{head}})` |
-//! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head}})` |
-//! | `(assert* [head…] attribute… premise…)`, `(retract* …)` | the same with every head |
-//! | `(concept head attribute… premise…)` | `(deduce {:when #{premise…} :assert #{head} :name relation})` |
-//! | `(view head attribute… premise…)` | the same as `concept`, the markup an `=` constraint in `:when` |
-//! | `(rule fact premise…)` | `(deduce {:when #{premise…} :assert #{fact}})` |
-//! | `(rule (assert fact) premise…)`, `(rule (retract fact) …)` | `(induce …)` |
-//! | a fact on its own, `(item:1 :grocery/done false)` | `(assert (item:1 :grocery/done false))` |
+//! A rule about syntax is written in the notation, and is a core form
+//! itself: a `deduce` whose premise is `(expand pattern)` and whose
+//! conclusion is `(syntax template)`. The written forms of the agreed
+//! spelling are the rules of the prelude, [`PRELUDE`]
+//! (`src/phase/prelude.clj`):
+//!
+//! | written | expands to | rule |
+//! |---|---|---|
+//! | a fact on its own, `(item:1 :grocery/done false)` | `(assert fact)` | `fact` |
+//! | `(assert head attribute… premise…)` | `(induce {:when #{premise…} :assert #{head} attribute…})` | `assert` |
+//! | `(retract head attribute… premise…)` | `(induce {:when #{premise…} :retract #{head} …})` | `retract` |
+//! | `(assert* [head…] …)`, `(retract* [head…] …)` | the same with every head | `assert*`, `retract*` |
+//! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
+//! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
+//! | `(view head attribute… premise…)` | the same as `concept`, the markup an `=` constraint | `view` |
+//! | `(rule fact premise…)`, `(rule (assert fact) …)`, `(rule (retract fact) …)` | `(deduce …)`, `(induce …)` | `rule` |
+//! | `(unless premise…)` among the premises | the premises in `:unless` | `unless` |
+//! | `(?a != ?b)` among the premises | `(?a = ?b)` in `:unless`: the engine has no "not equal" | `unequal` |
 //!
 //! An attribute is a keyword and a value written right after the head,
-//! `:name :grocery/flip`: a key of the core form beside `:when`, a fact
-//! about the definition and not part of it. A fact of several relations
-//! is a member a relation. `(unless premise…)` among the premises puts
-//! them in `:unless`, and `(?a != ?b)` is `(?a = ?b)` there: the engine
-//! has no "not equal".
+//! `:name :grocery/flip`: the pattern `... {?key ?value}` tells it from
+//! a premise, which is no keyword ([`crate::pattern::matches_in`]), and
+//! it is a key of the core form beside `:when`, a fact about the
+//! definition and not part of it.
 //!
-//! Each step is a function here, not a rule about syntax: the words
-//! `assert`, `retract` and `concept` are the prelude's own rules about
-//! syntax in the older spelling, and a rule about syntax for the agreed
-//! spelling under the same word would be tried against every form of the
-//! older one; and a step splits a fact of several relations into a
-//! member a relation, which a rule about syntax over a set has no way to
-//! say. What each step gives is exactly the core form the chapter lists.
+//! A document may write rules about syntax of its own, in the same
+//! spelling ([`Rules::define`]); they expand through the same steps,
+//! after the prelude's.
+//!
+//! ## Not a rule about syntax
+//!
+//! What is done here in Rust, each with why, and the test that pins it
+//! so that it is never done both ways:
+//!
+//! 1. **A fact of several relations is split, one fact a relation**,
+//!    before any rule applies ([`super::read::facts`]). The design gives
+//!    it to the reader and not to a macro (`design/relations/core.md`,
+//!    "What stays a base form beside `do`"): a fact
+//!    `(?t :todo/title ?x :todo/status :todo)` is read as the set of its
+//!    facts, and a core form's set takes their members
+//!    ([`super::Core::read`]). Pinned by the test
+//!    `it_reads_a_fact_of_several_relations_before_any_rule_applies`
+//!    (`tests/phases.rs`): no rule of the prelude names a fact's parts,
+//!    and the step that expands such a fact is the `fact` rule, its
+//!    form already the set.
+//! 2. **Where each member was written** is found by looking for it in
+//!    the written form ([`locate`]), not carried by the rules: a member
+//!    is a part the pattern took and the template put in a set as it
+//!    was, so it is found as it stands; one a rule wrote a word of anew,
+//!    `(?a = ?b)` for `(?a != ?b)`, is found where a part of its shape,
+//!    its words aside, was written; one a rule made, a document's macro's
+//!    own fact, is said at the form it was made of. The macro system
+//!    has no source map: a binding does not say where in the form it was
+//!    taken from. Pinned by
+//!    `it_says_a_refusal_of_the_resolve_phase_at_the_written_part` and
+//!    `it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part`
+//!    (`tests/phases.rs`).
+//! 3. **The core form is printed one way**: the keys in the order
+//!    [`Core::form`] prints them, `:name` then `:description` then the
+//!    rest, an empty set left out. A template's map holds its keys in the
+//!    order the template writes them and the attributes in the order
+//!    written. This is printing, not rewriting: the core form read back
+//!    is the one the template filled.
+//!
+//! Nothing of what each written form means is here: take the prelude's
+//! rule for a word away and that word expands to nothing
+//! (`it_expands_nothing_the_prelude_has_no_rule_for`, `tests/phases.rs`).
+
+use std::sync::LazyLock;
 
 use crate::Error;
+use crate::pattern::{Binding, Bindings, Order, fill_in, matches_in};
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
+use super::Refusal;
 use super::core::{Core, Kind, Member};
-use super::{Refusal, apply, formula_parts, is_fact};
+use super::read::{facts, origin, written_path};
 
-/// One step of expansion: the form it gave, the step that made it, and
-/// where in the form it was taken.
+/// The prelude of the agreed spelling: its written forms, each a rule
+/// about syntax.
+pub const PRELUDE: &str = include_str!("prelude.clj");
+
+/// How many steps one form may take to its core form. The prelude takes
+/// a step for a fact on its own, one for its written form, one for each
+/// `(unless …)` and one for each `!=`; a form that takes this many is one
+/// whose expansion does not end.
+pub(crate) const STEPS: usize = 32;
+
+/// What a rule about syntax concludes.
+#[derive(Clone, Debug)]
+enum Answer {
+    /// `(syntax template)`: the form becomes the template, filled.
+    Syntax(Syntax),
+    /// `(refusal ?part "why")`: the form is refused, at the part.
+    Refusal(Syntax, String),
+}
+
+/// A rule about syntax:
+///
+/// ```clj
+/// (deduce {:when   #{(expand pattern) test…}
+///          :unless #{test…}
+///          :assert #{(syntax template)}
+///          :name   :word})
+/// ```
+#[derive(Clone, Debug)]
+pub struct Rule {
+    /// What the rule is called, by its `:name`: what a step says it is.
+    pub name: String,
+    pattern: Syntax,
+    when: Vec<(String, Syntax)>,
+    unless: Vec<(String, Syntax)>,
+    answer: Answer,
+}
+
+impl Rule {
+    /// Whether `form` is a rule about syntax, as a document writes one:
+    /// a `deduce` that concludes `(syntax …)` or `(refusal …)`.
+    pub fn is(form: &Syntax) -> bool {
+        matches!(Core::read(form), Ok(Some(core)) if core.kind == Kind::Deduce
+        && core.assert.iter().any(|member| {
+            matches!(member.form.applies(), Some("syntax" | "refusal"))
+        }))
+    }
+
+    /// The rule about syntax `form` is; `None` where it is none.
+    pub fn read(form: &Syntax) -> Result<Option<Rule>, Refusal> {
+        if !Rule::is(form) {
+            return Ok(None);
+        }
+        let core = Core::read(form)?.expect("a core form");
+        let refusal = |at: &Member, why: String| -> Refusal {
+            (
+                at.at.clone(),
+                Error::Refused(format!("{form} is a rule about syntax: {why}")),
+            )
+        };
+        let refuse = |at: &Member, why: String| Err(refusal(at, why));
+        let answer = match core.assert.as_slice() {
+            [conclusion] => match (
+                conclusion.form.applies(),
+                conclusion
+                    .form
+                    .operand()
+                    .map(|operand| operand.items.as_slice()),
+            ) {
+                (Some("syntax"), Some([template])) => Answer::Syntax(template.clone()),
+                (
+                    Some("refusal"),
+                    Some([part, Syntax::Constant(dialog_corpus::Value::String(why))]),
+                ) => Answer::Refusal(part.clone(), why.clone()),
+                _ => {
+                    return refuse(
+                        conclusion,
+                        format!(
+                            "it concludes {}, and a rule about syntax concludes `(syntax \
+                             template)` or `(refusal ?part \"why\")`",
+                            conclusion.form
+                        ),
+                    );
+                }
+            },
+            _ => {
+                return Err((
+                    Path::new(),
+                    Error::Refused(format!(
+                        "{form} is a rule about syntax, and concludes one `(syntax template)`"
+                    )),
+                ));
+            }
+        };
+        let mut pattern = None;
+        let mut when = Vec::new();
+        for premise in &core.when {
+            if premise.form.applies() == Some("expand") {
+                match premise
+                    .form
+                    .operand()
+                    .map(|operand| operand.items.as_slice())
+                {
+                    Some([written]) if pattern.is_none() => pattern = Some(written.clone()),
+                    _ => {
+                        return refuse(
+                            premise,
+                            "it has one `(expand pattern)` among its premises".into(),
+                        );
+                    }
+                }
+                continue;
+            }
+            when.push(test(premise).map_err(|why| refusal(premise, why))?);
+        }
+        let unless = core
+            .unless
+            .iter()
+            .map(|premise| test(premise).map_err(|why| refusal(premise, why)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let Some(pattern) = pattern else {
+            return Err((
+                Path::new(),
+                Error::Refused(format!(
+                    "{form} is a rule about syntax, and holds of a form by `(expand pattern)`"
+                )),
+            ));
+        };
+        let name = match core.key("name") {
+            Some(name) => match (name.as_label(), name) {
+                (Some(label), _) => label.to_string(),
+                (None, Syntax::Constant(dialog_corpus::Value::String(text))) => text.clone(),
+                (None, other) => other.to_string(),
+            },
+            None => pattern
+                .applies()
+                .map(str::to_string)
+                .unwrap_or_else(|| pattern.to_string()),
+        };
+        Ok(Some(Rule {
+            name,
+            pattern,
+            when,
+            unless,
+            answer,
+        }))
+    }
+
+    /// What the rule's pattern binds of `form`, where every test of it
+    /// holds and none of its `:unless` does.
+    fn applies(&self, form: &Syntax) -> Option<Bindings> {
+        let bindings = matches_in(form, &self.pattern, Bindings::new(), Order::Written)?;
+        let holds = |(kind, part): &(String, Syntax)| match part {
+            Syntax::Variable(name) => match bindings.get(name) {
+                Some(Binding::One(part)) => crate::expand::is_shaped(kind, part),
+                _ => false,
+            },
+            part => crate::expand::is_shaped(kind, part),
+        };
+        (self.when.iter().all(holds) && !self.unless.iter().any(holds)).then_some(bindings)
+    }
+
+    /// The word the rule's pattern applies, where it applies one.
+    fn word(&self) -> Option<&str> {
+        self.pattern.applies()
+    }
+}
+
+/// A test of a rule about syntax, `(:keyword ?k)`: what it says a part
+/// is, and the part.
+fn test(premise: &Member) -> Result<(String, Syntax), String> {
+    let form = &premise.form;
+    match (form, form.operand().map(|operand| operand.items.as_slice())) {
+        (Syntax::Application(operator, operand), Some([part]))
+            if operand.terms.is_empty()
+                && operator
+                    .as_label()
+                    .is_some_and(|kind| crate::expand::SHAPES.contains(&kind)) =>
+        {
+            Ok((
+                operator.as_label().unwrap_or_default().to_string(),
+                part.clone(),
+            ))
+        }
+        _ => Err(format!(
+            "{form} is no test: a rule about syntax tests what a part is, `(:keyword ?k)`, \
+             with one of {}",
+            crate::expand::SHAPES
+                .iter()
+                .map(|kind| format!("`:{kind}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// The rules about syntax a form is expanded by: the prelude's, and
+/// after them those a document defined.
+#[derive(Clone, Debug)]
+pub struct Rules {
+    rules: Vec<Rule>,
+    /// How many of them are the prelude's.
+    prelude: usize,
+}
+
+/// The prelude's rules, read once.
+static PRELUDE_RULES: LazyLock<Rules> = LazyLock::new(|| {
+    let mut rules = Vec::new();
+    for form in crate::parse(PRELUDE).expect("the prelude reads") {
+        match Rule::read(&form) {
+            Ok(Some(rule)) => rules.push(rule),
+            Ok(None) => panic!("{form} is no rule about syntax"),
+            Err((_, error)) => panic!("{error}"),
+        }
+    }
+    let prelude = rules.len();
+    Rules { rules, prelude }
+});
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules::prelude().clone()
+    }
+}
+
+/// One step of expansion: the form it gave, the rule about syntax that
+/// made it, and where in the form it was applied.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expansion {
-    /// The form after the step.
+    /// The form after the step. A form that stands for several, the
+    /// claim a concept declares and its `deduce`, is `(all form…)`.
     pub form: Syntax,
-    /// The step that made it, by the word it rewrites: `assert`.
-    pub step: String,
-    /// Where in the form it was applied; empty for the whole form.
+    /// The rule that made it, by its name: `assert`.
+    pub rule: String,
+    /// Where in the form it was applied: empty for the whole form, the
+    /// place of one of `(all form…)` for that one.
     pub path: Path,
     /// The core form, where the step gave one: what a later phase is
     /// given, each member with where it was written in the form before
     /// the step.
     pub core: Option<Core>,
     /// The claim the step declares beside the rule, where it declares
-    /// one: a `concept` expands to two forms, the claim of its relation
-    /// and the `deduce` that derives it.
+    /// one: a `concept` of a relation written in full expands to the
+    /// claim of it and the `deduce` that derives it.
     pub declares: Option<Syntax>,
 }
 
 impl Expansion {
-    /// The forms the step gave, in order: the claim it declares, if
-    /// any, and the form.
+    /// The forms the step gave, in order: each of `(all form…)`, or the
+    /// form.
     pub fn forms(&self) -> Vec<Syntax> {
-        self.declares
+        several(&self.form)
+            .map(<[Syntax]>::to_vec)
+            .unwrap_or_else(|| vec![self.form.clone()])
+    }
+}
+
+/// What one rule made of a form: the form, the rule's name, and where
+/// it applied.
+struct Step {
+    form: Syntax,
+    rule: String,
+    path: Path,
+}
+
+/// What a rule refused, and why: the part is said where it was written.
+struct Refused {
+    part: Syntax,
+    error: Error,
+}
+
+/// The forms `form` stands for, where it is `(all form…)`.
+fn several(form: &Syntax) -> Option<&[Syntax]> {
+    match (form.applies(), form.operand()) {
+        (Some("all"), Some(operand)) if operand.terms.is_empty() => Some(&operand.items),
+        _ => None,
+    }
+}
+
+/// `form` printed one way where it is a core form, and each of `(all
+/// form…)` so.
+fn printed(form: Syntax) -> Result<Syntax, Error> {
+    if let Some(parts) = several(&form) {
+        let parts = parts
             .iter()
             .cloned()
-            .chain(std::iter::once(self.form.clone()))
-            .collect()
+            .map(printed)
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(super::apply("all", parts));
+    }
+    match Core::read(&form) {
+        Ok(Some(core)) => Ok(core.form()),
+        Ok(None) => Ok(form),
+        Err((_, error)) => Err(error),
     }
 }
 
-/// The form `form` is after one step, or `None` when no step applies:
-/// it is a core form, or no form of the agreed spelling.
-pub fn expand_once(form: &Syntax) -> Result<Option<Expansion>, Refusal> {
-    if is_fact(form) {
-        return Ok(Some(Expansion {
-            form: apply("assert", vec![form.clone()]),
-            step: "fact".into(),
-            path: Path::new(),
-            core: None,
-            declares: None,
-        }));
-    }
-    let mut declares = None;
-    let core = match form.applies() {
-        Some(word @ ("assert" | "retract")) => written(form, word, false)?,
-        Some(word @ ("assert*" | "retract*")) => written(form, word, true)?,
-        Some(word @ ("concept" | "view")) => concept(form, word)?.map(|(step, core, claim)| {
-            declares = claim;
-            (step, core)
-        }),
-        Some("rule") => rule(form)?,
-        _ => None,
-    };
-    Ok(core.map(|(step, mut core)| {
-        core.order();
-        Expansion {
-            form: core.form(),
-            step: step.to_string(),
-            path: Path::new(),
-            core: Some(core),
-            declares,
+/// The core form among `forms`, and the claims beside it.
+fn parts(form: &Syntax) -> (Option<Syntax>, Option<Syntax>) {
+    let forms = several(form)
+        .map(<[Syntax]>::to_vec)
+        .unwrap_or_else(|| vec![form.clone()]);
+    let mut core = None;
+    let mut claim = None;
+    for form in forms {
+        match form.applies() {
+            Some("claim") => claim = Some(form),
+            Some("deduce" | "induce") => core = Some(form),
+            _ => {}
         }
-    }))
+    }
+    (core, claim)
 }
 
-/// The claim `form` declares as it expands, where it declares one: a
-/// `concept` or a `view` that says its `:the`.
-pub fn declared(form: &Syntax) -> Result<Option<Syntax>, Refusal> {
-    Ok(expand_once(form)?.and_then(|step| step.declares))
-}
-
-/// `form` expanded until no step applies: its core form, each member
-/// with where it was written in `form`. `None` where `form` is no form
-/// of the agreed spelling. A core form given as it stands is read as
-/// one.
-pub fn expand(form: &Syntax) -> Result<Option<Core>, Refusal> {
-    if let Some(core) = Core::read(form)? {
-        return Ok(Some(core));
-    }
-    let Some(first) = expand_once(form)? else {
-        return Ok(None);
-    };
-    if let Some(core) = first.core {
-        return Ok(Some(core));
-    }
-    // A fact on its own is `(assert fact)`, whose head is the form
-    // itself: a member of it is where the fact is.
-    let Some(mut core) = expand_once(&first.form)?.and_then(|second| second.core) else {
-        return Ok(None);
-    };
-    for member in core.assert.iter_mut().chain(core.retract.iter_mut()) {
-        member.at.remove(0);
-    }
-    Ok(Some(core))
-}
-
-/// The members `fact`, written at `at`, is: one a relation.
-pub(crate) fn split(fact: &Syntax, at: &Path) -> Result<Vec<Member>, Refusal> {
-    // A fact with no subject is of one relation.
-    if super::subjectless(fact) {
-        return Ok(vec![Member::at(fact.clone(), at.clone())]);
-    }
-    let Syntax::Application(subject, operand) = fact else {
-        return Ok(vec![Member::at(fact.clone(), at.clone())]);
-    };
-    if operand.items.len() % 2 != 0 {
-        let mut path = at.clone();
-        path.push(Segment::Item(operand.items.len() - 1));
-        return Err((
-            path,
-            Error::Refused(format!(
-                "{fact} names a relation with no value: a fact is its subject and, for each \
-                 relation, the relation and its value, `(?todo :todo/title ?title)`"
-            )),
-        ));
-    }
-    if operand.items.len() == 2 {
-        return Ok(vec![Member::at(fact.clone(), at.clone())]);
-    }
-    Ok(operand
-        .items
-        .chunks(2)
-        .enumerate()
-        .map(|(pair, parts)| Member {
-            form: Syntax::Application(
-                subject.clone(),
-                crate::syntax::Parameters {
-                    items: parts.to_vec(),
-                    terms: Default::default(),
-                },
-            ),
-            at: at.clone(),
-            pair: Some(pair),
+/// The least tag no variable of `form` carries, `?x[n]`: what a rule's
+/// own variables are named apart by, so that they meet none the form
+/// already has.
+fn fresh(form: &Syntax) -> String {
+    let mut names = Vec::new();
+    form.variables(&mut names);
+    let next = names
+        .iter()
+        .filter_map(|name| {
+            let (_, tag) = name.strip_suffix(']')?.rsplit_once('[')?;
+            tag.parse::<usize>().ok()
         })
-        .collect())
+        .max()
+        .map_or(0, |most| most + 1);
+    next.to_string()
 }
 
-/// The attributes written from `from` among `items`, keywords each
-/// with a value, and where the premises start.
-fn attributes(
-    form: &Syntax,
-    items: &[Syntax],
-    from: usize,
-) -> Result<(Vec<(String, Syntax)>, usize), Refusal> {
-    let mut keys = Vec::new();
-    let mut at = from;
-    while at < items.len() && !matches!(items[at], Syntax::Application(..)) {
-        let Some(name) = items[at].as_label() else {
+/// Every part of `tree` with the way to it, the tree first.
+fn parts_of(tree: &Syntax) -> Vec<(Path, &Syntax)> {
+    let mut found = Vec::new();
+    let mut open = vec![(Path::new(), tree)];
+    while let Some((path, node)) = open.pop() {
+        found.push((path.clone(), node));
+        let mut next: Vec<(Path, &Syntax)> = Vec::new();
+        let at = |segment: Segment| {
+            let mut path = path.clone();
+            path.push(segment);
+            path
+        };
+        match node {
+            Syntax::Application(operator, operand) => {
+                next.push((at(Segment::Operator), operator));
+                for (index, item) in operand.items.iter().enumerate() {
+                    next.push((at(Segment::Item(index)), item));
+                }
+                for (label, term) in &operand.terms {
+                    next.push((at(Segment::Term(label.clone())), term));
+                }
+            }
+            Syntax::Tuple(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    next.push((at(Segment::Item(index)), item));
+                }
+            }
+            Syntax::Map(entries) => {
+                for (index, (key, value)) in entries.iter().enumerate() {
+                    next.push((at(Segment::Key(index)), key));
+                    next.push((at(Segment::Value(index)), value));
+                }
+            }
+            _ => {}
+        }
+        open.extend(next.into_iter().rev());
+    }
+    found
+}
+
+/// Whether `one` and `other` are of one shape, their words aside: what
+/// a rule wrote a word of anew, `(?a = ?b)` for `(?a != ?b)`.
+fn alike(one: &Syntax, other: &Syntax) -> bool {
+    match (one, other) {
+        (Syntax::Reference(_), Syntax::Reference(_)) => true,
+        (Syntax::Application(a, x), Syntax::Application(b, y)) => {
+            alike(a, b)
+                && x.items.len() == y.items.len()
+                && x.items.iter().zip(&y.items).all(|(a, b)| alike(a, b))
+                && x.terms.len() == y.terms.len()
+                && x.terms
+                    .iter()
+                    .zip(&y.terms)
+                    .all(|((k, a), (l, b))| k == l && alike(a, b))
+        }
+        (Syntax::Tuple(a), Syntax::Tuple(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b))
+        }
+        (Syntax::Map(a), Syntax::Map(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|((k, a), (l, b))| alike(k, l) && alike(a, b))
+        }
+        (one, other) => one == other,
+    }
+}
+
+/// Where in `written` each member of `core` was written ([`origin`]):
+/// `read` is what the reader made of `written`, the form the rules took.
+/// Each written part is taken by one member where it can be, in the
+/// order of the heads and then the premises.
+fn locate(core: &mut Core, written: &Syntax, read: &Syntax) {
+    let found = parts_of(read);
+    let mut taken = vec![false; found.len()];
+    let mut place = |form: &Syntax| -> Option<Path> {
+        let mut pick = |same: &dyn Fn(&Syntax) -> bool| {
+            let free = found
+                .iter()
+                .enumerate()
+                .find(|(at, (_, node))| !taken[*at] && same(node))
+                .or_else(|| found.iter().enumerate().find(|(_, (_, node))| same(node)));
+            free.map(|(at, (path, _))| {
+                taken[at] = true;
+                path.clone()
+            })
+        };
+        pick(&|node| node == form).or_else(|| pick(&|node| alike(node, form)))
+    };
+    let Core {
+        when,
+        unless,
+        assert,
+        retract,
+        ..
+    } = core;
+    for member in assert
+        .iter_mut()
+        .chain(retract.iter_mut())
+        .chain(when.iter_mut())
+        .chain(unless.iter_mut())
+    {
+        match place(&member.form) {
+            Some(path) => {
+                let (at, pair, _) = origin(written, &path);
+                member.at = at;
+                member.pair = pair;
+                member.made = false;
+            }
+            None => {
+                member.at = Path::new();
+                member.pair = None;
+                member.made = true;
+            }
+        }
+    }
+}
+
+impl Rules {
+    /// The prelude's rules alone.
+    pub fn prelude() -> &'static Rules {
+        &PRELUDE_RULES
+    }
+
+    /// `rules` alone, in the order given, each taken as a prelude's: a
+    /// set of written forms other than the agreed spelling's.
+    pub fn of(rules: Vec<Rule>) -> Rules {
+        let prelude = rules.len();
+        Rules { rules, prelude }
+    }
+
+    /// The rules, in the order they are tried: the prelude's, then a
+    /// document's.
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    /// Keep the rule about syntax `form` is, after the ones kept. A rule
+    /// for a word the prelude has a rule for is refused: the prelude's
+    /// would be tried first, and the document's would never apply. So is
+    /// a rule whose pattern applies no word, which would be tried on
+    /// every form. A rule defined again, of the same name and pattern,
+    /// replaces the one before.
+    pub fn define(&mut self, form: &Syntax) -> Result<(), Refusal> {
+        let Some(rule) = Rule::read(form)? else {
             return Err((
-                vec![Segment::Item(at)],
+                Path::new(),
+                Error::Refused(format!("{form} is no rule about syntax")),
+            ));
+        };
+        let at_pattern = || vec![Segment::Item(0)];
+        let Some(word) = rule.word() else {
+            return Err((
+                at_pattern(),
                 Error::Refused(format!(
-                    "{form} has {} after its head: what follows a head is an attribute, a \
-                     keyword and its value, `:name :todo/add`, or a premise in parentheses",
-                    items[at]
+                    "{form}: a document's rule about syntax is for a word, `(expand (toggle \
+                     ?x))`, and its pattern applies none"
                 )),
             ));
         };
-        let Some(value) = items.get(at + 1) else {
-            return Err((
-                vec![Segment::Item(at)],
-                Error::Refused(format!("{form} says `:{name}` and no value after it")),
-            ));
-        };
-        keys.push((name.to_string(), value.clone()));
-        at += 2;
-    }
-    Ok((keys, at))
-}
-
-/// The premises among `items` from `from` into `core`: `(unless …)` to
-/// `:unless`, `(?a != ?b)` to `:unless` as `(?a = ?b)`, every fact a
-/// member a relation.
-fn premises(core: &mut Core, items: &[Syntax], from: usize, base: &Path) -> Result<(), Refusal> {
-    for (index, item) in items.iter().enumerate().skip(from) {
-        let at = super::joined(base, [Segment::Item(index)]);
-        if item.applies() == Some("unless")
-            && let Some(operand) = item.operand()
+        if self.rules[..self.prelude]
+            .iter()
+            .any(|kept| kept.word() == Some(word))
         {
-            let mut negated = Core::new(core.kind);
-            premises(&mut negated, &operand.items, 0, &at)?;
-            core.unless.extend(negated.when);
-            core.unless.extend(negated.unless);
-            continue;
+            return Err((
+                at_pattern(),
+                Error::Refused(format!(
+                    "{form} is a rule about syntax for `{word}`, a written form of the prelude"
+                )),
+            ));
         }
-        if let Some((input, "!=", output)) = formula_parts(item) {
-            let equal = Syntax::Application(
-                Box::new(input.clone()),
-                crate::syntax::Parameters {
-                    items: vec![Syntax::Reference("=".into()), output.clone()],
-                    terms: Default::default(),
-                },
-            );
-            core.unless.push(Member::at(equal, at));
-            continue;
-        }
-        if is_fact(item) {
-            core.when.extend(split(item, &at)?);
-        } else {
-            core.when.push(Member::at(item.clone(), at));
-        }
+        self.rules
+            .retain(|kept| !(kept.name == rule.name && kept.pattern == rule.pattern));
+        self.rules.push(rule);
+        Ok(())
     }
-    Ok(())
-}
 
-/// `(assert head …)`, `(retract head …)`, or with `starred` their
-/// forms of several heads.
-fn written(
-    form: &Syntax,
-    word: &str,
-    starred: bool,
-) -> Result<Option<(&'static str, Core)>, Refusal> {
-    let Some(operand) = form.operand() else {
-        return Ok(None);
-    };
-    let Some(first) = operand.items.first() else {
-        return Ok(None);
-    };
-    let bare = word.trim_end_matches('*');
-    let mut heads = Vec::new();
-    if starred {
-        let Syntax::Tuple(listed) = first else {
-            // A form of the older spelling may define the starred word
-            // by rules about syntax.
-            if !super::ask::uses_facts(form) {
+    /// The step a rule takes at `form`, the whole form or, where it is
+    /// `(all form…)`, one of them: the form after it, the rule's name
+    /// and where it applied; `None` where none applies. A rule that
+    /// refuses gives the part it refuses and why.
+    fn step(&self, form: &Syntax) -> Result<Option<Step>, Box<Refused>> {
+        let refused = |part: &Syntax, error: Error| {
+            Box::new(Refused {
+                part: part.clone(),
+                error,
+            })
+        };
+        let mut sites: Vec<(Path, &Syntax)> = vec![(Path::new(), form)];
+        if let Some(each) = several(form) {
+            sites.extend(
+                each.iter()
+                    .enumerate()
+                    .map(|(at, part)| (vec![Segment::Item(at)], part)),
+            );
+        }
+        let tag = fresh(form);
+        for (path, site) in sites {
+            let Some((rule, bindings)) = self
+                .rules
+                .iter()
+                .find_map(|rule| rule.applies(site).map(|bindings| (rule, bindings)))
+            else {
+                continue;
+            };
+            let made = match &rule.answer {
+                Answer::Syntax(template) => fill_in(template, &bindings, &tag, Order::Written)
+                    .map_err(|error| refused(site, error))?,
+                Answer::Refusal(part, why) => {
+                    let part = fill_in(part, &bindings, &tag, Order::Written)
+                        .map_err(|error| refused(site, error))?;
+                    // A part that took several parts is said at the first.
+                    let part = match part {
+                        Syntax::Tuple(parts) if !parts.is_empty() => parts[0].clone(),
+                        part => part,
+                    };
+                    let error = Error::Refused(format!("{part} {why}"));
+                    return Err(refused(&part, error));
+                }
+            };
+            let made = printed(made).map_err(|error| refused(site, error))?;
+            let whole = match path.as_slice() {
+                [] => made,
+                [Segment::Item(at)] => {
+                    let mut parts = several(form).map(<[Syntax]>::to_vec).unwrap_or_default();
+                    parts[*at] = made;
+                    super::apply("all", parts)
+                }
+                _ => unreachable!("a site is the form or one of `(all …)`"),
+            };
+            return Ok(Some(Step {
+                form: whole,
+                rule: rule.name.clone(),
+                path,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// The form `form` is after one step, or `None` when no rule applies:
+    /// it is a core form, or no form of the agreed spelling. A fact of
+    /// several relations in it is read first as one fact a relation
+    /// ([`facts`]).
+    pub fn expand_once(&self, form: &Syntax) -> Result<Option<Expansion>, Refusal> {
+        self.once(form, form)
+    }
+
+    /// One step at `form`, a step on the way from `written`: what is
+    /// refused, and each member of the core form, is said where it was
+    /// written in `written`.
+    fn once(&self, form: &Syntax, written: &Syntax) -> Result<Option<Expansion>, Refusal> {
+        let read = facts(written);
+        let step = self
+            .step(&facts(form))
+            .map_err(|refused| (self.blame(written, &read, &refused.part), refused.error))?;
+        Ok(step.map(
+            |Step {
+                 form: made,
+                 rule,
+                 path,
+             }| {
+                let (core, declares) = parts(&made);
+                let core = core.and_then(|core| {
+                    let mut core = Core::read(&core).ok().flatten()?;
+                    locate(&mut core, written, &read);
+                    Some(core)
+                });
+                Expansion {
+                    form: made,
+                    rule,
+                    path,
+                    core,
+                    declares,
+                }
+            },
+        ))
+    }
+
+    /// Where in `written` a part a rule refused was written: `read` is
+    /// what the reader made of it. A part found nowhere is the form.
+    fn blame(&self, written: &Syntax, read: &Syntax, part: &Syntax) -> Path {
+        parts_of(read)
+            .into_iter()
+            .find(|(_, node)| *node == part)
+            .map(|(path, _)| written_path(written, &path))
+            .unwrap_or_default()
+    }
+
+    /// Every step `form` takes, in order, until no rule applies. One that
+    /// does not end, or meets a form it was before, is refused, naming
+    /// the rules on the way.
+    pub fn steps(&self, form: &Syntax) -> Result<Vec<Expansion>, Refusal> {
+        let mut steps: Vec<Expansion> = Vec::new();
+        let mut seen = vec![facts(form)];
+        let mut at = form.clone();
+        while let Some(step) = self.once(&at, form)? {
+            let through = || {
+                steps
+                    .iter()
+                    .chain(std::iter::once(&step))
+                    .map(|step| step.rule.clone())
+                    .collect::<Vec<_>>()
+            };
+            if seen.contains(&step.form) {
+                return Err((Path::new(), Error::Cycle(form.to_string(), through())));
+            }
+            if steps.len() >= STEPS {
+                return Err((
+                    Path::new(),
+                    Error::Endless(Box::new(crate::Endless {
+                        form: form.to_string(),
+                        past: format!("{STEPS} steps"),
+                        through: through(),
+                    })),
+                ));
+            }
+            seen.push(step.form.clone());
+            at = step.form.clone();
+            steps.push(step);
+        }
+        Ok(steps)
+    }
+
+    /// `form` expanded until no rule applies: its core form, each member
+    /// with where it was written in `form`, and the claim it declares
+    /// beside it, where it declares one. `None` where `form` is no form
+    /// of the agreed spelling. A core form given as it stands is read as
+    /// one, after the rules that apply to a core form.
+    pub fn expanded(&self, form: &Syntax) -> Result<Option<(Core, Option<Syntax>)>, Refusal> {
+        if Rule::is(form) {
+            return Ok(None);
+        }
+        let read = facts(form);
+        let steps = self.steps(form)?;
+        let last = steps.last().map_or(&read, |step| &step.form);
+        let (core, claim) = parts(last);
+        let Some(core) = core else {
+            if steps.is_empty() {
                 return Ok(None);
             }
             return Err((
-                vec![Segment::Item(0)],
+                Path::new(),
                 Error::Refused(format!(
-                    "({word} …) takes its heads in a list: `({word} [(?a :rel v) (?b :rel v)] \
-                     premise…)`"
+                    "{form} expands to {last}, which is no core form: a rule about syntax \
+                     expands at last to `(deduce {{…}})` or `(induce {{…}})`"
                 )),
             ));
         };
-        for (at, head) in listed.iter().enumerate() {
-            let path = vec![Segment::Item(0), Segment::Item(at)];
-            if !is_fact(head) {
-                return Err((
-                    path,
-                    Error::Refused(format!(
-                        "{head} is no fact: a head of `{word}` is written `(subject :relation \
-                         value)`"
-                    )),
-                ));
-            }
-            heads.extend(split(head, &path)?);
-        }
-    } else {
-        // A head in the older spelling is the older form's.
-        if !is_fact(first) {
+        let Some(mut core) =
+            Core::read(&core).map_err(|(inside, error)| match steps.is_empty() {
+                true => (inside, error),
+                false => (Path::new(), error),
+            })?
+        else {
             return Ok(None);
-        }
-        heads.extend(split(first, &vec![Segment::Item(0)])?);
+        };
+        locate(&mut core, form, &read);
+        Ok(Some((core, claim)))
     }
-    let mut core = Core::new(Kind::Induce);
-    let (keys, from) = attributes(form, &operand.items, 1)?;
-    core.keys = keys;
-    premises(&mut core, &operand.items, from, &Path::new())?;
-    match bare {
-        "retract" => core.retract = heads,
-        _ => core.assert = heads,
+
+    /// `form` expanded until no rule applies: its core form, as
+    /// [`expanded`](Self::expanded) gives it.
+    pub fn expand(&self, form: &Syntax) -> Result<Option<Core>, Refusal> {
+        Ok(self.expanded(form)?.map(|(core, _)| core))
     }
-    Ok(Some((
-        match (bare, starred) {
-            ("assert", false) => "assert",
-            ("assert", true) => "assert*",
-            (_, false) => "retract",
-            (_, true) => "retract*",
-        },
-        core,
-    )))
+
+    /// The claim `form` declares as it expands, where it declares one: a
+    /// `concept` or a `view` that writes its relation in full.
+    pub fn declared(&self, form: &Syntax) -> Result<Option<Syntax>, Refusal> {
+        Ok(self.expanded(form)?.and_then(|(_, claim)| claim))
+    }
 }
 
-/// What a concept expands to: the step, the `deduce`, and the claim it
-/// declares where it says its `:the`.
-type Concept = (&'static str, Core, Option<Syntax>);
-
-/// `(concept (?s :relation value) attribute… premise…)`: a `deduce` of
-/// its head, named by its relation, and, where the head writes its
-/// relation in full, a dotted domain and a name, the claim of it:
-///
-/// ```clj
-/// (concept (?item :demo.grocery/item {:name ?name :done ?done}) …)
-/// ; expands to
-/// (claim (entity :demo.grocery/item {:name ?name :done ?done})
-///   {:the :demo.grocery/item :cardinality :many})
-/// (deduce {… :assert #{(?item :demo.grocery/item {:name ?name :done ?done})}})
-/// ```
-///
-/// the claim's value the head's record, each member the variable the
-/// body binds, which declaring it types by the body's facts
-/// ([`super::claim::Relations::concept`]); every match is a fact, so its
-/// cardinality is many. A head of a short name, `:grocery/item`,
-/// declares nothing: it derives into the claim of that name and record
-/// declared by hand, and is refused where there is none. An attribute
-/// is never made of a short name (the maintainer's other option,
-/// `:concept.grocery/item`, is not taken; it would be made here).
-///
-/// A `view`, `word`, expands exactly as a concept does: its markup is an
-/// `=` constraint in `:when`, `(?view = [:li …])`, and a handler in the
-/// markup is a send inside a value, resolved where the constraint is
-/// ([`super::resolve`]). What sets a view apart from a concept is only
-/// how a later definition succeeds an earlier one, which is not built.
-fn concept(form: &Syntax, word: &str) -> Result<Option<Concept>, Refusal> {
-    let Some(operand) = form.operand() else {
-        return Ok(None);
-    };
-    let Some(head) = operand.items.first() else {
-        return Ok(None);
-    };
-    if !is_fact(head) {
-        return Ok(None);
-    }
-    let (relation, value) = match (head, head.operand().map(|parts| parts.items.as_slice())) {
-        (Syntax::Application(..), Some([relation, value])) => (relation.clone(), value.clone()),
-        _ => {
-            return Err((
-                vec![Segment::Item(0)],
-                Error::Refused(format!(
-                    "{head} is no head of a {word}: it is one relation of one subject, `(?t \
-                     :todo/card {{:title ?x}})`"
-                )),
-            ));
-        }
-    };
-    let mut core = Core::new(Kind::Deduce);
-    let (keys, from) = attributes(form, &operand.items, 1)?;
-    if let Some(at) = keys.iter().position(|(key, _)| key == "the") {
-        return Err((
-            vec![Segment::Item(1 + 2 * at)],
-            Error::Refused(format!(
-                "{form} says `:the` after its head: a {word}'s relation is a claim declared \
-                 for it, or written in full in its head, `(?item :demo.grocery/item {{…}})`"
-            )),
-        ));
-    }
-    // A relation written in full, a dotted domain and a name, is the
-    // attribute: the concept declares the claim of it.
-    let the = relation
-        .as_label()
-        .filter(|name| super::claim::attribute_shape(name))
-        .map(|_| relation.clone());
-    core.keys.push(("name".into(), relation.clone()));
-    core.keys.extend(keys);
-    premises(&mut core, &operand.items, from, &Path::new())?;
-    core.assert = split(head, &vec![Segment::Item(0)])?;
-    let claim = the.map(|the| {
-        let subject = Syntax::Reference("entity".into());
-        Syntax::Application(
-            Box::new(Syntax::Reference("claim".into())),
-            crate::syntax::Parameters {
-                items: vec![
-                    Syntax::Application(
-                        Box::new(subject),
-                        crate::syntax::Parameters {
-                            items: vec![relation, value],
-                            terms: Default::default(),
-                        },
-                    ),
-                    Syntax::Map(vec![
-                        (Syntax::Reference("the".into()), the),
-                        (
-                            Syntax::Reference("cardinality".into()),
-                            super::keyword("many"),
-                        ),
-                    ]),
-                ],
-                terms: Default::default(),
-            },
-        )
-    });
-    let step = match word {
-        "view" => "view",
-        _ => "concept",
-    };
-    Ok(Some((step, core, claim)))
+/// The form `form` is after one step of the prelude's rules, or `None`
+/// when none applies ([`Rules::expand_once`]).
+pub fn expand_once(form: &Syntax) -> Result<Option<Expansion>, Refusal> {
+    Rules::prelude().expand_once(form)
 }
 
-/// `(rule fact premise…)`, or `(rule (assert fact) premise…)` and
-/// `(rule (retract fact) premise…)`. A rule of the older spelling, or a
-/// rule about syntax, is not one.
-fn rule(form: &Syntax) -> Result<Option<(&'static str, Core)>, Refusal> {
-    let Some(operand) = form.operand() else {
-        return Ok(None);
-    };
-    let Some(head) = operand.items.first() else {
-        return Ok(None);
-    };
-    let (kind, heads, retract) = if is_fact(head) {
-        (Kind::Deduce, split(head, &vec![Segment::Item(0)])?, false)
-    } else {
-        match (
-            head.applies(),
-            head.operand().map(|inner| inner.items.as_slice()),
-        ) {
-            (Some(word @ ("assert" | "retract")), Some([fact])) if is_fact(fact) => (
-                Kind::Induce,
-                split(fact, &vec![Segment::Item(0), Segment::Item(0)])?,
-                word == "retract",
-            ),
-            _ => return Ok(None),
-        }
-    };
-    let mut core = Core::new(kind);
-    core.keys = operand
-        .terms
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    premises(&mut core, &operand.items, 1, &Path::new())?;
-    match retract {
-        true => core.retract = heads,
-        false => core.assert = heads,
-    }
-    Ok(Some(("rule", core)))
+/// Every step of the prelude's rules `form` takes ([`Rules::steps`]).
+pub fn steps(form: &Syntax) -> Result<Vec<Expansion>, Refusal> {
+    Rules::prelude().steps(form)
+}
+
+/// The claim `form` declares as it expands by the prelude's rules.
+pub fn declared(form: &Syntax) -> Result<Option<Syntax>, Refusal> {
+    Rules::prelude().declared(form)
+}
+
+/// `form` expanded by the prelude's rules until none applies: its core
+/// form ([`Rules::expand`]).
+pub fn expand(form: &Syntax) -> Result<Option<Core>, Refusal> {
+    Rules::prelude().expand(form)
 }

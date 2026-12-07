@@ -5,8 +5,8 @@
 //!
 //! | phase | function | takes | gives |
 //! |---|---|---|---|
-//! | read | [`read`] | text | forms, the comment above each as its `:description` |
-//! | expand | [`expand`], [`expand_once`] | a written form | a core form, [`Core`]: `deduce` or `induce`, still in short names |
+//! | read | [`read`] | text | forms, the comment above each as its `:description`; a fact of several relations one fact a relation ([`read::facts`]) |
+//! | expand | [`expand`], [`expand_once`], [`steps`] | a written form | a core form, [`Core`]: `deduce` or `induce`, still in short names, by the rules about syntax of the prelude ([`expand::PRELUDE`]) and of the document ([`Rules`]) |
 //! | resolve | [`resolve`] | a core form and the claims | the primitive form, [`Definition`], and the [`Use`]s |
 //! | compile | [`compile`] | a primitive form | Dialog-DB's rules and facts, [`Compiled`] |
 //!
@@ -61,7 +61,7 @@ pub use self::claim::{Claim, Relations, Subject, Type, invocation};
 pub use self::compile::{Compiled, compile};
 pub use self::core::{Core, Kind, Member};
 pub use self::document::declare;
-pub use self::expand::{Expansion, expand, expand_once};
+pub use self::expand::{Expansion, Rule, Rules, expand, expand_once, steps};
 pub use self::primitive::{Definition, Fact, Premise, Selector, The};
 pub use self::read::read;
 pub use self::resolve::{Resolved, Use, resolve};

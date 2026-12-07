@@ -550,7 +550,7 @@ impl Asking<'_> {
                 continue;
             }
             if is_fact(item) {
-                for one in super::expand::split(item, &at)? {
+                for one in super::read::split(item, &at)? {
                     read.push(self.fact(&one)?);
                 }
             } else if let Some((left, "!=", right)) = formula_parts(item) {

@@ -62,6 +62,10 @@ pub struct Member {
     /// relation is the written fact's part `2 * pair`, its value the
     /// part after.
     pub pair: Option<usize>,
+    /// Whether a rule about syntax made the member, so nothing in the
+    /// written form is it: [`at`](Self::at) is then the form the rule
+    /// rewrote, and a way inside the member is said there.
+    pub made: bool,
 }
 
 impl Member {
@@ -71,6 +75,7 @@ impl Member {
             form,
             at,
             pair: None,
+            made: false,
         }
     }
 
@@ -78,6 +83,9 @@ impl Member {
     /// `inside`, a way into [`form`](Self::form).
     pub fn written(&self, inside: &[Segment]) -> Path {
         let mut path = self.at.clone();
+        if self.made {
+            return path;
+        }
         match (self.pair, inside.split_first()) {
             (Some(pair), Some((Segment::Item(at), rest))) => {
                 path.push(Segment::Item(2 * pair + at));
@@ -247,7 +255,22 @@ impl Core {
             for (index, part) in parts.into_iter().enumerate() {
                 let mut path = at.clone();
                 path.push(Segment::Value(index));
-                into.push(Member::at(part.clone(), path));
+                // A member that is a set is the facts of one written
+                // with several relations, as the reader gives it
+                // ([`super::read::facts`]): each is a member.
+                match members(part) {
+                    Some(facts) => {
+                        for (pair, fact) in facts.into_iter().enumerate() {
+                            into.push(Member {
+                                form: fact.clone(),
+                                at: path.clone(),
+                                pair: Some(pair),
+                                made: false,
+                            });
+                        }
+                    }
+                    None => into.push(Member::at(part.clone(), path)),
+                }
             }
         }
         core.order();

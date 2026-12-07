@@ -109,12 +109,29 @@ const HEAD_WORDS: [&str; 3] = ["assert", "retract", "report"];
 
 /// The formulas a rule about syntax tests what a part is with, beside
 /// `(expand …)`: `(:keyword ?k)` and the rest ([`is_shaped`]).
-const SHAPES: [&str; 6] = ["keyword", "application", "vector", "set", "map", "variable"];
+pub(crate) const SHAPES: [&str; 8] = [
+    "keyword",
+    "application",
+    "vector",
+    "set",
+    "map",
+    "variable",
+    "fact",
+    "relation",
+];
 
 /// Whether `part` is what `kind`, one of [`SHAPES`], says: a label
 /// (`:name`), an application, a vector (`[…]`), a set (`#{…}`), a map
-/// that is no set (`{…}`), or a variable.
-fn is_shaped(kind: &str, part: &Syntax) -> bool {
+/// that is no set (`{…}`), or a variable. Two say what a part of the
+/// agreed spelling is:
+///
+/// - `fact`: a fact, `(subject :relation value)` or a relation's value
+///   alone where its subject is derived, `(:todo/create {…})`; or the
+///   set a fact of several relations is read as, one fact a relation
+///   ([`crate::phase::read::facts`]).
+/// - `relation`: a keyword that names a relation written in full, a
+///   dotted domain and a name, `:demo.grocery/item`.
+pub(crate) fn is_shaped(kind: &str, part: &Syntax) -> bool {
     match kind {
         "keyword" => part.as_label().is_some(),
         "application" => matches!(part, Syntax::Application(..)),
@@ -122,6 +139,15 @@ fn is_shaped(kind: &str, part: &Syntax) -> bool {
         "set" => crate::select::is_set(part),
         "map" => matches!(part, Syntax::Map(_)) && !crate::select::is_set(part),
         "variable" => matches!(part, Syntax::Variable(_)),
+        "fact" => {
+            crate::phase::is_fact(part)
+                || crate::phase::members(part).is_some_and(|members| {
+                    members.len() > 1 && members.iter().all(|member| crate::phase::is_fact(member))
+                })
+        }
+        "relation" => part
+            .as_label()
+            .is_some_and(crate::phase::claim::attribute_shape),
         _ => false,
     }
 }
@@ -1734,6 +1760,9 @@ pub struct Expander {
     /// The relations the claims declared, by their short names: what a
     /// fact written `(subject :relation value)` reads and writes.
     pub(crate) relations: crate::phase::Relations,
+    /// The rules about syntax of the agreed spelling: its prelude's, and
+    /// those the documents wrote.
+    pub(crate) agreed: crate::phase::Rules,
     /// The names some rule about syntax is for.
     names: BTreeSet<String>,
     /// The names of the concepts declared. A name declared wins over
@@ -2104,7 +2133,7 @@ impl Expander {
         // The claims are read first, and every fact written
         // `(subject :relation value)` is given in the spelling of a line,
         // `(domain/name of: subject is: value …)`.
-        let relations = crate::phase::document::read(&trees, &mut self.relations);
+        let relations = crate::phase::document::read(&trees, &mut self.relations, &mut self.agreed);
         let trees = relations.trees.clone();
         self.documents += 1;
         self.asked.clear();
@@ -6062,6 +6091,64 @@ mod tests {
                 .to_string()
                 .starts_with("(rule (report (xyz.t ?x")
         );
+    }
+
+    /// `concept`, `assert`, `retract` and `rule` are words of both
+    /// spellings, and each spelling takes them in a shape of its own:
+    /// the older prelude's concept rules take a head that applies a
+    /// name, and none whose head is a fact; the agreed prelude's rules
+    /// take a head that is a fact, and no form of the older spelling. So
+    /// which is asked first changes nothing.
+    #[test]
+    fn it_takes_a_word_both_spellings_use_in_one_shape_each() {
+        let expander = Expander::new().unwrap();
+        let one = |text: &str| parse(text).unwrap().remove(0);
+        let concepts: Vec<&Definition> = expander
+            .syntax
+            .iter()
+            .filter(|rule| rule.pattern.applies() == Some("concept"))
+            .collect();
+        assert_eq!(concepts.len(), 4);
+        let older = [
+            "(concept (todo ?this title: ?t) (xyz.todo ?this title: ?t))",
+            "(concept (todo/add title: ?t) (xyz.todo/add ?c title: ?t in: :control))",
+            "(assert (xyz.todo task:1 title: \"x\"))",
+            "(retract (xyz.todo task:1 title: \"x\"))",
+            "(rule (assert (xyz.todo ?t done: true)) (xyz.todo ?t title: \"x\"))",
+            "(rule (xyz.todo ?t open: true) (xyz.todo ?t done: false))",
+        ];
+        for text in &older[..2] {
+            assert!(
+                concepts
+                    .iter()
+                    .any(|rule| expander.applies(rule, &one(text), Position::Head).is_some()),
+                "{text}"
+            );
+        }
+        let agreed = [
+            "(concept (?item :grocery/item {:name ?name}) (?item :grocery/name ?name))",
+            "(concept (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))",
+            "(concept (:todo/note {:text ?t}) (?n :todo/text ?t))",
+        ];
+        for text in agreed {
+            assert!(
+                concepts
+                    .iter()
+                    .all(|rule| expander.applies(rule, &one(text), Position::Head).is_none()),
+                "{text}"
+            );
+            // A step, or a refusal of the head: one of its rules took it.
+            assert!(
+                !matches!(crate::phase::expand_once(&one(text)), Ok(None)),
+                "{text}"
+            );
+        }
+        for text in older {
+            assert!(
+                crate::phase::expand_once(&one(text)).unwrap().is_none(),
+                "{text}"
+            );
+        }
     }
 
     /// A rule about syntax may test what a part is beside `(expand …)`:

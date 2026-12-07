@@ -66,6 +66,26 @@ fn split(parts: &[Syntax]) -> Run<'_> {
 /// What each variable of a pattern took.
 pub type Bindings = BTreeMap<String, Binding>;
 
+/// The order a set's members are taken and built in.
+///
+/// - [`Order::Ranked`]: by the bytes each member is kept as ([`rank`]),
+///   the order a stored set is kept in. A pattern tries a set's members
+///   in that order, and a template's set is built in it.
+/// - [`Order::Written`]: as written. A pattern tries a set's members in
+///   the order they stand, and a template's set holds its members in
+///   the order the template fills them, each once. Expanding keeps the
+///   order an author wrote the premises in, so that the core form says
+///   each where it was written; putting a definition in order is
+///   canonicalizing's work, after resolving (`guide/src/definitions.md`,
+///   "The way down").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    /// By the bytes each member is kept as.
+    Ranked,
+    /// As written.
+    Written,
+}
+
 fn bind(mut bindings: Bindings, name: &str, binding: Binding) -> Option<Bindings> {
     match bindings.get(name) {
         Some(bound) if *bound != binding => None,
@@ -80,7 +100,12 @@ fn bind(mut bindings: Bindings, name: &str, binding: Binding) -> Option<Bindings
 /// What a run of patterns binds against a run of trees. `... p` takes
 /// any number of trees, each matching `p`, and every variable in `p`
 /// takes them all.
-fn run(given: &[Syntax], wanted: &[Syntax], mut bindings: Bindings) -> Option<Bindings> {
+fn run(
+    given: &[Syntax],
+    wanted: &[Syntax],
+    mut bindings: Bindings,
+    order: Order,
+) -> Option<Bindings> {
     let Run {
         before,
         rest,
@@ -94,27 +119,102 @@ fn run(given: &[Syntax], wanted: &[Syntax], mut bindings: Bindings) -> Option<Bi
             .iter()
             .zip(wanted)
             .try_fold(bindings, |bindings, (item, pattern)| {
-                matches(item, pattern, bindings)
+                matches_in(item, pattern, bindings, order)
             });
     };
+    if let Some(entry) = entry(repeated) {
+        return entries(given, before, entry, after, bindings, order);
+    }
     if given.len() < before.len() + after.len() {
         return None;
     }
     let tail = given.len() - after.len();
-    bindings = repeat(&given[before.len()..tail], repeated, bindings)?;
+    bindings = repeat(&given[before.len()..tail], repeated, bindings, order)?;
     given[..before.len()]
         .iter()
         .zip(before)
         .chain(given[tail..].iter().zip(after))
         .try_fold(bindings, |bindings, (item, pattern)| {
-            matches(item, pattern, bindings)
+            matches_in(item, pattern, bindings, order)
         })
+}
+
+/// The key and the value of `repeated` where it is an entry, a map of
+/// one key and its value, `{?key ?value}`: what `... {?key ?value}` in a
+/// run repeats.
+fn entry(repeated: &Syntax) -> Option<(&Syntax, &Syntax)> {
+    match repeated {
+        Syntax::Map(entries) if !crate::select::is_set(repeated) => match entries.as_slice() {
+            [(key, value)] if !dots(key) => Some((key, value)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What a run binds whose first rest is a run of entries, `... {?key
+/// ?value}`: after the parts before it, it takes the parts two at a
+/// time while the first of the two is a keyword, `:name :todo/add`, as
+/// many as there are, each keyword matching `?key` and the part after
+/// it `?value`; the run goes on after the last, what follows the run of
+/// entries in the pattern, a rest of its own among it, taking the parts
+/// left. This is how a pattern tells an attribute written after a head
+/// from a premise: an attribute is a keyword and its value, and a
+/// premise is no keyword.
+fn entries(
+    given: &[Syntax],
+    before: &[Syntax],
+    (key, value): (&Syntax, &Syntax),
+    after: &[Syntax],
+    mut bindings: Bindings,
+    order: Order,
+) -> Option<Bindings> {
+    if given.len() < before.len() {
+        return None;
+    }
+    bindings = given[..before.len()]
+        .iter()
+        .zip(before)
+        .try_fold(bindings, |bindings, (item, pattern)| {
+            matches_in(item, pattern, bindings, order)
+        })?;
+    // What follows needs a part at least for each of its parts that is
+    // no rest.
+    let mut needed = 0;
+    let mut at = 0;
+    while at < after.len() {
+        match dots(&after[at]) {
+            true => at += 2,
+            false => {
+                needed += 1;
+                at += 1;
+            }
+        }
+    }
+    let mut at = before.len();
+    let mut pairs = Vec::new();
+    while at + 1 < given.len() && given[at].as_label().is_some() && given.len() - (at + 2) >= needed
+    {
+        pairs.push(Syntax::Tuple(vec![
+            given[at].clone(),
+            given[at + 1].clone(),
+        ]));
+        at += 2;
+    }
+    let pair = Syntax::Tuple(vec![key.clone(), value.clone()]);
+    bindings = repeat(&pairs, &pair, bindings, order)?;
+    run(&given[at..], after, bindings, order)
 }
 
 /// What `... repeated` binds against `items`: each item matches
 /// `repeated` on its own, and every variable in it takes, in order, what
 /// it took of each. None of them is a repeat with no items.
-fn repeat(items: &[Syntax], repeated: &Syntax, mut bindings: Bindings) -> Option<Bindings> {
+fn repeat(
+    items: &[Syntax],
+    repeated: &Syntax,
+    mut bindings: Bindings,
+    order: Order,
+) -> Option<Bindings> {
     let mut names = Vec::new();
     repeated.variables(&mut names);
     let mut columns: BTreeMap<&str, Vec<Syntax>> = names
@@ -122,7 +222,7 @@ fn repeat(items: &[Syntax], repeated: &Syntax, mut bindings: Bindings) -> Option
         .map(|name| (name.as_str(), Vec::new()))
         .collect();
     for item in items {
-        let one = matches(item, repeated, Bindings::new())?;
+        let one = matches_in(item, repeated, Bindings::new(), order)?;
         for name in &names {
             let Some(Binding::One(taken)) = one.get(name) else {
                 return None;
@@ -189,7 +289,12 @@ pub(crate) fn set(members: Vec<Syntax>) -> Syntax {
 /// members are tried in their order ([`rank`]) and the first way every
 /// pattern takes a member of its own is the one taken: `#{?p ?q}` binds
 /// two members, never one twice.
-fn among(given: &[Syntax], wanted: &[Syntax], bindings: Bindings) -> Option<Bindings> {
+fn among(
+    given: &[Syntax],
+    wanted: &[Syntax],
+    bindings: Bindings,
+    order: Order,
+) -> Option<Bindings> {
     let Run {
         before,
         rest,
@@ -197,9 +302,11 @@ fn among(given: &[Syntax], wanted: &[Syntax], bindings: Bindings) -> Option<Bind
     } = split(wanted);
     let own: Vec<&Syntax> = before.iter().chain(after).collect();
     let mut given: Vec<&Syntax> = given.iter().collect();
-    given.sort_by_cached_key(|member| rank(member));
+    if order == Order::Ranked {
+        given.sort_by_cached_key(|member| rank(member));
+    }
     let mut taken = vec![false; given.len()];
-    take(&given, &mut taken, &own, rest, bindings)
+    take(&given, &mut taken, &own, rest, bindings, order)
 }
 
 fn take(
@@ -208,6 +315,7 @@ fn take(
     own: &[&Syntax],
     rest: Option<&Syntax>,
     bindings: Bindings,
+    order: Order,
 ) -> Option<Bindings> {
     let Some((pattern, others)) = own.split_first() else {
         let left: Vec<Syntax> = given
@@ -217,7 +325,7 @@ fn take(
             .map(|(member, _)| (*member).clone())
             .collect();
         return match rest {
-            Some(repeated) => repeat(&left, repeated, bindings),
+            Some(repeated) => repeat(&left, repeated, bindings, order),
             None => left.is_empty().then_some(bindings),
         };
     };
@@ -225,11 +333,11 @@ fn take(
         if taken[at] {
             continue;
         }
-        let Some(bound) = matches(given[at], pattern, bindings.clone()) else {
+        let Some(bound) = matches_in(given[at], pattern, bindings.clone(), order) else {
             continue;
         };
         taken[at] = true;
-        if let Some(done) = take(given, taken, others, rest, bound) {
+        if let Some(done) = take(given, taken, others, rest, bound, order) {
             return Some(done);
         }
         taken[at] = false;
@@ -241,7 +349,7 @@ fn take(
 /// part of variables binds nothing, as before; a set or a list that is a
 /// rest and nothing else, `#{... ?w}` or `[... ?w]`, takes no member,
 /// as it would of the empty one. Anything else has to be there.
-fn absent(pattern: &Syntax, bindings: Bindings) -> Option<Bindings> {
+fn absent(pattern: &Syntax, bindings: Bindings, order: Order) -> Option<Bindings> {
     if unsaid(pattern) {
         return Some(bindings);
     }
@@ -254,7 +362,7 @@ fn absent(pattern: &Syntax, bindings: Bindings) -> Option<Bindings> {
             before: [],
             rest: Some(repeated),
             after: [],
-        } => repeat(&[], repeated, bindings),
+        } => repeat(&[], repeated, bindings, order),
         _ => None,
     }
 }
@@ -353,29 +461,44 @@ fn called(tree: &Syntax) -> Option<Syntax> {
 ///   variables, which binds nothing, and a set or a list that is a rest
 ///   alone, `#{... ?w}` or `[... ?w]`, which takes nothing, as of the
 ///   empty one ([`absent`]).
+///
+/// A set's members are tried in [`Order::Ranked`]; [`matches_in`] takes
+/// the order.
 pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bindings> {
+    matches_in(tree, pattern, bindings, Order::Ranked)
+}
+
+/// What `pattern` binds against `tree`, as [`matches`] says, a set's
+/// members tried in `order`. A run of parts may hold a run of entries,
+/// `... {?key ?value}`, which takes keyword–value pairs ([`entries`]).
+pub fn matches_in(
+    tree: &Syntax,
+    pattern: &Syntax,
+    bindings: Bindings,
+    order: Order,
+) -> Option<Bindings> {
     if let Some((wanted, fields)) = struct_call(pattern)
         && let Syntax::Application(operator, operand) = tree
         && operand.items.is_empty()
     {
         // The call's named parts are the struct's entries.
-        let bindings = matches(operator, wanted, bindings)?;
+        let bindings = matches_in(operator, wanted, bindings, order)?;
         let entries = operand
             .terms
             .iter()
             .map(|(label, term)| (Syntax::Reference(label.clone()), term.clone()))
             .collect();
-        return matches(&Syntax::Map(entries), fields, bindings);
+        return matches_in(&Syntax::Map(entries), fields, bindings, order);
     }
     match pattern {
         Syntax::Variable(name) => bind(bindings, name, Binding::One(tree.clone())),
         Syntax::Blank => Some(bindings),
         Syntax::Tuple(patterns) => match tree {
-            Syntax::Tuple(items) => run(items, patterns, bindings),
+            Syntax::Tuple(items) => run(items, patterns, bindings, order),
             _ => None,
         },
         Syntax::Map(_) if crate::select::is_set(pattern) => {
-            among(&members(tree)?, &members(pattern)?, bindings)
+            among(&members(tree)?, &members(pattern)?, bindings, order)
         }
         // A map is taken apart by key: the pattern's keys are what they
         // are, and each has to be a key of the tree, or match its
@@ -392,8 +515,8 @@ pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bi
             if let ([(key @ Syntax::Variable(_), wanted)], [(given, value)]) =
                 (patterns.as_slice(), entries.as_slice())
             {
-                let bindings = matches(given, key, bindings)?;
-                return matches(value, wanted, bindings);
+                let bindings = matches_in(given, key, bindings, order)?;
+                return matches_in(value, wanted, bindings, order);
             }
             let rest = patterns
                 .iter()
@@ -405,8 +528,8 @@ pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bi
                 .iter()
                 .try_fold(bindings, |bindings, (key, pattern)| {
                     match entries.iter().find(|(given, _)| given == key) {
-                        Some((_, value)) => matches(value, pattern, bindings),
-                        None => absent(pattern, bindings),
+                        Some((_, value)) => matches_in(value, pattern, bindings, order),
+                        None => absent(pattern, bindings, order),
                     }
                 })?;
             let extra: Vec<&(Syntax, Syntax)> = entries
@@ -430,16 +553,16 @@ pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bi
             let Syntax::Application(operator, operand) = tree else {
                 return None;
             };
-            let bindings = matches(operator, wanted, bindings)?;
-            let mut bindings = run(&operand.items, &named.items, bindings)?;
+            let bindings = matches_in(operator, wanted, bindings, order)?;
+            let mut bindings = run(&operand.items, &named.items, bindings, order)?;
             // A part a tree leaves out matches a part of variables under
             // its parameter name, which binds nothing, or a rest alone,
             // which takes nothing; a part that says a literal is what
             // has to be there.
             for (label, pattern) in &named.terms {
                 match operand.terms.get(label) {
-                    Some(item) => bindings = matches(item, pattern, bindings)?,
-                    None => bindings = absent(pattern, bindings)?,
+                    Some(item) => bindings = matches_in(item, pattern, bindings, order)?,
+                    None => bindings = absent(pattern, bindings, order)?,
                 }
             }
             let extra: BTreeMap<String, Syntax> = operand
@@ -448,7 +571,18 @@ pub fn matches(tree: &Syntax, pattern: &Syntax, bindings: Bindings) -> Option<Bi
                 .filter(|(label, _)| !named.terms.contains_key(*label))
                 .map(|(label, item)| (label.clone(), item.clone()))
                 .collect();
-            match split(&named.items).rest {
+            // The first rest that is a variable or `_` takes the named
+            // parts: a run of entries, `... {?key ?value}`, takes none.
+            match rests(&named.items)
+                .find(|rest| matches!(rest, Syntax::Variable(_) | Syntax::Blank))
+                .or_else(|| {
+                    // `...` with nothing after it is `... _`.
+                    named
+                        .items
+                        .last()
+                        .filter(|last| dots(last))
+                        .map(|_| &Syntax::Blank)
+                }) {
                 Some(Syntax::Variable(name)) => bind(bindings, &row_key(name), Binding::Row(extra)),
                 Some(Syntax::Blank) => Some(bindings),
                 _ => extra.is_empty().then_some(bindings),
@@ -475,21 +609,61 @@ fn unsaid(pattern: &Syntax) -> bool {
 /// what its variables took, and a run may say it more than once:
 /// `(all ... (assert ?a) ... (retract ?r))`. `...` with nothing after
 /// it is `... _`.
-fn fill_run(templates: &[Syntax], bindings: &Bindings, fresh: &str) -> Result<Vec<Syntax>, Error> {
+///
+/// A run of entries, `... {?key ?value}`, is filled with each key and
+/// its value, one after the other: the parts a pattern's run of entries
+/// took.
+fn fill_run(
+    templates: &[Syntax],
+    bindings: &Bindings,
+    fresh: &str,
+    order: Order,
+) -> Result<Vec<Syntax>, Error> {
     const BLANK: &Syntax = &Syntax::Blank;
     let mut filled = Vec::new();
     let mut at = 0;
     while let Some(template) = templates.get(at) {
         if dots(template) {
             let repeated = templates.get(at + 1).unwrap_or(BLANK);
-            fill_repeat(repeated, bindings, fresh, &mut filled)?;
+            match entry(repeated) {
+                Some(entry) => {
+                    for (key, value) in fill_entries(entry, bindings, fresh, order)? {
+                        filled.push(key);
+                        filled.push(value);
+                    }
+                }
+                None => fill_repeat(repeated, bindings, fresh, &mut filled, order)?,
+            }
             at += 2;
         } else {
-            filled.push(fill(template, bindings, fresh)?);
+            filled.push(fill_in(template, bindings, fresh, order)?);
             at += 1;
         }
     }
     Ok(filled)
+}
+
+/// A run of entries, `... {?key ?value}`, filled: each key and its
+/// value, in the order a pattern's run of entries took them.
+fn fill_entries(
+    (key, value): (&Syntax, &Syntax),
+    bindings: &Bindings,
+    fresh: &str,
+    order: Order,
+) -> Result<Vec<(Syntax, Syntax)>, Error> {
+    let pair = Syntax::Tuple(vec![key.clone(), value.clone()]);
+    let mut pairs = Vec::new();
+    fill_repeat(&pair, bindings, fresh, &mut pairs, order)?;
+    Ok(pairs
+        .into_iter()
+        .filter_map(|pair| match pair {
+            Syntax::Tuple(parts) => match <[Syntax; 2]>::try_from(parts) {
+                Ok([key, value]) => Some((key, value)),
+                Err(_) => None,
+            },
+            _ => None,
+        })
+        .collect())
 }
 
 /// `repeated` filled once for each of what its repeating variables
@@ -499,6 +673,7 @@ fn fill_repeat(
     bindings: &Bindings,
     fresh: &str,
     filled: &mut Vec<Syntax>,
+    order: Order,
 ) -> Result<(), Error> {
     {
         let mut names = Vec::new();
@@ -533,7 +708,7 @@ fn fill_repeat(
                     each.insert((*name).clone(), Binding::One(tree.clone()));
                 }
             }
-            filled.push(fill(repeated, &each, fresh)?);
+            filled.push(fill_in(repeated, &each, fresh, order)?);
         }
     }
     Ok(())
@@ -575,19 +750,59 @@ fn rests(parts: &[Syntax]) -> impl Iterator<Item = &Syntax> {
 /// a key filled with a label, `:name`, is the key `:name` is written as.
 /// A call whose one part is filled to a struct of field names is the
 /// call it reads as ([`called`]).
+///
+/// A set is built in [`Order::Ranked`]; [`fill_in`] takes the order.
 pub fn fill(template: &Syntax, bindings: &Bindings, fresh: &str) -> Result<Syntax, Error> {
+    fill_in(template, bindings, fresh, Order::Ranked)
+}
+
+/// The set of `members` as written, each once where it is first filled:
+/// [`Order::Written`]'s counterpart of [`set`].
+fn written_set(members: Vec<Syntax>) -> Syntax {
+    let mut kept: Vec<Syntax> = Vec::new();
+    for member in members {
+        if !kept.contains(&member) {
+            kept.push(member);
+        }
+    }
+    if kept.is_empty() {
+        return crate::select::empty_set();
+    }
+    Syntax::Map(
+        kept.into_iter()
+            .map(|member| (Syntax::Reference(String::new()), member))
+            .collect(),
+    )
+}
+
+/// `template` filled, as [`fill`] says, a set built in `order`. A map's
+/// run of entries, `... {?key ?value}` as one of its entries, is filled
+/// with each key and its value: what a pattern's run of entries took.
+pub fn fill_in(
+    template: &Syntax,
+    bindings: &Bindings,
+    fresh: &str,
+    order: Order,
+) -> Result<Syntax, Error> {
     Ok(match template {
         Syntax::Variable(name) => match bindings.get(name) {
             Some(Binding::One(tree)) => tree.clone(),
             Some(Binding::Many(trees)) => Syntax::Tuple(trees.clone()),
             Some(Binding::Row(_)) | None => Syntax::Variable(crate::syntax::tagged(name, fresh)),
         },
-        Syntax::Tuple(items) => Syntax::Tuple(fill_run(items, bindings, fresh)?),
-        Syntax::Map(_) if crate::select::is_set(template) => set(fill_run(
-            &members(template).unwrap_or_default(),
-            bindings,
-            fresh,
-        )?),
+        Syntax::Tuple(items) => Syntax::Tuple(fill_run(items, bindings, fresh, order)?),
+        Syntax::Map(_) if crate::select::is_set(template) => {
+            let filled = fill_run(
+                &members(template).unwrap_or_default(),
+                bindings,
+                fresh,
+                order,
+            )?;
+            match order {
+                Order::Ranked => set(filled),
+                Order::Written => written_set(filled),
+            }
+        }
         Syntax::Map(entries) => {
             let mut filled: Vec<(Syntax, Syntax)> = Vec::new();
             let mut put = |key: Syntax, value: Syntax| {
@@ -604,26 +819,34 @@ pub fn fill(template: &Syntax, bindings: &Bindings, fresh: &str) -> Result<Synta
                 Ok(())
             };
             for (key, value) in entries {
-                match (dots(key), taken_row(value, bindings)) {
-                    (true, Some(taken)) => {
+                match (dots(key), taken_row(value, bindings), entry(value)) {
+                    (true, Some(taken), _) => {
                         for (label, item) in taken {
                             put(Syntax::Reference(label.clone()), item.clone())?;
                         }
                     }
-                    _ => put(fill(key, bindings, fresh)?, fill(value, bindings, fresh)?)?,
+                    (true, None, Some(entry)) => {
+                        for (key, value) in fill_entries(entry, bindings, fresh, order)? {
+                            put(key, value)?;
+                        }
+                    }
+                    _ => put(
+                        fill_in(key, bindings, fresh, order)?,
+                        fill_in(value, bindings, fresh, order)?,
+                    )?,
                 }
             }
             Syntax::Map(filled)
         }
         Syntax::Application(operator, operand) => {
             let mut filled = Parameters {
-                items: fill_run(&operand.items, bindings, fresh)?,
+                items: fill_run(&operand.items, bindings, fresh, order)?,
                 ..Parameters::default()
             };
             for (label, item) in &operand.terms {
                 filled
                     .terms
-                    .insert(label.clone(), fill(item, bindings, fresh)?);
+                    .insert(label.clone(), fill_in(item, bindings, fresh, order)?);
             }
             for taken in rests(&operand.items).filter_map(|rest| taken_row(rest, bindings)) {
                 for (label, item) in taken {
@@ -634,7 +857,8 @@ pub fn fill(template: &Syntax, bindings: &Bindings, fresh: &str) -> Result<Synta
                     }
                 }
             }
-            let made = Syntax::Application(Box::new(fill(operator, bindings, fresh)?), filled);
+            let made =
+                Syntax::Application(Box::new(fill_in(operator, bindings, fresh, order)?), filled);
             called(&made).unwrap_or(made)
         }
         literal => literal.clone(),
@@ -1035,6 +1259,95 @@ mod tests {
             fill(&one("(n 0 {:b 3 ... ?r})"), &bindings, "s"),
             Err(Error::Refused(why)) if why.contains("twice")
         ));
+    }
+
+    /// `... {?key ?value}` in a run takes the keyword–value pairs that
+    /// stand there, as many as there are, and stops at the first part
+    /// that is no keyword, which the rest after it takes: an attribute
+    /// written after a head is told from a premise. A template's run or
+    /// map gives them back, a map as its keys.
+    #[test]
+    fn it_takes_the_attributes_after_a_head_as_a_run_of_entries() {
+        let pattern = "(assert ?head ... {?key ?value} ... ?premise)";
+        assert_eq!(
+            rewrite(
+                "(assert (?i :a 1) :name :x/y :doc \"d\" (p ?i) (q ?i))",
+                pattern,
+                "(out {:when #{... ?premise} :head ?head ... {?key ?value}})"
+            )
+            .as_deref(),
+            Some("(out doc: \"d\" head: (?i :a 1) name: :x/y when: #{(p ?i) (q ?i)})")
+        );
+        // None of either, and a run given back.
+        assert_eq!(
+            rewrite(
+                "(assert (?i :a 1))",
+                pattern,
+                "(out ?head ... {?key ?value} ... ?premise)"
+            )
+            .as_deref(),
+            Some("(out (?i :a 1))")
+        );
+        assert_eq!(
+            rewrite(
+                "(assert (?i :a 1) :name :x/y (p ?i))",
+                pattern,
+                "(out ?head ... {?key ?value} ... ?premise)"
+            )
+            .as_deref(),
+            Some("(out (?i :a 1) :name :x/y (p ?i))")
+        );
+        // A keyword with no value after it is no attribute: the rest
+        // takes it, as it takes anything that is no keyword.
+        assert_eq!(
+            rewrite(
+                "(assert (?i :a 1) :name)",
+                pattern,
+                "(out [... ?key] [... ?premise])"
+            )
+            .as_deref(),
+            Some("(out [] [:name])")
+        );
+        assert_eq!(
+            rewrite(
+                "(assert (?i :a 1) \"x\" :name :y)",
+                pattern,
+                "(out [... ?key] [... ?premise])"
+            )
+            .as_deref(),
+            Some("(out [] [\"x\" :name :y])")
+        );
+    }
+
+    /// In [`Order::Written`] a set's members are tried in the order
+    /// they stand, and a template's set holds its members in the order
+    /// it is filled, each once; [`Order::Ranked`] puts both in the
+    /// order a stored set is kept in.
+    #[test]
+    fn it_keeps_a_set_as_written_in_written_order() {
+        let written = |tree: &str, pattern: &str, template: &str| {
+            let bindings =
+                matches_in(&one(tree), &one(pattern), Bindings::new(), Order::Written).unwrap();
+            fill_in(&one(template), &bindings, "s", Order::Written)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            written("(f c a b a)", "(f ... ?r)", "#{... ?r}"),
+            "#{c a b}"
+        );
+        assert_eq!(
+            rewrite("(f c a b a)", "(f ... ?r)", "#{... ?r}").as_deref(),
+            Some("#{a b c}")
+        );
+        assert_eq!(
+            written(
+                "(f #{(p 2) (unless (q 1)) (p 1)})",
+                "(f #{(unless ... ?u) ... ?w})",
+                "(g #{... ?w} #{... ?u})"
+            ),
+            "(g #{(p 2) (p 1)} #{(q 1)})"
+        );
     }
 
     /// A run of a template may splice more than one rest.

@@ -1,0 +1,201 @@
+; The prelude of the agreed spelling: each written form, as a rule about
+; syntax (`guide/src/definitions.md`, "Expanding"). A rule about syntax
+; is a core form itself, a `deduce` whose premise is `(expand pattern)`
+; and whose conclusion is `(syntax template)`:
+;
+;   (deduce {:when   #{(expand pattern) test…}
+;            :unless #{test…}
+;            :assert #{(syntax template)}
+;            :name   :word})
+;
+; `(expand pattern)` holds of a form of the pattern's shape, and the form
+; becomes the template, filled with what the pattern took. A variable
+; only the template names is its own, fresh at each step. A test says
+; what a part is: `(:keyword ?k)`, `(:application ?a)`, `(:vector ?v)`,
+; `(:set ?s)`, `(:map ?m)`, `(:variable ?x)`, `(:fact ?f)` (a fact,
+; `(subject :relation value)`, or the set the reader reads a fact of
+; several relations as) and `(:relation ?r)` (a relation written in full,
+; a dotted domain and a name). A rule may conclude `(refusal ?part
+; "why")` in place of a template: the form is refused, at the part.
+;
+; In a pattern's run of parts, `... {?key ?value}` takes the attributes
+; written after a head, each a keyword and its value, and stops at the
+; first part that is no keyword; `... ?premise` takes what follows. In a
+; template's map, `... {?key ?value}` gives them back as keys of the map.
+; A set is built in the order its members are written.
+;
+; Each rule applies to a whole form, and, where a form stands for
+; several, `(all form…)`, to each of them. The first rule written here
+; that applies is the step; a document's rules come after these.
+
+; A fact on its own is data: it is asserted.
+(deduce {:when   #{(expand ?fact) (:fact ?fact)}
+         :assert #{(syntax (assert ?fact))}
+         :name   :fact})
+
+; Asserting a fact when the premises come to hold. What follows the
+; head is its attributes, then its premises.
+(deduce {:when   #{(expand (assert ?head ... {?key ?value} ... ?premise))
+                   (:fact ?head)}
+         :assert #{(syntax (induce {:when   #{... ?premise}
+                                    :assert #{?head}
+                                    ... {?key ?value}}))}
+         :name   :assert})
+
+; Retracting a fact when the premises come to hold.
+(deduce {:when   #{(expand (retract ?head ... {?key ?value} ... ?premise))
+                   (:fact ?head)}
+         :assert #{(syntax (induce {:when    #{... ?premise}
+                                    :retract #{?head}
+                                    ... {?key ?value}}))}
+         :name   :retract})
+
+; Asserting several facts over one body: the heads in a list.
+(deduce {:when   #{(expand (assert* [... ?head] ... {?key ?value} ... ?premise))}
+         :assert #{(syntax (induce {:when   #{... ?premise}
+                                    :assert #{... ?head}
+                                    ... {?key ?value}}))}
+         :name   :assert*})
+(deduce {:when   #{(expand (assert* ?head ... _)) (:fact ?head)}
+         :assert #{(refusal ?head "is a head of `assert*` not in a list: `(assert* [(?a :rel v) (?b :rel v)] premise…)` takes its heads in a list")}
+         :name   :assert*})
+
+; Retracting several facts over one body.
+(deduce {:when   #{(expand (retract* [... ?head] ... {?key ?value} ... ?premise))}
+         :assert #{(syntax (induce {:when    #{... ?premise}
+                                    :retract #{... ?head}
+                                    ... {?key ?value}}))}
+         :name   :retract*})
+(deduce {:when   #{(expand (retract* ?head ... _)) (:fact ?head)}
+         :assert #{(refusal ?head "is a head of `retract*` not in a list: `(retract* [(?a :rel v) (?b :rel v)] premise…)` takes its heads in a list")}
+         :name   :retract*})
+
+; Deducing a fact while the premises hold: the short form of `deduce`.
+(deduce {:when   #{(expand (deduce ?head ... {?key ?value} ... ?premise))
+                   (:fact ?head)}
+         :assert #{(syntax (deduce {:when   #{... ?premise}
+                                    :assert #{?head}
+                                    ... {?key ?value}}))}
+         :name   :deduce})
+
+; Deducing several facts over one body.
+(deduce {:when   #{(expand (deduce* [... ?head] ... {?key ?value} ... ?premise))}
+         :assert #{(syntax (deduce {:when   #{... ?premise}
+                                    :assert #{... ?head}
+                                    ... {?key ?value}}))}
+         :name   :deduce*})
+(deduce {:when   #{(expand (deduce* ?head ... _)) (:fact ?head)}
+         :assert #{(refusal ?head "is a head of `deduce*` not in a list: `(deduce* [(?a :rel v) (?b :rel v)] premise…)` takes its heads in a list")}
+         :name   :deduce*})
+
+; A concept derives its relation, named by it. Written in full, a dotted
+; domain and a name, the relation is the attribute, and the concept
+; declares the claim of it beside the rule, its value the head's, which
+; declaring it types by the body's facts; every match is a fact, so its
+; cardinality is many.
+(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+                             ... {?key ?attribute} ... ?premise))
+                   (:relation ?relation)}
+         :assert #{(syntax (all (claim (entity ?relation ?value)
+                                  {:the ?relation :cardinality :many})
+                                (deduce {:when   #{... ?premise}
+                                         :assert #{(?subject ?relation ?value)}
+                                         :name   ?relation
+                                         ... {?key ?attribute}})))}
+         :name   :concept})
+
+; A short name, `:grocery/item`, declares nothing: the concept derives
+; into the claim of that name and record declared for it, and is refused
+; where there is none.
+(deduce {:when   #{(expand (concept (?subject ?relation ?value)
+                             ... {?key ?attribute} ... ?premise))
+                   (:keyword ?relation)}
+         :unless #{(:relation ?relation)}
+         :assert #{(syntax (deduce {:when   #{... ?premise}
+                                    :assert #{(?subject ?relation ?value)}
+                                    :name   ?relation
+                                    ... {?key ?attribute}}))}
+         :name   :concept})
+
+; Any other fact as its head is refused: a concept derives one relation
+; of one subject.
+(deduce {:when   #{(expand (concept ?head ... _)) (:fact ?head)}
+         :assert #{(refusal ?head "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`")}
+         :name   :concept})
+
+; A view expands as a concept does: its markup is an `=` constraint
+; among its premises. What would set it apart, how a later view
+; succeeds an earlier one, is not built.
+(deduce {:when   #{(expand (view (?subject ?relation ?value)
+                             ... {?key ?attribute} ... ?premise))
+                   (:relation ?relation)}
+         :assert #{(syntax (all (claim (entity ?relation ?value)
+                                  {:the ?relation :cardinality :many})
+                                (deduce {:when   #{... ?premise}
+                                         :assert #{(?subject ?relation ?value)}
+                                         :name   ?relation
+                                         ... {?key ?attribute}})))}
+         :name   :view})
+(deduce {:when   #{(expand (view (?subject ?relation ?value)
+                             ... {?key ?attribute} ... ?premise))
+                   (:keyword ?relation)}
+         :unless #{(:relation ?relation)}
+         :assert #{(syntax (deduce {:when   #{... ?premise}
+                                    :assert #{(?subject ?relation ?value)}
+                                    :name   ?relation
+                                    ... {?key ?attribute}}))}
+         :name   :view})
+(deduce {:when   #{(expand (view ?head ... _)) (:fact ?head)}
+         :assert #{(refusal ?head "is no head of a view: it is one relation of one subject, `(?item :grocery/row {:html ?view})`")}
+         :name   :view})
+
+; A concept's or a view's relation is a claim declared for it, or
+; written in full in its head: a `deduce` says no `:the`. (A key a form
+; leaves out matches a variable, so the test says it is there.)
+(deduce {:when   #{(expand (deduce {:the ?the ... _})) (:keyword ?the)}
+         :assert #{(refusal ?the "follows `:the`, and a concept or a view says `:the` nowhere: its relation is a claim declared for it, or written in full in its head, `(?item :demo.grocery/item {…})`")}
+         :name   :the})
+
+; A rule in the older word: a fact as its head deduces, and `(assert
+; fact)` or `(retract fact)` writes.
+(deduce {:when   #{(expand (rule ?head ... {?key ?value} ... ?premise))
+                   (:fact ?head)}
+         :assert #{(syntax (deduce {:when   #{... ?premise}
+                                    :assert #{?head}
+                                    ... {?key ?value}
+                                    ... ?premise}))}
+         :name   :rule})
+(deduce {:when   #{(expand (rule (assert ?head) ... {?key ?value} ... ?premise))
+                   (:fact ?head)}
+         :assert #{(syntax (induce {:when   #{... ?premise}
+                                    :assert #{?head}
+                                    ... {?key ?value}
+                                    ... ?premise}))}
+         :name   :rule})
+(deduce {:when   #{(expand (rule (retract ?head) ... {?key ?value} ... ?premise))
+                   (:fact ?head)}
+         :assert #{(syntax (induce {:when    #{... ?premise}
+                                    :retract #{?head}
+                                    ... {?key ?value}
+                                    ... ?premise}))}
+         :name   :rule})
+
+; `(unless premise…)` among the premises: what must not hold, the core
+; form's `:unless`.
+(deduce {:when   #{(expand (?core {:when   #{(unless ... ?not) ... ?premise}
+                                   :unless #{... ?unless}
+                                   ... ?keys}))}
+         :assert #{(syntax (?core {:when   #{... ?premise}
+                                   :unless #{... ?unless ... ?not}
+                                   ... ?keys}))}
+         :name   :unless})
+
+; The engine has no "not equal": `(?a != ?b)` is `(?a = ?b)` in
+; `:unless`.
+(deduce {:when   #{(expand (?core {:when   #{(?left != ?right) ... ?premise}
+                                   :unless #{... ?unless}
+                                   ... ?keys}))}
+         :assert #{(syntax (?core {:when   #{... ?premise}
+                                   :unless #{... ?unless (?left = ?right)}
+                                   ... ?keys}))}
+         :name   :unequal})

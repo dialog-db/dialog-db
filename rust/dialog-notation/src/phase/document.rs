@@ -13,7 +13,8 @@ use crate::syntax::Syntax;
 use crate::written::Segment;
 
 use super::claim::{Claim, Relations};
-use super::{Refusal, ask, expand, is_fact, node_at, resolve};
+use super::expand::{Rule, Rules};
+use super::{Refusal, ask, is_fact, node_at, resolve};
 
 /// What the phases made of a document.
 #[derive(Debug, Default)]
@@ -24,7 +25,8 @@ pub(crate) struct Phased {
     /// The primitive forms each tree in the agreed spelling came to, by
     /// the tree: what is compiled, and not expanded again.
     pub primitive: BTreeMap<usize, Vec<Syntax>>,
-    /// The trees that are claims: they declare and give no rule.
+    /// The trees that declare and give no rule: claims, and rules about
+    /// syntax in the agreed spelling.
     pub claims: BTreeSet<usize>,
     /// The trees given to the analyzer as it asks them: a refusal of
     /// what they became is said at the tree.
@@ -52,11 +54,59 @@ fn named(head: &Syntax) -> Option<&str> {
         .and_then(Syntax::as_label)
 }
 
+/// Keep into `rules` each rule about syntax `trees` write, in the order
+/// written, before any other form is expanded, so that a form may come
+/// before the rule it uses. What is refused is given back, by the tree;
+/// the trees that are rules about syntax are given back too.
+fn define(trees: &[Syntax], rules: &mut Rules) -> (BTreeSet<usize>, Vec<(usize, Refusal)>) {
+    let mut defined = BTreeSet::new();
+    let mut refused = Vec::new();
+    for (at, tree) in trees.iter().enumerate() {
+        if !Rule::is(tree) {
+            continue;
+        }
+        defined.insert(at);
+        if let Err(refusal) = rules.define(tree) {
+            refused.push((at, refusal));
+        }
+    }
+    (defined, refused)
+}
+
 /// Declare into `relations` what `trees` declare: each claim, each query
 /// in the agreed spelling, and the claim each concept stands on
 /// ([`Relations::concept`]). Claims first, so a form may come before
-/// what it uses. What is refused is given back, by the tree.
+/// what it uses. What is refused is given back, by the tree. The forms
+/// are expanded by the prelude's rules and the rules about syntax
+/// `trees` write.
 pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refusal)> {
+    let mut rules = Rules::prelude().clone();
+    let (_, mut refused) = define(trees, &mut rules);
+    refused.extend(declare_with(trees, relations, &rules));
+    refused
+}
+
+/// Whether `tree` expands, by `rules`, through the rule of a concept or
+/// a view: what declares the claim it derives into, or is refused for
+/// having none.
+fn derives(tree: &Syntax, rules: &Rules) -> bool {
+    let mut at = tree.clone();
+    for _ in 0..super::expand::STEPS {
+        match rules.expand_once(&at) {
+            Ok(Some(step)) if matches!(step.rule.as_str(), "concept" | "view") => return true,
+            Ok(Some(step)) => at = step.form,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// [`declare`], expanding by `rules`.
+fn declare_with(
+    trees: &[Syntax],
+    relations: &mut Relations,
+    rules: &Rules,
+) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
         if tree.applies() != Some("claim") {
@@ -95,22 +145,21 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
     // its body, or, with no `:the`, the claim of its name and signature
     // already declared. Twice, so a concept may read one written after
     // it; what is refused is said of the second.
+    let deriving: Vec<usize> = (0..trees.len())
+        .filter(|at| derives(&trees[*at], rules))
+        .collect();
     for pass in 0..2 {
-        for (at, tree) in trees.iter().enumerate() {
-            if !matches!(tree.applies(), Some("concept" | "view")) || head(tree).is_none() {
-                continue;
-            }
-            let declared = match expand::declared(tree) {
-                Ok(declared) => declared,
+        for &at in &deriving {
+            let tree = &trees[at];
+            let (core, declared) = match rules.expanded(tree) {
+                Ok(Some(expanded)) => expanded,
+                Ok(None) => continue,
                 Err(refusal) => {
                     if pass == 1 {
                         refused.push((at, refusal));
                     }
                     continue;
                 }
-            };
-            let Ok(Some(core)) = expand::expand(tree) else {
-                continue;
             };
             let Some(name) = core.key("name").and_then(Syntax::as_label) else {
                 continue;
@@ -160,8 +209,9 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
     refused
 }
 
-/// Put `trees` through the phases, declaring into `relations`.
-pub(crate) fn read(trees: &[Syntax], relations: &mut Relations) -> Phased {
+/// Put `trees` through the phases, declaring into `relations`, and
+/// keeping into `rules` the rules about syntax they write.
+pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rules) -> Phased {
     let mut phased = Phased {
         trees: trees.to_vec(),
         ..Phased::default()
@@ -171,7 +221,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations) -> Phased {
             phased.claims.insert(at);
         }
     }
-    for (at, refusal) in declare(trees, relations) {
+    let (defined, refused) = define(trees, rules);
+    phased.claims.extend(defined);
+    for (at, refusal) in refused {
+        phased.refuse(at, &trees[at], refusal);
+    }
+    for (at, refusal) in declare_with(trees, relations, rules) {
         phased.refuse(at, &trees[at], refusal);
     }
     for (at, tree) in trees.iter().enumerate() {
@@ -200,7 +255,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations) -> Phased {
                 continue;
             }
         }
-        let resolved = expand::expand(tree).and_then(|core| {
+        let resolved = rules.expand(tree).and_then(|core| {
             core.map(|core| resolve::resolve(&core, relations))
                 .transpose()
         });
