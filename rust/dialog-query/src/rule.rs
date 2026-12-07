@@ -15,6 +15,7 @@
 //! [`AnalyzerError`](crate::AnalyzerError)) reference, so error
 //! reporting is uniform across both kinds.
 
+use crate::Constraint;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
@@ -26,6 +27,8 @@ use crate::proposition::Proposition;
 use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
+use crate::type_system::Type as Kind;
+use crate::type_system::wire::{uninhabited, unspellable};
 use crate::{Environment, Type};
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -556,6 +559,20 @@ fn compile_rule_as<T: Compile>(
             variable,
         });
     }
+    // A head field writing into a variable layer (`in: ?at`) writes into
+    // the layer the body binds the variable to. One the body binds
+    // nowhere, or only under `unless`, which binds nothing, names no
+    // layer, so the rule is refused rather than written into the primary.
+    let unbound_layer = conclusion
+        .with()
+        .iter()
+        .filter_map(|(_, field)| field.descriptor().layer().and_then(Term::name))
+        .find(|layer| !join.binds.contains(layer));
+    if let Some(layer) = unbound_layer {
+        let mut required = Environment::new();
+        required.add(layer);
+        return Err(TypeError::RequiredBindings { required });
+    }
 
     // The rule's canonical spelling: variables renamed by the body's
     // structure, a variable used once spelled as a blank and premises
@@ -688,12 +705,36 @@ fn encodable_constants(
             .flat_map(|(_, field)| field.descriptor().among())
             .try_for_each(refuse)
     };
+    // A type bounded by a float that is not finite has no spelling a body
+    // reads back (see `wire::unspellable`): the bound is refused as a
+    // constant no body can carry is.
+    // Neither is a type whose bounds no value of it lies within: its
+    // interval is advisory, so it would admit every value of its members.
+    let spelled = |kind: Option<Kind>| -> Result<(), TypeError> {
+        if let Some((bound, reason)) = kind.as_ref().and_then(unspellable) {
+            return Err(TypeError::UnencodableConstant {
+                value: format!("{bound:?}"),
+                reason: reason.to_string(),
+            });
+        }
+        match kind.as_ref().and_then(uninhabited) {
+            Some(bounds) => Err(TypeError::EmptyInterval { bounds }),
+            None => Ok(()),
+        }
+    };
     listed(conclusion)?;
     for premise in premises {
         for (_, term) in premise.parameters().iter() {
-            if let Term::Constant(value) = term {
-                refuse(value)?;
+            match term {
+                Term::Constant(value) => refuse(value)?,
+                variable => spelled(variable.kind())?,
             }
+        }
+        if let Premise::Assert(Proposition::Constraint(Constraint::TypeOf(type_of)))
+        | Premise::Unless(Negation(Proposition::Constraint(Constraint::TypeOf(type_of)))) =
+            premise
+        {
+            spelled(Some(type_of.is.clone()))?;
         }
         // A constant inside a map or a list of terms is stored as one
         // is anywhere else.

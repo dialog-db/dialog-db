@@ -20,6 +20,7 @@ use dialog_corpus::{Statement as _, selector::Constrained};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::InductiveRuleDescriptor;
+use dialog_query::rule::body::format_of;
 use dialog_query::{AttributeStatement, Cardinality, InductiveRule, Relation};
 use futures_util::TryStreamExt as _;
 
@@ -360,6 +361,99 @@ async fn upgraded_scenario<S: PeerSpace>(
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())
+}
+
+/// The reader of any layer under its own entity, where it belongs, and
+/// beside it two bodies of the `control:` reader, in the current format
+/// and in the format 4 the previous release wrote it in (captured at
+/// 2667910a; relabelling a format 6 body as an earlier format, as this
+/// test did before writes, gives bytes no release reads), as a replica
+/// on the release before this one could hold them. One `upgrade_rules` run withdraws both bodies of the
+/// `control:` reader from the entity and stores it under its identity,
+/// so the entity holds the reader of any layer alone and it fires; a
+/// second run finds nothing.
+async fn two_bodies_beside_a_kept_rule_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let control = toggle(Some("control:"))?;
+    let any = toggle(None)?;
+    let shared = any.this();
+    let earlier = super::rule_writes_migration_tests::control_toggle_before();
+    assert_eq!(format_of(&earlier), Some(4), "the earlier body is format 4");
+    assert_ne!(earlier, control.encode(), "two bodies of one rule");
+    assert_eq!(
+        InductiveRule::decode(&earlier)
+            .map_err(anyhow::Error::msg)?
+            .this(),
+        control.this(),
+        "the earlier body decodes to the rule"
+    );
+
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    install(&branch, session, &[&any]).await?;
+    let mut changes = Changes::new();
+    for body in [control.encode(), earlier] {
+        AttributeStatement {
+            the: Relation::from(source_attr()),
+            of: shared.clone(),
+            is: Value::Bytes(body),
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    assert_eq!(sources(&repo, session, &shared).await?.len(), 3);
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        upgraded.reinstalled,
+        vec![(shared.clone(), control.this())],
+        "{upgraded:?}"
+    );
+    assert_eq!(
+        sources(&repo, session, &shared).await?,
+        vec![Value::Bytes(any.encode())],
+        "the reader of any layer keeps its body, and only it"
+    );
+    assert_eq!(
+        sources(&repo, session, &control.this()).await?,
+        vec![Value::Bytes(control.encode())],
+        "the control: reader under its identity, in the current format"
+    );
+    assert_eq!(
+        toggled(&branch, session).await?,
+        [vec![Value::Boolean(true)], vec![Value::Boolean(false)]],
+        "each command flips the item"
+    );
+
+    let branch = repo.branch("main").load().perform(session).await?;
+    let again = branch.upgrade_rules().perform(session).await?;
+    assert!(again.reinstalled.is_empty(), "{again:?}");
+    assert!(again.rewritten.is_empty(), "{again:?}");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_moves_every_body_of_a_rule_from_beside_one_that_stays_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    two_bodies_beside_a_kept_rule_scenario(&session, &peer).await
+}
+
+/// Native only, as below; the web run of
+/// `it_moves_every_body_of_a_rule_from_beside_one_that_stays_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_moves_every_body_of_a_rule_from_beside_one_that_stays_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    two_bodies_beside_a_kept_rule_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
