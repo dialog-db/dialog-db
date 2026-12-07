@@ -14,7 +14,7 @@ says how to cut a release.
 
 ## Unreleased
 
-### A delete that dissolves an index cut leaves the tree its entries make from scratch
+### An edit that dissolves an index cut leaves the tree its entries make from scratch
 
 [#988](https://github.com/dialog-db/dialog-db/pull/988).
 
@@ -33,8 +33,9 @@ re-cuts every piece of that frame.
 What this changes for you:
 
 - After such an edit the root is the one a tree built from the same
-  entries has. Before, the root could depend on the order of two
-  deletes, and differ from a fresh build of the same entries.
+  entries has. Before, the root could depend on the order in which
+  the same edits were applied, and differ from a fresh build of the
+  same entries.
 - An edit that did not reach this fusion writes the same nodes as
   before.
 
