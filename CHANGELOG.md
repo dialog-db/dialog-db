@@ -24,10 +24,14 @@ deduce into it, whichever premise spells the read: an attribute premise
 (and a query of the attribute) now gives the rows a concept premise over
 the attribute gives, elected under its cardinality from the written and
 the deduced candidates alike. A deduced fact lies in a layer: the one its
-write names (`in:`), and when the write names none, the layer of the
-newest fact it was deduced from. A read narrowed to a layer keeps to it
-for deduced facts as for written ones, and `in: ?where` binds a deduced
-row's layer. An attribute premise may ask whether a fact was deduced,
+write names (`in:`), and when the write names none, the topmost layer
+among every fact it was deduced from: a deduction holds only where every
+fact it cites is visible, and the primary lies beneath every other layer
+of a stack, so one citing a fact of the primary and one of `session:`
+lies in `session:`, whichever is newer. A read narrowed to a layer keeps
+to it for deduced facts as for written ones, so a read narrowed to the
+primary returns no deduction citing a fact above it, and `in: ?where`
+binds a deduced row's layer. An attribute premise may ask whether a fact was deduced,
 with `deduced` beside `cause` and `in`. There are no priorities: an
 election is still by standing, then by value.
 
@@ -49,7 +53,15 @@ What this changes for you:
   row of another layer, and a variable layer is bound for a deduced row
   where it was left unbound. A deduction from facts written only in a
   session layer lies in that layer, and a read of the branch, which
-  holds no session layer, does not see it.
+  holds no session layer, does not see it. A deduction from a fact of
+  the primary and one of a session layer lies in the session layer,
+  whichever is newer and whichever its value is drawn from; a premise
+  under `unless` and a formula cite no layer, and a premise that is
+  itself deduced cites the layer inferred for it. Two layers above the
+  primary (two session layers, a session layer and a channel) have no
+  order: a read that binds or narrows the layer of a deduction citing
+  both fails with the new `EvaluationError::UnorderedLayers`; a read
+  that asks no layer reads it.
 - A relation derived on a cycle of rules is read by its fixpoint, whose
   rows keep no layer or deduction: an attribute read of one that names a
   layer, a cause, a pick or `deduced` is refused with an evaluation

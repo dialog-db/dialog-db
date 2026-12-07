@@ -811,6 +811,23 @@ pub enum EvaluationError {
         value_type: String,
     },
 
+    /// A read binds or narrows the layer of a deduction that cites facts
+    /// of two layers with no order between them: two layers of a stack
+    /// above its primary, or of lines no stack orders. The deduction
+    /// holds only where both are visible, and no one layer says where.
+    #[error(
+        "A deduction of {relation} cites facts in {first} and in {second}, which have no order, \
+         so it lies in no one layer"
+    )]
+    UnorderedLayers {
+        /// The relation read.
+        relation: String,
+        /// One layer cited.
+        first: String,
+        /// The other.
+        second: String,
+    },
+
     /// A constraint was violated during evaluation.
     #[error("Constraint violation: {constraint}")]
     ConstraintViolation {
