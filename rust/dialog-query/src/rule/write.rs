@@ -449,10 +449,11 @@ impl Writes {
                         // Refused where the write was checked.
                         (_, _) => Term::blank(),
                     };
-                    let layer = match write.layer() {
-                        Some(layer @ Term::Constant(_)) => layer.clone(),
-                        _ => Term::blank(),
-                    };
+                    // The cell is read in the layer the write retracts
+                    // from, a constant or the variable the body binds it
+                    // to, so no value another layer holds is retracted
+                    // there; every layer where the write names none.
+                    let layer = write.layer().cloned().unwrap_or_else(Term::blank);
                     let of = write
                         .of
                         .clone()

@@ -580,12 +580,15 @@ impl Pattern {
 /// Match a pattern that is a term against a value: a constant by the
 /// value it reads as, as a scan matches one, and a variable by binding
 /// it, which a variable bound to another value, or typed for another,
-/// refuses. Inside a map or a list a leaf is matched more narrowly
-/// (`Pattern::take_apart`).
+/// refuses. A blank binds nothing, and takes only a value its type, where
+/// it has one, reads, as a variable of that type does. Inside a map or a
+/// list a leaf is matched more narrowly (`Pattern::take_apart`).
 fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
     match term {
         Term::Constant(constant) => value == constant || value.reads_as(constant),
-        Term::Variable { name: None, .. } => true,
+        Term::Variable { name: None, .. } => term
+            .kind()
+            .is_none_or(|kind| kind.admits(value) || kind.view(value.clone()).is_some()),
         variable => row.bind(variable, value.clone()).is_ok(),
     }
 }

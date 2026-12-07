@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::attribute::{Relation, The};
 use crate::constraint::{Constraint, Equality};
-use crate::corpus::Value;
+use crate::corpus::{CorpusRelation, Value};
 use crate::error::TypeError;
 use crate::formula::attribute::AttributeParts;
 use crate::formula::query::FormulaQuery;
@@ -443,9 +443,16 @@ impl Shaped {
     /// rule waits on is matched against.
     pub(crate) fn reads(&self) -> Option<Reads<'_>> {
         match self {
-            Shaped::Read(read) => Some(match &read.the {
-                Selected::Relation(the) => Reads::Relation(the),
-                Selected::Collection(the) => Reads::Collection(the),
+            Shaped::Read(read) => Some(match (&read.the, &read.key) {
+                (Selected::Relation(the), _) => Reads::Relation(the),
+                // A read by a text key reads the one entry the key names.
+                (Selected::Collection(the), Some(Term::Constant(Value::String(key)))) => {
+                    match the.entry(key) {
+                        Ok(entry) => Reads::Entry(entry),
+                        Err(_) => Reads::Collection(the),
+                    }
+                }
+                (Selected::Collection(the), _) => Reads::Collection(the),
             }),
             Shaped::Formula(_) => None,
         }
@@ -456,6 +463,8 @@ impl Shaped {
 pub(crate) enum Reads<'a> {
     /// A relation, by its term.
     Relation(&'a Term<Relation>),
+    /// The one entry of a keyed collection a text key names.
+    Entry(CorpusRelation),
     /// A keyed collection.
     Collection(&'a The),
 }
