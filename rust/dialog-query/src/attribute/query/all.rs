@@ -330,7 +330,7 @@ impl AttributeQueryAll {
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
         let claim = Claim::from(fact);
-        let standing = Standing::new(version, claim.cause().clone()).within(layer.cloned());
+        let standing = Standing::new(version, claim.cause().clone()).within(layer);
         self.bind_claim(candidate, &claim, layer)?;
         candidate.cite_owned(&self.source, claim);
         // The fact's standing is cited once, under the variable its
@@ -526,7 +526,7 @@ impl AttributeQueryAll {
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
         let cause = row.cause().cloned().unwrap_or(Cause([0; 32]));
-        let standing = Standing::new(version, cause.clone()).within(layer.cloned());
+        let standing = Standing::new(version, cause.clone()).within(layer);
         let row = Scanned::new(row, viewed);
         // `in` is bound as `merge` binds it: only by a scan naming it.
         let binds = self

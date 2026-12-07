@@ -441,6 +441,9 @@ fn projection_rule(conclusion: ConceptDescriptor, formula: FormulaQuery) -> Dedu
         Term::blank(),
         Some(Cardinality::One),
     )
+    // The revision a layer's pointer names is written by the engine and
+    // deduced by no rule: read as written, it asks for no rules.
+    .with_deduced(Term::from(false))
     .into();
 
     DeductiveRule::new(conclusion, vec![slot.into(), scan, formula.into()])

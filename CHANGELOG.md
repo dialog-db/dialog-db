@@ -61,7 +61,9 @@ What this changes for you:
   written and a rule deduces is dropped: it does nothing to the
   deduction, and kept as a tombstone it hid a fact of the same value
   written beneath it later.
-- New in `dialog-corpus`: `Standing::layer` and `Standing::within`, and
+- New in `dialog-corpus`: `Standing::layer` (a `LayerId`, the layer's
+  place in the process's table of layers, so a standing keeps its size)
+  with `Standing::within` and `Standing::layer()`, and
   `FactView::{in_layer, layer}`: a row of a layer other than the primary
   says which it came from.
 - From #968: an attribute premise naming its relation by a constant

@@ -1185,11 +1185,9 @@ impl ConceptQuery {
             // was deduced: a deduced candidate knows its layer, and is
             // narrowed or bound by it as a stored one is by its scan.
             let reads = Reads::of(&app);
-            // Which conjunction of the plan reads the stored claims, and the
-            // layer each installed head's write spells.
+            // Which conjunction of the plan reads the stored claims; each
+            // other is an installed head's, whose write may spell a layer.
             let stored_first = rules.plans_implicit();
-            let spelled: Vec<Option<Term<Entity>>> =
-                rules.planned().map(|rule| rule.write_layer().cloned()).collect();
 
             // The survivors of an election no input row informed: an input
             // binding none of the query's variables asks the same question
@@ -1278,7 +1276,7 @@ impl ConceptQuery {
                                     this,
                                     value,
                                     key,
-                                    standing: standing.map(|standing| standing.within(layer.clone())),
+                                    standing: standing.map(|standing| standing.within(layer.as_ref())),
                                     layer,
                                     deduced: true,
                                     source: Source::Shared(shared.clone(), index),
@@ -1313,17 +1311,17 @@ impl ConceptQuery {
                                     None => {
                                         let layer = standing
                                             .as_ref()
-                                            .and_then(|standing| primary_as_none(standing.layer.clone()));
+                                            .and_then(|standing| primary_as_none(standing.layer()));
                                         (standing, layer, false)
                                     }
                                     Some(at) => {
                                         let spelled = spelled_layer(
-                                            spelled.get(at).and_then(Option::as_ref),
+                                            rules.planned().nth(at).and_then(DeductiveRule::write_layer),
                                             &row,
                                         );
                                         let layer = deduced_layer(spelled, standing.as_ref());
                                         (
-                                            standing.map(|standing| standing.within(layer.clone())),
+                                            standing.map(|standing| standing.within(layer.as_ref())),
                                             layer,
                                             true,
                                         )
@@ -1977,7 +1975,7 @@ pub(crate) const CAUSE: &str = "~cause";
 pub(crate) fn deduced_layer(spelled: Option<Entity>, cited: Option<&Standing>) -> Option<Entity> {
     match spelled {
         Some(layer) => primary_as_none(Some(layer)),
-        None => primary_as_none(cited.and_then(|standing| standing.layer.clone())),
+        None => primary_as_none(cited.and_then(Standing::layer)),
     }
 }
 

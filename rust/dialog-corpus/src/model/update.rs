@@ -1,6 +1,7 @@
 use crate::Blake3Hash;
 use crate::history::Edition;
 use crate::key::value_tail_bytes;
+use crate::layer::LayerId;
 use crate::{Asset, Cause, Entity, Fact, Instruction, Relation, Value};
 use dialog_search_tree::Manifest;
 use futures_util::Stream;
@@ -195,8 +196,11 @@ pub struct Standing {
     /// The layer the claim was read from, when the read knew it and it
     /// is not the primary: what a conclusion drawn from the claim lies
     /// in when it names no layer of its own. `None` for the primary.
-    /// No part of the order: a layer has no priority over another.
-    pub layer: Option<Entity>,
+    /// No part of the order: a layer has no priority over another. Held
+    /// as the layer's place in the process's table of layers, which fits
+    /// beside `succession`, so a standing, kept for every row a scan
+    /// reads, is no larger for it.
+    pub layer: Option<LayerId>,
 }
 
 impl Standing {
@@ -213,9 +217,15 @@ impl Standing {
 
     /// This standing, of a claim read from `layer` (`None` for the
     /// primary).
-    pub fn within(mut self, layer: Option<Entity>) -> Self {
-        self.layer = layer;
+    pub fn within(mut self, layer: Option<&Entity>) -> Self {
+        self.layer = layer.map(LayerId::of);
         self
+    }
+
+    /// The layer the claim was read from, `None` for the primary or a
+    /// read that did not say.
+    pub fn layer(&self) -> Option<Entity> {
+        self.layer.map(LayerId::entity)
     }
 }
 
