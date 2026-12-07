@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule derives an entity from a record with `entity/from`
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#989](https://github.com/dialog-db/dialog-db/pull/989).
 
 A formula, `entity/from`, gives the entity a record names: `{"assert":
 "entity/from", "where": {"of": <record>, "is": ?entity}}`. The record
