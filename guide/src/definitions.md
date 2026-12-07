@@ -13,8 +13,8 @@ Here is everything Bob writes for his grocery list:
   {:the :demo.grocery/name :cardinality :one})
 (claim (entity :grocery/done boolean)
   {:the :demo.grocery/done :cardinality :one})
-(claim (invoke! :grocery/toggle {:item entity})
-  {:the :demo.grocery/toggle :cardinality :many :in :control})
+(command (:grocery/toggle {:item entity})
+  {:the :demo.grocery/toggle})
 (claim (entity :grocery/item {:name text :done boolean})
   {:the :demo.grocery/item :cardinality :many})
 (claim (entity :grocery/row {:html any})
@@ -28,7 +28,7 @@ Here is everything Bob writes for his grocery list:
 (assert (?item :grocery/done ?flipped)
   :name :grocery/flip
 
-  (_ :grocery/toggle {:item ?item})
+  (?invocation :grocery/toggle {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped))
 
@@ -37,13 +37,13 @@ Here is everything Bob writes for his grocery list:
   (?item :grocery/item {:name ?name :done ?done})
   (?view = [:li
              [:input {:type "checkbox" :checked ?done
-                      :onchange (invoke! :grocery/toggle {:item ?item})}]
+                      :onchange (:grocery/toggle {:item ?item})}]
              ?name]))
 ```
 
 A **claim** gives a relation a short name. `:grocery/done` is a short name for the relation `demo.grocery/done`, whose subject is an entity and whose value is a boolean, with cardinality one. The rest of the document says `:grocery/done` and never spells the relation again.
 
-The third claim's subject is `invoke!`. It declares a **command**: something an app sends to make a change, which wakes rules and is not kept. Its facts live in the `:control` layer, and the subject of each is derived from what it says.
+The third form declares a **command**: something an app sends to make a change, which wakes rules and is not kept. `command` names the command and the record it carries, its **payload**. It is a claim like the others, whose facts live in the `:control` layer, and the subject of each is derived from what it says.
 
 The last two claims declare relations that rules derive. The **concept** `item` reads an item's name and done flag and derives one record holding both. The **view** `row` reads that record and derives a line of markup, a checkbox whose `:onchange` sends the toggle command for its item.
 
@@ -99,7 +99,7 @@ Reading parses the text into forms. A comment directly above a form is that form
 (assert (?item :grocery/done ?flipped)
   :name :grocery/flip
 
-  (_ :grocery/toggle {:item ?item})
+  (?invocation :grocery/toggle {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped))
 ```
@@ -110,7 +110,7 @@ Reading parses the text into forms. A comment directly above a form is that form
 (assert (?item :grocery/done ?flipped)
   :description "Toggling an item flips whether it is done."
   :name :grocery/flip
-  (_ :grocery/toggle {:item ?item})
+  (?invocation :grocery/toggle {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped))
 ```
@@ -140,7 +140,7 @@ It matches an `assert` whose head is a fact. `... {?key ?value}` takes the keywo
 (assert (?item :grocery/done ?flipped)
   :description "Toggling an item flips whether it is done."
   :name :grocery/flip
-  (_ :grocery/toggle {:item ?item})
+  (?invocation :grocery/toggle {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped))
 ```
@@ -149,7 +149,7 @@ It matches an `assert` whose head is a fact. `... {?key ?value}` takes the keywo
 
 ```clj
 (induce
-  {:when        #{(_ :grocery/toggle {:item ?item})
+  {:when        #{(?invocation :grocery/toggle {:item ?item})
                   (?item :grocery/item {:done ?done})
                   (?done boolean/not ?flipped)}
    :assert      #{(?item :grocery/done ?flipped)}
@@ -186,7 +186,7 @@ What comes out is a **fact pattern**, the one shape every read and every write t
 
 ```clj
 (induce
-  {:when        #{(_ :grocery/toggle {:item ?item})
+  {:when        #{(?invocation :grocery/toggle {:item ?item})
                   (?item :grocery/item {:done ?done})
                   (?done boolean/not ?flipped)}
    :assert      #{(?item :grocery/done ?flipped)}
@@ -199,7 +199,7 @@ What comes out is a **fact pattern**, the one shape every read and every write t
 ```clj
 (induce
   {:when        #{(:control claim/many
-                    {:the :demo.grocery/toggle :of _
+                    {:the :demo.grocery/toggle :of ?invocation
                      :is {:item (entity ?item) ... _}})
                   (_ claim/many
                     {:the :demo.grocery/item :of ?item
@@ -216,7 +216,7 @@ What comes out is a **fact pattern**, the one shape every read and every write t
  {:name :grocery/done   :refers claim:‹done›   :produced [:assert 0]}]
 ```
 
-Three things happened to the premises. The command is read in `:control`, the layer its claim names, and since the rule does not need the invocation, its `:of` is `_`. The item's record is one value under one relation, and the rule names only the member it wants, `:done`, leaving the rest open with `... _`. The write lands in `:memory`, the branch, because the claim of `:grocery/done` names no layer.
+Three things happened to the premises. The command is read in `:control`, the layer its claim names, and the invocation the rule binds is its `:of`. The item's record is one value under one relation, and the rule names only the member it wants, `:done`, leaving the rest open with `... _`. The write lands in `:memory`, the branch, because the claim of `:grocery/done` names no layer.
 
 The formula `boolean/not` is not a name to look up. It stays as written.
 
@@ -233,7 +233,7 @@ What the canonical spelling lost is kept beside it in a **source map**: the writ
 ```clj
 (induce
   {:when        #{(:control claim/many
-                    {:the :demo.grocery/toggle :of _
+                    {:the :demo.grocery/toggle :of ?invocation
                      :is {:item (entity ?item) ... _}})
                   (_ claim/many
                     {:the :demo.grocery/item :of ?item
@@ -259,18 +259,18 @@ What the canonical spelling lost is kept beside it in a **source map**: the writ
                {:the :demo.grocery/item :of ?$0
                 :is {:done (boolean ?$1) ... _}})
              (:control claim/many
-               {:the :demo.grocery/toggle :of _
+               {:the :demo.grocery/toggle :of ?$2
                 :is {:item (entity ?$0) ... _}})
-             (?$1 boolean/not ?$2)}
+             (?$1 boolean/not ?$3)}
    :assert #{(:memory claim/one
-               {:the :demo.grocery/done :of ?$0 :is ?$2})}})
+               {:the :demo.grocery/done :of ?$0 :is ?$3})}})
 
 ; its source map, stored beside it
 {:of          rule:‹toggle›
  :written     :assert
  :name        :grocery/flip
  :description "Toggling an item flips whether it is done."
- :names       {?$0 ?item ?$1 ?done ?$2 ?flipped}
+ :names       {?$0 ?item ?$1 ?done ?$2 ?invocation ?$3 ?flipped}
  :order       [[:when 1] [:when 0] [:when 2]]
  :uses
  [{:name :grocery/toggle :refers claim:‹toggle› :produced [:when 1]}
@@ -295,18 +295,18 @@ Showing a rule runs the way down backwards. It reads the body by its hash and th
                {:the :demo.grocery/item :of ?$0
                 :is {:done (boolean ?$1) ... _}})
              (:control claim/many
-               {:the :demo.grocery/toggle :of _
+               {:the :demo.grocery/toggle :of ?$2
                 :is {:item (entity ?$0) ... _}})
-             (?$1 boolean/not ?$2)}
+             (?$1 boolean/not ?$3)}
    :assert #{(:memory claim/one
-               {:the :demo.grocery/done :of ?$0 :is ?$2})}})
+               {:the :demo.grocery/done :of ?$0 :is ?$3})}})
 
 ; its source map, stored beside it
 {:of          rule:‹toggle›
  :written     :assert
  :name        :grocery/flip
  :description "Toggling an item flips whether it is done."
- :names       {?$0 ?item ?$1 ?done ?$2 ?flipped}
+ :names       {?$0 ?item ?$1 ?done ?$2 ?invocation ?$3 ?flipped}
  :order       [[:when 1] [:when 0] [:when 2]]
  :uses
  [{:name :grocery/toggle :refers claim:‹toggle› :produced [:when 1]}
@@ -321,7 +321,7 @@ Showing a rule runs the way down backwards. It reads the body by its hash and th
 (assert (?item :grocery/done ?flipped)
   :name :grocery/flip
 
-  (_ :grocery/toggle {:item ?item})
+  (?invocation :grocery/toggle {:item ?item})
   (?item :grocery/item {:done ?done})
   (?done boolean/not ?flipped))
 ```
@@ -382,7 +382,7 @@ The view, expanded. Its markup becomes an ordinary `=` premise.
   (?item :grocery/item {:name ?name :done ?done})
   (?view = [:li
              [:input {:type "checkbox" :checked ?done
-                      :onchange (invoke! :grocery/toggle {:item ?item})}]
+                      :onchange (:grocery/toggle {:item ?item})}]
              ?name]))
 ```
 
@@ -395,7 +395,7 @@ The view, expanded. Its markup becomes an ordinary `=` premise.
                             [:input
                              {:type "checkbox" :checked ?done
                               :onchange
-                              (invoke! :grocery/toggle {:item ?item})}]
+                              (:grocery/toggle {:item ?item})}]
                             ?name])}
    :assert      #{(?item :grocery/row {:html ?view})}
    :name        :grocery/row
@@ -433,15 +433,46 @@ The checkbox holds the write it will send, not a function. When Bob ticks it, th
 
 ## Sending and receiving a command
 
-A command has two ends. Sending asserts its fact with `invoke!` as the subject: in a view's handler, in a rule's conclusion, or as data. `invoke!` stands for the **invocation**, an entity derived from the relation and the payload, so the same command with the same payload is one invocation however often it is sent.
+`command` is a written form, and a rule about syntax expands it to an ordinary claim. The claim's subject is any entity, and the claim fills in what makes it a command: many facts, kept in `:control`.
 
 **In:**
 
 ```clj
-(invoke! :grocery/toggle {:item item:1})
+(command (:grocery/toggle {:item entity})
+  {:the :demo.grocery/toggle})
 ```
 
-**Out**, expanded and resolved:
+**Out:**
+
+```clj
+(claim (entity :grocery/toggle {:item entity})
+  {:the :demo.grocery/toggle :cardinality :many :in :control})
+```
+
+A command has two ends. Sending writes its name and its payload, with no subject: in a view's handler, in a rule's conclusion, or as data. The subject is the **invocation**, an entity derived from the relation and the payload by the formula `entity/from`. The payload is stored as one value, so the same command with the same payload is one invocation however often it is sent.
+
+A send expands to the fact of its invocation, and to the premise that derives it.
+
+**In:**
+
+```clj
+(:grocery/toggle {:item item:1})
+```
+
+**Out:**
+
+```clj
+(induce
+  {:when   #{({:relation :grocery/toggle :payload {:item item:1}}
+              entity/from ?invocation)}
+   :assert #{(?invocation :grocery/toggle {:item item:1})}})
+```
+
+Resolved, the derivation names the relation in full and the fact lands in `:control`.
+
+**In:** the `induce` above.
+
+**Out:**
 
 ```clj
 (induce
@@ -452,7 +483,7 @@ A command has two ends. Sending asserts its fact with `invoke!` as the subject: 
                 :is {:item item:1}})}})
 ```
 
-Receiving is a premise of a rule. A rule that works under the invocation names it, `(?invocation :grocery/toggle {:item ?item})`, and the premise resolves with `:of ?invocation`. The flip does not need it, so it writes `_`. No fact is written without a subject: a command is sent under `invoke!`, never under a subject the author spells, and an ordinary relation is never written under `invoke!`.
+Receiving is a premise of a rule, an ordinary fact whose subject is the invocation: `(?invocation :grocery/toggle {:item ?item})`, as the flip writes it. It resolves with `:of ?invocation`. A rule that has no use for the invocation writes `_` in its place, but it always writes the subject. A send is not a premise: written in a rule's `:when` or `:unless`, `(:grocery/toggle {:item ?item})` is refused, and the error shows the spelling that receives it.
 
 The toggle lands in `:control`, wakes the flip, and is gone after that commit. What stays is the flip's write: `item:1` is done.
 
@@ -482,14 +513,17 @@ type       ::= bytes | entity | boolean | text | natural | integer
 
 formula    ::= (input name output)         ; (?done boolean/not ?flipped)
             |  ({:of ?a :with ?b} math/sum ?c)
+            |  (record entity/from ?name)  ; a command's invocation
 constraint ::= (term name term)            ; =, <, <=, >, >=,
                                            ; starts-with
 ```
 
 A `deduce` has no `:retract`: what it concludes holds while its premises do, so there is nothing to take back. An `induce` writes its retractions and assertions for one match in one commit, retractions first. Every variable in `:assert` or `:retract` is bound by `:when`, and a premise in `:unless` binds nothing. A formula takes one input bare and several as a record, and gives its output the same way. A read leaves `:deduced` out to see written and deduced facts alike, or fixes it to see one kind.
 
+A command adds nothing to these forms. Its declaration is a claim, a send is a write to `:control` beside an `entity/from` premise, and a receive is a fact pattern like any other.
+
 <div class="aside">
 
-**Implementations.** The notation is [`dialog-notation`](https://github.com/dialog-db/dialog-db/tree/feat/notation-macros/rust/dialog-notation) on the branch `feat/notation-macros`. Its steps are in `src/phase/`: `read.rs`, `expand.rs` with the rules about syntax in `prelude.clj`, `resolve.rs`, `compile.rs`, and `handler.rs` for a send inside markup. The canonical spelling and identity of a rule are in [`dialog-query/src/rule/canonical.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-query/src/rule/canonical.rs), and the stored body in `rule/body.rs`.
+**Implementations.** The notation is [`dialog-notation`](https://github.com/dialog-db/dialog-db/tree/feat/notation-engine/rust/dialog-notation) on the branch `feat/notation-engine`. Its steps are in `src/phase/`: `read.rs`, `expand.rs` with the rules about syntax in `prelude.clj`, `resolve.rs`, `compile.rs`, and `handler.rs` for a send inside markup. The canonical spelling and identity of a rule are in [`dialog-query/src/rule/canonical.rs`](https://github.com/dialog-db/dialog-db/blob/main/rust/dialog-query/src/rule/canonical.rs), and the stored body in `rule/body.rs`.
 
 </div>
