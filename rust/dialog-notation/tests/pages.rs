@@ -464,3 +464,39 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
     }
     Ok(())
 }
+
+/// What a repeat is not collected over yet, each refused as
+/// `Unsupported` where it is asked: a handler in the repeated markup,
+/// whose derivation is a formula among the premises it repeats over,
+/// beside the query they read; and a repeat inside a repeat.
+#[dialog_common::test]
+fn it_refuses_a_repeat_it_cannot_collect_yet() -> Result<()> {
+    for (page, said) in [
+        (
+            r#"(query (?site :list/buttons ?view)
+                 (?site :site/param {:list ?list})
+                 (?list :list/entry {:todo ?todo :title ?title})
+                 (?view :html/render
+                   [:ul (... [:li [:button {:onclick (:todo/complete {:todo ?todo})} ?title]])]))"#,
+            "beside other premises",
+        ),
+        (
+            r#"(query (?site :list/nested ?view)
+                 (?site :site/param {:list ?list})
+                 (?list :list/entry {:todo ?todo :title ?title})
+                 (?view :html/render [:ul (... [:li (... [:b ?title])])]))"#,
+            "a repeat inside another",
+        ),
+    ] {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, &format!("{}\n{page}", accepted()?));
+        let refused: Vec<_> = checked.refusals().collect();
+        assert!(
+            matches!(refused.as_slice(), [refusal]
+                if matches!(&refusal.refusal, Some(Error::Unsupported(message))
+                    if message.contains(said))),
+            "{page}: {refused:?}"
+        );
+    }
+    Ok(())
+}
