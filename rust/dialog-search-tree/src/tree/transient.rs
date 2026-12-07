@@ -1959,6 +1959,13 @@ where
         } else {
             None
         };
+        // A left fusion joins the pieces of a split index frame that follow
+        // the fused head (`join_frame_pieces`), so those pieces must be in
+        // memory: a regroup that passed one through as its stored link would
+        // leave nothing to join.
+        if left_fuse.is_some() {
+            index_origins.clear();
+        }
 
         // The left widenings can remap both paths, so the LCA gating the
         // fused re-shape below must be re-derived from their final values.
@@ -3770,8 +3777,83 @@ where
     Ok(run)
 }
 
+/// Joins into `head` the nodes at the front of `rest` that the index frame
+/// ceiling split from it, so a left fusion re-derives the whole frame.
+///
+/// `head` and the nodes of `rest` are siblings of height `level`, in memory
+/// (a regroup built them or a widening lifted them), with `head` about to
+/// fuse with the subtree on its left. A seam between two of them whose
+/// separator ranks at or under the
+/// level's threshold is not a coin cut: the ceiling placed it, greedily from
+/// the frame's first child ([`cap::index_frame_cut_positions`]). Fusing a
+/// left sibling into `head` moves where that frame starts, which moves every
+/// forced cut after it up to the frame's closing coin cut. Fusing `head`
+/// alone would keep the followers' forced cuts as they were placed from the
+/// old start, a shape that depends on the edit that led to it. The followers
+/// joined are exactly those up to the next coin cut; a coin cut starts a new
+/// frame, whose cuts the fusion cannot move.
+///
+/// Only index levels under a frame ceiling have such seams; elsewhere this
+/// joins nothing. The joined nodes' buffered ops are routed onto `head`.
+fn join_frame_pieces<Key, Value, D>(
+    head: &mut TransientNode<Key, Value>,
+    rest: &mut Vec<Node<Key, Value>>,
+    level: Rank,
+    manifest: &Manifest,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+    D: Distribution,
+{
+    if level == 0 || manifest.max_segment == 0 || manifest.frame_ceiling() == 0 {
+        return Ok(());
+    }
+    let threshold = BOTTOM_RANK + level;
+    let mut joined = 0;
+    for node in rest.iter() {
+        let separator = node.edge()?;
+        if separator.len() as u32 > manifest.max_separator
+            || D::seam_rank(separator.hashed(), manifest) > threshold
+        {
+            break;
+        }
+        // Every caller hands pieces a regroup built or a widening lifted; a
+        // stored piece here would be a frame no widening reached.
+        if matches!(node, Node::Persistent(_)) {
+            debug_assert!(false, "a piece of a split index frame was not lifted");
+            break;
+        }
+        joined += 1;
+    }
+    if joined == 0 {
+        return Ok(());
+    }
+    let head = head.as_index_mut()?;
+    let mut carried = head.novelty.take_all::<Key>()?;
+    for node in rest.drain(..joined) {
+        let TransientNode::Index(mut piece) = node.into_transient()? else {
+            return Err(DialogSearchTreeError::Node(
+                "Index frame piece was not an index node".into(),
+            ));
+        };
+        carried.extend(piece.novelty.take_all::<Key>()?);
+        head.children.append(&mut piece.children);
+    }
+    if !carried.is_empty() {
+        let bounds = link_bounds(&head.children)?;
+        head.novelty.route::<Key>(&bounds, carried)?;
+    }
+    Ok(())
+}
+
 /// Splices `run` into `children` at `insert_at` after fusing the run's first
-/// node with the child immediately to the left, then re-cuts the child list.
+/// node, with the pieces of its index frame after it
+/// ([`join_frame_pieces`]), with the child immediately to the left, then
+/// re-cuts the child list.
 ///
 /// This realizes a dissolved left-edge cut: the seam at the run's left edge
 /// no longer sustains its index-level boundary, so the neighboring subtrees'
@@ -3818,7 +3900,8 @@ where
     }
 
     let left_sibling = take_transient(children, insert_at - 1)?;
-    let first = run.remove(0).into_transient()?;
+    let mut first = run.remove(0).into_transient()?;
+    join_frame_pieces::<Key, Value, D>(&mut first, &mut run, height - 1, manifest)?;
     let (mut fused, lifted) =
         fuse_subtrees::<Key, Value, D>(left_sibling, first, None, height - 1, manifest)?;
     fused.extend(run);
@@ -4009,7 +4092,16 @@ where
             })?;
             let main_last = main_last.into_transient()?;
             let neighbor_first = remove_first(&mut neighbor.children)?;
-            let neighbor_first = neighbor_first.into_transient()?;
+            let mut neighbor_first = neighbor_first.into_transient()?;
+            // The fusion moves where the neighbour's first frame starts at
+            // the level below, so the pieces of that frame after its first
+            // node are re-cut with it.
+            join_frame_pieces::<Key, Value, D>(
+                &mut neighbor_first,
+                &mut neighbor.children,
+                height - 1,
+                manifest,
+            )?;
 
             let (fused, seam_novelty) = fuse_subtrees::<Key, Value, D>(
                 main_last,
@@ -11057,3 +11149,6 @@ mod buffer_edit_interaction_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod frame_fusion_tests;

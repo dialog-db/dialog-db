@@ -14,6 +14,47 @@ says how to cut a release.
 
 ## Unreleased
 
+### A delete that dissolves an index cut leaves the tree its entries make from scratch
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+
+Under byte pacing, an index frame (the children between two coin cuts at
+one level) heavier than the frame ceiling is split at cuts placed left
+to right from the frame's first child. A delete, or an insert below a
+node's first key, can lower the rank of the seam at an index node's left
+edge so it no longer cuts, and the node then fuses into its left
+sibling. The fusion re-cut only the first piece of the split frame after
+the seam and kept the later pieces' cuts, which had been placed from the
+frame's old start. The tree that resulted was one no order of inserts
+makes, so two replicas holding the same entries could hold different
+roots, depending on which keys they had once held. The fusion now
+re-cuts every piece of that frame.
+
+What this changes for you:
+
+- After such an edit the root is the one a tree built from the same
+  entries has. Before, the root could depend on the order of two
+  deletes, and differ from a fresh build of the same entries.
+- An edit that did not reach this fusion writes the same nodes as
+  before.
+
+Why: the dialog search tree must be a function of its entries alone, so
+replicas that hold the same facts have the same root.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and the node format is unchanged. An
+  older replica may hold a tree such a fusion left in the old shape; it
+  reads as before, and the next edit that re-cuts that frame writes the
+  canonical one. A replica on an older release that applies such an edit
+  still writes the old shape, which this release reads, so the two can
+  hold the same entries under different roots until one of them re-cuts
+  the frame. A diff or pull between them descends into the differing
+  nodes and compares entries; no answer changes.
+- Under the default format an index frame is split only where about
+  three thousand children of one level sit between two coin cuts, which
+  takes some 200 MB of leaves. Smaller trees never reached this.
+
 ### A leaf holding a key that does not parse is stored with its keys whole
 
 [#970](https://github.com/dialog-db/dialog-db/pull/970).
