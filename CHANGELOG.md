@@ -49,6 +49,18 @@ What this changes for you:
   (`{"natural:": "1180591620717411303424"}`), so a `type` constraint
   `uint >= 2^70` keeps its bound and is not the rule demanding any
   `uint`; the digits of an integer within 64 bits are refused.
+- An integer bound is written and read in the one integer type its
+  values take, a natural where no bound of the type is negative and an
+  integer where one is: a numeric comparison adapts its literal to each
+  row, so the tag said nothing. `>=: 5` and `>=: {"integer:": 5}` are
+  one rule with one body, written `>=: 5`, and so are a wide bound's
+  digits tagged `natural:` and `integer:`. A `>=: -3` beside
+  `<=: {"natural:": 5}`, refused before as bounds of two types, now
+  reads.
+- A bound that does not read is refused naming the bound and what is
+  wrong with it, with the new `WireError::Bound { slot, reason }`; a
+  `type` premise that does not read reports the constraint's error, not
+  that `type` names no formula.
 - A rule whose type is bounded by a float that is not finite (an
   infinity or NaN, which `Type::with_interval` accepts) is refused when
   it compiles, with `TypeError::UnencodableConstant`, as a constant no
@@ -78,6 +90,15 @@ reordered or extended, and a rule's identity must not depend on them.
 - The previous release does not read a body this one writes for a rule
   that types a variable: it refuses the named type, so the rule is
   inert there.
+- A body the previous release stored whose type is bounded by a float
+  that is not finite (an infinity, which it wrote) no longer decodes:
+  the rule it holds is refused when it compiles. `Branch::upgrade_rules`
+  lists its entity under `undecodable` and leaves the body in place,
+  where it stays inert, as it was under the previous release once this
+  one's identity differs. Its author rewrites it with a finite bound.
+- A body the previous release stored with an integer bound tagged by
+  another integer type than its value takes reads as the same rule and
+  is rewritten by `Branch::upgrade_rules` in the one spelling.
 
 ### The layer a rule reads or writes is part of its identity
 

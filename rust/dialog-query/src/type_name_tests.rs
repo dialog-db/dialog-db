@@ -401,3 +401,69 @@ fn it_refuses_a_type_bounded_by_a_float_that_is_not_finite() {
         );
     }
 }
+
+/// A bound is one bound whichever integer type tags it: `>=: 5` and
+/// `>=: {"integer:": 5}` are one rule, and so are the digits of a bound
+/// past 64 bits tagged `natural:` and tagged `integer:`. Each pair is one
+/// identity and one stored body.
+#[dialog_common::test]
+fn it_identifies_a_bound_however_its_integer_is_tagged() {
+    let bounded = |bound: Json| demanding_spelled(json!({ "type": { "int": {} }, ">=": bound }));
+    for (first, second) in [
+        (json!(5), json!({ "integer:": 5 })),
+        (
+            json!({ "natural:": "18446744073709551616" }),
+            json!({ "integer:": "18446744073709551616" }),
+        ),
+    ] {
+        let (one, other) = (bounded(first.clone()), bounded(second.clone()));
+        assert_eq!(
+            one.this(),
+            other.this(),
+            "{first} and {second}: one identity"
+        );
+        assert_eq!(
+            one.encode(),
+            other.encode(),
+            "{first} and {second}: one body"
+        );
+    }
+}
+
+/// A bound that does not read says it is the bound that does not, and
+/// why, rather than what else the premise might have been.
+#[dialog_common::test]
+fn it_names_a_bound_that_does_not_read() {
+    for (bound, why) in [
+        (json!({ "natural:": "eighteen" }), "digits"),
+        (json!({ "natural:": -5 }), "natural"),
+        (json!([5]), "bound"),
+    ] {
+        let parsed = serde_json::from_value::<DeductiveRuleDescriptor>(json!({
+            "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+            "when": [
+                {
+                    "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "value": { "?": { "name": "value" } }
+                    }
+                },
+                {
+                    "assert": "type",
+                    "where": {
+                        "of": { "?": { "name": "value" } },
+                        "is": { "type": { "uint": {} }, ">=": bound }
+                    }
+                }
+            ]
+        }));
+        let error = parsed
+            .expect_err("a malformed bound is refused")
+            .to_string();
+        assert!(
+            error.contains(">=") && error.contains(why) && !error.contains("unknown variant"),
+            "{bound}: {error}"
+        );
+    }
+}
