@@ -32,6 +32,10 @@ const GROCERY: &str = include_str!("fixtures/grocery.clj");
 /// The todo list.
 const TODO: &str = include_str!("fixtures/haiku-todo.clj");
 
+/// The haiku todo list's view of a list: a deduction folding its rows by
+/// position, the view reading them, and a removal.
+const LISTED: &str = include_str!("fixtures/haiku-list.clj");
+
 /// The toggle written with its retraction.
 const TOGGLE: &str =
     "(claim (entity :grocery/name text) {:the :demo.grocery/name :cardinality :one})
@@ -62,6 +66,17 @@ const KEYED: &str =
     "(claim (entity :list/item {text entity}) {:the :app.list/item :cardinality :one})
 (claim (entity :todo/listed text) {:the :app.todo/listed :cardinality :many})
 (assert (?todo :todo/listed ?position) (?list :list/item {?position ?todo}))";
+
+/// A deduction folding its writes' values over each list's entries: the
+/// titles in the order of their positions, and how many there are.
+const FOLDED: &str =
+    "(claim (entity :list/item {text entity}) {:the :app.list/item :cardinality :one})
+(claim (entity :todo/title text) {:the :app.todo/title :cardinality :one})
+(claim (entity :list/titles any) {:the :app.list/titles :cardinality :one})
+(claim (entity :list/size natural) {:the :app.list/size :cardinality :one})
+(deduce {:when   #{(?list :list/item {?position ?todo}) (?todo :todo/title ?title)}
+         :assert #{(?list :list/titles (list ?title by: ?position))
+                   (?list :list/size (count ?todo))}})";
 
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
@@ -451,6 +466,8 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("schedule", SCHEDULE, 2),
         ("clear", CLEAR, 1),
         ("keyed", KEYED, 1),
+        ("folded", FOLDED, 1),
+        ("haiku-list", &format!("{TODO}\n{LISTED}"), 6),
     ] {
         let found = round_trip(text).map_err(|error| anyhow!("{name}: {error}"))?;
         println!("{name}:");

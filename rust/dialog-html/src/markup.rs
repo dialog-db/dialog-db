@@ -154,21 +154,41 @@ impl<H: HtmlHost> Markup<H> {
             attributes,
             events,
         })?;
+        self.children(&node, children, markup)?;
+        Ok(node)
+    }
+
+    /// Draw `children` under `node`, in order. A list of elements, which
+    /// is what a deduction listing a view's rows derives (`[[:li …]
+    /// [:li …]]`, a list whose first item is no tag), stands for its
+    /// items, each drawn where the list stands; an empty list draws
+    /// nothing.
+    fn children(
+        &mut self,
+        node: &H::Node,
+        children: &[Syntax],
+        markup: &Syntax,
+    ) -> Result<(), HtmlError> {
         for child in children {
             let drawn = match child {
+                Syntax::Tuple(items) if items.first().and_then(Syntax::as_label).is_none() => {
+                    self.children(node, items, markup)?;
+                    continue;
+                }
                 Syntax::Tuple(_) => self.element(child)?,
                 Syntax::Constant(value) => self
                     .host
                     .create(HtmlNode::Text(dialog_notation::view::text(value)))?,
                 other => {
-                    return Err(refused(format!(
-                        "{other} is no element and no value, which is what an element holds"
+                    return Err(HtmlError::Host(format!(
+                        "{markup}: {other} is no element and no value, which is what an \
+                         element holds"
                     )));
                 }
             };
-            self.host.place(&drawn, Some(&node), None)?;
+            self.host.place(&drawn, Some(node), None)?;
         }
-        Ok(node)
+        Ok(())
     }
 }
 

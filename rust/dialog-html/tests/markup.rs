@@ -141,3 +141,43 @@ fn it_refuses_what_the_ui_policy_refuses_and_a_handler_of_no_event() -> Result<(
     }
     Ok(())
 }
+
+/// A list of elements where a child stands, which a deduction listing a
+/// view's rows derives, is drawn as its elements, in order, where it
+/// stands; an empty list draws nothing.
+#[dialog_common::test]
+fn it_draws_a_list_of_elements_as_its_elements_in_order() -> Result<()> {
+    let tags = |markup: &str| -> Result<Vec<HtmlNode>> {
+        let mut drawn = Markup::new(WireHost::new());
+        drawn.draw(&one(markup)?)?;
+        Ok(drawn
+            .host_mut()
+            .take()
+            .into_iter()
+            .filter_map(|op| match op {
+                WireOp::Create { node, .. } => Some(node),
+                _ => None,
+            })
+            .collect())
+    };
+    let element = |tag: &str| HtmlNode::Element {
+        tag: tag.into(),
+        attributes: Vec::new(),
+        events: Vec::new(),
+    };
+    let text = |text: &str| HtmlNode::Text(text.into());
+    assert_eq!(
+        tags(r#"[:ul [[:li "Buy milk"] [:li "Call the plumber"]] [:li "Last"]]"#)?,
+        [
+            element("ul"),
+            element("li"),
+            text("Buy milk"),
+            element("li"),
+            text("Call the plumber"),
+            element("li"),
+            text("Last"),
+        ]
+    );
+    assert_eq!(tags("[:ul []]")?, [element("ul")]);
+    Ok(())
+}

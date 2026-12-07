@@ -501,12 +501,12 @@ fn phases(text: &str) -> Result<(Syntax, Syntax)> {
 
 /// A view whose markup repeats, `(... X)`: it expands and resolves with
 /// the repeat kept where it is written, a handler in it resolved where it
-/// stands. A view is a rule that derives, and repeating markup once per
-/// match is a fold over the matches, which Dialog-DB refuses in a rule
-/// that derives (`TypeError::ReduceInOpenRule`,
-/// `rust/dialog-query/src/rule.rs:199`): the written view and its
-/// primitive form given as text are refused alike, `Unsupported`, where
-/// they are compiled. A page, a query, repeats markup
+/// stands. Repeating markup once per match is a list of the matches, a
+/// second relation deduced by a rule that folds the rows by position,
+/// which the view reads (`tests/lists.rs`); a view is not yet split into
+/// the two, so the written view and its primitive form given as text are
+/// refused alike, `Unsupported`, where they are compiled, the message
+/// saying how the list is written. A page, a query, repeats markup
 /// (`tests/pages.rs`).
 #[dialog_common::test]
 fn it_expands_and_resolves_a_view_that_repeats_and_refuses_to_store_it() -> Result<()> {
@@ -544,7 +544,7 @@ fn it_expands_and_resolves_a_view_that_repeats_and_refuses_to_store_it() -> Resu
         let refused = refusals(&format!("{MORE}\n{text}"))?;
         assert!(
             matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
-                if message.starts_with("(... [:li") && message.contains("ReduceInOpenRule")),
+                if message.starts_with("(... [:li") && message.contains("(list ?row by: ?position)")),
             "{text}: {refused:?}"
         );
     }

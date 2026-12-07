@@ -61,9 +61,10 @@ pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
     {
         return Err(Error::Unsupported(format!(
             "{repeat} repeats markup once per row its premises match, in a rule: a list made of \
-             every match is a fold, and Dialog-DB refuses a fold in a rule that derives \
-             (`TypeError::ReduceInOpenRule`, rust/dialog-query/src/rule.rs:199), since what it \
-             concludes is read by rules still deriving. A page, a query, repeats markup"
+             every match is a second relation, deduced by a rule folding the rows by the \
+             position they are read at, `(?list :list/rows (list ?row by: ?position))`, which \
+             the view reads and puts in its markup, and a view is not yet split into the two. \
+             A page, a query, repeats markup"
         )));
     }
     let steps = rules(&sent(definition)?, description.as_deref())?;

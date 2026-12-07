@@ -14,6 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
+### A view shows a list: its rows are a deduction folding them by position
+
+PR pending.
+
+The primitive forms spell a folded write: `(?list :list/rows (list
+?row by: ?position))` lists the rows in the order of the positions they
+are read at, and `(?list :list/size (count ?todo))` counts. A deduction
+so written is stored as the engine's fold and shown back as written. A
+view reads the folded relation and puts it in its markup, `(?view =
+[:ul ?rows])`, and `dialog-html` draws a list of elements standing as a
+child as its elements, in order. The haiku todo list shows its tasks so
+(`tests/fixtures/haiku-list.clj`), and creating, completing and
+removing a task moves the list.
+
+What this changes for you:
+
+- `(list ?x by: ?p)` and `(count ?x)` are accepted in a `deduce`'s
+  `:assert`; a fold in an `induce` or a retraction is refused.
+  `primitive::Term::Fold` has `by`, and `primitive::LIST` is new.
+- `dialog_html::markup::Markup` draws a child that is a list whose
+  first item is no tag as its items; an empty list draws nothing.
+- A view whose markup repeats, `(... X)`, is still refused where it is
+  compiled; the refusal now says to write its rows as a folding
+  deduction the view reads.
+
+Why: a list on screen is derived data, a deduction whose head folds
+(step 6 of the stored definitions plan); nothing collects rows at
+render time.
+
 ### A stored deduction may fold a write's value: a count, or a list ordered by position
 
 [#991](https://github.com/dialog-db/dialog-db/pull/991).

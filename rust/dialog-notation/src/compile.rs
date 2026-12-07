@@ -1375,18 +1375,26 @@ pub(crate) fn rule_of(
     let bound = rule.bound();
     for head in &heads {
         let read = &head.read;
-        if kind == Kind::Deduce
-            && let Some(field) = read
-                .fields
-                .iter()
-                .find(|field| matches!(field.term, Term::Fold { .. }))
-        {
-            return Err(Error::Unsupported(format!(
-                "{} is a fold in a rule that derives: Dialog-DB admits a fold where nothing is \
-                 still being derived, in a query, a subscription or a rule that writes, and \
-                 refuses one in a rule that derives",
-                field.attribute
-            )));
+        // A deduction folds a write's value by `count` or by `list`; what
+        // an induction writes is each row's own, and folds nothing.
+        if let Some((field, apply)) = read.fields.iter().find_map(|field| match &field.term {
+            Term::Fold { apply, .. } => Some((field, apply)),
+            _ => None,
+        }) {
+            if kind == Kind::Induce || head.retract {
+                return Err(Error::Refused(format!(
+                    "{} folds its value, in a rule that writes: a write is made once a row, \
+                     and a value folded over every row is deduced",
+                    field.attribute
+                )));
+            }
+            if apply != "count" && apply != crate::primitive::LIST {
+                return Err(Error::Unsupported(format!(
+                    "{} folds by {apply}: a deduction folds by `count`, or by `list` ordered by \
+                     a position",
+                    field.attribute
+                )));
+            }
         }
         // A write's layer variable is bound by what the rule reads.
         if let Some((field, layer)) = read.fields.iter().find_map(|field| match &field.layer {
@@ -1463,9 +1471,20 @@ pub(crate) fn rule_of(
                     scope.when.push(lifted);
                     variable(&place)
                 }
+                // A folded value is the variable folded, and the fold
+                // beside it: what it applies, and the position a list
+                // orders by.
+                Term::Fold { of: folded, .. } => scope.term(folded, field.kind.as_deref())?,
                 other => scope.term(other, field.kind.as_deref())?,
             };
             let mut write = json!({ "attribute": attribute, "of": of.clone(), "is": is });
+            if let Term::Fold { apply, by, .. } = &field.term {
+                let mut fold = json!({ "apply": apply });
+                if let Some(by) = by {
+                    fold["by"] = scope.term(by, None)?;
+                }
+                write["fold"] = fold;
+            }
             if let Some((key, _)) = &field.key {
                 write["key"] = scope.term(key, None)?;
             }

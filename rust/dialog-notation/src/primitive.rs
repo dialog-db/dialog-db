@@ -123,6 +123,12 @@ pub const DEDUCED: &str = "deduced";
 /// many a variable is bound to, a group at a time.
 pub const FOLDS: [&str; 6] = ["count", "count-distinct", "sum", "min", "max", "avg"];
 
+/// The fold that lists what it folds in the order of the positions read
+/// beside it, `(list ?t by: ?position)`, the one fold that takes a
+/// `by:`. It is a fold only where a term stands, and no word of the
+/// notation's own: `list` names a domain as well, `:list/item`.
+pub const LIST: &str = "list";
+
 /// A term: what stands where a value does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Term {
@@ -154,6 +160,8 @@ pub enum Term {
         apply: String,
         /// What is folded.
         of: Box<Term>,
+        /// The position each value is listed at, for a `list`.
+        by: Option<Box<Term>>,
     },
 }
 
@@ -331,20 +339,27 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         // rule's in it.
         quoted if quoted.applies() == Some(QUOTE) => Term::Struct(node.clone()),
         Syntax::Application(_, operand)
-            if node.applies().is_some_and(|word| FOLDS.contains(&word)) =>
+            if node
+                .applies()
+                .is_some_and(|word| FOLDS.contains(&word) || word == LIST) =>
         {
-            let (apply, [of], true) = (
-                node.applies().unwrap_or_default(),
+            let apply = node.applies().unwrap_or_default();
+            let by = operand.terms.get("by");
+            let labelled = operand.terms.keys().all(|label| label == "by");
+            let (true, [of], true) = (
+                labelled,
                 operand.items.as_slice(),
-                operand.terms.is_empty(),
+                by.is_some() == (apply == LIST),
             ) else {
                 return Err(Error::Refused(format!(
-                    "{node} folds one thing: `(count ?t)`"
+                    "{node} folds one thing: `(count ?t)`, or `(list ?t by: ?position)`, the \
+                     one fold that takes the position it orders by"
                 )));
             };
             Term::Fold {
                 apply: apply.to_string(),
                 of: Box::new(term(of)?),
+                by: by.map(term).transpose()?.map(Box::new),
             }
         }
         Syntax::Application(..) => {
@@ -838,7 +853,12 @@ impl Rule {
                     form.variables(&mut inside);
                     names.extend(inside);
                 }
-                Term::Fold { of, .. } => term(of, names),
+                Term::Fold { of, by, .. } => {
+                    term(of, names);
+                    if let Some(by) = by {
+                        term(by, names);
+                    }
+                }
                 _ => {}
             }
         }
@@ -994,7 +1014,8 @@ mod tests {
             head.fields[0].term,
             Term::Fold {
                 apply: "count".into(),
-                of: Box::new(Term::Variable("t".into()))
+                of: Box::new(Term::Variable("t".into())),
+                by: None,
             }
         );
         for unread in ["(count)", "(count ?t ?u)", "(count ?t by: ?l)"] {
