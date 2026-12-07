@@ -503,6 +503,28 @@ pub enum TypeError {
     #[error("Application requires at least one non-blank parameter")]
     UnparameterizedApplication,
 
+    /// A type whose bounds no value of it lies within: a natural at most
+    /// -1, or a number at least 5 and at most 3. Its interval is
+    /// advisory, so it would admit every value of its members.
+    #[error("A type no value inhabits: no value of the type is {bounds}")]
+    EmptyInterval {
+        /// The bounds, as written.
+        bounds: String,
+    },
+
+    /// A rule's variables are too symmetric for its canonical spelling
+    /// to be found: telling them apart would try more than `bound`
+    /// spellings, and the best of the ones tried would depend on the
+    /// names the rule was written with, so the rule has no identity.
+    #[error(
+        "The rule's variables are too symmetric to name canonically: telling them apart \
+         takes more than {bound} spellings"
+    )]
+    Unlabellable {
+        /// The most spellings the search tries.
+        bound: usize,
+    },
+
     /// Required bindings are not bound in the rule environment.
     #[error("Required bindings {required} are not bound in the rule environment")]
     RequiredBindings {
