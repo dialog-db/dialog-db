@@ -249,6 +249,25 @@ impl From<ConceptFieldDescriptor> for FieldWire {
     }
 }
 
+/// `attribute` written as a required (or, when `optional`, an optional)
+/// field of no pick reads it, as [`ConceptFieldDescriptor`] spells one,
+/// copying the attribute once rather than into a field first.
+pub(crate) fn serialize_field<S: serde::Serializer>(
+    attribute: &AttributeDescriptor,
+    optional: bool,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let cardinality = attribute.cardinality();
+    FieldWire {
+        cardinality: (cardinality != PickName::cardinality(None)).then(|| cardinality.into()),
+        descriptor: attribute.clone().with_cardinality(Cardinality::One),
+        pick: None,
+        optional,
+        conforms: None,
+    }
+    .serialize(serializer)
+}
+
 impl ConceptFieldDescriptor {
     /// This field with no descriptions, its attribute's or a conformance
     /// target's: what identity sees.

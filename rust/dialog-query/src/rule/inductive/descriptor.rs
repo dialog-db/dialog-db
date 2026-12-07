@@ -265,7 +265,8 @@ mod tests {
         assert_eq!(rule.polarity(), Some(Polarity::Retract));
 
         let serialized = serde_json::to_value(&rule).unwrap();
-        assert!(serialized["induce"]["retract"].is_array());
+        // A concept's writes are spelled as its fields.
+        assert!(serialized["induce"]["retract"].is_object());
         assert!(serialized["induce"].get("assert").is_none());
 
         let reparsed: InductiveRule = serde_json::from_value(serialized).unwrap();
@@ -377,9 +378,9 @@ mod tests {
 
         let rule: InductiveRule = serde_json::from_value(json).unwrap();
         let serialized = serde_json::to_value(&rule).unwrap();
-        assert!(serialized["induce"]["assert"].is_array());
-        assert!(serialized["induce"]["when"].is_array());
-        assert_eq!(serialized["induce"]["when"].as_array().unwrap().len(), 2);
+        assert!(serialized["induce"]["assert"].is_object());
+        assert!(serialized["when"].is_array());
+        assert_eq!(serialized["when"].as_array().unwrap().len(), 2);
 
         let reparsed: InductiveRule = serde_json::from_value(serialized).unwrap();
         assert_eq!(reparsed.conclusion().with().iter().count(), 1);

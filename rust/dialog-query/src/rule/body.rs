@@ -2,12 +2,13 @@
 //! envelope that names the format it is written in.
 //!
 //! ```text
-//! { "format": 6, "rule": { "deduce": { "when": [...], "assert": [...] } } }
+//! { "format": 6, "rule": { "deduce": writes, "when": [...] } }
 //! ```
 //!
 //! Format 6 holds a rule whose head is a set of writes (see
-//! [`write`](crate::rule::write)): `{"deduce": {when, unless, assert}}`
-//! or `{"induce": {when, unless, assert, retract}}`. Every rule an author
+//! [`write`](crate::rule::write)): `{"deduce": writes, when, unless}` or
+//! `{"induce": {assert, retract}, when, unless}`, a concept's writes
+//! spelled as its fields. Every rule an author
 //! compiles is written in it, a rule that holds a pattern or not, and it
 //! is read strictly, as formats 4 and 5 are. A release before it refuses
 //! such a body by the number of its format, and the rule is inert there.

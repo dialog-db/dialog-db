@@ -160,7 +160,7 @@ fn it_stores_a_toggle_by_the_names_of_its_types() {
     let bytes = toggle().encode();
     assert_named(&bytes);
     let now = body_json(&bytes);
-    let premise = now["rule"]["induce"]["when"]
+    let premise = now["rule"]["when"]
         .as_array()
         .expect("premises")
         .iter()
@@ -206,7 +206,7 @@ fn it_reads_a_type_constraint_a_release_before_stored() {
     let bytes = stored.encode();
     assert_named(&bytes);
     let json = body_json(&bytes);
-    let constraint = json["rule"]["deduce"]["when"]
+    let constraint = json["rule"]["when"]
         .as_array()
         .expect("premises")
         .iter()
@@ -275,7 +275,7 @@ fn it_keeps_a_refined_type_through_its_body() {
 fn it_refuses_a_type_slot_it_does_not_know() {
     let bytes = typed(json!({"type": {"text": {}}})).encode();
     let mut json = body_json(&bytes);
-    let constraint = json["rule"]["deduce"]["when"]
+    let constraint = json["rule"]["when"]
         .as_array_mut()
         .expect("premises")
         .iter_mut()

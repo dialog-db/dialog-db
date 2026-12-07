@@ -2,7 +2,7 @@ use serde_json::{Value as Json, json};
 
 use super::*;
 use crate::error::TypeError;
-use crate::rule::body::{WRITES_FORMAT, format_of};
+use crate::rule::body::{TERMS_FORMAT, WRITES_FORMAT, encode_as, format_of};
 use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRule, RuleKind};
 
 #[cfg(target_arch = "wasm32")]
@@ -26,14 +26,13 @@ fn read(the: &str, kind: &str, of: &str, is: &str) -> Json {
 
 fn deduce(assert: Vec<Json>, when: Vec<Json>) -> Result<DeductiveRule, TypeError> {
     let descriptor: DeduceDescriptor =
-        serde_json::from_value(json!({ "deduce": { "when": when, "assert": assert } }))
-            .expect("a descriptor");
+        serde_json::from_value(json!({ "deduce": assert, "when": when })).expect("a descriptor");
     descriptor.compile()
 }
 
 fn induce(assert: Vec<Json>, retract: Vec<Json>, when: Vec<Json>) -> InductiveRule {
     let descriptor: InduceDescriptor = serde_json::from_value(json!({
-        "induce": { "when": when, "assert": assert, "retract": retract }
+        "induce": { "assert": assert, "retract": retract }, "when": when
     }))
     .expect("a descriptor");
     descriptor.compile().expect("the rule compiles")
@@ -155,6 +154,73 @@ fn it_identifies_a_concept_head_with_its_writes() -> anyhow::Result<()> {
     assert!(concept.is_shaped() && writes.is_shaped());
     assert_eq!(concept.this(), writes.this());
     assert_eq!(concept.encode(), writes.encode());
+    Ok(())
+}
+
+/// A concept's writes are stored as its fields: a map from each value's
+/// variable to its attribute, the entity `this` and the value said once,
+/// by the name, so the body is smaller than the format 4 body the same
+/// rule was stored in. A head that is no concept's is a list of writes.
+/// Both read back as the rule they are.
+#[dialog_common::test]
+fn it_spells_a_concepts_writes_as_its_fields() -> anyhow::Result<()> {
+    let concept: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": {
+            "name": { "the": "org/employee-name", "as": "text:" },
+            "role": { "the": "org/employee-role", "as": "text:", "optional": true }
+        } },
+        "when": [
+            read("org/name", "text:", "this", "name"),
+            read("org/title", "text:", "this", "role")
+        ]
+    }))?;
+    let concept = concept.compile()?;
+    let stored = concept.encode();
+    let canonical = concept.canonical_descriptor();
+    // The same canonical spelling, its head the concept of its fields, as
+    // format 4 stored it.
+    let as_concept = DeductiveRuleDescriptor {
+        description: None,
+        deduce: Writes::asserting(canonical.deduce.assert.clone())
+            .concept()
+            .expect("a concept's head"),
+        when: canonical.deduce.when.clone(),
+        unless: canonical.deduce.unless.clone(),
+        reduce: BTreeMap::default(),
+    };
+    let format_4 = encode_as(TERMS_FORMAT, &as_concept).expect("a body");
+    let spelled = serde_json::to_value(&canonical)?;
+    let fields = spelled["deduce"].as_object().expect("spelled as fields");
+    assert_eq!(fields.len(), 2);
+    assert!(
+        fields
+            .values()
+            .any(|field| field["optional"] == json!(true))
+    );
+    assert!(
+        stored.len() < format_4.len(),
+        "{} bytes in format 6, {} in format 4",
+        stored.len(),
+        format_4.len()
+    );
+    let read_back = DeductiveRule::decode(&stored).expect("the body reads back");
+    assert_eq!(read_back.this(), concept.this());
+    assert_eq!(read_back.encode(), stored);
+
+    let constant = deduce(
+        vec![write(
+            "org/employee-name",
+            "text:",
+            variable("person"),
+            json!({ "text:": "anonymous" }),
+        )],
+        vec![read("org/name", "text:", "person", "n")],
+    )?;
+    let spelled = serde_json::to_value(constant.canonical_descriptor())?;
+    assert!(spelled["deduce"].is_array(), "a constant value: {spelled}");
+    let read_back = DeductiveRule::decode(&constant.encode()).expect("the body reads back");
+    assert_eq!(read_back.this(), constant.this());
+    assert_eq!(read_back.encode(), constant.encode());
     Ok(())
 }
 

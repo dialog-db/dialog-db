@@ -8,6 +8,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use crate::rule::DeduceDescriptor;
 use crate::rule::body::{self, BodyError, FORMAT, PATTERN_FORMAT, TERMS_FORMAT};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
@@ -86,41 +87,98 @@ fn a_current_body_with_a_key_this_release_does_not_know_is_undecodable() {
 
 /// A body of a set of writes is read as strictly: a key this release
 /// does not know beside the head, in a write, in a write's attribute or
-/// in one of its terms refuses the body, named.
+/// in one of its terms refuses the body, named; so does one in a write
+/// spelled as a concept's field. A key of the map of fields is a name,
+/// and one that names no field refuses the body too.
 #[dialog_common::test]
 fn a_body_of_writes_with_a_key_this_release_does_not_know_is_undecodable() {
+    type Place = (&'static str, fn(&mut Value));
+    let refuses = |current: &Value, places: Vec<Place>, named: bool| {
+        assert!(DeductiveRule::read(&body::encode_as(FORMAT, current).expect("a body")).is_ok());
+        for (place, put) in places {
+            let mut spelled = current.clone();
+            put(&mut spelled);
+            let read = DeductiveRule::read(&body::encode_as(FORMAT, &spelled).expect("a body"));
+            assert!(
+                matches!(
+                    &read,
+                    Err(BodyError::Undecodable(reason))
+                        if !named || reason.contains("unknown field `extra`")
+                ),
+                "{place}: refused, the key named: {read:?}"
+            );
+        }
+    };
+
+    // A concept's head: its writes spelled as the concept's fields.
     let compiled = DeductiveRule::read(&body::encode_as(TERMS_FORMAT, &rule()).expect("a body"))
         .expect("the rule reads");
     let stored = compiled.encode();
     assert_eq!(body::format_of(&stored), Some(FORMAT));
-    let current: Value = serde_json::to_value(compiled.canonical_descriptor()).expect("json");
-    assert!(DeductiveRule::read(&body::encode_as(FORMAT, &current).expect("a body")).is_ok());
-    type Place = (&'static str, fn(&mut Value));
-    let places: Vec<Place> = vec![
-        ("the body", |body| body["extra"] = json!(1)),
-        ("the head", |body| body["deduce"]["extra"] = json!(1)),
-        ("a write", |body| {
-            body["deduce"]["assert"][0]["extra"] = json!(1)
-        }),
-        ("a write's attribute", |body| {
-            body["deduce"]["assert"][0]["attribute"]["extra"] = json!(1)
-        }),
-        ("a write's entity", |body| {
-            body["deduce"]["assert"][0]["of"]["?"]["extra"] = json!(1)
-        }),
-    ];
-    for (place, put) in places {
-        let mut spelled = current.clone();
-        put(&mut spelled);
-        let read = DeductiveRule::read(&body::encode_as(FORMAT, &spelled).expect("a body"));
-        assert!(
-            matches!(
-                &read,
-                Err(BodyError::Undecodable(reason)) if reason.contains("unknown field `extra`")
-            ),
-            "{place}: refused, the key named: {read:?}"
-        );
-    }
+    let fields: Value = serde_json::to_value(compiled.canonical_descriptor()).expect("json");
+    assert!(fields["deduce"].is_object(), "spelled as fields: {fields}");
+    let field = fields["deduce"]
+        .as_object()
+        .and_then(|map| map.keys().next())
+        .expect("a field")
+        .clone();
+    let mut in_field = fields.clone();
+    in_field["deduce"][&field]["extra"] = json!(1);
+    refuses(
+        &fields,
+        vec![("the body", |body| body["extra"] = json!(1))],
+        true,
+    );
+    let read = DeductiveRule::read(&body::encode_as(FORMAT, &in_field).expect("a body"));
+    assert!(
+        matches!(
+            &read,
+            Err(BodyError::Undecodable(reason)) if reason.contains("unknown field `extra`")
+        ),
+        "a write spelled as a field: refused, the key named: {read:?}"
+    );
+    refuses(
+        &fields,
+        vec![("a name of no field", |body| {
+            body["deduce"]["extra"] = json!(1)
+        })],
+        false,
+    );
+
+    // A head of two entities: a list of writes.
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [
+            {
+                "attribute": { "the": "social/friend", "as": "entity:" },
+                "of": { "?": { "name": "this" } },
+                "is": { "?": { "name": "friend" } }
+            },
+            {
+                "attribute": { "the": "social/known-by", "as": "entity:", "cardinality": "many" },
+                "of": { "?": { "name": "friend" } },
+                "is": { "?": { "name": "this" } }
+            }
+        ],
+        "when": rule()["when"]
+    }))
+    .expect("a descriptor");
+    let compiled = descriptor.compile().expect("the rule compiles");
+    let writes: Value = serde_json::to_value(compiled.canonical_descriptor()).expect("json");
+    assert!(writes["deduce"].is_array(), "spelled as writes: {writes}");
+    refuses(
+        &writes,
+        vec![
+            ("the body", |body| body["extra"] = json!(1)),
+            ("a write", |body| body["deduce"][0]["extra"] = json!(1)),
+            ("a write's attribute", |body| {
+                body["deduce"][0]["attribute"]["extra"] = json!(1)
+            }),
+            ("a write's entity", |body| {
+                body["deduce"][0]["of"]["?"]["extra"] = json!(1)
+            }),
+        ],
+        true,
+    );
 }
 
 /// In an earlier format, the same keys are read as the release that
@@ -545,10 +603,22 @@ fn every_object_of_every_body_refuses_a_key_this_release_does_not_know() {
                 let named = match place {
                     Some(place) => {
                         let map = map_at(&mut rule, place);
-                        let open = matches!(
-                            place.last(),
-                            Some(Step::Key(key)) if key == "with" || key == "match"
-                        );
+                        // A map of names is open: a key there is a name, a
+                        // concept's field or a pattern's entry, or a write
+                        // of a concept's field in a head of format 6.
+                        let fields = format == FORMAT
+                            && match place.as_slice() {
+                                [Step::Key(key)] => key == "deduce",
+                                [Step::Key(induce), Step::Key(key)] => {
+                                    induce == "induce" && (key == "assert" || key == "retract")
+                                }
+                                _ => false,
+                            };
+                        let open = fields
+                            || matches!(
+                                place.last(),
+                                Some(Step::Key(key)) if key == "with" || key == "match"
+                            );
                         let tag = map.len() == 1 && !map.contains_key("?");
                         map.insert(UNKNOWN.into(), Ipld::Integer(1));
                         !open && !tag

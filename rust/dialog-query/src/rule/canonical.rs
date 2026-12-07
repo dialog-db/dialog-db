@@ -41,6 +41,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
+use std::mem;
 
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -594,64 +595,104 @@ fn spell_writes(
     // `attributes` holds the retractions' keys first, as `Writes::iter`
     // lists them.
     let (retracted, asserted) = attributes.split_at(writes.retract.len());
+    // Each list is sorted beside its keys rather than as pairs: pairs
+    // are taken apart again by collecting them into the smaller items in
+    // place, which shrinks the buffer with a reallocation, per list and
+    // per spelling, and the labelling spells a rule once per candidate
+    // naming.
     let sorted = |polarity: Polarity,
-                  list: Vec<Write>,
+                  mut list: Vec<Write>,
                   attributes: &[Vec<u8>]|
-     -> Result<Vec<(Vec<u8>, Write)>, TypeError> {
-        let mut keyed: Vec<(Vec<u8>, Write)> = list
-            .into_iter()
-            .zip(attributes)
-            .map(|(write, attribute)| Ok((write_key(polarity, attribute, &write)?, write)))
-            .collect::<Result<_, TypeError>>()?;
-        keyed.sort_by(|a, b| a.0.cmp(&b.0));
-        keyed.dedup_by(|a, b| a.0 == b.0);
-        Ok(keyed)
+     -> Result<(Vec<Vec<u8>>, Vec<Write>), TypeError> {
+        let mut keys = Vec::with_capacity(list.len());
+        for (write, attribute) in list.iter().zip(attributes) {
+            keys.push(write_key(polarity, attribute, write)?);
+        }
+        sort_in_step(&mut keys, &mut list);
+        dedup_in_step(&mut keys, &mut list);
+        Ok((keys, list))
     };
-    let assert = sorted(Polarity::Assert, renamed.assert, asserted)?;
-    let retract = sorted(Polarity::Retract, renamed.retract, retracted)?;
-    let renamed_premises = rename_premises(premises, names)?;
-    let mut keyed: Vec<(Vec<u8>, Premise)> = Vec::with_capacity(renamed_premises.len());
-    for premise in renamed_premises {
-        let key = premise_key(&premise).ok_or_else(|| TypeError::TypeInference {
-            reason: "a premise that encoded stopped encoding under other names".to_string(),
-        })?;
-        keyed.push((key, premise));
+    let (assert_keys, assert) = sorted(Polarity::Assert, renamed.assert, asserted)?;
+    let (retract_keys, retract) = sorted(Polarity::Retract, renamed.retract, retracted)?;
+    let mut premises = rename_premises(premises, names)?;
+    let mut keys = Vec::with_capacity(premises.len());
+    for premise in &premises {
+        keys.push(
+            premise_key(premise).ok_or_else(|| TypeError::TypeInference {
+                reason: "a premise that encoded stopped encoding under other names".to_string(),
+            })?,
+        );
     }
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    sort_in_step(&mut keys, &mut premises);
     let mut encoded = Vec::with_capacity(
-        assert
+        assert_keys
             .iter()
-            .chain(retract.iter())
-            .map(|(key, _)| key.len())
-            .chain(keyed.iter().map(|(key, _)| key.len()))
-            .map(|length| length + 1 + size_of::<u64>())
+            .chain(&retract_keys)
+            .chain(&keys)
+            .map(|key| key.len() + 1 + size_of::<u64>())
             .sum(),
     );
-    for (tag, list) in [(0u8, &assert), (1u8, &retract)] {
-        for (key, _) in list {
+    for (tag, list) in [(0u8, &assert_keys), (1u8, &retract_keys), (2u8, &keys)] {
+        for key in list {
             encoded.push(tag);
             encoded.extend_from_slice(&(key.len() as u64).to_be_bytes());
             encoded.extend_from_slice(key);
         }
     }
-    for (key, _) in &keyed {
-        encoded.push(2);
-        encoded.extend_from_slice(&(key.len() as u64).to_be_bytes());
-        encoded.extend_from_slice(key);
-    }
-    let writes = Writes {
-        assert: assert.into_iter().map(|(_, write)| write).collect(),
-        retract: retract.into_iter().map(|(_, write)| write).collect(),
-    };
     Ok((
         encoded,
         Identity {
             conclusion: None,
-            writes: Some(writes),
-            premises: keyed.into_iter().map(|(_, premise)| premise).collect(),
+            writes: Some(Writes { assert, retract }),
+            premises,
             reduce: Vec::new(),
         },
     ))
+}
+
+/// Sort `items` by `keys`, the key of each item at its index, moving
+/// both alike; equal keys keep their order. A short list, as nearly
+/// every rule's writes and premises are, is sorted in place; a longer
+/// one is sorted as pairs and taken apart into lists of its length.
+fn sort_in_step<T>(keys: &mut Vec<Vec<u8>>, items: &mut Vec<T>) {
+    debug_assert_eq!(keys.len(), items.len());
+    if keys.len() <= 32 {
+        for at in 1..keys.len() {
+            let mut to = at;
+            while to > 0 && keys[to - 1] > keys[to] {
+                keys.swap(to - 1, to);
+                items.swap(to - 1, to);
+                to -= 1;
+            }
+        }
+        return;
+    }
+    let mut pairs: Vec<(Vec<u8>, T)> = mem::take(keys).into_iter().zip(mem::take(items)).collect();
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    keys.reserve_exact(pairs.len());
+    items.reserve_exact(pairs.len());
+    for (key, item) in pairs {
+        keys.push(key);
+        items.push(item);
+    }
+}
+
+/// Drop each item whose key equals the one kept before it, from sorted
+/// `keys` and `items` alike, keeping the first.
+fn dedup_in_step<T>(keys: &mut Vec<Vec<u8>>, items: &mut Vec<T>) {
+    if keys.len() < 2 {
+        return;
+    }
+    let mut kept = 0;
+    for at in 1..keys.len() {
+        if keys[at] != keys[kept] {
+            kept += 1;
+            keys.swap(kept, at);
+            items.swap(kept, at);
+        }
+    }
+    keys.truncate(kept + 1);
+    items.truncate(kept + 1);
 }
 
 /// The variables `premises` use exactly once: in one place of one

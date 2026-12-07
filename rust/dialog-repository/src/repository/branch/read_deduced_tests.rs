@@ -67,13 +67,13 @@ fn deduction(cardinality: &str, layer: Option<&str>) -> Result<DeductiveRule> {
     if let Some(layer) = layer {
         attribute["in"] = json!(layer);
     }
-    let descriptor: DeduceDescriptor = serde_json::from_value(json!({ "deduce": {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
         "when": [{
             "assert": { "with": { "value": { "the": SOURCE, "as": "text:" } } },
             "where": { "this": variable("this"), "value": variable("value") }
         }],
-        "assert": [{ "attribute": attribute, "of": variable("this"), "is": variable("value") }]
-    } }))?;
+        "deduce": [{ "attribute": attribute, "of": variable("this"), "is": variable("value") }]
+    }))?;
     Ok(descriptor.compile()?)
 }
 
@@ -568,14 +568,14 @@ fn seer() -> Result<InductiveRule> {
         Term::blank(),
         Some(Cardinality::Many),
     )))?;
-    let descriptor: InduceDescriptor = serde_json::from_value(json!({ "induce": {
+    let descriptor: InduceDescriptor = serde_json::from_value(json!({
         "when": [read],
-        "assert": [{
+        "induce": { "assert": [{
             "attribute": { "the": SEEN, "as": "text:", "cardinality": "many" },
             "of": variable("this"),
             "is": variable("value")
-        }]
-    } }))?;
+        }] }
+    }))?;
     Ok(descriptor.compile()?)
 }
 
@@ -741,17 +741,17 @@ async fn it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced() -> Result<()>
     let repository = test_repo(&session, &peer).await;
     let branch = repository.branch("main").open().perform(&session).await?;
     install(&branch, &session, &deduction("many", None)?).await?;
-    let back: DeduceDescriptor = serde_json::from_value(json!({ "deduce": {
+    let back: DeduceDescriptor = serde_json::from_value(json!({
         "when": [{
             "assert": { "with": { "value": { "the": DEDUCED, "as": "text:", "cardinality": "many" } } },
             "where": { "this": variable("this"), "value": variable("value") }
         }],
-        "assert": [{
+        "deduce": [{
             "attribute": { "the": SOURCE, "as": "text:", "cardinality": "many" },
             "of": variable("this"),
             "is": variable("value")
         }]
-    } }))?;
+    }))?;
     install(&branch, &session, &back.compile()?).await?;
     commit(
         &branch,

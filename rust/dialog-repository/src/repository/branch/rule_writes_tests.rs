@@ -67,9 +67,18 @@ fn write(the: &str, kind: &str, cardinality: &str, of: Json, is: Json) -> Json {
     })
 }
 
-/// The rule `induce` spells.
-fn induce(induce: Json) -> Result<InductiveRule> {
-    let descriptor: InduceDescriptor = serde_json::from_value(json!({ "induce": induce }))?;
+/// The rule `induce` spells: its `when` and `unless` beside its
+/// `assert` and `retract`, which are stored apart from them, under
+/// `induce`.
+fn induce(mut induce: Json) -> Result<InductiveRule> {
+    let mut body = serde_json::Map::new();
+    for key in ["when", "unless"] {
+        if let Some(premises) = induce.as_object_mut().and_then(|head| head.remove(key)) {
+            body.insert(key.into(), premises);
+        }
+    }
+    body.insert("induce".into(), induce);
+    let descriptor: InduceDescriptor = serde_json::from_value(Json::Object(body))?;
     Ok(descriptor.compile()?)
 }
 
@@ -399,16 +408,16 @@ const MANAGES: &str = "probe.org/manages";
 /// `reports-to(employee) = manager` and `manages(manager) = employee`,
 /// both deduced from `manager`: one body, two writes about two entities.
 fn reporting() -> Result<DeductiveRule> {
-    let descriptor: DeduceDescriptor = serde_json::from_value(json!({ "deduce": {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
         "when": [{
             "assert": { "with": { "manager": { "the": MANAGER, "as": "entity:" } } },
             "where": { "this": variable("employee"), "manager": variable("manager") }
         }],
-        "assert": [
+        "deduce": [
             write(REPORTS_TO, "entity:", "one", variable("employee"), variable("manager")),
             write(MANAGES, "entity:", "many", variable("manager"), variable("employee"))
         ]
-    } }))?;
+    }))?;
     Ok(descriptor.compile()?)
 }
 

@@ -179,12 +179,12 @@ async fn it_evaluates_a_rule_of_two_attributes_once_per_query() -> anyhow::Resul
 /// `reports-to(employee) = manager` and `manages(manager) = employee`,
 /// both from `org/manager`: one body, two writes about two entities.
 fn reporting() -> anyhow::Result<DeductiveRule> {
-    let descriptor: DeduceDescriptor = serde_json::from_value(json!({ "deduce": {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
         "when": [{
             "assert": { "with": { "manager": { "the": "org/manager", "as": "entity:" } } },
             "where": { "this": variable("employee"), "manager": variable("manager") }
         }],
-        "assert": [
+        "deduce": [
             {
                 "attribute": { "the": "org/reports-to", "as": "entity:" },
                 "of": variable("employee"),
@@ -196,7 +196,7 @@ fn reporting() -> anyhow::Result<DeductiveRule> {
                 "is": variable("employee")
             }
         ]
-    } }))?;
+    }))?;
     Ok(descriptor.compile()?)
 }
 

@@ -54,7 +54,49 @@ struct Remembered {
     all: Option<Arc<Vec<Match>>>,
     /// Rows per bound entity, by the body variable it binds: computed by
     /// a bound run, or indexed from `all`.
-    by: HashMap<String, Indexed>,
+    by: ByEntity,
+}
+
+/// The rows of one rule per value of each variable a head asks by.
+/// Nearly every rule's heads are about one variable, so the first is
+/// held in place and only a second one starts a list: remembering a
+/// rule's rows costs no allocation of its own beside the rows' index.
+/// Each variable is keyed by the name its term shares, so keying one
+/// copies no name.
+#[derive(Debug, Default)]
+struct ByEntity {
+    first: Option<(Arc<str>, Indexed)>,
+    more: Vec<(Arc<str>, Indexed)>,
+}
+
+impl ByEntity {
+    /// The rows indexed by the variable `name`, if any are.
+    fn get(&self, name: &str) -> Option<&Indexed> {
+        self.first
+            .iter()
+            .chain(&self.more)
+            .find(|(known, _)| &**known == name)
+            .map(|(_, indexed)| indexed)
+    }
+
+    /// The rows indexed by the variable `name`, an empty index when none
+    /// are yet.
+    fn entry(&mut self, name: &Arc<str>) -> &mut Indexed {
+        let first = self
+            .first
+            .get_or_insert_with(|| (name.clone(), Indexed::default()));
+        if first.0 == *name {
+            return &mut first.1;
+        }
+        let at = match self.more.iter().position(|(known, _)| known == name) {
+            Some(at) => at,
+            None => {
+                self.more.push((name.clone(), Indexed::default()));
+                self.more.len() - 1
+            }
+        };
+        &mut self.more[at].1
+    }
 }
 
 /// The rows of one rule per value of one of its variables.
@@ -69,30 +111,34 @@ struct Indexed {
 impl Memo {
     /// The remembered rows for `rule` with `entity`, a variable of its
     /// body, bound to `this`: empty `this` asks for the rows of the free
-    /// run.
-    pub fn recall(&self, rule: &[u8], entity: &str, this: &[u8]) -> Option<Arc<Vec<Match>>> {
+    /// run. Rows are remembered by a variable only, so a constant
+    /// `entity` with `this` finds none.
+    pub fn recall(&self, rule: &[u8], entity: &Term<Any>, this: &[u8]) -> Option<Arc<Vec<Match>>> {
         let mut rules = self.rules.lock().expect("memo lock");
         let remembered = rules.get_mut(rule)?;
         if this.is_empty() {
             return remembered.all.clone();
         }
+        let Term::Variable {
+            name: Some(name), ..
+        } = entity
+        else {
+            return None;
+        };
         if let Some(rows) = remembered
             .by
-            .get(entity)
+            .get(name)
             .and_then(|indexed| indexed.rows.get(this))
         {
             return Some(rows.clone());
         }
         let all = remembered.all.clone()?;
-        if !remembered.by.contains_key(entity) {
-            remembered.by.insert(entity.to_string(), Indexed::default());
-        }
-        let indexed = remembered.by.get_mut(entity)?;
+        let indexed = remembered.by.entry(name);
         if !indexed.complete {
             let mut groups: HashMap<Vec<u8>, Vec<Match>> = HashMap::new();
             for row in all.iter() {
-                if let Ok(Binding::Present(value)) = row.lookup(&Term::<Any>::var(entity)) {
-                    groups.entry(encode(&value)).or_default().push(row.clone());
+                if let Some(Binding::Present(value)) = row.get(name) {
+                    groups.entry(encode(value)).or_default().push(row.clone());
                 }
             }
             for (key, rows) in groups {
@@ -112,19 +158,24 @@ impl Memo {
     }
 
     /// Remember `rows` as what `rule` yields with `entity` bound to
-    /// `this` (every row of the free run when `this` is empty).
-    pub fn remember(&self, rule: Vec<u8>, entity: &str, this: Vec<u8>, rows: Arc<Vec<Match>>) {
+    /// `this` (every row of the free run when `this` is empty, or when
+    /// `entity` is a constant).
+    pub fn remember(
+        &self,
+        rule: Vec<u8>,
+        entity: &Term<Any>,
+        this: Vec<u8>,
+        rows: Arc<Vec<Match>>,
+    ) {
         let mut rules = self.rules.lock().expect("memo lock");
         let remembered = rules.entry(rule).or_default();
         if this.is_empty() {
             remembered.all = Some(rows);
-        } else {
-            remembered
-                .by
-                .entry(entity.to_string())
-                .or_default()
-                .rows
-                .insert(this, rows);
+        } else if let Term::Variable {
+            name: Some(name), ..
+        } = entity
+        {
+            remembered.by.entry(name).rows.insert(this, rows);
         }
     }
 
@@ -199,13 +250,6 @@ impl PartialEq for Recall {
 }
 
 impl Recall {
-    /// The name the memo indexes this head's rows by: its entity's
-    /// variable, or nothing for a constant entity, which is matched
-    /// against the free run.
-    fn entity_name(&self) -> &str {
-        self.entity.name().unwrap_or_default()
-    }
-
     /// The source body's rows for one input: recalled from the memo under
     /// the input's entity when the step is bound (or the free run when it
     /// is not), else computed and remembered. `this` is the bound entity
@@ -222,10 +266,9 @@ impl Recall {
             Some(value) => encode(value),
             None => Vec::new(),
         };
-        let entity = self.entity_name();
         if let Some(rows) = env
             .memo()
-            .and_then(|memo| memo.recall(&self.rule, entity, &key))
+            .and_then(|memo| memo.recall(&self.rule, &self.entity, &key))
         {
             return Ok(rows);
         }
@@ -244,7 +287,7 @@ impl Recall {
             .await?;
         let rows = Arc::new(rows);
         if let Some(memo) = env.memo() {
-            memo.remember(self.rule.clone(), entity, key, rows.clone());
+            memo.remember(self.rule.clone(), &self.entity, key, rows.clone());
         }
         Ok(rows)
     }
@@ -382,9 +425,14 @@ mod tests {
         let memo = Memo::default();
         let mut row = Match::new();
         row.bind(&Term::<Any>::var("this"), Value::Float(3.0))?;
-        memo.remember(b"rule".to_vec(), "this", Vec::new(), Arc::new(vec![row]));
+        memo.remember(
+            b"rule".to_vec(),
+            &Term::var("this"),
+            Vec::new(),
+            Arc::new(vec![row]),
+        );
         let rows = memo
-            .recall(b"rule", "this", &encode(&Value::UnsignedInt(3)))
+            .recall(b"rule", &Term::var("this"), &encode(&Value::UnsignedInt(3)))
             .expect("the free run is remembered");
         assert_eq!(rows.len(), 1);
         Ok(())
@@ -398,16 +446,21 @@ mod tests {
         let mut row = Match::new();
         row.bind(&Term::<Any>::var("a"), Value::UnsignedInt(1))?;
         row.bind(&Term::<Any>::var("b"), Value::UnsignedInt(2))?;
-        memo.remember(b"rule".to_vec(), "a", Vec::new(), Arc::new(vec![row]));
+        memo.remember(
+            b"rule".to_vec(),
+            &Term::var("a"),
+            Vec::new(),
+            Arc::new(vec![row]),
+        );
         let by_a = memo
-            .recall(b"rule", "a", &encode(&Value::UnsignedInt(1)))
+            .recall(b"rule", &Term::var("a"), &encode(&Value::UnsignedInt(1)))
             .expect("the free run is remembered");
         let by_b = memo
-            .recall(b"rule", "b", &encode(&Value::UnsignedInt(2)))
+            .recall(b"rule", &Term::var("b"), &encode(&Value::UnsignedInt(2)))
             .expect("the free run is remembered");
         assert_eq!((by_a.len(), by_b.len()), (1, 1));
         let other = memo
-            .recall(b"rule", "b", &encode(&Value::UnsignedInt(1)))
+            .recall(b"rule", &Term::var("b"), &encode(&Value::UnsignedInt(1)))
             .expect("indexed");
         assert!(other.is_empty());
         Ok(())
