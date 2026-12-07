@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule's cell holds a pattern, a retraction may take a whole cell, and a read may name a collection's key
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#990](https://github.com/dialog-db/dialog-db/pull/990).
 
 An attribute premise's value, a formula's cell and a write's value may
 each hold a pattern (a map or a list of patterns, with variables,
