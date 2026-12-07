@@ -1360,12 +1360,11 @@ impl Expander {
             .filter(|about| matches!(about, Syntax::Variable(name) if columns.contains(name)));
         let rule = match about {
             Some(about) => {
-                // A column only optional fields bind is a member of the
-                // record that may be missing, `(option ?c)`: a record a
-                // rule builds leaves an absent one out. It is no field of
-                // the head of its own, which Dialog-DB would conclude as
-                // a derived field that may be missing, and a read of one
-                // of those drops the row where it is absent.
+                // A column only optional fields bind is a field of the
+                // head that may be missing, concluded and read back with
+                // the field absent, and a member of the row's record that
+                // may be missing, `(option ?c)`: a record a rule builds
+                // leaves an absent one out.
                 if required.len() > 2 || !optional.is_empty() {
                     let members = columns.iter().enumerate().map(|(at, name)| {
                         let value = Syntax::Variable(name.clone());
@@ -1375,11 +1374,6 @@ impl Expander {
                         };
                         (Syntax::Reference(format!("c{at}")), value)
                     });
-                    for (at, name) in columns.iter().enumerate() {
-                        if optional.contains(name) {
-                            terms.remove(&format!("c{at}"));
-                        }
-                    }
                     terms.insert(ROW_FIELD.into(), Syntax::Map(members.collect()));
                 }
                 let mut parts = vec![apply(
