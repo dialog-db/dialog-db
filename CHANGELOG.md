@@ -167,6 +167,24 @@ compiled from.
   A rule body that does names a formula the previous release does not
   know, which it refuses, so such a rule is inert there.
 
+### A subscription reading a deduced relation by attribute moves with the rules' inputs
+
+[#993](https://github.com/dialog-db/dialog-db/pull/993)
+
+A subscription whose body reads a relation that stored rules derive through
+an attribute premise is now maintained through those rules. It is
+maintained as a read of the relation's concept already was.
+
+What this changes for you:
+
+- A commit of a fact a deriving rule reads moves the rows of such a
+  subscription. Before, the rows stood until the subscription was
+  evaluated again.
+
+Why: the maintenance followed concept premises to the rules behind them,
+but took an attribute premise to read only what is written under its
+relation.
+
 ### A read sees written and deduced facts alike, and a deduced fact has a layer
 
 [#981](https://github.com/dialog-db/dialog-db/pull/981), absorbing
@@ -353,11 +371,14 @@ with its own identity, evaluated apart. The design has two forms,
 
 #### Compatibility and migration
 
-- A replica on the previous release holds every rule in format 4 (or 5)
-  under the entity computed from its concept's head. This release reads
-  such a body as the set of writes of its fields, and it means what it
-  meant, but its identity is now computed from the writes, so the rule
-  is inert until `Branch::upgrade_rules` runs. The upgrade reinstalls
+- Every stored rule gets a new identity in format 6, by design: the
+  identity hashes the rule's set of writes, where it hashed its
+  concept's head. A replica on the previous release holds every rule in
+  format 4 (or 5) under the entity computed from its concept's head.
+  This release reads such a body as the set of writes of its fields,
+  and it means what it meant, but under an entity that is not its
+  identity now, so the rule is inert (it neither derives nor fires)
+  until `Branch::upgrade_rules` runs. The upgrade reinstalls
   every rule under its identity in format 6 and withdraws its rule facts
   from the earlier entity. An embedder runs it on each branch after
   upgrading, and again after pulling rules a replica on the previous
@@ -399,7 +420,37 @@ What this changes for you:
 - An interval bound is written as the literal it came from, tagged by
   its type where bare JSON would read back as another
   (`{"symbol:": "todo.list/name"}`, `{"integer:": 3}`); a `/query`
-  request reads the tagged form too. A bare bound reads as it did.
+  request reads the tagged form too. A bare bound reads as it did. An
+  integer bound past 64 bits, which no number in a body holds, is
+  tagged with its decimal digits as text
+  (`{"natural:": "1180591620717411303424"}`), so a `type` constraint
+  `uint >= 2^70` keeps its bound and is not the rule demanding any
+  `uint`; the digits of an integer within 64 bits are refused.
+- An integer bound is written and read in the one integer type its
+  values take, a natural where no bound of the type is negative and an
+  integer where one is: a numeric comparison adapts its literal to each
+  row, so the tag said nothing. `>=: 5` and `>=: {"integer:": 5}` are
+  one rule with one body, written `>=: 5`, and so are a wide bound's
+  digits tagged `natural:` and `integer:`. A `>=: -3` beside
+  `<=: {"natural:": 5}`, refused before as bounds of two types, now
+  reads.
+- A bound that does not read is refused naming the bound and what is
+  wrong with it, with the new `WireError::Bound { slot, reason }`; a
+  `type` premise that does not read reports the constraint's error, not
+  that `type` names no formula.
+- A rule whose type is bounded by a float that is not finite (an
+  infinity or NaN, which `Type::with_interval` accepts) is refused when
+  it compiles, with `TypeError::UnencodableConstant`, as a constant no
+  body can carry is: no body could read such a bound back.
+- A rule whose type is bounded so no value of it lies within (a `uint`
+  at most -1, an integer at least 5 and at most 3) is refused when it
+  compiles, with the new `TypeError::EmptyInterval`. Before, it
+  compiled, and since a type's interval is advisory, its `type`
+  constraint admitted every `uint`.
+- Bounds of two types say what is wrong with them: a float beside an
+  integer (write both as floats), or integers no one integer type holds
+  (`>= -3` beside a natural past the greatest integer). Before, both
+  read as "malformed bounds of two types".
 - Within a format 4 or 5 body, a slot of a named type this release does
   not know refuses the body, by name, as an unknown key anywhere else
   in it does.
@@ -415,8 +466,9 @@ reordered or extended, and a rule's identity must not depend on them.
   its identity is now computed from the names, so it is not the entity
   the body is under, and the rule is inert (no read finds it, no commit
   fires it) until `Branch::upgrade_rules` runs. The upgrade reinstalls
-  it under its identity, in the bytes this release writes, and
-  withdraws its rule facts from the earlier entity. The body format
+  it under its identity, in the bytes this release writes, every bound
+  included (one past 64 bits as its digits), and withdraws its rule
+  facts from the earlier entity. The body format
   number does not change (4, or 5 for a rule holding a pattern). An
   embedder runs `Branch::upgrade_rules` on each branch after upgrading,
   and again after pulling rules a replica on the previous release
@@ -424,6 +476,21 @@ reordered or extended, and a rule's identity must not depend on them.
 - The previous release does not read a body this one writes for a rule
   that types a variable: it refuses the named type, so the rule is
   inert there.
+- A body the previous release stored whose type is bounded by a float
+  that is not finite (an infinity, which it wrote) no longer decodes:
+  the rule it holds is refused when it compiles. `Branch::upgrade_rules`
+  lists its entity under `undecodable` and leaves the body in place,
+  where it stays inert, as it was under the previous release once this
+  one's identity differs. Its author rewrites it with a finite bound.
+- A body the previous release stored with an integer bound tagged by
+  another integer type than its value takes reads as the same rule and
+  is rewritten by `Branch::upgrade_rules` in the one spelling.
+- A body the previous release stored whose type is bounded so no value
+  of it lies within decodes, but the rule it holds is refused when it
+  compiles: `Branch::upgrade_rules` lists its entity under `undecodable`
+  and leaves it in place, inert. Under the previous release it admitted
+  every value of the type's members; its author drops or fixes the
+  bounds.
 
 ### The layer a rule reads or writes is part of its identity
 
@@ -445,7 +512,43 @@ What this changes for you:
   its entity: a test pins one to what it was.
 - A variable layer (`in: ?at`) is part of the identity as the variable
   the premise binds it to, labelled like any other, so which field reads
-  in which layer tells two rules apart.
+  in which layer tells two rules apart. A slot the premise leaves
+  unbound still joins the fields that read in it, and is part of the
+  identity as its place among the premise's unbound slots, ordered by
+  the fields that read in each: a premise reading two fields in one
+  unbound layer is not the one reading them in two. A slot bound to a
+  blank, or to a variable nothing else reads, is an unbound slot, in
+  the identity and in the stored body.
+- What a premise's fields and layer slots are called is part of neither
+  the identity nor the stored body: the canonical spelling names the
+  fields `#0`, `#1`, … and the slots `#n`, … after them, each in an
+  order set by what it reads and binds, so two spellings of one rule
+  store one body, however fields alike in all but their names are
+  named.
+- A layer slot named like one of the premise's fields, or like a
+  collection field's key, is that field's parameter: the field's value
+  is the layer read in, whether the premise binds it or not. It is
+  spelled as the field, never as a slot of its own, so the premise
+  binding that field is never the premise leaving it unbound.
+- The labelling now tries one of two variables that swap without
+  changing the rule, so a premise with many fields alike in all but
+  their variables, joined by another premise, compiles without a search
+  through every order of them.
+- A rule whose variables the labelling cannot name apart within 1024
+  spellings is refused as it compiles with `TypeError::Unlabellable`.
+  Before, it was given the smallest of the spellings tried, which the
+  names it was written with could decide. `rule::canonical::labelling`
+  returns `Ok(None)` for such atoms, and `Ok(Some(names))` otherwise.
+- A head field writing into a variable layer (`in: ?at`) writes into
+  the layer its body binds `at` to. Before, the body's `at` was renamed
+  or dropped when the rule compiled, so the head wrote into the primary
+  layer (or the selected one), and two rules writing into layers their
+  bodies bound from different fields had one identity. The head's layer
+  variable is now labelled with the body's.
+- A head field writing into a variable layer the body binds nowhere, or
+  binds only under `unless`, is refused as the rule compiles with
+  `TypeError::RequiredBindings` naming the variable. Before, such a rule
+  installed and wrote into the primary layer.
 - An attribute premise's `in` was already part of its rule's identity;
   nothing changes for it.
 - An attribute's and a concept's identities do not change.
@@ -464,11 +567,29 @@ their body is stored under, or one replaces the other and neither fires.
   The upgrade retracts its rule facts from the previous entity and
   asserts it under its identity. Two or more bodies under one entity are
   each moved; where one of them is the rule reading in any layer, which
-  belongs there, it keeps its body and indexes. Stored bodies are not
-  rewritten: no format changes, and the bytes are the ones the earlier
-  release wrote. A rule that names no layer is left as it is.
+  belongs there, it keeps its body and indexes, and every body of a rule
+  that moves is withdrawn from it in the one run, however many there
+  are. No format changes. A rule reading or writing a constant layer is
+  stored in the bytes the earlier release wrote; one naming a variable
+  layer is stored in its new canonical spelling, its slots renamed. A
+  rule that names no layer is left as it is; tests pin the entities and
+  body bytes of rules naming no layer, or only constant ones.
+- A stored rule whose head writes into a variable layer its body binds
+  nowhere no longer compiles: `Branch::upgrade_rules` lists it under
+  `undecodable` and leaves it in place, where it stays inert. So does a
+  stored rule too symmetric to name within the labelling's bound
+  (`TypeError::Unlabellable`), whose stored entity the earlier release
+  could have computed differently from another spelling of it.
 - An earlier release reads what this one writes, but finds a layered
   rule under an entity it does not compute, so the rule is inert there.
+- A replica on the earlier release must not run `Branch::upgrade_rules`
+  once a replica on this release has written rules that name a layer.
+  The earlier release decodes those bodies, finds them under an entity
+  that is not the identity it computes, and moves each back under that
+  identity, the entity of the rule reading in any layer: two rules that
+  differ only in their layer are again two bodies under one entity, and
+  neither fires. Sync carries that state to replicas on this release,
+  where `Branch::upgrade_rules` has to run again to separate them.
 
 ### A rule wakes on an attribute its premise reads directly
 

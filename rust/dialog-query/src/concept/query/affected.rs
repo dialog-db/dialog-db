@@ -59,7 +59,7 @@ use crate::proposition::Proposition;
 use crate::query::{Body, about_head};
 use crate::rule::deductive::DeductiveRule;
 use crate::selection::{Binding, Match};
-use crate::source::SelectRules;
+use crate::source::{DerivesRelation, SelectRules};
 use crate::term::Term;
 use crate::types::Any;
 use crate::{Entity, Environment, Value};
@@ -382,21 +382,23 @@ where
 {
     let states = States { before, after };
     let changes = changes_of(asserted, retracted);
+    let derived = derived_reads(body.premises(), states.after).await?;
     let targets: Vec<ConceptDescriptor> = body
         .premises()
         .iter()
         .filter_map(concept_premise)
         .map(|(query, _)| query.predicate.clone())
+        .chain(derived.iter().map(|read| read.concept.clone()))
         .collect();
     let Some(affected) = reached(targets, &changes, &states).await? else {
         return Ok(None);
     };
-    if body.is_entity_local() {
+    if body.is_entity_local() && derived.is_empty() {
         let mut heads = Heads::default();
         local_heads(body.premises(), &changes, &mut heads);
         return Ok(Some(heads.into_union()));
     }
-    Ok(body_heads(body, &changes, &affected, &states)
+    Ok(body_heads(body, &derived, &changes, &affected, &states)
         .await?
         .map(Heads::into_union))
 }
@@ -433,8 +435,9 @@ where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
-    // Collect the reachable concepts and their resolved rules.
-    let mut rules_of: HashMap<Entity, Vec<DeductiveRule>> = HashMap::new();
+    // Collect the reachable concepts and their resolved rules, each
+    // with the reads of derived relations its attribute premises make.
+    let mut rules_of: HashMap<Entity, Vec<(DeductiveRule, Vec<DerivedRead>)>> = HashMap::new();
     let mut targets_of: HashMap<Entity, BTreeSet<Entity>> = HashMap::new();
     let mut queue = roots;
     while let Some(descriptor) = queue.pop() {
@@ -446,15 +449,24 @@ where
         if bundle.recursion().is_some() {
             return Ok(None);
         }
-        let rules: Vec<DeductiveRule> = bundle.rules().cloned().collect();
+        let mut rules = Vec::new();
         let mut targets = BTreeSet::new();
-        for rule in &rules {
+        for rule in bundle.rules() {
             for premise in rule.analysis().premises() {
                 if let Some((query, _)) = concept_premise(premise) {
                     targets.insert(query.predicate.this());
                     queue.push(query.predicate.clone());
                 }
             }
+            let mut derived = derived_reads(&rule.analysis().premises, states.after).await?;
+            // The relation's own read of what is stored under it reaches
+            // its heads by the facts changed, as any attribute read does.
+            derived.retain(|read| read.concept.this() != entity);
+            for read in &derived {
+                targets.insert(read.concept.this());
+                queue.push(read.concept.clone());
+            }
+            rules.push((rule.clone(), derived));
         }
         targets_of.insert(entity.clone(), targets);
         rules_of.insert(entity, rules);
@@ -481,12 +493,12 @@ where
         }
         for entity in &ready {
             let mut heads = Heads::default();
-            for rule in &rules_of[entity] {
-                if rule.analysis().is_entity_local() {
+            for (rule, derived) in &rules_of[entity] {
+                if rule.analysis().is_entity_local() && derived.is_empty() {
                     local_heads(&rule.analysis().premises, changes, &mut heads);
                     continue;
                 }
-                match body_heads(Body::of(rule), changes, &affected, states).await? {
+                match body_heads(Body::of(rule), derived, changes, &affected, states).await? {
                     Some(found) => {
                         heads.before.extend(found.before);
                         heads.after.extend(found.after);
@@ -612,6 +624,7 @@ fn concept_premise(premise: &Premise) -> Option<(&ConceptQuery, bool)> {
 /// already-computed affected heads, side by side.
 async fn body_heads<'a, Env, Before>(
     body: Body<'_>,
+    derived: &[DerivedRead],
     changes: &[Change<'_>],
     affected: &HashMap<Entity, Heads>,
     states: &States<'a, Env, Before>,
@@ -713,7 +726,94 @@ where
         }
     }
 
+    // An attribute premise reading a relation rules derive: beside the
+    // facts written under it, matched above, a change reaches it through
+    // the rules, as it reaches a concept premise. Each head the relation's
+    // concept is affected at is bound into the premise's entity and
+    // joined sideways, on the side the derivation through the premise is
+    // on, or on both for an optional read.
+    for read in derived {
+        let Some(target_heads) = affected.get(&read.concept.this()) else {
+            return Ok(None);
+        };
+        let Some(Slots { of, bind, .. }) = attribute_premise(&premises[read.premise]) else {
+            return Ok(None);
+        };
+        for (target_side, entities) in target_heads.sides() {
+            let sides = match bind {
+                Bind::Exact { negated } => vec![target_side.derivation(negated)],
+                Bind::Optional => vec![Side::Before, Side::After],
+            };
+            for entity in entities {
+                let mut matched = Match::new();
+                let mut scope = Environment::new();
+                if !bind_slot(
+                    &mut matched,
+                    &mut scope,
+                    of.as_constant(),
+                    of.name(),
+                    Value::Entity(entity.clone()),
+                ) {
+                    continue;
+                }
+                for side in &sides {
+                    let Some(env) = states.on(*side) else {
+                        return Ok(None);
+                    };
+                    match sideways_heads(body, matched.clone(), &scope, env).await? {
+                        Some(found) => heads.on(*side).extend(found),
+                        None => return Ok(None),
+                    }
+                }
+            }
+        }
+    }
+
     Ok(Some(heads))
+}
+
+/// The read of its relation's attribute concept an attribute premise
+/// makes when some rule may derive the relation: the premise, by its
+/// position in the body, and the concept whose affected heads reach it.
+struct DerivedRead {
+    premise: usize,
+    concept: ConceptDescriptor,
+}
+
+/// The attribute premises of `premises` that read a relation some rule
+/// the environment holds may derive ([`DerivesRelation`]), each as the
+/// read of the relation's attribute concept the premise makes
+/// ([`AttributeQuery::relation_read`](crate::AttributeQuery)). A read of
+/// written facts alone, and one whose relation is a variable, are none.
+async fn derived_reads<'a, Env>(
+    premises: &[Premise],
+    env: &'a Env,
+) -> Result<Vec<DerivedRead>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let mut reads = Vec::new();
+    for (at, premise) in premises.iter().enumerate() {
+        let query = match premise {
+            Premise::Assert(Proposition::Attribute(query))
+            | Premise::Unless(Negation(Proposition::Attribute(query))) => &**query,
+            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
+            _ => continue,
+        };
+        let Some((read, _)) = query.relation_read() else {
+            continue;
+        };
+        let Term::Constant(Value::Symbol(relation)) = query.the() else {
+            continue;
+        };
+        if Provider::<DerivesRelation>::execute(env, relation.clone()).await? {
+            reads.push(DerivedRead {
+                premise: at,
+                concept: read.predicate,
+            });
+        }
+    }
+    Ok(reads)
 }
 
 /// Bind one premise slot from a changed value. A constant slot

@@ -284,7 +284,9 @@ impl ConceptFieldDescriptor {
         }
     }
 
-    /// This field reading in the layer `layer`, its other options kept.
+    /// This field reading in the layer `layer`, its other options kept:
+    /// what the canonical spelling of a rule gives a field whose variable
+    /// layer it renames.
     pub(crate) fn in_layer(&self, layer: Term<Entity>) -> Self {
         Self {
             descriptor: self.descriptor.clone().in_layer(layer),

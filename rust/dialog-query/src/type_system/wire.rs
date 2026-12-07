@@ -131,6 +131,14 @@ pub enum WireError {
     UnknownSlot(String),
     /// A slot's value had the wrong JSON shape.
     Malformed(&'static str),
+    /// An order bound (`>=`, `>`, `<=` or `<`) that does not read as a
+    /// value, and why.
+    Bound {
+        /// The bound's slot.
+        slot: String,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// The constraint narrowed the admissible set to nothing — e.g. a
     /// prefix on a boolean, or conformance on a non-entity.
     Uninhabited(&'static str),
@@ -144,6 +152,9 @@ impl Display for WireError {
             }
             Self::UnknownSlot(name) => write!(f, "unknown constraint {name:?}"),
             Self::Malformed(what) => write!(f, "malformed {what}"),
+            Self::Bound { slot, reason } => {
+                write!(f, "the bound `{slot}` of a type does not read: {reason}")
+            }
             Self::Uninhabited(what) => {
                 write!(f, "{what} leaves no admissible type")
             }
@@ -271,21 +282,162 @@ fn encode_refinement(refinement: &Refinement, out: &mut Map<String, Json>) {
         // Bounds are stored order-preservingly encoded under the
         // literal's own type; decode back to the value that was
         // written so the wire carries `>=: 5`, not a byte array. A
-        // bound with no spelling (a number past 64 bits, which no rule
-        // body holds) is left out: a weaker interval is sound, since
-        // the comparison premise enforces the bound.
-        let mut bound = |side: &Option<IntervalBound>, inclusive: &str, strict: &str| {
+        // number past 64 bits is written as its decimal digits (see
+        // `value_to_json`). Only a float that is not finite has no
+        // spelling; a rule holding one is refused when it compiles (see
+        // [`unspellable`]), so no stored body leaves one out. Integer
+        // bounds are written in one integer type (see [`one_integer`]).
+        let mut values: Vec<Value> = Vec::with_capacity(2);
+        let mut keys: Vec<&str> = Vec::with_capacity(2);
+        for (side, inclusive, strict) in
+            [(&interval.lower, ">=", ">"), (&interval.upper, "<=", "<")]
+        {
             if let Some(bound) = side
                 && let Some((value, _)) = decode_value(interval.value_type, &bound.encoded)
-                && let Some(literal) = value_to_json(&value)
             {
-                let key = if bound.inclusive { inclusive } else { strict };
+                values.push(value);
+                keys.push(if bound.inclusive { inclusive } else { strict });
+            }
+        }
+        one_integer(&mut values);
+        for (value, key) in values.iter().zip(keys) {
+            if let Some(literal) = value_to_json(value) {
                 out.insert(key.into(), literal);
             }
-        };
-        bound(&interval.lower, ">=", ">");
-        bound(&interval.upper, "<=", "<");
+        }
     }
+}
+
+/// Integer bounds in the one integer type their values take: a natural
+/// where none is negative, as a bare number reads, and an integer where
+/// one is. A numeric comparison adapts its literal to each row's type,
+/// so the type a bound was tagged with says nothing, and `>=: 5` and
+/// `>=: {"integer:": 5}` are one bound with one spelling, as are a wide
+/// bound's digits tagged `natural:` and `integer:`. Bounds that are not
+/// all integers, or that no one integer type holds, are left as they are.
+fn one_integer(bounds: &mut [Value]) {
+    let mut negative = false;
+    for bound in bounds.iter() {
+        match bound {
+            Value::SignedInt(integer) if *integer < 0 => negative = true,
+            Value::UnsignedInt(_) | Value::SignedInt(_) => {}
+            _ => return,
+        }
+    }
+    let mut converted = Vec::with_capacity(bounds.len());
+    for bound in bounds.iter() {
+        converted.push(match *bound {
+            Value::UnsignedInt(natural) if negative => match i128::try_from(natural) {
+                Ok(integer) => Value::SignedInt(integer),
+                Err(_) => return,
+            },
+            Value::SignedInt(integer) if !negative => match u128::try_from(integer) {
+                Ok(natural) => Value::UnsignedInt(natural),
+                Err(_) => return,
+            },
+            ref other => other.clone(),
+        });
+    }
+    for (bound, converted) in bounds.iter_mut().zip(converted) {
+        *bound = converted;
+    }
+}
+
+/// Why two bounds of different types are not one interval: an interval
+/// orders by the one type its bounds share, and integers are of one once
+/// [`one_integer`] has done what it can.
+fn apart(first: &Value, second: &Value) -> String {
+    let spelled =
+        |value: &Value| value_to_json(value).map_or_else(|| "?".into(), |json| json.to_string());
+    let integer = |value: &Value| matches!(value, Value::UnsignedInt(_) | Value::SignedInt(_));
+    let (one, other) = (spelled(first), spelled(second));
+    if integer(first) && integer(second) {
+        format!(
+            "{one} and {other} are integers no one integer type holds: a natural past the \
+             greatest integer beside a negative one"
+        )
+    } else if (integer(first) && matches!(second, Value::Float(_)))
+        || (matches!(first, Value::Float(_)) && integer(second))
+    {
+        format!(
+            "{one} and {other} are a float and an integer, and an interval's bounds are of one \
+             type: write both as floats"
+        )
+    } else {
+        format!(
+            "{one} is {} and {other} is {}, and an interval's bounds are of one type",
+            first.data_type().uri(),
+            second.data_type().uri()
+        )
+    }
+}
+
+/// The bounds of `kind`'s interval as a phrase, when no value of `kind`
+/// lies within them: an integer lower bound past the upper one, or a type
+/// whose only numbers are naturals bounded below zero. The interval is
+/// advisory, so such a type would otherwise admit every value of its
+/// members. A rule holding one is refused when it compiles.
+pub(crate) fn uninhabited(kind: &Type) -> Option<String> {
+    let interval = kind.refinement()?.interval.as_ref()?;
+    let mut bounds = Vec::with_capacity(2);
+    let mut slots = Vec::with_capacity(2);
+    for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
+        let Some(bound) = bound else { continue };
+        let (value, _) = decode_value(interval.value_type, &bound.encoded)?;
+        bounds.push(value);
+        slots.push(match (lower, bound.inclusive) {
+            (true, true) => ">=",
+            (true, false) => ">",
+            (false, true) => "<=",
+            (false, false) => "<",
+        });
+    }
+    empty(kind.primitive_part(), &bounds, &slots)
+}
+
+/// The integer bounds `bounds`, under `slots`, as a phrase, when no value
+/// of `primitive` lies between them: a lower bound past the upper one, or
+/// a type whose only numbers are naturals bounded below zero. Bounds that
+/// are not integers are left to the comparison.
+fn empty(primitive: Primitive, bounds: &[Value], slots: &[&str]) -> Option<String> {
+    let side = |lower: bool| {
+        bounds
+            .iter()
+            .zip(slots)
+            .find(|(_, slot)| slot.starts_with('>') == lower)
+            .map(|(value, slot)| (value, *slot))
+    };
+    let spelled = |(value, slot): (&Value, &str)| {
+        format!(
+            "{slot} {}",
+            value_to_json(value).map_or_else(|| "?".into(), |json| json.to_string())
+        )
+    };
+    let (lower, upper) = (side(true), side(false));
+    if let (Some(low), Some(high)) = (lower, upper) {
+        let order = match (low.0, high.0) {
+            (Value::UnsignedInt(low), Value::UnsignedInt(high)) => Some(low.cmp(high)),
+            (Value::SignedInt(low), Value::SignedInt(high)) => Some(low.cmp(high)),
+            _ => None,
+        };
+        let inclusive = low.1 == ">=" && high.1 == "<=";
+        if order.is_some_and(|order| order.is_gt() || (order.is_eq() && !inclusive)) {
+            return Some(format!("between {} and {}", spelled(low), spelled(high)));
+        }
+    }
+    let naturals = primitive.required().intersect(Primitive::NUMERIC)
+        == Some(Primitive::from(ValueType::UnsignedInt));
+    if naturals && let Some(high) = upper {
+        let below = match high.0 {
+            Value::SignedInt(bound) => *bound < 0,
+            Value::UnsignedInt(0) => high.1 == "<",
+            _ => false,
+        };
+        if below {
+            return Some(format!("{}: a natural is never below zero", spelled(high)));
+        }
+    }
+    None
 }
 
 /// The domain a prefix names, when it ends at the name boundary.
@@ -297,8 +449,17 @@ fn as_domain(prefix: &str) -> Option<&str> {
 
 /// A bound literal as JSON: bare where a bare value reads back as this
 /// one, and otherwise tagged by the entity naming its type, as a rule
-/// body writes a constant. `None` when it has no JSON spelling.
+/// body writes a constant. An integer past 64 bits, which no number in a
+/// body holds, is tagged with its decimal digits as text
+/// (`{"natural:": "1180591620717411303424"}`), a spelling no narrower
+/// integer has. `None` when it has no JSON spelling: a float that is not
+/// finite.
 fn value_to_json(value: &Value) -> Option<Json> {
+    if let Some(digits) = wide_digits(value) {
+        let mut tagged = Map::new();
+        tagged.insert(value.data_type().uri().into(), Json::String(digits));
+        return Some(Json::Object(tagged));
+    }
     let bare = serde_json::to_value(value.untagged()).ok()?;
     if json_to_value(&bare).is_ok_and(|read| read == *value) {
         return Some(bare);
@@ -365,7 +526,10 @@ pub fn decode(json: &Json) -> Result<Type, WireError> {
                 kind
             }
             ">=" | ">" | "<=" | "<" => {
-                let bound = bound_value(value)?;
+                let bound = bound_value(value).map_err(|reason| WireError::Bound {
+                    slot: slot.clone(),
+                    reason,
+                })?;
                 let inclusive = slot == ">=" || slot == "<=";
                 let lower = slot.starts_with('>');
                 kind.with_interval(&bound, inclusive, lower)
@@ -398,6 +562,8 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
     let mut lower = None;
     let mut upper = None;
     let mut bound_type = None;
+    let mut bounds: Vec<Value> = Vec::with_capacity(2);
+    let mut slots: Vec<&str> = Vec::with_capacity(2);
     for (slot, value) in map {
         match slot.as_str() {
             "type" => {}
@@ -422,26 +588,42 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
             "views" => refinement.views = decode_views(value)?.into_iter().collect::<Views>(),
             "as" => refinement.conforms = decode_conformance(value)?.into_iter().collect(),
             ">=" | ">" | "<=" | "<" => {
-                let literal = bound_value(value)?;
-                let value_type = literal.data_type();
-                if bound_type.is_some_and(|known| known != value_type) {
-                    return Err(WireError::Malformed("bounds of two types"));
-                }
-                bound_type = Some(value_type);
-                let bound = IntervalBound {
-                    encoded: encode_value_owned(&literal),
-                    inclusive: slot == ">=" || slot == "<=",
-                };
-                let side = if slot.starts_with('>') {
-                    &mut lower
-                } else {
-                    &mut upper
-                };
-                if side.replace(bound).is_some() {
-                    return Err(WireError::Malformed("two bounds on one side"));
-                }
+                let bound = bound_value(value).map_err(|reason| WireError::Bound {
+                    slot: slot.clone(),
+                    reason,
+                })?;
+                bounds.push(bound);
+                slots.push(slot.as_str());
             }
             other => body::unknown(|| other.to_string()),
+        }
+    }
+    one_integer(&mut bounds);
+    if let [first, second] = bounds.as_slice()
+        && first.data_type() != second.data_type()
+    {
+        return Err(WireError::Bound {
+            slot: slots[1].to_string(),
+            reason: apart(first, second),
+        });
+    }
+    for (literal, slot) in bounds.iter().zip(slots) {
+        let value_type = literal.data_type();
+        if bound_type.is_some_and(|known| known != value_type) {
+            return Err(WireError::Malformed("bounds of two types"));
+        }
+        bound_type = Some(value_type);
+        let bound = IntervalBound {
+            encoded: encode_value_owned(literal),
+            inclusive: slot == ">=" || slot == "<=",
+        };
+        let side = if slot.starts_with('>') {
+            &mut lower
+        } else {
+            &mut upper
+        };
+        if side.replace(bound).is_some() {
+            return Err(WireError::Malformed("two bounds on one side"));
         }
     }
     if let Some(value_type) = bound_type {
@@ -565,14 +747,70 @@ fn member(name: &str) -> Result<Primitive, WireError> {
     })
 }
 
-/// A bound literal, bare or tagged by the entity naming its type.
-fn bound_value(json: &Json) -> Result<Value, WireError> {
-    match json {
-        Json::Object(_) => {
-            Value::deserialize(json.clone()).map_err(|_| WireError::Malformed("bound: tagged"))
+/// The decimal digits of an integer past 64 bits, which a bound is
+/// written as; `None` for any other value.
+fn wide_digits(value: &Value) -> Option<String> {
+    match value {
+        Value::UnsignedInt(natural) if u64::try_from(*natural).is_err() => {
+            Some(natural.to_string())
         }
-        bare => json_to_value(bare),
+        Value::SignedInt(integer) if i64::try_from(*integer).is_err() => Some(integer.to_string()),
+        _ => None,
     }
+}
+
+/// A bound literal, bare or tagged by the entity naming its type, or an
+/// integer past 64 bits tagged with its decimal digits. Digits that do
+/// not spell such an integer exactly as it is written are refused, so a
+/// bound has one spelling.
+///
+/// A bound that does not read is refused with what is wrong with it.
+fn bound_value(json: &Json) -> Result<Value, String> {
+    let tagged = || Value::deserialize(json.clone()).map_err(|error| error.to_string());
+    match json {
+        Json::Object(entries) if entries.len() == 1 => match entries.iter().next() {
+            Some((tag, Json::String(digits))) => {
+                let value = match ValueType::named(tag).filter(|named| named.uri() == tag) {
+                    Some(ValueType::UnsignedInt) => digits.parse().ok().map(Value::UnsignedInt),
+                    Some(ValueType::SignedInt) => digits.parse().ok().map(Value::SignedInt),
+                    _ => return tagged(),
+                };
+                match value {
+                    Some(value) if wide_digits(&value).as_deref() == Some(digits.as_str()) => {
+                        Ok(value)
+                    }
+                    _ => Err(format!(
+                        "{digits:?} under {tag:?} are not the digits of an integer past 64 bits, \
+                         the one integer written as digits"
+                    )),
+                }
+            }
+            _ => tagged(),
+        },
+        Json::Object(_) => Err("a tagged bound has one tag".to_string()),
+        bare => json_to_value(bare).map_err(|_| {
+            format!("{bare} is no bound: a number, a text, a boolean or a tagged value")
+        }),
+    }
+}
+
+/// Why `kind` has no spelling a body reads back, with the bound it is
+/// for, when it has none: a bound that is a float but not a finite one.
+/// A rule holding such a type is refused when it compiles, as a constant
+/// no body can carry is.
+pub(crate) fn unspellable(kind: &Type) -> Option<(Value, &'static str)> {
+    let interval = kind.refinement()?.interval.as_ref()?;
+    [&interval.lower, &interval.upper]
+        .into_iter()
+        .flatten()
+        .filter_map(|bound| decode_value(interval.value_type, &bound.encoded))
+        .find_map(|(value, _)| match value {
+            Value::Float(float) if float.is_nan() => Some((value, "a type is not bounded by NaN")),
+            Value::Float(float) if float.is_infinite() => {
+                Some((value, "a stored rule bounds a type by finite floats"))
+            }
+            _ => None,
+        })
 }
 
 /// A bare bound literal from JSON.
@@ -1017,7 +1255,8 @@ mod tests {
     /// back as exactly the type it was, and writes the same bytes again:
     /// a prefix as a domain or as `starts-with`, a name shape, sized
     /// number types, conformance, and an interval over each comparable
-    /// type, whose bound literal keeps its type.
+    /// type, whose bound literal keeps its type, an integer the one
+    /// integer type its value takes.
     #[dialog_common::test]
     async fn it_reads_every_refinement_back_as_it_was_stored() {
         let symbol = Value::Symbol("todo.list/name".parse().expect("a relation"));
@@ -1045,7 +1284,6 @@ mod tests {
         ];
         for (bound, kind) in [
             (Value::UnsignedInt(5), Type::from(Primitive::NUMERIC)),
-            (Value::SignedInt(3), Type::from(Primitive::NUMERIC)),
             (Value::SignedInt(-3), Type::from(Primitive::NUMERIC)),
             (Value::Float(2.5), Type::from(Primitive::NUMERIC)),
             (Value::Float(5.0), Type::from(Primitive::NUMERIC)),
@@ -1085,6 +1323,33 @@ mod tests {
                 "{json} writes the same bytes"
             );
         }
+    }
+
+    /// An integer bound is written, and read, in the one integer type its
+    /// value takes: a natural where no bound is negative, an integer where
+    /// one is, so an integer of 3 and a natural of 3 are stored alike, and
+    /// a natural beside a negative bound is an integer.
+    #[dialog_common::test]
+    async fn it_writes_an_integer_bound_in_one_integer_type() {
+        let bounded = |lower: Value, upper: Value| {
+            Type::from(Primitive::NUMERIC)
+                .with_interval(&lower, true, true)
+                .and_then(|kind| kind.with_interval(&upper, true, false))
+                .expect("comparable")
+        };
+        let (natural, integer) = (Value::UnsignedInt(3), Value::SignedInt(3));
+        assert_eq!(
+            stored(&bounded(integer.clone(), integer)),
+            stored(&bounded(natural.clone(), natural))
+        );
+        let spelled = serde_json::json!({
+            "type": { "int": {} }, ">=": -3, "<=": { "natural:": 5 }
+        });
+        let read = read(&spelled).expect("one integer type holds both");
+        assert_eq!(
+            encode(&read),
+            serde_json::json!({ "type": { "int": {} }, ">=": -3, "<=": { "integer:": 5 } })
+        );
     }
 
     /// A bound whose bare JSON would read back as another type is written
