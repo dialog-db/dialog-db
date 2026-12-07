@@ -75,3 +75,4 @@ While `#[derive(Formula)]` can define new formula types, they must be registered
 
 **Entities** (`dialog_query::formula::entity`):
 - `Derive` ("entity/derive"): the entity two values name. A rule that concludes a fact of an entity it did not read derives it, and derives again from the result to take in one more value.
+- `FromRecord` ("entity/from"): the entity a record names, derived from the record's sorted keys and each value in their order, so one record names one entity on every replica

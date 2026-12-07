@@ -156,6 +156,7 @@ define_formulas! {
     "float/parse"             => ParseFloat(ParseFloat, conversions::ParseFloatQuery),
 
     "entity/derive"           => DeriveEntity(super::entity::Derive, super::entity::DeriveQuery),
+    "entity/from"             => EntityFrom(super::entity::FromRecord, super::entity::FromRecordQuery),
 
     "dialog/revision"         => Revision(super::revision::Revision, super::revision::RevisionQuery),
     "dialog/revision-parent"  => RevisionParent(super::revision::RevisionParent, super::revision::RevisionParentQuery),
@@ -352,6 +353,7 @@ mod tests {
     use crate::constraint::coalesce::Coalesce;
     use crate::constraint::equality::Equality;
     use crate::formula::entity::Derive;
+    use crate::formula::entity::FromRecord;
     use crate::term::Term;
     use crate::types::Any;
     use serde_json::json;
@@ -502,6 +504,15 @@ mod tests {
             is: Term::var("entity"),
         });
         assert_round_trip(fq, "entity/derive", &["of", "with", "is"]);
+    }
+
+    #[test]
+    fn it_serializes_entity_from_formula() {
+        let fq = FormulaQuery::EntityFrom(Query::<FromRecord> {
+            of: Term::var("record"),
+            is: Term::var("entity"),
+        });
+        assert_round_trip(fq, "entity/from", &["of", "is"]);
     }
 
     #[test]
