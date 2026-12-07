@@ -122,10 +122,14 @@ deduce into it, whichever premise spells the read: an attribute premise
 (and a query of the attribute) now gives the rows a concept premise over
 the attribute gives, elected under its cardinality from the written and
 the deduced candidates alike. A deduced fact lies in a layer: the one its
-write names (`in:`), and when the write names none, the layer of the
-newest fact it was deduced from. A read narrowed to a layer keeps to it
-for deduced facts as for written ones, and `in: ?where` binds a deduced
-row's layer. An attribute premise may ask whether a fact was deduced,
+write names (`in:`), and when the write names none, the topmost layer
+among every fact it was deduced from: a deduction holds only where every
+fact it cites is visible, and the primary lies beneath every other layer
+of a stack, so one citing a fact of the primary and one of `session:`
+lies in `session:`, whichever is newer. A read narrowed to a layer keeps
+to it for deduced facts as for written ones, so a read narrowed to the
+primary returns no deduction citing a fact above it, and `in: ?where`
+binds a deduced row's layer. An attribute premise may ask whether a fact was deduced,
 with `deduced` beside `cause` and `in`. There are no priorities: an
 election is still by standing, then by value.
 
@@ -147,7 +151,15 @@ What this changes for you:
   row of another layer, and a variable layer is bound for a deduced row
   where it was left unbound. A deduction from facts written only in a
   session layer lies in that layer, and a read of the branch, which
-  holds no session layer, does not see it.
+  holds no session layer, does not see it. A deduction from a fact of
+  the primary and one of a session layer lies in the session layer,
+  whichever is newer and whichever its value is drawn from; a premise
+  under `unless` and a formula cite no layer, and a premise that is
+  itself deduced cites the layer inferred for it. Two layers above the
+  primary (two session layers, a session layer and a channel) have no
+  order: a read that binds or narrows the layer of a deduction citing
+  both fails with the new `EvaluationError::UnorderedLayers`; a read
+  that asks no layer reads it.
 - A relation derived on a cycle of rules is read by its fixpoint, whose
   rows keep no layer or deduction: an attribute read of one that names a
   layer, a cause, a pick or `deduced` is refused with an evaluation
@@ -265,6 +277,19 @@ What this changes for you:
   the body per query.
 - The planner breaks a tie between two premises estimated alike in
   favour of the one whose bindings let a comparison run.
+- A head with two assertions of one cardinality-one cell (one relation,
+  one entity term, one key and one layer) whose values are not one term
+  is refused when the rule compiles, with
+  `TypeError::ConflictingWrites`: one match would write two values where
+  the cell holds one, and which stood was decided by the values' hashes.
+  This includes a concept's head with two fields over one such
+  attribute. Writes about two different entity variables, in two
+  layers, or under cardinality many are accepted.
+- A deduction that retracts is refused with the error
+  `TypeError::RetractInDeduction` names, whether `retract` stands beside
+  `deduce` or a `deduce` map holds `assert` or `retract`, in JSON as in
+  a stored body. `DeduceDescriptor`, `InduceDescriptor` and `Write` read
+  from JSON refuse a key they do not know, named, as a stored body does.
 
 Why: a rule that both retracts and asserts, or writes about two
 entities, was stored as several rules over copies of one body, each
@@ -282,6 +307,11 @@ with its own identity, evaluated apart. The design has two forms,
   from the earlier entity. An embedder runs it on each branch after
   upgrading, and again after pulling rules a replica on the previous
   release wrote.
+- A stored rule of a concept whose head has two fields over one
+  cardinality-one attribute no longer compiles: it is refused as
+  `ConflictingWrites` when read, stays inert, and `upgrade_rules` leaves
+  it where it is, listed under `RulesUpgraded::undecodable`. Nothing is
+  rewritten; its author writes the rule again with one value per cell.
 - The previous release does not read a format 6 body: it refuses it as
   a later format, so every rule this release writes is inert there.
 

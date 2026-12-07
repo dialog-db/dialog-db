@@ -56,6 +56,22 @@ pub enum TypeError {
         expected: String,
     },
 
+    /// Two assertions of one head write one cell of cardinality one
+    /// (one relation, entity, key and layer) with values that are not
+    /// one term: one match would write two values where the cell holds
+    /// one.
+    #[error("The writes of {the} about {of} hold {is} and {other}, and the cell holds one value")]
+    ConflictingWrites {
+        /// The relation written.
+        the: String,
+        /// The entity term both writes are about.
+        of: String,
+        /// The value of one write.
+        is: String,
+        /// The value of the other.
+        other: String,
+    },
+
     /// A write's key is missing or misplaced: a write into a keyed
     /// collection names the key of its entry, and a write of one
     /// relation names none.
@@ -793,6 +809,23 @@ pub enum EvaluationError {
         value: String,
         /// The rejected value's type (debug form).
         value_type: String,
+    },
+
+    /// A read binds or narrows the layer of a deduction that cites facts
+    /// of two layers with no order between them: two layers of a stack
+    /// above its primary, or of lines no stack orders. The deduction
+    /// holds only where both are visible, and no one layer says where.
+    #[error(
+        "A deduction of {relation} cites facts in {first} and in {second}, which have no order, \
+         so it lies in no one layer"
+    )]
+    UnorderedLayers {
+        /// The relation read.
+        relation: String,
+        /// One layer cited.
+        first: String,
+        /// The other.
+        second: String,
     },
 
     /// A constraint was violated during evaluation.
