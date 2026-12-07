@@ -28,7 +28,7 @@ use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::on_entity;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
-use dialog_query::source::SelectRules;
+use dialog_query::source::{DerivesRelation, SelectRules};
 use dialog_query::{Claim, DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
@@ -56,9 +56,10 @@ use crate::rules::error::{Hydrated, RuleError, judge};
 #[cfg(test)]
 use crate::rules::is_rule_attribute;
 use crate::rules::{
-    RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derives, builtin_deriving,
-    conclusion_attr, derives_attr, derives_keys, derives_selector, error_attr, head_onto,
-    invalid_attr, quarantined_attr, rule_entities, source_attr, source_bytes, source_selector,
+    Derivations, RuleKey, RuleRead, Selecting, assemble, builtin, builtin_derived, builtin_derives,
+    builtin_deriving, conclusion_attr, derived_relation, derives_attr, derives_keys,
+    derives_selector, error_attr, head_onto, invalid_attr, quarantined_attr, rule_entities,
+    source_attr, source_bytes, source_selector,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -2323,7 +2324,116 @@ impl Provider<SelectRules> for QueryEnv<'_> {
     }
 }
 
+#[dialog_capability::provider]
+impl Provider<DerivesRelation> for QueryEnv<'_> {
+    /// Whether some rule on any layer derives `input`, answered from the
+    /// relations the layers' rules derive ([`derivations`]), which are
+    /// gathered once per [`RuleKey`] and kept beside the rule sets
+    /// assembled under it: a read of a relation no rule derives reads
+    /// no storage to learn so while the layers' rule facts are
+    /// unchanged, and asks for no rules.
+    ///
+    /// A subscription records the one `derives` key it would have looked
+    /// up, as rule demand, so a rule later installed for the relation
+    /// re-evaluates it.
+    ///
+    /// [`derivations`]: QueryEnv::derivations
+    async fn execute(&self, input: CorpusRelation) -> Result<bool, EvaluationError> {
+        let derived = self.derivations().await?.contains(input.as_str());
+        if let Some(demand) = &self.demand
+            && let Some(on) = on_entity(&input)
+        {
+            let manifest = &self.format().await?.manifest;
+            demand.record_rules(&derives_selector(&on), manifest);
+        }
+        Ok(derived)
+    }
+}
+
 impl QueryEnv<'_> {
+    /// The relations some rule on these layers derives: kept per
+    /// [`RuleKey`] in the first line's rule cache, beside the rule sets
+    /// assembled under the same key, and gathered by
+    /// [`gather_derivations`](Self::gather_derivations) when the key is
+    /// new. The key names every layer's rule facts, so no install,
+    /// retraction, upgrade, pull or merge of rules leaves a set standing
+    /// that the layers no longer hold.
+    async fn derivations(&self) -> Result<Derivations, EvaluationError> {
+        let key = self.rule_key();
+        let cache = self
+            .sources
+            .first()
+            .map(|source| source.as_view().rule_cache());
+        if let Some(derivations) = cache.as_ref().and_then(|cache| cache.derivations(&key)) {
+            #[cfg(test)]
+            assert_eq!(
+                *derivations,
+                self.gather_derivations().await?,
+                "a kept set of derived relations must be the one its layers hold"
+            );
+            return Ok(derivations);
+        }
+        let derivations = Arc::new(self.gather_derivations().await?);
+        if let Some(cache) = cache {
+            cache.record_derivations(key, derivations.clone());
+        }
+        Ok(derivations)
+    }
+
+    /// Every relation a `dialog.rule/derives` claim on any layer names,
+    /// as [`resolve_rules`](Self::resolve_rules) reads the layers (each
+    /// line's committed tree and session overlay, the stack's memory
+    /// layers, the query's own changes and the staged layers), and every
+    /// relation a built-in rule derives. One range read of the index per
+    /// line. It is recorded as no read of the query's: what a read of a
+    /// relation demands is its own `derives` key (see
+    /// [`DerivesRelation`]).
+    async fn gather_derivations(&self) -> Result<HashSet<String>, EvaluationError> {
+        let selector = Selector::new().the(derives_attr());
+        let mut relations: HashSet<String> = builtin_derived().clone();
+        let mut take = |facts: Vec<Fact>| {
+            for fact in facts {
+                if let Value::Entity(on) = &fact.is
+                    && let Some(relation) = derived_relation(on)
+                {
+                    relations.insert(relation.to_string());
+                }
+            }
+        };
+        for source in &self.sources {
+            let rows = select_from_source(source, self.env, selector.clone())
+                .await
+                .map_err(|e| EvaluationError::Store(format!("derives index scan: {e:?}")))?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(|e| EvaluationError::Store(format!("derives index scan: {e:?}")))?;
+            let mut facts = Vec::with_capacity(rows.len());
+            for row in rows {
+                match row.to_owned() {
+                    Ok(fact) => facts.push(fact),
+                    Err(DialogCorpusError::CorruptEntry(reason)) => {
+                        dialog_corpus::pass_over(row.key(), reason);
+                    }
+                    Err(error) => {
+                        return Err(EvaluationError::Store(format!(
+                            "derives index scan: {error:?}"
+                        )));
+                    }
+                }
+            }
+            take(facts);
+            take(source.overlay().scan(&selector));
+        }
+        for (_, memory) in self.memories() {
+            take(memory.scan(&selector));
+        }
+        take(self.overlay.scan(&selector));
+        for layer in &self.layers {
+            take(layer.scan(&selector));
+        }
+        Ok(relations)
+    }
+
     /// The rule set of `input` assembled from the layers: resolved, its
     /// closure analyzed, the rules the analysis sets aside left out, and
     /// the analysis attached when the concept is recursive.

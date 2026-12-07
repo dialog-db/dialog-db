@@ -782,3 +782,237 @@ async fn it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced() -> Result<()>
     );
     Ok(())
 }
+
+/// What a plain attribute premise over `DEDUCED` reads on `branch`.
+async fn plain_read<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<String>> {
+    branch_rows(
+        branch,
+        session,
+        attribute_read(Cardinality::Many, Term::blank(), Term::blank()),
+        &["this", "value"],
+    )
+    .await
+}
+
+/// `b` written under `DEDUCED`, `a` under `SOURCE`.
+fn written_facts() -> Vec<AttributeStatement> {
+    vec![
+        claim(SOURCE, &entity("a"), "deduced", Cardinality::One),
+        claim(DEDUCED, &entity("b"), "written", Cardinality::Many),
+    ]
+}
+
+fn written_only() -> Vec<String> {
+    vec!["id:b written".to_string()]
+}
+
+fn written_and_deduced() -> Vec<String> {
+    vec!["id:a deduced".to_string(), "id:b written".to_string()]
+}
+
+/// The relations rules derive are kept beside the rule set, and change
+/// with it: a read of `DEDUCED` before any rule derives it reads the
+/// written facts alone; once a rule deriving it is installed the same
+/// read sees the deduced facts too, and once the rule is retracted they
+/// are gone again. Each read follows the one before on the same branch,
+/// so a set kept from an earlier read that outlived its rules would
+/// answer it wrongly.
+async fn install_and_retract_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    commit(&branch, session, written_facts()).await?;
+    assert_eq!(
+        plain_read(&branch, session).await?,
+        written_only(),
+        "no rule derives the relation: the written facts"
+    );
+
+    let rule = deduction("many", None)?;
+    install(&branch, session, &rule).await?;
+    assert_eq!(
+        plain_read(&branch, session).await?,
+        written_and_deduced(),
+        "a rule installed after the read derives into it"
+    );
+
+    branch
+        .transaction()
+        .retract(&rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        plain_read(&branch, session).await?,
+        written_only(),
+        "the rule retracted, the deduced facts are gone"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_what_a_rule_installed_after_a_read_derives_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    install_and_retract_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_reads_what_a_rule_installed_after_a_read_derives_on_a_volatile_branch`
+/// pins the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_what_a_rule_installed_after_a_read_derives_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    install_and_retract_scenario(&session, &peer).await
+}
+
+/// A rule an earlier release stored under an entity that is not its
+/// identity, without the `derives` index, is inert, so a read of the
+/// relation it concludes reads the written facts alone; `upgrade_rules`
+/// reinstalls it under its identity, which writes the index, and the
+/// same read on the same branch then sees what the rule deduces.
+async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    use crate::helpers::arrive;
+    use crate::rules::derives_attr;
+    use dialog_corpus::Changes;
+
+    let rule = deduction("many", None)?;
+    // What a current install writes, the `derives` index left out, under
+    // an entity that is not the rule's identity.
+    let scratch = test_repo(session, peer).await;
+    let scratch = scratch.branch("main").open().perform(session).await?;
+    install(&scratch, session, &rule).await?;
+    let facts: Vec<Fact> = scratch
+        .claims()
+        .select(Selector::new().of(rule.this()))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    let earlier = Entity::new()?;
+    let mut changes = Changes::new();
+    let mut kept = 0;
+    for fact in facts {
+        if !fact.the.as_str().starts_with("dialog.rule/") || fact.the == derives_attr() {
+            continue;
+        }
+        kept += 1;
+        AttributeStatement {
+            the: Relation::from(fact.the),
+            of: earlier.clone(),
+            is: fact.is,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    assert!(kept > 0, "fixture: the rule's other facts are kept");
+
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    commit(&branch, session, written_facts()).await?;
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    assert_eq!(
+        plain_read(&branch, session).await?,
+        written_only(),
+        "a rule with no `derives` index derives nothing"
+    );
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        upgraded.reinstalled,
+        vec![(earlier, rule.this())],
+        "the upgrade reinstalls the rule under its identity"
+    );
+    assert_eq!(
+        plain_read(&branch, session).await?,
+        written_and_deduced(),
+        "upgraded, the rule derives into the relation"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_what_an_upgraded_rule_derives_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    upgrade_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_reads_what_an_upgraded_rule_derives_on_a_volatile_branch` pins
+/// the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_what_an_upgraded_rule_derives_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    upgrade_scenario(&session, &peer).await
+}
+
+/// A rule pulled from another branch derives into a relation a read on
+/// the pulling branch already answered from written facts alone: after
+/// the pull, a merge of the two lines, the same read sees the deduced
+/// facts too.
+async fn pull_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let holding = repository.branch("holding").open().perform(session).await?;
+    let pulling = repository.branch("pulling").open().perform(session).await?;
+    pulling.set_upstream(&holding).perform(session).await?;
+
+    commit(
+        &pulling,
+        session,
+        vec![claim(DEDUCED, &entity("b"), "written", Cardinality::Many)],
+    )
+    .await?;
+    assert_eq!(
+        plain_read(&pulling, session).await?,
+        written_only(),
+        "nothing derives the relation on the pulling branch"
+    );
+
+    install(&holding, session, &deduction("many", None)?).await?;
+    commit(
+        &holding,
+        session,
+        vec![claim(SOURCE, &entity("a"), "deduced", Cardinality::One)],
+    )
+    .await?;
+    pulling
+        .pull(crate::Download::MinimalRanges)
+        .perform(session)
+        .await?;
+    assert_eq!(
+        plain_read(&pulling, session).await?,
+        written_and_deduced(),
+        "the pulled rule derives into the relation"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_what_a_pulled_rule_derives_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    pull_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_reads_what_a_pulled_rule_derives_on_a_volatile_branch` pins the
+/// scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_what_a_pulled_rule_derives_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    pull_scenario(&session, &peer).await
+}

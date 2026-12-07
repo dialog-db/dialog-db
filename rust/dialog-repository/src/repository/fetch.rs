@@ -319,7 +319,8 @@ mod tests {
     use dialog_effects::archive::Load as ArchiveLoad;
     use dialog_peer::helpers::{test_session_with_peer, unique_name};
     use dialog_peer::{Peer, Session};
-    use dialog_query::{AttributeQuery, Term, the};
+    use dialog_query::rule::DeduceDescriptor;
+    use dialog_query::{AttributeQuery, DeductiveRule, Term, the};
     use dialog_search_tree::nodes;
     use dialog_storage::provider::storage::VolatileSpace;
 
@@ -859,97 +860,275 @@ mod tests {
     /// A replica that adopted, by reference, the head an origin pushed to
     /// a filesystem remote, so it holds none of the tree: 4 rounds of 40
     /// entities' `a/name` and `b/name`. Returns the replica's counting env
-    /// and its branch.
+    /// and its branch, which has learned which relations its head's rules
+    /// derive (none), as a replica's first read of a head does once: what
+    /// the walks and reads after it fetch is theirs alone.
     async fn partial_replica() -> Result<(Replica, crate::Branch)> {
-        use crate::SiteAddress;
-        use dialog_effects::credential::prelude::*;
-        use dialog_effects::storage::{Directory, Location};
-        use dialog_remote_fs::FsAddress;
-        use dialog_storage::provider::FileSystem;
-        use dialog_storage::resource::Resource as _;
+        let origin = Origin::publish(None).await?;
+        let (env, replica) = origin.replica().await?;
+        learn_rules(&env, &replica).await?;
+        Ok((env, replica))
+    }
 
-        // The origin: a repository that commits and pushes to a directory
-        // a remote serves.
-        let (operator, profile) = test_session_with_peer().await;
-        let source_repo = profile
-            .space(unique_name("partial-source"))
-            .create()
-            .perform(&operator)
+    /// Have `replica` learn which relations its head's rules derive, as
+    /// its first read of the head does: a read of the rules' `derives`
+    /// index, which is what learning them reads, and which leaves the
+    /// set kept for the head.
+    async fn learn_rules(env: &Replica, replica: &crate::Branch) -> Result<()> {
+        replica
+            .query()
+            .select(attribute_query("dialog.rule/derives"))
+            .perform(env)
+            .try_vec()
             .await?;
-        let location = Location::new(Directory::Temp, unique_name("partial-remote"));
-        let site = FileSystem::open(&location).await?;
-        source_repo
-            .did()
-            .credential()
-            .key("self")
-            .save(dialog_credentials::Credential::Signer(
-                source_repo.credential().clone(),
-            ))
-            .perform(&site)
-            .await?;
-        let address = SiteAddress::Fs(FsAddress::new(location));
-        let origin = connect("origin", address.clone(), source_repo.did(), &operator).await?;
-        let source = source_repo.branch("main").open().perform(&operator).await?;
-        let remote = origin.branch("main").open().perform(&operator).await?;
-        source.set_upstream(remote).perform(&operator).await?;
-        for batch in rounds(4, 40)? {
-            source
-                .transaction()
-                .integrate(batch)
-                .commit()
-                .publish()
+        Ok(())
+    }
+
+    /// An origin that pushed 4 rounds of 40 entities' `a/name` and
+    /// `b/name`, after `rule` when one is given, to a filesystem remote.
+    struct Origin {
+        operator: Peer<VolatileSpace, Session>,
+        repository: crate::Repository<dialog_credentials::SignerCredential>,
+        address: crate::SiteAddress,
+    }
+
+    impl Origin {
+        async fn publish(rule: Option<&DeductiveRule>) -> Result<Self> {
+            use crate::SiteAddress;
+            use dialog_effects::credential::prelude::*;
+            use dialog_effects::storage::{Directory, Location};
+            use dialog_remote_fs::FsAddress;
+            use dialog_storage::provider::FileSystem;
+            use dialog_storage::resource::Resource as _;
+
+            // The origin: a repository that commits and pushes to a
+            // directory a remote serves.
+            let (operator, profile) = test_session_with_peer().await;
+            let repository = profile
+                .space(unique_name("partial-source"))
+                .create()
                 .perform(&operator)
                 .await?;
-        }
-        assert!(source.push().perform(&operator).await?.is_some());
-
-        // A replica on its own profile and storage, adopting the head by
-        // reference: it holds none of the tree.
-        let (replica_operator, replica_profile) = test_session_with_peer().await;
-        replica_profile
-            .access()
-            .save(
-                source_repo
-                    .access()
-                    .claim(&source_repo)
-                    .delegate(replica_profile.did())
+            let location = Location::new(Directory::Temp, unique_name("partial-remote"));
+            let site = FileSystem::open(&location).await?;
+            repository
+                .did()
+                .credential()
+                .key("self")
+                .save(dialog_credentials::Credential::Signer(
+                    repository.credential().clone(),
+                ))
+                .perform(&site)
+                .await?;
+            let address = SiteAddress::Fs(FsAddress::new(location));
+            let origin = connect("origin", address.clone(), repository.did(), &operator).await?;
+            let source = repository.branch("main").open().perform(&operator).await?;
+            let remote = origin.branch("main").open().perform(&operator).await?;
+            source.set_upstream(remote).perform(&operator).await?;
+            if let Some(rule) = rule {
+                source
+                    .transaction()
+                    .assert(rule)
+                    .commit()
+                    .publish()
                     .perform(&operator)
-                    .await?,
-            )
-            .perform(&replica_operator)
-            .await?;
-        let replica_repo = replica_profile
-            .space(unique_name("partial-replica"))
-            .open()
-            .perform(&replica_operator)
-            .await?;
-        let origin = connect("origin", address, source_repo.did(), &replica_operator).await?;
-        let replica = replica_repo
-            .branch("main")
-            .open()
-            .perform(&replica_operator)
-            .await?;
-        let remote = origin
-            .branch("main")
-            .open()
-            .perform(&replica_operator)
-            .await?;
-        replica
-            .set_upstream(remote)
-            .perform(&replica_operator)
-            .await?;
-        replica
-            .pull(Download::MinimalRanges)
-            .perform(&replica_operator)
-            .await?
-            .expect("the replica adopts the upstream head");
-        let replica = replica_repo
-            .branch("main")
-            .open()
-            .perform(&replica_operator)
-            .await?;
+                    .await?;
+            }
+            for batch in rounds(4, 40)? {
+                source
+                    .transaction()
+                    .integrate(batch)
+                    .commit()
+                    .publish()
+                    .perform(&operator)
+                    .await?;
+            }
+            assert!(source.push().perform(&operator).await?.is_some());
+            Ok(Self {
+                operator,
+                repository,
+                address,
+            })
+        }
 
-        Ok((Counting::new(replica_operator), replica))
+        /// A replica on its own profile and storage, adopting the head by
+        /// reference: it holds none of the tree.
+        async fn replica(&self) -> Result<(Replica, crate::Branch)> {
+            let (replica_operator, replica_profile) = test_session_with_peer().await;
+            replica_profile
+                .access()
+                .save(
+                    self.repository
+                        .access()
+                        .claim(&self.repository)
+                        .delegate(replica_profile.did())
+                        .perform(&self.operator)
+                        .await?,
+                )
+                .perform(&replica_operator)
+                .await?;
+            let replica_repo = replica_profile
+                .space(unique_name("partial-replica"))
+                .open()
+                .perform(&replica_operator)
+                .await?;
+            let origin = connect(
+                "origin",
+                self.address.clone(),
+                self.repository.did(),
+                &replica_operator,
+            )
+            .await?;
+            let replica = replica_repo
+                .branch("main")
+                .open()
+                .perform(&replica_operator)
+                .await?;
+            let remote = origin
+                .branch("main")
+                .open()
+                .perform(&replica_operator)
+                .await?;
+            replica
+                .set_upstream(remote)
+                .perform(&replica_operator)
+                .await?;
+            replica
+                .pull(Download::MinimalRanges)
+                .perform(&replica_operator)
+                .await?
+                .expect("the replica adopts the upstream head");
+            let replica = replica_repo
+                .branch("main")
+                .open()
+                .perform(&replica_operator)
+                .await?;
+
+            Ok((Counting::new(replica_operator), replica))
+        }
+    }
+
+    /// `c/name` for each `a/name`: a rule deriving a relation other than
+    /// `b/name`.
+    fn naming_rule() -> Result<DeductiveRule> {
+        let descriptor: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+            "when": [{
+                "assert": { "with": { "name": { "the": "a/name", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "name": { "?": { "name": "name" } }
+                }
+            }],
+            "deduce": [{
+                "attribute": { "the": "c/name", "as": "text:", "cardinality": "many" },
+                "of": { "?": { "name": "this" } },
+                "is": { "?": { "name": "name" } }
+            }]
+        }))?;
+        Ok(descriptor.compile()?)
+    }
+
+    /// What `read` costs on `replica`: its rows, the block reads (local
+    /// and remote) and the fetches it makes, and the rule sets the
+    /// branch's rule cache assembled and served while it ran.
+    struct Cost {
+        rows: usize,
+        gets: u64,
+        hydrations: u64,
+        assembled: usize,
+        reused: usize,
+    }
+
+    async fn cost_of(env: &Replica, replica: &crate::Branch, read: AttributeQuery) -> Result<Cost> {
+        let cache = replica.rule_cache();
+        let gets = env.count("archive::Get");
+        let hydrations = env.count("hydrate::Hydrate");
+        let assembled = cache.assembled();
+        let reused = cache.reused();
+        let rows = replica.query().select(read).perform(env).try_vec().await?;
+        Ok(Cost {
+            rows: rows.len(),
+            gets: env.count("archive::Get") - gets,
+            hydrations: env.count("hydrate::Hydrate") - hydrations,
+            assembled: cache.assembled() - assembled,
+            reused: cache.reused() - reused,
+        })
+    }
+
+    /// A read of a relation no rule derives costs what the read of its
+    /// written facts alone costs, which is what it cost before a read saw
+    /// deduced facts, while the head's rules derive another relation:
+    /// once a replica knows which relations its head's rules derive, the
+    /// read asks for no rules and reads nothing beyond its range.
+    ///
+    /// Two partial replicas of one origin hold the same tree and read
+    /// alike, the first plainly and the second written facts alone, so
+    /// each holds the blocks the other does: the `derives` index, which
+    /// the first reads, learning its rules, and the second reads as
+    /// written facts. Then the first
+    /// reads `b/name` plainly and the second reads its written facts
+    /// alone: the block reads and the fetches are equal, and the plain
+    /// read neither assembles nor is served a rule set.
+    #[dialog_common::test]
+    async fn it_reads_a_relation_no_rule_derives_at_the_cost_of_its_written_facts() -> Result<()> {
+        let rule = naming_rule()?;
+        let origin = Origin::publish(Some(&rule)).await?;
+        let (plain_env, plain) = origin.replica().await?;
+        let (written_env, written) = origin.replica().await?;
+
+        cost_of(&plain_env, &plain, attribute_query("dialog.rule/derives")).await?;
+        cost_of(
+            &written_env,
+            &written,
+            attribute_query("dialog.rule/derives").with_deduced(Term::from(false)),
+        )
+        .await?;
+
+        let read = cost_of(&plain_env, &plain, attribute_query("b/name")).await?;
+        let written_read = cost_of(
+            &written_env,
+            &written,
+            attribute_query("b/name").with_deduced(Term::from(false)),
+        )
+        .await?;
+        assert_eq!(read.rows, 4 * 40);
+        assert_eq!(written_read.rows, 4 * 40);
+        assert!(
+            written_read.hydrations > 0,
+            "fixture: `b/name` is not held before it is read"
+        );
+        assert_eq!(
+            (read.gets, read.hydrations),
+            (written_read.gets, written_read.hydrations),
+            "the plain read reads and fetches what the read of written facts does"
+        );
+        assert_eq!(
+            (read.assembled, read.reused),
+            (0, 0),
+            "the plain read asks for no rules"
+        );
+        let derived = cost_of(
+            &plain_env,
+            &plain,
+            AttributeQuery::new(
+                Term::from(
+                    "c/name"
+                        .parse::<dialog_query::Relation>()
+                        .expect("an attribute"),
+                ),
+                Term::var("this"),
+                Term::var("name"),
+                Term::blank(),
+                None,
+            ),
+        )
+        .await?;
+        assert_eq!(
+            derived.rows,
+            4 * 40,
+            "the rule derives `c/name` on the replica"
+        );
+        Ok(())
     }
 
     /// Enqueue a `Likely` hint for `attribute` through the env.

@@ -24,7 +24,7 @@ use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::{CAUSE, ConceptQuery, DEDUCED};
-use crate::source::SelectRules;
+use crate::source::{DerivesRelation, SelectRules};
 use crate::try_stream;
 use dialog_capability::Provider;
 
@@ -274,16 +274,19 @@ impl DynamicAttributeQuery {
     /// Evaluate: the facts written under the relation and the facts
     /// rules deduce into it, alike.
     ///
-    /// A read of a named relation asks the environment for the rules
-    /// deducing into it, as a concept read of the relation does, once per
-    /// evaluation. While none does, it is the scan of the written facts,
-    /// which each cardinality variant boxes where it builds it. When some
-    /// rule does, it reads the relation's candidates as the relation's
-    /// attribute concept gathers them, written and deduced, so an
-    /// attribute premise and a concept premise over one relation give
-    /// the same rows ([`ConceptQuery::read_relation`]). A read of written
-    /// facts alone (`deduced: false`), and a read whose relation is a
-    /// variable, are the scan.
+    /// A read of a named relation first asks the environment whether
+    /// any rule derives the relation ([`DerivesRelation`]), which it
+    /// answers from the relations its rule set derives, kept beside that
+    /// set, without reading storage. While none does, the read is the
+    /// scan of the written facts, which each cardinality variant boxes
+    /// where it builds it, and asks for no rules. When one may, it asks
+    /// for the rules deducing into the relation, as a concept read of
+    /// the relation does, and reads the relation's candidates as the
+    /// relation's attribute concept gathers them, written and deduced,
+    /// so an attribute premise and a concept premise over one relation
+    /// give the same rows ([`ConceptQuery::read_relation`]). A read of
+    /// written facts alone (`deduced: false`), and a read whose relation
+    /// is a variable, are the scan.
     pub fn evaluate<'a, Env, M: Selection + 'a>(
         self,
         env: &'a Env,
@@ -297,19 +300,41 @@ impl DynamicAttributeQuery {
         if self.written_only() {
             return self.scan(env, selection);
         }
-        let Some((read, ranking)) = self.relation_read() else {
+        let Term::Constant(Value::Symbol(relation)) = self.the() else {
             return self.scan(env, selection);
         };
+        let relation = relation.clone();
         Box::pin(try_stream! {
-            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
-            let rows = if rules.installed().is_empty() {
-                self.scan(env, selection)
+            let rows = if Provider::<DerivesRelation>::execute(env, relation).await? {
+                self.derived(env, selection).await?
             } else {
-                read.read_relation(rules, ranking, selection, env)
+                self.scan(env, selection)
             };
             for await row in rows {
                 yield row?;
             }
+        })
+    }
+
+    /// The read of a relation some rule may derive: the relation's
+    /// candidates as its attribute concept gathers them, written and
+    /// deduced, or the scan when the rules found for it are none.
+    async fn derived<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+    ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        let Some((read, ranking)) = self.relation_read() else {
+            return Ok(self.scan(env, selection));
+        };
+        let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+        Ok(if rules.installed().is_empty() {
+            self.scan(env, selection)
+        } else {
+            read.read_relation(rules, ranking, selection, env)
         })
     }
 
