@@ -1270,6 +1270,133 @@ Why: #858 ranks `max` and `min` over a listed type by the listing and
 deprecates `top`; the notation does not keep a spelling the engine is
 taking away.
 
+### A leaf holding a key that does not parse is stored with its keys whole
+
+[#970](https://github.com/dialog-db/dialog-db/pull/970).
+
+A search tree leaf, and a novelty buffer, whose keys all share one
+ordering is stored with each key split into that ordering's columns. A
+claim of a value type this release does not know has a key that does
+not split, and a write that built such a leaf with it failed with
+`Key split into 1 components for a schema of 5`. Whether a leaf held it
+beside keys of its own ordering alone depended on where the tree's
+leaves split, so a pull or commit over such a claim failed on some
+replicas and not others. Such a leaf is now stored with its keys whole,
+as a leaf holding keys of more than one ordering already is.
+
+What this changes for you:
+
+- A commit, a pull and a merge over a claim whose key does not parse
+  land wherever the claim sits in the tree. Before, they failed with
+  `Problem accessing node: Key split into 1 components for a schema of
+  5` when the claim shared a leaf or a novelty buffer with keys of its
+  ordering alone.
+- `PersistentSegment::from_entries` and `NoveltyBuffer::from_entries`
+  encode keys that do not split into their layout's columns whole,
+  under `MIXED_LAYOUT`, instead of failing. A key that splits into
+  slices that do not cover its bytes still fails.
+
+Why: #962 made every read pass over such a claim, but the write that
+stores the node holding it still split every key, so a replica could
+still fail to pull, depending on its tree's shape.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A leaf that could be written before is
+  written byte for byte as before; only a leaf that failed to be written
+  is now written, under `MIXED_LAYOUT`, which every earlier release
+  reads. A newer release that reads the claim's type stores the same
+  leaf split, so the two may hold the same entries under different node
+  hashes until one of them rewrites the leaf.
+  The difference costs reads, never an answer: a diff or a pull between
+  the two descends into that leaf and compares its entries, both
+  encodings of it are stored, and a merge that reproduces the other
+  side's entries may record a revision of its own where it would have
+  adopted theirs. Two such replicas pulling from each other with no new
+  writes settle on one head.
+- On the older release, a leaf that holds such a key keeps every key in
+  it whole, the ones it can parse too. That costs the leaf its column
+  compression and nothing else, and stays within that leaf.
+
+### A claim whose key this replica cannot parse is passed over, and a merge reads a record's cell off its key
+
+[#962](https://github.com/dialog-db/dialog-db/pull/962).
+
+A claim of a value type this release does not know, which a newer
+release or another implementation can write, has a key that does not
+parse: the type byte says how long the value is, so nothing after it
+reads. A scan, a query, a subscription poll and the induction lag
+failed on such a claim, and through the lag every later commit of the
+branch did too. A merge failed on a retraction or replace record whose
+entity is not a URI. Each now proceeds as if the claim were absent, as
+it already did for a claim whose value does not read (#884), and none
+of them deletes or rewrites it.
+
+What this changes for you:
+
+- A scan (forward, reverse or owned), a query, a subscription poll, an
+  export, a stack's read of a layer's pointers and the induction lag
+  pass over a claim whose key does not parse, through
+  `dialog_corpus::pass_over`. A commit after pulling one lands, and the
+  lag advances past it.
+- `Fact::from_key_datum_with_value` and `tree::fetch_spilled` fail with
+  `DialogCorpusError::CorruptEntry`, not `InvalidKey`, on a stored key
+  that does not parse, so a caller that passes over `CorruptEntry`
+  passes over such a key too. A caller that matched `InvalidKey` from
+  them matches `CorruptEntry`.
+- A cardinality-one write to such a claim's cell still lands and leaves
+  it in place, and a read of the cell now answers the written claim.
+- A merge names the cell a retraction or replace record covers by the
+  entity and attribute bytes of the record's key, which are the bytes
+  the cell's claims are keyed by, instead of reading them as an entity
+  and an attribute. A record whose entity this release does not read is
+  carried, and retires the claims its writer named in that cell.
+  `merge::coverage_range` answers an `Option`: `None` for a key that
+  names no cell, whose record is carried and retires nothing.
+- A merge leaves in place a covered claim whose key does not parse: its
+  other orderings cannot be read off its key. Before, it removed the
+  claim's entity-ordered key and left the other two. New:
+  `merge::covered_keys`.
+- A rewrite of a tree under another value encoding (`tree::rekey::rekey`)
+  carries a key that does not parse as it is.
+
+Why: a replica must not fail, or stop committing, because another writer
+stored something it cannot read yet, and a newer release can add a value
+type.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten or removed, and no format moves. A claim
+  whose key does not parse stays in the tree as it was written, travels
+  with pulls and merges, and reads on a release that knows its type. An
+  older release still fails on it as before.
+
+### The labelling that names a rule's variables is public
+
+[#961](https://github.com/dialog-db/dialog-db/pull/961).
+
+A rule's identity names its variables apart from their spelling, by
+colour refinement and individualisation. That labelling is now public
+over a caller's own atoms, so another crate can give its own forms an
+identity the same way.
+
+What this changes for you:
+
+- New in `dialog-query`: `rule::canonical::{labelling, Atom}`.
+- Among slots of one atom under one key, the labelling orders their
+  colours by colour, not by the names of what they hold. A rule's atoms
+  never hold two slots under one key, so no rule's identity changes.
+
+Why: the notation gives a concept or a query an entity from its
+canonical form, and should not carry a second labelling that could
+disagree with the engine's.
+
+#### Compatibility and migration
+
+- Nothing stored changes. No stored rule's entity moves: a test pins
+  the entities of rules with a dotted field beside a list, the one shape
+  that could have repeated a key, to what they were before.
+
 ### A record built in a rule leaves out an absent optional member
 
 [#957](https://github.com/dialog-db/dialog-db/pull/957).
@@ -2289,7 +2416,9 @@ What this changes for you:
 - A claim whose value type this release does not know has a key that
   does not parse, so neither its stratum nor its other orderings can be
   read off it: a cardinality-one write to its cell lands and leaves it
-  in place, and a read of the cell still fails on it.
+  in place, and every read passes it over (see "A claim whose key this
+  replica cannot parse is passed over, and a merge reads a record's cell
+  off its key", above).
 - Every claim passed over goes through `dialog_corpus::pass_over`, which
   logs it (`tracing::warn`) and returns an `Unread` naming its key
   and why. No query or commit result reports them yet.

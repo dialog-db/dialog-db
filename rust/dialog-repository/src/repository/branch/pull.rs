@@ -10,7 +10,6 @@ use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::ArchiveDelta;
 use dialog_corpus::Entity;
-use dialog_corpus::FromKey as _;
 use dialog_corpus::history::{Context, History as _, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::CorpusExt as _;
@@ -1066,10 +1065,18 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                         // claims: full coverage deletes it at all three
                         // orderings, partial coverage rewrites it standing
                         // on its surviving claims.
+                        // A record that names no cell this release can
+                        // read is carried as it is, and retires nothing.
+                        let Some(range) = merge::coverage_range(&entry.key) else {
+                            dialog_corpus::pass_over(
+                                Some(entry.key.as_ref()),
+                                "a covering record's cell does not read".to_string(),
+                            );
+                            continue;
+                        };
                         let mut retire = Vec::new();
                         {
-                            let candidates = stitched
-                                .stream_range(merge::coverage_range(&entry.key)?, &tree_store);
+                            let candidates = stitched.stream_range(range, &tree_store);
                             futures_util::pin_mut!(candidates);
                             while let Some(candidate) =
                                 futures_util::StreamExt::next(&mut candidates).await
@@ -1088,14 +1095,13 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                             }
                         }
                         for (key, surviving) in retire {
-                            let entity_key = dialog_corpus::EntityKey(key);
-                            let attribute_key = dialog_corpus::AttributeKey::from_key(&entity_key);
-                            let value_key = dialog_corpus::ValueKey::from_key(&entity_key);
-                            for key in [
-                                entity_key.into_key(),
-                                attribute_key.into_key(),
-                                value_key.into_key(),
-                            ] {
+                            // A claim whose key does not parse is left as
+                            // it is: its other orderings cannot be read
+                            // off it.
+                            let Some(keys) = merge::covered_keys(&key) else {
+                                continue;
+                            };
+                            for key in keys {
                                 stitched = match &surviving {
                                     None => stitched.delete(&key, &tree_store).await?,
                                     Some(datum) => {
