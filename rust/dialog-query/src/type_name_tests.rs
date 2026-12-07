@@ -532,6 +532,22 @@ fn it_refuses_bounds_no_value_of_the_type_lies_between() {
     }
 }
 
+/// Bounds no number of the type lies between leave a type that has
+/// members other than numbers inhabited: an interval holds back no text,
+/// so a type of naturals and text bounded below zero, or of integers and
+/// text bounded from 5 to 3, still has every text, and the rule compiles.
+#[dialog_common::test]
+fn it_keeps_a_type_whose_other_members_lie_outside_its_bounds() {
+    for is in [
+        json!({ "type": { "uint": {}, "text": {} }, "<=": -1 }),
+        json!({ "type": { "uint": {}, "text": {} }, "<": 0 }),
+        json!({ "type": { "int": {}, "text": {} }, ">=": 5, "<=": 3 }),
+        json!({ "type": { "uint": {}, "boolean": {} }, "<=": -1 }),
+    ] {
+        demanding_or_why(is.clone()).unwrap_or_else(|error| panic!("{is}: {error}"));
+    }
+}
+
 /// Bounds that cannot be one interval say what is wrong with them: a
 /// float beside an integer, or integers that no one integer type holds.
 #[dialog_common::test]

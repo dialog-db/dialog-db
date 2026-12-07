@@ -373,9 +373,9 @@ fn apart(first: &Value, second: &Value) -> String {
 }
 
 /// The bounds of `kind`'s interval as a phrase, when no value of `kind`
-/// lies within them: an integer lower bound past the upper one, or a type
-/// whose only numbers are naturals bounded below zero. The interval is
-/// advisory, so such a type would otherwise admit every value of its
+/// lies within them: a type of numbers only whose integer lower bound is
+/// past the upper one, or a type of naturals only bounded below zero. The
+/// interval is advisory, so such a type would otherwise admit every value of its
 /// members. A rule holding one is refused when it compiles.
 pub(crate) fn uninhabited(kind: &Type) -> Option<String> {
     let interval = kind.refinement()?.interval.as_ref()?;
@@ -397,9 +397,15 @@ pub(crate) fn uninhabited(kind: &Type) -> Option<String> {
 
 /// The integer bounds `bounds`, under `slots`, as a phrase, when no value
 /// of `primitive` lies between them: a lower bound past the upper one, or
-/// a type whose only numbers are naturals bounded below zero. Bounds that
+/// naturals bounded below zero. Only a type whose every member is a
+/// number is emptied so: an interval holds back no value of another
+/// member, a text or a boolean, which the type still has. Bounds that
 /// are not integers are left to the comparison.
 fn empty(primitive: Primitive, bounds: &[Value], slots: &[&str]) -> Option<String> {
+    let members = primitive.required();
+    if members.intersect(Primitive::NUMERIC) != Some(members) {
+        return None;
+    }
     let side = |lower: bool| {
         bounds
             .iter()
@@ -425,8 +431,7 @@ fn empty(primitive: Primitive, bounds: &[Value], slots: &[&str]) -> Option<Strin
             return Some(format!("between {} and {}", spelled(low), spelled(high)));
         }
     }
-    let naturals = primitive.required().intersect(Primitive::NUMERIC)
-        == Some(Primitive::from(ValueType::UnsignedInt));
+    let naturals = members == Primitive::from(ValueType::UnsignedInt);
     if naturals && let Some(high) = upper {
         let below = match high.0 {
             Value::SignedInt(bound) => *bound < 0,

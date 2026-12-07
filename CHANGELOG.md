@@ -69,7 +69,9 @@ What this changes for you:
   at most -1, an integer at least 5 and at most 3) is refused when it
   compiles, with the new `TypeError::EmptyInterval`. Before, it
   compiled, and since a type's interval is advisory, its `type`
-  constraint admitted every `uint`.
+  constraint admitted every `uint`. A type with members other than
+  numbers (`uint` or `text`, at most -1) is not refused: the bounds
+  hold back none of its texts.
 - Bounds of two types say what is wrong with them: a float beside an
   integer (write both as floats), or integers no one integer type holds
   (`>= -3` beside a natural past the greatest integer). Before, both
