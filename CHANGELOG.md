@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A delete that dissolves an index cut leaves the tree its entries make from scratch
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#988](https://github.com/dialog-db/dialog-db/pull/988).
 
 Under byte pacing, an index frame (the children between two coin cuts at
 one level) heavier than the frame ceiling is split at cuts placed left
