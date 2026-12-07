@@ -80,6 +80,34 @@ fn listing() -> Result<DeductiveRule> {
     Ok(descriptor.compile()?)
 }
 
+/// A row of every task, as the notation reports a query's row: fields
+/// of no declared type, each of many values, `due` the task's where it
+/// has one.
+fn row() -> Json {
+    json!({ "with": {
+        "title": { "the": "probe.row/title", "cardinality": "many" },
+        "due": { "the": "probe.row/due", "cardinality": "many", "optional": true }
+    } })
+}
+
+fn rowing() -> Result<DeductiveRule> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": row(),
+        "when": [{
+            "assert": { "with": {
+                "title": { "the": "probe.task/title", "as": "text:" },
+                "due": { "the": "probe.task/due", "as": "text:", "optional": true }
+            } },
+            "where": {
+                "this": variable("this"),
+                "title": variable("title"),
+                "due": variable("due")
+            }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
 /// A task with a due date and one without, and both rules.
 async fn seed<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Result<()> {
     let dated: Entity = "id:dated".parse()?;
@@ -99,6 +127,7 @@ async fn seed<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Resu
         )
         .assert(&carding()?)
         .assert(&listing()?)
+        .assert(&rowing()?)
         .commit()
         .publish()
         .perform(session)
@@ -193,6 +222,21 @@ async fn reads_back<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) ->
         .await?,
         both,
         "attribute premises over the derived relations"
+    );
+    assert_eq!(
+        rows(
+            &branch,
+            session,
+            through_attributes("probe.row/title", "probe.row/due")
+        )
+        .await?,
+        both,
+        "attribute premises over a head of untyped fields of many values"
+    );
+    assert_eq!(
+        rows(&branch, session, vec![through_concept(row())?]).await?,
+        both,
+        "a concept premise over a head of untyped fields of many values"
     );
     let listed = json!({ "with": {
         "title": { "the": "probe.listing/title", "as": "text:" },
