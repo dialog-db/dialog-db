@@ -1204,6 +1204,20 @@ impl DeductiveRule {
         if !self.reduce().is_empty() || !self.is_shaped() {
             return Ok(None);
         }
+        // A field read in a variable layer (`in: ?where`) asks each row's
+        // layer, which the cover cannot give: as its head the field would
+        // write into the layer its body binds `?where` to, and the body
+        // binds it nowhere, so such a rule is refused (see
+        // `TypeError::RequiredBindings`). The read takes the rules' own
+        // evaluation, which gives a deduced row the layer it lies in.
+        if concept.with().iter().any(|(_, field)| {
+            field
+                .descriptor()
+                .layer()
+                .is_some_and(|layer| layer.name().is_some())
+        }) {
+            return Ok(None);
+        }
         let premises: Vec<Premise> = self.analysis().premises().cloned().collect();
         let taken = variables(&premises);
         let targets: BTreeSet<String> = concept.operands().collect();

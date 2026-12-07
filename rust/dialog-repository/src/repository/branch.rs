@@ -124,6 +124,8 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod derived_optional_tests;
+#[cfg(test)]
 mod dictionary_election_tests;
 #[cfg(test)]
 mod entity_column_tests;
@@ -174,6 +176,8 @@ mod storable_rule_tests;
 mod stratum_succession_tests;
 #[cfg(test)]
 mod stray_entry_tests;
+#[cfg(test)]
+mod subscribe_deduced_tests;
 #[cfg(test)]
 mod subscribe_rule_tests;
 #[cfg(test)]

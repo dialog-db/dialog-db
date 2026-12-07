@@ -16,7 +16,8 @@ use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Fact, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::{AttributeStatement, Cardinality, InductiveRule, Relation};
+use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::{AttributeStatement, Cardinality, DeductiveRule, InductiveRule, Relation};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -125,6 +126,103 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
     Ok(())
+}
+
+/// A rule demanding its value be a natural, of at least 2^70 when
+/// `bounded`, as the release before spelled its type: the lattice's
+/// derived form, which holds the bound by its order-preserving encoding,
+/// so it held a bound past 64 bits.
+const WIDE_BOUND_BEFORE: &str = "a26472756c65a2647768656e82a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a1637468656c64656d6f2e742f76616c7565a2657768657265a2626973a167726566696e656482a1646269747304a168696e74657276616ca2656c6f776572a267656e636f64656490000000000000001840000000000000000069696e636c7573697665f56a76616c75655f74797065686e61747572616c3a626f66a1613fa1646e616d65627e3066617373657274647479706566646564756365a16477697468a1627e30a1637468656b64656d6f2e742f6b65707466666f726d617404";
+
+/// The rule [`WIDE_BOUND_BEFORE`] holds, its type spelled `is`.
+fn demanding(is: serde_json::Value) -> Result<DeductiveRule> {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+        "when": [
+            {
+                "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            },
+            { "assert": "type", "where": { "of": { "?": { "name": "value" } }, "is": is } }
+        ]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// A body the release before stored, whose type is bounded past 64 bits,
+/// lands under an entity that is not its identity; `upgrade_rules`
+/// reinstalls it under the identity of the bounded rule, not the
+/// unbounded one, with the body this release writes for the bounded
+/// rule, so the bound survives the upgrade.
+async fn wide_bound_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let bounded = demanding(serde_json::json!({
+        "type": { "uint": {} }, ">=": { "natural:": "1180591620717411303424" }
+    }))?;
+    let unbounded = demanding(serde_json::json!({ "type": { "uint": {} } }))?;
+    assert_ne!(bounded.this(), unbounded.this(), "the bound is the rule's");
+
+    let earlier = Entity::new()?;
+    let mut changes = Changes::new();
+    AttributeStatement {
+        the: Relation::from(source_attr()),
+        of: earlier.clone(),
+        is: Value::Bytes(unhex(WIDE_BOUND_BEFORE)),
+        cause: None,
+        cardinality: Some(Cardinality::Many),
+    }
+    .assert(&mut changes);
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        upgraded.reinstalled,
+        vec![(earlier.clone(), bounded.this())],
+        "{upgraded:?}"
+    );
+    assert_eq!(
+        sources(&repo, session, &bounded.this()).await?,
+        vec![Value::Bytes(bounded.encode())],
+        "under the bounded rule's identity, with its body"
+    );
+    assert_eq!(
+        sources(&repo, session, &unbounded.this()).await?,
+        Vec::<Value>::new(),
+        "nothing under the unbounded rule's"
+    );
+    let stored = DeductiveRule::decode(&bounded.encode()).map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        stored.this(),
+        bounded.this(),
+        "the stored body reads back bounded"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_bound_past_64_bits_through_upgrade_rules_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    wide_bound_scenario(&session, &peer).await
+}
+
+/// Native only, as below; the web run of
+/// `it_keeps_a_bound_past_64_bits_through_upgrade_rules_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_bound_past_64_bits_through_upgrade_rules_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    wide_bound_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]

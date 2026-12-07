@@ -61,9 +61,11 @@ use crate::rule::write::{Polarity, Write, Writes};
 use crate::term::Term;
 use crate::types::Any;
 
-/// The most leaves the tie-breaking search visits before settling for
-/// the best spelling found so far.
-const SEARCH_BOUND: usize = 1024;
+/// The most leaves the tie-breaking search visits. A search that would
+/// visit more finds no canonical labelling: the best spelling among the
+/// leaves it did visit depends on the order it visited them in, which
+/// is the order of the given names.
+pub const SEARCH_BOUND: usize = 1024;
 
 /// The placeholder every variable is renamed to when a premise's
 /// shape is taken, so the shape says where variables occur but not
@@ -133,6 +135,10 @@ struct Rule<'a> {
     /// field is a keyed collection.
     fields: Vec<(String, Option<String>)>,
     atoms: Vec<Atom>,
+    /// For each premise, the classes of the names it was re-keyed to
+    /// when two of them share one (see [`rekey`]); none past the last
+    /// such premise, and empty when there is none.
+    classes: Vec<Option<Rename>>,
 }
 
 /// Refuses a head field named `this`: the entity is `this` in every rule
@@ -208,17 +214,26 @@ pub(crate) fn canonicalize(
     // any identity and so must not decide the labeling either; the
     // working spelling keeps the given names and descriptions.
     let given = premises;
-    let unnamed: Vec<Premise> = premises
-        .iter()
-        .map(|premise| unnamed(&without_descriptions(premise)))
-        .collect::<Result<_, TypeError>>()?;
+    let mut unnamed: Vec<Premise> = Vec::with_capacity(premises.len());
+    // Left empty, and so never allocated, unless a premise has fields or
+    // slots only their variables tell apart, which most rules have not.
+    let mut classes: Vec<Option<Rename>> = Vec::new();
+    for (at, premise) in premises.iter().enumerate() {
+        let (premise, named) = self::unnamed(&without_descriptions(premise), &holes)?;
+        unnamed.push(premise);
+        if let Some(named) = tied(named) {
+            classes.resize(at, None);
+            classes.push(Some(named));
+        }
+    }
     let premises = unnamed.as_slice();
     let plain = conclusion.without_descriptions();
     let conclusion = &plain;
 
     let mut atoms = Vec::with_capacity(premises.len() + reduce.len() + fields.len());
     let holed = rename_premises(premises, &holes)?;
-    for (premise, shape) in premises.iter().zip(&holed) {
+    for (at, (premise, shape)) in premises.iter().zip(&holed).enumerate() {
+        let classes = classes.get(at).and_then(Option::as_ref);
         let shape = encode_premise(shape).ok_or_else(|| TypeError::TypeInference {
             reason: format!("a premise with no wire form: {premise}"),
         })?;
@@ -226,12 +241,15 @@ pub(crate) fn canonicalize(
         // in the premise as any other does, at its place in the
         // pattern.
         let parameters = premise.parameters();
-        let slots = if parameters.has_shapes() {
+        let mut slots = if parameters.has_shapes() {
             let addressed = parameters.addressed();
             slots(addressed.iter().map(|(key, term)| (key, *term)), &locals)
         } else {
             slots(parameters.iter(), &locals)
         };
+        if let Some(classes) = classes {
+            class_slots(&mut slots, classes);
+        }
         atoms.push(Atom { shape, slots });
     }
     for (field, spec) in reduce {
@@ -253,10 +271,19 @@ pub(crate) fn canonicalize(
         });
     }
     for ((name, key), (_, field)) in fields.iter().zip(conclusion.with().iter()) {
-        let shape = encode(&("head", field))?;
+        // A variable layer the field writes into is one more place its
+        // variable occurs, held out of the shape as every variable is.
+        let layer = head_layer(field);
+        let shape = match layer {
+            Some(_) => encode(&("head", field.in_layer(Term::var(HOLE))))?,
+            None => encode(&("head", field))?,
+        };
         let mut terms = vec![("is".to_string(), Term::<Any>::var(name))];
         if let Some(key) = key {
             terms.push(("key".to_string(), Term::<Any>::var(key)));
+        }
+        if let Some(layer) = layer {
+            terms.push(("in".to_string(), Term::<Any>::var(layer)));
         }
         atoms.push(Atom {
             shape,
@@ -271,16 +298,26 @@ pub(crate) fn canonicalize(
         locals,
         fields,
         atoms,
+        classes,
     };
     let names = label(&rule)?;
     let (_, identity) = spell(&rule, &names)?;
 
     // The working spelling renames the locals the head does not bind,
-    // under a prefix none of the head's names could be mistaken for.
+    // under a prefix none of the head's names could be mistaken for. A
+    // head field's variable layer is read by its name as the head is
+    // written, so it is kept too.
+    let layers: Vec<String> = rule
+        .conclusion
+        .with()
+        .iter()
+        .filter_map(|(_, field)| head_layer(field).map(str::to_string))
+        .collect();
     let heads: BTreeSet<&String> = rule
         .fields
         .iter()
         .flat_map(|(name, key)| iter::once(name).chain(key.iter()))
+        .chain(layers.iter())
         .collect();
     let mut prefix = String::from(PREFIX);
     while heads.iter().any(|name| {
@@ -372,10 +409,18 @@ pub(crate) fn canonicalize_writes(
         .collect();
 
     let given = premises;
-    let unnamed: Vec<Premise> = premises
-        .iter()
-        .map(|premise| unnamed(&without_descriptions(premise)))
-        .collect::<Result<_, TypeError>>()?;
+    let mut unnamed: Vec<Premise> = Vec::with_capacity(premises.len());
+    // Left empty, as in `canonicalize`, unless a premise has fields or
+    // slots only their variables tell apart.
+    let mut classes: Vec<Option<Rename>> = Vec::new();
+    for (at, premise) in premises.iter().enumerate() {
+        let (premise, named) = self::unnamed(&without_descriptions(premise), &holes)?;
+        unnamed.push(premise);
+        if let Some(named) = tied(named) {
+            classes.resize(at, None);
+            classes.push(Some(named));
+        }
+    }
     let premises = unnamed.as_slice();
     // Descriptions are no part of an identity; most heads hold none.
     let described = writes
@@ -389,17 +434,20 @@ pub(crate) fn canonicalize_writes(
 
     let mut atoms = Vec::with_capacity(premises.len() + plain.len());
     let holed = rename_premises(premises, &holes)?;
-    for (premise, shape) in premises.iter().zip(&holed) {
+    for (at, (premise, shape)) in premises.iter().zip(&holed).enumerate() {
         let shape = premise_key(shape).ok_or_else(|| TypeError::TypeInference {
             reason: format!("a premise with no wire form: {premise}"),
         })?;
         let parameters = premise.parameters();
-        let slots = if parameters.has_shapes() {
+        let mut slots = if parameters.has_shapes() {
             let addressed = parameters.addressed();
             slots(addressed.iter().map(|(key, term)| (key, *term)), &locals)
         } else {
             slots(parameters.iter(), &locals)
         };
+        if let Some(classes) = classes.get(at).and_then(Option::as_ref) {
+            class_slots(&mut slots, classes);
+        }
         atoms.push(Atom { shape, slots });
     }
     let attributes: Vec<Vec<u8>> = plain
@@ -441,7 +489,7 @@ pub(crate) fn canonicalize_writes(
     }
 
     let spell = |names: &Rename| -> Result<(Vec<u8>, Identity), TypeError> {
-        spell_writes(&plain, &attributes, premises, names)
+        spell_writes(&plain, &attributes, premises, &classes, names)
     };
     // Every variable is labelled alike, a head's entities among them. The
     // one entity a head of one subject is about (a concept's head) is the
@@ -469,7 +517,10 @@ pub(crate) fn canonicalize_writes(
             )
         },
         |names| spell(names).map(|(encoded, _)| encoded),
-    )?;
+    )?
+    .ok_or(TypeError::Unlabellable {
+        bound: SEARCH_BOUND,
+    })?;
     // The body stores its premises in the order of their keys: their
     // wire form, the entity of a concept's head named `this`, as the
     // bodies before writes did, so a rule read back plans its premises
@@ -615,6 +666,7 @@ fn spell_writes(
     writes: &Writes,
     attributes: &[Vec<u8>],
     premises: &[Premise],
+    classes: &[Option<Rename>],
     names: &Rename,
 ) -> Result<(Vec<u8>, Identity), TypeError> {
     let renamed = writes.map_terms(|term| rename_term(term, names));
@@ -641,6 +693,13 @@ fn spell_writes(
     let (assert_keys, assert) = sorted(Polarity::Assert, renamed.assert, asserted)?;
     let (retract_keys, retract) = sorted(Polarity::Retract, renamed.retract, retracted)?;
     let mut premises = rename_premises(premises, names)?;
+    // Fields and slots only their variables told apart are told apart now
+    // that the variables are named, as `spell` tells them apart.
+    for (at, classes) in classes.iter().enumerate() {
+        if let (Some(classes), Some(premise)) = (classes, premises.get_mut(at)) {
+            *premise = rekey_premise(premise, &Term::clone, classes)?.0;
+        }
+    }
     let mut keys = Vec::with_capacity(premises.len());
     for premise in &premises {
         keys.push(
@@ -784,12 +843,13 @@ pub(crate) fn once_used(
         }
     }
     // The head and the reduce clause read a variable too, so one they
-    // name is not used once.
+    // name is not used once: a head field's variable layer included.
     let in_head = |name: &str| {
         conclusion.with().iter().any(|(field, descriptor)| {
             field == name
                 || (matches!(descriptor.the(), The::Collection { .. })
                     && The::is_key_operand(name, field))
+                || head_layer(descriptor) == Some(name)
         })
     };
     let in_reduce = |name: &str| reduce.iter().any(|(_, spec)| spec.of.name() == Some(name));
@@ -803,6 +863,12 @@ pub(crate) fn once_used(
         .collect()
 }
 
+/// The variable a head field writes into as its layer (`in: ?at`), which
+/// the body binds: a variable of the rule like any other.
+fn head_layer(field: &ConceptFieldDescriptor) -> Option<&str> {
+    field.descriptor().layer().and_then(Term::name)
+}
+
 /// The names a labeling assigns the variables: the spelling with the
 /// smallest encoding among those the search visits. A key operand is
 /// named after its field, so the labeling's name for it is replaced.
@@ -812,7 +878,10 @@ fn label(rule: &Rule<'_>) -> Result<Rename, TypeError> {
         &rule.atoms,
         |classes| names(classes, rule),
         |names| spell(rule, names).map(|(encoded, _)| encoded),
-    )
+    )?
+    .ok_or(TypeError::Unlabellable {
+        bound: SEARCH_BOUND,
+    })
 }
 
 /// The canonical names of `locals`, which occur in `atoms`: colour
@@ -822,17 +891,23 @@ fn label(rule: &Rule<'_>) -> Result<Rename, TypeError> {
 /// in colour order, and `spell` encodes the whole under a naming. Of the
 /// namings the search visits, the one whose encoding is smallest wins;
 /// `spell` is asked only once there are two to compare, so a structure
-/// with no tie is never spelled here. With no local, nothing is renamed
-/// and neither is asked. An error
+/// with no tie is never spelled here. Two members of a class that swap
+/// without changing the spelling are interchangeable, so the search tries
+/// the first and skips the other. With no local, nothing is renamed and
+/// neither is asked. An error
 /// either gives ends the labelling with that error.
+///
+/// None when the search would visit more than [`SEARCH_BOUND`] leaves:
+/// the best of the leaves visited would depend on the given names, so
+/// there is no canonical labelling to give.
 pub fn labelling<E>(
     locals: &[String],
     atoms: &[Atom],
     mut name: impl FnMut(&[Vec<String>]) -> Result<BTreeMap<String, String>, E>,
     mut spell: impl FnMut(&BTreeMap<String, String>) -> Result<Vec<u8>, E>,
-) -> Result<BTreeMap<String, String>, E> {
+) -> Result<Option<BTreeMap<String, String>>, E> {
     if locals.is_empty() {
-        return Ok(Rename::new());
+        return Ok(Some(Rename::new()));
     }
     let colours = refine(initial(locals, atoms), locals, atoms);
     let mut best: Option<(Option<Vec<u8>>, Rename)> = None;
@@ -844,14 +919,23 @@ pub fn labelling<E>(
         spell: &mut spell,
         best: &mut best,
         leaves: &mut leaves,
+        base: None,
+        truncated: false,
+        swaps: Vec::new(),
+        apart: BTreeSet::new(),
     };
     search(colours, &mut walk)?;
-    Ok(best.map(|(_, names)| names).unwrap_or_default())
+    if walk.truncated {
+        return Ok(None);
+    }
+    Ok(Some(best.map(|(_, names)| names).unwrap_or_default()))
 }
 
 /// What the search carries down: the variables and atoms it labels,
-/// the caller's naming and spelling, the best spelling found so far and
-/// how many leaves it has visited.
+/// the caller's naming and spelling, the best spelling found so far,
+/// how many leaves it has visited, the spelling under the given order
+/// that swaps are compared with, once asked for, and whether it left a
+/// branch unvisited.
 struct Walk<'w, N, S> {
     locals: &'w [String],
     atoms: &'w [Atom],
@@ -859,17 +943,28 @@ struct Walk<'w, N, S> {
     spell: &'w mut S,
     best: &'w mut Option<(Option<Vec<u8>>, Rename)>,
     leaves: &'w mut usize,
+    base: Option<Vec<u8>>,
+    truncated: bool,
+    /// The classes of interchangeable variables, by place in `locals`,
+    /// each pointing toward its representative: empty until a swap is
+    /// first asked about.
+    swaps: Vec<usize>,
+    /// Pairs of representatives whose swap changes the spelling.
+    apart: BTreeSet<(usize, usize)>,
 }
 
 /// Individualise and refine: at a leaf every variable has its own
 /// colour and the spelling it induces is a candidate; elsewhere the
-/// first shared colour class is split by trying each member first.
+/// first shared colour class is split by trying each member first,
+/// but for a member that swaps with one already tried without changing
+/// the spelling, whose branch spells as that one's does.
 fn search<E, N, S>(colours: BTreeMap<String, Vec<u8>>, walk: &mut Walk<'_, N, S>) -> Result<(), E>
 where
     N: FnMut(&[Vec<String>]) -> Result<Rename, E>,
     S: FnMut(&Rename) -> Result<Vec<u8>, E>,
 {
     if *walk.leaves >= SEARCH_BOUND {
+        walk.truncated = true;
         return Ok(());
     }
     let classes = classes(&colours, walk.locals);
@@ -894,7 +989,22 @@ where
             }
         }
         Some(tied) => {
+            let mut tried: Vec<&String> = Vec::with_capacity(tied.len());
             for member in tied {
+                if *walk.leaves >= SEARCH_BOUND {
+                    walk.truncated = true;
+                    break;
+                }
+                let mut swaps = false;
+                for other in &tried {
+                    if swappable(other, member, walk)? {
+                        swaps = true;
+                        break;
+                    }
+                }
+                if swaps {
+                    continue;
+                }
                 let mut split = colours.clone();
                 let Some(colour) = split.get_mut(member) else {
                     continue;
@@ -902,13 +1012,79 @@ where
                 *colour = hash(&[b"!", colour.as_slice()]);
                 let refined = refine(split, walk.locals, walk.atoms);
                 search(refined, walk)?;
-                if *walk.leaves >= SEARCH_BOUND {
-                    break;
-                }
+                tried.push(member);
             }
         }
     }
     Ok(())
+}
+
+/// Whether swapping `one` and `other` leaves the whole spelled as it
+/// was: then the swap is a symmetry of the whole, which fixes every
+/// other variable, those individualised on the way here among them, so
+/// the branch that tries `other` first spells, leaf for leaf, as the
+/// one that tries `one` first does.
+fn swappable<E, N, S>(one: &str, other: &str, walk: &mut Walk<'_, N, S>) -> Result<bool, E>
+where
+    N: FnMut(&[Vec<String>]) -> Result<Rename, E>,
+    S: FnMut(&Rename) -> Result<Vec<u8>, E>,
+{
+    let alone = |swap: bool| -> Vec<Vec<String>> {
+        walk.locals
+            .iter()
+            .map(|local| {
+                let local = match local.as_str() {
+                    name if swap && name == one => other,
+                    name if swap && name == other => one,
+                    name => name,
+                };
+                vec![local.to_string()]
+            })
+            .collect()
+    };
+    // Swaps compose: two variables each interchangeable with a third are
+    // interchangeable with each other, so a class of them is checked once
+    // per member, not once per pair at every level of the search.
+    let at = |name: &str| walk.locals.iter().position(|local| local == name);
+    let (Some(one_at), Some(other_at)) = (at(one), at(other)) else {
+        return Ok(false);
+    };
+    if walk.swaps.is_empty() {
+        walk.swaps = (0..walk.locals.len()).collect();
+    }
+    let (one_root, other_root) = (root(&walk.swaps, one_at), root(&walk.swaps, other_at));
+    if one_root == other_root {
+        return Ok(true);
+    }
+    if !walk
+        .apart
+        .insert((one_root.min(other_root), one_root.max(other_root)))
+    {
+        return Ok(false);
+    }
+    let swapped = alone(true);
+    let base = match walk.base.take() {
+        Some(base) => base,
+        None => {
+            let given = alone(false);
+            (walk.spell)(&(walk.name)(&given)?)?
+        }
+    };
+    let same = (walk.spell)(&(walk.name)(&swapped)?)? == base;
+    walk.base = Some(base);
+    if same {
+        walk.swaps[one_root] = other_root;
+    }
+    Ok(same)
+}
+
+/// The representative of the class of interchangeable variables the
+/// one at `at` is in.
+fn root(swaps: &[usize], mut at: usize) -> usize {
+    while swaps[at] != at {
+        at = swaps[at];
+    }
+    at
 }
 
 /// Each variable's starting colour: the shapes and keys it occurs
@@ -1070,14 +1246,26 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
         .conclusion
         .with()
         .iter()
-        .map(|(name, field)| Ok((canonical_name(names, name)?.clone(), field.clone())))
+        .map(|(name, field)| {
+            let field = match head_layer(field) {
+                Some(layer) => field.in_layer(rename_term(&Term::var(layer), names)),
+                None => field.clone(),
+            };
+            Ok((canonical_name(names, name)?.clone(), field))
+        })
         .collect::<Result<_, TypeError>>()?;
     let conclusion = ConceptDescriptor::try_from(fields)?;
     let renamed = rename_premises(rule.premises, names)?;
     // Sized up front: collected through a `Result` the vector would grow
     // one push at a time, and every rule identity is spelled here.
     let mut keyed: Vec<(Vec<u8>, Premise)> = Vec::with_capacity(renamed.len());
-    for premise in renamed {
+    for (at, premise) in renamed.into_iter().enumerate() {
+        // Fields and slots only their variables told apart are told
+        // apart now that the variables are named.
+        let premise = match rule.classes.get(at).and_then(Option::as_ref) {
+            Some(classes) => rekey_premise(&premise, &Term::clone, classes)?.0,
+            None => premise,
+        };
         let key = encode_premise(&premise).ok_or_else(|| TypeError::TypeInference {
             reason: "a premise that encoded stopped encoding under other names".to_string(),
         })?;
@@ -1124,77 +1312,394 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
     ))
 }
 
-/// `premise` with each concept it applies re-keyed: the concept's fields
-/// named `#0`, `#1`, … in the order of their descriptors' encoding, and
-/// the terms bound to them carried over, so two spellings that name a
-/// premise's fields differently read as one. Fields whose descriptors
-/// encode alike keep their given relative order.
-fn unnamed(premise: &Premise) -> Result<Premise, TypeError> {
-    let rekey = |query: &ConceptQuery| -> Result<ConceptQuery, TypeError> {
-        // A field that reads in a variable layer (`in: ?slot`) names the
-        // slot the premise binds the layer under. The slot is notation, as
-        // a field name is: it is ordered by with a hole in its place, and
-        // renamed `@0`, `@1`, … in the order the fields come to.
-        let slot_of = |field: &ConceptFieldDescriptor| {
-            field
-                .descriptor()
-                .layer()
-                .and_then(Term::name)
-                .map(String::from)
-        };
-        let mut fields: Vec<(Vec<u8>, &str, &ConceptFieldDescriptor)> = query
-            .predicate
-            .with()
-            .iter()
-            .map(|(name, field)| {
-                let shape = match slot_of(field) {
-                    Some(_) => encode(&field.in_layer(Term::var(HOLE)))?,
-                    None => encode(field)?,
-                };
-                Ok((shape, name, field))
-            })
-            .collect::<Result<_, TypeError>>()?;
-        fields.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-        let mut renamed: Vec<(String, ConceptFieldDescriptor)> = Vec::with_capacity(fields.len());
-        let mut moved: Rename = Rename::new();
-        let mut slots: Rename = Rename::new();
-        for (index, (_, name, field)) in fields.iter().enumerate() {
-            let key = format!("#{index}");
-            moved.insert(name.to_string(), key.clone());
-            moved.insert(The::key_operand(name), The::key_operand(&key));
-            let field = match slot_of(field) {
-                Some(slot) => {
-                    let count = slots.len();
-                    let named = slots
-                        .entry(slot)
-                        .or_insert_with(|| format!("@{count}"))
-                        .clone();
-                    field.in_layer(Term::var(named))
-                }
-                None => (*field).clone(),
-            };
-            renamed.push((key, field));
-        }
-        for (slot, named) in slots {
-            moved.entry(slot).or_insert(named);
-        }
-        let terms = query
-            .terms
-            .rekeyed(|key| moved.get(key).cloned().unwrap_or_else(|| key.to_string()));
-        Ok(ConceptQuery {
-            predicate: ConceptDescriptor::try_from(renamed)?,
-            terms,
-        })
+/// `premise` with each concept it applies re-keyed by what its fields and
+/// layer slots are (see [`rekey`]), read with its variables held out, so
+/// two spellings that name a premise's fields or slots differently read
+/// as one. Beside it, the class of each name it gives: the names no
+/// structure without variables tells apart share one.
+///
+/// A concept whose fields all encode apart and none of which reads in a
+/// variable layer has nothing a name could order: its fields are named in
+/// the order of their encodings and nothing else is read, as every rule's
+/// were before layer slots, at no cost beyond it.
+fn unnamed(premise: &Premise, holes: &Rename) -> Result<(Premise, Rename), TypeError> {
+    let query = match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query,
+        other => return Ok((other.clone(), Rename::new())),
     };
+    let mut fields: Vec<(Vec<u8>, &str, &ConceptFieldDescriptor)> = query
+        .predicate
+        .with()
+        .iter()
+        .map(|(name, field)| Ok((encode(field)?, name, field)))
+        .collect::<Result<_, TypeError>>()?;
+    fields.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    let plain = fields.windows(2).all(|pair| pair[0].0 != pair[1].0)
+        && fields
+            .iter()
+            .all(|(_, _, field)| field.descriptor().layer().and_then(Term::name).is_none());
+    if !plain {
+        return rekey_premise(premise, &|term| rename_term(term, holes), &Rename::new());
+    }
+    let mut renamed: Vec<(String, ConceptFieldDescriptor)> = Vec::with_capacity(fields.len());
+    let mut moved: Rename = Rename::new();
+    for (index, (_, name, field)) in fields.iter().enumerate() {
+        let key = format!("#{index}");
+        moved.insert(name.to_string(), key.clone());
+        moved.insert(The::key_operand(name), The::key_operand(&key));
+        renamed.push((key, (*field).clone()));
+    }
+    let query = ConceptQuery {
+        predicate: ConceptDescriptor::try_from(renamed)?,
+        terms: query
+            .terms
+            .rekeyed(|key| moved.get(key).cloned().unwrap_or_else(|| key.to_string())),
+    };
+    let premise = match premise {
+        Premise::Unless(_) => Premise::Unless(Negation(Proposition::Concept(query))),
+        _ => Premise::Assert(Proposition::Concept(query)),
+    };
+    Ok((premise, Rename::new()))
+}
+
+/// [`rekey`] over the concept `premise` applies, if it applies one.
+fn rekey_premise(
+    premise: &Premise,
+    read: &impl Fn(&Term<Any>) -> Term<Any>,
+    prior: &Rename,
+) -> Result<(Premise, Rename), TypeError> {
     Ok(match premise {
         Premise::Assert(Proposition::Concept(query)) => {
-            Premise::Assert(Proposition::Concept(rekey(query)?))
+            let (query, classes) = rekey(query, read, prior)?;
+            (Premise::Assert(Proposition::Concept(query)), classes)
         }
         Premise::Unless(Negation(Proposition::Concept(query))) => {
-            Premise::Unless(Negation(Proposition::Concept(rekey(query)?)))
+            let (query, classes) = rekey(query, read, prior)?;
+            (
+                Premise::Unless(Negation(Proposition::Concept(query))),
+                classes,
+            )
         }
-        other => other.clone(),
+        other => (other.clone(), Rename::new()),
     })
+}
+
+/// A field of a concept premise, as [`rekey`] orders it: its class under
+/// an earlier re-keying, its descriptor's encoding with its variable
+/// layer held out, what the premise binds to it and to its key, the field
+/// whose parameter its layer is, when it is one (see [`Layer::Joined`]),
+/// and the fields whose layer is its own parameter.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct FieldKey {
+    rank: usize,
+    shape: Vec<u8>,
+    binding: Vec<u8>,
+    key: Vec<u8>,
+    joined: Vec<u8>,
+    joining: Vec<Vec<u8>>,
+}
+
+/// The layer a field of a concept premise reads in, as [`rekey`] keys it.
+///
+/// The parameters a concept application binds, its fields, a collection
+/// field's key and its layer slots, share one name space: a layer slot
+/// named like a field is that field's parameter, and it is re-keyed as
+/// that field's parameter, never as a slot of its own, so a field and a
+/// slot never share a key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layer<'q> {
+    /// A constant layer, or none.
+    Fixed,
+    /// A slot of its own, named as the author named it.
+    Slot(&'q str),
+    /// The parameter of the field at this place in the given order, its
+    /// key's when `keyed`.
+    Joined { at: usize, keyed: bool },
+}
+
+/// A layer slot of a concept premise, as [`rekey`] orders it: its class
+/// under an earlier re-keying, what the premise binds it to (nothing
+/// when it binds it to nothing or to a blank, which reads in any layer
+/// as much as no binding does), and the keys of the fields that read in
+/// it, sorted.
+type SlotKey = (usize, Option<Vec<u8>>, Vec<FieldKey>);
+
+/// `query` with its fields named `#0`, `#1`, … and its variable layers
+/// (`in: ?at`, slots of the concept the author names as they name a
+/// field) `#n`, `#n+1`, … after the `n` fields, each in an order set by
+/// what it is rather than what it is called, and the terms bound to
+/// them carried over. A slot bound to a blank is left unbound.
+///
+/// What a field or a slot is reads its bindings through `read`, which
+/// holds the rule's variables out before they are labelled, and leaves
+/// them in once they are. The slots are ordered first, each by what binds
+/// it and by the fields reading in it; then the fields, each by what it
+/// reads and binds, and then by the place of its slot, so the fields of
+/// one slot stand together. Fields and slots that tie are interchangeable
+/// as far as `read` can tell, and each takes one class, which `prior`
+/// gives back to a later re-keying to order them first by.
+fn rekey(
+    query: &ConceptQuery,
+    read: &impl Fn(&Term<Any>) -> Term<Any>,
+    prior: &Rename,
+) -> Result<(ConceptQuery, Rename), TypeError> {
+    let rank = |key: &str| {
+        prior
+            .get(key)
+            .and_then(|class| class.strip_prefix('#')?.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let binding = |name: &str| -> Result<Vec<u8>, TypeError> {
+        match query.terms.shape(name) {
+            Some(shape) => {
+                let reference = reference::pattern(&shape.map_terms(read)).ok_or_else(|| {
+                    TypeError::TypeInference {
+                        reason: format!("a pattern with no reference under {name}"),
+                    }
+                })?;
+                let mut bytes = vec![2];
+                bytes.extend(reference.as_bytes());
+                Ok(bytes)
+            }
+            None => match query.terms.get(name) {
+                Some(term) => {
+                    let mut bytes = vec![1];
+                    bytes.extend(encode(&read(term))?);
+                    Ok(bytes)
+                }
+                None => Ok(vec![0]),
+            },
+        }
+    };
+    let given: Vec<(&str, &ConceptFieldDescriptor)> = query.predicate.with().iter().collect();
+    // Which field's parameter a name is, the field's own or its key's.
+    let parameter = |name: &str| {
+        given
+            .iter()
+            .position(|(field, _)| *field == name)
+            .map(|at| (at, false))
+            .or_else(|| {
+                given
+                    .iter()
+                    .position(|(field, descriptor)| {
+                        matches!(descriptor.the(), The::Collection { .. })
+                            && The::is_key_operand(name, field)
+                    })
+                    .map(|at| (at, true))
+            })
+    };
+    let bound = |name: &str| query.terms.get(name).is_some_and(|term| !term.is_blank());
+    let mut layers: Vec<Layer<'_>> = Vec::with_capacity(given.len());
+    let mut keys: Vec<FieldKey> = Vec::with_capacity(given.len());
+    for (name, field) in &given {
+        let layer = match field.descriptor().layer().and_then(Term::name) {
+            None => Layer::Fixed,
+            Some(slot) => match parameter(slot) {
+                Some((at, keyed)) => Layer::Joined { at, keyed },
+                _ => Layer::Slot(slot),
+            },
+        };
+        let shape = match layer {
+            Layer::Fixed => encode(field)?,
+            _ => encode(&field.in_layer(Term::var(HOLE)))?,
+        };
+        layers.push(layer);
+        keys.push(FieldKey {
+            rank: rank(name),
+            shape,
+            binding: binding(name)?,
+            key: binding(&The::key_operand(name))?,
+            ..FieldKey::default()
+        });
+    }
+    // A field whose layer is another's parameter reads in that field's
+    // value, so each is told apart by the other.
+    let plain: Vec<FieldKey> = keys.clone();
+    for (at, layer) in layers.iter().enumerate() {
+        if let Layer::Joined { at: target, keyed } = *layer {
+            let FieldKey {
+                shape,
+                binding,
+                key,
+                ..
+            } = &plain[target];
+            let joined = &mut keys[at].joined;
+            joined.push(u8::from(keyed));
+            for part in [shape, binding, key] {
+                joined.extend((part.len() as u64).to_be_bytes());
+                joined.extend(part);
+            }
+            let mut reader = plain[at].shape.clone();
+            reader.extend(&plain[at].binding);
+            keys[target].joining.push(reader);
+        }
+    }
+    for key in &mut keys {
+        key.joining.sort();
+    }
+
+    let mut slots: BTreeMap<&str, SlotKey> = BTreeMap::new();
+    for (at, layer) in layers.iter().enumerate() {
+        let Layer::Slot(slot) = *layer else {
+            continue;
+        };
+        if !slots.contains_key(slot) {
+            let binding = if bound(slot) {
+                Some(binding(slot)?)
+            } else {
+                None
+            };
+            slots.insert(slot, (rank(slot), binding, Vec::new()));
+        }
+        if let Some((_, _, members)) = slots.get_mut(slot) {
+            members.push(keys[at].clone());
+        }
+    }
+    let mut slots: Vec<(SlotKey, &str)> = slots
+        .into_iter()
+        .map(|(slot, mut key)| {
+            key.2.sort();
+            (key, slot)
+        })
+        .collect();
+    slots.sort_by(|a, b| a.0.cmp(&b.0));
+    let place = |layer: Layer<'_>| match layer {
+        Layer::Slot(slot) => slots.iter().position(|s| s.1 == slot),
+        _ => None,
+    };
+    // The fields in order: by what each is, then by the place of its
+    // slot, so the fields of one slot stand together; and a field reading
+    // in another's parameter by where that field stands, so fields alike
+    // pair with the fields alike they read in the same way however named.
+    let mut order: Vec<usize> = (0..given.len()).collect();
+    order.sort_by(|a, b| {
+        keys[*a]
+            .cmp(&keys[*b])
+            .then_with(|| place(layers[*a]).cmp(&place(layers[*b])))
+    });
+    let mut standing = vec![0usize; given.len()];
+    for (at, field) in order.iter().enumerate() {
+        standing[*field] = at;
+    }
+    let target = |layer: Layer<'_>| match layer {
+        Layer::Joined { at, .. } => Some(standing[at]),
+        _ => None,
+    };
+    order.sort_by(|a, b| {
+        keys[*a]
+            .cmp(&keys[*b])
+            .then_with(|| place(layers[*a]).cmp(&place(layers[*b])))
+            .then_with(|| target(layers[*a]).cmp(&target(layers[*b])))
+    });
+    for (at, field) in order.iter().enumerate() {
+        standing[*field] = at;
+    }
+
+    // Fields and slots each have names of their own: a slot named like a
+    // field is renamed as a slot, apart from the field.
+    let mut fields_moved = Rename::new();
+    let mut slots_moved = Rename::new();
+    let mut classes = Rename::new();
+    let count = given.len();
+    let mut class = 0;
+    for (at, field) in order.iter().enumerate() {
+        let alike = at > 0 && {
+            let before = order[at - 1];
+            let read = |layer: Layer<'_>| place(layer).map(|place| &slots[place].0);
+            keys[before] == keys[*field] && read(layers[before]) == read(layers[*field])
+        };
+        if !alike {
+            class = at;
+        }
+        let (name, _) = given[*field];
+        let renamed = format!("#{at}");
+        fields_moved.insert(name.to_string(), renamed.clone());
+        fields_moved.insert(The::key_operand(name), The::key_operand(&renamed));
+        classes.insert(renamed.clone(), format!("#{class}"));
+        classes.insert(
+            The::key_operand(&renamed),
+            The::key_operand(&format!("#{class}")),
+        );
+    }
+    let mut class = 0;
+    for (at, (key, slot)) in slots.iter().enumerate() {
+        if at == 0 || slots[at - 1].0 != *key {
+            class = at;
+        }
+        let renamed = format!("#{}", count + at);
+        slots_moved.insert(slot.to_string(), renamed.clone());
+        classes.insert(renamed, format!("#{}", count + class));
+    }
+    let renamed: Vec<(String, ConceptFieldDescriptor)> = order
+        .iter()
+        .enumerate()
+        .map(|(at, field)| {
+            let (_, descriptor) = given[*field];
+            let descriptor = match layers[*field] {
+                Layer::Fixed => descriptor.clone(),
+                Layer::Slot(slot) => descriptor.in_layer(Term::var(&slots_moved[slot])),
+                Layer::Joined { at: target, keyed } => {
+                    let renamed = format!("#{}", standing[target]);
+                    let parameter = if keyed {
+                        The::key_operand(&renamed)
+                    } else {
+                        renamed
+                    };
+                    descriptor.in_layer(Term::var(parameter))
+                }
+            };
+            (format!("#{at}"), descriptor)
+        })
+        .collect();
+    // A slot bound to a blank is left unbound. A field's parameter is
+    // renamed as the field, never as a slot.
+    let mut terms = query.terms.clone();
+    for (key, slot) in &slots {
+        if key.1.is_none() && terms.contains(slot) {
+            terms.remove(slot);
+        }
+    }
+    let terms = terms.rekeyed(|key| {
+        fields_moved
+            .get(key)
+            .or_else(|| slots_moved.get(key))
+            .cloned()
+            .unwrap_or_else(|| key.to_string())
+    });
+    Ok((
+        ConceptQuery {
+            predicate: ConceptDescriptor::try_from(renamed)?,
+            terms,
+        },
+        classes,
+    ))
+}
+
+/// Fields and layer slots nothing but their variables tells apart occur
+/// under one key, their class, so which of them was named first decides
+/// no colour.
+fn class_slots(slots: &mut [(String, String)], classes: &Rename) {
+    for (key, _) in slots.iter_mut() {
+        let (name, rest) = match key.split_once('.') {
+            Some((name, rest)) => (name, Some(rest)),
+            None => (key.as_str(), None),
+        };
+        if let Some(class) = classes.get(name) {
+            *key = match rest {
+                Some(rest) => format!("{class}.{rest}"),
+                None => class.clone(),
+            };
+        }
+    }
+    slots.sort();
+}
+
+/// The classes of `classes` when two names share one, which is when a
+/// labelled spelling has to re-key its premise again to tell them apart.
+fn tied(classes: Rename) -> Option<Rename> {
+    let distinct: BTreeSet<&String> = classes.values().collect();
+    (distinct.len() < classes.len()).then_some(classes)
 }
 
 /// A premise with its concepts' descriptions dropped.
