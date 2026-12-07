@@ -457,7 +457,14 @@ fn canonical_parts(frame: &Syntax, set: &[Syntax]) -> Result<(Syntax, Vec<Syntax
             .map(|(index, local)| (local.clone(), format!("{CANONICAL}{index}")))
             .collect())
     };
-    let names = labelling(&locals, &atoms, name, spell)?;
+    // Past the search bound there is no one canonical naming to give.
+    let names = labelling(&locals, &atoms, name, spell)?.ok_or_else(|| {
+        Error::Unsupported(format!(
+            "the definition has more than {} namings of its variables to compare, so it has no \
+             one canonical form",
+            dialog_query::rule::canonical::SEARCH_BOUND
+        ))
+    })?;
     let labels = positions(head, &names)?;
     let mut keyed = set
         .iter()
