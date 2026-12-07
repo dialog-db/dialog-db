@@ -1,5 +1,12 @@
 # The notation (draft guide, round 3)
 
+> 2026-12-07: a command is declared with `command`, sent by its name and
+> payload, and received as an ordinary fact whose subject is the
+> invocation. A rule that writes and has no name is stored but not
+> active, and `:name` is an assertion a built-in rule reacts to. A
+> repeat's rows follow the positional attribute they are read from. See
+> `design/stored-definitions/journal.md`, 2026-12-07.
+>
 > 2026-12-06: commands rewritten: a command is claimed with no subject,
 > sent by asserting it and received by reading it; `:invoke!`,
 > `:perform!` and the library rule are gone. Every `:the` has a dotted
@@ -180,9 +187,9 @@ definition are facts about that definition, not conditions and not part
 of what it means. Premises are always in parentheses; attributes never
 are. `:name` names a rule; names are unique. The name is not part of
 what the rule is: the same rule under another name is the same rule.
-How a name is kept (an assertion a built-in rule reacts to, or a
-reversed relation), and whether a rule that writes may go without one,
-are not decided. The comment above a form is its `:description`.
+`:name` is an assertion a built-in rule reacts to, and a name is what
+keeps a definition active: a rule that writes and has no name is stored
+but not active. The comment above a form is its `:description`.
 
 ```clj
 ; A finished todo is archived.
@@ -198,57 +205,78 @@ A command has two ends, like a channel: you send something, and a rule
 receives it. Asking for a command and the invocation that work happens
 under stay two things.
 
-A command is a relation whose subject is derived. Its claim has no
-subject:
+A command is declared with `command`, its name, its payload's type and
+its attribute:
 
 ```clj
 ; Create a todo.
-(claim (:todo/create {:title text :due (option text)})
+(command (:todo/create {:title text :due (option text)})
+  {:the :app.todo/create})
+```
+
+`command` is a written form, like `concept` and `view`. It expands to an
+ordinary claim, of any entity, with the rest filled in:
+
+```clj
+(claim (entity :todo/create {:title text :due (option text)})
   {:the :app.todo/create :cardinality :many :in :control})
 ```
 
-The entity of each of its facts, the **invocation**, is derived from
-what the fact says: its attribute and its payload. The same command
-with the same payload is the same invocation. Its channel is its layer:
-a command goes `:in :control`, so its facts are not kept and only
-trigger rules.
+Its channel is its layer: a command goes `:in :control`, so its facts
+are not kept and only trigger rules.
 
-To send it, assert it with no subject:
+To send it, write its name and its payload, from a view's handler, a
+rule's conclusion, or as data:
 
 ```clj
 (:todo/create {:title "Buy milk"})
 ```
 
-A rule receives it by reading it in a premise. A rule that wants no
-receipt leaves the subject out:
+The entity of the fact a send writes, the **invocation**, is derived
+from the relation and the payload by an ordinary formula, `entity/from`.
+A send in a rule expands to that formula as a premise and the write, so
+the primitive forms gain nothing new:
 
 ```clj
-(assert (?todo :todo/title ?title :todo/status :todo :todo/due (option ?due))
+:when   #{({:relation :app.todo/create :payload ?payload}
+           entity/from ?invocation)}
+:assert #{(:control claim/many
+            {:the :app.todo/create :of ?invocation :is ?payload})}
+```
+
+The payload is stored as one value. Two sends with equal payloads are
+one invocation.
+
+A rule receives a command by reading it as an ordinary fact whose
+subject is the invocation. A receive always writes the subject: a rule
+that works under the invocation binds it, and can report how the
+command ended by writing `:command/status` on it:
+
+```clj
+(assert* [(?todo :todo/title ?title :todo/status :todo :todo/due (option ?due))
+          (?task :command/status :done)]
   :name :todo/add
 
-  (:todo/create {:title ?title :due (option ?due)})
-  ({:title ?title} entity/from ?todo))
+  (?task :todo/create {:title ?title :due (option ?due)})
+  ({:todo ?task} entity/from ?todo))
 ```
 
-Sending it twice with the same title derives the same `?todo`, so there
-is still one todo.
+Sending it twice with the same payload is one invocation, which derives
+the same `?todo`, so there is still one todo.
 
-A rule that works under the invocation binds it as the subject, and can
-report how the command ended by writing `:command/status` on it:
+A rule that wants no receipt writes `_` for the subject:
 
 ```clj
-(assert* [(?todo :todo/status :done)
-          (?task :command/status :done)]
-  :name :todo/finish
+(assert (?todo :todo/status :done)
+  :name :todo/mark-done
 
-  (?task :todo/complete {:todo ?todo}))
+  (_ :todo/complete {:todo ?todo}))
 ```
 
-Two writes are refused. A command asserted under a subject it names,
-`(task:1 :todo/create {…})`, is refused: its subject is derived, never
-spelled. A relation claimed with a subject and written with none,
-`(:todo/title "x")`, is refused too: a subject left out by mistake does
-not become a derived one.
+The short form is a send only. Written in a rule's `:when` or `:unless`,
+`(:todo/complete {:todo ?todo})` is refused, and the error shows the
+receive spelling, `(?invocation :todo/complete {…})` or
+`(_ :todo/complete {…})`.
 
 Nothing is checked when a command is delivered. Checks, when there are
 any, assert more facts on the same invocation, a refusal among them.
@@ -289,6 +317,8 @@ view whose `:html/render` is markup:
     [:ul (... [:li [:a {:href (str "/todos/" ?todo)} ?title]])]))
 ```
 
-How the rows of a repeat are ordered is not decided. Today they come in
-the sort order of the records the premises answer, which is an accident
-and not a stated order.
+The rows of a repeat come in the order of the positional attribute they
+are read from: on the list page of `todo.clj`, the positions of
+`:list/item`, which `:list/entry` reads. To order them by something
+else, derive a second positional relation keyed by it, and read the rows
+from that.
