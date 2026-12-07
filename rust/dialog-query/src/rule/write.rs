@@ -153,7 +153,7 @@ impl Write {
     pub fn variables(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         names.extend(self.of.name());
-        names.extend(self.is.terms().into_iter().filter_map(Term::name));
+        names.extend(self.value_terms().filter_map(Term::name));
         names.extend(self.key.as_ref().and_then(Term::name));
         if let Some(name) = self.layer().and_then(Term::name) {
             names.push(name);
@@ -167,6 +167,16 @@ impl Write {
             attribute: self.attribute.without_description(),
             ..self.clone()
         }
+    }
+
+    /// Every term the value holds: the term it is, or each inside its
+    /// pattern. A term's is read without gathering it.
+    pub fn value_terms(&self) -> impl Iterator<Item = &Term<Any>> {
+        let (term, inside) = match &self.is {
+            Pattern::Term(term) => (Some(term), Vec::new()),
+            pattern => (None, pattern.terms()),
+        };
+        term.into_iter().chain(inside)
     }
 
     /// The value as the engine writes it: a term. A compiled rule's

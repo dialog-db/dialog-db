@@ -411,19 +411,23 @@ pub(crate) fn canonicalize_writes(
         plain.iter().zip(holed_writes.iter()).zip(&attributes)
     {
         let shape = write_key(polarity, attribute, holed)?;
-        let mut terms: Vec<(String, Term<Any>)> = vec![("of".to_string(), write.of.clone())];
         // A variable inside a pattern the write builds occurs at its
         // place in the pattern, as one inside a premise's does.
-        match &write.is {
-            Pattern::Term(term) => terms.push(("is".to_string(), term.clone())),
-            pattern => terms.extend(
-                pattern
-                    .terms()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(place, term)| (format!("is.{place}"), term.clone())),
-            ),
-        }
+        let mut terms: Vec<(String, Term<Any>)> = match &write.is {
+            Pattern::Term(term) => vec![
+                ("of".to_string(), write.of.clone()),
+                ("is".to_string(), term.clone()),
+            ],
+            pattern => iter::once(("of".to_string(), write.of.clone()))
+                .chain(
+                    pattern
+                        .terms()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(place, term)| (format!("is.{place}"), term.clone())),
+                )
+                .collect(),
+        };
         if let Some(key) = &write.key {
             terms.push(("key".to_string(), key.clone()));
         }

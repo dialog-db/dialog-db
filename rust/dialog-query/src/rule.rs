@@ -487,7 +487,7 @@ fn compile_rule_as<T: Compile>(
             for term in [Some(&write.of), write.key.as_ref()]
                 .into_iter()
                 .flatten()
-                .chain(write.is.terms())
+                .chain(write.value_terms())
             {
                 if let Term::Constant(value) = term {
                     encodable(value)?;
@@ -680,7 +680,10 @@ fn compile_rule_as<T: Compile>(
     let authored = Authored {
         premises: written.unwrap_or(analysis.premises),
         reduce: analysis.reduce,
-        writes: run_writes.as_ref().and(writes.clone()).map(Arc::new),
+        writes: run_writes
+            .as_ref()
+            .and_then(|_| writes.clone())
+            .map(Arc::new),
     };
     // The working spelling as the engine runs it: its shaped premises
     // lowered, and the premises its writes need beside them, which name
