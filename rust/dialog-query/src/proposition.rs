@@ -1,4 +1,5 @@
 pub(crate) mod attribute;
+pub mod shaped;
 
 use std::fmt;
 
@@ -53,6 +54,11 @@ pub enum Proposition {
     /// term per slot, and `tree/entry` has many, which unboxed would set
     /// the size of every premise of every rule.
     Resolver(Box<ResolverQuery>),
+    /// A premise spelled as one where the engine runs it as several: an
+    /// attribute read or a formula whose cell holds a pattern, or a read
+    /// of a keyed collection by key (see [`shaped`]). A rule holds it as
+    /// written, and runs what it lowers to. Boxed: it is rare.
+    Shaped(Box<shaped::Shaped>),
 }
 
 impl Proposition {
@@ -78,6 +84,8 @@ impl Proposition {
             Proposition::Formula(application) => application.estimate(env),
             Proposition::Constraint(constraint) => constraint.estimate(env),
             Proposition::Resolver(application) => application.estimate(env),
+            // Lowered before anything is planned (`pattern::lower`).
+            Proposition::Shaped(_) => None,
         }
     }
 
@@ -90,6 +98,7 @@ impl Proposition {
             Proposition::Formula(application) => application.parameters(),
             Proposition::Constraint(constraint) => constraint.parameters(),
             Proposition::Resolver(application) => application.parameters(),
+            Proposition::Shaped(shaped) => shaped.parameters(),
         }
     }
 
@@ -102,6 +111,9 @@ impl Proposition {
             Proposition::Formula(application) => application.schema(),
             Proposition::Constraint(constraint) => constraint.schema(),
             Proposition::Resolver(application) => application.schema(),
+            // Lowered before anything is planned (`pattern::lower`): what
+            // it requires is what the premises it lowers to require.
+            Proposition::Shaped(_) => Schema::new(),
         }
     }
 
@@ -138,6 +150,7 @@ impl Display for Proposition {
             Proposition::Formula(application) => Display::fmt(application, f),
             Proposition::Constraint(constraint) => Display::fmt(constraint, f),
             Proposition::Resolver(application) => Display::fmt(application, f),
+            Proposition::Shaped(shaped) => Display::fmt(shaped, f),
         }
     }
 }
@@ -161,6 +174,7 @@ impl Serialize for Proposition {
             Proposition::OptionalAttribute(query) => {
                 attribute::Spelling::of(query.query(), true).serialize(serializer)
             }
+            Proposition::Shaped(shaped) => shaped.serialize(serializer),
         }
     }
 }
@@ -178,6 +192,12 @@ impl<'de> Deserialize<'de> for Proposition {
 
         match assert_val {
             // An object naming a relation → an attribute read.
+            // A pattern under `is`, or a `key`: a shaped read.
+            serde_json::Value::Object(head)
+                if head.contains_key("the") && shaped::is_shaped_read(&raw) =>
+            {
+                shaped::read_from(raw).map_err(de::Error::custom)
+            }
             serde_json::Value::Object(head) if head.contains_key("the") => {
                 let spelling: attribute::Spelling =
                     body::from_value(raw).map_err(de::Error::custom)?;
@@ -202,6 +222,8 @@ impl<'de> Deserialize<'de> for Proposition {
                     Ok(Proposition::Constraint(constraint))
                 } else if let Ok(pq) = body::from_value::<ResolverQuery>(raw.clone()) {
                     Ok(Proposition::Resolver(Box::new(pq)))
+                } else if shaped::holds_cells(&raw) {
+                    shaped::formula_from(raw).map_err(de::Error::custom)
                 } else {
                     let fq: FormulaQuery = body::from_value(raw).map_err(de::Error::custom)?;
                     Ok(Proposition::Formula(fq))

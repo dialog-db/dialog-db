@@ -14,6 +14,69 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule's cell holds a pattern, a retraction may take a whole cell, and a read may name a collection's key
+
+[#990](https://github.com/dialog-db/dialog-db/pull/990).
+
+An attribute premise's value, a formula's cell and a write's value may
+each hold a pattern (a map or a list of patterns, with variables,
+constants, typed and optional members and a rest), as an equality's
+sides already could. A rule stores the pattern in the cell it was
+written in, and reads back with it there: `(?x :app/item {:title ?t
+..._})` is one premise, not a read of a variable and an `==` beside it.
+A retraction whose value is a blank retracts every value its cell
+holds. An attribute premise over a keyed collection names the key of
+the entry it reads, a variable, a text or a blank, as a write into one
+does. The engine runs each as it ran the premises an author wrote for
+it before: a read of a variable with the equality beside it, an
+optional read of the cell a retraction takes, a read of the
+collection's domain with `dialog/attribute-parts` splitting the key off.
+A rule that holds none of these compiles, stores and runs as it did.
+
+What this changes for you:
+
+- `Proposition::Shaped` is new (`proposition::shaped::{Shaped, Read,
+  Selected, Cells}`): an attribute read whose `is` is a pattern or that
+  names a `key`, or a formula one of whose cells holds a pattern. A read
+  of a relation holding a term in every cell is still
+  `Proposition::Attribute`. A `match` over `Proposition` needs an arm
+  for it.
+- `rule::Write::is` is a `Pattern` (it was a `Term<Any>`); a term is
+  `Pattern::Term`. `Write::value` gives the term a compiled rule writes,
+  and `Write::retracts_cell` says whether a retraction's value is a
+  blank. `Write::new` takes anything that is a `Pattern`.
+- An attribute premise's spelling takes `"key"` beside `of` and `is`,
+  and then `the` is a collection as a write's attribute spells one,
+  `{"domain": "todo.list", "keyed": "dictionary"}`; `is` and a formula's
+  cell take a pattern under `match`.
+- A write's `is` may be a pattern whose every variable the body binds;
+  one holding a blank is refused (`TypeError::WriteTerm`), as is an
+  assertion of a blank. A retraction of a blank of a collection's entry
+  names the entry by a text key.
+- A shaped premise under `unless` is refused when the rule or the query
+  is made: it runs as two premises, and a negation is of one.
+- `DeductiveRule::definition` and `InductiveRule::descriptor` show the
+  premises and writes as written; `writes()` answers the writes the
+  rule makes, each value a term.
+
+Why: the notation's primitive forms put a record where a value stands,
+retract a cell by `_` and read a collection's entry by its key, and a
+form compiles to one rule member for member. The engine said each as
+several premises, so a rule read back held members its author never
+wrote.
+
+#### Compatibility and migration
+
+- Format 6 is unreleased (0.5.0 writes format 3), so these forms extend
+  it in place, and no format number moves. Nothing stored is rewritten:
+  a rule that holds no pattern in a cell, no blank retraction and no
+  keyed read has the body and identity it had.
+- A build of format 6 from before this change refuses a body holding
+  one of the new forms rather than misreading it: it reads a cell as a
+  term, and `{"match": ..}` is no term; it reads a read strictly, and
+  refuses `key`; and it refuses a write of a blank. Such a rule is inert
+  there.
+
 ### A rule derives an entity from a record with `entity/from`
 
 [#989](https://github.com/dialog-db/dialog-db/pull/989).

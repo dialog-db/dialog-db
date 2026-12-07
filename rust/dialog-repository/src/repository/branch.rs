@@ -155,6 +155,8 @@ mod read_deduced_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
+mod retract_cell_tests;
+#[cfg(test)]
 mod rule_layer_tests;
 #[cfg(test)]
 mod rule_type_name_tests;

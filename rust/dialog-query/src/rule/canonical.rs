@@ -49,7 +49,7 @@ use crate::concept::query::ConceptQuery;
 use crate::corpus::Value;
 use crate::error::TypeError;
 use crate::negation::Negation;
-use crate::pattern;
+use crate::pattern::{self, Pattern};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::reduce::ReduceSpec;
@@ -411,10 +411,23 @@ pub(crate) fn canonicalize_writes(
         plain.iter().zip(holed_writes.iter()).zip(&attributes)
     {
         let shape = write_key(polarity, attribute, holed)?;
-        let mut terms: Vec<(String, Term<Any>)> = vec![
-            ("of".to_string(), write.of.clone()),
-            ("is".to_string(), write.is.clone()),
-        ];
+        // A variable inside a pattern the write builds occurs at its
+        // place in the pattern, as one inside a premise's does.
+        let mut terms: Vec<(String, Term<Any>)> = match &write.is {
+            Pattern::Term(term) => vec![
+                ("of".to_string(), write.of.clone()),
+                ("is".to_string(), term.clone()),
+            ],
+            pattern => iter::once(("of".to_string(), write.of.clone()))
+                .chain(
+                    pattern
+                        .terms()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(place, term)| (format!("is.{place}"), term.clone())),
+                )
+                .collect(),
+        };
         if let Some(key) = &write.key {
             terms.push(("key".to_string(), key.clone()));
         }
@@ -565,9 +578,22 @@ fn write_key(polarity: Polarity, attribute: &[u8], write: &Write) -> Result<Vec<
     part(&mut bytes, polarity_name(polarity).as_bytes());
     part(&mut bytes, attribute);
     bytes.push(u8::from(write.optional));
-    for slot in [Some(&write.of), Some(&write.is), write.key.as_ref()] {
-        term(&mut bytes, slot)?;
+    term(&mut bytes, Some(&write.of))?;
+    match &write.is {
+        Pattern::Term(is) => term(&mut bytes, Some(is))?,
+        // A pattern by its reference, which holds each variable by its
+        // name and each number as the value it is, and is one however
+        // its map's entries were given.
+        pattern => {
+            bytes.push(5);
+            let reference =
+                reference::pattern_reference(pattern).ok_or_else(|| TypeError::TypeInference {
+                    reason: format!("a write's pattern with no reference: {pattern}"),
+                })?;
+            part(&mut bytes, reference.as_bytes());
+        }
     }
+    term(&mut bytes, write.key.as_ref())?;
     if let Some(layer @ Term::Variable { .. }) = write.layer() {
         term(&mut bytes, Some(&Term::<Any>::from(layer.clone())))?;
     }

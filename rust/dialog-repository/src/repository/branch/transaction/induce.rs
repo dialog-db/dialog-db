@@ -1975,7 +1975,7 @@ fn written_heads(
                 Ok(Binding::Present(Value::Entity(entity))) => entity,
                 _ => continue,
             };
-            let Ok(Binding::Present(value)) = matched.lookup(&write.is) else {
+            let Ok(Binding::Present(value)) = matched.lookup(write.value()) else {
                 continue;
             };
             // A collection write lands under `domain/key`, the key being

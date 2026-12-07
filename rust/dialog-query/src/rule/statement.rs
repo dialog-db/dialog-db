@@ -24,6 +24,7 @@ use std::collections::BTreeSet;
 
 use crate::attribute::The;
 use crate::corpus::{Entity, Value};
+use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
@@ -215,6 +216,10 @@ pub fn direct_reach(proposition: &Proposition) -> Option<Reach> {
     let the = match proposition {
         Proposition::Attribute(query) => query.the(),
         Proposition::OptionalAttribute(query) => query.query().the(),
+        Proposition::Shaped(shaped) => match shaped.reads()? {
+            Reads::Relation(the) => the,
+            Reads::Collection(the) => return Some(Reach::of(the)),
+        },
         _ => return None,
     };
     match the.as_constant() {

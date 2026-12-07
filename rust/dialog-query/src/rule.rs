@@ -23,6 +23,7 @@ use crate::pattern;
 use crate::planner::Planner;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::proposition::shaped;
 use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
@@ -437,14 +438,56 @@ fn compile_rule_as<T: Compile>(
     // that variable and the pattern follows it, so everything that
     // analyses or evaluates the body meets terms only.
     let display_premises = premises.clone();
-    let premises = pattern::lower(premises);
+    // A shaped premise and a write holding a pattern, or retracting what
+    // a cell holds, are kept as written (`written`) for the rule's
+    // identity and its body, and run as what they lower to. A rule
+    // holding neither lowers nothing and keeps nothing apart.
+    if let Some(premise) = shaped::negated(&premises) {
+        return Err(TypeError::TypeInference {
+            reason: format!(
+                "{premise} is negated: a read or a formula holding a pattern, or a read by key, \
+                 is more than one premise, and a negation is of one"
+            ),
+        });
+    }
+    let mut number = 0u64;
+    let premises = pattern::lower_with(premises, pattern::Lowering::Concepts, &mut number);
+    // A write's lowering names what it adds apart from a premise's: a
+    // whole by its pattern alone, a retracted value by its relation.
+    let lowered_writes = writes.as_ref().and_then(|writes| writes.lowered(&mut 0));
+    let holds_shaped = premises.iter().any(shaped::lowers);
+    let written: Option<Vec<Premise>> =
+        (holds_shaped || lowered_writes.is_some()).then(|| premises.clone());
+    let premises = if holds_shaped {
+        pattern::lower_with(premises, pattern::Lowering::Every, &mut number)
+    } else {
+        premises
+    };
+    let (run_writes, write_premises) = match lowered_writes {
+        Some((writes, premises)) => (Some(writes), premises),
+        None => (None, Vec::new()),
+    };
+    let premises = if write_premises.is_empty() {
+        premises
+    } else {
+        premises
+            .into_iter()
+            .chain(write_premises.iter().cloned())
+            .collect()
+    };
+    // The writes the analysis reads the head by, as the rule makes them.
+    let unshaped = match &run_writes {
+        Some(run) if !shaped => Some(run),
+        _ => unshaped,
+    };
     let authored_reduce = reduce.clone();
     encodable_constants(&conclusion, &premises, &reduce)?;
     if let Some(writes) = &writes {
         for (_, write) in writes.iter() {
-            for term in [Some(&write.of), Some(&write.is), write.key.as_ref()]
+            for term in [Some(&write.of), write.key.as_ref()]
                 .into_iter()
                 .flatten()
+                .chain(write.value_terms())
             {
                 if let Term::Constant(value) = term {
                     encodable(value)?;
@@ -533,7 +576,7 @@ fn compile_rule_as<T: Compile>(
                     names.extend(term.name().map(String::from));
                 }
                 if !write.optional {
-                    names.extend(write.is.name().map(String::from));
+                    names.extend(write.value().name().map(String::from));
                 }
                 names
             })
@@ -606,11 +649,15 @@ fn compile_rule_as<T: Compile>(
         analysis.writes = writes.map(Arc::new);
         return Ok(T::from_analysis(analysis));
     }
+    // The rule as written, which its identity and its body hold: the
+    // premises before a shaped one was lowered, and the writes before one
+    // holding a pattern was.
+    let spelled: &[Premise] = written.as_deref().unwrap_or(&analysis.premises);
     let canonical = match &writes {
-        Some(writes) => canonical::canonicalize_writes(writes, &analysis.premises)?,
+        Some(writes) => canonical::canonicalize_writes(writes, spelled)?,
         None if authored_reduce.is_empty() => canonical::canonicalize_writes(
             &Writes::of_concept(&conclusion, Polarity::Assert),
-            &analysis.premises,
+            spelled,
         )?,
         None => canonical::canonicalize(
             &conclusion,
@@ -628,14 +675,29 @@ fn compile_rule_as<T: Compile>(
                 .collect::<Vec<_>>(),
         )?,
     };
-    let respelled = canonical.premises != analysis.premises;
+    let respelled = canonical.premises != spelled;
+    let kept = written.is_some();
     let authored = Authored {
-        premises: analysis.premises,
+        premises: written.unwrap_or(analysis.premises),
         reduce: analysis.reduce,
+        writes: run_writes
+            .as_ref()
+            .and_then(|_| writes.clone())
+            .map(Arc::new),
+    };
+    // The working spelling as the engine runs it: its shaped premises
+    // lowered, and the premises its writes need beside them, which name
+    // only the head's variables, kept as written.
+    let working = if kept {
+        let mut working = pattern::lower_with(canonical.premises, pattern::Lowering::Every, &mut 0);
+        working.extend(write_premises);
+        working
+    } else {
+        canonical.premises
     };
     let mut analysis = analyzer::analyze_head(
         conclusion.clone(),
-        canonical.premises,
+        working,
         T::KIND,
         canonical.reduce,
         unshaped,
@@ -643,11 +705,11 @@ fn compile_rule_as<T: Compile>(
     .map_err(|error| TypeError::TypeInference {
         reason: format!("canonical spelling fails analysis: {error:?}"),
     })?;
-    if respelled {
+    if respelled || kept {
         analysis.authored = Some(Arc::new(authored));
     }
     analysis.shaped = shaped;
-    analysis.writes = writes.map(Arc::new);
+    analysis.writes = run_writes.or(writes).map(Arc::new);
     analysis.canonical = Some(Arc::new(canonical.identity));
 
     Ok(T::from_analysis(analysis))

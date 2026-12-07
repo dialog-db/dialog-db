@@ -41,16 +41,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::ser::{self, SerializeMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::attribute::{AttributeDescriptor, The};
+use crate::Cardinality;
+use crate::attribute::{AttributeDescriptor, Relation, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor, serialize_field};
+use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Entity, Value};
 use crate::error::TypeError;
 use crate::negation::Negation;
+use crate::optional::OptionalAttributeQuery;
+use crate::pattern::{Pattern, Shape};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::{DeductiveRule, InductiveRule, RuleKind};
@@ -77,8 +82,11 @@ pub struct Write {
     pub attribute: AttributeDescriptor,
     /// The entity the fact is about: a body variable or an entity.
     pub of: Term<Any>,
-    /// The value: a body variable or a constant.
-    pub is: Term<Any>,
+    /// The value: a body variable, a constant, or a map or a list of
+    /// patterns the body binds every variable of, which the write
+    /// builds. A retraction's value may be a blank: it retracts every
+    /// value the cell holds.
+    pub is: Pattern,
     /// The key of the entry, for a write into a keyed collection: a body
     /// variable or a text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,7 +106,7 @@ impl Write {
     pub fn new(
         attribute: AttributeDescriptor,
         of: impl Into<Term<Any>>,
-        is: impl Into<Term<Any>>,
+        is: impl Into<Pattern>,
     ) -> Self {
         Write {
             attribute,
@@ -140,18 +148,13 @@ impl Write {
         }
     }
 
-    /// Every variable the write names: its entity, value and key, and
-    /// the variable its layer is, in that order.
+    /// Every variable the write names: its entity, value (each inside a
+    /// pattern) and key, and the variable its layer is, in that order.
     pub fn variables(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
-        for term in [Some(&self.of), Some(&self.is), self.key.as_ref()]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(name) = term.name() {
-                names.push(name);
-            }
-        }
+        names.extend(self.of.name());
+        names.extend(self.value_terms().filter_map(Term::name));
+        names.extend(self.key.as_ref().and_then(Term::name));
         if let Some(name) = self.layer().and_then(Term::name) {
             names.push(name);
         }
@@ -166,8 +169,32 @@ impl Write {
         }
     }
 
+    /// Every term the value holds: the term it is, or each inside its
+    /// pattern. A term's is read without gathering it.
+    pub fn value_terms(&self) -> impl Iterator<Item = &Term<Any>> {
+        let (term, inside) = match &self.is {
+            Pattern::Term(term) => (Some(term), Vec::new()),
+            pattern => (None, pattern.terms()),
+        };
+        term.into_iter().chain(inside)
+    }
+
+    /// The value as the engine writes it: a term. A compiled rule's
+    /// writes are lowered (see [`Writes::lowered`]), each value a term.
+    pub fn value(&self) -> &Term<Any> {
+        self.is
+            .as_term()
+            .expect("a compiled rule writes a term: its patterns are lowered")
+    }
+
+    /// Whether the write retracts whatever its cell holds: a retraction
+    /// whose value is a blank.
+    pub fn retracts_cell(&self) -> bool {
+        matches!(&self.is, Pattern::Term(term) if term.is_blank())
+    }
+
     /// Refuse a write whose terms no write can hold.
-    fn check(&self) -> Result<(), TypeError> {
+    fn check(&self, polarity: Polarity) -> Result<(), TypeError> {
         let the = || self.the().to_string();
         match &self.of {
             Term::Variable { name: Some(_), .. } | Term::Constant(Value::Entity(_)) => {}
@@ -180,13 +207,50 @@ impl Write {
                 });
             }
         }
-        if self.is.is_blank() {
-            return Err(TypeError::WriteTerm {
-                the: the(),
-                slot: "is".into(),
-                term: self.is.to_string(),
-                expected: "variable or constant".into(),
-            });
+        match (&self.is, polarity) {
+            // A retraction of a blank retracts what the cell holds: an
+            // entry of a collection whose key is a variable is one the
+            // rule would have to read by that key, which a retraction
+            // with nothing to read by does not.
+            (Pattern::Term(term), Polarity::Retract) if term.is_blank() => {
+                if self.optional {
+                    return Err(TypeError::WriteTerm {
+                        the: the(),
+                        slot: "is".into(),
+                        term: self.is.to_string(),
+                        expected: "a blank of a write that is not optional".into(),
+                    });
+                }
+                if matches!(self.key, Some(Term::Variable { .. })) {
+                    return Err(TypeError::WriteTerm {
+                        the: the(),
+                        slot: "key".into(),
+                        term: self
+                            .key
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                        expected: "a text, for a retraction of what an entry holds".into(),
+                    });
+                }
+            }
+            (Pattern::Term(term), _) if term.is_blank() => {
+                return Err(TypeError::WriteTerm {
+                    the: the(),
+                    slot: "is".into(),
+                    term: self.is.to_string(),
+                    expected: "variable or constant".into(),
+                });
+            }
+            (pattern, _) if pattern.has_blank() => {
+                return Err(TypeError::WriteTerm {
+                    the: the(),
+                    slot: "is".into(),
+                    term: self.is.to_string(),
+                    expected: "a pattern with no blank, which a write builds".into(),
+                });
+            }
+            _ => {}
         }
         match (self.the(), &self.key) {
             (The::Relation(_), None) => {}
@@ -251,7 +315,7 @@ impl Writes {
         let writes = concept.with().iter().map(|(name, field)| Write {
             attribute: field.descriptor().clone(),
             of: Term::var("this"),
-            is: Term::var(name),
+            is: Pattern::Term(Term::var(name)),
             key: matches!(field.the(), The::Collection { .. })
                 .then(|| Term::var(The::key_operand(name))),
             optional: field.is_optional(),
@@ -303,7 +367,7 @@ impl Writes {
         let map = |write: &Write| {
             let mut renamed = write.clone();
             renamed.of = rename(&write.of);
-            renamed.is = rename(&write.is);
+            renamed.is = write.is.map_terms(&rename);
             renamed.key = write.key.as_ref().map(&rename);
             if let Some(layer) = write.layer() {
                 let layer: Term<Any> = layer.clone().into();
@@ -318,6 +382,98 @@ impl Writes {
             assert: self.assert.iter().map(map).collect(),
             retract: self.retract.iter().map(map).collect(),
         }
+    }
+
+    /// Whether a write holds what the engine does not write as it
+    /// stands: a pattern, or a blank a retraction takes every value of
+    /// its cell by.
+    pub(crate) fn lowers(&self) -> bool {
+        self.iter()
+            .any(|(_, write)| write.is.is_composite() || write.retracts_cell())
+    }
+
+    /// The writes as the engine makes them, and the premises they need
+    /// beside the body's, when a write holds a pattern or retracts a
+    /// cell ([`lowers`](Self::lowers)); `None` when none does.
+    ///
+    /// A pattern is built where the body binds its variables: the write
+    /// writes a variable standing for the whole, and an equality between
+    /// it and the pattern builds it, as the pattern of a premise is
+    /// lowered ([`pattern::lower`](crate::pattern)). A retraction of a
+    /// blank reads every value its cell holds, written and not deduced,
+    /// in the layer it retracts from, optionally, and retracts each: a
+    /// match whose cell holds none still makes the rule's other writes,
+    /// and this one retracts nothing. Its whole is numbered on from
+    /// `number`.
+    pub(crate) fn lowered(&self, number: &mut u64) -> Option<(Writes, Vec<Premise>)> {
+        if !self.lowers() {
+            return None;
+        }
+        let mut premises = Vec::new();
+        let mut lower = |polarity: Polarity, write: &Write| -> Write {
+            let mut lowered = write.clone();
+            match &write.is {
+                Pattern::Term(term) if polarity == Polarity::Retract && term.is_blank() => {
+                    *number += 1;
+                    let value = Term::<Any>::var(format!("{}#{}", write.the(), *number));
+                    let the = match (write.the(), &write.key) {
+                        (The::Relation(the), _) => Term::from(the.clone()),
+                        (the, Some(Term::Constant(Value::String(key)))) => match the.entry(key) {
+                            Ok(attribute) => Term::from(Relation::from(attribute)),
+                            Err(_) => Term::blank(),
+                        },
+                        // Refused where the write was checked.
+                        (_, _) => Term::blank(),
+                    };
+                    let layer = match write.layer() {
+                        Some(layer @ Term::Constant(_)) => layer.clone(),
+                        _ => Term::blank(),
+                    };
+                    let of = write
+                        .of
+                        .clone()
+                        .narrow::<Entity>()
+                        .unwrap_or_else(|_| Term::blank());
+                    premises.push(Premise::Assert(Proposition::OptionalAttribute(Box::new(
+                        OptionalAttributeQuery::new(
+                            the,
+                            of,
+                            value.clone(),
+                            Term::blank(),
+                            Some(Cardinality::Many),
+                        )
+                        .with_layer(layer)
+                        .with_deduced(Term::from(false)),
+                    ))));
+                    lowered.is = Pattern::Term(value);
+                    lowered.optional = true;
+                }
+                Pattern::Term(_) => {}
+                pattern => {
+                    let shape = Shape::numbered(Arc::new(pattern.clone()), || {
+                        *number += 1;
+                        *number
+                    });
+                    premises.push(Premise::from(Constraint::Equality(Equality::between(
+                        shape.whole.clone(),
+                        pattern.clone(),
+                    ))));
+                    lowered.is = Pattern::Term(shape.whole);
+                }
+            }
+            lowered
+        };
+        let retract = self
+            .retract
+            .iter()
+            .map(|write| lower(Polarity::Retract, write))
+            .collect();
+        let assert = self
+            .assert
+            .iter()
+            .map(|write| lower(Polarity::Assert, write))
+            .collect();
+        Some((Writes { assert, retract }, premises))
     }
 
     /// The writes with their descriptions dropped.
@@ -340,8 +496,8 @@ impl Writes {
         if kind == RuleKind::Deductive && !self.retract.is_empty() {
             return Err(TypeError::RetractInDeduction);
         }
-        for (_, write) in self.iter() {
-            write.check()?;
+        for (polarity, write) in self.iter() {
+            write.check(polarity)?;
         }
         Ok(())
     }
@@ -561,7 +717,7 @@ fn untyped(term: &Term<Any>) -> Option<&str> {
 /// as it was.
 fn as_fields(writes: &[Write]) -> bool {
     writes.iter().enumerate().all(|(at, write)| {
-        let Some(name) = untyped(&write.is) else {
+        let Some(name) = write.is.as_term().and_then(untyped) else {
             return false;
         };
         untyped(&write.of) == Some("this")
@@ -622,7 +778,7 @@ impl<'de> Visitor<'de> for ReadVisitor {
             writes.push(Write {
                 attribute: field.descriptor().clone(),
                 of: Term::var("this"),
-                is: Term::var(name),
+                is: Pattern::Term(Term::var(name)),
                 key,
                 optional: field.is_optional(),
             });

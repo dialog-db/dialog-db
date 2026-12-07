@@ -15,7 +15,7 @@ use crate::negation::Negation;
 use crate::pattern;
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
-use crate::proposition::Proposition;
+use crate::proposition::{Proposition, shaped};
 use crate::rule::types::TypeEnv;
 use crate::selection::{self, Match};
 use crate::term::Term;
@@ -90,6 +90,14 @@ impl PremiseQuery {
         select: impl IntoIterator<Item = impl Into<String>>,
     ) -> Result<Self, TypeError> {
         let select: Vec<String> = select.into_iter().map(Into::into).collect();
+        if let Some(premise) = shaped::negated(&premises) {
+            return Err(TypeError::TypeInference {
+                reason: format!(
+                    "{premise} is negated: a read or a formula holding a pattern, or a read by \
+                     key, is more than one premise, and a negation is of one"
+                ),
+            });
+        }
         // Inferred over the premises as the planner lowers them, which is
         // what planning without types infers over, so the plan is the one
         // it would make.
