@@ -145,6 +145,12 @@ What this changes for you:
 - A typed member of a record a rule reads, `{:done (boolean ?done)}`,
   passes over a record whose member is of another type; the type was
   dropped and it matched.
+- A record in a fact pattern is open by default: `{:title ?t}` takes a
+  stored record holding more than `:title`, `{:title ?t ... _}` means
+  the same, and `{:title ?t ... ?rest}` binds the rest. A record `==`
+  compares with, one a rule builds, writes or gives `entity/from` is
+  closed, and a write of `... _` is refused as `Error::Refused`. A
+  stored rule shows an open record back with `... _`.
 - A retraction of a variable no premise binds, `:retract #{(?item
   :grocery/done ?gone)}`, is refused as `Error::Refused`, naming `_`; it
   retracted whatever the cell holds, as `_` now does.

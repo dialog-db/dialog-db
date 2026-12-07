@@ -9,9 +9,9 @@
 //! variables (the comparison pairs each variable written with one shown,
 //! one for one), a variable a premise names once, which binds nothing
 //! and is stored as `_`, and the order of what has none (the members of
-//! a set, the entries of a record). One known exception is normalised,
-//! pending a decision: a record a fact reads is open whether `... _` is
-//! written or not ([`open_reads`]).
+//! a set, the entries of a record). One normalisation is applied, by the
+//! maintainer's decision of 2026-12-07: a record a fact reads is open
+//! whether `... _` is written or not ([`open_reads`]).
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -295,13 +295,14 @@ fn blanked(form: &Syntax, once: &[String]) -> Syntax {
     }
 }
 
-/// THE ONE KNOWN EXCEPTION, pending a decision: a record a fact reads,
-/// in a premise's `:is`, is stored open, taking members it does not
-/// name, whether the author wrote `... _` or not. Whether a record with
-/// no `...` is closed instead is the maintainer's to decide; until then
-/// `definition` is compared with `... _` added to every such record, and
-/// to nothing else (a record built, in a write, `entity/from` or a
-/// constraint, is compared as written).
+/// The one normalisation of what was written, "open, marker written or
+/// not": a record a fact reads, in a premise's `:is`, is open, taking
+/// members it does not name, whether the author wrote `... _` or not.
+/// The maintainer decided so on 2026-12-07: a record in a fact pattern is
+/// open by default and needs no marker. So `definition` is compared with
+/// `... _` added to every such record that has no `...`, and to nothing
+/// else (a record built, in a write, `entity/from` or `==`, is closed and
+/// compared as written).
 fn open_reads(definition: &Definition) -> Definition {
     fn opened(value: &Syntax) -> Syntax {
         match value {
@@ -543,6 +544,30 @@ fn it_refuses_a_retraction_of_a_variable_no_premise_binds() -> Result<()> {
     assert!(
         matches!(&refused, Err(dialog_notation::Error::Refused(message))
             if message.contains("?gone") && message.contains("write `_`")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A write builds the record it writes, so it has no member to leave
+/// open: a write of `{:title ?title ... _}` is refused. Only a record a
+/// fact reads is open.
+#[dialog_common::test]
+fn it_refuses_a_write_of_an_open_record() -> Result<()> {
+    let form = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item
+                                                    :is {:title ?title}})}
+                          :assert #{(:memory claim/many {:the :demo.grocery/copy :of ?item
+                                                         :is {:title ?title ... _}})}})"#;
+    let trees = phase::read(form)?;
+    let [tree] = trees.as_slice() else {
+        bail!("{form} is one form");
+    };
+    let definition = Definition::read(tree).map_err(|(_, error)| error)?;
+    let refused = phase::compile(&definition);
+    assert!(
+        matches!(&refused, Err(dialog_notation::Error::Refused(message))
+            if message.contains("demo.grocery/copy")
+                && message.contains("a pattern with no blank, which a write builds")),
         "{refused:?}"
     );
     Ok(())

@@ -570,13 +570,22 @@ fn term(json: &Json) -> Result<Syntax, Error> {
     leaf(&term)
 }
 
+/// Whether a record a fact reads, open whether `... _` was written or
+/// not, shows back with `... _`. A record in a fact pattern is open by
+/// default (the maintainer's decision of 2026-12-07), so the marker says
+/// nothing the default does not; it is printed for now, and this is the
+/// one place to turn it off when it becomes a display preference. A rest
+/// a variable takes, `... ?rest`, is always shown.
+pub const SHOW_OPEN_MARKER: bool = true;
+
 /// The primitive record or list a pattern of the engine is: a map its
-/// entries, `{:item ?item ... _}` where it takes what it does not name,
-/// a list its items.
+/// entries, `{:item ?item ... _}` where it takes what it does not name
+/// ([`SHOW_OPEN_MARKER`]), a list its items.
 fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
     use dialog_query::Pattern;
     let rest = |term: Option<&Term<Any>>| -> Result<Vec<Syntax>, Error> {
         Ok(match term {
+            Some(Term::Variable { name: None, .. }) if !SHOW_OPEN_MARKER => Vec::new(),
             Some(term) => vec![Syntax::Reference(crate::pattern::REST.into()), leaf(term)?],
             None => Vec::new(),
         })

@@ -2686,8 +2686,9 @@ impl Scope {
                 term
             }
             // A record read takes the members it names, and any more,
-            // `... _` written or not. Whether a record with no `...` is
-            // closed is pending a decision; until then it is open.
+            // `... _` written or not: a record in a fact pattern is open
+            // by default. A record built (`==`, a write, `entity/from`)
+            // is closed.
             (Term::Struct(form), _) => {
                 let pattern = shape(form, true, &mut |name| match name {
                     Some(name) => Variable::var(self.name(name)),
