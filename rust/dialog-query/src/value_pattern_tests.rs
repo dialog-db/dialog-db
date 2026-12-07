@@ -325,3 +325,59 @@ async fn a_read_reads_a_collections_entries_by_key() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// A member of a record pattern that is typed, a variable or a blank,
+/// takes only a value of its type: a record whose member is of another
+/// type is passed over, as a read whose value is so typed passes over a
+/// claim of another type.
+#[dialog_common::test]
+async fn a_typed_member_of_a_record_pattern_takes_only_its_type() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let milk = Entity::new()?;
+    let eggs = Entity::new()?;
+    let entry = |title: &str, done: Value| {
+        record_of(&[("title", Value::String(title.into())), ("done", done)])
+    };
+    assert_claims(
+        &branch,
+        &operator,
+        vec![
+            (
+                "app/item",
+                milk.clone(),
+                entry("milk", Value::Boolean(false)),
+            ),
+            (
+                "app/item",
+                eggs.clone(),
+                entry("eggs", Value::String("yes".into())),
+            ),
+        ],
+    )
+    .await?;
+    let done = |done: Term<bool>| -> anyhow::Result<Json> {
+        Ok(json!({
+            "deduce": [{ "attribute": { "the": "app/title" }, "of": var("x"), "is": var("t") }],
+            "when": [{
+                "assert": { "the": { "symbol:": "app/item" }, "cardinality": "many" },
+                "where": {
+                    "of": var("x"),
+                    "is": { "match": { "map": [
+                        [text("title"), var("t")],
+                        [text("done"), serde_json::to_value(Term::<Any>::from(done))?]
+                    ] } }
+                }
+            }]
+        }))
+    };
+    for typed in [Term::<bool>::var("d"), Term::<bool>::blank()] {
+        assert_eq!(
+            concluded(&branch, &operator, done(typed.clone())?, "app/title").await?,
+            vec![(milk.clone(), Value::String("milk".into()))],
+            "{typed:?}"
+        );
+    }
+    Ok(())
+}

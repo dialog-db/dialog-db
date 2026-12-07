@@ -105,6 +105,14 @@ What this changes for you:
 - `DeductiveRule::definition` and `InductiveRule::descriptor` show the
   premises and writes as written; `writes()` answers the writes the
   rule makes, each value a term.
+- A typed blank in a pattern, `{"done": {"?": {"type": …boolean…}}}`,
+  takes only a value of its type, as a typed variable does; it took
+  any. A body variable used once is stored as a blank of its type, so
+  this is the check a typed member used once makes.
+- A retraction of a blank in a layer a variable names reads the cell in
+  that layer; it read every layer.
+- An inductive rule reading a collection by a text key is woken by a
+  write of that entry; it was woken by a write of any entry.
 
 Why: the notation's primitive forms put a record where a value stands,
 retract a cell by `_` and read a collection's entry by its key, and a

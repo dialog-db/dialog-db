@@ -218,6 +218,7 @@ pub fn direct_reach(proposition: &Proposition) -> Option<Reach> {
         Proposition::OptionalAttribute(query) => query.query().the(),
         Proposition::Shaped(shaped) => match shaped.reads()? {
             Reads::Relation(the) => the,
+            Reads::Entry(entry) => return Some(Reach::Relation(entry)),
             Reads::Collection(the) => return Some(Reach::of(the)),
         },
         _ => return None,
@@ -543,6 +544,39 @@ mod tests {
             names(on_entities(&rule)),
             ["on:thing/blocked", "on:thing/color", "on:thing/size"]
         );
+    }
+
+    /// An inductive rule reading a keyed collection is filed under the
+    /// one entry a text key names, and under the collection's half where
+    /// a variable key reads every entry: a write of another entry does
+    /// not wake a rule that reads one.
+    #[dialog_common::test]
+    fn it_files_a_read_by_a_text_key_under_the_entry_it_names() -> anyhow::Result<()> {
+        use crate::rule::InduceDescriptor;
+        let filed = |key: serde_json::Value| -> anyhow::Result<Vec<String>> {
+            let descriptor: InduceDescriptor = serde_json::from_value(serde_json::json!({
+                "when": [{
+                    "assert": { "the": { "domain": "app.list", "keyed": "dictionary" },
+                                "cardinality": "many" },
+                    "where": { "of": { "?": { "name": "list" } },
+                               "is": { "?": { "name": "item" } }, "key": key }
+                }],
+                "induce": { "assert": [{
+                    "attribute": { "the": "app/first", "cardinality": "many" },
+                    "of": { "?": { "name": "list" } }, "is": { "?": { "name": "item" } }
+                }] }
+            }))?;
+            Ok(names(on_entities(&descriptor.compile()?)))
+        };
+        assert_eq!(
+            filed(serde_json::json!({ "text:": "milk" }))?,
+            ["on:app.list/milk"]
+        );
+        assert_eq!(
+            filed(serde_json::json!({ "?": { "name": "k" } }))?,
+            ["on:app.list/_symbol"]
+        );
+        Ok(())
     }
 
     /// A deductive rule records every relation a premise reads directly
