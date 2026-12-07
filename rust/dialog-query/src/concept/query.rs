@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::future;
+use std::iter;
 use std::mem;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1187,6 +1188,13 @@ impl ConceptQuery {
             // its scan. `None` for a read asking none of them, which
             // narrows and binds nothing more than it did before layers.
             let reads = Reads::of(&app);
+            let asks_layer = reads.as_ref().is_some_and(|reads| reads.layer.is_some());
+            let relation_name = || {
+                app.predicate
+                    .attribute_field()
+                    .map(|(_, field)| field.the().to_string())
+                    .unwrap_or_default()
+            };
             // Which conjunction of the plan reads the stored claims; each
             // other is an installed head's, whose write may spell a layer.
             let stored_first = rules.plans_implicit();
@@ -1272,7 +1280,7 @@ impl ConceptQuery {
                                     .and_then(|name| row.standing_of(name))
                                     .or_else(|| row.standing());
                                 let spelled = spelled_layer(recall.layer.as_deref(), row);
-                                let layer = deduced_layer(spelled, standing.as_ref());
+                                let layer = candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?;
                                 lie_in(&mut standing, layer);
                                 candidates.push(Candidate {
                                     entity: encode_value_owned(&this),
@@ -1324,7 +1332,7 @@ impl ConceptQuery {
                                     }
                                     Some(_) => {
                                         let spelled = spelled_layer(write_layer, &row);
-                                        let layer = deduced_layer(spelled, standing.as_ref());
+                                        let layer = candidate_layer(spelled, row.cited_layers(), asks_layer, &relation_name)?;
                                         lie_in(&mut standing, layer);
                                         (standing, layer, true)
                                     }
@@ -1353,7 +1361,12 @@ impl ConceptQuery {
                     {
                         continue;
                     }
-                    let layer = deduced_layer(None, folded.standing.as_ref());
+                    let layer = candidate_layer(
+                        None,
+                        iter::once(folded.standing.as_ref().and_then(|standing| standing.layer)),
+                        asks_layer,
+                        &relation_name,
+                    )?;
                     candidates.push(Candidate {
                         entity: encode_value_owned(this),
                         this: this.clone(),
@@ -1991,20 +2004,68 @@ pub(crate) const CAUSE: &str = "~cause";
 const ASKED: char = '~';
 
 /// The layer a deduced fact lies in: the layer its write spells, and
-/// when the write spells none, the layer of the newest fact it was
-/// deduced from, the fact its standing is; the primary when it cites
-/// none. `None` is the primary.
+/// when the write spells none, the topmost layer among every fact it
+/// cites (`cited`, one entry per fact); the primary when it cites none
+/// outside it. `None` is the primary.
 ///
-/// The second half is the supervising session's proposal, not yet the
-/// maintainer's decision: it is this function alone.
+/// A deduction holds only where every fact it cites is visible, so it
+/// lies in the layer nearest the reader among them, whichever fact is
+/// newer and whichever its value is drawn from. The primary lies beneath
+/// every other layer of a stack: a branch read sees the primary alone,
+/// and a read through the stack sees it beside its layers. Two other
+/// layers (two session layers, a session layer and a channel, a durable
+/// layer and either) have no order between them, and a deduction citing
+/// both lies in neither: `Err` names the two. A premise under `unless`
+/// and a formula cite no fact; a premise that is itself deduced cites
+/// the facts it was deduced from, and the layer inferred for it.
+///
+/// This is the supervising session's decision, recorded for the
+/// maintainer: it is this function alone.
 ///
 /// A fact read with no layer named cites standings carrying none, and
 /// its deduction is given none without consulting the table of layers.
 #[inline]
-pub(crate) fn deduced_layer(spelled: Option<Entity>, cited: Option<&Standing>) -> Option<LayerId> {
-    match spelled {
-        Some(layer) => primary_as_none(Some(LayerId::of(&layer))),
-        None => primary_as_none(cited.and_then(|standing| standing.layer)),
+pub(crate) fn deduced_layer(
+    spelled: Option<Entity>,
+    cited: impl IntoIterator<Item = Option<LayerId>>,
+) -> Result<Option<LayerId>, (LayerId, LayerId)> {
+    if let Some(layer) = spelled {
+        return Ok(primary_as_none(Some(LayerId::of(&layer))));
+    }
+    let mut topmost: Option<LayerId> = None;
+    for layer in cited {
+        let Some(layer) = primary_as_none(layer) else {
+            continue;
+        };
+        match topmost {
+            None => topmost = Some(layer),
+            Some(known) if known == layer => {}
+            Some(known) => return Err((known, layer)),
+        }
+    }
+    Ok(topmost)
+}
+
+/// [`deduced_layer`] for a candidate of a read: a deduction citing two
+/// layers with no order between them is refused when the read binds or
+/// narrows the layer (`asks_layer`), which no layer would answer
+/// truthfully, and otherwise lies in the first of them, which nothing
+/// reads.
+#[inline]
+fn candidate_layer(
+    spelled: Option<Entity>,
+    cited: impl IntoIterator<Item = Option<LayerId>>,
+    asks_layer: bool,
+    relation: &dyn Fn() -> String,
+) -> Result<Option<LayerId>, EvaluationError> {
+    match deduced_layer(spelled, cited) {
+        Ok(layer) => Ok(layer),
+        Err((first, _)) if !asks_layer => Ok(Some(first)),
+        Err((first, second)) => Err(EvaluationError::UnorderedLayers {
+            relation: relation(),
+            first: first.entity().to_string(),
+            second: second.entity().to_string(),
+        }),
     }
 }
 

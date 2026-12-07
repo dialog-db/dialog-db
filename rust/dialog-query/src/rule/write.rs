@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::{self, SerializeMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -60,7 +60,7 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::{DeductiveRule, InductiveRule, RuleKind};
 use crate::term::Term;
-use crate::types::Any;
+use crate::types::{Any, Typed};
 
 /// What a write does with its fact when an inductive rule fires: assert
 /// it into the next state, or retract it from it. A deductive rule's
@@ -75,7 +75,10 @@ pub enum Polarity {
 }
 
 /// One fact a rule writes: a fact pattern over the body's variables.
+/// Read strictly: a key it does not know is refused, named, from JSON as
+/// from a stored body.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Write {
     /// The attribute written: its relation, type, cardinality, and the
     /// layer the fact lands in (`in:`), a constant or a body variable.
@@ -99,6 +102,27 @@ pub struct Write {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// Whether two terms are one: one variable by its name, or one constant.
+fn same_term<T: Typed>(term: &Term<T>, other: &Term<T>) -> bool
+where
+    Term<T>: PartialEq,
+{
+    match (term.name(), other.name()) {
+        (Some(name), Some(other)) => name == other,
+        (None, None) => !term.is_blank() && term == other,
+        _ => false,
+    }
+}
+
+/// Whether two values a write holds are one: one term, or one pattern
+/// whose every term is one.
+fn same_value(value: &Pattern, other: &Pattern) -> bool {
+    match (value, other) {
+        (Pattern::Term(term), Pattern::Term(other)) => same_term(term, other),
+        (value, other) => !value.has_blank() && value == other,
+    }
 }
 
 impl Write {
@@ -499,6 +523,45 @@ impl Writes {
         for (polarity, write) in self.iter() {
             write.check(polarity)?;
         }
+        self.check_cells()
+    }
+
+    /// Refuse two assertions of one cell of cardinality one holding
+    /// values that are not one term: one match would write two values
+    /// where the cell holds one, and which stood would be decided by
+    /// neither the author nor the data. The cell is one only where that
+    /// is certain: one relation, one entity term, one key term and one
+    /// layer term (or none). Two entity variables may bind two entities,
+    /// so writes about them are accepted.
+    fn check_cells(&self) -> Result<(), TypeError> {
+        for (at, write) in self.assert.iter().enumerate() {
+            if write.attribute.cardinality() != Cardinality::One {
+                continue;
+            }
+            for other in &self.assert[at + 1..] {
+                let one_cell = other.the() == write.the()
+                    && other.attribute.cardinality() == Cardinality::One
+                    && same_term(&other.of, &write.of)
+                    && match (&other.key, &write.key) {
+                        (None, None) => true,
+                        (Some(key), Some(other)) => same_term(key, other),
+                        _ => false,
+                    }
+                    && match (other.layer(), write.layer()) {
+                        (None, None) => true,
+                        (Some(layer), Some(other)) => same_term(layer, other),
+                        _ => false,
+                    };
+                if one_cell && !same_value(&other.is, &write.is) {
+                    return Err(TypeError::ConflictingWrites {
+                        the: write.the().to_string(),
+                        of: write.of.to_string(),
+                        is: write.is.to_string(),
+                        other: other.is.to_string(),
+                    });
+                }
+            }
+        }
         Ok(())
     }
 
@@ -742,11 +805,23 @@ struct Read(Vec<Write>);
 
 impl<'de> Deserialize<'de> for Read {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(ReadVisitor)
+        deserializer.deserialize_any(ReadVisitor { deduce: false })
     }
 }
 
-struct ReadVisitor;
+/// [`Read`] of the writes under `deduce` (`deduce: true`) or under an
+/// induction's `assert` or `retract`.
+struct ReadVisitor {
+    deduce: bool,
+}
+
+impl<'de> DeserializeSeed<'de> for ReadVisitor {
+    type Value = Read;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Read, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
 
 impl<'de> Visitor<'de> for ReadVisitor {
     type Value = Read;
@@ -765,7 +840,27 @@ impl<'de> Visitor<'de> for ReadVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Read, A::Error> {
         let mut writes = Vec::with_capacity(map.size_hint().unwrap_or(0));
-        while let Some((name, field)) = map.next_entry::<String, ConceptFieldDescriptor>()? {
+        // A field named `assert` or `retract` holding a list is a head
+        // spelled as an induction's, which is no field: refused, by what
+        // it says, once the whole map is seen.
+        let mut listed: Option<&'static str> = None;
+        while let Some(name) = map.next_key::<String>()? {
+            let field = match name.as_str() {
+                "assert" | "retract" => match map.next_value_seed(FieldOrList)? {
+                    Some(field) => field,
+                    None => {
+                        if listed != Some("retract") {
+                            listed = Some(if name == "retract" {
+                                "retract"
+                            } else {
+                                "assert"
+                            });
+                        }
+                        continue;
+                    }
+                },
+                _ => map.next_value::<ConceptFieldDescriptor>()?,
+            };
             // A write is made as its attribute says: how a concept reads
             // an attribute is no part of it.
             if field.pick().is_some() || field.conforms().is_some() {
@@ -782,6 +877,25 @@ impl<'de> Visitor<'de> for ReadVisitor {
                 key,
                 optional: field.is_optional(),
             });
+        }
+        match listed {
+            Some("retract") if self.deduce => {
+                return Err(<A::Error as de::Error>::custom(
+                    TypeError::RetractInDeduction,
+                ));
+            }
+            Some(head) if self.deduce => {
+                return Err(<A::Error as de::Error>::custom(format!(
+                    "a deduction lists its writes under `deduce`, which holds no `{head}`"
+                )));
+            }
+            Some(head) => {
+                return Err(<A::Error as de::Error>::custom(format!(
+                    "the writes of an induction are listed under `assert` and `retract`, \
+                     and a `{head}` within them holds a list, which no field is"
+                )));
+            }
+            None => {}
         }
         if !as_fields(&writes) {
             return Err(<A::Error as de::Error>::custom(
@@ -818,15 +932,124 @@ struct InduceHeadOut<'a> {
     retract: Spelled<'a>,
 }
 
-#[derive(Deserialize)]
+/// The value of a field named `assert` or `retract` in a map of writes:
+/// the field it is (`Some`), or `None` when it holds a list of writes,
+/// which no field does.
+struct FieldOrList;
+
+impl<'de> DeserializeSeed<'de> for FieldOrList {
+    type Value = Option<ConceptFieldDescriptor>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for FieldOrList {
+    type Value = Option<ConceptFieldDescriptor>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a concept's field")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        ConceptFieldDescriptor::deserialize(de::value::MapAccessDeserializer::new(map)).map(Some)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+}
+
+/// A deduction as it is read: `deduce`, `when` and `unless`, and no
+/// other key. A `retract` beside them is refused as
+/// [`TypeError::RetractInDeduction`], from JSON as from a stored body,
+/// and any other key as unknown, named.
 struct DeduceIn {
     deduce: Read,
     when: Vec<Proposition>,
-    #[serde(default)]
     unless: Vec<Proposition>,
 }
 
+/// The keys of a deduction.
+const DEDUCE_KEYS: &[&str] = &["deduce", "when", "unless"];
+
+enum DeduceKey {
+    Deduce,
+    When,
+    Unless,
+}
+
+impl<'de> Deserialize<'de> for DeduceKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+        impl Visitor<'_> for KeyVisitor {
+            type Value = DeduceKey;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a key of a deduction")
+            }
+
+            fn visit_str<E: de::Error>(self, key: &str) -> Result<DeduceKey, E> {
+                match key {
+                    "deduce" => Ok(DeduceKey::Deduce),
+                    "when" => Ok(DeduceKey::When),
+                    "unless" => Ok(DeduceKey::Unless),
+                    "retract" => Err(E::custom(TypeError::RetractInDeduction)),
+                    other => Err(E::unknown_field(other, DEDUCE_KEYS)),
+                }
+            }
+        }
+        deserializer.deserialize_identifier(KeyVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for DeduceIn {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct InVisitor;
+        impl<'de> Visitor<'de> for InVisitor {
+            type Value = DeduceIn;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a deduction")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<DeduceIn, A::Error> {
+                let mut deduce = None;
+                let mut when = None;
+                let mut unless = None;
+                while let Some(key) = map.next_key::<DeduceKey>()? {
+                    match key {
+                        DeduceKey::Deduce if deduce.is_some() => {
+                            return Err(de::Error::duplicate_field("deduce"));
+                        }
+                        DeduceKey::Deduce => {
+                            deduce = Some(map.next_value_seed(ReadVisitor { deduce: true })?);
+                        }
+                        DeduceKey::When if when.is_some() => {
+                            return Err(de::Error::duplicate_field("when"));
+                        }
+                        DeduceKey::When => when = Some(map.next_value()?),
+                        DeduceKey::Unless if unless.is_some() => {
+                            return Err(de::Error::duplicate_field("unless"));
+                        }
+                        DeduceKey::Unless => unless = Some(map.next_value()?),
+                    }
+                }
+                Ok(DeduceIn {
+                    deduce: deduce.ok_or_else(|| de::Error::missing_field("deduce"))?,
+                    when: when.ok_or_else(|| de::Error::missing_field("when"))?,
+                    unless: unless.unwrap_or_default(),
+                })
+            }
+        }
+        deserializer.deserialize_struct("DeduceIn", DEDUCE_KEYS, InVisitor)
+    }
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InduceIn {
     induce: InduceHeadIn,
     when: Vec<Proposition>,
@@ -835,6 +1058,7 @@ struct InduceIn {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InduceHeadIn {
     #[serde(default)]
     assert: Read,
