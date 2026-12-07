@@ -49,8 +49,9 @@ thiserror = { workspace = true }
 # The integration tests look into the driver and the maintainer.
 dialog-notation = { path = ".", features = ["inspect"] }
 # A `ui` view is read only under its renderer's policy: the tests check
-# and draw views under the HTML renderer's.
-dialog-html = { path = "../dialog-html" }
+# and draw views under the HTML renderer's, and draw markup on its wire
+# host to take the event a page would send back.
+dialog-html = { path = "../dialog-html", features = ["wire"] }
 # The tests run documents against a real branch, which only the
 # repository's helpers build.
 dialog-common = { workspace = true, features = ["helpers"] }

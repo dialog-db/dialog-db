@@ -65,6 +65,7 @@ use dialog_notation::view::text as shown_as;
 use dialog_notation::view::{Attribute, Element, Input, Node, Piece};
 
 mod event;
+pub mod markup;
 pub mod policy;
 pub use event::{Binding, Command, Datum, Field, Fired, Property, Read, Refused};
 pub use policy::{Html, policies};
@@ -240,7 +241,7 @@ fn shown(holes: &Holes, field: &str) -> String {
 
 /// Whether an attribute reads a boolean as its text, `true` or `false`,
 /// rather than by being there: ARIA's states and a page's data.
-fn textual(name: &str) -> bool {
+pub(crate) fn textual(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.starts_with("aria-") || name.starts_with("data-")
 }

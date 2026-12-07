@@ -300,6 +300,136 @@ async fn it_reads_the_row_view_and_toggles_an_item_through_its_handler() -> Resu
     Ok(())
 }
 
+/// The row of item:1 drawn by `dialog-html` on its wire host: the ops a
+/// page is sent, and the id of the one event bound, the checkbox's
+/// `change`.
+fn drawn(
+    row: &str,
+) -> Result<(
+    dialog_html::markup::Markup<dialog_html::wire::WireHost>,
+    Vec<dialog_html::wire::WireOp>,
+)> {
+    let mut drawn = dialog_html::markup::Markup::new(dialog_html::wire::WireHost::new());
+    drawn.draw(&markup(row))?;
+    let ops = drawn.host_mut().take();
+    Ok((drawn, ops))
+}
+
+/// The grocery row end to end through `dialog-html`, with no browser:
+/// the row view read on a branch, its markup drawn on the wire host, the
+/// checkbox's handler crossing to the page as a binding of `change` with
+/// an id and nothing of the command, the event the page sends back for
+/// it, `Fired` of that id, turned by the mount into the handler's fact,
+/// sent by `phase::handler::send`, and the item read toggled. A handler
+/// changed after the rule built it, its payload naming another item, is
+/// drawn and fired the same way and refused as `Error::Forged` where it
+/// is sent, and nothing is written.
+#[dialog_common::test]
+async fn it_toggles_an_item_through_the_event_dialog_html_posts_for_its_row() -> Result<()> {
+    use dialog_html::wire::WireOp;
+    use dialog_html::{Binding, Fired, HtmlNode};
+
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(GROCERY).await?;
+    notebook
+        .submit(
+            r#"(item:1 :grocery/name "milk" :grocery/done false)
+               (item:2 :grocery/name "eggs" :grocery/done true)"#,
+        )
+        .await?;
+    let milk = row(&mut notebook, "item:1").await?;
+    let (page, ops) = drawn(&milk)?;
+    let change = Binding {
+        kind: "change".into(),
+        binding: 0,
+        reads: Vec::new(),
+        prevent_default: false,
+        stop_propagation: false,
+    };
+    assert_eq!(
+        ops,
+        [
+            WireOp::Begin { version: 3 },
+            WireOp::Create {
+                id: 0,
+                node: HtmlNode::Element {
+                    tag: "li".into(),
+                    attributes: Vec::new(),
+                    events: Vec::new(),
+                },
+            },
+            WireOp::Create {
+                id: 1,
+                node: HtmlNode::Element {
+                    tag: "input".into(),
+                    attributes: vec![
+                        ("checked".into(), None),
+                        ("type".into(), Some("checkbox".into())),
+                    ],
+                    events: vec![change],
+                },
+            },
+            WireOp::Place {
+                id: 1,
+                parent: Some(0),
+                before: None,
+            },
+            WireOp::Create {
+                id: 2,
+                node: HtmlNode::Text("milk".into()),
+            },
+            WireOp::Place {
+                id: 2,
+                parent: Some(0),
+                before: None,
+            },
+            WireOp::Place {
+                id: 0,
+                parent: None,
+                before: None,
+            },
+        ]
+    );
+    // The page sends back the id and what it read, nothing.
+    let handler = page.fired(&Fired {
+        binding: 0,
+        data: Vec::new(),
+    })?;
+    let send = phase::handler::send(&handler)?;
+    let (_, said) = notebook.submit(&send.form().to_string()).await?;
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(
+        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+        [
+            "(demo.grocery item:1 done: true)",
+            "(demo.grocery item:2 done: true)"
+        ]
+    );
+
+    // The row's handler changed after the rule built it: its payload names
+    // item:2 under item:1's invocation.
+    let forged = milk.replace(":is {:item item:1}", ":is {:item item:2}");
+    assert_ne!(forged, milk);
+    let (page, _) = drawn(&forged)?;
+    let handler = page.fired(&Fired {
+        binding: 0,
+        data: Vec::new(),
+    })?;
+    let refused = phase::handler::send(&handler);
+    assert!(
+        matches!(&refused, Err(Error::Forged(fact)) if fact.contains("item:2")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+        [
+            "(demo.grocery item:1 done: true)",
+            "(demo.grocery item:2 done: true)"
+        ]
+    );
+    Ok(())
+}
+
 /// A handler whose entity is not the one its payload derives, changed
 /// after the rule built it, is refused as forged where it is sent.
 #[dialog_common::test]

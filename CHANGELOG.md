@@ -14,6 +14,66 @@ says how to cut a release.
 
 ## Unreleased
 
+### A page repeats its markup once per row, and a handler drawn on a page is sent back by its id
+
+Pull request: the draft stacked on `feat/notation-views-2`. Every form
+of the haiku todo list is accepted and both its pages answer. In a
+page's markup, `(... X)` repeats `X` once for each row of the premises
+only `X` names, in the order they answer (a query's answers in the
+order of their values, so `:list/entry`'s by position), and is left out
+where there is none; an element that uses an optional variable with no
+value is left out. `:todo/card` answers a todo with a due date and one
+without, the member left out; a use of a query names fewer members than
+its record holds. The entity of an invocation is derived from
+`{:relation <attribute> :payload <value>}`. `dialog-html` draws markup
+built as one value (`markup::Markup`), a handler in it crossing to the
+page as a binding of its event, and gives the handler's fact back when
+the page sends the binding's id.
+
+What this changes for you:
+
+- Every invocation's entity is another: it was derived from
+  `{:the <attribute> <members…>}`, and is derived from
+  `{:relation <attribute> :payload <record>}`. A payload may name any
+  member, `:the`, `:is` and `:of` among them, which were refused.
+- A send whose payload is one variable bound to a record, and a send
+  with an `(option ?x)` member, were `Error::Unsupported`; each is sent,
+  the absent member left out of the payload.
+- A rule may read one field that may be missing on its own, `(?t
+  :todo/due (option ?due))`: it is Dialog-DB's optional attribute read.
+  It was refused as a concept read of no required field.
+- `(select (?t :todo/card {:title ?x}))` answered nothing where the
+  record held more members; it answers each row with the members asked.
+  A member asked `(option ?d)` binds where the record holds it.
+- A query whose row has a column that may be missing beside two
+  required ones was refused (`RequiredHeadFromOptional`), and with the
+  column marked optional dropped the row where it was absent; the row's
+  record holds the column as a member that may be missing.
+- `(... X)` in a page is collected over a query or reads; in a view, a
+  rule that derives, it is `Error::Unsupported` where it is compiled (a
+  fold Dialog-DB refuses there, `ReduceInOpenRule`). A view's element
+  using a variable with no value still makes no row: a stored list is
+  left with no value where an item is.
+- `(str "/todos/" ?todo)` in markup is the text of its parts.
+- New in `dialog-html`: `markup::Markup` (`draw`, `fired`).
+
+Why: a list page and a page reading the card were the parts of the
+todo list the notation refused, and the handler built into markup was
+not connected to the renderer that draws it
+(`design/relations/haiku/guide.md`, "Pages").
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A command is not kept (it is on the
+  control layer), so no invocation is stored; what a rule derives from
+  an invocation, a todo `({:todo ?task} entity/from ?todo)`, is another
+  entity than the same send derived before, so a send made again after
+  upgrading makes its todo anew, and a handler stored in a row's markup
+  by the earlier rule is refused as `Error::Forged` when sent until the
+  view's rule concludes the row again. A rule stored from a document
+  that sends keeps the derivation it was stored with until the document
+  is submitted again.
+
 ### A view is written in the agreed spelling, and a handler in markup is a send
 
 Pull request: the draft stacked on `feat/notation-commands`. `(view
