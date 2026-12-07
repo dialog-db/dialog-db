@@ -1870,6 +1870,24 @@ What this changes for you:
   with `Standing::within` and `Standing::layer()`, and
   `FactView::{in_layer, layer}`: a row of a layer other than the primary
   says which it came from.
+- A read of a relation no rule derives asks for no rules: it costs what
+  a read of its written facts costs, on a partial replica too. A branch
+  keeps the relations its rules derive beside its rule sets, gathered
+  once for the rule facts its layers hold, by one read of the `derives`
+  index, and again when they change. `Scope` requires a new command,
+  `dialog_query::source::DerivesRelation`, which an environment answers
+  from that set; `RuleRegistry::derives_relation` answers it for the
+  in-memory registry.
+- Learning that set has a cost on a cold replica: the first read of
+  any relation after a replica adopts a head (or its rule facts change)
+  also reads the `derives` index, and on a partial replica that can
+  fetch the index's leaf when no range the read walks holds it. Later
+  reads of the same head pay nothing more. A read of written facts
+  only (`deduced: false`) never asks about rules and never pays it.
+- A query of an attribute with a blank entity or value (`Term::blank()`)
+  on a relation a rule derives returns the deduced and written facts,
+  as it does with a named variable; it failed with `Unbound variable
+  "_"`.
 - From #968: an attribute premise naming its relation by a constant
   files its rule under the relation, so an inductive rule reading it
   fires on a write of it, and on it coming to hold by deduction;
