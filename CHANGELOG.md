@@ -89,7 +89,19 @@ What this changes for you:
   its entity: a test pins one to what it was.
 - A variable layer (`in: ?at`) is part of the identity as the variable
   the premise binds it to, labelled like any other, so which field reads
-  in which layer tells two rules apart.
+  in which layer tells two rules apart. A slot the premise leaves
+  unbound still joins the fields that read in it, and is part of the
+  identity as its place among the premise's slots: a premise reading
+  two fields in one unbound layer is not the one reading them in two.
+- What a premise's layer slot is called is part of neither the identity
+  nor the stored body: the canonical spelling names the slots `#n`
+  after the fields, so two spellings of one rule store one body.
+- A head field writing into a variable layer (`in: ?at`) writes into
+  the layer its body binds `at` to. Before, the body's `at` was renamed
+  or dropped when the rule compiled, so the head wrote into the primary
+  layer (or the selected one), and two rules writing into layers their
+  bodies bound from different fields had one identity. The head's layer
+  variable is now labelled with the body's.
 - An attribute premise's `in` was already part of its rule's identity;
   nothing changes for it.
 - An attribute's and a concept's identities do not change.
@@ -108,11 +120,22 @@ their body is stored under, or one replaces the other and neither fires.
   The upgrade retracts its rule facts from the previous entity and
   asserts it under its identity. Two or more bodies under one entity are
   each moved; where one of them is the rule reading in any layer, which
-  belongs there, it keeps its body and indexes. Stored bodies are not
-  rewritten: no format changes, and the bytes are the ones the earlier
-  release wrote. A rule that names no layer is left as it is.
+  belongs there, it keeps its body and indexes, and every body of a rule
+  that moves is withdrawn from it in the one run, however many there
+  are. No format changes. A rule reading or writing a constant layer is
+  stored in the bytes the earlier release wrote; one naming a variable
+  layer is stored in its new canonical spelling, its slots renamed. A
+  rule that names no layer is left as it is.
 - An earlier release reads what this one writes, but finds a layered
   rule under an entity it does not compute, so the rule is inert there.
+- A replica on the earlier release must not run `Branch::upgrade_rules`
+  once a replica on this release has written rules that name a layer.
+  The earlier release decodes those bodies, finds them under an entity
+  that is not the identity it computes, and moves each back under that
+  identity, the entity of the rule reading in any layer: two rules that
+  differ only in their layer are again two bodies under one entity, and
+  neither fires. Sync carries that state to replicas on this release,
+  where `Branch::upgrade_rules` has to run again to separate them.
 
 ### A leaf holding a key that does not parse is stored with its keys whole
 
