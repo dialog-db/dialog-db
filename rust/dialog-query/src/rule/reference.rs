@@ -28,8 +28,11 @@
 //! writing into another layer derives other facts. So a field that names a
 //! layer is keyed with it, under `in` beside its other options: a constant
 //! layer as the entity it is, and a variable layer (`in: ?at`) as the term
-//! the premise binds it to, a variable labelled like any other, or a blank
-//! where the premise binds none. A field that names no layer is keyed as
+//! the premise binds it to, a variable labelled like any other, or, where
+//! the premise binds none, by the slot's place among the premise's layer
+//! slots, so the fields that share an unbound slot, and so read in one
+//! layer, share a key. A head field's variable layer is the head's
+//! variable, labelled with the body's. A field that names no layer is keyed as
 //! it always was, so a rule naming none keeps its identity. An attribute
 //! premise writes its layer in its wire form, under `in`, and so always
 //! had it in its reference.
@@ -238,15 +241,12 @@ fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
         .map(|(name, _)| name)
         .collect();
     let mut named: BTreeSet<String> = BTreeSet::new();
-    for (_, field) in query.predicate.with().iter() {
-        if let Some(slot) = field.descriptor().layer().and_then(Term::name) {
-            named.insert(slot.to_string());
-        }
-    }
+    let slots = layer_slots(query);
+    named.extend(slots.iter().cloned());
     let mut bindings = Vec::new();
     for (name, field) in query.predicate.with().iter() {
         named.insert(name.to_string());
-        let layer = layer_reference(query, field)?;
+        let layer = layer_reference(query, field, &slots)?;
         let key_operand = The::key_operand(name);
         let binding = if collections.contains(name) {
             named.insert(key_operand.clone());
@@ -280,23 +280,58 @@ fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
     ]))
 }
 
+/// The variable layers (`in: ?at`) the fields of `query` read in, each
+/// once, in the order the fields first read in them, the fields taken in
+/// the order of their keys without their layers: an order no name sets.
+fn layer_slots(query: &ConceptQuery) -> Vec<String> {
+    let mut fields: Vec<(Reference, &str, &str)> = query
+        .predicate
+        .with()
+        .iter()
+        .filter_map(|(name, field)| {
+            let slot = field.descriptor().layer().and_then(Term::name)?;
+            Some((field_reference(field, None), name, slot))
+        })
+        .collect();
+    fields.sort_by(|a, b| (a.0.as_bytes(), a.1).cmp(&(b.0.as_bytes(), b.1)));
+    let mut slots: Vec<String> = Vec::new();
+    for (_, _, slot) in fields {
+        if !slots.iter().any(|known| known == slot) {
+            slots.push(slot.to_string());
+        }
+    }
+    slots
+}
+
 /// The layer `field` reads in, as a premise over it names it: a constant
-/// layer as the entity it is, a variable layer as the term the premise
-/// binds its slot to, or a blank where the premise binds none. `Some(None)`
-/// when the field names no layer; `None` when the layer has no wire form.
+/// layer as the entity it is, a variable layer as the variable the
+/// premise binds its slot to, or, where the premise binds it to none (no
+/// term, or a blank), as the slot's place among `slots`, the premise's
+/// layer slots. A slot the premise leaves unbound still joins the fields
+/// that read in it, so which fields share one is part of the rule, and
+/// what it is called is not. `Some(None)` when the field names no layer;
+/// `None` when the layer has no wire form.
 fn layer_reference(
     query: &ConceptQuery,
     field: &ConceptFieldDescriptor,
+    slots: &[String],
 ) -> Option<Option<Reference>> {
     let Some(layer) = field.descriptor().layer() else {
         return Some(None);
     };
-    let reference = match layer.name() {
-        Some(slot) => match binding_reference(query, slot)? {
-            Some(bound) => bound,
-            None => blank()?,
-        },
-        None => wire_reference(layer)?,
+    let Some(slot) = layer.name() else {
+        return Some(Some(wire_reference(layer)?));
+    };
+    let bound = match query.terms.get(slot) {
+        Some(term) if term.is_blank() => None,
+        _ => binding_reference(query, slot)?,
+    };
+    let reference = match bound {
+        Some(bound) => bound,
+        None => {
+            let place = slots.iter().position(|known| known == slot)?;
+            Type::LIST.list([field::IN, text(&place.to_string())])
+        }
     };
     Some(Some(reference))
 }
@@ -1098,10 +1133,148 @@ mod tests {
             variable_layers("a", "b", ["heard", "seen"]).this(),
             "each field read in the layer of the other"
         );
-        assert_ne!(
+        assert_eq!(
             rule.this(),
             variable_layers("b", "a", ["seen", "heard"]).this(),
-            "the slots swapped between the fields"
+            "the slots renamed: each field still reads in the layer of the \
+             variable its slot is bound to"
+        );
+        assert_eq!(
+            rule.encode(),
+            variable_layers("b", "a", ["seen", "heard"]).encode(),
+            "the slots renamed, one body"
+        );
+    }
+
+    /// A rule whose one premise reads `ping` in the layer slot `first`
+    /// and `pong` in the slot `second`, neither slot bound by the
+    /// premise.
+    fn unbound_layers(first: &str, second: &str) -> DeductiveRule {
+        compile(serde_json::json!({
+            "deduce": { "with": {
+                "seen": { "the": "log/seen", "as": "entity:" },
+                "heard": { "the": "log/heard", "as": "entity:" }
+            } },
+            "when": [{
+                "assert": { "with": {
+                    "ping": { "the": "cmd/ping", "as": "entity:", "in": { "?": { "name": first } } },
+                    "pong": { "the": "cmd/pong", "as": "entity:", "in": { "?": { "name": second } } }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "ping": { "?": { "name": "seen" } },
+                    "pong": { "?": { "name": "heard" } }
+                }
+            }]
+        }))
+    }
+
+    /// A layer slot the premise leaves unbound still joins the fields
+    /// that name it: `ping` and `pong` read in one layer when they share
+    /// a slot, in any two when they do not. So the two are two rules,
+    /// and what the shared slot is called is not part of either.
+    #[dialog_common::test]
+    fn it_tells_rules_apart_by_which_fields_share_an_unbound_layer() {
+        let shared = unbound_layers("a", "a");
+        assert_ne!(
+            shared.this(),
+            unbound_layers("a", "b").this(),
+            "one layer for both fields, or one each"
+        );
+        assert_eq!(
+            shared.this(),
+            unbound_layers("z", "z").this(),
+            "the shared slot renamed"
+        );
+        assert_eq!(
+            unbound_layers("a", "b").this(),
+            unbound_layers("b", "a").this(),
+            "two slots of their own, renamed"
+        );
+    }
+
+    /// What a premise's layer slot is called is not part of the rule's
+    /// stored body either, bound or not: every spelling of a rule stores
+    /// one body, so two of them installed are one rule, not two bodies
+    /// under its entity.
+    #[dialog_common::test]
+    fn it_stores_one_body_for_a_layer_slot_however_it_is_called() {
+        assert_eq!(
+            unbound_layers("a", "a").encode(),
+            unbound_layers("z", "z").encode(),
+            "one body for the shared slot however it is called"
+        );
+        assert_eq!(
+            variable_layers("a", "b", ["seen", "heard"]).encode(),
+            variable_layers("c", "d", ["seen", "heard"]).encode(),
+            "one body for bound slots however they are called"
+        );
+    }
+
+    /// A head whose `out` field writes into the layer `?at`, with `at`
+    /// bound by the premise reading `source`.
+    fn head_layer(source: &str) -> serde_json::Value {
+        serde_json::json!({
+            "deduce": { "with": {
+                "out": { "the": "probe/out", "as": "text:", "in": { "?": { "name": "at" } } }
+            } },
+            "when": [{
+                "assert": { "with": {
+                    "out": { "the": "probe.source/out", "as": "text:" },
+                    "at": { "the": source, "as": "entity:" }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "out": { "?": { "name": "out" } },
+                    "at": { "?": { "name": "at" } }
+                }
+            }]
+        })
+    }
+
+    /// Two heads writing into `?at`, `at` bound by different attributes,
+    /// are two rules.
+    #[dialog_common::test]
+    fn it_tells_apart_heads_writing_into_layers_bound_by_different_attributes() {
+        let first: Result<DeductiveRuleDescriptor, _> =
+            serde_json::from_value(head_layer("probe.source/first"));
+        let second: Result<DeductiveRuleDescriptor, _> =
+            serde_json::from_value(head_layer("probe.source/second"));
+        let (first, second) = (
+            first.expect("descriptor parses").compile(),
+            second.expect("descriptor parses").compile(),
+        );
+        match (first, second) {
+            (Ok(first), Ok(second)) => assert_ne!(first.this(), second.this()),
+            (first, second) => panic!("a head layer variable: {first:?} {second:?}"),
+        }
+        let swapped = |layer: &str, other: &str| {
+            compile(serde_json::json!({
+                "deduce": { "with": {
+                    "out": { "the": "probe/out", "as": "text:", "in": { "?": { "name": "at" } } }
+                } },
+                "when": [{
+                    "assert": { "with": {
+                        "out": { "the": "probe.source/out", "as": "text:" },
+                        "first": { "the": "probe.source/first", "as": "entity:" },
+                        "second": { "the": "probe.source/second", "as": "entity:" }
+                    } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "out": { "?": { "name": "out" } },
+                        "first": { "?": { "name": layer } },
+                        "second": { "?": { "name": other } }
+                    }
+                }]
+            }))
+        };
+        let rule = swapped("at", "elsewhere");
+        let decoded = DeductiveRule::decode(&rule.encode()).expect("its body decodes");
+        assert_eq!(decoded.this(), rule.this(), "the body round-trips");
+        assert_ne!(
+            rule.this(),
+            swapped("elsewhere", "at").this(),
+            "the layer written is the first's, or the second's"
         );
     }
 

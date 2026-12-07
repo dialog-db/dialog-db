@@ -240,10 +240,19 @@ pub(crate) fn canonicalize(
         });
     }
     for ((name, key), (_, field)) in fields.iter().zip(conclusion.with().iter()) {
-        let shape = encode(&("head", field))?;
+        // A variable layer the field writes into is one more place its
+        // variable occurs, held out of the shape as every variable is.
+        let layer = head_layer(field);
+        let shape = match layer {
+            Some(_) => encode(&("head", field.in_layer(Term::var(HOLE))))?,
+            None => encode(&("head", field))?,
+        };
         let mut terms = vec![("is".to_string(), Term::<Any>::var(name))];
         if let Some(key) = key {
             terms.push(("key".to_string(), Term::<Any>::var(key)));
+        }
+        if let Some(layer) = layer {
+            terms.push(("in".to_string(), Term::<Any>::var(layer)));
         }
         atoms.push(Atom {
             shape,
@@ -263,11 +272,20 @@ pub(crate) fn canonicalize(
     let (_, identity) = spell(&rule, &names)?;
 
     // The working spelling renames the locals the head does not bind,
-    // under a prefix none of the head's names could be mistaken for.
+    // under a prefix none of the head's names could be mistaken for. A
+    // head field's variable layer is read by its name as the head is
+    // written, so it is kept too.
+    let layers: Vec<String> = rule
+        .conclusion
+        .with()
+        .iter()
+        .filter_map(|(_, field)| head_layer(field).map(str::to_string))
+        .collect();
     let heads: BTreeSet<&String> = rule
         .fields
         .iter()
         .flat_map(|(name, key)| iter::once(name).chain(key.iter()))
+        .chain(layers.iter())
         .collect();
     let mut prefix = String::from(PREFIX);
     while heads.iter().any(|name| {
@@ -334,12 +352,13 @@ pub(crate) fn once_used(
         }
     }
     // The head and the reduce clause read a variable too, so one they
-    // name is not used once.
+    // name is not used once: a head field's variable layer included.
     let in_head = |name: &str| {
         conclusion.with().iter().any(|(field, descriptor)| {
             field == name
                 || (matches!(descriptor.the(), The::Collection { .. })
                     && The::is_key_operand(name, field))
+                || head_layer(descriptor) == Some(name)
         })
     };
     let in_reduce = |name: &str| reduce.iter().any(|(_, spec)| spec.of.name() == Some(name));
@@ -351,6 +370,12 @@ pub(crate) fn once_used(
         })
         .map(|(name, _)| name.clone())
         .collect()
+}
+
+/// The variable a head field writes into as its layer (`in: ?at`), which
+/// the body binds: a variable of the rule like any other.
+fn head_layer(field: &ConceptFieldDescriptor) -> Option<&str> {
+    field.descriptor().layer().and_then(Term::name)
 }
 
 /// The names a labeling assigns the variables: the spelling with the
@@ -607,7 +632,13 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
         .conclusion
         .with()
         .iter()
-        .map(|(name, field)| Ok((canonical_name(names, name)?.clone(), field.clone())))
+        .map(|(name, field)| {
+            let field = match head_layer(field) {
+                Some(layer) => field.in_layer(rename_term(&Term::var(layer), names)),
+                None => field.clone(),
+            };
+            Ok((canonical_name(names, name)?.clone(), field))
+        })
         .collect::<Result<_, TypeError>>()?;
     let conclusion = ConceptDescriptor::try_from(fields)?;
     let renamed = rename_premises(rule.premises, names)?;
@@ -665,22 +696,54 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
 /// the terms bound to them carried over, so two spellings that name a
 /// premise's fields differently read as one. Fields whose descriptors
 /// encode alike keep their given relative order.
+///
+/// A variable layer a field reads in (`in: ?at`) is a slot of the
+/// concept, named by the author as a field is, so it is re-keyed too:
+/// the slots named `#n`, `#n+1`, … after the `n` fields, in the order
+/// the fields first read in them. The fields are ordered with their
+/// variable layers held out, so what a slot is called orders nothing.
 fn unnamed(premise: &Premise) -> Result<Premise, TypeError> {
     let rekey = |query: &ConceptQuery| -> Result<ConceptQuery, TypeError> {
         let mut fields: Vec<(Vec<u8>, &str, &ConceptFieldDescriptor)> = query
             .predicate
             .with()
             .iter()
-            .map(|(name, field)| Ok((encode(field)?, name, field)))
+            .map(|(name, field)| {
+                let shape = match field.descriptor().layer() {
+                    Some(layer) if layer.name().is_some() => {
+                        encode(&field.in_layer(Term::var(HOLE)))?
+                    }
+                    _ => encode(field)?,
+                };
+                Ok((shape, name, field))
+            })
             .collect::<Result<_, TypeError>>()?;
         fields.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
         let mut renamed: Vec<(String, ConceptFieldDescriptor)> = Vec::with_capacity(fields.len());
         let mut moved: Rename = Rename::new();
-        for (index, (_, name, field)) in fields.iter().enumerate() {
+        for (index, (_, name, _)) in fields.iter().enumerate() {
             let key = format!("#{index}");
             moved.insert(name.to_string(), key.clone());
             moved.insert(The::key_operand(name), The::key_operand(&key));
-            renamed.push((key, (*field).clone()));
+        }
+        let mut slots = fields.len();
+        for (index, (_, _, field)) in fields.iter().enumerate() {
+            let field = match field.descriptor().layer().and_then(Term::name) {
+                Some(slot) => {
+                    let key = match moved.get(slot) {
+                        Some(key) => key.clone(),
+                        None => {
+                            let key = format!("#{slots}");
+                            slots += 1;
+                            moved.insert(slot.to_string(), key.clone());
+                            key
+                        }
+                    };
+                    field.in_layer(Term::var(key))
+                }
+                None => (*field).clone(),
+            };
+            renamed.push((format!("#{index}"), field));
         }
         let terms = query
             .terms
