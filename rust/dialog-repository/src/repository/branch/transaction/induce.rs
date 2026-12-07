@@ -1274,12 +1274,23 @@ async fn fire<'a>(
 /// that read an attribute directly, which a seed does not bind: a
 /// round touching one evaluates the rule in full. A direct read under
 /// `unless` is an `unless` premise like any other.
+///
+/// The premises are the rule's as written: a read of a keyed
+/// collection by key reaches the collection, where the premises it
+/// runs as read a relation a variable names, which reaches nothing; and
+/// a retraction of a whole cell reads the cell to retract it, which
+/// does not wake the rule.
 fn premise_reach(rule: &InductiveRule) -> PremiseReach {
     use dialog_query::Negation;
     use dialog_query::rule::statement::direct_reach;
 
+    let analysis = rule.analysis();
+    let premises = match &analysis.authored {
+        Some(authored) => &authored.premises,
+        None => &analysis.premises,
+    };
     let mut reach = PremiseReach::default();
-    for premise in &rule.analysis().premises {
+    for premise in premises {
         let (proposition, negated) = match premise {
             Premise::Assert(proposition) => (proposition, false),
             Premise::Unless(Negation(proposition)) => (proposition, true),
