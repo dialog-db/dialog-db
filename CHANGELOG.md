@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A view shows a list: its rows are a deduction folding them by position
 
-PR pending.
+[#992](https://github.com/dialog-db/dialog-db/pull/992).
 
 The primitive forms spell a folded write: `(?list :list/rows (list
 ?row by: ?position))` lists the rows in the order of the positions they
