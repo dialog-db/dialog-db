@@ -488,6 +488,9 @@ pub struct RuleCache {
     /// tell a read that asked for rules from one that asked for none.
     #[cfg(test)]
     assembled: AtomicUsize,
+    /// How many sets of derived relations were gathered and recorded.
+    #[cfg(test)]
+    gathered: AtomicUsize,
 }
 
 /// The committed trigger footprint at a branch head: every `on:`
@@ -868,6 +871,8 @@ impl RuleCache {
     /// rule facts `key` names, dropping the oldest key's past
     /// [`SPELLINGS`].
     pub(crate) fn record_derivations(&self, key: RuleKey, derivations: Derivations) {
+        #[cfg(test)]
+        self.gathered.fetch_add(1, Ordering::Relaxed);
         let mut inner = self.inner.write();
         inner.derivations.retain(|(at, _)| *at != key);
         if inner.derivations.len() == SPELLINGS {
@@ -916,6 +921,13 @@ impl RuleCache {
     #[cfg(test)]
     pub(crate) fn assembled(&self) -> usize {
         self.assembled.load(Ordering::Relaxed)
+    }
+
+    /// How many sets of derived relations
+    /// [`record_derivations`](Self::record_derivations) recorded.
+    #[cfg(test)]
+    pub(crate) fn gathered(&self) -> usize {
+        self.gathered.load(Ordering::Relaxed)
     }
 
     /// Record the rule set assembled for `descriptor` over layers holding

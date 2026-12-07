@@ -74,6 +74,16 @@ What this changes for you:
   `dialog_query::source::DerivesRelation`, which an environment answers
   from that set; `RuleRegistry::derives_relation` answers it for the
   in-memory registry.
+- Learning that set has a cost on a cold replica: the first read of
+  any relation after a replica adopts a head (or its rule facts change)
+  also reads the `derives` index, and on a partial replica that can
+  fetch the index's leaf when no range the read walks holds it. Later
+  reads of the same head pay nothing more. A read of written facts
+  only (`deduced: false`) never asks about rules and never pays it.
+- A query of an attribute with a blank entity or value (`Term::blank()`)
+  on a relation a rule derives returns the deduced and written facts,
+  as it does with a named variable; it failed with `Unbound variable
+  "_"`.
 - From #968: an attribute premise naming its relation by a constant
   files its rule under the relation, so an inductive rule reading it
   fires on a write of it, and on it coming to hold by deduction;

@@ -15,6 +15,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
+use dialog_query::types::Any;
 use dialog_query::{
     AttributeQuery, AttributeStatement, Cardinality, ConceptDescriptor, ConceptQuery,
     DeductiveRule, InductiveRule, Parameters, Premise, Proposition, Relation, Term,
@@ -1015,4 +1016,105 @@ async fn it_reads_what_a_pulled_rule_derives_on_a_filesystem_branch() -> Result<
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     pull_scenario(&session, &peer).await
+}
+
+/// The claims a query of `DEDUCED` answers with `of` and `is` as given,
+/// as `entity value`.
+async fn claims_reading<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    of: Term<Entity>,
+    is: Term<Any>,
+) -> Result<Vec<String>> {
+    let query = AttributeQuery::new(
+        Term::from(relation(DEDUCED)),
+        of,
+        is,
+        Term::blank(),
+        Some(Cardinality::Many),
+    );
+    let rows = branch
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut spelled: Vec<String> = rows
+        .iter()
+        .map(|claim| format!("{} {:?}", claim.of(), claim.is()))
+        .collect();
+    spelled.sort();
+    Ok(spelled)
+}
+
+/// A blank is a hole, not a variable: a query of a relation a rule
+/// derives answers with a blank entity, a blank value or both what it
+/// answers with them named, first while the relation is derived alone
+/// and then while it is both written and derived.
+async fn blank_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    install(&branch, session, &deduction("many", None)?).await?;
+    commit(
+        &branch,
+        session,
+        vec![claim(SOURCE, &entity("a"), "deduced", Cardinality::One)],
+    )
+    .await?;
+    let deduced = "id:a String(\"deduced\")".to_string();
+    let written = "id:b String(\"written\")".to_string();
+    for (stage, expected) in [
+        ("derived alone", vec![deduced.clone()]),
+        (
+            "written and derived",
+            vec![deduced.clone(), written.clone()],
+        ),
+    ] {
+        if stage == "written and derived" {
+            commit(
+                &branch,
+                session,
+                vec![claim(DEDUCED, &entity("b"), "written", Cardinality::Many)],
+            )
+            .await?;
+        }
+        assert_eq!(
+            claims_reading(&branch, session, Term::var("this"), Term::var("value")).await?,
+            expected,
+            "{stage}: named"
+        );
+        assert_eq!(
+            claims_reading(&branch, session, Term::blank(), Term::var("value")).await?,
+            expected,
+            "{stage}: a blank entity"
+        );
+        assert_eq!(
+            claims_reading(&branch, session, Term::var("this"), Term::blank()).await?,
+            expected,
+            "{stage}: a blank value"
+        );
+        assert_eq!(
+            claims_reading(&branch, session, Term::blank(), Term::blank()).await?,
+            expected,
+            "{stage}: both blank"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_derived_relation_with_blanks_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    blank_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_reads_a_derived_relation_with_blanks_on_a_volatile_branch` pins
+/// the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_derived_relation_with_blanks_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    blank_scenario(&session, &peer).await
 }

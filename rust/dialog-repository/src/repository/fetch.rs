@@ -317,7 +317,7 @@ mod tests {
     use anyhow::Result;
     use dialog_effects::archive::ArchiveError;
     use dialog_effects::archive::Load as ArchiveLoad;
-    use dialog_peer::helpers::{test_session_with_peer, unique_name};
+    use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
     use dialog_peer::{Peer, Session};
     use dialog_query::rule::DeduceDescriptor;
     use dialog_query::{AttributeQuery, DeductiveRule, Term, the};
@@ -861,10 +861,17 @@ mod tests {
     /// a filesystem remote, so it holds none of the tree: 4 rounds of 40
     /// entities' `a/name` and `b/name`. Returns the replica's counting env
     /// and its branch, which has learned which relations its head's rules
-    /// derive (none), as a replica's first read of a head does once: what
-    /// the walks and reads after it fetch is theirs alone.
+    /// derive (none).
+    ///
+    /// A replica's first read of a head learns that once, by one read of
+    /// the `derives` index, and on a partial replica the index's leaf may
+    /// lie outside every range the tests here walk, wherever the tree's
+    /// leaf boundaries fall. The walks and reads these tests pin are
+    /// theirs alone, so the fixture learns the rules first; what learning
+    /// them costs a cold replica is pinned by
+    /// `it_pays_one_read_of_the_rule_index_on_a_cold_replica`.
     async fn partial_replica() -> Result<(Replica, crate::Branch)> {
-        let origin = Origin::publish(None).await?;
+        let origin = Origin::publish(None, None).await?;
         let (env, replica) = origin.replica().await?;
         learn_rules(&env, &replica).await?;
         Ok((env, replica))
@@ -893,7 +900,9 @@ mod tests {
     }
 
     impl Origin {
-        async fn publish(rule: Option<&DeductiveRule>) -> Result<Self> {
+        /// Under `seed`, when one is given, every identity the origin
+        /// mints is the seed's, so its tree is the same in every run.
+        async fn publish(seed: Option<&Seed>, rule: Option<&DeductiveRule>) -> Result<Self> {
             use crate::SiteAddress;
             use dialog_effects::credential::prelude::*;
             use dialog_effects::storage::{Directory, Location};
@@ -903,12 +912,27 @@ mod tests {
 
             // The origin: a repository that commits and pushes to a
             // directory a remote serves.
-            let (operator, profile) = test_session_with_peer().await;
-            let repository = profile
-                .space(unique_name("partial-source"))
-                .create()
-                .perform(&operator)
-                .await?;
+            let (operator, repository) = match seed {
+                Some(seed) => {
+                    let (operator, profile) = seed.session_with_peer().await;
+                    let repository = profile
+                        .space(seed.name("partial-source"))
+                        .create()
+                        .with_credential(seed.signer("space").await?)
+                        .perform(&operator)
+                        .await?;
+                    (operator, repository)
+                }
+                None => {
+                    let (operator, profile) = test_session_with_peer().await;
+                    let repository = profile
+                        .space(unique_name("partial-source"))
+                        .create()
+                        .perform(&operator)
+                        .await?;
+                    (operator, repository)
+                }
+            };
             let location = Location::new(Directory::Temp, unique_name("partial-remote"));
             let site = FileSystem::open(&location).await?;
             repository
@@ -1037,6 +1061,7 @@ mod tests {
         hydrations: u64,
         assembled: usize,
         reused: usize,
+        gathered: usize,
     }
 
     async fn cost_of(env: &Replica, replica: &crate::Branch, read: AttributeQuery) -> Result<Cost> {
@@ -1045,6 +1070,7 @@ mod tests {
         let hydrations = env.count("hydrate::Hydrate");
         let assembled = cache.assembled();
         let reused = cache.reused();
+        let gathered = cache.gathered();
         let rows = replica.query().select(read).perform(env).try_vec().await?;
         Ok(Cost {
             rows: rows.len(),
@@ -1052,6 +1078,7 @@ mod tests {
             hydrations: env.count("hydrate::Hydrate") - hydrations,
             assembled: cache.assembled() - assembled,
             reused: cache.reused() - reused,
+            gathered: cache.gathered() - gathered,
         })
     }
 
@@ -1072,7 +1099,7 @@ mod tests {
     #[dialog_common::test]
     async fn it_reads_a_relation_no_rule_derives_at_the_cost_of_its_written_facts() -> Result<()> {
         let rule = naming_rule()?;
-        let origin = Origin::publish(Some(&rule)).await?;
+        let origin = Origin::publish(None, Some(&rule)).await?;
         let (plain_env, plain) = origin.replica().await?;
         let (written_env, written) = origin.replica().await?;
 
@@ -1130,6 +1157,105 @@ mod tests {
         );
         Ok(())
     }
+
+    /// The seed the cold-replica test's origin derives its identities
+    /// from: one under which the `derives` index's leaf lies outside the
+    /// path to `b/name`, so learning the rules costs a fetch to see. (Under
+    /// most seeds the index shares the last leaf of `b/name`, and learning
+    /// the rules costs no block the read does not already fetch.)
+    const COLD_SEED: u64 = 17;
+
+    /// What a cold partial replica's reads of `b/name` cost, while the
+    /// head's rules derive `c/name`.
+    ///
+    /// - A read of written facts alone (`deduced: false`) is the base: it
+    ///   asks nothing about rules, gathers no set of derived relations
+    ///   and assembles no rule set, cold or warm.
+    /// - The first plain read costs the base and one read of the
+    ///   `derives` index: exactly what a replica that reads the index's
+    ///   written facts and then the base pays, block for block.
+    /// - The second plain read costs nothing: the set is kept for the
+    ///   head, and the range is held.
+    ///
+    /// The origin's identities are a fixed seed's, so its tree, and where
+    /// its leaf boundaries fall, is the same in every run, and the counts
+    /// are pinned.
+    #[dialog_common::test]
+    async fn it_pays_one_read_of_the_rule_index_on_a_cold_replica() -> Result<()> {
+        let seed = Seed::new(COLD_SEED);
+        let _entropy = seed.entropy();
+        let rule = naming_rule()?;
+        let origin = Origin::publish(Some(&seed), Some(&rule)).await?;
+        let written_only = || attribute_query("b/name").with_deduced(Term::from(false));
+
+        // The base, cold and then warm: no question about rules.
+        let (base_env, base_replica) = origin.replica().await?;
+        let base = cost_of(&base_env, &base_replica, written_only()).await?;
+        let warm = cost_of(&base_env, &base_replica, written_only()).await?;
+        assert_eq!(base.rows, 4 * 40);
+        for (read, cost) in [("cold", &base), ("warm", &warm)] {
+            assert_eq!(
+                (cost.gathered, cost.assembled, cost.reused),
+                (0, 0, 0),
+                "a {read} read of written facts asks nothing about rules"
+            );
+        }
+        assert_eq!((warm.gets, warm.hydrations), (0, 0));
+
+        // The index's written facts, then the base, on a replica of its
+        // own: what the first plain read should cost.
+        let (index_env, index_replica) = origin.replica().await?;
+        let index = cost_of(
+            &index_env,
+            &index_replica,
+            attribute_query("dialog.rule/derives").with_deduced(Term::from(false)),
+        )
+        .await?;
+        let after_index = cost_of(&index_env, &index_replica, written_only()).await?;
+
+        let (plain_env, plain) = origin.replica().await?;
+        let first = cost_of(&plain_env, &plain, attribute_query("b/name")).await?;
+        let second = cost_of(&plain_env, &plain, attribute_query("b/name")).await?;
+        assert_eq!(first.rows, 4 * 40);
+        assert_eq!(second.rows, 4 * 40);
+        assert_eq!(
+            (first.gathered, first.assembled),
+            (1, 0),
+            "the first read gathers the derived relations and asks for no rules"
+        );
+        assert_eq!(
+            (first.gets, first.hydrations),
+            (
+                index.gets + after_index.gets,
+                index.hydrations + after_index.hydrations
+            ),
+            "the first read costs the base and one read of the `derives` index"
+        );
+        assert_eq!(
+            (base.gets, base.hydrations, first.gets, first.hydrations),
+            COLD_COSTS,
+            "the seed's tree moved: the base's and the first read's block reads and fetches"
+        );
+        assert!(
+            first.hydrations > base.hydrations,
+            "under this seed the index's leaf is a fetch of its own"
+        );
+        assert_eq!(
+            (
+                second.gets,
+                second.hydrations,
+                second.gathered,
+                second.assembled
+            ),
+            (0, 0, 0, 0),
+            "the second read costs nothing"
+        );
+        Ok(())
+    }
+
+    /// The base's block reads and fetches and the first plain read's, on
+    /// the tree [`COLD_SEED`] writes.
+    const COLD_COSTS: (u64, u64, u64, u64) = (3, 3, 4, 4);
 
     /// Enqueue a `Likely` hint for `attribute` through the env.
     async fn hint(env: &Replica, attribute: &str) {
@@ -1195,6 +1321,12 @@ mod tests {
     /// This test drives the walk itself, with a driver over a stream that
     /// never yields, until the driver is idle, so it pins what a walk
     /// fetches rather than how long a query happens to last.
+    ///
+    /// The replica learns which relations its head's rules derive before
+    /// the walk ([`partial_replica`]): the read the test pins then fetches
+    /// its range alone. A cold replica's first read also reads the
+    /// `derives` index once, which
+    /// `it_pays_one_read_of_the_rule_index_on_a_cold_replica` pins.
     #[dialog_common::test]
     async fn it_fetches_a_hinted_range_a_partial_replica_lacks() -> Result<()> {
         let (env, replica) = partial_replica().await?;
