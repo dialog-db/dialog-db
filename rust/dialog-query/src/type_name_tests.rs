@@ -18,7 +18,7 @@ use serde_json::{Value as Json, json};
 use std::iter::once;
 
 use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRule, InductiveRuleDescriptor};
-use crate::type_system::wire::{encode, legacy};
+use crate::type_system::wire::{encode, legacy, read as read_type};
 use crate::type_system::{ConceptRef, NameShape, Primitive, Type as Kind};
 use crate::{Entity, Type, Value};
 
@@ -82,6 +82,11 @@ fn typed(is: Json) -> DeductiveRule {
 /// A rule reading any value of `demo.t/value` and demanding it be of
 /// `kind`.
 fn demanding(kind: &Kind) -> DeductiveRule {
+    demanding_spelled(encode(kind))
+}
+
+/// [`demanding`], the type spelled `is`.
+fn demanding_spelled(is: Json) -> DeductiveRule {
     let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
         "when": [
@@ -92,7 +97,7 @@ fn demanding(kind: &Kind) -> DeductiveRule {
                     "value": { "?": { "name": "value" } }
                 }
             },
-            { "assert": "type", "where": { "of": { "?": { "name": "value" } }, "is": encode(kind) } }
+            { "assert": "type", "where": { "of": { "?": { "name": "value" } }, "is": is } }
         ]
     }))
     .expect("a demanding descriptor");
@@ -291,4 +296,108 @@ fn it_refuses_a_type_slot_it_does_not_know() {
     let bytes = serde_ipld_dagcbor::to_vec(&json).expect("encodes");
     let error = DeductiveRule::decode(&bytes).expect_err("an unknown legacy key is refused");
     assert!(error.contains("shade"), "{error}");
+}
+
+/// The type of the `type` constraint a stored body holds, read back.
+fn constraint_type(bytes: &[u8]) -> Kind {
+    let json = body_json(bytes);
+    let constraint = json["rule"]["when"]
+        .as_array()
+        .expect("premises")
+        .iter()
+        .find(|premise| premise["assert"] == json!("type"))
+        .expect("the type constraint")
+        .clone();
+    read_type(&constraint["where"]["is"]).expect("the type reads")
+}
+
+/// A bound past 64 bits, which no bare number in a body can hold, is
+/// kept: a rule demanding a natural of at least 2^70, or an integer of
+/// at most -2^70, is not the rule demanding any natural, and its body
+/// reads back with the bound, whether the rule was spelled with the
+/// named type or with the legacy one a release before stored.
+#[dialog_common::test]
+fn it_keeps_a_bound_past_64_bits_through_its_body() {
+    let bounds = [
+        (Type::UnsignedInt, Value::UnsignedInt(1u128 << 70), true),
+        (Type::SignedInt, Value::SignedInt(-(1i128 << 70)), false),
+    ];
+    for (value_type, bound, lower) in bounds {
+        let unbounded = demanding(&Kind::from(value_type));
+        let bounded = Kind::from(value_type)
+            .with_interval(&bound, true, lower)
+            .expect("comparable");
+        for (spelling, rule) in [
+            ("named", demanding(&bounded)),
+            ("legacy", demanding_spelled(legacy(&bounded))),
+        ] {
+            assert_ne!(
+                rule.this(),
+                unbounded.this(),
+                "{spelling} {bound:?}: the bound is part of the rule"
+            );
+            let bytes = rule.encode();
+            assert_named(&bytes);
+            assert_eq!(
+                constraint_type(&bytes),
+                bounded,
+                "{spelling} {bound:?}: the body holds the bound"
+            );
+            let read = DeductiveRule::decode(&bytes).expect("the body decodes");
+            assert_eq!(
+                read.this(),
+                rule.this(),
+                "{spelling} {bound:?}: one identity"
+            );
+            assert_eq!(read.encode(), bytes, "{spelling} {bound:?}: the same bytes");
+        }
+    }
+    let wide = encode(
+        &Kind::from(Type::UnsignedInt)
+            .with_interval(&Value::UnsignedInt(1u128 << 70), true, true)
+            .expect("comparable"),
+    );
+    assert_eq!(wide[">="], json!({ "natural:": "1180591620717411303424" }));
+    // A narrow integer has one spelling, the number: its digits as text
+    // are refused.
+    for digits in ["5", "01180591620717411303424", "+1180591620717411303424"] {
+        let spelled = json!({ "type": { "uint": {} }, ">=": { "natural:": digits } });
+        assert!(read_type(&spelled).is_err(), "{digits}: refused");
+    }
+}
+
+/// A bound that is no finite float has no spelling a body reads back,
+/// so a rule whose type holds one is refused when it compiles, by the
+/// error naming the bound, and never stored.
+#[dialog_common::test]
+fn it_refuses_a_type_bounded_by_a_float_that_is_not_finite() {
+    use crate::attribute::query::AttributeQuery;
+    use crate::constraint::type_of::TypeOf;
+    use crate::error::TypeError;
+    use crate::{Cardinality, ConceptDescriptor, Constraint, Premise, Proposition, Term, the};
+    let head: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "value": { "the": "demo.t/kept" } }
+    }))
+    .expect("a concept");
+    for bound in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let kind = Kind::from(Type::Float)
+            .with_interval(&Value::Float(bound), true, true)
+            .expect("an interval over floats");
+        let read = AttributeQuery::new(
+            Term::from(the!("demo.t/value")),
+            Term::<Entity>::var("this"),
+            Term::var("value"),
+            Term::blank(),
+            Some(Cardinality::One),
+        );
+        let demand = Premise::Assert(Proposition::Constraint(Constraint::TypeOf(TypeOf::new(
+            Term::var("value"),
+            kind,
+        ))));
+        let compiled = DeductiveRule::new(head.clone(), vec![read.into(), demand]);
+        assert!(
+            matches!(compiled, Err(TypeError::UnencodableConstant { .. })),
+            "{bound}: {compiled:?}"
+        );
+    }
 }

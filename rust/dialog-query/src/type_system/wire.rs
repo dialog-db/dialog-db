@@ -271,9 +271,10 @@ fn encode_refinement(refinement: &Refinement, out: &mut Map<String, Json>) {
         // Bounds are stored order-preservingly encoded under the
         // literal's own type; decode back to the value that was
         // written so the wire carries `>=: 5`, not a byte array. A
-        // bound with no spelling (a number past 64 bits, which no rule
-        // body holds) is left out: a weaker interval is sound, since
-        // the comparison premise enforces the bound.
+        // number past 64 bits is written as its decimal digits (see
+        // `value_to_json`). Only a float that is not finite has no
+        // spelling; a rule holding one is refused when it compiles (see
+        // [`unspellable`]), so no stored body leaves one out.
         let mut bound = |side: &Option<IntervalBound>, inclusive: &str, strict: &str| {
             if let Some(bound) = side
                 && let Some((value, _)) = decode_value(interval.value_type, &bound.encoded)
@@ -297,8 +298,17 @@ fn as_domain(prefix: &str) -> Option<&str> {
 
 /// A bound literal as JSON: bare where a bare value reads back as this
 /// one, and otherwise tagged by the entity naming its type, as a rule
-/// body writes a constant. `None` when it has no JSON spelling.
+/// body writes a constant. An integer past 64 bits, which no number in a
+/// body holds, is tagged with its decimal digits as text
+/// (`{"natural:": "1180591620717411303424"}`), a spelling no narrower
+/// integer has. `None` when it has no JSON spelling: a float that is not
+/// finite.
 fn value_to_json(value: &Value) -> Option<Json> {
+    if let Some(digits) = wide_digits(value) {
+        let mut tagged = Map::new();
+        tagged.insert(value.data_type().uri().into(), Json::String(digits));
+        return Some(Json::Object(tagged));
+    }
     let bare = serde_json::to_value(value.untagged()).ok()?;
     if json_to_value(&bare).is_ok_and(|read| read == *value) {
         return Some(bare);
@@ -565,14 +575,64 @@ fn member(name: &str) -> Result<Primitive, WireError> {
     })
 }
 
-/// A bound literal, bare or tagged by the entity naming its type.
-fn bound_value(json: &Json) -> Result<Value, WireError> {
-    match json {
-        Json::Object(_) => {
-            Value::deserialize(json.clone()).map_err(|_| WireError::Malformed("bound: tagged"))
+/// The decimal digits of an integer past 64 bits, which a bound is
+/// written as; `None` for any other value.
+fn wide_digits(value: &Value) -> Option<String> {
+    match value {
+        Value::UnsignedInt(natural) if u64::try_from(*natural).is_err() => {
+            Some(natural.to_string())
         }
+        Value::SignedInt(integer) if i64::try_from(*integer).is_err() => Some(integer.to_string()),
+        _ => None,
+    }
+}
+
+/// A bound literal, bare or tagged by the entity naming its type, or an
+/// integer past 64 bits tagged with its decimal digits. Digits that do
+/// not spell such an integer exactly as it is written are refused, so a
+/// bound has one spelling.
+fn bound_value(json: &Json) -> Result<Value, WireError> {
+    let tagged =
+        || Value::deserialize(json.clone()).map_err(|_| WireError::Malformed("bound: tagged"));
+    match json {
+        Json::Object(entries) if entries.len() == 1 => match entries.iter().next() {
+            Some((tag, Json::String(digits))) => {
+                let value = match ValueType::named(tag).filter(|named| named.uri() == tag) {
+                    Some(ValueType::UnsignedInt) => digits.parse().ok().map(Value::UnsignedInt),
+                    Some(ValueType::SignedInt) => digits.parse().ok().map(Value::SignedInt),
+                    _ => return tagged(),
+                };
+                match value {
+                    Some(value) if wide_digits(&value).as_deref() == Some(digits.as_str()) => {
+                        Ok(value)
+                    }
+                    _ => Err(WireError::Malformed("bound: digits of a wide integer")),
+                }
+            }
+            _ => tagged(),
+        },
+        Json::Object(_) => tagged(),
         bare => json_to_value(bare),
     }
+}
+
+/// Why `kind` has no spelling a body reads back, with the bound it is
+/// for, when it has none: a bound that is a float but not a finite one.
+/// A rule holding such a type is refused when it compiles, as a constant
+/// no body can carry is.
+pub(crate) fn unspellable(kind: &Type) -> Option<(Value, &'static str)> {
+    let interval = kind.refinement()?.interval.as_ref()?;
+    [&interval.lower, &interval.upper]
+        .into_iter()
+        .flatten()
+        .filter_map(|bound| decode_value(interval.value_type, &bound.encoded))
+        .find_map(|(value, _)| match value {
+            Value::Float(float) if float.is_nan() => Some((value, "a type is not bounded by NaN")),
+            Value::Float(float) if float.is_infinite() => {
+                Some((value, "a stored rule bounds a type by finite floats"))
+            }
+            _ => None,
+        })
 }
 
 /// A bare bound literal from JSON.

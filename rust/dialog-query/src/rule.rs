@@ -15,6 +15,7 @@
 //! [`AnalyzerError`](crate::AnalyzerError)) reference, so error
 //! reporting is uniform across both kinds.
 
+use crate::Constraint;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
@@ -26,6 +27,8 @@ use crate::proposition::Proposition;
 use crate::reduce::ReduceSpec;
 use crate::rule::analyzer::Authored;
 use crate::term::Term;
+use crate::type_system::Type as Kind;
+use crate::type_system::wire::unspellable;
 use crate::{Environment, Type};
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -522,12 +525,31 @@ fn encodable_constants(
             .flat_map(|(_, field)| field.descriptor().among())
             .try_for_each(refuse)
     };
+    // A type bounded by a float that is not finite has no spelling a body
+    // reads back (see `wire::unspellable`): the bound is refused as a
+    // constant no body can carry is.
+    let spelled = |kind: Option<Kind>| -> Result<(), TypeError> {
+        match kind.as_ref().and_then(unspellable) {
+            Some((bound, reason)) => Err(TypeError::UnencodableConstant {
+                value: format!("{bound:?}"),
+                reason: reason.to_string(),
+            }),
+            None => Ok(()),
+        }
+    };
     listed(conclusion)?;
     for premise in premises {
         for (_, term) in premise.parameters().iter() {
-            if let Term::Constant(value) = term {
-                refuse(value)?;
+            match term {
+                Term::Constant(value) => refuse(value)?,
+                variable => spelled(variable.kind())?,
             }
+        }
+        if let Premise::Assert(Proposition::Constraint(Constraint::TypeOf(type_of)))
+        | Premise::Unless(Negation(Proposition::Constraint(Constraint::TypeOf(type_of)))) =
+            premise
+        {
+            spelled(Some(type_of.is.clone()))?;
         }
         // A constant inside a map or a list of terms is stored as one
         // is anywhere else.

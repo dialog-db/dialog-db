@@ -43,7 +43,16 @@ What this changes for you:
 - An interval bound is written as the literal it came from, tagged by
   its type where bare JSON would read back as another
   (`{"symbol:": "todo.list/name"}`, `{"integer:": 3}`); a `/query`
-  request reads the tagged form too. A bare bound reads as it did.
+  request reads the tagged form too. A bare bound reads as it did. An
+  integer bound past 64 bits, which no number in a body holds, is
+  tagged with its decimal digits as text
+  (`{"natural:": "1180591620717411303424"}`), so a `type` constraint
+  `uint >= 2^70` keeps its bound and is not the rule demanding any
+  `uint`; the digits of an integer within 64 bits are refused.
+- A rule whose type is bounded by a float that is not finite (an
+  infinity or NaN, which `Type::with_interval` accepts) is refused when
+  it compiles, with `TypeError::UnencodableConstant`, as a constant no
+  body can carry is: no body could read such a bound back.
 - Within a format 4 or 5 body, a slot of a named type this release does
   not know refuses the body, by name, as an unknown key anywhere else
   in it does.
@@ -59,8 +68,9 @@ reordered or extended, and a rule's identity must not depend on them.
   its identity is now computed from the names, so it is not the entity
   the body is under, and the rule is inert (no read finds it, no commit
   fires it) until `Branch::upgrade_rules` runs. The upgrade reinstalls
-  it under its identity, in the bytes this release writes, and
-  withdraws its rule facts from the earlier entity. The body format
+  it under its identity, in the bytes this release writes, every bound
+  included (one past 64 bits as its digits), and withdraws its rule
+  facts from the earlier entity. The body format
   number does not change (4, or 5 for a rule holding a pattern). An
   embedder runs `Branch::upgrade_rules` on each branch after upgrading,
   and again after pulling rules a replica on the previous release
