@@ -26,7 +26,7 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Selector, Update, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::InductiveRule;
+use dialog_query::{InductiveRule, InductiveRuleDescriptor, TypeError};
 use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
 
@@ -1114,6 +1114,74 @@ async fn title_in_a_layer_the_command_names<S: PeerSpace>(
     Ok(())
 }
 
+/// A head writing into a layer its body binds nowhere is refused as it
+/// compiles, so there is no rule to install: a command naming the state
+/// layer titles the task neither there nor in the primary.
+async fn title_in_a_layer_nothing_names<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let domain = "cmd.nowhere";
+    let descriptor: InductiveRuleDescriptor = serde_json::from_value(json!({
+        "assert!": { "with": { "title": {
+            "the": "task/title", "as": "text:", "in": var("nowhere")
+        } } },
+        "when": [command_premise(
+            domain,
+            &[("task", "entity:"), ("title", "text:"), ("at", "entity:")],
+            json!({ "task": var("this"), "title": var("title"), "at": var("at") }),
+        )]
+    }))?;
+    let compiled = descriptor.compile();
+    assert!(
+        matches!(
+            &compiled,
+            Err(TypeError::RequiredBindings { required }) if required.contains("nowhere")
+        ),
+        "{:?}",
+        compiled.map(|rule| rule.this())
+    );
+
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(state(), LayerType::Session))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    let stack = branch.stack().perform(session).await?;
+    stack
+        .invoke(command(
+            domain,
+            &[
+                ("task", Value::Entity(task())),
+                ("title", text("Buy milk")),
+                ("at", Value::Entity(state())),
+            ],
+        ))
+        .perform(session)
+        .await?;
+    let memory = stack
+        .layer(&state())
+        .and_then(|layer| layer.ephemeral().cloned())
+        .ok_or_else(|| anyhow::anyhow!("the state layer"))?;
+    assert!(
+        memory
+            .scan(&Selector::new().the(relation("task/title")).of(task()))
+            .is_empty(),
+        "no title in the state layer"
+    );
+    assert_eq!(
+        values(&branch, session, "task/title", &task()).await?,
+        Vec::<Value>::new(),
+        "no title in the primary"
+    );
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr) => {
@@ -1211,6 +1279,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 title_in_a_layer_the_command_names(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_installs_no_head_writing_into_a_layer_nothing_names() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                title_in_a_layer_nothing_names(&session, &peer).await
             }
         }
     };

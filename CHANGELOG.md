@@ -101,17 +101,27 @@ What this changes for you:
   the premise binds it to, labelled like any other, so which field reads
   in which layer tells two rules apart. A slot the premise leaves
   unbound still joins the fields that read in it, and is part of the
-  identity as its place among the premise's slots: a premise reading
-  two fields in one unbound layer is not the one reading them in two.
-- What a premise's layer slot is called is part of neither the identity
-  nor the stored body: the canonical spelling names the slots `#n`
-  after the fields, so two spellings of one rule store one body.
+  identity as its place among the premise's unbound slots, ordered by
+  the fields that read in each: a premise reading two fields in one
+  unbound layer is not the one reading them in two. A slot bound to a
+  blank, or to a variable nothing else reads, is an unbound slot, in
+  the identity and in the stored body.
+- What a premise's fields and layer slots are called is part of neither
+  the identity nor the stored body: the canonical spelling names the
+  fields `#0`, `#1`, … and the slots `#n`, … after them, each in an
+  order set by what it reads and binds, so two spellings of one rule
+  store one body, however fields alike in all but their names are
+  named.
 - A head field writing into a variable layer (`in: ?at`) writes into
   the layer its body binds `at` to. Before, the body's `at` was renamed
   or dropped when the rule compiled, so the head wrote into the primary
   layer (or the selected one), and two rules writing into layers their
   bodies bound from different fields had one identity. The head's layer
   variable is now labelled with the body's.
+- A head field writing into a variable layer the body binds nowhere, or
+  binds only under `unless`, is refused as the rule compiles with
+  `TypeError::RequiredBindings` naming the variable. Before, such a rule
+  installed and wrote into the primary layer.
 - An attribute premise's `in` was already part of its rule's identity;
   nothing changes for it.
 - An attribute's and a concept's identities do not change.
@@ -135,7 +145,11 @@ their body is stored under, or one replaces the other and neither fires.
   are. No format changes. A rule reading or writing a constant layer is
   stored in the bytes the earlier release wrote; one naming a variable
   layer is stored in its new canonical spelling, its slots renamed. A
-  rule that names no layer is left as it is.
+  rule that names no layer is left as it is; tests pin the entities and
+  body bytes of rules naming no layer, or only constant ones.
+- A stored rule whose head writes into a variable layer its body binds
+  nowhere no longer compiles: `Branch::upgrade_rules` lists it under
+  `undecodable` and leaves it in place, where it stays inert.
 - An earlier release reads what this one writes, but finds a layered
   rule under an entity it does not compute, so the rule is inert there.
 - A replica on the earlier release must not run `Branch::upgrade_rules`
