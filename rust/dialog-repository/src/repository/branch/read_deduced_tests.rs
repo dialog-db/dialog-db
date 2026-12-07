@@ -13,7 +13,7 @@ use anyhow::Result;
 use dialog_corpus::{Entity, Fact, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::query::{Output as _, PremiseQuery};
+use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::{
     AttributeQuery, AttributeStatement, Cardinality, ConceptDescriptor, ConceptQuery,
@@ -116,7 +116,7 @@ fn concept_read(cardinality: &str, layer: Option<Json>) -> Result<Premise> {
 
 /// The rows `premise` answers, each the values of `select` it binds,
 /// spelled and sorted.
-fn spelled(rows: Vec<dialog_query::query::PremiseRow>, select: &[&str]) -> Vec<String> {
+fn spelled(rows: Vec<PremiseRow>, select: &[&str]) -> Vec<String> {
     let mut spelled: Vec<String> = rows
         .iter()
         .map(|row| {
@@ -728,4 +728,57 @@ async fn it_hides_no_written_fact_behind_a_retracted_deduction_on_a_filesystem_b
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     tombstone_scenario(&session, &peer).await
+}
+
+/// A relation derived on a cycle of rules is read by its fixpoint, whose
+/// rows keep no layer or deduction: an attribute read of it that asks
+/// whether a fact was deduced is refused, and one that asks nothing
+/// reads it as a concept premise does. Pinned as it stands. Volatile
+/// only: it reads no storage path; the refusal is the evaluator's.
+#[dialog_common::test]
+async fn it_refuses_to_ask_whether_a_fact_on_a_cycle_was_deduced() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repository = test_repo(&session, &peer).await;
+    let branch = repository.branch("main").open().perform(&session).await?;
+    install(&branch, &session, &deduction("many", None)?).await?;
+    let back: DeduceDescriptor = serde_json::from_value(json!({ "deduce": {
+        "when": [{
+            "assert": { "with": { "value": { "the": DEDUCED, "as": "text:", "cardinality": "many" } } },
+            "where": { "this": variable("this"), "value": variable("value") }
+        }],
+        "assert": [{
+            "attribute": { "the": SOURCE, "as": "text:", "cardinality": "many" },
+            "of": variable("this"),
+            "is": variable("value")
+        }]
+    } }))?;
+    install(&branch, &session, &back.compile()?).await?;
+    commit(
+        &branch,
+        &session,
+        vec![claim(SOURCE, &entity("a"), "loop", Cardinality::Many)],
+    )
+    .await?;
+    let asked = branch_rows(
+        &branch,
+        &session,
+        attribute_read(Cardinality::Many, Term::blank(), Term::from(true)),
+        &["value"],
+    )
+    .await;
+    assert!(
+        matches!(&asked, Err(error) if error.to_string().contains("cycle of rules")),
+        "{asked:?}"
+    );
+    assert_eq!(
+        branch_rows(
+            &branch,
+            &session,
+            attribute_read(Cardinality::Many, Term::blank(), Term::blank()),
+            &["value"]
+        )
+        .await?,
+        vec!["loop".to_string()]
+    );
+    Ok(())
 }

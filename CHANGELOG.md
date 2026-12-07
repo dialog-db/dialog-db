@@ -14,6 +14,84 @@ says how to cut a release.
 
 ## Unreleased
 
+### A read sees written and deduced facts alike, and a deduced fact has a layer
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), absorbing
+[#968](https://github.com/dialog-db/dialog-db/pull/968).
+
+A read of an attribute sees what is written under it and what rules
+deduce into it, whichever premise spells the read: an attribute premise
+(and a query of the attribute) now gives the rows a concept premise over
+the attribute gives, elected under its cardinality from the written and
+the deduced candidates alike. A deduced fact lies in a layer: the one its
+write names (`in:`), and when the write names none, the layer of the
+newest fact it was deduced from. A read narrowed to a layer keeps to it
+for deduced facts as for written ones, and `in: ?where` binds a deduced
+row's layer. An attribute premise may ask whether a fact was deduced,
+with `deduced` beside `cause` and `in`. There are no priorities: an
+election is still by standing, then by value.
+
+What this changes for you:
+
+- An attribute premise over a relation some rule deduces into answers
+  the deduced facts too: in a query, in an inductive rule's body and in
+  a deductive rule's body. Before, it answered the written facts alone.
+  Its `cause` binds the cause of the fact a deduced row stands as: the
+  newest fact it cites. A query of an attribute answers a deduced fact
+  as a `Claim` spelled from its bindings.
+- An attribute premise holds `deduced`: `true` reads deduced facts only,
+  `false` written facts only, a variable both, binding which each row
+  is; left out, both. A read binding it elects within each kind, as a
+  read binding its layer elects within each layer. New:
+  `AttributeQuery::{deduced, with_deduced}`, and the same on
+  `AttributeQueryAll`, `AttributeQueryOnly` and `OptionalAttributeQuery`.
+- A read narrowed to a layer (`in: memory:`) no longer returns a deduced
+  row of another layer, and a variable layer is bound for a deduced row
+  where it was left unbound. A deduction from facts written only in a
+  session layer lies in that layer, and a read of the branch, which
+  holds no session layer, does not see it.
+- A relation derived on a cycle of rules is read by its fixpoint, whose
+  rows keep no layer or deduction: an attribute read of one that names a
+  layer, a cause, a pick or `deduced` is refused with an evaluation
+  error.
+- The program analysis counts an attribute premise as a dependency on
+  the relation it reads, so a cycle closed through one is found and
+  stratified as one closed through a concept premise is.
+- A retraction placed in a session layer of a fact that no layer holds
+  written and a rule deduces is dropped: it does nothing to the
+  deduction, and kept as a tombstone it hid a fact of the same value
+  written beneath it later.
+- New in `dialog-corpus`: `Standing::layer` and `Standing::within`, and
+  `FactView::{in_layer, layer}`: a row of a layer other than the primary
+  says which it came from.
+- From #968: an attribute premise naming its relation by a constant
+  files its rule under the relation, so an inductive rule reading it
+  fires on a write of it, and on it coming to hold by deduction;
+  `TypeError::UnnamedRelation` refuses an inductive rule whose direct
+  read names no relation.
+
+Why: one pattern reads a fact however it came to hold, so a rule written
+against an attribute and one written against a concept agree, and a
+what-if through a session layer reaches what is deduced from it. The
+layer a deduction lies in is where what it was deduced from lies, which
+is the same rule its standing already follows.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A body leaves `deduced` out when a read
+  does not ask, so every body stored before keeps its bytes and its
+  identity, and format 6 reads it as it did. Formats 4 and 5 read as
+  before. A body that asks writes `deduced` in format 6; the previous
+  release refuses it as holding a key it does not know, so such a rule
+  is inert there. Format 6 is unreleased.
+- A stored rule whose body reads a deduced relation through an attribute
+  premise now sees the deduced facts: its conclusions, and what an
+  inductive one fires on, can differ from what the previous release
+  gave. Nothing has to be run.
+- A tombstone an earlier release placed in a session layer for a
+  deduced fact is not removed (a session layer is not kept across a
+  process).
+
 ### A rule's head is a set of writes
 
 [#978](https://github.com/dialog-db/dialog-db/pull/978).

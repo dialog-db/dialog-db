@@ -48,7 +48,7 @@ use std::future;
 use std::mem;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 /// Extract a Match with parameter names from a Match with user
 /// variable names. Maps values from user-specified variable names
@@ -2130,7 +2130,7 @@ impl Asked {
 }
 
 /// The primary's name, parsed once.
-static MEMORY: std::sync::LazyLock<Entity> = std::sync::LazyLock::new(memory_layer);
+static MEMORY: LazyLock<Entity> = LazyLock::new(memory_layer);
 
 /// Where a candidate's citations live.
 #[derive(Clone)]
