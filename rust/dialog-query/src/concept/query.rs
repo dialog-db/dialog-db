@@ -517,12 +517,18 @@ impl ConceptQuery {
         let mut schema = self.predicate.schema();
         // A set-widened read of an attribute concept binds its value
         // `Absent` where nothing matched, so the slot admits `Nothing`
-        // for inference and planning alike.
+        // for inference and planning alike. A field that declares no
+        // type admits any value, and `Nothing` with it: left untyped, the
+        // slot would be inferred to demand a value, and the entity with
+        // none dropped.
         if let Some((name, _)) = self.predicate.attribute_field()
             && self.widens()
         {
             if let Some(field) = schema.get_mut(name) {
-                field.content_type = field.content_type.take().map(|kind| kind.optional());
+                field.content_type = Some(match field.content_type.take() {
+                    Some(kind) => kind.optional(),
+                    None => Kind::from(Primitive::ANY),
+                });
                 field.requirement = Requirement::Optional;
             }
             // A left join is per entity: the entity must come from a
