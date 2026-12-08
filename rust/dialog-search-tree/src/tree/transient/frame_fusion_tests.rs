@@ -411,3 +411,159 @@ async fn it_lands_on_one_root_whatever_order_the_edits_take() -> Result<()> {
     }
     Ok(())
 }
+
+/// An insert cannot dissolve an index cut, so only a delete reaches the
+/// fusion these tests pin. A key inserted as its leaf's new first key was
+/// routed there, so it sorts at or after the leaf's separator and before
+/// the old first key. The separator is a prefix of the old first key, so
+/// it is a prefix of the new key too, and re-deriving the separator from
+/// the new key (`Distribution::reseparate`) gives the same bytes. A key
+/// that sorts below the separator goes to the leaf on the left, as its
+/// last key, and the separator still sorts above it. Either way the seam
+/// keeps its separator, and with it its rank.
+#[dialog_common::test]
+async fn it_rederives_the_same_separator_for_a_key_inserted_at_a_leaf_start() -> Result<()> {
+    use crate::{Distribution, Geometric};
+
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+    let mut tried = 0usize;
+    for _ in 0..4000 {
+        // Two keys that share a prefix of random length, then diverge.
+        let shared = (xorshift(&mut rng) % 12) as usize;
+        let mut left: Vec<u8> = (0..shared).map(|_| xorshift(&mut rng) as u8).collect();
+        let mut right = left.clone();
+        let low = (xorshift(&mut rng) % 200) as u8;
+        left.push(low);
+        right.push(low + 1 + (xorshift(&mut rng) % 50) as u8);
+        for _ in 0..(xorshift(&mut rng) % 6) {
+            left.push(xorshift(&mut rng) as u8);
+        }
+        for _ in 0..1 + (xorshift(&mut rng) % 6) {
+            right.push(1 + (xorshift(&mut rng) % 255) as u8);
+        }
+        let separator = Geometric::separator(&left, &right);
+        assert!(right.starts_with(&separator));
+
+        // Every key from the separator up to the old first key: the
+        // separator itself, the separator with a tail below the old first
+        // key's, and the old first key cut short.
+        let mut candidates = vec![separator.clone()];
+        let mut padded = separator.clone();
+        padded.extend(std::iter::repeat_n(0u8, 4));
+        candidates.push(padded);
+        for length in separator.len()..right.len() {
+            candidates.push(right[..length].to_vec());
+        }
+        for inserted in candidates {
+            if inserted.as_slice() >= right.as_slice() {
+                continue;
+            }
+            assert!(inserted.as_slice() >= separator.as_slice());
+            assert_eq!(
+                Geometric::reseparate(&inserted, &separator),
+                separator,
+                "inserting {inserted:?} below {right:?}, after {left:?}"
+            );
+            tried += 1;
+        }
+    }
+    assert!(tried > 4000, "the keys must leave room to insert ({tried})");
+    Ok(())
+}
+
+/// The same in a tree: for every coin cut at an index level, a key is
+/// inserted at the start of the leaf that begins there (the cut's
+/// separator, padded to a key). The cut is still there afterwards, under
+/// the same separator, and the tree is the one its entries make from
+/// scratch. So no insert at a leaf's start moves the start of an index
+/// frame, where a delete of the leaf's first key can.
+///
+/// A key just below the separator is inserted too. It lands at the end of
+/// the leaf on the left, where it can dissolve that leaf's closing cut and
+/// with it the index cut. That is a fusion into the right neighbour, whose
+/// frames the edit merges whole before it re-cuts them, so the tree must
+/// be canonical there as well; only the cut itself is not expected to
+/// stay.
+#[dialog_common::test]
+async fn it_keeps_an_index_cut_when_a_key_is_inserted_at_its_leaf_start() -> Result<()> {
+    use crate::{BOTTOM_RANK, Distribution, Geometric, Hashed};
+
+    let seeds: u64 = if cfg!(target_arch = "wasm32") { 2 } else { 6 };
+    let (mut starts, mut ends) = (0usize, 0usize);
+    for manifest in manifests() {
+        for seed in 0..seeds {
+            let storage = Blocks::new();
+            let entries = clustered(seed);
+            let tree = inserted(&manifest, &entries, &storage).await?;
+            for seam in index_seams(&tree, &storage).await? {
+                // Coin cuts only: a forced cut is placed by weight, and any
+                // insert into its frame may move it.
+                if seam.is_empty()
+                    || seam.len() > 39
+                    || Geometric::seam_rank(Hashed::from(&seam), &manifest) <= BOTTOM_RANK + 1
+                {
+                    continue;
+                }
+                let held = |key: &TreeKey| {
+                    entries
+                        .binary_search_by(|(other, _)| other.cmp(key))
+                        .is_ok()
+                };
+
+                let mut start = [0u8; 40];
+                start[..seam.len()].copy_from_slice(&seam);
+                if !held(&start) {
+                    let mut delta = Delta::zero();
+                    let edited = tree
+                        .edit()
+                        .insert(start, vec![9; 9], &storage)
+                        .await?
+                        .persist(&mut delta)?;
+                    store(&mut delta, &storage);
+                    assert_eq!(
+                        edited.canonical_divergences(&storage).await?,
+                        Vec::<String>::new(),
+                        "seed {seed} under {manifest:?}: inserting {start:?}"
+                    );
+                    assert!(
+                        index_seams(&edited, &storage).await?.contains(&seam),
+                        "seed {seed} under {manifest:?}: inserting {start:?} dissolved its cut"
+                    );
+                    starts += 1;
+                }
+
+                let last = seam.len() - 1;
+                if seam[last] > 0 {
+                    let mut end = [0xFFu8; 40];
+                    end[..seam.len()].copy_from_slice(&seam);
+                    end[last] -= 1;
+                    if !held(&end) {
+                        let mut delta = Delta::zero();
+                        let edited = tree
+                            .edit()
+                            .insert(end, vec![9; 9], &storage)
+                            .await?
+                            .persist(&mut delta)?;
+                        store(&mut delta, &storage);
+                        assert_eq!(
+                            edited.canonical_divergences(&storage).await?,
+                            Vec::<String>::new(),
+                            "seed {seed} under {manifest:?}: inserting {end:?}"
+                        );
+                        ends += 1;
+                    }
+                }
+            }
+        }
+    }
+    let least = if cfg!(target_arch = "wasm32") {
+        30
+    } else {
+        300
+    };
+    assert!(
+        starts > least && ends > least,
+        "the trees must have coin cuts at index levels ({starts}, {ends})"
+    );
+    Ok(())
+}

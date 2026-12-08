@@ -98,10 +98,11 @@ replicas that hold the same facts have the same root.
 
 Under byte pacing, an index frame (the children between two coin cuts at
 one level) heavier than the frame ceiling is split at cuts placed left
-to right from the frame's first child. A delete, or an insert below a
-node's first key, can lower the rank of the seam at an index node's left
-edge so it no longer cuts, and the node then fuses into its left
-sibling. The fusion re-cut only the first piece of the split frame after
+to right from the frame's first child. A delete of an index node's
+first key can lower the rank of the seam at the node's left edge so it
+no longer cuts, and the node then fuses into its left sibling. (An
+insert at a leaf's start re-derives the same separator, so it never
+does.) The fusion re-cut only the first piece of the split frame after
 the seam and kept the later pieces' cuts, which had been placed from the
 frame's old start. The tree that resulted was one no order of inserts
 makes, so two replicas holding the same entries could hold different
