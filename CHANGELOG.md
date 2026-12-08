@@ -53,6 +53,16 @@ Why: replacing polling with a live follow over the same peer-to-peer
 link that already carries the blocks, without giving up the UCAN check
 that every other exchange gets.
 
+#### Compatibility and migration
+
+- A peer over iroh can be watched: nothing stored changes and nothing is
+  rewritten. The watch is a new command on the wire, on a QUIC stream of
+  its own. An older peer does not know it and answers
+  `Rejection::Unsupported`, and a newer replica then fetches the cell as
+  before; an older replica never sends it. An embedder runs nothing, but
+  writes it makes to the store a `Responder` serves go through
+  `Responder::store()` to reach watchers.
+
 ### A leaf holding a key that does not parse is stored with its keys whole
 
 [#970](https://github.com/dialog-db/dialog-db/pull/970).
@@ -2512,13 +2522,6 @@ dropping that scope.
 
 #### Compatibility and migration
 
-- A peer over iroh can be watched: nothing stored changes and nothing is
-  rewritten. The watch is a new command on the wire, on a QUIC stream of
-  its own. An older peer does not know it and answers
-  `Rejection::Unsupported`, and a newer replica then fetches the cell as
-  before; an older replica never sends it. An embedder runs nothing, but
-  writes it makes to the store a `Responder` serves go through
-  `Responder::store()` to reach watchers.
 - A rule that holds a composite constant: one of terms is written in
   format 4 byte for byte as before, and one holding the constant inside a
   pattern is written in format 5. Only the reader changed: a body that
