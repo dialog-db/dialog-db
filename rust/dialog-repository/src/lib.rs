@@ -49,7 +49,7 @@ pub use placement::{
 
 /// A channel: a layer whose rows live one tick, with two ends.
 pub mod channel;
-pub use channel::Channel;
+pub use channel::{Channel, Closed};
 
 /// A stack: the primary branch and the layers its schema declares.
 pub mod stack;

@@ -53,7 +53,7 @@ use dialog_corpus::{Cardinality, Changes, Entity, Fact, Update as _};
 use dialog_query::EvaluationError;
 use dialog_query::query::{Application, Output as _};
 
-use crate::{Channel, Ephemeral, OpenStackEnv, QueryLayer, Stack};
+use crate::{Channel, Closed, Ephemeral, OpenStackEnv, QueryLayer, Stack};
 
 /// The rows of a query that the ticks landing on one channel of a stack
 /// make, each once, oldest first: what a consumer reads its commands
@@ -121,6 +121,14 @@ impl<Q> Arrivals<Q> {
         self.channel.entity()
     }
 
+    /// Why the channel this reader reads was closed, or `None` while it
+    /// is open (see [`Channel::closed`]). An empty
+    /// [`next`](Self::next) or [`next_rows`](Self::next_rows) is the end
+    /// of the stream, and this says why.
+    pub fn closed(&self) -> Option<Closed> {
+        self.channel.closed()
+    }
+
     /// Every fact the ticks landed since the last read assert, oldest
     /// first, with no query: what a consumer reads when it decodes a
     /// command by the set of attributes its entity carries, rather than
@@ -141,7 +149,9 @@ impl<Q> Arrivals<Q> {
     /// The next facts to arrive: what [`rows`](Self::rows) yields,
     /// waiting for the stack's next dispatch to publish while it yields
     /// nothing. Only a dispatch through the stack wakes it, as with
-    /// [`next`](Self::next).
+    /// [`next`](Self::next), or the channel closing: once the ticks that
+    /// landed before the close are read, it yields nothing, the end of
+    /// the stream, whose reason is [`closed`](Self::closed).
     pub async fn next_rows(&mut self) -> Vec<Fact> {
         let channel = self.channel.clone();
         loop {
@@ -151,7 +161,7 @@ impl<Q> Arrivals<Q> {
             let mut landed = pin!(landed);
             landed.as_mut().enable();
             let rows = self.rows();
-            if !rows.is_empty() {
+            if !rows.is_empty() || channel.closed().is_some() {
                 return rows;
             }
             landed.await;
@@ -188,7 +198,10 @@ impl<Q: Application> Arrivals<Q> {
 
     /// The next rows to arrive: what [`poll`](Self::poll) yields, waiting
     /// for the stack's next dispatch to publish while it yields
-    /// nothing. Only a dispatch through the stack wakes it.
+    /// nothing. Only a dispatch through the stack wakes it, or the
+    /// channel closing: once the ticks that landed before the close are
+    /// read, it yields nothing, the end of the stream, whose reason is
+    /// [`closed`](Self::closed).
     pub async fn next<Env: OpenStackEnv>(
         &mut self,
         env: &Env,
@@ -201,7 +214,7 @@ impl<Q: Application> Arrivals<Q> {
             let mut landed = pin!(landed);
             landed.as_mut().enable();
             let rows = self.poll(env).await?;
-            if !rows.is_empty() {
+            if !rows.is_empty() || channel.closed().is_some() {
                 return Ok(rows);
             }
             landed.await;

@@ -500,6 +500,13 @@ impl Changes {
         !self.layers.is_empty()
     }
 
+    /// Keep the writes into the layers `keep` answers true for, and drop
+    /// the writes into every other layer. The writes bound for the
+    /// primary, and the asset changes, stay as they are.
+    pub fn retain_shares(&mut self, mut keep: impl FnMut(&Entity) -> bool) {
+        self.layers.retain(|layer, _| keep(layer));
+    }
+
     /// Take the writes into layers out of the batch, each layer's as a
     /// batch of its own with no layer named, in layer order. What stays
     /// is bound for the primary. The commit routes each share to its

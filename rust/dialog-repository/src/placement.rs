@@ -17,11 +17,14 @@
 //! descriptor that reads or writes it (see
 //! [`AttributeDescriptor::in_layer`](dialog_query::AttributeDescriptor::in_layer)):
 //! a write with no layer named lands in the primary, a read with none
-//! reads every layer. A layer's name says its store, and the bare name
-//! is that store's default: [`MEMORY`] is the primary, [`SESSION`] the
-//! in-memory layer every stack has, [`CONTROL`] the loopback a command
-//! lands in. Every stack has those three, and writes their facts into
-//! [`SESSION`] when it opens:
+//! reads every layer. A layer's type is its declaration's alone; its
+//! name's prefix (`memory:`, `session:`, ...) is a convention, and no
+//! name is refused: a declaration replicates from peers, so a replica
+//! cannot rely on having refused one. A layer nothing declares is a
+//! channel. The three bare names are fixed: [`MEMORY`] is the primary,
+//! [`SESSION`] the in-memory layer every stack has, [`CONTROL`] the
+//! loopback a command lands in. Every stack has those three, and writes
+//! their facts into [`SESSION`] when it opens:
 //!
 //! ```text
 //! control:   dialog.layer/type     channel:
@@ -30,7 +33,8 @@
 //! memory:    dialog.layer/branch   <the primary's branch entity>
 //! ```
 //!
-//! A **durable** layer, `memory:<name>` ([`LayerType::Branch`]), has no
+//! A **durable** layer ([`LayerType::Branch`]), by convention
+//! `memory:<name>`, has no
 //! head of its own: it is the tree the primary points at. The primary
 //! holds, keyed by the layer's entity, the meta branch's
 //! `dialog.branch/revision`, naming the entity of the revision the layer
@@ -53,8 +57,12 @@
 //! marker) is the next tick's stimulus, read as a row of the channel,
 //! and is gone after that tick; once the dispatch has published, it
 //! lands on the channel's outside end. [`CONTROL`] is the built-in one,
-//! the loopback. A channel is named by any entity but one under
-//! [`MEMORY`] or [`SESSION`].
+//! the loopback. A channel is named by any entity but the three bare
+//! built-ins, and needs no declaration: a layer nothing declares is a
+//! channel. One is open when the schema declares it or
+//! [`Stack::channel`](crate::Stack::channel) opens it, which writes its
+//! `dialog.layer/type channel:` row into [`SESSION`] to record it open;
+//! one not open takes a write that goes nowhere and reads as empty.
 //!
 //! The declarations in force are resolved from three places, each
 //! outranking the one before: the primary's tree, the primary's session
@@ -71,7 +79,6 @@ use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, FactView, Relation, Selector,
     Statement, Update, Value,
 };
-use dialog_effects::branch::invalid_name;
 use dialog_query::the;
 use futures_util::TryStreamExt as _;
 use parking_lot::RwLock;
@@ -522,16 +529,18 @@ pub enum LayerType {
     /// sends is read by the next dispatch's first tick as rows of the
     /// channel; what a dispatch writes into it lands on the outside end
     /// as one tick of its log once the dispatch has published, read with
-    /// [`Stack::arrivals`](crate::Stack::arrivals). Named by any entity
-    /// but one under [`MEMORY`] or [`SESSION`]: a channel named so fails
-    /// the open with [`CommitError::InvalidPlacement`]. Bare
-    /// [`CONTROL`], the loopback, is every stack's, and declaring it
-    /// builds nothing; [`Stack::channel`](crate::Stack::channel) creates
+    /// [`Stack::arrivals`](crate::Stack::arrivals). Named by any entity,
+    /// one under `memory:` or `session:` among them, the prefix a
+    /// convention only; the bare built-ins
+    /// [`MEMORY`], [`SESSION`] and [`CONTROL`] are every stack's, and
+    /// declaring one builds nothing. A channel needs no declaration: a
+    /// layer nothing declares is one, and declaring it opens it when the
+    /// stack opens, as [`Stack::channel`](crate::Stack::channel) opens
     /// one at run time.
     Channel,
-    /// `branch:`, a durable layer, `memory:<name>`: a tree the primary
-    /// points at. It has no head and no branch of its own: the layer is
-    /// at the tree the primary's `dialog.branch/revision` and
+    /// `branch:`, a durable layer, by convention `memory:<name>` (the
+    /// name is not checked): a tree the primary points at. It has no
+    /// head and no branch of its own: the layer is at the tree the primary's `dialog.branch/revision` and
     /// `dialog.branch/tree` of the layer's entity name, and is empty
     /// while the primary names none. A stack reads that tree as a line
     /// stamped with the layer's name, and a dispatch that writes into
@@ -671,36 +680,6 @@ pub(crate) fn writes_pointer(changes: &Changes, layer: &Entity) -> bool {
 /// its hash in base58, as the meta branch renders a branch's tree.
 pub(crate) fn tree_value(tree: &crate::TreeReference) -> Value {
     Value::String(tree.hash().to_base58())
-}
-
-/// Check that `layer`, declared durable, is named `memory:<name>`: a
-/// layer declared durable under any other name, or with a name that is
-/// not a branch name, fails the open. The name is the layer's alone; no
-/// branch is opened for it.
-pub(crate) fn durable_name(layer: &Entity) -> Result<(), CommitError> {
-    let text = layer.to_string();
-    let name = text.strip_prefix(MEMORY).unwrap_or_default();
-    if name.is_empty() || invalid_name(name).is_some() {
-        return Err(CommitError::InvalidPlacement {
-            attribute: format!("dialog.layer/type of {layer}"),
-            value: "branch: names a layer memory:<name>".into(),
-        });
-    }
-    Ok(())
-}
-
-/// Check that `layer`, a channel, is not named under [`MEMORY`] or
-/// [`SESSION`], which name the other types of layer: a channel named so
-/// is refused with [`CommitError::InvalidPlacement`].
-pub(crate) fn channel_name(layer: &Entity) -> Result<(), CommitError> {
-    let text = layer.to_string();
-    if text.starts_with(MEMORY) || text.starts_with(SESSION) {
-        return Err(CommitError::InvalidPlacement {
-            attribute: format!("dialog.layer/type of {layer}"),
-            value: "channel: names a layer outside memory: and session:".into(),
-        });
-    }
-    Ok(())
 }
 
 /// The declarations among `types`, the `dialog.layer/type` facts one
@@ -931,25 +910,6 @@ mod tests {
         LayerDeclaration::new(state, LayerType::Session).retract(&mut retraction);
         layers.lay(&retraction)?;
         assert_eq!(layers.layers(), vec![(notes, LayerType::Branch)]);
-        Ok(())
-    }
-
-    /// A durable layer is named `memory:<name>`; one declared under
-    /// another store, or with no name after `memory:`, is refused with
-    /// `InvalidPlacement`.
-    #[dialog_common::test]
-    fn it_names_a_durable_layer_under_memory() -> anyhow::Result<()> {
-        durable_name(&"memory:notes".parse()?)?;
-        for refused in ["session:notes", "memory:", "control:notes"] {
-            let refused: Entity = refused.parse()?;
-            assert!(
-                matches!(
-                    durable_name(&refused),
-                    Err(CommitError::InvalidPlacement { .. })
-                ),
-                "{refused}"
-            );
-        }
         Ok(())
     }
 

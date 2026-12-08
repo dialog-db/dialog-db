@@ -14,6 +14,99 @@ says how to cut a release.
 
 ## Unreleased
 
+### A layer nothing declares is a channel, and a session layer declared on a live stack is built
+
+[#1004](https://github.com/dialog-db/dialog-db/pull/1004).
+
+A layer's type comes from its declaration (`dialog.layer/type`) and
+never from its name. Channels need no declaration: a layer nothing
+declares is a channel. A channel is open when the schema declares it or
+`Stack::channel` opens it, which records it open with its
+`dialog.layer/type channel:` row in `session:`. A channel that is not
+open takes a write that goes nowhere and reads as empty. A session layer
+declared after the stack opened is now built on that stack: by
+`Stack::declare`, by a dispatch that commits the declaration to the
+primary, or by a dispatch that writes it into `session:` alone, for this
+stack only.
+
+What this changes for you:
+
+- A write through a stack into a layer the stack does not hold, whatever
+  its name (`session:x`, `memory:x`, `note:pad`), used to fail with
+  `CommitError::UnboundLayer`. It now succeeds and the write is dropped.
+  So is a rule's conclusion into such a layer. No later round of the
+  dispatch reads it, no layer is created, no row is written into
+  `session:`, no poll is scheduled and the primary does not move. A
+  read naming such a layer is empty and creates nothing. The drop is
+  silent: until the diagnostics in
+  [#1003](https://github.com/dialog-db/dialog-db/issues/1003) exist,
+  nothing reports a mistyped layer name.
+- A write that follows a selection of a layer the stack does not hold is
+  dropped the same way.
+- `CommitError::UnboundLayer` now comes only from a write committed on a
+  branch alone, with no stack, into a layer other than `session:`.
+- Layer names are no longer checked. A channel may be named under
+  `memory:` or `session:`, a session layer under any name (`mail:box`),
+  and a durable layer under any name (`notes:archive`); it reads, writes,
+  points and syncs as `memory:<name>` does. The prefixes are a
+  convention. `InvalidPlacement` remains only for a `dialog.layer/type`
+  that names no type, and for `Stack::channel` of the bare `memory:` or
+  `session:`. The three bare names `memory:`, `session:` and `control:`
+  keep their meaning.
+- `Stack::declare` of a session layer builds it at once and writes its
+  `dialog.layer/type session:` row into `session:`. A dispatch that
+  declares a session layer builds it once it publishes. Live
+  subscriptions read the layer from then on, whatever their shape: no
+  layer named, the layer as a constant, or a variable layer bound by a
+  row. A write into the layer in the same dispatch that declares it is
+  dropped, because the layer is built when that dispatch publishes.
+- A durable layer declared after the stack opened is still built only
+  by a stack opened afterwards.
+- Known gap: a channel and a session or durable layer that a
+  declaration built can end up under one name, whichever comes first.
+  The stack then holds both.
+- `dialog_corpus::Changes::retain_shares` keeps the writes into the
+  layers a predicate accepts.
+- What a replica stores and syncs is unchanged.
+
+Why: a reference to a layer carries nothing about its type, so a name
+cannot decide one. A declaration replicates from peers, so a replica
+cannot rely on having refused a name. A channel nothing opened costs
+nothing: a write into it is a lookup that finds no layer, and nothing is
+kept. A poll pays nothing when no layer appeared: a layer built later
+is past the end of the sequences the subscription pinned, and is read
+as starting at sequence 0.
+
+### A durable layer moved by another stack or another handle is observed
+
+[#1004](https://github.com/dialog-db/dialog-db/pull/1004).
+
+A stack used to re-read where the primary points a durable layer only
+when it dispatched. A layer moved by another stack on the same branch
+handle, or through another handle that the embedder then refreshed,
+stayed unseen by the stack's polls and reads until its next dispatch.
+That dispatch then scheduled no poll. Now a subscription records each
+durable layer's pointer facts it read in its demand cover. They sit in
+the cover's class for facts that decide what was read, the class rule
+facts were already in. When a poll sees the head moved and the diff
+touches a pointer, it re-reads the pointers and evaluates again. A
+one-shot read through the stack reads the pointers at the primary head
+it reads.
+
+What this changes for you:
+
+- The first poll after another writer moved a durable layer delivers its
+  rows, and a direct read finds them before any dispatch.
+- A dispatch that finds a pointer moved under it schedules a poll.
+- A read through the stack never pairs a primary head with pointers
+  read at an older head.
+- What a replica stores and syncs is unchanged.
+
+Why: the pointer decided what the evaluation read, so its change has to
+invalidate the result, as a rule's does. A poll whose diff touches no
+pointer pays nothing more than before. A read at the head the pointers
+were read at pays a comparison of two trees.
+
 ### A dispatch that rewrites a durable layer's pointer leaves the stack reading the layer where it points
 
 [#1001](https://github.com/dialog-db/dialog-db/pull/1001).

@@ -46,8 +46,9 @@ use crate::REGISTRY;
 use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
 use crate::placement::{memory_layer, session_layer};
 use crate::report::{Answered, Entry, Report};
-use crate::repository::archive::TreeEnv;
+use crate::repository::archive::{TreeEnv, erased};
 use crate::repository::branch::select::line_manifest;
+use crate::repository::branch::transaction::DurableLayer;
 use crate::repository::ephemeral::Window;
 use crate::repository::fetch::Driven;
 use crate::repository::source::{Live, Source, View};
@@ -63,6 +64,7 @@ use crate::rules::{
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
 };
+use crate::stack::durable::{Durables, Pinned};
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
 
 /// A composable query over one or more lines (branches, snapshots)
@@ -127,10 +129,10 @@ struct StackLayers<'a> {
     /// Memory layers read beside the lines, live, each by the name a
     /// row's `in` binds to.
     memories: Vec<(Entity, &'a Ephemeral)>,
-    /// Lines read after `lines`, each a layer of a stack read by the
-    /// name a row's `in` binds to: its durable layers, each pinned at the
-    /// tree its primary points at.
-    named: Vec<(Entity, Source)>,
+    /// The durable layers of a stack, read after `lines`, each by the
+    /// name a row's `in` binds to, at the tree the primary, as the query
+    /// pins it, points it at (see [`QueryLayer::resolve`]).
+    durables: Option<&'a Durables>,
 }
 
 /// The lines a query env reads, owned: every tree line, pinned, plus
@@ -160,6 +162,18 @@ impl Composite {
             sources: vec![source],
             ..Self::default()
         }
+    }
+
+    /// Whether a write into `layer` lands somewhere: the primary's, or a
+    /// layer the composite holds, in memory, durable or a channel open.
+    /// A layer nothing declares is a channel, and one not open takes a
+    /// write that goes nowhere.
+    pub(crate) fn holds(&self, layer: &Entity) -> bool {
+        *layer == crate::placement::memory_layer()
+            || *layer == crate::placement::session_layer()
+            || self.memories.iter().any(|(held, _)| held == layer)
+            || self.names.iter().flatten().any(|held| held == layer)
+            || self.channels.contains(layer)
     }
 }
 
@@ -193,7 +207,7 @@ impl<'a> QueryLayer<'a> {
         if let Some(theirs) = other.layers {
             let ours = self.layers.get_or_insert_with(Box::default);
             ours.memories.extend(theirs.memories);
-            ours.named.extend(theirs.named);
+            ours.durables = ours.durables.or(theirs.durables);
         }
         other.changes.assert(&mut self.changes);
         self
@@ -209,19 +223,43 @@ impl<'a> QueryLayer<'a> {
         self
     }
 
-    /// Read `source` after the lines, pinned, as the durable layer named
-    /// `layer`: a layer of a stack, at the tree its primary points at.
-    pub(crate) fn with_pinned(mut self, layer: Entity, source: Source) -> Self {
-        self.layers
-            .get_or_insert_with(Box::default)
-            .named
-            .push((layer, source));
+    /// Read the durable layers of a stack after the lines, each as the
+    /// layer it is named: where the primary, the first line, points them
+    /// at the head a query pins it at (see [`resolve`](Self::resolve)).
+    pub(crate) fn with_durables(mut self, durables: &'a Durables) -> Self {
+        self.layers.get_or_insert_with(Box::default).durables = Some(durables);
         self
     }
 
     /// The lines pinned as `views` (see [`pin`](Self::pin)), with the
-    /// memory layers, owned: what one query reads.
-    pub(crate) fn composite(&self, views: Vec<View<'a>>) -> Composite {
+    /// memory layers and the durable layers, owned: what one query
+    /// reads. Each durable layer is read where the primary, as `views`
+    /// pin it, points it: where the stack last read it when it read it
+    /// at that head, which costs a comparison of two trees; read again
+    /// otherwise, once a head moved outside the stack (another stack or
+    /// another handle wrote), so a read never reads a pointer older than
+    /// the primary it reads.
+    pub(crate) async fn resolve(
+        &self,
+        views: Vec<View<'a>>,
+        store: &dyn TreeEnv,
+    ) -> Result<Composite, DialogCorpusError> {
+        let pinned = match self.layers.as_deref().and_then(|layers| layers.durables) {
+            Some(durables) => {
+                let primary = views.first().and_then(View::revision);
+                let (pinned, _) = durables.at(primary, store).await.map_err(|error| {
+                    DialogCorpusError::Storage(format!("durable layer pointer: {error}"))
+                })?;
+                Some((durables, pinned))
+            }
+            None => None,
+        };
+        Ok(self.composite(views, pinned))
+    }
+
+    /// The lines pinned as `views`, with the memory layers and, at
+    /// `pinned`, the durable layers.
+    fn composite(&self, views: Vec<View<'a>>, pinned: Option<(&Durables, Pinned)>) -> Composite {
         // Collected from the views alone, then extended: collecting the
         // pinned views can reuse their buffer, which a chained iterator does
         // not, so a read with no durable layer allocates nothing for it.
@@ -234,16 +272,19 @@ impl<'a> QueryLayer<'a> {
         };
         // A line with no name reads as no entry at all, so a read with no
         // durable layer allocates nothing for the names.
-        let names = if layers.named.is_empty() {
-            Vec::new()
-        } else {
-            self.lines
-                .iter()
-                .map(|_| None)
-                .chain(layers.named.iter().map(|(layer, _)| Some(layer.clone())))
-                .collect()
+        let names = match &pinned {
+            Some((durables, pinned)) if !durables.layers().is_empty() => {
+                let names = self
+                    .lines
+                    .iter()
+                    .map(|_| None)
+                    .chain(durables.layers().iter().cloned().map(Some))
+                    .collect();
+                sources.extend(durables.lines(pinned).iter().map(DurableLayer::source));
+                names
+            }
+            _ => Vec::new(),
         };
-        sources.extend(layers.named.iter().map(|(_, source)| source.clone()));
         Composite {
             sources,
             memories: layers
@@ -447,7 +488,7 @@ impl<'a> From<&'a Ephemeral> for QueryLayer<'a> {
         Self {
             layers: Some(Box::new(StackLayers {
                 memories: vec![(session_layer(), memory)],
-                named: Vec::new(),
+                durables: None,
             })),
             ..Self::default()
         }
@@ -542,7 +583,7 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // revisions the lines stood at now.
                 let views = layer.pin();
                 let overlay = layer.overlay_at(&views, &operator);
-                let composite = layer.composite(views);
+                let composite = layer.resolve(views, erased(env)).await?;
                 let sources = composite.sources.clone();
                 let query_env = QueryEnv::reporting(composite, overlay, env, reporting);
                 let results = Box::pin(query.perform(&query_env));
@@ -1581,6 +1622,14 @@ impl<'a> QueryEnv<'a> {
                 let Some(layer) = layer(&|| self.line_layer(index)) else {
                     continue;
                 };
+                // A durable layer of a stack is read at the tree the
+                // primary's pointer facts of it name: those facts decided
+                // what this read reads, and a recording read holds them.
+                if let Some(demand) = &self.demand
+                    && let Some(Some(durable)) = self.names().get(index)
+                {
+                    demand.record_pointer(index, durable, &manifest);
+                }
                 let raw = W::line(source, self.env, input.clone()).await?;
                 let mut hidden = line.tombstones.within(&input);
                 if !succeeded.is_empty() {

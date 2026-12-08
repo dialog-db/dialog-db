@@ -653,10 +653,10 @@ pub enum CommitError {
     #[error("A snapshot cannot be advanced through a reference; transact it instead")]
     Detached,
 
-    /// A placement declaration carries a value that is not a layer, or a
-    /// layer declaration one a stack cannot build: a `dialog.layer/type`
-    /// that names no layer type, or a durable layer not named
-    /// `memory:<name>`.
+    /// A placement declaration carries a value that is not a layer: a
+    /// `dialog.layer/type` that names no layer type. A layer's name is
+    /// never refused: its prefix is a convention, and its type is its
+    /// declaration's.
     #[error("Placement of {attribute} names no layer: {value}")]
     InvalidPlacement {
         /// The attribute declared, such as `dialog.layer/type of <layer>`.
@@ -665,14 +665,27 @@ pub enum CommitError {
         value: String,
     },
 
-    /// A write is placed on a layer the stack does not hold: the
-    /// primary declares no such layer, or declares one the stack could
-    /// not build.
+    /// A write committed on a branch alone, with no stack, is placed on
+    /// a layer other than `session:`, the branch's session overlay: a
+    /// line alone holds no other layer. Through a stack, a write into a
+    /// layer it does not hold is a write into a channel not open, which
+    /// goes nowhere.
     #[error("Attribute {attribute} is placed on layer {layer}, which this stack does not hold")]
     UnboundLayer {
         /// The attribute written.
         attribute: String,
         /// The layer its placement names.
+        layer: String,
+    },
+
+    /// [`Stack::channel`](crate::Stack::channel) was asked to open a
+    /// channel under a name the stack holds a session layer or a durable
+    /// layer of, the primary, `memory:`, and its own layer, `session:`,
+    /// among them. Nothing is written. A name already an open channel's
+    /// is no error: the channel is handed out.
+    #[error("The stack already holds a layer named {layer}")]
+    LayerExists {
+        /// The name asked for.
         layer: String,
     },
 

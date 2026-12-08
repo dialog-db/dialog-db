@@ -29,12 +29,27 @@
 //! every stack has it, [`Stack::invoke`](crate::Stack::invoke) sends its
 //! command into it and runs a dispatch, and what a dispatch sends or
 //! writes into it lands on its outside end, where the stack's providers
-//! read their commands. Any other channel is any entity but a
-//! [`MEMORY`](crate::MEMORY) or [`SESSION`](crate::SESSION) one: one the
-//! primary's schema declares ([`LayerType::Channel`](crate::LayerType::Channel)),
-//! or one [`Stack::channel`](crate::Stack::channel) creates. Its inbound
-//! rows are read inside alone: only `control:` hands back what is sent
-//! into it.
+//! read their commands. Any other entity but [`MEMORY`](crate::MEMORY)
+//! and [`SESSION`](crate::SESSION) themselves names a channel: channels
+//! need no declaration, and a layer nothing declares is one. A channel
+//! is open when the primary's schema declares it
+//! ([`LayerType::Channel`](crate::LayerType::Channel)), or once
+//! [`Stack::channel`](crate::Stack::channel) opens it, which records it
+//! open with its `dialog.layer/type channel:` row in `session:`. One not
+//! open has no ends: a write into it goes nowhere, no rule reads it, and
+//! a read of it is empty. Its inbound rows are read inside alone: only
+//! `control:` hands back what is sent into it.
+//!
+//! An open channel is **closed** when a declaration of a session layer
+//! of its name takes effect on the stack: the declared layer takes the
+//! name, the channel's row in `session:` is retracted, and the channel
+//! says why ([`Channel::closed`], [`Closed`]). What was sent and no
+//! dispatch took is dropped, never moved into the new layer; a send
+//! after the close is dropped too. A reader reads the ticks that landed
+//! before the close, and then an empty read from
+//! [`Arrivals::next`](crate::Arrivals::next) or
+//! [`Arrivals::next_rows`](crate::Arrivals::next_rows) is the end of the
+//! stream, its reason [`Arrivals::closed`](crate::Arrivals::closed).
 //!
 //! ```no_run
 //! # use dialog_repository::{Stack, StackEnv};
@@ -62,6 +77,19 @@ use dialog_common::Blake3Hash;
 use dialog_corpus::{Change, Changes, Entity, Fact, Statement};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
+
+use crate::LayerType;
+
+/// Why a channel was closed: a declaration gave its name to a layer of
+/// another type, `declared`, which the stack holds under `layer` from
+/// then on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closed {
+    /// The channel's name, the declared layer's now.
+    pub layer: Entity,
+    /// The type the name was declared as.
+    pub declared: LayerType,
+}
 
 /// A channel layer of a stack: rows that live one tick, with an outside
 /// end that sends rows in ([`send`](Self::send)) and a log of the ticks
@@ -93,6 +121,8 @@ struct State {
     /// The read position of every reader, held weakly: a reader dropped
     /// no longer holds the log back.
     readers: Vec<Weak<AtomicU64>>,
+    /// Why the channel was closed, once it is.
+    closed: Option<Closed>,
 }
 
 /// One tick of a channel's log: the rows one published dispatch landed
@@ -151,7 +181,8 @@ impl Channel {
     /// next dispatch through the stack, at its first tick, as rows of
     /// this channel, and by no tick after. A layer the statement names
     /// (`.at(..)`) is ignored: what is sent is a row of this channel.
-    /// Chainable.
+    /// Chainable. A send on a closed channel is dropped: see
+    /// [`closed`](Self::closed).
     pub fn send<S: Statement>(&self, statement: S) -> &Self {
         let mut changes = Changes::new();
         statement.assert(&mut changes);
@@ -164,8 +195,31 @@ impl Channel {
         for (_, share) in changes.take_shares() {
             changes.merge(share);
         }
-        self.shared.state.lock().sent.merge(changes);
+        let mut state = self.shared.state.lock();
+        if state.closed.is_none() {
+            state.sent.merge(changes);
+        }
         self
+    }
+
+    /// Why the channel was closed, or `None` while it is open. A closed
+    /// channel takes no send and lands no tick; its readers read the
+    /// ticks that landed before it closed, and then the end of the
+    /// stream.
+    pub fn closed(&self) -> Option<Closed> {
+        self.shared.state.lock().closed.clone()
+    }
+
+    /// Close the channel for `reason`: drop what was sent and no dispatch
+    /// took, refuse every later send, and wake every waiting reader, so
+    /// it reads the end of the stream.
+    pub(crate) fn close(&self, reason: Closed) {
+        {
+            let mut state = self.shared.state.lock();
+            state.sent = Changes::new();
+            state.closed = Some(reason);
+        }
+        self.shared.landed.notify_waiters();
     }
 
     /// The sequence of the last tick that landed on the outside end:
@@ -222,6 +276,9 @@ impl Channel {
             .collect();
         if !rows.is_empty() {
             let mut state = self.shared.state.lock();
+            if state.closed.is_some() {
+                return;
+            }
             state.sequence += 1;
             let sequence = state.sequence;
             state.log.push_back(Tick { sequence, rows });

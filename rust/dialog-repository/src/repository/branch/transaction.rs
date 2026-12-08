@@ -33,6 +33,7 @@ use crate::rules::error::refuse_invalid_rules;
 use crate::rules::{SharedRuleCache, TriggerFootprint, is_rule_attribute, on_attr, reads_attr};
 pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
+use crate::stack::sessions::Sessions;
 use crate::{Branch, CommitError, Ephemeral, PublishError, RemoteSite, Revision, Snapshot, Staged};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
@@ -145,6 +146,10 @@ pub(crate) struct StackContext {
     /// set by a publish that moved the primary or wrote into a memory
     /// layer.
     pub(crate) scheduled: Arc<AtomicBool>,
+    /// The session layers the stack built since it opened, into which
+    /// the publish builds a session layer its commit declares (see
+    /// [`sessions`](crate::stack::sessions)).
+    pub(crate) sessions: Sessions,
 }
 
 /// What a [`Transaction`] runs on: a `&`[`Branch`], a `&`[`Snapshot`]
@@ -459,8 +464,11 @@ impl TransactionCommit<&Snapshot> {
         // [`TransactionBatch::induced`] alone.
         induce::induce(&view, &composite, &mut changes, self.transients, None, env).await?;
 
-        let touches_rules = touches_rules(&changes);
-        let touches_rule_facts = touches_rule_facts(&changes);
+        let Machinery {
+            triggers: touches_rules,
+            rules: touches_rule_facts,
+            ..
+        } = machinery(&changes);
         let machinery = store_assets(&view, changes.take_assets(), env).await?;
         let rule_cache = view.rule_cache();
         drop(view);
@@ -490,26 +498,41 @@ impl TransactionCommit<&Snapshot> {
     }
 }
 
-/// Whether a settled change batch touches the trigger structures, i.e.
-/// asserts or retracts `dialog.rule/on` or `dialog.rule/reads` facts.
-pub(crate) fn touches_rules(changes: &Changes) -> bool {
-    let on = on_attr();
-    let reads = reads_attr();
-    changes
-        .iter()
-        .any(|(_, attribute, _)| *attribute == on || *attribute == reads)
+/// What a settled change batch writes of the machinery under `dialog.`,
+/// found in one pass over it, which looks past the prefix of no other
+/// attribute.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Machinery {
+    /// Whether it touches the trigger structures, i.e. asserts or
+    /// retracts `dialog.rule/on` or `dialog.rule/reads` facts.
+    pub(crate) triggers: bool,
+    /// Whether it writes a rule fact ([`is_rule_attribute`]): when it
+    /// does not, the tree it commits holds the rule facts of the tree it
+    /// was committed onto, which carries its rules root to the new head
+    /// (see [`RuleCache::rules_root`]).
+    ///
+    /// [`RuleCache::rules_root`]: crate::RuleCache
+    pub(crate) rules: bool,
+    /// Whether it writes a layer declaration, `dialog.layer/type`: one
+    /// that declares a session layer builds it in the stack the batch is
+    /// committed through (see [`sessions`](crate::stack::sessions)).
+    pub(crate) declarations: bool,
 }
 
-/// Whether a settled change batch writes a rule fact
-/// ([`is_rule_attribute`]): when it does not, the tree it commits holds
-/// the rule facts of the tree it was committed onto, which carries its
-/// rules root to the new head (see [`RuleCache::rules_root`]).
-///
-/// [`RuleCache::rules_root`]: crate::RuleCache
-pub(crate) fn touches_rule_facts(changes: &Changes) -> bool {
-    changes
-        .iter()
-        .any(|(_, attribute, _)| is_rule_attribute(attribute))
+/// What `changes`, a settled change batch, writes of the machinery
+/// (see [`Machinery`]).
+pub(crate) fn machinery(changes: &Changes) -> Machinery {
+    let mut found = Machinery::default();
+    let (on, reads) = (on_attr(), reads_attr());
+    for (_, attribute, _) in changes.iter() {
+        if !attribute.as_str().starts_with("dialog.") {
+            continue;
+        }
+        found.triggers |= *attribute == on || *attribute == reads;
+        found.rules |= is_rule_attribute(attribute);
+        found.declarations |= attribute.as_str() == "dialog.layer/type";
+    }
+    found
 }
 
 /// Carry the trigger footprint cached at `previous` forward to

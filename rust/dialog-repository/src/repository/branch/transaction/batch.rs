@@ -21,9 +21,7 @@
 
 use super::induce::{induce, succession_in_own};
 use super::succession;
-use super::{
-    Line, Transaction, TransactionCommit, carry_footprint, touches_rule_facts, touches_rules,
-};
+use super::{Line, Machinery, Transaction, TransactionCommit, carry_footprint, machinery};
 use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
@@ -37,6 +35,7 @@ use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::refuse_invalid_rules;
 use crate::stack::durable::{Durables, Pinned};
+use crate::stack::sessions::{Sessions, declared_sessions};
 use crate::{
     Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision,
     SelectQuery, Snapshot, SnapshotClaims, Staged, TransactionQuery, origin_of,
@@ -163,6 +162,15 @@ pub struct TransactionBatch {
     /// How many ticks the chain's links ran, every link's induction
     /// rounds summed.
     ticks: u32,
+    /// The session layers of the stack the chain was committed through
+    /// that it built since it opened, into which the publish builds every
+    /// one the chain declares (see [`sessions`](crate::stack::sessions)).
+    /// `None` for a chain committed on the branch alone.
+    sessions: Option<Sessions>,
+    /// The session layers the chain's commits declare, by a
+    /// `dialog.layer/type session:` row in the primary or in `session:`:
+    /// built once the publish has won.
+    declared: Vec<Entity>,
 }
 
 /// The facts `changes` retracts that `overlay` holds. A transaction's
@@ -379,7 +387,22 @@ impl BatchPublish {
             dispatched,
             channels,
             ticks: _,
+            sessions,
+            declared,
         } = self.batch;
+        let mut memories = memories;
+        // The layers the stack holds apart from its memory layers, which
+        // a declaration of a session layer leaves as they are: listed
+        // only for a chain that declares one.
+        let apart: Vec<Entity> = if declared.is_empty() {
+            Vec::new()
+        } else {
+            pinned
+                .iter()
+                .flat_map(|(state, _)| state.layers().iter().cloned())
+                .chain([memory_layer(), control_layer()])
+                .collect()
+        };
         let tip = snapshot.revision();
         // Through a stack, what the chain wrote into its channels, the
         // commands its transactions dispatched and the ones its rules
@@ -390,14 +413,16 @@ impl BatchPublish {
         // The stack's own layer then records the revision of every layer
         // that moved, the channels' among them, so the recording names
         // where each stands once the dispatch is done.
-        let land = |channels: Option<Vec<Channel>>| -> Result<(), CommitError> {
+        let land = |channels: Option<Vec<Channel>>,
+                    memories: &[(Entity, Ephemeral)]|
+         -> Result<(), CommitError> {
             match channels {
                 Some(channels) => {
                     let mut written = dispatched;
                     written.merge(induced);
                     land_in(&channels, written);
                     if let Some(recording) = &revisions {
-                        record_revisions(recording, &memories, &channels, &tip)?;
+                        record_revisions(recording, memories, &channels, &tip)?;
                     }
                     Ok(())
                 }
@@ -441,8 +466,11 @@ impl BatchPublish {
             settle(&tip);
             retract_from_overlay(&overlay, overlay_retractions)?;
             let wrote = writes(&shares);
+            bind_declared(sessions.as_ref(), &mut memories, declared, &|layer| {
+                apart.contains(layer)
+            })?;
             apply_shares(&memories, shares)?;
-            land(channels)?;
+            land(channels, &memories)?;
             if let Some(recording) = &revisions {
                 recording.schedule(false, wrote);
             }
@@ -461,6 +489,9 @@ impl BatchPublish {
         // commit is published: a refused publish shows in no layer. Each
         // tick lands as its own instant, in the order the ticks ran.
         let wrote = writes(&shares);
+        bind_declared(sessions.as_ref(), &mut memories, declared, &|layer| {
+            apart.contains(layer)
+        })?;
         apply_shares(&memories, shares)?;
         if let Some(recording) = &revisions {
             recording.schedule(true, wrote);
@@ -481,7 +512,7 @@ impl BatchPublish {
         // commit-time induction, so the published head is fully induced.
         advance_watermark(&induction, &tip, base, env).await?;
 
-        land(channels)?;
+        land(channels, &memories)?;
         Ok(tip)
     }
 }
@@ -779,7 +810,11 @@ impl TransactionCommit<&Branch> {
             && stack.pinned.at != base.as_ref().map(|head| head.tree.clone())
             && !stack.state.layers().is_empty()
         {
-            stack.state.refresh(base.as_ref(), env).await?;
+            // A layer that moved under the stack is a move a
+            // subscription may read: it schedules a poll.
+            if stack.state.refresh(base.as_ref(), env).await? {
+                stack.scheduled.store(true, Ordering::Release);
+            }
             return Err(PublishError::VersionMismatch {
                 expected: base_version,
                 current: Current::Unknown,
@@ -808,19 +843,21 @@ impl TransactionCommit<&Branch> {
             .stack
             .as_ref()
             .map(|stack| (stack.state.clone(), stack.pinned.clone()));
-        let (outcome, induced, shares, durables, dispatched, ticks) = Box::pin(mint_link(
-            View::at(Live::Branch(branch), base.as_ref()),
-            |profile, issuer| branch.commit_identity(profile, issuer),
-            self.changes,
-            self.transients,
-            self.allow_empty,
-            self.canonicalize,
-            None,
-            self.stack,
-            Vec::new(),
-            env,
-        ))
-        .await?;
+        let sessions = self.stack.as_ref().map(|stack| stack.sessions.clone());
+        let (outcome, induced, shares, durables, dispatched, ticks, declared) =
+            Box::pin(mint_link(
+                View::at(Live::Branch(branch), base.as_ref()),
+                |profile, issuer| branch.commit_identity(profile, issuer),
+                self.changes,
+                self.transients,
+                self.allow_empty,
+                self.canonicalize,
+                None,
+                self.stack,
+                Vec::new(),
+                env,
+            ))
+            .await?;
 
         // Version-keyed memos are batch-local (see the field docs on
         // `TransactionBatch::snapshot`); content-keyed caches stay
@@ -856,6 +893,8 @@ impl TransactionCommit<&Branch> {
                 dispatched,
                 channels,
                 ticks,
+                sessions,
+                declared,
             },
             Outcome::Minted(minted) => {
                 let Minted {
@@ -890,6 +929,8 @@ impl TransactionCommit<&Branch> {
                     dispatched,
                     channels,
                     ticks,
+                    sessions,
+                    declared,
                 }
             }
         })
@@ -955,26 +996,31 @@ impl TransactionCommit<TransactionBatch> {
                 .as_ref()
                 .map(|stack| (stack.state.clone(), stack.pinned.clone()));
         }
+        if batch.sessions.is_none() {
+            batch.sessions = self.stack.as_ref().map(|stack| stack.sessions.clone());
+        }
         let staged = take(&mut batch.durables);
 
-        let (outcome, induced, shares, durables, dispatched, ticks) = Box::pin(mint_link(
-            View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
-            |_, issuer| (line.clone(), origin_of(&line, issuer)),
-            self.changes,
-            self.transients,
-            self.allow_empty,
-            self.canonicalize,
-            amend,
-            self.stack,
-            staged,
-            env,
-        ))
-        .await?;
+        let (outcome, induced, shares, durables, dispatched, ticks, declared) =
+            Box::pin(mint_link(
+                View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
+                |_, issuer| (line.clone(), origin_of(&line, issuer)),
+                self.changes,
+                self.transients,
+                self.allow_empty,
+                self.canonicalize,
+                amend,
+                self.stack,
+                staged,
+                env,
+            ))
+            .await?;
         batch.durables = durables;
         induced.assert(&mut batch.induced);
         batch.dispatched.merge(dispatched);
         batch.ticks += ticks;
         batch.shares.extend(shares);
+        batch.declared.extend(declared);
         batch.overlay_retractions.extend(retractions);
 
         if let Outcome::Minted(minted) = outcome {
@@ -1021,9 +1067,9 @@ fn merge_shares(shares: &mut Vec<(Entity, Changes)>, more: Vec<(Entity, Changes)
 
 /// Land each tick's share of each layer in it, tick by tick in the order
 /// the ticks ran: a layer mints one instant per tick that changed it, so
-/// a reader of its instants sees every state the rules saw. A share of a
-/// layer the stack does not hold was refused at commit, so none is
-/// left over here.
+/// a reader of its instants sees every state the rules saw. Every share
+/// names a layer among `memories`: one naming a layer the stack does not
+/// hold went nowhere at commit (see [`route_shares`]).
 fn apply_shares(
     memories: &[(Entity, Ephemeral)],
     ticks: Vec<Vec<(Entity, Changes)>>,
@@ -1034,6 +1080,30 @@ fn apply_shares(
                 memory.apply(changes)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Build, through `sessions`, each of `declared`, the session layers a
+/// published chain declared, that `memories` does not hold: its row is
+/// where the chain wrote it, the primary or `session:`, so none is
+/// written again. A durable layer, or a layer every stack has, stays
+/// what it is (`held`).
+fn bind_declared(
+    sessions: Option<&Sessions>,
+    memories: &mut Vec<(Entity, Ephemeral)>,
+    declared: Vec<Entity>,
+    held: &dyn Fn(&Entity) -> bool,
+) -> Result<(), CommitError> {
+    let Some(sessions) = sessions else {
+        return Ok(());
+    };
+    for layer in declared {
+        if memories.iter().any(|(bound, _)| *bound == layer) || held(&layer) {
+            continue;
+        }
+        let memory = sessions.bind(&layer, false)?;
+        memories.push((layer, memory));
     }
     Ok(())
 }
@@ -1118,11 +1188,16 @@ fn record_revisions(
 
 /// Route `shares`, the writes named for a layer, to where each lands:
 /// one named for `memory:` is the primary's and comes back as the second
-/// value; one named for a layer among `held` goes to it; one named for
-/// any other layer is refused.
+/// value; one named for a layer among `held` goes to it. Through a stack
+/// (`dropping`), one named for a layer the stack does not hold goes
+/// nowhere: channels need no declaration, and a layer nothing declares
+/// is a channel, one not open taking a write that lands nowhere and that
+/// no rule reads. On a line alone, one named for any layer but
+/// `session:` is refused.
 fn route_shares(
     shares: Vec<(Entity, Changes)>,
     held: &[Entity],
+    dropping: bool,
 ) -> Result<(Vec<(Entity, Changes)>, Changes), CommitError> {
     let mut routed = Vec::new();
     let mut primary = Changes::new();
@@ -1132,6 +1207,8 @@ fn route_shares(
             primary.merge(share);
         } else if held.contains(&layer) {
             routed.push((layer, share));
+        } else if dropping {
+            continue;
         } else {
             let attribute = share
                 .iter()
@@ -1223,9 +1300,10 @@ where
     };
     // The layers a write named for them (`in:`) can land in: the
     // stack's, its own `session:` among them, and on a line alone, the
-    // line's session overlay as `session:`. A
-    // write named for any other is refused before anything is settled
-    // or minted; one named for `memory:` is the primary's.
+    // line's session overlay as `session:`. A write named for any other
+    // goes nowhere through a stack, and is refused on a line alone,
+    // before anything is settled or minted; one named for `memory:` is
+    // the primary's.
     let held: Vec<Entity> = stack
         .iter()
         .flat_map(|stack| {
@@ -1244,7 +1322,8 @@ where
     // writes named for no layer, but the machinery under `dialog.`,
     // before anything is settled: the primary never settles a cell that
     // will not land in it. The selected layer is routed as any named
-    // one, so one the stack does not hold refuses the commit.
+    // one, so a write following a selection of a layer the stack does
+    // not hold goes nowhere.
     let selection = stack
         .as_ref()
         .and_then(|stack| selected(&stack.own))
@@ -1281,7 +1360,8 @@ where
             }
         })
         .collect();
-    let (shares, primary) = route_shares(shares, &held)?;
+    let through = stack.is_some();
+    let (shares, primary) = route_shares(shares, &held, through)?;
     changes.apply(primary);
     // The link's commands and its writes into channels, before the rows
     // the channels' outside ends sent and the stack's revision rows join
@@ -1348,7 +1428,7 @@ where
         ticks.push(shares);
     }
     for round in rounds {
-        let (derived, primary) = route_shares(round, &held)?;
+        let (derived, primary) = route_shares(round, &held, through)?;
         changes.merge(primary);
         if !derived.is_empty() {
             ticks.push(derived);
@@ -1377,8 +1457,27 @@ where
         }
         None => staged,
     };
-    let touches = touches_rules(&changes);
-    let touches_rule_facts = touches_rule_facts(&changes);
+    let Machinery {
+        triggers: touches,
+        rules: touches_rule_facts,
+        declarations,
+    } = machinery(&changes);
+    // The session layers the link declares, built once its publish has
+    // won: looked for in the primary's share only in a link through a
+    // stack that writes a declaration at all, and in `session:`'s only
+    // in a link that writes into `session:`, the stack's own layer, where
+    // a layer is declared for the stack alone.
+    let mut declared = if declarations && through {
+        declared_sessions(&changes)
+    } else {
+        Vec::new()
+    };
+    if through {
+        let own = session_layer();
+        for (_, share) in ticks.iter().flatten().filter(|(layer, _)| *layer == own) {
+            declared.extend(declared_sessions(share));
+        }
+    }
     let previous = view.revision().cloned();
     let machinery = store_assets(&view, changes.take_assets(), env).await?;
     let rule_cache = view.rule_cache();
@@ -1411,13 +1510,14 @@ where
             );
         }
     }
-    Ok((outcome, induced, ticks, durables, dispatched, ran))
+    Ok((outcome, induced, ticks, durables, dispatched, ran, declared))
 }
 
 /// What [`mint_link`] mints: the link's outcome on the primary, the
 /// transients its rules emitted, its writes into memory layers tick by
 /// tick, the trees it minted for durable layers, by layer, the
-/// commands it dispatched itself, and how many ticks its induction ran.
+/// commands it dispatched itself, how many ticks its induction ran, and
+/// the session layers it declares.
 type Link = (
     Outcome,
     Changes,
@@ -1425,6 +1525,7 @@ type Link = (
     Vec<(Entity, Option<Revision>)>,
     Changes,
     u32,
+    Vec<Entity>,
 );
 
 /// Take the writes into `durables` out of `ticks` and mint each

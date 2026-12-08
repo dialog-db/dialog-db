@@ -71,8 +71,11 @@
 //! [`effect`]). A consumer outside the process, or one that reads the
 //! log itself, reads them with [`Stack::arrivals`], or reads another
 //! channel: one the schema declares with [`LayerType::Channel`], or one
-//! [`Stack::channel`] creates, named by any entity outside [`MEMORY`]
-//! and [`SESSION`].
+//! [`Stack::channel`] opens, named by any entity but [`MEMORY`] and
+//! [`SESSION`] themselves. Channels need no declaration: a layer nothing
+//! declares is a channel, and one not open takes a write that goes
+//! nowhere and reads as empty. Opening one records it open with a row
+//! of [`SESSION`], which a rule can be premised on.
 //!
 //! A **subscription** ([`Stack::subscribe`]) is one evaluation of a
 //! query over the stack, shared by every reader of it ([`Subscriber`]).
@@ -81,13 +84,13 @@
 //! one, once, and delivers what moved to each reader; an effect
 //! settles after its answer dispatch (see [`subscribe`](crate::stack::subscribe)).
 //!
-//! A layer declared with [`LayerType::Branch`], `memory:<name>`, is
-//! durable: a tree the primary points at, with no head of its own. The
-//! primary names it by two facts of the layer's entity, `memory:<name>
-//! dialog.branch/revision <revision entity>` and `memory:<name>
-//! dialog.branch/tree "<tree, base58>"`, and the stack reads that tree
-//! as a line beside the primary, its rows binding `in` to
-//! `memory:<name>`; a layer the primary names nothing for is empty. A
+//! A layer declared with [`LayerType::Branch`], by convention
+//! `memory:<name>` (any name is taken), is durable: a tree the primary
+//! points at, with no head of its own. The primary names it by two
+//! facts of the layer's entity, `<layer> dialog.branch/revision
+//! <revision entity>` and `<layer> dialog.branch/tree "<tree, base58>"`,
+//! and the stack reads that tree as a line beside the primary, its rows
+//! binding `in` to the layer; a layer the primary names nothing for is empty. A
 //! write into it is minted as the layer's next tree, built on the one
 //! the primary pointed at when the dispatch began, and the dispatch's
 //! commit of the primary carries the pointer facts naming it: one
@@ -170,6 +173,7 @@ pub(crate) mod durable;
 pub mod effect;
 pub mod holdings;
 pub mod invoke;
+pub(crate) mod sessions;
 pub mod subscribe;
 pub mod sync;
 pub mod transaction;
@@ -198,8 +202,8 @@ use dialog_search_tree::nodes;
 use parking_lot::RwLock;
 
 use crate::placement::{
-    LayerDeclaration, LayerType, Layers, Observed, Recorded, Selection, channel_name,
-    control_layer, durable_name, memory_layer, selected, session_layer,
+    LayerDeclaration, LayerType, Layers, Observed, Recorded, Selection, control_layer,
+    memory_layer, selected, session_layer,
 };
 use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -208,6 +212,7 @@ use crate::schema::Replica;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
 use durable::Durables;
+use sessions::{Sessions, declared_sessions};
 use subscribe::Subscriptions;
 
 /// What opening a stack and reading through it need of the
@@ -340,12 +345,10 @@ impl OpenStack {
                     memories.push((entity, Ephemeral::new()));
                 }
                 LayerType::Channel => {
-                    channel_name(&entity)?;
                     order.push(entity.clone());
                     channels.push(Channel::new(entity));
                 }
                 LayerType::Branch => {
-                    durable_name(&entity)?;
                     durables.push(entity);
                 }
             }
@@ -395,6 +398,9 @@ impl OpenStack {
             None => opening.merge(recorded.rows()),
         }
         own.record(opening)?;
+        let subscriptions = Subscriptions::default();
+        let channels = Arc::new(RwLock::new(channels));
+        let sessions = Sessions::new(own.clone(), subscriptions.scheduled(), channels.clone());
         Ok(Stack {
             inner: Arc::new(Inner {
                 primary: self.primary,
@@ -402,13 +408,14 @@ impl OpenStack {
                 own,
                 observed,
                 layers: memories,
+                sessions,
                 order,
                 durables,
                 declared: RwLock::new(self.declared),
                 control,
-                channels: RwLock::new(channels),
+                channels,
                 providers: RwLock::new(Vec::new()),
-                subscriptions: Subscriptions::default(),
+                subscriptions,
             }),
         })
     }
@@ -430,10 +437,13 @@ struct Inner {
     /// names it, in the order the schema lists them. The stack's own
     /// layer, [`SESSION`](crate::SESSION), is not among them.
     layers: Vec<(Entity, Ephemeral)>,
+    /// The session layers the stack bound after it opened, in the order
+    /// it bound them (see [`sessions`]).
+    sessions: Sessions,
     /// The session layers and channels the schema declares, by name, in
     /// the order the schema lists them.
     order: Vec<Entity>,
-    /// The durable layers the schema declares, `memory:<name>`, in the
+    /// The durable layers the schema declares, in the
     /// order the schema lists them, and where the primary points them.
     durables: Arc<Durables>,
     declared: RwLock<Changes>,
@@ -442,7 +452,7 @@ struct Inner {
     control: Channel,
     /// The other channels: those the schema declares, in its order, then
     /// those [`Stack::channel`] created, in the order it did.
-    channels: RwLock<Vec<Channel>>,
+    channels: Arc<RwLock<Vec<Channel>>>,
     /// The providers [`Stack::provide`] registered, in the order it did.
     providers: RwLock<Vec<effect::Provider>>,
     /// The subscriptions [`Stack::subscribe`] registered, held while a
@@ -520,7 +530,8 @@ impl Stack {
 
     /// The layer named `name`, if the stack holds one, by its type:
     /// [`Layer::Ephemeral`] for the stack's own, [`SESSION`](crate::SESSION),
-    /// which every stack has, and a session layer the schema declares;
+    /// which every stack has, a session layer the schema declares and one
+    /// the stack bound since it opened (see [`sessions`]);
     /// [`Layer::Durable`] for the primary, [`MEMORY`](crate::MEMORY), and
     /// a durable layer the schema declares; [`Layer::Channel`] for the
     /// loopback, [`CONTROL`](crate::CONTROL), which every stack has too,
@@ -544,30 +555,44 @@ impl Stack {
         if let Some((_, memory)) = self.inner.layers.iter().find(|(layer, _)| layer == name) {
             return Some(Layer::Ephemeral(memory));
         }
+        if let Some(memory) = self.inner.sessions.get(name) {
+            return Some(Layer::Ephemeral(memory));
+        }
         let durables = &self.inner.durables;
         let at = durables.layers().iter().position(|layer| layer == name)?;
         let revision = durables.pinned().revisions.get(at).cloned().flatten();
         Some(Layer::Durable(Durable::new(name.clone(), revision)))
     }
 
-    /// The channel named `name`, creating it if the stack holds none of
-    /// that name: [`control_layer`] is the
-    /// loopback, a channel the schema declares is the one the stack built
-    /// when it opened, and any other entity is a new channel, listed by
-    /// [`layers`](Self::layers) from then on. Creating one asserts
-    /// `<name> dialog.layer/type channel:` into the stack's own layer,
-    /// [`SESSION`](crate::SESSION), as one instant; a second call returns
-    /// the same channel and writes nothing.
+    /// Open the channel named `name`, unless the stack holds it open:
+    /// [`control_layer`] is the loopback, a channel the schema declares
+    /// is the one the stack opened when it opened, and any other entity
+    /// is a channel opened now, listed by [`layers`](Self::layers) from
+    /// then on. Channels need no declaration: a layer nothing declares is
+    /// a channel, and one not open takes a write that goes nowhere and
+    /// reads as empty. Opening one asserts `<name> dialog.layer/type
+    /// channel:` into the stack's own layer, [`SESSION`](crate::SESSION),
+    /// as one instant: the row records that the channel is open, and a
+    /// rule or a query premised on it sees it open. A second call returns
+    /// the same channel and writes nothing. What was written into the
+    /// channel before it was open went nowhere and stays gone.
     ///
-    /// A channel is any entity but one under [`MEMORY`](crate::MEMORY)
-    /// or [`SESSION`](crate::SESSION), which name the other types of
-    /// layer: those are refused with [`CommitError::InvalidPlacement`],
-    /// and nothing is written.
+    /// A name carries no type of layer: any entity names a channel, its
+    /// prefix a convention only. A name the stack holds a session layer
+    /// or a durable layer of, [`MEMORY`](crate::MEMORY) and
+    /// [`SESSION`](crate::SESSION) among them, is refused with
+    /// [`CommitError::LayerExists`], and nothing is written: the layer
+    /// stays what it is, its rows where they are. So is a name whose
+    /// channel a declaration closed (see [`Closed`](crate::Closed)).
     pub fn channel(&self, name: &Entity) -> Result<Channel, CommitError> {
         if let Some(channel) = self.channel_of(name) {
             return Ok(channel);
         }
-        channel_name(name)?;
+        if self.holds(name) {
+            return Err(CommitError::LayerExists {
+                layer: name.to_string(),
+            });
+        }
         let mut channels = self.inner.channels.write();
         if let Some(channel) = channels.iter().find(|channel| channel.entity() == name) {
             return Ok(channel.clone());
@@ -578,8 +603,8 @@ impl Stack {
         let channel = Channel::new(name.clone());
         channels.push(channel.clone());
         drop(channels);
-        // The layer fact is a row of `session:`, which a subscription
-        // may read.
+        // The row that records it open is a row of `session:`, which a
+        // subscription may read.
         self.schedule_poll();
         Ok(channel)
     }
@@ -610,23 +635,54 @@ impl Stack {
     /// [`SESSION`](crate::SESSION), then the loopback,
     /// [`CONTROL`](crate::CONTROL); then the session layers and channels
     /// the schema declares, in the schema's order, then its durable
-    /// layers, in the schema's order, then the channels
-    /// [`channel`](Self::channel) created, in the order it did.
+    /// layers, in the schema's order, then the session layers the stack
+    /// bound since it opened, in the order it bound them (see
+    /// [`sessions`]), then the channels [`channel`](Self::channel)
+    /// created, in the order it did. A channel a declaration closed is
+    /// not listed.
     pub fn layers(&self) -> Vec<Entity> {
-        let created: Vec<Entity> = self
+        let open: Vec<Entity> = self
             .inner
             .channels
             .read()
             .iter()
             .map(|channel| channel.entity().clone())
-            .filter(|channel| !self.inner.order.contains(channel))
             .collect();
+        let declared = self.inner.order.iter().filter(|layer| {
+            open.contains(layer) || self.inner.layers.iter().any(|(held, _)| held == *layer)
+        });
+        let created = open.iter().filter(|channel| !self.inner.order.contains(channel));
         [memory_layer(), session_layer(), control_layer()]
             .into_iter()
-            .chain(self.inner.order.iter().cloned())
+            .chain(declared.cloned())
             .chain(self.inner.durables.layers().iter().cloned())
-            .chain(created)
+            .chain(self.inner.sessions.iter().map(|(layer, _)| layer.clone()))
+            .chain(created.cloned())
             .collect()
+    }
+
+    /// Whether the stack holds a layer named `name` that a declaration
+    /// built, or one every stack has. A channel is not looked for: a
+    /// declaration of a session layer for a name a channel is open on
+    /// builds the layer and closes the channel (see [`sessions`]).
+    fn holds(&self, name: &Entity) -> bool {
+        *name == memory_layer()
+            || *name == session_layer()
+            || *name == control_layer()
+            || self.inner.layers.iter().any(|(layer, _)| layer == name)
+            || self.inner.sessions.get(name).is_some()
+            || self.inner.durables.layers().contains(name)
+    }
+
+    /// Build the session layer `name`, declared since the stack opened,
+    /// if the stack holds no layer of that name (see [`sessions`]),
+    /// writing its declaration row into the stack's own layer when
+    /// `recorded`.
+    pub(crate) fn bind(&self, name: &Entity, recorded: bool) -> Result<(), CommitError> {
+        if !self.holds(name) {
+            self.inner.sessions.bind(name, recorded)?;
+        }
+        Ok(())
     }
 
     /// The branch entity of [`MEMORY`](crate::MEMORY), the primary: the
@@ -666,13 +722,34 @@ impl Stack {
     }
 
     /// Read again where the primary, at its head, points the durable
-    /// layers, when the stack last read them at another head.
+    /// layers, when the stack last read them at another head: what a
+    /// dispatch and a sync do before they read the layers. A pointer
+    /// that moved is a move of what a subscription may read, which the
+    /// stack had not seen: it schedules a poll. With the layers read at
+    /// the head already, it costs a comparison of two trees.
     pub(crate) async fn repoint<Env: OpenStackEnv>(&self, env: &Env) -> Result<(), CommitError> {
         let head = self.inner.primary.revision();
-        if self.inner.durables.stale(head.as_ref()) {
-            self.inner.durables.refresh(head.as_ref(), env).await?;
+        if self.repoint_at(head.as_ref(), env).await? {
+            self.schedule_poll();
         }
         Ok(())
+    }
+
+    /// Read again where `head`, a head of the primary, points the
+    /// durable layers, when the stack last read them at another one.
+    /// Answers whether a layer moved. Schedules nothing: a poll that
+    /// reads the layers again is already polling.
+    pub(crate) async fn repoint_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<bool, CommitError> {
+        let durables = &self.inner.durables;
+        if !durables.stale(head) {
+            return Ok(false);
+        }
+        let (_, moved) = durables.at(head, crate::erased(env)).await?;
+        Ok(moved)
     }
 
     /// Select `layer`, or clear the selection with `None`: a dispatch
@@ -683,8 +760,10 @@ impl Stack {
     /// except a write under `dialog.` (rules, layer declarations,
     /// revisions), which never follows the selection. Selecting
     /// [`MEMORY`](crate::MEMORY) is selecting the primary. A selected
-    /// layer the stack does not hold refuses the commit that would
-    /// land a write in it with [`CommitError::UnboundLayer`].
+    /// layer the stack does not hold is a channel not open, as any layer
+    /// nothing declares is: a write following the selection goes nowhere
+    /// until a declaration builds the layer or
+    /// [`channel`](Self::channel) opens it.
     ///
     /// The selection takes effect from the dispatch after the one that
     /// writes it, once it has published.
@@ -707,11 +786,25 @@ impl Stack {
     /// them, whose retractions undo what an earlier call declared or what
     /// the primary declares. It is this process's own: it outranks a
     /// declaration the primary's session store or tree holds and reaches
-    /// no layer and no peer. A layer declared here after the stack
-    /// opened is not built: declare it on [`Branch::stack`] instead.
+    /// no layer and no peer. A session layer declared here after the
+    /// stack opened is built at once, empty, and its declaration row
+    /// written into the stack's own layer (see [`sessions`]); a name a
+    /// declaration already built a layer of stays what it is. A durable
+    /// layer declared after the stack opened is not built: declare it on
+    /// [`Branch::stack`] instead. A channel needs no declaration: open it
+    /// with [`channel`](Self::channel). A retraction removes nothing: a
+    /// layer the stack holds stays held while the stack is open.
     /// Chainable.
     pub fn declare<S: Statement>(&self, declaration: S) -> &Self {
-        declaration.assert(&mut *self.inner.declared.write());
+        let mut declared = Changes::new();
+        declaration.assert(&mut declared);
+        for layer in declared_sessions(&declared) {
+            // Building fails only where the stack's own layer refuses the
+            // declaration row; the layer is then built by the next
+            // declaration of it.
+            let _ = self.bind(&layer, true);
+        }
+        self.inner.declared.write().merge(declared);
         self
     }
 
@@ -727,7 +820,9 @@ impl Stack {
     pub(crate) fn unrecorded(&self) -> bool {
         let revision = self.inner.primary.revision();
         let channels = self.channels();
-        self.recorded(revision.as_ref(), &channels).any_moved()
+        let memories = self.memories();
+        self.recorded(revision.as_ref(), &memories, &channels)
+            .any_moved()
     }
 
     /// What the stack records of its layers' revisions, with the
@@ -735,13 +830,14 @@ impl Stack {
     fn recorded<'a>(
         &'a self,
         primary: Option<&'a crate::Revision>,
+        memories: &'a [(Entity, Ephemeral)],
         channels: &'a [Channel],
     ) -> Recorded<'a> {
         Recorded {
             branch: &self.inner.branch,
             primary,
             observed: &self.inner.observed,
-            memories: &self.inner.layers,
+            memories,
             channels,
             own: &self.inner.own,
         }
@@ -749,10 +845,19 @@ impl Stack {
 
     /// The memory layers of the stack, by name: its own,
     /// [`SESSION`](crate::SESSION), first, then those the schema
-    /// declares, in the schema's order.
+    /// declares, in the schema's order, then those it bound since it
+    /// opened, in the order it bound them. A layer is only ever added at
+    /// the end: a subscription that pinned the sequence of each layer
+    /// finds a layer bound since past the end of what it pinned.
     pub(crate) fn memories(&self) -> Vec<(Entity, Ephemeral)> {
         once((session_layer(), self.inner.own.clone()))
             .chain(self.inner.layers.iter().cloned())
+            .chain(
+                self.inner
+                    .sessions
+                    .iter()
+                    .map(|(layer, memory)| (layer.clone(), memory.clone())),
+            )
             .collect()
     }
 
@@ -790,9 +895,9 @@ impl Stack {
     /// A query over the stack: the primary and every layer. A read
     /// with `in` unbound reads them all and binds each row's layer; one
     /// with `in` bound reads that layer alone. A durable layer is read at
-    /// the tree the primary pointed it at when the stack last read the
-    /// primary: when it opened, after each dispatch through it and each
-    /// sync, and before each dispatch that finds the primary moved.
+    /// the tree the primary points it at in the head the query reads:
+    /// a head another stack or another handle moved, the layer with it,
+    /// is read where it now points the layer.
     pub fn query(&self) -> QueryLayer<'_> {
         // The stack's own layer is read as `session:` beside the branch
         // metadata; the primary's session overlay, read with it, is then
@@ -802,8 +907,11 @@ impl Stack {
         for (name, memory) in &self.inner.layers {
             layer = layer.with_memory(name.clone(), memory);
         }
-        for (name, source) in self.inner.durables.sources() {
-            layer = layer.with_pinned(name, source);
+        for (name, memory) in self.inner.sessions.iter() {
+            layer = layer.with_memory(name.clone(), memory);
+        }
+        if !self.inner.durables.layers().is_empty() {
+            layer = layer.with_durables(&self.inner.durables);
         }
         layer
     }
@@ -832,6 +940,7 @@ impl Stack {
             channels,
             received,
             scheduled: self.inner.subscriptions.scheduled(),
+            sessions: self.inner.sessions.clone(),
         })
     }
 }
@@ -1360,11 +1469,14 @@ mod tests {
         Ok(())
     }
 
-    /// A write named for a layer the stack does not hold is refused
-    /// before anything changes: the primary's head and every layer stay as
-    /// they were.
+    /// A write named for a layer the stack does not hold, which nothing
+    /// declares, is a write into a channel not open: it is accepted and
+    /// goes nowhere, under `session:` as under any name. The write beside
+    /// it into a declared layer lands; the head stays, no layer is listed
+    /// or held, no row is written into `session:`, and neither the tree
+    /// nor a read naming the layer holds the write.
     #[dialog_common::test]
-    async fn it_refuses_a_write_named_for_a_layer_the_stack_does_not_hold() -> Result<()> {
+    async fn it_drops_a_write_named_for_a_layer_nothing_declares() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -1372,8 +1484,10 @@ mod tests {
         let stack = branch.stack().perform(&operator).await?;
         let memory = ephemeral(&stack, &state).expect("the state layer").clone();
         let before = branch.revision();
+        let layers = stack.layers();
         let doc: Entity = "doc:1".parse()?;
-        let refused = stack
+        let nowhere = layer("nowhere");
+        stack
             .transaction()
             .assert(
                 dialog_query::the!("ui/selected")
@@ -1385,29 +1499,79 @@ mod tests {
                 dialog_query::the!("doc/note")
                     .of(doc.clone())
                     .is("x".to_string())
+                    .at(nowhere.clone()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(branch.revision(), before, "the head stays");
+        assert_eq!(stack.layers(), layers, "no layer is listed");
+        assert!(stack.layer(&nowhere).is_none(), "nor held");
+        assert_eq!(
+            held(&memory, "ui/selected", &doc)?,
+            vec!["Boolean(true)".to_string()]
+        );
+        assert!(
+            held(stack.own(), "dialog.layer/type", &nowhere)?.is_empty(),
+            "no row in session:"
+        );
+        assert!(
+            committed::<String>(&branch, &operator, "doc/note", &doc)
+                .await?
+                .is_empty(),
+            "nothing reached the tree"
+        );
+        assert!(
+            fresh(&stack, &operator, whole(&nowhere)).await?.is_empty(),
+            "a read naming it is empty"
+        );
+        Ok(())
+    }
+
+    /// On a branch alone, with no stack and so no channel, a write
+    /// named for a layer other than `session:` is refused with
+    /// `UnboundLayer` before anything changes: the head stays and the
+    /// tree holds nothing of it.
+    #[dialog_common::test]
+    async fn it_refuses_a_write_named_for_a_layer_on_a_branch_alone() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let before = branch.revision();
+        let doc: Entity = "doc:1".parse()?;
+        let refused = branch
+            .transaction()
+            .assert(
+                dialog_query::the!("doc/title")
+                    .of(doc.clone())
+                    .is("kept out".to_string()),
+            )
+            .assert(
+                dialog_query::the!("doc/note")
+                    .of(doc.clone())
+                    .is("x".to_string())
                     .at(layer("nowhere")),
             )
             .commit()
             .publish()
             .perform(&operator)
             .await;
-        match refused {
-            Err(CommitError::UnboundLayer {
-                attribute,
-                layer: named,
-            }) => {
-                assert_eq!(attribute, "doc/note");
-                assert_eq!(named, layer("nowhere").to_string());
-            }
-            other => {
-                panic!("a write named for a layer the stack does not hold is refused: {other:?}")
-            }
-        }
+        assert!(
+            matches!(
+                &refused,
+                Err(CommitError::UnboundLayer { attribute, layer: named })
+                    if attribute == "doc/note" && *named == layer("nowhere").to_string()
+            ),
+            "{refused:?}"
+        );
         branch.refresh(&operator).await?;
         assert_eq!(branch.revision(), before, "the head stays");
         assert!(
-            held(&memory, "ui/selected", &doc)?.is_empty(),
-            "the layer stays"
+            committed::<String>(&branch, &operator, "doc/title", &doc)
+                .await?
+                .is_empty()
         );
         Ok(())
     }
@@ -2251,11 +2415,13 @@ mod tests {
         Ok(())
     }
 
-    /// A selected layer the stack does not hold refuses the commit
-    /// that would land a write in it, and nothing is written: not the
-    /// tree, not a layer.
+    /// A selected layer the stack does not hold, which nothing declares,
+    /// is a channel not open: a write following the selection goes
+    /// nowhere, and the write beside it into a declared layer lands. The
+    /// head stays, and neither the tree, the branch's overlay nor a read
+    /// naming the layer holds the write.
     #[dialog_common::test]
-    async fn it_refuses_a_write_into_a_selected_layer_the_stack_does_not_hold() -> Result<()> {
+    async fn it_drops_a_write_into_a_selected_layer_nothing_declares() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -2270,7 +2436,7 @@ mod tests {
 
         let doc: Entity = "doc:1".parse()?;
         let before = branch.revision();
-        let refused = stack
+        stack
             .assert(
                 dialog_query::the!("doc/title")
                     .of(doc.clone())
@@ -2278,28 +2444,21 @@ mod tests {
             )
             .assert(flag(&doc, true, &state))
             .perform(&operator)
-            .await;
-        assert!(
-            matches!(
-                &refused,
-                Err(CommitError::UnboundLayer { attribute, layer })
-                    if attribute == "doc/title" && *layer == nowhere.to_string()
-            ),
-            "{:?}",
-            refused.err()
-        );
+            .await?;
         branch.refresh(&operator).await?;
         assert_eq!(branch.revision(), before, "the head stays");
+        assert!(stack.layer(&nowhere).is_none(), "nothing held");
+        assert_eq!(
+            held(&memory, "ui/selected", &doc)?,
+            vec!["Boolean(true)".to_string()]
+        );
         assert!(
             committed::<String>(&branch, &operator, "doc/title", &doc)
                 .await?
                 .is_empty()
         );
-        assert!(
-            held(&memory, "ui/selected", &doc)?.is_empty(),
-            "the layer stays"
-        );
         assert!(held(branch.overlay(), "doc/title", &doc)?.is_empty());
+        assert!(fresh(&stack, &operator, whole(&nowhere)).await?.is_empty());
         Ok(())
     }
 
@@ -3802,54 +3961,255 @@ mod tests {
         Ok(())
     }
 
-    /// A channel named under `memory:` or `session:` is refused with
-    /// `InvalidPlacement`, declared in the schema or created at run time,
-    /// and nothing is written into `session:`.
+    /// A name carries no type of layer: a channel named under `memory:` or
+    /// `session:` opens, created at run time or declared in the schema,
+    /// and a channel already open is handed out again. The bare
+    /// `memory:` and `session:`, the primary and the stack's own layer,
+    /// are refused with `InvalidPlacement`, and nothing is written into
+    /// `session:`.
     #[dialog_common::test]
-    async fn it_refuses_a_channel_named_for_another_type_of_layer() -> Result<()> {
+    async fn it_opens_a_channel_under_any_name_but_the_built_ins() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         let stack = branch.stack().perform(&operator).await?;
-        let own = ephemeral(&stack, &session_layer())
-            .expect("its own layer")
-            .clone();
-        let sequence = own.revision().sequence;
-        for name in ["memory:x", "session:x"] {
-            let refused: Entity = name.parse()?;
+        let own = stack.own().clone();
+        let layers = stack.layers();
+        for refused in [memory_layer(), session_layer()] {
+            let types = held(&own, "dialog.layer/type", &refused)?;
+            let sequence = own.revision().sequence;
             let created = stack.channel(&refused);
             assert!(
-                matches!(created, Err(CommitError::InvalidPlacement { .. })),
-                "{name}: {created:?}"
+                matches!(&created, Err(CommitError::InvalidPlacement { .. })),
+                "{refused}: {created:?}"
             );
-            assert_eq!(own.revision().sequence, sequence, "{name}: nothing written");
-            assert_eq!(stack.layers(), implied_and([]), "{name}: nothing held");
+            assert_eq!(
+                own.revision().sequence,
+                sequence,
+                "{refused}: nothing written"
+            );
+            assert_eq!(
+                held(&own, "dialog.layer/type", &refused)?,
+                types,
+                "{refused}: no type row"
+            );
+            assert_eq!(stack.layers(), layers, "{refused}: nothing more held");
+        }
+        let names: Vec<Entity> = vec!["memory:x".parse()?, "session:x".parse()?];
+        for name in &names {
+            let channel = stack.channel(name)?;
+            assert_eq!(channel.entity(), name);
+            assert!(matches!(stack.layer(name), Some(Layer::Channel(_))));
+            let sequence = own.revision().sequence;
+            stack.channel(name)?;
+            assert_eq!(own.revision().sequence, sequence, "handed out again");
         }
 
         for name in ["memory:x", "session:x"] {
             let (operator, peer) = test_session_with_peer().await;
             let repo = test_repo(&operator, &peer).await;
             let branch = repo.branch("main").open().perform(&operator).await?;
+            let name: Entity = name.parse()?;
             branch
                 .transaction()
-                .assert(LayerDeclaration::new(name.parse()?, LayerType::Channel))
+                .assert(LayerDeclaration::new(name.clone(), LayerType::Channel))
                 .commit()
                 .publish()
                 .perform(&operator)
                 .await?;
             branch.refresh(&operator).await?;
-            let opened = branch.stack().perform(&operator).await;
+            let opened = branch.stack().perform(&operator).await?;
             assert!(
-                matches!(opened, Err(CommitError::InvalidPlacement { .. })),
-                "{name}: {:?}",
-                opened.err()
-            );
-            assert_eq!(
-                branch.overlay().revision().sequence,
-                0,
-                "{name}: nothing written"
+                matches!(opened.layer(&name), Some(Layer::Channel(_))),
+                "{name}: declared, opened"
             );
         }
+        Ok(())
+    }
+
+    /// Known fault: `Stack::channel` for a name a declaration built a
+    /// session layer of opens a channel beside it, and the stack holds
+    /// two layers of one name. The layer model's design topic (#1002)
+    /// owns what should happen instead.
+    #[dialog_common::test]
+    async fn known_fault_a_channel_opens_beside_a_session_layer_of_its_name() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        stack.channel(&state)?;
+        assert_eq!(
+            stack
+                .layers()
+                .iter()
+                .filter(|layer| **layer == state)
+                .count(),
+            2,
+            "a session layer and a channel under one name"
+        );
+        Ok(())
+    }
+
+    /// A session layer may take a name a channel conventionally would:
+    /// one declared as `mail:box` is a session layer and holds what is
+    /// written into it.
+    #[dialog_common::test]
+    async fn it_builds_a_session_layer_under_a_channel_name() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mailbox: Entity = "mail:box".parse()?;
+        branch
+            .transaction()
+            .assert(LayerDeclaration::new(mailbox.clone(), LayerType::Session))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let doc: Entity = "doc:1".parse()?;
+        stack
+            .assert(note(&doc, "kept", &mailbox))
+            .perform(&operator)
+            .await?;
+        let memory = ephemeral(&stack, &mailbox).expect("a session layer");
+        assert_eq!(
+            held(memory, "doc/note", &doc)?,
+            vec!["String(\"kept\")".to_string()]
+        );
+        Ok(())
+    }
+
+    /// A layer nothing declares is a channel not open: a write into it
+    /// before it is open goes nowhere and stays gone once
+    /// `Stack::channel` opens it, and a write after lands on its outside
+    /// end as a channel's does.
+    #[dialog_common::test]
+    async fn it_drops_what_was_written_into_a_channel_before_it_opened() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let pad: Entity = "note:pad".parse()?;
+        let node: Entity = "node:1".parse()?;
+        stack
+            .assert(fetch("cmd:1", &node).at(pad.clone()))
+            .perform(&operator)
+            .await?;
+        assert!(stack.arrivals_rows(&pad).is_none(), "not open");
+
+        let channel = stack.channel(&pad)?;
+        let mut rows = stack.arrivals_rows(&pad).expect("open");
+        assert!(rows.rows().is_empty(), "the earlier write is gone");
+        assert_eq!(channel.sequence(), 0);
+        stack
+            .assert(fetch("cmd:2", &node).at(pad.clone()))
+            .perform(&operator)
+            .await?;
+        let landed: Vec<String> = rows
+            .rows()
+            .into_iter()
+            .map(|fact| format!("{} {} {:?}", fact.of, fact.the, fact.is))
+            .collect();
+        assert_eq!(
+            landed,
+            vec!["cmd:2 cmd.fetch/node Entity(node:1)".to_string()]
+        );
+        Ok(())
+    }
+
+    /// Declare a memory layer `state` and a rule premised on a
+    /// `mail.out/target` read `in: <at>` that records it in `state` as
+    /// `log/relayed`: a rule reading what another rule wrote into `at`.
+    async fn declare_relay(branch: &Branch, env: &Operator, at: &Entity) -> Result<Entity> {
+        let state = layer("state");
+        let relay: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "relayed": { "the": "log/relayed", "as": "Entity", "in": "session:state" }
+                }
+            },
+            "when": [
+                {
+                    "assert": {
+                        "with": {
+                            "target": { "the": "mail.out/target", "as": "Entity", "in": at.to_string() }
+                        }
+                    },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "target": { "?": { "name": "relayed" } }
+                    }
+                }
+            ]
+        }))?;
+        branch
+            .transaction()
+            .assert(LayerDeclaration::new(state.clone(), LayerType::Session))
+            .assert(relay)
+            .commit()
+            .publish()
+            .perform(env)
+            .await?;
+        branch.refresh(env).await?;
+        Ok(state)
+    }
+
+    /// A rule concluding into a layer nothing declares, a channel not
+    /// open, writes nowhere: a second rule premised on that layer does not
+    /// fire in the same dispatch, and nothing lands.
+    #[dialog_common::test]
+    async fn it_feeds_no_rule_from_a_rule_writing_into_a_channel_not_open() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let pad: Entity = "note:pad".parse()?;
+        declare_forward(&branch, &operator, &pad).await?;
+        let state = declare_relay(&branch, &operator, &pad).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        let target: Entity = "doc:1".parse()?;
+        stack
+            .invoke(ping("cmd:1", &target))
+            .perform(&operator)
+            .await?;
+        assert!(
+            held(&memory, "log/relayed", &"cmd:1".parse()?)?.is_empty(),
+            "the second rule did not fire"
+        );
+        assert!(stack.layer(&pad).is_none(), "nothing held");
+        Ok(())
+    }
+
+    /// Today a rule concluding into an open channel is the next tick's
+    /// stimulus inside the dispatch: a second rule premised on the channel
+    /// reads it and fires in the same dispatch (see the
+    /// [`channel`](crate::channel) module docs). Pinned as it stands; the
+    /// maintainer's account of channels has rules see only what the Rust
+    /// side sends, which this is not.
+    #[dialog_common::test]
+    async fn it_feeds_a_rule_from_a_rule_writing_into_an_open_channel() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mailbox: Entity = "mail:box".parse()?;
+        declare_forward(&branch, &operator, &mailbox).await?;
+        let state = declare_relay(&branch, &operator, &mailbox).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        stack.channel(&mailbox)?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        let target: Entity = "doc:1".parse()?;
+        stack
+            .invoke(ping("cmd:1", &target))
+            .perform(&operator)
+            .await?;
+        assert_eq!(
+            held(&memory, "log/relayed", &"cmd:1".parse()?)?,
+            vec!["Entity(doc:1)".to_string()],
+            "the second rule read the first's write"
+        );
         Ok(())
     }
 
@@ -4249,7 +4609,11 @@ mod tests {
 
     /// The durable layer `memory:notes`, declared in `branch`'s tree.
     async fn declare_notes(branch: &Branch, env: &Operator) -> Result<Entity> {
-        let notes: Entity = "memory:notes".parse()?;
+        declare_durable(branch, env, "memory:notes".parse()?).await
+    }
+
+    /// Declare `notes` a durable layer on `branch`, and refresh it.
+    async fn declare_durable(branch: &Branch, env: &Operator, notes: Entity) -> Result<Entity> {
         branch
             .transaction()
             .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
@@ -4751,82 +5115,125 @@ mod tests {
         Ok(())
     }
 
-    /// A write `in: memory:missing`, a layer declared nowhere, is refused
-    /// with `UnboundLayer` before anything is committed: the primary does
-    /// not move, its pointer of the durable layer stays as it was, and it
-    /// gains none of the missing layer.
+    /// A write `in: memory:missing`, a layer declared nowhere, goes
+    /// nowhere: a name carries no type of layer, and a layer nothing
+    /// declares is a channel not open. The primary does not move for it
+    /// and gains no pointer of it, the write beside it into a declared
+    /// durable layer lands, and a read naming it is empty.
     #[dialog_common::test]
-    async fn it_refuses_a_write_into_a_durable_layer_declared_nowhere() -> Result<()> {
+    async fn it_drops_a_write_into_an_undeclared_memory_name() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         let notes = declare_notes(&branch, &operator).await?;
         let stack = branch.stack().perform(&operator).await?;
         let doc: Entity = "doc:1".parse()?;
-        stack
-            .assert(note(&doc, "kept", &notes))
-            .perform(&operator)
-            .await?;
-        let primary = branch.revision();
-        let pointed = pointers(&branch, &operator, &notes).await?;
         let missing: Entity = "memory:missing".parse()?;
 
-        let refused = stack
-            .assert(note(&doc, "lost", &notes))
+        let primary = branch.revision();
+        stack
             .assert(note(&doc, "lost", &missing))
             .perform(&operator)
-            .await;
-        assert!(
-            matches!(
-                &refused,
-                Err(CommitError::UnboundLayer { layer, .. }) if *layer == missing.to_string()
-            ),
-            "{refused:?}"
-        );
+            .await?;
+        branch.refresh(&operator).await?;
         assert_eq!(branch.revision(), primary, "the primary did not move");
-        assert_eq!(
-            pointers(&branch, &operator, &notes).await?,
-            pointed,
-            "the layer did not move"
-        );
+        stack
+            .assert(note(&doc, "kept", &notes))
+            .assert(note(&doc, "lost", &missing))
+            .perform(&operator)
+            .await?;
         assert!(pointers(&branch, &operator, &missing).await?.is_empty());
+        assert!(stack.layer(&missing).is_none(), "nothing held");
         assert_eq!(
             notes_read(&stack, &operator, notes_in(&notes)).await?,
             vec!["String(\"kept\") in memory:notes".to_string()]
         );
+        assert!(
+            notes_read(&stack, &operator, notes_in(&missing))
+                .await?
+                .is_empty()
+        );
         Ok(())
     }
 
-    /// A layer declared durable under a name that is not `memory:<name>`
-    /// is refused with `InvalidPlacement` when the stack opens, and the
-    /// refused open writes nothing: no row in `session:`, and the
-    /// primary does not move.
+    /// A name first written undeclared, a channel not open, and declared
+    /// afterwards: what was written before is gone. Declared a session
+    /// layer with `Stack::declare`, the open stack builds it, and a write
+    /// after lands in it. Declared durable on the primary, the open stack
+    /// does not build it (it builds durable layers when it opens), so a
+    /// write into it still goes nowhere and nothing is lost that was
+    /// kept; a stack opened afterwards builds the durable layer, empty.
     #[dialog_common::test]
-    async fn it_refuses_a_durable_layer_named_outside_memory() -> Result<()> {
+    async fn it_builds_a_layer_declared_after_a_write_into_it_went_nowhere() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
-        let head = branch.revision();
-        let refused = branch
-            .stack()
-            .declare(LayerDeclaration::new(
-                "session:notes".parse()?,
-                LayerType::Branch,
-            ))
+        let stack = branch.stack().perform(&operator).await?;
+        let doc: Entity = "doc:1".parse()?;
+
+        let pad: Entity = "session:pad".parse()?;
+        stack
+            .assert(note(&doc, "early", &pad))
             .perform(&operator)
-            .await;
-        assert!(
-            matches!(refused, Err(CommitError::InvalidPlacement { .. })),
-            "the open is refused"
-        );
+            .await?;
+        stack.declare(LayerDeclaration::new(pad.clone(), LayerType::Session));
         assert_eq!(
-            branch.overlay().revision().sequence,
-            0,
-            "nothing was written into session:"
+            held(stack.own(), "dialog.layer/type", &pad)?,
+            vec!["Entity(session:)".to_string()],
+            "its declaration row is in session:"
         );
+        stack
+            .assert(note(&doc, "late", &pad))
+            .perform(&operator)
+            .await?;
+        assert_eq!(
+            notes_read(&stack, &operator, notes_in(&pad)).await?,
+            vec!["String(\"late\") in session:pad".to_string()]
+        );
+
+        let notes: Entity = "memory:notes".parse()?;
+        stack
+            .assert(note(&doc, "early", &notes))
+            .perform(&operator)
+            .await?;
+        branch
+            .transaction()
+            .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
         branch.refresh(&operator).await?;
-        assert_eq!(branch.revision(), head, "the primary did not move");
+        stack
+            .assert(note(&doc, "late", &notes))
+            .perform(&operator)
+            .await?;
+        assert!(stack.layer(&notes).is_none(), "not built while open");
+        assert!(pointers(&branch, &operator, &notes).await?.is_empty());
+        let later = branch.stack().perform(&operator).await?;
+        assert!(
+            later
+                .layer(&notes)
+                .and_then(|layer| layer.durable().cloned())
+                .is_some(),
+            "a stack opened afterwards builds it durable"
+        );
+        assert!(
+            notes_read(&later, &operator, notes_in(&notes))
+                .await?
+                .is_empty()
+        );
         Ok(())
+    }
+
+    /// A layer declared durable under a name outside `memory:`,
+    /// `notes:archive`, is a durable layer as `memory:notes` is: a write
+    /// into it mints its tree and points the primary at it, a read finds
+    /// the row, and a sync carries it to a second replica (see
+    /// [`syncs_a_durable_layer`]).
+    #[dialog_common::test]
+    async fn it_syncs_a_durable_layer_named_outside_memory() -> Result<()> {
+        syncs_a_durable_layer("notes:archive").await
     }
 
     /// `stack.sync()` pushes the primary to the upstream it pushes to,
@@ -4837,12 +5244,18 @@ mod tests {
     /// writes nothing.
     #[dialog_common::test]
     async fn it_syncs_the_tree_a_primary_points_a_durable_layer_at() -> Result<()> {
+        syncs_a_durable_layer("memory:notes").await
+    }
+
+    /// What [`it_syncs_the_tree_a_primary_points_a_durable_layer_at`]
+    /// pins, for a durable layer declared under `name`.
+    async fn syncs_a_durable_layer(name: &str) -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let upstream = repo.branch("upstream").open().perform(&operator).await?;
         let branch = repo.branch("main").open().perform(&operator).await?;
         branch.set_upstream(&upstream).perform(&operator).await?;
-        let notes = declare_notes(&branch, &operator).await?;
+        let notes = declare_durable(&branch, &operator, name.parse()?).await?;
         branch.push().perform(&operator).await?;
         let stack = branch.stack().perform(&operator).await?;
         let doc: Entity = "doc:1".parse()?;
@@ -4888,9 +5301,18 @@ mod tests {
             named(stack.pointed(&notes)),
             "the replica's primary points the layer where the first's does"
         );
+        assert!(
+            !pointers(&branch, &operator, &notes).await?.is_empty(),
+            "the primary points the layer"
+        );
+        assert_eq!(
+            notes_read(&stack, &operator, notes_in(&notes)).await?,
+            vec![format!("String(\"kept\") in {notes}")],
+            "the stack reads the layer"
+        );
         assert_eq!(
             notes_read(&mirrored, &operator, notes_in(&notes)).await?,
-            vec!["String(\"kept\") in memory:notes".to_string()],
+            vec![format!("String(\"kept\") in {notes}")],
             "the second replica reads the layer"
         );
         Ok(())

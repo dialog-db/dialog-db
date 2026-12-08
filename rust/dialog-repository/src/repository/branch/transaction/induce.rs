@@ -467,6 +467,13 @@ where
         // What the round derived is judged as staged writes are: a rule
         // head under `dialog.rule/source` writes a body like any other.
         refuse_derived_invalid_rules(&novelty, &rule_cache)?;
+        // Through a stack, a head landing in a layer the stack does not
+        // hold goes nowhere, as a write into a channel nobody opened: no
+        // later round reads it, and nothing lands. A round that wrote
+        // into no layer pays a check that it wrote none.
+        if marks && novelty.has_shares() {
+            novelty.retain_shares(|layer| composite.holds(layer));
+        }
         stimulus = layered_instructions(&novelty);
         stimulus.extend(novelty.clone().into_instructions());
         stimulus.extend(emitted_transients.clone().into_instructions());

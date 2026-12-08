@@ -31,7 +31,7 @@ use dialog_query::{
 use super::tests::Operator;
 use crate::helpers::test_repo;
 use crate::placement::Pointer;
-use crate::{Branch, CommitError, Delta, LayerDeclaration, LayerType, Stack, session_layer};
+use crate::{Branch, Delta, LayerDeclaration, LayerType, Stack, session_layer};
 
 fn entity(text: &str) -> Entity {
     text.parse().expect("an entity")
@@ -534,30 +534,12 @@ type Foreign = (
     Spelled,
 );
 
-/// What [`observe_foreign_move`] sees today once `doc:1` is titled
-/// "other" in the layer, a known fault: the stack holds the layer where
-/// it last read it until it dispatches, so the poll the embedder
-/// schedules delivers nothing and a direct read misses the row; the
-/// stack's next dispatch re-reads the pointer, after which a direct
-/// read finds the row, but that dispatch schedules no poll, so only one
-/// more poll the embedder schedules delivers it.
-fn foreign_current() -> Foreign {
-    let other = vec![row(&entity("doc:1"), "other")];
-    (
-        false,
-        Vec::new(),
-        Vec::new(),
-        false,
-        Vec::new(),
-        other.clone(),
-        asserting(&other),
-    )
-}
-
-/// What [`observe_foreign_move`] should see once `doc:1` is titled
-/// "other" in the layer: nothing schedules (a move outside the stack is
-/// the embedder's to schedule), and the first poll the embedder
-/// schedules delivers it.
+/// What [`observe_foreign_move`] sees once `doc:1` is titled "other" in
+/// the layer: nothing schedules (a move outside the stack is the
+/// embedder's to schedule), the first poll the embedder schedules
+/// delivers it, its pointer fact being in the subscription's demand
+/// cover, and a direct read, which reads the pointer at the head it
+/// reads, finds it.
 fn foreign_expected() -> Foreign {
     let other = vec![row(&entity("doc:1"), "other")];
     (
@@ -598,26 +580,11 @@ const FOREIGN_FIELDS: &str = "(move scheduled, delivered on schedule_poll+settle
      empty dispatch scheduled, delivered after it, direct read after it, delivered on one more \
      schedule_poll+settle)";
 
-/// Case 2c, pinning a known fault: the layer another stack on the same
-/// handle moved is unseen by this stack's polls and reads until this
-/// stack dispatches (see [`foreign_current`]). The right behaviour is
-/// [`q2_a_durable_layer_moved_by_another_stack_on_the_same_handle`]'s.
+/// Case 2c: the first poll the embedder schedules delivers the row
+/// another stack on the same handle wrote, a direct read finds it before
+/// any dispatch, and the stack's next dispatch, which reads the pointer
+/// where the poll left it, schedules nothing more.
 #[dialog_common::test]
-async fn q2_known_fault_a_layer_moved_by_another_stack_on_the_same_handle_is_unseen_until_a_dispatch()
--> Result<()> {
-    assert_eq!(
-        moved_by_another_stack_on_the_same_handle().await?,
-        foreign_current(),
-        "{FOREIGN_FIELDS}"
-    );
-    Ok(())
-}
-
-/// Case 2c, the right behaviour: the first poll the embedder schedules
-/// delivers the row another stack on the same handle wrote, and a
-/// direct read finds it.
-#[dialog_common::test]
-#[ignore = "known fault: a stack re-reads where the primary points a durable layer only when it dispatches, so a move by another writer is unseen by polls and reads until then; the fix is part of the design decision on when a stack re-reads its durable layers"]
 async fn q2_a_durable_layer_moved_by_another_stack_on_the_same_handle() -> Result<()> {
     assert_eq!(
         moved_by_another_stack_on_the_same_handle().await?,
@@ -649,27 +616,10 @@ async fn moved_through_another_handle() -> Result<Foreign> {
     observe_foreign_move(&stack, &mut reader, &operator).await
 }
 
-/// Case 2d, pinning a known fault: the layer a stack on another handle
-/// moved is unseen by this stack's polls and reads, its handle
-/// refreshed, until this stack dispatches (see [`foreign_current`]).
-/// The right behaviour is
-/// [`q2_a_durable_layer_moved_through_another_handle`]'s.
+/// Case 2d: once the embedder refreshed the handle, the first poll it
+/// schedules delivers the row the other handle's stack wrote, and a
+/// direct read finds it before any dispatch.
 #[dialog_common::test]
-async fn q2_known_fault_a_layer_moved_through_another_handle_is_unseen_until_a_dispatch()
--> Result<()> {
-    assert_eq!(
-        moved_through_another_handle().await?,
-        foreign_current(),
-        "{FOREIGN_FIELDS}"
-    );
-    Ok(())
-}
-
-/// Case 2d, the right behaviour: once the embedder refreshed the
-/// handle, the first poll it schedules delivers the row the other
-/// handle's stack wrote, and a direct read finds it.
-#[dialog_common::test]
-#[ignore = "known fault: a stack re-reads where the primary points a durable layer only when it dispatches, so a move by another writer is unseen by polls and reads until then; the fix is part of the design decision on when a stack re-reads its durable layers"]
 async fn q2_a_durable_layer_moved_through_another_handle() -> Result<()> {
     assert_eq!(
         moved_through_another_handle().await?,
@@ -873,68 +823,114 @@ async fn q4_a_rule_whose_premise_moves_to_another_layer() -> Result<()> {
     Ok(())
 }
 
+/// Subscriptions over every query shape that can see `layer`: no layer
+/// named, `layer` by constant, and `view/shown` through a `cfg/layer`
+/// row of `doc` naming it, polled once so they hold their first result.
+async fn every_shape(
+    stack: &Stack,
+    env: &Operator,
+    layer: &Entity,
+    doc: &Entity,
+) -> Result<(
+    super::Subscriber<AttributeQuery>,
+    super::Subscriber<AttributeQuery>,
+    super::Subscriber<ConceptQuery>,
+)> {
+    stack.assert(binding(doc, layer, None)).perform(env).await?;
+    let mut none = stack.subscribe(titles(None));
+    let mut constant = stack.subscribe(titles_in(layer));
+    let mut variable = stack.subscribe(shown_query());
+    stack.settle(env).await?;
+    none.poll();
+    constant.poll();
+    variable.poll();
+    Ok((none, constant, variable))
+}
+
 /// Case 5a: a session layer declared with `Stack::declare` after the
-/// stack opened.
+/// stack opened is built at once, its declaration row written into
+/// `session:`, and a write into it reaches a direct read and every
+/// subscription shape, the ones created before it was built among them.
 #[dialog_common::test]
 async fn q5_a_session_layer_declared_on_a_live_stack() -> Result<()> {
-    let (operator, _repo, branch) = primary(&[], &[]).await?;
+    let (operator, _repo, branch) = primary(&[], &[shown_rule(false)?]).await?;
     let stack = branch.stack().perform(&operator).await?;
     let late = entity("session:late");
     let doc = entity("doc:1");
-    let mut none = stack.subscribe(titles(None));
-    let mut variable = stack.subscribe(titles(Some(Term::var("where"))));
-    stack.settle(&operator).await?;
-    none.poll();
-    variable.poll();
+    let (mut none, mut constant, mut variable) =
+        every_shape(&stack, &operator, &late, &doc).await?;
 
     stack.declare(LayerDeclaration::new(late.clone(), LayerType::Session));
-    let listed = stack.layers().contains(&late);
-    let write = stack
+    assert!(stack.layers().contains(&late), "listed");
+    assert!(stack.poll_scheduled(), "building it schedules a poll");
+    stack.settle(&operator).await?;
+    assert!(none.poll().is_empty(), "an empty layer delivers nothing");
+    stack
         .assert(title_at(&doc, "late", &late))
         .perform(&operator)
-        .await;
-    let refused = matches!(&write, Err(CommitError::UnboundLayer { layer, .. }) if *layer == late.to_string());
-    let named = fresh_claims(&stack, &operator, titles_in(&late)).await;
-    stack.settle(&operator).await?;
+        .await?;
     assert_eq!(
-        (
-            listed,
-            refused,
-            named.map_err(|error| error.to_string()),
-            spell(&none.poll(), claims),
-            spell(&variable.poll(), claims),
-        ),
-        (false, true, Ok(Vec::new()), Vec::new(), Vec::new()),
-        "(listed, write refused with UnboundLayer, a read naming it, delivered: no layer, variable); write: {:?}",
-        write.err()
+        fresh_claims(&stack, &operator, titles_in(&late)).await?,
+        vec![row(&doc, "late")],
+        "a direct read naming it"
+    );
+    stack.settle(&operator).await?;
+    let written = [row(&doc, "late")];
+    assert_eq!(spell(&none.poll(), claims), asserting(&written), "no layer");
+    assert_eq!(
+        spell(&constant.poll(), claims),
+        asserting(&written),
+        "constant"
+    );
+    assert_eq!(
+        spell(&variable.poll(), concepts),
+        asserting(&written),
+        "variable"
     );
     Ok(())
 }
 
 /// Case 5b: a session layer declared by a dispatch asserting its
-/// `dialog.layer/type` row after the stack opened.
+/// `dialog.layer/type` row in the primary after the stack opened is
+/// built once the dispatch publishes, and a write into it reaches a
+/// direct read and every subscription shape; a stack opened afresh builds
+/// it from the schema.
 #[dialog_common::test]
 async fn q5_a_session_layer_declared_by_a_dispatch_on_a_live_stack() -> Result<()> {
-    let (operator, _repo, branch) = primary(&[], &[]).await?;
+    let (operator, _repo, branch) = primary(&[], &[shown_rule(false)?]).await?;
     let stack = branch.stack().perform(&operator).await?;
     let late = entity("session:late");
     let doc = entity("doc:1");
-    let mut none = stack.subscribe(titles(None));
-    stack.settle(&operator).await?;
-    none.poll();
+    let (mut none, mut constant, mut variable) =
+        every_shape(&stack, &operator, &late, &doc).await?;
 
     stack
         .assert(LayerDeclaration::new(late.clone(), LayerType::Session))
         .perform(&operator)
         .await?;
-    let listed = stack.layers().contains(&late);
-    let write = stack
+    assert!(stack.layers().contains(&late), "listed");
+    stack
         .assert(title_at(&doc, "late", &late))
         .perform(&operator)
-        .await;
-    let refused = matches!(&write, Err(CommitError::UnboundLayer { .. }));
+        .await?;
+    assert_eq!(
+        fresh_claims(&stack, &operator, titles_in(&late)).await?,
+        vec![row(&doc, "late")],
+        "a direct read naming it"
+    );
     stack.settle(&operator).await?;
-    let delivered = spell(&none.poll(), claims);
+    let written = [row(&doc, "late")];
+    assert_eq!(spell(&none.poll(), claims), asserting(&written), "no layer");
+    assert_eq!(
+        spell(&constant.poll(), claims),
+        asserting(&written),
+        "constant"
+    );
+    assert_eq!(
+        spell(&variable.poll(), concepts),
+        asserting(&written),
+        "variable"
+    );
     let reopened = branch.stack().perform(&operator).await?;
     reopened
         .assert(title_at(&doc, "late", &late))
@@ -945,12 +941,158 @@ async fn q5_a_session_layer_declared_by_a_dispatch_on_a_live_stack() -> Result<(
         vec![row(&doc, "late")],
         "a stack opened afresh builds it"
     );
+    Ok(())
+}
+
+/// Case 5d: a session layer declared by a dispatch in `session:` alone,
+/// for this stack, is built once the dispatch publishes and read by a
+/// live subscription, and nothing reaches the primary: its revision
+/// stays, and a stack opened afterwards does not hold the layer.
+#[dialog_common::test]
+async fn q5_a_session_layer_declared_in_session_alone() -> Result<()> {
+    let (operator, _repo, branch) = primary(&[], &[]).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let late = entity("session:late");
+    let doc = entity("doc:1");
+    let mut none = stack.subscribe(titles(None));
+    stack.settle(&operator).await?;
+    none.poll();
+    let head = branch.revision();
+
+    stack
+        .assert(LayerDeclaration::new(late.clone(), LayerType::Session).at(session_layer()))
+        .perform(&operator)
+        .await?;
+    assert!(stack.layers().contains(&late), "listed");
+    stack
+        .assert(title_at(&doc, "late", &late))
+        .perform(&operator)
+        .await?;
+    stack.settle(&operator).await?;
+    assert_eq!(spell(&none.poll(), claims), asserting(&[row(&doc, "late")]));
+    branch.refresh(&operator).await?;
+    assert_eq!(branch.revision(), head, "the primary did not move");
+    let reopened = branch.stack().perform(&operator).await?;
+    assert!(!reopened.layers().contains(&late), "never persisted");
+    Ok(())
+}
+
+/// Case 5e: a variable-layer rule whose `cfg/layer` row names a layer
+/// nothing declares yet: a write into it goes nowhere and the concept
+/// holds nothing; once a dispatch declares the layer, a write into it is
+/// delivered through the rule.
+#[dialog_common::test]
+async fn q5_a_variable_layer_naming_a_layer_declared_later() -> Result<()> {
+    let (operator, _repo, branch) = primary(&[], &[shown_rule(false)?]).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let late = entity("session:late");
+    let doc = entity("doc:1");
+    let (_, _, mut variable) = every_shape(&stack, &operator, &late, &doc).await?;
+
+    stack
+        .assert(title_at(&doc, "early", &late))
+        .perform(&operator)
+        .await?;
+    stack.settle(&operator).await?;
+    assert!(variable.poll().is_empty(), "the early write went nowhere");
+    assert!(fresh_shown(&stack, &operator).await?.is_empty());
+
+    stack
+        .assert(LayerDeclaration::new(late.clone(), LayerType::Session))
+        .perform(&operator)
+        .await?;
+    stack
+        .assert(title_at(&doc, "late", &late))
+        .perform(&operator)
+        .await?;
+    stack.settle(&operator).await?;
     assert_eq!(
-        (listed, refused, delivered),
-        (false, true, Vec::new()),
-        "(listed, write refused, delivered); write: {:?}",
-        write.err()
+        spell(&variable.poll(), concepts),
+        asserting(&[row(&doc, "late")])
     );
+    Ok(())
+}
+
+/// Case 5f: two stacks over one primary each declare a session layer of
+/// one name with `Stack::declare`: each builds its own, and neither reads
+/// what the other's holds.
+#[dialog_common::test]
+async fn q5_two_stacks_build_one_name_apart() -> Result<()> {
+    let (operator, _repo, branch) = primary(&[], &[]).await?;
+    let first = branch.stack().perform(&operator).await?;
+    let second = branch.stack().perform(&operator).await?;
+    let late = entity("session:late");
+    let doc = entity("doc:1");
+    for stack in [&first, &second] {
+        stack.declare(LayerDeclaration::new(late.clone(), LayerType::Session));
+    }
+    first
+        .assert(title_at(&doc, "first", &late))
+        .perform(&operator)
+        .await?;
+    second
+        .assert(title_at(&doc, "second", &late))
+        .perform(&operator)
+        .await?;
+    assert_eq!(
+        fresh_claims(&first, &operator, titles_in(&late)).await?,
+        vec![row(&doc, "first")]
+    );
+    assert_eq!(
+        fresh_claims(&second, &operator, titles_in(&late)).await?,
+        vec![row(&doc, "second")]
+    );
+    Ok(())
+}
+
+/// Case 5g: a write into a layer nothing declares, under `session:`,
+/// `memory:` or any other name, is accepted and goes nowhere, as a write
+/// into a channel not open: the stack lists no new layer, writes no row
+/// into `session:`, schedules no poll, and the primary does not move; a
+/// direct read and every subscription shape naming it read nothing, nor
+/// does a second stack over the primary.
+#[dialog_common::test]
+async fn q5_a_write_into_a_layer_nothing_declares_goes_nowhere() -> Result<()> {
+    for name in ["session:x", "memory:x", "note:pad"] {
+        let (operator, _repo, branch) = primary(&[], &[shown_rule(false)?]).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let layer = entity(name);
+        let doc = entity("doc:1");
+        let (mut none, mut constant, mut variable) =
+            every_shape(&stack, &operator, &layer, &doc).await?;
+        let layers = stack.layers();
+        let own = stack.own().revision();
+        let head = branch.revision();
+
+        stack
+            .assert(title_at(&doc, "lost", &layer))
+            .perform(&operator)
+            .await?;
+        assert!(!stack.poll_scheduled(), "{name}: no poll scheduled");
+        assert_eq!(stack.layers(), layers, "{name}: no layer listed");
+        assert!(stack.layer(&layer).is_none(), "{name}: nothing held");
+        assert_eq!(stack.own().revision(), own, "{name}: no row in session:");
+        branch.refresh(&operator).await?;
+        assert_eq!(branch.revision(), head, "{name}: the primary did not move");
+        assert!(
+            fresh_claims(&stack, &operator, titles_in(&layer))
+                .await?
+                .is_empty(),
+            "{name}: a direct read"
+        );
+        stack.schedule_poll();
+        stack.settle(&operator).await?;
+        assert!(none.poll().is_empty(), "{name}: no layer");
+        assert!(constant.poll().is_empty(), "{name}: constant");
+        assert!(variable.poll().is_empty(), "{name}: variable");
+        let other = branch.stack().perform(&operator).await?;
+        assert!(
+            fresh_claims(&other, &operator, titles_in(&layer))
+                .await?
+                .is_empty(),
+            "{name}: a second stack"
+        );
+    }
     Ok(())
 }
 
@@ -1002,6 +1144,67 @@ async fn q5_a_channel_created_after_a_subscription() -> Result<()> {
         "the channel's row lived one tick; the memory layer's is read"
     );
     Ok(())
+}
+
+/// Case 5h: a rule premised on the `dialog.layer/type` rows of
+/// `session:` sees a channel become open: `Stack::channel` records the
+/// channel open with its row there, which is what a rule (or a query)
+/// tells an open channel by. The subscription side is
+/// [`q5_a_channel_created_after_a_subscription`]'s.
+#[dialog_common::test]
+async fn q5_a_rule_sees_a_channel_become_open() -> Result<()> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "kind": { "the": "view/kind", "as": "entity:" } } },
+        "when": [{
+            "assert": { "with": { "kind": {
+                "the": "dialog.layer/type", "as": "entity:", "in": "session:"
+            } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "kind": { "?": { "name": "kind" } }
+            }
+        }]
+    }))?;
+    let rule = descriptor.compile()?;
+    let (operator, _repo, branch) = primary(&[], from_ref(&rule)).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let pad = entity("note:pad");
+    let row = format!("{pad} Entity(channel:)");
+    assert!(
+        !open_kinds(&stack, &operator).await?.contains(&row),
+        "not open"
+    );
+    stack.channel(&pad)?;
+    assert!(open_kinds(&stack, &operator).await?.contains(&row), "open");
+    Ok(())
+}
+
+/// The `view/kind` rows case 5h's rule derives, as `entity kind`, sorted.
+async fn open_kinds(stack: &Stack, env: &Operator) -> Result<Vec<String>> {
+    let predicate: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+        "with": { "kind": { "the": "view/kind", "as": "entity:" } }
+    }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("kind".into(), Term::var("kind"));
+    let rows: Vec<ConceptConclusion> = stack
+        .query()
+        .select(ConceptQuery { predicate, terms })
+        .perform(env)
+        .try_vec()
+        .await?;
+    let mut rows: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{} {:?}",
+                row.entity(),
+                row.source().value_of("kind").expect("kind")
+            )
+        })
+        .collect();
+    rows.sort();
+    Ok(rows)
 }
 
 /// Where the `cfg/layer` row lives in a case 6 run.
