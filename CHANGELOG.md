@@ -2279,11 +2279,34 @@ What this changes for you:
   infinity or NaN, which `Type::with_interval` accepts) is refused when
   it compiles, with `TypeError::UnencodableConstant`, as a constant no
   body can carry is: no body could read such a bound back.
-- A rule whose type is bounded so no value of it lies within (a `uint`
-  at most -1, an integer at least 5 and at most 3) is refused when it
-  compiles, with the new `TypeError::EmptyInterval`. Before, it
-  compiled, and since a type's interval is advisory, its `type`
-  constraint admitted every `uint`.
+- A rule whose type, every member of it a number, has integer bounds
+  out of order (at least 5 and at most 3, or more than 3 and less than
+  3), or is of naturals only and bounded below zero (at most -1, less
+  than 0), is refused when it compiles, with the new
+  `TypeError::EmptyInterval`. Before, it compiled, and since a type's
+  interval is advisory, its `type` constraint admitted every `uint`. A
+  type with members other than numbers (`uint` or `text`, at most -1)
+  is not refused: the bounds hold back none of its texts. Nor is a type
+  that admits absence (`uint` or `option`, at most -1): it still admits
+  a missing value.
+- That check is not a complete test of whether bounds leave a value.
+  Bounds that leave none only for the type's step or range (a `uint`
+  more than 5 and less than 6, or more than the greatest natural), a
+  float bound on naturals (a `uint` less than -0.5), and float or text
+  bounds out of order (a `float` at least 5.0 and at most 3.0, a `text`
+  at least `"b"` and at most `"a"`) still compile, and their `type`
+  constraint admits every value of its members, as before.
+- A numeric bound written as a whole number and as its float (`>=: 5`,
+  `>=: 5.0`) is one bound, as it already was in the rule's identity, and
+  now has one body too: a type with an integer member writes a whole
+  bound as an integer, and a type whose only number is the float writes
+  an integer bound as a float. Before, the two spellings were one
+  identity with two bodies, so installing both stored two bodies under
+  one entity. A constant in a premise
+  (`"other": 5` and `"other": 5.0`) still has one identity and two
+  bodies: the body writes the constant as given, and that is a change to
+  how a term's constant is encoded, not to a type's, left for a later
+  change.
 - Bounds of two types say what is wrong with them: a float beside an
   integer (write both as floats), or integers no one integer type holds
   (`>= -3` beside a natural past the greatest integer). Before, both
@@ -2321,13 +2344,17 @@ reordered or extended, and a rule's identity must not depend on them.
   one's identity differs. Its author rewrites it with a finite bound.
 - A body the previous release stored with an integer bound tagged by
   another integer type than its value takes reads as the same rule and
-  is rewritten by `Branch::upgrade_rules` in the one spelling.
-- A body the previous release stored whose type is bounded so no value
-  of it lies within decodes, but the rule it holds is refused when it
-  compiles: `Branch::upgrade_rules` lists its entity under `undecodable`
-  and leaves it in place, inert. Under the previous release it admitted
-  every value of the type's members; its author drops or fixes the
-  bounds.
+  is rewritten by `Branch::upgrade_rules` in the one spelling. So is a
+  whole bound stored as a float on a type with an integer member, or an
+  integer bound on a type whose only number is the float.
+- A body the previous release stored whose type is refused as above
+  (integer bounds out of order, or naturals bounded below zero, with no
+  member but numbers and no absence) decodes, but the rule it holds is
+  refused when it compiles: `Branch::upgrade_rules` lists its entity
+  under `undecodable` and leaves it in place, inert. Under the previous
+  release it admitted every value of the type's members; its author
+  drops or fixes the bounds. A body whose bounds leave no value in a way
+  the check does not see is read and kept as before.
 
 ### The layer a rule reads or writes is part of its identity
 
@@ -2345,8 +2372,18 @@ stored two bodies under that entity, and the rule stopped firing.
 What this changes for you:
 
 - A rule that names a layer, in a concept premise's field or a head
-  field, has another entity than it had. A rule that names none keeps
-  its entity: a test pins one to what it was.
+  field, has another entity than it had.
+- So may a rule that names no layer but has a premise reading two or
+  more fields of one attribute (`a` and `b`, both `p/c`). The release
+  before read such fields by their names, so its entity could depend on
+  what they were called, and two spellings of one rule could be two
+  entities; this one reads them by what they bind, which is a fix. So
+  may a rule whose labelling the release before cut off at 1024 leaves
+  (seven or more branches alike, as "`this` knows seven people, each at
+  a school in one city"), whose entity was the best of the leaves it
+  reached, which the rule's names decided. Every other rule naming no
+  layer keeps its entity: tests pin some to what they were, and one
+  rule of two `p/c` fields to its entity before and after.
 - A variable layer (`in: ?at`) is part of the identity as the variable
   the premise binds it to, labelled like any other, so which field reads
   in which layer tells two rules apart. A slot the premise leaves
@@ -2355,7 +2392,9 @@ What this changes for you:
   the fields that read in each: a premise reading two fields in one
   unbound layer is not the one reading them in two. A slot bound to a
   blank, or to a variable nothing else reads, is an unbound slot, in
-  the identity and in the stored body.
+  the identity, in the stored body and in what the rule runs: two slots
+  bound to one such variable read their fields in one layer, as the
+  rule read back from its body does.
 - What a premise's fields and layer slots are called is part of neither
   the identity nor the stored body: the canonical spelling names the
   fields `#0`, `#1`, … and the slots `#n`, … after them, each in an
@@ -2364,18 +2403,45 @@ What this changes for you:
   named.
 - A layer slot named like one of the premise's fields, or like a
   collection field's key, is that field's parameter: the field's value
-  is the layer read in, whether the premise binds it or not. It is
-  spelled as the field, never as a slot of its own, so the premise
-  binding that field is never the premise leaving it unbound.
-- The labelling now tries one of two variables that swap without
-  changing the rule, so a premise with many fields alike in all but
-  their variables, joined by another premise, compiles without a search
-  through every order of them.
-- A rule whose variables the labelling cannot name apart within 1024
-  spellings is refused as it compiles with `TypeError::Unlabellable`.
-  Before, it was given the smallest of the spellings tried, which the
-  names it was written with could decide. `rule::canonical::labelling`
-  returns `Ok(None)` for such atoms, and `Ok(Some(names))` otherwise.
+  is the layer read in, whether the premise binds it or not. The
+  premise is read as reading in a slot of its own bound to what the
+  field binds (to a variable of its own the field binds too, when the
+  premise leaves the field unbound), and two slots bound to one
+  variable or constant as one slot, so every way of writing one rule
+  has one identity and one body, however its fields and slots are
+  named.
+- The labelling keeps every symmetry it finds, two leaves of its search
+  spelled alike, and tries a member of a class only when no symmetry
+  found so far takes a member already tried to it. Branches of
+  variables that swap together are tried once each: a rule of sixteen
+  alike branches of three variables labels in milliseconds, where the
+  release before cut its search off.
+- A rule whose search leaves spell more than 1024 ways is refused as it
+  compiles with `TypeError::Unlabellable`. The search finds every one of
+  those spellings whichever leaves its symmetries let it skip, so a
+  rule is refused for every way of writing it or for none. What counts
+  is not a rule's size but how many ways its parts that refinement
+  cannot tell apart can be spelled, multiplied over its alike parts: a
+  part whose variables only fixing one of them tells apart, and that no
+  permutation but the identity keeps, spells once per choice of that
+  variable, and alike parts multiply. Four rings of six variables, each
+  joined by a successor attribute and a permuting one (24 variables, 49
+  premises), spell `6^4 = 1296` ways and are refused; three rings
+  compile. So is a Steiner triple system on 15 points (35 premises of
+  three fields alike). A search is also cut off past 65536 leaves, a
+  guard no measured rule comes near. Before, such a rule was given the
+  smallest of the spellings tried, which the names it was written with
+  could decide. `rule::canonical::labelling` returns `Ok(None)` for such
+  atoms, and `Ok(Some(names))` otherwise.
+- A premise written more than once is the premise once: a rule with a
+  premise repeated, or with two premises that differ only in variables
+  each uses once, in the names they give their concept's fields or
+  layer slots, or in their descriptions, has the identity and the stored
+  body of the rule with it once. So `p(x, ?y1), p(x, ?y2)`, with `y1` and
+  `y2` read nowhere else, is the rule `p(x, _)`, where before it was
+  stored with that premise twice. Before, a repeated premise that linked
+  two head fields of one attribute could change the rule's identity, and
+  a repeat written with its fields named otherwise was a different rule.
 - A head field writing into a variable layer (`in: ?at`) writes into
   the layer its body binds `at` to. Before, the body's `at` was renamed
   or dropped when the rule compiled, so the head wrote into the primary
@@ -2391,7 +2457,9 @@ What this changes for you:
 - An attribute's and a concept's identities do not change.
 - `Branch::upgrade_rules` reinstalls each body stored under an entity
   that is not its identity under its own, and no longer drops a second
-  body stored under the same entity.
+  body stored under the same entity. It withdraws every rule fact it
+  moves before it installs anything, so a rule moved onto an entity the
+  upgrade empties keeps its indexes whichever entity it reaches first.
 
 Why: two rules that fire on different facts must not share the entity
 their body is stored under, or one replaces the other and neither fires.
@@ -2406,27 +2474,278 @@ their body is stored under, or one replaces the other and neither fires.
   each moved; where one of them is the rule reading in any layer, which
   belongs there, it keeps its body and indexes, and every body of a rule
   that moves is withdrawn from it in the one run, however many there
-  are. No format changes. A rule reading or writing a constant layer is
+  are. A rule moved onto an entity whose bodies all move away is
+  installed there with every index, whichever the upgrade reaches
+  first. No format changes. A rule reading or writing a constant layer is
   stored in the bytes the earlier release wrote; one naming a variable
-  layer is stored in its new canonical spelling, its slots renamed. A
-  rule that names no layer is left as it is; tests pin the entities and
-  body bytes of rules naming no layer, or only constant ones.
+  layer is stored in its new canonical spelling, its slots renamed.
+- A rule naming no layer whose premise reads two fields of one
+  attribute, or whose labelling the earlier release cut off, may be
+  under an entity that is not its identity now: it is inert in the same
+  way until `Branch::upgrade_rules` moves it, in its new canonical body.
+  So may a rule with a premise written more than once, including two
+  premises that differ only in variables each uses once, in the names
+  they give their concept's fields or layer slots, or in their
+  descriptions. Run
+  `Branch::upgrade_rules` after upgrading whether or not your rules name
+  a layer. Other rules naming no layer are left as they are; tests pin
+  the entities and body bytes of rules naming no layer, or only
+  constant ones.
 - A stored rule whose head writes into a variable layer its body binds
   nowhere no longer compiles: `Branch::upgrade_rules` lists it under
   `undecodable` and leaves it in place, where it stays inert. So does a
   stored rule too symmetric to name within the labelling's bound
-  (`TypeError::Unlabellable`), whose stored entity the earlier release
-  could have computed differently from another spelling of it.
-- An earlier release reads what this one writes, but finds a layered
-  rule under an entity it does not compute, so the rule is inert there.
+  (`TypeError::Unlabellable`), such as one of four or more alike parts
+  each spelled six ways, which the earlier release compiled by cutting
+  its search off and whose stored entity it could have computed
+  differently from another spelling of it.
+- An earlier release reads what this one writes, but finds a rule that
+  moved under an entity it does not compute, so the rule is inert there:
+  a rule naming a layer, and a rule naming none that moved (a premise
+  reading two fields of one attribute, a labelling the earlier release
+  cut off, a premise written more than once).
 - A replica on the earlier release must not run `Branch::upgrade_rules`
-  once a replica on this release has written rules that name a layer.
-  The earlier release decodes those bodies, finds them under an entity
-  that is not the identity it computes, and moves each back under that
-  identity, the entity of the rule reading in any layer: two rules that
-  differ only in their layer are again two bodies under one entity, and
-  neither fires. Sync carries that state to replicas on this release,
-  where `Branch::upgrade_rules` has to run again to separate them.
+  once a replica on this release has written a rule that moved, whether
+  it names a layer or not. The earlier release decodes those bodies,
+  finds them under an entity that is not the identity it computes, and
+  moves each back under that identity: for a rule naming a layer, the
+  entity of the rule reading in any layer, so two rules that differ
+  only in their layer are again two bodies under one entity and neither
+  fires; for a rule naming none, the entity it gave the rule, where this
+  release does not look. Sync carries that state to replicas on this
+  release, where `Branch::upgrade_rules` has to run again.
+
+### A commit's writes on one force-split run of the tree re-shape it once
+
+[#986](https://github.com/dialog-db/dialog-db/pull/986).
+
+A force-split run is a stretch of the dialog search tree too heavy for one
+leaf that no natural cut may split, stored as several pieces. A commit
+whose writes landed on one re-checked, merged and re-shaped the whole run
+for each write, and grew the merged run one entry at a time at exact
+capacity. A commit now merges the run once, applies every write that lands
+strictly inside it, and re-shapes it once, with the merged run sized for
+the entries the writes add. The tree it produces is the same, byte for
+byte.
+
+What this changes for you:
+
+- Nothing in the API, the stored tree or what a commit returns.
+- A commit whose writes land on such a run allocates much less, and
+  whether they do no longer moves its cost: `commit-succeed` allocates
+  25% fewer times and asks for 89% fewer bytes, and `commit-derived`
+  with its facts on a run copies 2.5 MB through `realloc` instead of
+  17.9 MB.
+
+Why: which commits paid this depended only on where their facts happened
+to land in the tree.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
+
+### A stitch keeps a buffered write when its range takes no stored entry from the node holding it
+
+[#988](https://github.com/dialog-db/dialog-db/pull/988).
+
+A tree persisted without `canonicalize` holds writes in the buffers of
+its index nodes. An index node covers the keys past its last stored
+entry up to the next node's first, and can buffer a write for one of
+them. When a range handed to `TransientTree::stitch` started in that
+gap, or ended before the node's first stored entry, the carve took no
+stored entry from the node, dropped it, and dropped the writes buffered
+in it for keys inside the range. The carve now hands those writes to
+the nearest node it keeps. When the range holds no stored entry at all,
+the stitch seats them in the buffer of the part beside the range. They
+stay buffered either way: a stitch does not flush. Only a stitch with
+no stored entry in any of its ranges, which has no node to buffer in,
+writes them as entries.
+
+What this changes for you:
+
+- A key written to a buffered tree reads back from a stitch of a range
+  that contains it. Before, a stitch, and so a `Branch::pull` over
+  trees committed without `canonicalize`, could lose such a write.
+- A stitch of sources that hold no buffered writes is unchanged.
+
+Why: a buffered write is part of the tree's content, and a range of the
+tree includes every write to a key inside it.
+
+### A stitch, and so a pull, leaves the tree its entries make from scratch
+
+[#988](https://github.com/dialog-db/dialog-db/pull/988).
+
+`TransientTree::stitch` builds a tree from key ranges carved out of
+other trees, and `Branch::pull` writes the merged tree with it. Under
+byte pacing some cuts depend on more than the seam they sit on. The
+frame ceiling splits an index or leaf frame heavier than the ceiling at
+cuts placed from the frame's first child, the backstop splits a vetoed
+stretch over `max_segment` at cuts elected over the whole stretch, and
+the leaf cut that closes a vetoed stretch is decided with the weight of
+the whole stretch. The stitch re-cut only the nodes on its seams, so
+where a range bound or a seam between two ranges fell inside such a
+frame or stretch, it kept cuts placed for the source's frame, not the
+stitched one. A range that started after the last key of a node also
+kept its source's separator on its leftmost links. The tree that
+resulted was one no order of inserts makes, so two replicas that pulled
+the same entries could hold different roots.
+
+The stitch now merges each node on a seam with the other pieces of its
+split frame or stretch and re-cuts them whole, does the same at a
+trimmed outer edge, re-decides the cut that closes a stretch a seam cuts
+into, and gives a trimmed left edge the empty separator all the way
+down.
+
+What this changes for you:
+
+- A stitch, and the tree `Branch::pull` writes, has the root a tree
+  built from the same entries has. Before, it could differ.
+- Where a split frame or stretch touches a seam or a trimmed edge, the
+  stitch also reads that frame's other pieces, and writes them again
+  when their cuts move. Elsewhere it reads what it read before.
+- A stitch whose single range covers its whole source still returns the
+  source's root and writes nothing.
+
+Why: the dialog search tree must be a function of its entries alone, so
+replicas that hold the same facts have the same root.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and the node format is unchanged. A
+  tree an older release's stitch or pull wrote in the old shape reads
+  as before, and the next edit or pull that re-cuts those frames writes
+  the canonical shape. A replica on an older release still writes the
+  old shape when it pulls, which this release reads, so the two can
+  hold the same entries under different roots until one of them re-cuts
+  the frame. A diff or pull between them descends into the differing
+  nodes and compares entries; no answer changes.
+- Under the default format the ceiling splits a leaf frame heavier
+  than three times `max_segment`, which the leaf coin leaves in trees
+  of ordinary size, so a pull whose seam fell in one reached the leaf
+  case. Split index frames and vetoed stretches need far larger trees
+  or keys that share more than 511 bytes.
+
+### An edit that dissolves an index cut leaves the tree its entries make from scratch
+
+[#988](https://github.com/dialog-db/dialog-db/pull/988).
+
+Under byte pacing, an index frame (the children between two coin cuts at
+one level) heavier than the frame ceiling is split at cuts placed left
+to right from the frame's first child. A delete of an index node's
+first key can lower the rank of the seam at the node's left edge so it
+no longer cuts, and the node then fuses into its left sibling. (An
+insert at a leaf's start re-derives the same separator, so it never
+does.) The fusion re-cut only the first piece of the split frame after
+the seam and kept the later pieces' cuts, which had been placed from the
+frame's old start. The tree that resulted was one no order of inserts
+makes, so two replicas holding the same entries could hold different
+roots, depending on which keys they had once held. The fusion now
+re-cuts every piece of that frame.
+
+What this changes for you:
+
+- After such an edit the root is the one a tree built from the same
+  entries has. Before, the root could depend on the order in which
+  the same edits were applied, and differ from a fresh build of the
+  same entries.
+- An edit that did not reach this fusion writes the same nodes as
+  before.
+
+Why: the dialog search tree must be a function of its entries alone, so
+replicas that hold the same facts have the same root.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and the node format is unchanged. An
+  older replica may hold a tree such a fusion left in the old shape; it
+  reads as before, and the next edit that re-cuts that frame writes the
+  canonical one. A replica on an older release that applies such an edit
+  still writes the old shape, which this release reads, so the two can
+  hold the same entries under different roots until one of them re-cuts
+  the frame. A diff or pull between them descends into the differing
+  nodes and compares entries; no answer changes.
+- Under the default format an index frame is split only where about
+  three thousand children of one level sit between two coin cuts, which
+  takes some 200 MB of leaves. Smaller trees never reached this.
+
+### A peer over iroh can be watched
+
+[#877](https://github.com/dialog-db/dialog-db/pull/877).
+
+`memory::Watch` against an `Iroh` site was refused as `Unsupported`, so a
+replica following a peer's branch had to resolve the cell again on a
+timer. The watch now runs on a QUIC stream of its own: the peer answers
+with the cell as it stands, then with each new state, coalesced to the
+newest, so a reader that keeps reading never misses the last state the
+cell takes. The peer verifies the watch's chain again before each
+delivery, and every `Responder::recheck_interval` (30 s by default) while
+the cell is idle. A revoked or lapsed grant ends the watch with
+`MemoryError::Authorization`.
+
+What this changes for you:
+
+- `Responder` serves through `changes::Announcing`, a store wrapper
+  that announces every successful publish and retract made through it to
+  the watches following those cells. `Responder::store()` now returns
+  that wrapper (`inner()` reaches the store beneath). An embedder that
+  writes the same store locally writes through `Responder::store()` to be
+  heard; writes made to the store beneath reach no watcher until the next
+  announced one.
+- `serve::Answer` has a new variant, `Watching`. A `match` over it needs
+  an arm for it.
+- A peer that does not know the watch command, or a channel that cannot
+  stream, answers `Rejection::Unsupported`, so replication fetches
+  instead.
+- Each watch holds a QUIC stream open on the one connection to its peer,
+  and QUIC allows 100 at once by default: a client can follow at most
+  about 100 cells on one peer before its other exchanges with that peer
+  wait.
+- A store failure while watching is the watch's last answer: the peer
+  sends it and ends the stream, and the watcher begins again.
+
+Why: replacing polling with a live follow over the same peer-to-peer
+link that already carries the blocks, without giving up the UCAN check
+that every other exchange gets.
+
+#### Compatibility and migration
+
+- A peer over iroh can be watched: nothing stored changes and nothing is
+  rewritten. The watch is a new command on the wire, on a QUIC stream of
+  its own. An older peer does not know it and answers
+  `Rejection::Unsupported`, and a newer replica then fetches the cell as
+  before; an older replica never sends it. An embedder runs nothing, but
+  writes it makes to the store a `Responder` serves go through
+  `Responder::store()` to reach watchers.
+
+### `dialog-peer-iroh` builds on iroh 1.6.0
+
+[#963](https://github.com/dialog-db/dialog-db/pull/963). The workspace
+moves `iroh` and `iroh-base` from 1.2.0 to 1.6.0, still pinned to the
+exact version.
+
+What this changes for you:
+
+- Move your own `iroh` and `iroh-base` dependencies to `=1.6.0`. An
+  `Endpoint` built with iroh 1.2 no longer fits `Channel::new`, and the
+  build fails until both sides agree.
+- No dialog signature changes.
+- `url` moves to 2.5.9, which iroh 1.6 brings in and which follows the
+  URL standard more closely. An entity with a `^` in its path is now
+  written with `%5E` (`https://h/a^b` is `https://h/a%5Eb`), and
+  `file://host/C:/x` keeps its host.
+
+Why: dialog's exact pin held every embedder on iroh 1.2.0 until dialog
+moved. This picks up iroh's fixes since then, security fixes included;
+see [iroh's release notes](https://github.com/n0-computer/iroh/releases).
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An entity an earlier release stored with a
+  raw `^` in its path no longer reads, and its claims are passed over;
+  assert them again to store them under the `%5E` form. An older release
+  reads the `%5E` form, but passes over a claim of an entity such as
+  `file://host/C:/x`, whose host it drops. `did:key:` entities, labels and other URIs with
+  no `/` path are not affected.
 
 ### A rule wakes on an attribute its premise reads directly
 
@@ -2542,37 +2861,6 @@ alias row is a fact anyone can read on purpose.
   `active:` at the primary until `select` is run again. A backup taken
   by this release holds the alias rows; an earlier release restoring
   it reads no selection from them.
-
-### `dialog-peer-iroh` builds on iroh 1.6.0
-
-[#963](https://github.com/dialog-db/dialog-db/pull/963). The workspace
-moves `iroh` and `iroh-base` from 1.2.0 to 1.6.0, still pinned to the
-exact version.
-
-What this changes for you:
-
-- Move your own `iroh` and `iroh-base` dependencies to `=1.6.0`. An
-  `Endpoint` built with iroh 1.2 no longer fits `Channel::new`, and the
-  build fails until both sides agree.
-- No dialog signature changes.
-- `url` moves to 2.5.9, which iroh 1.6 brings in and which follows the
-  URL standard more closely. An entity with a `^` in its path is now
-  written with `%5E` (`https://h/a^b` is `https://h/a%5Eb`), and
-  `file://host/C:/x` keeps its host.
-
-Why: dialog's exact pin held every embedder on iroh 1.2.0 until dialog
-moved. This picks up iroh's fixes since then, security fixes included;
-see [iroh's release notes](https://github.com/n0-computer/iroh/releases).
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten. An entity an earlier release stored with a
-  raw `^` in its path no longer reads, and its claims are passed over;
-  assert them again to store them under the `%5E` form. An older release
-  reads the `%5E` form, but passes over a claim of an entity such as
-  `file://host/C:/x`, whose host it drops. `did:key:` entities, labels and other URIs with
-  no `/` path are not affected.
-
 
 ### A leaf holding a key that does not parse is stored with its keys whole
 
