@@ -1,7 +1,9 @@
 //! A rule's identity against an isomorphism oracle of its own, over
 //! small random rules: layers, fields reading in each other's layers,
-//! fields of one attribute, alike branches, and slots, fields and
-//! variables named alike or like the canonical names.
+//! fields of one attribute, alike branches, slots, fields and variables
+//! named alike or like the canonical names, two head fields of one
+//! attribute, premises under `unless`, attribute premises (a relation
+//! that is a variable, a layer that is one) and premises written twice.
 //!
 //! Every rule is written several ways, its variables, fields and slots
 //! renamed and its premises reordered, and every way gives one identity
@@ -21,7 +23,7 @@ const RULES: usize = 2000;
 /// How many ways each is written beside the first.
 const SPELLINGS: usize = 3;
 /// The seed every run starts from.
-const SEED: u64 = 0x005e_ed0f_d1a1_0600;
+const SEED: u64 = 0x005e_ed0f_d1a1_0601;
 
 /// A splitmix64 stream: the same rules every run.
 struct Random(u64);
@@ -61,7 +63,7 @@ impl Random {
 }
 
 /// What a term is: a variable of the rule, by number (`0` is `this`,
-/// `1` is `x`, the head's field), or a blank.
+/// `1` the head's first field), or a blank.
 #[derive(Clone, Copy, Debug)]
 enum Term {
     Variable(usize),
@@ -87,17 +89,36 @@ struct Field {
     layer: Layer,
 }
 
+/// An attribute premise: its relation, one of the attributes or a
+/// variable, the claim's value, and the layer it is read in, any or a
+/// variable.
+#[derive(Clone, Debug)]
+struct Attribute {
+    relation: Option<Term>,
+    attribute: usize,
+    is: Term,
+    layer: Option<Term>,
+}
+
 #[derive(Clone, Debug)]
 struct Premise {
     this: Term,
     fields: Vec<Field>,
     /// Each slot's binding, or none when it is left unbound.
     slots: Vec<Option<Term>>,
+    /// An attribute premise in place of the concept one.
+    attribute: Option<Attribute>,
+    /// Under `unless`.
+    negated: bool,
+    /// The premise this one is written again as, word for word.
+    copy_of: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
 struct Rule {
     variables: usize,
+    /// The variables the head's fields bind, all of one attribute.
+    heads: Vec<usize>,
     premises: Vec<Premise>,
 }
 
@@ -109,7 +130,10 @@ const KEYS: [&str; 13] = [
     "a", "b", "c", "f0", "f1", "f2", "s", "t", "y", "z", "~0", "#0", "#1",
 ];
 
-/// Names a variable but `this` and `x` may take.
+/// Names a head field, and so its variable, may take.
+const HEADS: [&str; 4] = ["x", "u", "h", "g"];
+
+/// Names a variable but `this` and the head's may take.
 const VARIABLES: [&str; 11] = ["y", "z", "w", "a", "f0", "f1", "s", "~0", "~1", "#0", "v1"];
 
 fn term(random: &mut Random, variables: usize) -> Term {
@@ -120,55 +144,109 @@ fn term(random: &mut Random, variables: usize) -> Term {
     }
 }
 
-/// A small random rule. Its first premise is of `this` and binds `x`.
+/// A concept premise of random fields and slots.
+fn concept(random: &mut Random, variables: usize) -> Premise {
+    let fields = 1 + random.below(3);
+    let slots = random.below(3);
+    let slot_terms: Vec<Option<Term>> = (0..slots)
+        .map(|_| {
+            if random.chance(3) {
+                None
+            } else {
+                Some(term(random, variables))
+            }
+        })
+        .collect();
+    let mut fields: Vec<Field> = (0..fields)
+        .map(|_| Field {
+            // Mostly one attribute, so fields tie.
+            attribute: if random.chance(2) { 2 } else { random.below(3) },
+            value: term(random, variables),
+            layer: Layer::Any,
+        })
+        .collect();
+    let width = fields.len();
+    for field in &mut fields {
+        field.layer = match random.below(6) {
+            0 | 1 => Layer::Any,
+            2 => Layer::Control,
+            3 if slots > 0 => Layer::Slot(random.below(slots)),
+            _ => Layer::Field(random.below(width)),
+        };
+    }
+    Premise {
+        this: term(random, variables),
+        fields,
+        slots: slot_terms,
+        attribute: None,
+        negated: false,
+        copy_of: None,
+    }
+}
+
+/// An attribute premise.
+fn attribute(random: &mut Random, variables: usize) -> Premise {
+    let relation = if random.chance(3) {
+        Some(Term::Variable(random.below(variables)))
+    } else {
+        None
+    };
+    let layer = if random.chance(3) {
+        Some(term(random, variables))
+    } else {
+        None
+    };
+    Premise {
+        this: term(random, variables),
+        fields: Vec::new(),
+        slots: Vec::new(),
+        attribute: Some(Attribute {
+            relation,
+            attribute: random.below(3),
+            is: term(random, variables),
+            layer,
+        }),
+        negated: false,
+        copy_of: None,
+    }
+}
+
+/// A small random rule. Its first premise is a concept premise of
+/// `this` and binds the head's first field; a second head field of the
+/// same attribute is bound there too.
 fn generate(random: &mut Random) -> Rule {
-    let variables = 2 + random.below(3);
+    let two_heads = random.chance(4);
+    let variables = if two_heads { 3 } else { 2 } + random.below(3);
+    let heads = if two_heads { vec![1, 2] } else { vec![1] };
     let count = 1 + random.below(3);
     let mut premises: Vec<Premise> = (0..count)
-        .map(|_| {
-            let fields = 1 + random.below(3);
-            let slots = random.below(3);
-            let slot_terms: Vec<Option<Term>> = (0..slots)
-                .map(|_| {
-                    if random.chance(3) {
-                        None
-                    } else {
-                        Some(term(random, variables))
-                    }
-                })
-                .collect();
-            let mut fields: Vec<Field> = (0..fields)
-                .map(|_| Field {
-                    // Mostly one attribute, so fields tie.
-                    attribute: if random.chance(2) { 2 } else { random.below(3) },
-                    value: term(random, variables),
-                    layer: Layer::Any,
-                })
-                .collect();
-            let width = fields.len();
-            for field in &mut fields {
-                field.layer = match random.below(6) {
-                    0 | 1 => Layer::Any,
-                    2 => Layer::Control,
-                    3 if slots > 0 => Layer::Slot(random.below(slots)),
-                    _ => Layer::Field(random.below(width)),
-                };
-            }
-            Premise {
-                this: term(random, variables),
-                fields,
-                slots: slot_terms,
+        .map(|at| {
+            if at > 0 && random.chance(4) {
+                attribute(random, variables)
+            } else {
+                concept(random, variables)
             }
         })
         .collect();
     premises[0].this = Term::Variable(0);
     premises[0].fields[0].value = Term::Variable(1);
+    if two_heads {
+        premises[0].fields.push(Field {
+            attribute: random.below(3),
+            value: Term::Variable(2),
+            layer: Layer::Any,
+        });
+    }
+    for premise in premises.iter_mut().skip(1) {
+        premise.negated = random.chance(6);
+    }
     let mut rule = Rule {
         variables,
+        heads,
         premises,
     };
-    // An alike branch: a premise again, its variables but `this` and `x`
-    // new ones.
+    // An alike branch: a premise again, its variables but `this` and the
+    // first head's new ones.
     if random.chance(3) {
         let copied = rule.premises[random.below(rule.premises.len())].clone();
         let base = rule.variables;
@@ -187,6 +265,14 @@ fn generate(random: &mut Random) -> Rule {
                 })
                 .collect(),
             slots: copied.slots.iter().map(|slot| slot.map(fresh)).collect(),
+            attribute: copied.attribute.as_ref().map(|read| Attribute {
+                relation: read.relation.map(fresh),
+                is: fresh(read.is),
+                layer: read.layer.map(fresh),
+                ..read.clone()
+            }),
+            negated: copied.negated,
+            copy_of: None,
         };
         rule.variables += rule.variables - 2;
         rule.premises.push(copy);
@@ -207,6 +293,13 @@ fn generate(random: &mut Random) -> Rule {
             }
         }
     }
+    // A premise written twice, word for word.
+    if random.chance(4) {
+        let at = random.below(rule.premises.len());
+        let mut copy = rule.premises[at].clone();
+        copy.copy_of = Some(at);
+        rule.premises.push(copy);
+    }
     rule
 }
 
@@ -216,45 +309,83 @@ fn var(name: &str) -> Value {
 
 /// `rule` written with random names and its premises in random order.
 fn spell(rule: &Rule, random: &mut Random) -> Value {
-    let mut names = vec!["this".to_string(), "x".to_string()];
-    names.extend(random.names(&VARIABLES, rule.variables - 2));
+    let mut names = vec!["this".to_string()];
+    let heads = random.names(&HEADS, rule.heads.len());
+    names.extend(heads.iter().cloned());
+    names.extend(random.names(&VARIABLES, rule.variables - names.len()));
     let term = |term: Term| match term {
         Term::Variable(at) => var(&names[at]),
         Term::Blank => json!({ "?": {} }),
     };
-    let mut when: Vec<Value> = rule
-        .premises
+    let mut written: Vec<(bool, Value)> = Vec::with_capacity(rule.premises.len());
+    for premise in &rule.premises {
+        if let Some(at) = premise.copy_of {
+            let again = written[at].clone();
+            written.push(again);
+            continue;
+        }
+        let spelled = match &premise.attribute {
+            Some(read) => {
+                let the = match read.relation {
+                    Some(relation) => term(relation),
+                    None => ATTRIBUTES[read.attribute].into(),
+                };
+                let mut bound = serde_json::Map::new();
+                bound.insert("of".into(), term(premise.this));
+                bound.insert("is".into(), term(read.is));
+                if let Some(layer) = read.layer {
+                    bound.insert("in".into(), term(layer));
+                }
+                json!({ "assert": { "the": the, "cardinality": "many" }, "where": bound })
+            }
+            None => {
+                let keys = random.names(&KEYS, premise.fields.len() + premise.slots.len());
+                let (fields, slots) = keys.split_at(premise.fields.len());
+                let mut with = serde_json::Map::new();
+                let mut bound = serde_json::Map::new();
+                bound.insert("this".into(), term(premise.this));
+                for (field, name) in premise.fields.iter().zip(fields) {
+                    let mut descriptor =
+                        json!({ "the": ATTRIBUTES[field.attribute], "as": "entity:" });
+                    match field.layer {
+                        Layer::Any => {}
+                        Layer::Control => descriptor["in"] = "control:".into(),
+                        Layer::Slot(at) => descriptor["in"] = var(&slots[at]),
+                        Layer::Field(at) => descriptor["in"] = var(&fields[at]),
+                    }
+                    with.insert(name.clone(), descriptor);
+                    bound.insert(name.clone(), term(field.value));
+                }
+                for (slot, name) in premise.slots.iter().zip(slots) {
+                    if let Some(slot) = slot {
+                        bound.insert(name.clone(), term(*slot));
+                    }
+                }
+                json!({ "assert": { "with": with }, "where": bound })
+            }
+        };
+        written.push((premise.negated, spelled));
+    }
+    random.shuffle(&mut written);
+    let when: Vec<Value> = written
         .iter()
-        .map(|premise| {
-            let keys = random.names(&KEYS, premise.fields.len() + premise.slots.len());
-            let (fields, slots) = keys.split_at(premise.fields.len());
-            let mut with = serde_json::Map::new();
-            let mut bound = serde_json::Map::new();
-            bound.insert("this".into(), term(premise.this));
-            for (field, name) in premise.fields.iter().zip(fields) {
-                let mut descriptor = json!({ "the": ATTRIBUTES[field.attribute], "as": "entity:" });
-                match field.layer {
-                    Layer::Any => {}
-                    Layer::Control => descriptor["in"] = "control:".into(),
-                    Layer::Slot(at) => descriptor["in"] = var(&slots[at]),
-                    Layer::Field(at) => descriptor["in"] = var(&fields[at]),
-                }
-                with.insert(name.clone(), descriptor);
-                bound.insert(name.clone(), term(field.value));
-            }
-            for (slot, name) in premise.slots.iter().zip(slots) {
-                if let Some(slot) = slot {
-                    bound.insert(name.clone(), term(*slot));
-                }
-            }
-            json!({ "assert": { "with": with }, "where": bound })
-        })
+        .filter(|(negated, _)| !negated)
+        .map(|(_, premise)| premise.clone())
         .collect();
-    random.shuffle(&mut when);
-    json!({
-        "deduce": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
-        "when": when
-    })
+    let unless: Vec<Value> = written
+        .iter()
+        .filter(|(negated, _)| *negated)
+        .map(|(_, premise)| premise.clone())
+        .collect();
+    let mut head = serde_json::Map::new();
+    for name in &heads {
+        head.insert(name.clone(), json!({ "the": "log/x", "as": "entity:" }));
+    }
+    let mut rule = json!({ "deduce": { "with": head }, "when": when });
+    if !unless.is_empty() {
+        rule["unless"] = unless.into();
+    }
+    rule
 }
 
 /// The identity and body of `spelled`, or the error compiling it gives.
@@ -271,6 +402,8 @@ fn compile(spelled: &Value) -> Result<(String, Vec<u8>), String> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Meant {
     Variable(usize),
+    /// A variable nothing else reads.
+    Blank,
     Control,
     Any,
 }
@@ -279,12 +412,17 @@ enum Meant {
 /// is read in.
 type Read = (usize, Meant, Meant);
 
+/// A premise as read: whether it is under `unless`, its `this`, and its
+/// fields, or for an attribute premise its relation and its one read.
+type Read2 = (bool, Meant, Option<Meant>, Vec<Read>);
+
 /// The oracle's canonical form of `rule`: each premise its `this` and the
-/// multiset of its fields as attribute, value and layer, each premise
-/// once, every layer
-/// what it means (a field's parameter its binding, a slot its binding,
-/// both a variable of their own when unbound), a variable named once a
-/// blank, and of every naming of the other variables, the least.
+/// multiset of its fields as attribute, value and layer (an attribute
+/// premise its relation, value and layer), each premise once, every
+/// layer what it means (a field's parameter its binding, a slot its
+/// binding, both a variable of their own when unbound), a variable named
+/// once a blank, and of every naming of the variables but `this`, the
+/// head's among themselves, the least.
 fn oracle(rule: &Rule) -> String {
     let mut next = rule.variables;
     let mut fresh = || {
@@ -295,9 +433,29 @@ fn oracle(rule: &Rule) -> String {
         Term::Variable(at) => Meant::Variable(at),
         Term::Blank => Meant::Variable(fresh()),
     };
-    let mut premises: Vec<(Meant, Vec<Read>)> = Vec::new();
+    let mut premises: Vec<Read2> = Vec::new();
     for premise in &rule.premises {
         let this = meant(premise.this, &mut fresh);
+        if let Some(read) = &premise.attribute {
+            let relation = read.relation.map(|relation| meant(relation, &mut fresh));
+            let is = meant(read.is, &mut fresh);
+            let layer = match read.layer {
+                Some(layer) => meant(layer, &mut fresh),
+                None => Meant::Any,
+            };
+            let attribute = if relation.is_some() {
+                9
+            } else {
+                read.attribute
+            };
+            premises.push((
+                premise.negated,
+                this,
+                Some(relation.unwrap_or(Meant::Any)),
+                vec![(attribute, is, layer)],
+            ));
+            continue;
+        }
         let values: Vec<Meant> = premise
             .fields
             .iter()
@@ -325,26 +483,62 @@ fn oracle(rule: &Rule) -> String {
                 (field.attribute, *value, layer)
             })
             .collect();
-        premises.push((this, fields));
+        premises.push((premise.negated, this, None, fields));
     }
-    // How often each variable occurs, the head's `x` once more.
-    let mut uses: BTreeMap<usize, usize> = BTreeMap::new();
-    uses.insert(1, 1);
-    for (this, fields) in &premises {
-        let mut count = |meant: &Meant| {
-            if let Meant::Variable(at) = meant {
-                *uses.entry(*at).or_default() += 1;
-            }
-        };
-        count(this);
-        for (_, value, layer) in fields {
-            count(value);
-            count(layer);
+    // A variable read once is a blank, and a premise twice is the premise
+    // once; dropping a repeat can leave a variable read once, so the two
+    // go on until neither changes anything.
+    let uses = loop {
+        for (_, _, _, fields) in &mut premises {
+            fields.sort();
         }
-    }
+        premises.sort();
+        premises.dedup();
+        // How often each variable occurs, each head field's once more.
+        let mut uses: BTreeMap<usize, usize> = BTreeMap::new();
+        for head in &rule.heads {
+            uses.insert(*head, 1);
+        }
+        for (_, this, relation, fields) in &premises {
+            let mut count = |meant: &Meant| {
+                if let Meant::Variable(at) = meant {
+                    *uses.entry(*at).or_default() += 1;
+                }
+            };
+            count(this);
+            if let Some(relation) = relation {
+                count(relation);
+            }
+            for (_, value, layer) in fields {
+                count(value);
+                count(layer);
+            }
+        }
+        let once = |meant: &mut Meant| match meant {
+            Meant::Variable(at) if *at >= 1 && uses.get(at) == Some(&1) => {
+                *meant = Meant::Blank;
+                true
+            }
+            _ => false,
+        };
+        let mut blanked = false;
+        for (_, this, relation, fields) in &mut premises {
+            blanked |= once(this);
+            if let Some(relation) = relation {
+                blanked |= once(relation);
+            }
+            for (_, value, layer) in fields {
+                blanked |= once(value);
+                blanked |= once(layer);
+            }
+        }
+        if !blanked {
+            break uses;
+        }
+    };
     let free: Vec<usize> = uses
         .iter()
-        .filter(|(at, uses)| **at >= 2 && **uses > 1)
+        .filter(|(at, uses)| **at >= 1 && **uses > 1)
         .map(|(at, _)| *at)
         .collect();
     let mut best: Option<String> = None;
@@ -353,10 +547,11 @@ fn oracle(rule: &Rule) -> String {
         let label = |meant: &Meant| -> String {
             match meant {
                 Meant::Any => "-".into(),
+                Meant::Blank => "_".into(),
                 Meant::Control => "C".into(),
                 Meant::Variable(0) => "T".into(),
-                Meant::Variable(1) => "X".into(),
                 Meant::Variable(at) => match free.iter().position(|free| free == at) {
+                    Some(place) if rule.heads.contains(at) => format!("H{}", order[place]),
                     Some(place) => format!("v{}", order[place]),
                     None => "_".into(),
                 },
@@ -364,7 +559,7 @@ fn oracle(rule: &Rule) -> String {
         };
         let mut spelled: Vec<String> = premises
             .iter()
-            .map(|(this, fields)| {
+            .map(|(negated, this, relation, fields)| {
                 let mut fields: Vec<String> = fields
                     .iter()
                     .map(|(attribute, value, layer)| {
@@ -372,13 +567,27 @@ fn oracle(rule: &Rule) -> String {
                     })
                     .collect();
                 fields.sort();
-                format!("{}{{{}}}", label(this), fields.join(","))
+                let relation = relation
+                    .map(|relation| label(&relation))
+                    .unwrap_or_default();
+                let negated = if *negated { "!" } else { "" };
+                format!(
+                    "{negated}{relation}|{}{{{}}}",
+                    label(this),
+                    fields.join(",")
+                )
             })
             .collect();
         // A premise twice is the premise once.
         spelled.sort();
         spelled.dedup();
-        let spelled = spelled.join(";");
+        let mut heads: Vec<String> = rule
+            .heads
+            .iter()
+            .map(|head| label(&Meant::Variable(*head)))
+            .collect();
+        heads.sort();
+        let spelled = format!("{}=>{}", spelled.join(";"), heads.join(","));
         if best.as_ref().is_none_or(|best| spelled < *best) {
             best = Some(spelled);
         }
