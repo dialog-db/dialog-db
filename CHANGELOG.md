@@ -14,6 +14,36 @@ says how to cut a release.
 
 ## Unreleased
 
+### A durable layer moved by another stack or another handle is observed
+
+[#1004](https://github.com/dialog-db/dialog-db/pull/1004).
+
+A stack used to re-read where the primary points a durable layer only
+when it dispatched. A layer moved by another stack on the same branch
+handle, or through another handle that the embedder then refreshed,
+stayed unseen by the stack's polls and reads until its next dispatch.
+That dispatch then scheduled no poll. Now a subscription records each
+durable layer's pointer facts it read in its demand cover. They sit in
+the cover's class for facts that decide what was read, the class rule
+facts were already in. When a poll sees the head moved and the diff
+touches a pointer, it re-reads the pointers and evaluates again. A
+one-shot read through the stack reads the pointers at the primary head
+it reads.
+
+What this changes for you:
+
+- The first poll after another writer moved a durable layer delivers its
+  rows, and a direct read finds them before any dispatch.
+- A dispatch that finds a pointer moved under it schedules a poll.
+- A read through the stack never pairs a primary head with pointers
+  read at an older head.
+- What a replica stores and syncs is unchanged.
+
+Why: the pointer decided what the evaluation read, so its change has to
+invalidate the result, as a rule's does. A poll whose diff touches no
+pointer pays nothing more than before. A read at the head the pointers
+were read at pays a comparison of two trees.
+
 ### A dispatch that rewrites a durable layer's pointer leaves the stack reading the layer where it points
 
 [#1001](https://github.com/dialog-db/dialog-db/pull/1001).

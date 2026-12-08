@@ -476,7 +476,15 @@ impl Durables {
         primary: Option<&Revision>,
         env: &Env,
     ) -> Result<Pinned, CommitError> {
-        let store = erased(env);
+        self.resolve_in(primary, erased(env)).await
+    }
+
+    /// [`resolve`](Self::resolve), reading through `store`.
+    async fn resolve_in(
+        &self,
+        primary: Option<&Revision>,
+        store: &dyn TreeEnv,
+    ) -> Result<Pinned, CommitError> {
         let archive = self.archive();
         let mut revisions = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
@@ -492,15 +500,48 @@ impl Durables {
         })
     }
 
-    /// Read where `primary` points the layers, and hold it.
+    /// Read where `primary` points the layers, and hold it. Answers
+    /// whether a layer now stands somewhere other than it was held at.
     pub(crate) async fn refresh<Env: TreeEnv>(
         &self,
         primary: Option<&Revision>,
         env: &Env,
-    ) -> Result<(), CommitError> {
+    ) -> Result<bool, CommitError> {
         let pinned = self.resolve(primary, env).await?;
-        self.set(pinned);
-        Ok(())
+        let mut held = self.pinned.write();
+        let moved = held.revisions != pinned.revisions;
+        *held = pinned;
+        Ok(moved)
+    }
+
+    /// Where `primary` points the layers: as held, when they were read
+    /// at `primary`; read again otherwise, and held unless another
+    /// reader or a dispatch held them somewhere else meanwhile. Answers
+    /// it with whether holding it moved a layer. A read of the layers
+    /// at the head they were read at costs a comparison of two trees and
+    /// a copy of the revisions; only a head that moved under the stack,
+    /// through another stack or another handle, reads a pointer.
+    pub(crate) async fn at(
+        &self,
+        primary: Option<&Revision>,
+        store: &dyn TreeEnv,
+    ) -> Result<(Pinned, bool), CommitError> {
+        let at = primary.map(|head| head.tree.clone());
+        let seen = {
+            let held = self.pinned.read();
+            if self.layers.is_empty() || held.at == at {
+                return Ok((held.clone(), false));
+            }
+            held.at.clone()
+        };
+        let pinned = self.resolve_in(primary, store).await?;
+        let mut held = self.pinned.write();
+        if held.at != seen {
+            return Ok((pinned, false));
+        }
+        let moved = held.revisions != pinned.revisions;
+        *held = pinned.clone();
+        Ok((pinned, moved))
     }
 }
 

@@ -677,13 +677,34 @@ impl Stack {
     }
 
     /// Read again where the primary, at its head, points the durable
-    /// layers, when the stack last read them at another head.
+    /// layers, when the stack last read them at another head: what a
+    /// dispatch and a sync do before they read the layers. A pointer
+    /// that moved is a move of what a subscription may read, which the
+    /// stack had not seen: it schedules a poll. With the layers read at
+    /// the head already, it costs a comparison of two trees.
     pub(crate) async fn repoint<Env: OpenStackEnv>(&self, env: &Env) -> Result<(), CommitError> {
         let head = self.inner.primary.revision();
-        if self.inner.durables.stale(head.as_ref()) {
-            self.inner.durables.refresh(head.as_ref(), env).await?;
+        if self.repoint_at(head.as_ref(), env).await? {
+            self.schedule_poll();
         }
         Ok(())
+    }
+
+    /// Read again where `head`, a head of the primary, points the
+    /// durable layers, when the stack last read them at another one.
+    /// Answers whether a layer moved. Schedules nothing: a poll that
+    /// reads the layers again is already polling.
+    pub(crate) async fn repoint_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<bool, CommitError> {
+        let durables = &self.inner.durables;
+        if !durables.stale(head) {
+            return Ok(false);
+        }
+        let (_, moved) = durables.at(head, crate::erased(env)).await?;
+        Ok(moved)
     }
 
     /// Point [`ACTIVE`](crate::ACTIVE) at `layer`, or back at the
@@ -810,9 +831,9 @@ impl Stack {
     /// A query over the stack: the primary and every layer. A read
     /// with `in` unbound reads them all and binds each row's layer; one
     /// with `in` bound reads that layer alone. A durable layer is read at
-    /// the tree the primary pointed it at when the stack last read the
-    /// primary: when it opened, after each dispatch through it and each
-    /// sync, and before each dispatch that finds the primary moved.
+    /// the tree the primary points it at in the head the query reads:
+    /// a head another stack or another handle moved, the layer with it,
+    /// is read where it now points the layer.
     pub fn query(&self) -> QueryLayer<'_> {
         // The stack's own layer is read as `session:` beside the branch
         // metadata; the primary's session overlay, read with it, is then
@@ -822,8 +843,8 @@ impl Stack {
         for (name, memory) in &self.inner.layers {
             layer = layer.with_memory(name.clone(), memory);
         }
-        for (name, source) in self.inner.durables.sources() {
-            layer = layer.with_pinned(name, source);
+        if !self.inner.durables.layers().is_empty() {
+            layer = layer.with_durables(&self.inner.durables);
         }
         layer
     }

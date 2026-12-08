@@ -15,9 +15,12 @@
 //! - a diff entry falls inside a *fact* range → maintain
 //!   incrementally when the query supports it (see below), emit the
 //!   result [`Delta`], advance the pin;
-//! - a diff entry falls inside a *rule-discovery* range → the rule
-//!   set may have changed, which can affect any row: full
-//!   re-evaluation, cover re-recorded.
+//! - a diff entry falls inside a range of a fact that *decided* what
+//!   the evaluation read (a rule-discovery read, or the pointer of a
+//!   durable layer read through a stack) → the rule set or the tree a
+//!   layer is read at may have changed, which can affect any row: the
+//!   moved pointers are read again, then a full re-evaluation, cover
+//!   re-recorded.
 //!
 //! The cover is the *demanded* range, not the touched data: a scan
 //! that came back empty still recorded its range, so absence reads
@@ -74,7 +77,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::ops::RangeInclusive;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::repository::fetch::Driven;
@@ -132,13 +135,21 @@ pub struct Demand {
     /// it stands, with nothing copied, merged or dropped, and each test
     /// against it is one search.
     all: Arc<Mutex<Arc<Ranges>>>,
-    /// Ranges read by rule-discovery scans (`dialog.rule/*`), again on
-    /// their own because a change here can install a rule, which can
-    /// affect any row — it invalidates the whole result, not one
-    /// entity's slice. A change is checked against these first; one
-    /// that misses them and lands in [`all`](Self::all) is a fact
-    /// change.
-    rules: Arc<Mutex<Arc<Ranges>>>,
+    /// Ranges of the facts that decided what the evaluation read, rather
+    /// than being read as rows of its answer, again on their own because
+    /// a change of one can change any row: it invalidates the whole
+    /// result, not one entity's slice. Two kinds are recorded here: the
+    /// rule-discovery scans (`dialog.rule/*`), since a change there can
+    /// install a rule, and, through a stack, the pointer facts of each
+    /// durable layer the evaluation read ([`record_pointer`](Self::record_pointer)),
+    /// since a change there moves the tree the layer is read at. A change
+    /// is checked against these first; one that misses them and lands in
+    /// [`all`](Self::all) is a fact change.
+    decided: Arc<Mutex<Arc<Ranges>>>,
+    /// The durable layers whose pointer this cover holds, by the index of
+    /// the line the evaluation read each at, as bits: a read of a layer
+    /// already recorded checks one bit and records nothing.
+    pointers: Arc<AtomicU64>,
     /// The format the recorded ranges are keyed under: the manifest of
     /// the tree the evaluation read. `None` until something is recorded.
     /// Keys checked against the cover are built under it.
@@ -332,7 +343,7 @@ impl Demand {
         self.keyed_under(manifest);
         let range = selector_range(selector, manifest);
         record_range(&self.all, range.clone());
-        record_range(&self.rules, range);
+        record_range(&self.decided, range);
     }
 
     /// Record rule-discovery ranges already built under `manifest`: what
@@ -345,8 +356,33 @@ impl Demand {
         self.keyed_under(manifest);
         for range in ranges {
             record_range(&self.all, range.clone());
-            record_range(&self.rules, range.clone());
+            record_range(&self.decided, range.clone());
         }
+    }
+
+    /// Record that the evaluation read the durable layer `layer`, read
+    /// at the line at `line` of its composite: the range of the layer's
+    /// entity in the primary, built under `manifest`, the primary's,
+    /// which holds the layer's pointer facts (`dialog.branch/revision`
+    /// and `dialog.branch/tree`, see [`Pointer`](crate::placement::Pointer))
+    /// and nothing else but its declaration, joins the facts that
+    /// decided what was read. One range per layer, recorded once per
+    /// cover: a later read of the same line checks a bit.
+    pub(crate) fn record_pointer(
+        &self,
+        line: usize,
+        layer: &Entity,
+        manifest: &dialog_search_tree::Manifest,
+    ) {
+        let bit = 1u64.checked_shl(line as u32).unwrap_or(0);
+        if bit != 0 && self.pointers.load(Ordering::Relaxed) & bit != 0 {
+            return;
+        }
+        self.keyed_under(manifest);
+        let range = selector_range(&Selector::new().of(layer.clone()), manifest);
+        record_range(&self.all, range.clone());
+        record_range(&self.decided, range);
+        self.pointers.fetch_or(bit, Ordering::Relaxed);
     }
 
     /// Note the format a range is recorded under. One evaluation reads
@@ -375,19 +411,20 @@ impl Demand {
         covers_key(&self.all, key)
     }
 
-    fn covers_rules(&self, key: &Key) -> bool {
-        covers_key(&self.rules, key)
+    fn covers_decided(&self, key: &Key) -> bool {
+        covers_key(&self.decided, key)
     }
 
-    /// The cover as it stands, and its rule-discovery ranges, each sorted
-    /// and disjoint: the first is the scope a cover-gated tree diff walks.
-    /// Taking them shares the sets, copying no range, so a poll whose
-    /// evaluations recorded nothing new does no work in the size of its
-    /// cover to build its scope, or to drop it.
+    /// The cover as it stands, and the ranges of what decided the read
+    /// (see [`decided`](Self::decided)), each sorted and disjoint: the
+    /// first is the scope a cover-gated tree diff walks. Taking them
+    /// shares the sets, copying no range, so a poll whose evaluations
+    /// recorded nothing new does no work in the size of its cover to
+    /// build its scope, or to drop it.
     pub(crate) fn snapshot(&self) -> (Arc<Ranges>, Arc<Ranges>) {
         (
             self.all.lock().expect("demand lock").clone(),
-            self.rules.lock().expect("demand lock").clone(),
+            self.decided.lock().expect("demand lock").clone(),
         )
     }
 
@@ -444,13 +481,12 @@ pub struct Subscription<Q: Application> {
     stack: Option<Stack>,
     /// The sequence each of the stack's memory layers stood at when
     /// the retained results were evaluated, parallel to the stack's
-    /// layers: what a maintained poll rewinds each layer to.
+    /// layers: what a maintained poll rewinds each layer to. A layer the
+    /// stack added since, past its end, stood at none: empty, at its
+    /// first sequence. A durable layer has no entry: its pointer facts
+    /// in the primary are in the demand cover, so the primary's diff
+    /// says when it moved (see [`Demand::record_pointer`]).
     memory_sequences: Vec<u64>,
-    /// The head each of the stack's durable layers stood at when the
-    /// retained results were evaluated, parallel to the stack's
-    /// durable layers. A durable layer that moved re-evaluates the
-    /// query: its tree is not diffed against the demand cover.
-    durable_heads: Vec<Option<Revision>>,
     /// The demand cover recorded during the last evaluation.
     demand: Demand,
     /// The last evaluation's full result, retained to compute the
@@ -516,15 +552,15 @@ impl<Q: Application> Subscription<Q> {
     /// A standing query over `branch`, read through `stack` when there
     /// is one.
     fn over(branch: Branch, stack: Option<Stack>, query: Q) -> Self {
-        let layers = stack.as_ref().map_or(0, |stack| stack.memories().len());
         Subscription {
             branch,
             query,
             revision: None,
             overlay_sequence: 0,
             stack,
-            memory_sequences: vec![0; layers],
-            durable_heads: Vec::new(),
+            // The first poll evaluates, and pins the layers the stack
+            // holds then.
+            memory_sequences: Vec::new(),
             demand: Demand::new(),
             results: Kept::default(),
             fixpoint: Arc::new(Mutex::new(None)),
@@ -604,8 +640,8 @@ pub(crate) fn laid_writes(laid: &Changes) -> Option<Vec<Vec<u8>>> {
 /// Classify what `instants` of a session overlay changed within
 /// `demand`'s cover: the exact facts they asserted and retracted,
 /// filtered by their index keys against the cover, with no diff to
-/// compute. A change inside a rule-discovery range is
-/// [`Touched::Rules`].
+/// compute. A change inside a range of what decided the read is
+/// [`Touched::Decided`].
 ///
 /// The keys are built under the manifest the cover was recorded in
 /// ([`Demand::manifest`]): the cover brackets keys of that format, and a
@@ -629,11 +665,11 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
                     AttributeKey::from_fact(&fact, &manifest).into_key(),
                     ValueKey::from_fact(&fact, &manifest).into_key(),
                 ];
-                if keys.iter().any(|key| demand.covers_rules(key)) {
-                    return Touched::Rules;
+                if keys.iter().any(|key| demand.covers_decided(key)) {
+                    return Touched::Decided;
                 }
-                // A key outside the rule ranges is a fact change if it is
-                // in the cover at all.
+                // A key outside the ranges of what decided the read is a
+                // fact change if it is in the cover at all.
                 if !keys.iter().any(|key| demand.covers(key)) {
                     continue;
                 }
@@ -745,9 +781,10 @@ enum Touched {
     /// Nothing inside the cover changed (or the changes cannot
     /// alter any read: tombstones over never-asserted keys).
     Nothing,
-    /// A rule-discovery range changed: the rule set may differ, so
-    /// any row may be affected.
-    Rules,
+    /// A range of what decided the read changed (see
+    /// [`Demand::decided`]): the rule set, or the tree a durable layer
+    /// is read at, may differ, so any row may be affected.
+    Decided,
     /// Only fact ranges changed: the changed facts (deduplicated
     /// across the three index orders) and their subject entities.
     Facts {
@@ -765,7 +802,7 @@ impl Touched {
     /// dominates; fact changes union; nothing is the identity.
     fn merge(self, other: Touched) -> Touched {
         match (self, other) {
-            (Touched::Rules, _) | (_, Touched::Rules) => Touched::Rules,
+            (Touched::Decided, _) | (_, Touched::Decided) => Touched::Decided,
             (Touched::Nothing, other) | (other, Touched::Nothing) => other,
             (
                 Touched::Facts {
@@ -941,14 +978,14 @@ where
     {
         let current = self.branch.revision();
         let sequence = self.branch.overlay().revision().sequence;
+        // A layer added since the last evaluation lengthens these, so
+        // they differ, and the layer is read from its first instant.
         let sequences = self.memory_sequences_now();
-        let durables = self.durable_heads_now();
         if self.initialized && !self.relaid {
             let head_moved = current != self.revision;
             let overlay_moved = sequence != self.overlay_sequence;
             let memories_moved = sequences != self.memory_sequences;
-            let durables_moved = durables != self.durable_heads;
-            if !head_moved && !overlay_moved && !memories_moved && !durables_moved {
+            if !head_moved && !overlay_moved && !memories_moved {
                 return Ok(None);
             }
             // A head-dependent result — one that read
@@ -957,17 +994,22 @@ where
             // metadata facts are overlay-injected, invisible to the
             // tree diff below. Skip the gate and re-evaluate when the
             // head moved; an overlay-only move leaves them alone.
-            // A durable layer that moved is read afresh: its tree is not
-            // diffed against the cover, so the query re-evaluates.
-            if !durables_moved && !(head_moved && self.demand.depends_on_head()) {
+            // A durable layer stands where the primary's pointer facts
+            // of it say, and the cover holds those facts of each layer
+            // the evaluation read (see `Demand::record_pointer`): a head
+            // that moved one is a change the diff below finds among what
+            // decided the read, whoever moved it, this stack, another
+            // stack or another handle. The layer is then read where the
+            // new head points it, and the query re-evaluates.
+            if !(head_moved && self.demand.depends_on_head()) {
                 let mut touched = Touched::Nothing;
                 if head_moved {
                     touched = touched.merge(self.touched(env, &current).await?);
                 }
-                if overlay_moved && !matches!(touched, Touched::Rules) {
+                if overlay_moved && !matches!(touched, Touched::Decided) {
                     touched = touched.merge(self.touched_overlay(self.overlay_sequence));
                 }
-                if memories_moved && !matches!(touched, Touched::Rules) {
+                if memories_moved && !matches!(touched, Touched::Decided) {
                     touched = touched.merge(self.touched_memories());
                 }
                 match touched {
@@ -994,13 +1036,18 @@ where
                         // Not maintainable for this query/rule shape:
                         // fall through to a full recompute.
                     }
-                    // A rule-range change can install or change a rule,
-                    // which can affect any row: recompute.
-                    Touched::Rules => {}
+                    // A change to what decided the read can install or
+                    // change a rule, or move a durable layer, which can
+                    // affect any row: recompute.
+                    Touched::Decided => {}
                 }
             }
         }
 
+        // A full evaluation reads the durable layers where `current`
+        // points them: read again when the stack last read them at
+        // another head, which only a head moved outside the stack leaves.
+        self.repoint(env, current.as_ref()).await?;
         let demand = Demand::new().counting_on(&self.demand);
         let results = self.evaluate(env, &demand, &self.query).await?;
         self.recomputes += 1;
@@ -1010,7 +1057,6 @@ where
         self.revision = current;
         self.overlay_sequence = sequence;
         self.memory_sequences = sequences;
-        self.durable_heads = durables;
         self.initialized = true;
         self.relaid = false;
         Ok(Some(delta))
@@ -1044,6 +1090,32 @@ where
             .iter()
             .map(|(_, memory)| memory.revision().sequence)
             .collect()
+    }
+
+    /// The sequence the memory layer at `at`, in the stack's order,
+    /// stood at when the retained results were evaluated: none, the
+    /// sequence of an empty layer, for one the stack added since, which
+    /// is past the end of what was pinned (the stack only ever appends a
+    /// layer).
+    fn pinned_sequence(&self, at: usize) -> u64 {
+        self.memory_sequences.get(at).copied().unwrap_or(0)
+    }
+
+    /// Read the stack's durable layers again where `head`, the primary's
+    /// head this poll reads, points them, when the stack last read them
+    /// at another head. Nothing without a stack, and a comparison of two
+    /// trees when the stack read them at `head`.
+    async fn repoint<Env: crate::OpenStackEnv>(
+        &self,
+        env: &Env,
+        head: Option<&Revision>,
+    ) -> Result<(), EvaluationError> {
+        if let Some(stack) = &self.stack {
+            stack.repoint_at(head, env).await.map_err(|error| {
+                EvaluationError::Store(format!("durable layer pointer: {error}"))
+            })?;
+        }
+        Ok(())
     }
 
     /// The revision the primary points each of the stack's durable
@@ -1099,11 +1171,11 @@ where
         let memories = self
             .memories()
             .into_iter()
-            .zip(&self.memory_sequences)
-            .map(|((layer, memory), sequence)| Some((layer, rewound(&memory, *sequence)?)))
+            .enumerate()
+            .map(|(at, (layer, memory))| Some((layer, rewound(&memory, self.pinned_sequence(at))?)))
             .collect::<Option<Vec<_>>>()?;
-        // The durable layers stand where they were pinned: a poll that
-        // finds one moved re-evaluates instead of maintaining.
+        // The durable layers stand where they were pinned: a poll whose
+        // head moved one re-evaluates instead of maintaining.
         let (sources, names) = self.lines(Source::from(self.branch.view(pinned, overlay)));
         Some(Composite {
             sources,
@@ -1119,15 +1191,15 @@ where
     /// pinned sequences, within the demand cover, as
     /// [`touched_overlay`](Self::touched_overlay) does for the branch's
     /// session overlay. A pin a layer's ring no longer reaches is
-    /// [`Touched::Rules`], which recomputes.
+    /// [`Touched::Decided`], which recomputes.
     fn touched_memories(&self) -> Touched {
         let mut touched = Touched::Nothing;
-        for ((_, memory), sequence) in self.memories().iter().zip(&self.memory_sequences) {
-            let Some(instants) = memory.since(*sequence) else {
-                return Touched::Rules;
+        for (at, (_, memory)) in self.memories().iter().enumerate() {
+            let Some(instants) = memory.since(self.pinned_sequence(at)) else {
+                return Touched::Decided;
             };
             touched = touched.merge(touched_by(&self.demand, instants));
-            if matches!(touched, Touched::Rules) {
+            if matches!(touched, Touched::Decided) {
                 return touched;
             }
         }
@@ -1146,7 +1218,7 @@ where
     /// the roots.
     ///
     /// A change inside a rule-discovery range short-circuits to
-    /// [`Touched::Rules`]. Fact changes collect the subject entities
+    /// [`Touched::Decided`]. Fact changes collect the subject entities
     /// of the changed datums; changes with no datum on either side
     /// (a tombstone written where nothing was asserted, or a
     /// tombstone entry disappearing) never alter what a scan reads
@@ -1185,7 +1257,7 @@ where
         // The cover as it stands, shared: the diff borrows its sets, so
         // a poll builds, walks with and drops a scope of any size at the
         // cost of a search per test against it.
-        let (all, rules) = self.demand.snapshot();
+        let (all, decided) = self.demand.snapshot();
         if all.is_empty() {
             return Ok(Touched::Nothing);
         }
@@ -1229,8 +1301,8 @@ where
                 Change::Add(entry) => entry,
                 Change::Remove(entry) => entry,
             };
-            if rules.contains(entry.key.as_ref()) {
-                return Ok(Touched::Rules);
+            if decided.contains(entry.key.as_ref()) {
+                return Ok(Touched::Decided);
             }
             // An entry arriving with a datum became readable; an
             // entry leaving with a datum stopped being readable.
@@ -1298,10 +1370,10 @@ where
     /// instants asserted and retracted, filtered by their index keys
     /// against the cover, with no diff to compute. A change inside a
     /// rule-discovery range, or a pin the overlay's ring no longer
-    /// reaches, is [`Touched::Rules`], which recomputes.
+    /// reaches, is [`Touched::Decided`], which recomputes.
     fn touched_overlay(&self, sequence: u64) -> Touched {
         let Some(instants) = self.branch.overlay().since(sequence) else {
-            return Touched::Rules;
+            return Touched::Decided;
         };
         touched_by(&self.demand, instants)
     }
