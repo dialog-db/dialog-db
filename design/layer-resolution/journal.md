@@ -109,3 +109,15 @@
 **Backtracked.** From the three decisions earlier in this sitting (no naming enforcement; refuse the open; close on a later declaration). They coped with a collision this removes. What was learned: the removal of enforcement was aimed at the wrong half of a redundancy.
 
 **Agenda.** The worker's inventory of what still reads declarations; then composites and the ranked pick.
+
+## 2026-12-08, Directing (backtracked again): resolve the name, reject the unknown write
+
+**Asked.** Irakli, after the synthesis and the precedence research: "We're complicating things again."
+
+**Learned.** Five models were proposed in one sitting (undeclared is a channel; no naming enforcement with refuse and close; input and output; the name is the kind; a tree part and a session part). Each answered a case created by the one before. None was the topic's problem. The problem statement already said it: a read's sources are chosen outside the query. The supervisor let the sitting follow each new case instead of returning to the problem cell.
+
+**Decided.** Main's layer model stays: declared kinds, its naming checks, an unknown write rejected. The change is that a layer reference is a resolution recorded in the demand cover, a name that resolves to nothing reads empty, and a layer declared on a live stack is built. Rests on Irakli's opinion and the open cost hypothesis.
+
+**Backtracked.** From all five models to the Problem. The claims they left stay in the ledger, superseded.
+
+**Agenda.** The worker's cost statement for resolution in the cover. Then, separately: composite membership and rank (research is in the ledger), and the notation fault on rank swaps.
