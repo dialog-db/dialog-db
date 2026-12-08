@@ -27,11 +27,16 @@ What this changes for you:
 
 - A query or a `Selector` with `the` set and `is_starting_with` returns
   rows it used to drop. A prefix with no attribute named was not affected.
+- A subscription whose query reads an attribute of cardinality many with
+  a `starts-with` on its value now emits a later write of a matching
+  value. It used to skip a write of `Alice` or `Al` to `person/name`
+  under the prefix `Al`, since the range it watched began past them.
 - Nothing stored changes, and no signature moves.
 
 Why: the scan's lower edge wrote the attribute after the prefix, which is
 an unterminated fragment of the value, so the edge sorted above values it
-should have included and the scan began past them.
+should have included and the scan began past them. A subscription
+watches the same range for changes, so it missed writes there too.
 
 ### A peer over iroh can be watched
 
