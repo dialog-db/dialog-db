@@ -35,12 +35,17 @@
 //!
 //! The rule evaluates under a working spelling that keeps the head's
 //! field names as given, since a caller's query binds the head by
-//! those names, and renames only the body's locals. Its identity
-//! hashes the canonical spelling.
+//! those names, and renames only the body's locals. Its premises are
+//! the ones the canonical spelling is made from: layer slots read one
+//! each, repeats dropped and variables used once blanked, so the rule
+//! that runs is the rule its identity names and its body stores. Its
+//! identity hashes the canonical spelling.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
+use std::mem;
 
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -74,8 +79,9 @@ const PREFIX: &str = "~";
 /// A rule respelled.
 #[derive(Debug, Clone)]
 pub(crate) struct Canonical {
-    /// The working spelling: the body's locals renamed, the head's
-    /// field names kept, the premises in their given order.
+    /// The working spelling: the premises the canonical spelling is made
+    /// from, in their given order, with the body's locals renamed and the
+    /// head's field names kept.
     pub premises: Vec<Premise>,
     /// The reduce clause under the working spelling, keyed by the
     /// given head field, in head-field order.
@@ -153,7 +159,7 @@ pub(crate) fn canonicalize(
 ) -> Result<Canonical, TypeError> {
     reserved(conclusion)?;
     // The identity reads every layer slot as one of its own (see
-    // [`unjoined`]); the working spelling keeps the slots as given.
+    // [`unjoined`]), and so does the working spelling.
     let unjoined = self::unjoined(premises)?;
     let read = unjoined.as_deref().unwrap_or(premises);
     // A body variable used once matches what a blank matches and binds
@@ -167,9 +173,9 @@ pub(crate) fn canonicalize(
     // leave a variable used once, so the two go on until neither
     // changes anything. Most rules have neither, and keep their
     // premises and their variables as given.
-    let mut respelled: Option<(Vec<Premise>, Option<Vec<Premise>>)> = None;
+    let mut respelled: Option<Vec<Premise>> = None;
     let named = loop {
-        let current = respelled.as_ref().map_or(read, |(current, _)| current);
+        let current = respelled.as_deref().unwrap_or(read);
         let named = variables(current);
         let once = once_used(conclusion, current, reduce, &named);
         if once.is_empty() && !repeats(current)? {
@@ -182,25 +188,12 @@ pub(crate) fn canonicalize(
         if respelled.is_some() && next.len() == current.len() && variables(&next) == named {
             break named;
         }
-        let given = match unjoined {
-            Some(_) => {
-                let given = match &respelled {
-                    Some((_, Some(given))) => given.as_slice(),
-                    _ => premises,
-                };
-                Some(distinct(blank_premises(given, &once)?)?)
-            }
-            None => None,
-        };
-        respelled = Some((next, given));
+        respelled = Some(next);
     };
-    let (premises, given) = match &respelled {
-        Some((current, given)) => (
-            current.as_slice(),
-            given.as_deref().unwrap_or(current.as_slice()),
-        ),
-        None => (read, premises),
-    };
+    // The rule runs these premises, the ones its identity reads and its
+    // body stores, so what runs cannot differ from what is stored.
+    let premises = respelled.as_deref().unwrap_or(read);
+    let running = premises;
     let fields: Vec<(String, Option<String>)> = conclusion
         .with()
         .iter()
@@ -367,7 +360,7 @@ pub(crate) fn canonicalize(
         .filter(|(from, _)| !heads.contains(from))
         .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
         .collect();
-    let premises = rename_premises(given, &working)?;
+    let premises = rename_premises(running, &working)?;
     let reduce = rule
         .reduce
         .iter()
@@ -1222,11 +1215,42 @@ fn same_premise(one: &Premise, other: &Premise) -> Result<bool, TypeError> {
         == unnamed(&without_descriptions(other), &plain)?.0)
 }
 
+/// A digest two premises [`same_premise`] finds one always share: the
+/// premise's kind and the terms it binds, in any order. A premise one is
+/// with another binds the same terms under other keys at most, so two of
+/// different digests are never compared. A premise whose terms sit in
+/// shapes is digested by its kind alone.
+fn digest(premise: &Premise) -> u64 {
+    let parameters = premise.parameters();
+    let shapes = parameters.has_shapes();
+    let (mut terms, mut count) = (0u64, 0usize);
+    if !shapes {
+        for (_, term) in parameters.iter() {
+            let mut hasher = DefaultHasher::new();
+            term.hash(&mut hasher);
+            terms = terms.wrapping_add(hasher.finish());
+            count += 1;
+        }
+    }
+    let mut hasher = DefaultHasher::new();
+    mem::discriminant(premise).hash(&mut hasher);
+    (shapes, count, terms).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Whether a premise is written more than once (see [`same_premise`]).
+/// Only premises of one [`digest`] are compared, so a rule whose
+/// premises all bind different terms, as most do, compares none.
 fn repeats(premises: &[Premise]) -> Result<bool, TypeError> {
+    let digests: Vec<u64> = premises.iter().map(digest).collect();
+    let mut sorted = digests.clone();
+    sorted.sort_unstable();
+    if sorted.windows(2).all(|pair| pair[0] != pair[1]) {
+        return Ok(false);
+    }
     for (at, premise) in premises.iter().enumerate() {
-        for earlier in &premises[..at] {
-            if same_premise(earlier, premise)? {
+        for (earlier, known) in premises[..at].iter().zip(&digests) {
+            if *known == digests[at] && same_premise(earlier, premise)? {
                 return Ok(true);
             }
         }
@@ -1234,18 +1258,20 @@ fn repeats(premises: &[Premise]) -> Result<bool, TypeError> {
     Ok(false)
 }
 
-/// `premises` with each written once (see [`same_premise`]), at its first place.
+/// `premises` with each written once (see [`same_premise`]), at its first
+/// place. Only premises of one [`digest`] are compared.
 fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError> {
-    let mut once: Vec<Premise> = Vec::with_capacity(premises.len());
+    let mut once: Vec<(u64, Premise)> = Vec::with_capacity(premises.len());
     'premises: for premise in premises {
-        for known in &once {
-            if same_premise(known, &premise)? {
+        let digest = digest(&premise);
+        for (known, earlier) in &once {
+            if *known == digest && same_premise(earlier, &premise)? {
                 continue 'premises;
             }
         }
-        once.push(premise);
+        once.push((digest, premise));
     }
-    Ok(once)
+    Ok(once.into_iter().map(|(_, premise)| premise).collect())
 }
 
 /// `premises` with the layer slots of each concept premise read as what
@@ -2248,6 +2274,78 @@ mod tests {
         ];
         for (rule, entity) in &cases {
             assert_eq!(rule.this().to_string(), *entity);
+        }
+    }
+
+    /// What a rule's compile costs, and how much of it the search for a
+    /// premise written twice takes, for chains of 2, 8 and 32 premises,
+    /// each over its own attribute and all over one. Run by hand:
+    /// `cargo test --release -p dialog-query --lib -- --ignored --nocapture
+    /// measure_the_search_for_repeated_premises`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    #[ignore = "a measurement, run by hand"]
+    fn measure_the_search_for_repeated_premises() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        use crate::premise::Premise;
+        const ROUNDS: u32 = 200;
+        for shared in [false, true] {
+            for length in [2usize, 8, 32] {
+                let when: Vec<Value> = (0..length)
+                    .map(|at| {
+                        let attribute = if shared {
+                            "social/knows".to_string()
+                        } else {
+                            format!("social/knows{at}")
+                        };
+                        // A chain from `this` to the head's `friend`.
+                        let of = match at {
+                            0 => "this".to_string(),
+                            _ => format!("v{at}"),
+                        };
+                        let is = match at + 1 == length {
+                            true => "friend".to_string(),
+                            false => format!("v{}", at + 1),
+                        };
+                        json!({
+                            "assert": head("knows", &attribute),
+                            "where": {
+                                "this": { "?": { "name": of } },
+                                "knows": { "?": { "name": is } }
+                            }
+                        })
+                    })
+                    .collect();
+                let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                    "deduce": head("friend", "social/friend"),
+                    "when": when,
+                }))
+                .expect("descriptor parses");
+                let rule = descriptor.clone().compile().expect("rule compiles");
+                let premises: Vec<Premise> = rule.analysis().premises().cloned().collect();
+                let start = Instant::now();
+                for _ in 0..ROUNDS {
+                    black_box(descriptor.clone().compile().expect("rule compiles"));
+                }
+                let compile = start.elapsed() / ROUNDS;
+                let start = Instant::now();
+                for _ in 0..ROUNDS {
+                    black_box(super::repeats(&premises).expect("compares"));
+                }
+                let repeats = start.elapsed() / ROUNDS;
+                println!(
+                    "REPEATS {} premises, {}: compile {compile:?}, repeats {repeats:?} ({:.2}%)",
+                    length,
+                    if shared {
+                        "one attribute"
+                    } else {
+                        "an attribute each"
+                    },
+                    100.0 * repeats.as_secs_f64() / compile.as_secs_f64()
+                );
+            }
         }
     }
 }

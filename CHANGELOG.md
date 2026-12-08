@@ -153,7 +153,9 @@ What this changes for you:
   the fields that read in each: a premise reading two fields in one
   unbound layer is not the one reading them in two. A slot bound to a
   blank, or to a variable nothing else reads, is an unbound slot, in
-  the identity and in the stored body.
+  the identity, in the stored body and in what the rule runs: two slots
+  bound to one such variable read their fields in one layer, as the
+  rule read back from its body does.
 - What a premise's fields and layer slots are called is part of neither
   the identity nor the stored body: the canonical spelling names the
   fields `#0`, `#1`, … and the slots `#n`, … after them, each in an
@@ -243,7 +245,9 @@ their body is stored under, or one replaces the other and neither fires.
   under an entity that is not its identity now: it is inert in the same
   way until `Branch::upgrade_rules` moves it, in its new canonical body.
   So may a rule with a premise written more than once, including two
-  premises that differ only in variables each uses once. Run
+  premises that differ only in variables each uses once, in the names
+  they give their concept's fields or layer slots, or in their
+  descriptions. Run
   `Branch::upgrade_rules` after upgrading whether or not your rules name
   a layer. Other rules naming no layer are left as they are; tests pin
   the entities and body bytes of rules naming no layer, or only
@@ -271,6 +275,35 @@ their body is stored under, or one replaces the other and neither fires.
   fires; for a rule naming none, the entity it gave the rule, where this
   release does not look. Sync carries that state to replicas on this
   release, where `Branch::upgrade_rules` has to run again.
+
+### A commit's writes on one force-split run of the tree re-shape it once
+
+[#986](https://github.com/dialog-db/dialog-db/pull/986).
+
+A force-split run is a stretch of the dialog search tree too heavy for one
+leaf that no natural cut may split, stored as several pieces. A commit
+whose writes landed on one re-checked, merged and re-shaped the whole run
+for each write, and grew the merged run one entry at a time at exact
+capacity. A commit now merges the run once, applies every write that lands
+strictly inside it, and re-shapes it once, with the merged run sized for
+the entries the writes add. The tree it produces is the same, byte for
+byte.
+
+What this changes for you:
+
+- Nothing in the API, the stored tree or what a commit returns.
+- A commit whose writes land on such a run allocates much less, and
+  whether they do no longer moves its cost: `commit-succeed` allocates
+  25% fewer times and asks for 89% fewer bytes, and `commit-derived`
+  with its facts on a run copies 2.5 MB through `realloc` instead of
+  17.9 MB.
+
+Why: which commits paid this depended only on where their facts happened
+to land in the tree.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
 
 ### A stitch keeps a buffered write when its range takes no stored entry from the node holding it
 
