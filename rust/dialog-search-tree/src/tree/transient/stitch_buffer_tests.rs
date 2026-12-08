@@ -106,3 +106,90 @@ async fn it_keeps_a_write_buffered_in_a_node_the_range_takes_no_entry_from() -> 
     }
     Ok(())
 }
+
+/// A stitch does not flush. Forty stored keys with some writes buffered
+/// over them are cut into three ranges around each buffered key in turn,
+/// the middle range holding that key alone, so no stored entry. The write
+/// reads back, and the stitched root still counts forty stored entries: the
+/// write went on waiting in a buffer of the part beside its range, and was
+/// not written into a leaf.
+#[dialog_common::test]
+async fn it_leaves_a_write_buffered_when_its_range_holds_nothing_stored() -> Result<()> {
+    let storage = Blocks::new();
+    let manifest = Manifest {
+        max_segment: 256,
+        ..Manifest::default()
+    };
+    let mut edit: TransientTree<TreeKey, Vec<u8>> =
+        TransientTree::empty_with_manifest(crate::helpers::test_subject(), manifest);
+    for n in 0..40u32 {
+        edit = edit
+            .insert((n * 2).to_be_bytes(), vec![1; 12], &storage)
+            .await?;
+    }
+    let mut delta = Delta::zero();
+    let base = edit.persist(&mut delta)?;
+    store(&mut delta, &storage);
+
+    let written: Vec<TreeKey> = [3u32, 17, 31, 45, 59, 77]
+        .iter()
+        .map(|n| n.to_be_bytes())
+        .collect();
+    let mut tree = HitchhikerTree::open(&base).with_op_buf_size(2);
+    for key in &written {
+        tree = tree.insert(*key, vec![9; 12], &storage).await?;
+    }
+    let mut delta = Delta::zero();
+    let root = tree.persist(&mut delta)?;
+    store(&mut delta, &storage);
+    let source = Tree::at(crate::helpers::test_subject(), root);
+
+    let reading = crate::Reading::new(crate::helpers::test_subject());
+    let stored = |tree: &Tree| {
+        let (reading, storage, root) = (&reading, &storage, tree.root().clone());
+        async move {
+            let node: PersistentNode<TreeKey, Vec<u8>> = reading.node(storage, &root).await?;
+            anyhow::Ok(node.scale())
+        }
+    };
+    assert_eq!(stored(&source).await?, crate::Scale::of(40));
+
+    for key in &written {
+        let n = u32::from_be_bytes(*key);
+        let stitched = TransientTree::stitch(
+            &crate::helpers::test_subject(),
+            vec![
+                Piece::Range {
+                    source: &source,
+                    range: [0; 4]..=(n - 1).to_be_bytes(),
+                },
+                Piece::Range {
+                    source: &source,
+                    range: *key..=*key,
+                },
+                Piece::Range {
+                    source: &source,
+                    range: (n + 1).to_be_bytes()..=[0xFF; 4],
+                },
+            ],
+            &storage,
+        )
+        .await?;
+        let mut delta = Delta::zero();
+        let stitched = stitched.persist(&mut delta)?;
+        store(&mut delta, &storage);
+        for other in &written {
+            assert_eq!(
+                stitched.get(other, &storage).await?,
+                Some(vec![9; 12]),
+                "a range of {key:?} alone lost the write at {other:?}"
+            );
+        }
+        assert_eq!(
+            stored(&stitched).await?,
+            crate::Scale::of(40),
+            "a range of {key:?} alone wrote a buffered write into a leaf"
+        );
+    }
+    Ok(())
+}

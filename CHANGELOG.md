@@ -25,8 +25,11 @@ them. When a range handed to `TransientTree::stitch` started in that
 gap, or ended before the node's first stored entry, the carve took no
 stored entry from the node, dropped it, and dropped the writes buffered
 in it for keys inside the range. The carve now hands those writes to
-the nearest node it keeps, and when the range holds no stored entry at
-all it builds the part from the buffered writes alone.
+the nearest node it keeps. When the range holds no stored entry at all,
+the stitch seats them in the buffer of the part beside the range. They
+stay buffered either way: a stitch does not flush. Only a stitch with
+no stored entry in any of its ranges, which has no node to buffer in,
+writes them as entries.
 
 What this changes for you:
 

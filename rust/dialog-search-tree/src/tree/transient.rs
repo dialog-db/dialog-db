@@ -1081,6 +1081,10 @@ where
         // its source root when carving left the source untouched, enabling the
         // single-piece fast path below.
         let mut parts: Vec<StitchPart<Key, Value>> = Vec::new();
+        // Writes buffered for a range that holds no stored entry: the carve
+        // has no node of that range to leave them on, so they wait here for
+        // a part to hold them.
+        let mut stray: Vec<NoveltyEntry<Value>> = Vec::new();
         for piece in pieces {
             match piece {
                 Piece::Range { source, range } => {
@@ -1089,9 +1093,15 @@ where
                     let Some(root) = source.stored_root() else {
                         continue;
                     };
-                    if let Some((node, height, trim, trimmed)) =
-                        carve::<Key, Value, D, Env>(root.clone(), &range, &manifest, env, reading)
-                            .await?
+                    if let Some((node, height, trim, trimmed)) = carve::<Key, Value, D, Env>(
+                        root.clone(),
+                        &range,
+                        &manifest,
+                        &mut stray,
+                        env,
+                        reading,
+                    )
+                    .await?
                     {
                         let whole = match trim {
                             Trim::Unchanged => Some(root.clone()),
@@ -1115,6 +1125,53 @@ where
                         ));
                     }
                 }
+            }
+            // Stray writes stay buffered, on the root of the nearest part
+            // before their range, or of the first part when none precedes
+            // it. A root's buffer covers every key routed through it, the
+            // keys past its last entry and before its first included, and
+            // each join routes it again over the joined run. The part is no
+            // longer its whole source.
+            if !stray.is_empty()
+                && let Some((node, _, whole, _)) = parts.last_mut()
+            {
+                let index = node.as_index_mut()?;
+                let bounds = link_bounds(&index.children)?;
+                index
+                    .novelty
+                    .route::<Key>(&bounds, std::mem::take(&mut stray))?;
+                *whole = None;
+            }
+        }
+        // No part holds a stored entry, so nothing can carry a buffer: the
+        // stray writes are the whole tree. The last op for each key decides
+        // it, a retraction leaves nothing, and what is asserted is built as
+        // loose entries are.
+        if !stray.is_empty() {
+            let mut latest: BTreeMap<Vec<u8>, NoveltyOp<Value>> = BTreeMap::new();
+            for entry in stray {
+                latest.insert(entry.key, entry.op);
+            }
+            let mut entries = Vec::new();
+            for (key, op) in latest {
+                if let NoveltyOp::Assert(value) = op {
+                    entries.push(SegmentEntry::from(Entry {
+                        key: Key::try_from_bytes(&key)?,
+                        value,
+                    }));
+                }
+            }
+            if !entries.is_empty() {
+                let run = regroup_entries::<Key, Value, D>(entries, Vec::new(), &manifest);
+                parts.push((
+                    TransientNode::Index(TransientIndex {
+                        children: run,
+                        novelty: Novelty::new(),
+                    }),
+                    1,
+                    None,
+                    Trimmed::default(),
+                ));
             }
         }
 
@@ -4521,11 +4578,13 @@ type StitchPart<Key, Value> = (TransientNode<Key, Value>, Rank, Option<Blake3Has
 /// Children strictly inside the range otherwise remain [`Node::Persistent`]
 /// links and are never loaded. Returns the carved root, its height, the trim
 /// outcome and which ends were cut, or `None` when the tree is empty or no
-/// entry falls within the range.
+/// stored entry falls within the range. Writes buffered for keys within a
+/// range that holds no stored entry are added to `stray`, still buffered.
 async fn carve<Key, Value, D, Env>(
     root: Blake3Hash,
     range: &RangeInclusive<Key>,
     manifest: &Manifest,
+    stray: &mut Vec<NoveltyEntry<Value>>,
     env: &Env,
     reading: &Reading,
 ) -> Result<Option<Carved<Key, Value>>, DialogSearchTreeError>
@@ -4616,36 +4675,10 @@ where
     match trim_to_range(&mut root, range, true, true, &mut orphans)? {
         Trim::Empty => {
             // The range holds no stored entry, but writes buffered for it
-            // may remain. They are the range's whole content: the last op
-            // for each key decides it, and with nothing stored beneath, a
-            // retraction leaves nothing. What is asserted becomes a part
-            // of its own, built as loose entries are.
-            let mut latest: BTreeMap<Vec<u8>, NoveltyOp<Value>> = BTreeMap::new();
-            for entry in orphans {
-                latest.insert(entry.key, entry.op);
-            }
-            let mut entries = Vec::new();
-            for (key, op) in latest {
-                if let NoveltyOp::Assert(value) = op {
-                    entries.push(SegmentEntry::from(Entry {
-                        key: Key::try_from_bytes(&key)?,
-                        value,
-                    }));
-                }
-            }
-            if entries.is_empty() {
-                return Ok(None);
-            }
-            let run = regroup_entries::<Key, Value, D>(entries, Vec::new(), manifest);
-            Ok(Some((
-                TransientNode::Index(TransientIndex {
-                    children: run,
-                    novelty: Novelty::new(),
-                }),
-                1,
-                Trim::Trimmed,
-                Trimmed::default(),
-            )))
+            // may remain. They stay buffered: the caller owns them and
+            // seats them on a part next to this range.
+            stray.extend(orphans);
+            Ok(None)
         }
         trim => Ok(Some((root, height, trim, trimmed))),
     }
