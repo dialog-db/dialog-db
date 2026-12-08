@@ -447,7 +447,7 @@ per target. No step is built yet.
   two paths does. Closed when the layer path is gone, or by reading the
   record back with the stored type.
 - **A view over the notation's own formulas** (`syntax/read`,
-  `notation/analyze`) is no level: `level_query` refuses its layer as
+  `syntax/analyze`) is no level: `level_query` refuses its layer as
   `Unsupported`. It is unreachable today, since such a view is refused
   where it compiles. Closed by `Query::premised()`, with the notation
   worker: the compiler hands out each layer's premises and variables,

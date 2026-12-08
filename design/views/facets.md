@@ -252,7 +252,7 @@ template for. A renderer, or a tool, lists the views of `todo` under
 **Missing today:** all three. Until (1) exists, a listing can only be
 answered by an analyzer over the documents it was given, which does not
 follow the branch (`design-pipeline.md`, "What a real
-`notation/analyze` needs"). B is built so that it adds (2)'s data to the
+`syntax/analyze` needs"). B is built so that it adds (2)'s data to the
 analyzed definition: the facets of a query's views are known after
 analysis, ready to be written once definitions are facts.
 

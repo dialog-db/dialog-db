@@ -43,7 +43,7 @@ const UNKEYED: &str = "premises:";
 /// entity a variable binds when it is asked for one ([`this`](Self::this)).
 ///
 /// It needs no entity: `syntax/read` of a constant text, alone, is a
-/// premise query, and so is `notation/analyze` of a constant document.
+/// premise query, and so is `syntax/analyze` of a constant document.
 /// It is where a formula or resolver the engine declares and a crate of
 /// dialog's own supplies ([`crate::supplied`]) is asked, since no rule
 /// may hold one. It is planned when it is built, so a premise it cannot

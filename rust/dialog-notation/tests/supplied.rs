@@ -1,6 +1,6 @@
 //! The notation's code for the formulas the engine declares and a crate
 //! of dialog's own supplies (`dialog_query::supplied`): `syntax/read`,
-//! the crate's reader, `syntax/expand`, expansion by the prelude, and `notation/analyze`, for now its analyzer over
+//! the crate's reader, `syntax/expand`, expansion by the prelude, and `syntax/analyze`, for now its analyzer over
 //! the definitions it holds in memory. Supplied to a query's environment
 //! with [`supply`], read is asked by a document's `select` over texts a
 //! branch holds, a row a form, each place in an editor's terms, a line
@@ -23,7 +23,7 @@ use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::error::{EvaluationError, TypeError};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
-use dialog_query::supplied::{NotationAnalyzeQuery, SyntaxExpandQuery, SyntaxReadQuery};
+use dialog_query::supplied::{SyntaxAnalyzeQuery, SyntaxExpandQuery, SyntaxReadQuery};
 use dialog_query::{FormulaQuery, Parameters, Premise, Proposition, ResolverQuery, Term};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -205,7 +205,7 @@ async fn it_reads_a_constant_text_on_an_empty_branch() -> Result<()> {
     Ok(())
 }
 
-/// `notation/analyze`, for now the notation's analyzer over the
+/// `syntax/analyze`, for now the notation's analyzer over the
 /// definitions it held when supplied, answers what it says of a
 /// document's forms given as a constant list, asked alone on a branch
 /// that holds nothing: a row a thing said, `at` the form it is about. A
@@ -237,7 +237,7 @@ async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
         terms.insert(cell.into(), Term::var(cell));
     }
     let premise = Premise::Assert(Proposition::Resolver(Box::new(
-        ResolverQuery::NotationAnalyze(NotationAnalyzeQuery::new(terms)?),
+        ResolverQuery::SyntaxAnalyze(SyntaxAnalyzeQuery::new(terms)?),
     )));
     let query = PremiseQuery::new(vec![premise], ["at", "severity", "code", "message"])?;
     let rows: Vec<PremiseRow> = branch
@@ -446,18 +446,18 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     Ok(())
 }
 
-/// `notation/analyze` is not asked by a document yet: its `forms` is a
+/// `syntax/analyze` is not asked by a document yet: its `forms` is a
 /// list of a document's trees, and no query a document writes can build
 /// one, since nothing gathers rows into an ordered list and a quoted
 /// form is not built. A select asking it is refused, saying so, and
 /// nothing is applied.
 #[dialog_common::test]
-async fn it_refuses_notation_analyze_in_a_document() -> Result<()> {
+async fn it_refuses_syntax_analyze_in_a_document() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let refused = match notebook
         .apply(
             "(concept (doc ?d forms: ?f) (xyz.doc/forms of: ?d is: ?f cardinality: :one))
-             (select (doc/said ?d code: ?k) (doc ?d forms: ?f) (notation/analyze forms: ?f code: ?k))",
+             (select (doc/said ?d code: ?k) (doc ?d forms: ?f) (syntax/analyze forms: ?f code: ?k))",
         )
         .await
     {
@@ -466,7 +466,7 @@ async fn it_refuses_notation_analyze_in_a_document() -> Result<()> {
     };
     assert!(
         matches!(&refused.refusal, Some(Error::Unsupported(why))
-            if why.contains("(notation/analyze …)") && why.contains("ordered list")),
+            if why.contains("(syntax/analyze …)") && why.contains("ordered list")),
         "{refused:?}"
     );
     Ok(())

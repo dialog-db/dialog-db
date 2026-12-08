@@ -1,5 +1,5 @@
 //! The formulas the engine declares and a crate of dialog's own supplies,
-//! `syntax/read`, `syntax/expand` and the resolver `notation/analyze`: each is asked in
+//! `syntax/read`, `syntax/expand` and the resolver `syntax/analyze`: each is asked in
 //! a premise query through the implementation the environment holds, a
 //! premise asking one where none is held fails the query naming it, a
 //! rule holding one is refused when it is compiled and leaves nothing
@@ -25,8 +25,8 @@ use dialog_query::concept::query::ConceptQuery;
 use dialog_query::error::{EvaluationError, TypeError};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::supplied::{
-    Facts, NotationAnalyze, NotationAnalyzeQuery, Output, Selected, SyntaxExpand,
-    SyntaxExpandQuery, SyntaxRead, SyntaxReadQuery, supply_analyze, supply_expand, supply_read,
+    Facts, Output, Selected, SyntaxAnalyze, SyntaxAnalyzeQuery, SyntaxExpand, SyntaxExpandQuery,
+    SyntaxRead, SyntaxReadQuery, supply_analyze, supply_expand, supply_read,
 };
 use dialog_query::{
     ConceptDescriptor, DeductiveRule, DeductiveRuleDescriptor, FormulaQuery, InductiveRule,
@@ -123,7 +123,7 @@ struct Defined {
     analyzed: AtomicUsize,
 }
 
-impl NotationAnalyze for Defined {
+impl SyntaxAnalyze for Defined {
     fn analyze<'s>(&'s self, forms: &'s [Value], facts: &'s dyn Facts) -> Selected<'s> {
         Box::pin(async move {
             self.analyzed.fetch_add(1, Ordering::SeqCst);
@@ -199,19 +199,19 @@ fn expand_premise() -> Result<Premise, TypeError> {
     )))
 }
 
-/// A document of `forms`, each a word, as the list `notation/analyze`
+/// A document of `forms`, each a word, as the list `syntax/analyze`
 /// takes.
 fn document(forms: &[&str]) -> Value {
     Value::Composite(Composite::list(forms.iter().map(|form| text(form))).expect("a list"))
 }
 
-/// `notation/analyze` of the document of the one form `hi`, its
+/// `syntax/analyze` of the document of the one form `hi`, its
 /// `message` as `?out`.
 fn analyze_premise() -> Result<Premise, TypeError> {
     analyze_document(&["hi"])
 }
 
-/// `notation/analyze` of the document of `forms`, its `message` as
+/// `syntax/analyze` of the document of `forms`, its `message` as
 /// `?out` and its `at` as `?at`.
 fn analyze_document(forms: &[&str]) -> Result<Premise, TypeError> {
     let mut terms = Parameters::new();
@@ -219,7 +219,7 @@ fn analyze_document(forms: &[&str]) -> Result<Premise, TypeError> {
     terms.insert("message".into(), Term::var("out"));
     terms.insert("at".into(), Term::var("at"));
     Ok(Premise::Assert(Proposition::Resolver(Box::new(
-        ResolverQuery::NotationAnalyze(NotationAnalyzeQuery::new(terms)?),
+        ResolverQuery::SyntaxAnalyze(SyntaxAnalyzeQuery::new(terms)?),
     ))))
 }
 
@@ -307,7 +307,7 @@ async fn it_fails_a_query_asking_what_no_implementation_is_held_for() -> Result<
     for (premise, name) in [
         (read_premise("tree")?, "syntax/read"),
         (expand_premise()?, "syntax/expand"),
-        (analyze_premise()?, "notation/analyze"),
+        (analyze_premise()?, "syntax/analyze"),
     ] {
         let query = PremiseQuery::new(vec![texts(), premise], ["out"])?.this("this")?;
         let answered = empty
@@ -326,7 +326,7 @@ async fn it_fails_a_query_asking_what_no_implementation_is_held_for() -> Result<
     for (premise, name) in [
         (read_premise("tree")?, "syntax/read"),
         (expand_premise()?, "syntax/expand"),
-        (analyze_premise()?, "notation/analyze"),
+        (analyze_premise()?, "syntax/analyze"),
     ] {
         let query = PremiseQuery::new(vec![texts(), premise], ["out"])?.this("this")?;
         let answered = branch
@@ -366,13 +366,13 @@ fn it_reads_a_declared_formula_written_as_data() -> Result<()> {
         "{expand:?}"
     );
     let written = serde_json::json!({
-        "assert": "notation/analyze",
+        "assert": "syntax/analyze",
         "where": { "forms": { "?": { "name": "forms" } }, "message": { "?": { "name": "out" } } }
     });
     let analyze: Proposition = serde_json::from_value(written)?;
     assert!(
         matches!(&analyze, Proposition::Resolver(resolver)
-            if matches!(**resolver, ResolverQuery::NotationAnalyze(_))),
+            if matches!(**resolver, ResolverQuery::SyntaxAnalyze(_))),
         "{analyze:?}"
     );
     Ok(())
@@ -403,7 +403,7 @@ async fn refuses_a_rule_holding_a_supplied_formula<S: PeerSpace>(
     for (premise, name) in [
         (read_premise("tree")?, "syntax/read"),
         (expand_premise()?, "syntax/expand"),
-        (analyze_premise()?, "notation/analyze"),
+        (analyze_premise()?, "syntax/analyze"),
     ] {
         let premises = || vec![texts(), premise.clone()];
         let refused = |result: &Result<(), TypeError>| matches!(result, Err(TypeError::SuppliedInRule { formula }) if formula == name);
@@ -580,7 +580,7 @@ async fn it_evaluates_a_premise_query_holding_a_resolver_again_whole() -> Result
     Ok(())
 }
 
-/// `notation/analyze` takes a document's forms at once, so what it says
+/// `syntax/analyze` takes a document's forms at once, so what it says
 /// of one form can depend on the others; each row says which form it is
 /// about, by its place in the list, from zero, as `syntax/read`'s `at`
 /// does. Given two forms, the first defined, it answers one row, for the
@@ -634,7 +634,7 @@ fn it_refuses_an_analysis_of_what_is_not_a_list_of_forms() {
     let mut terms = Parameters::new();
     terms.insert("forms".into(), Term::Constant(text("(concept)")));
     terms.insert("message".into(), Term::var("out"));
-    let refused = NotationAnalyzeQuery::new(terms);
+    let refused = SyntaxAnalyzeQuery::new(terms);
     assert!(
         matches!(&refused, Err(TypeError::KindMismatch { binding, .. }) if binding == "forms"),
         "{refused:?}"
@@ -690,7 +690,7 @@ async fn it_reads_a_constant_text_with_nothing_stored() -> Result<()> {
     Ok(())
 }
 
-/// `notation/analyze` asked of a constant document, and no other
+/// `syntax/analyze` asked of a constant document, and no other
 /// premise, answers its rows on a branch that holds nothing; a
 /// subscription over it is evaluated again when a definition the
 /// analyzer read changes, though nothing it answers has an entity.

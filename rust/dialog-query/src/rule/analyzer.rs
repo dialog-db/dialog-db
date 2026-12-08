@@ -529,7 +529,7 @@ pub(crate) fn analyze_head(
             Proposition::Formula(FormulaQuery::SyntaxRead(_)) => Some(READ),
             Proposition::Formula(FormulaQuery::SyntaxExpand(_)) => Some(EXPAND),
             Proposition::Resolver(resolver)
-                if matches!(**resolver, ResolverQuery::NotationAnalyze(_)) =>
+                if matches!(**resolver, ResolverQuery::SyntaxAnalyze(_)) =>
             {
                 Some(ANALYZE)
             }

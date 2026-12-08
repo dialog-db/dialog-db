@@ -526,7 +526,7 @@ pub const FORMS: [&str; 37] = [
     "dialog/position",
     "syntax/read",
     "syntax/expand",
-    "notation/analyze",
+    "syntax/analyze",
     "count",
     "count-distinct",
     "sum",

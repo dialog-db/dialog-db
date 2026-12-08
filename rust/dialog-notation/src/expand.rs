@@ -3644,7 +3644,7 @@ impl Expander {
                     operand.clone(),
                 ));
             }
-            // `(syntax/read text: ?s at: ?n …)` and `notation/analyze`,
+            // `(syntax/read text: ?s at: ?n …)` and `syntax/analyze`,
             // whose code is the notation's, kept by a label a `/` cannot
             // be in: `syntax.read`.
             if let Some(name) = word
