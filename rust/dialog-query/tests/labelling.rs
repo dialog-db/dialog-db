@@ -383,8 +383,9 @@ fn it_gives_no_labelling_past_its_bound() {
 /// Refinement tells the fields of a premise apart only by the points
 /// they hold, so the rule is the triple system, and it is refused as it
 /// compiles, whatever its points are named and its premises ordered: 35
-/// premises over 15 variables, the smallest rule known to be refused.
-/// (The triple systems on 7, 9 and 13 points compile.)
+/// premises over 15 variables. (The triple systems on 7, 9 and 13 points
+/// compile.) It is not the smallest rule refused: see
+/// `it_refuses_a_rule_of_alike_parts_each_spelled_many_ways`.
 #[dialog_common::test]
 fn it_refuses_a_rule_whose_leaves_spell_past_its_bound() {
     let system = steiner(15, 0x5eed);
@@ -423,6 +424,70 @@ fn it_refuses_a_rule_whose_leaves_spell_past_its_bound() {
         rule(&|at| at, false),
         rule(&|at| 14 - at, true),
         rule(&|at| (at * 7 + 3) % 15, false),
+    ] {
+        assert!(
+            matches!(refused, Err(TypeError::Unlabellable { bound: 1024 })),
+            "{refused:?}"
+        );
+    }
+}
+
+/// `copies` disjoint rings of six variables, each joined by two
+/// attributes, `p/a` taking each to the next and `p/b` permuting them,
+/// beside a premise binding the head; each premise is a concept of one
+/// field. Refinement tells no variable of a ring apart from another, and
+/// once one is fixed every other is, so each ring spells six ways, all
+/// different: no permutation of a ring but the identity keeps it. A
+/// search must try each of the six in every ring, and the rings are
+/// alike, so `copies` of them spell `6^copies` ways: what bounds a rule is
+/// not its size but the product of the ways its alike, rigid parts can
+/// each be spelled. Four rings, 24 variables and 49 premises, spell 1296
+/// ways, past the bound of 1024, and the rule is refused whatever its
+/// variables are named and its premises ordered; three rings, 216 ways,
+/// compile.
+#[dialog_common::test]
+fn it_refuses_a_rule_of_alike_parts_each_spelled_many_ways() {
+    const NEXT: [usize; 6] = [1, 2, 3, 4, 5, 0];
+    const PERMUTED: [usize; 6] = [2, 0, 4, 5, 1, 3];
+    let rule = |copies: usize, order: &dyn Fn(usize) -> usize, reversed: bool| {
+        let var = |name: String| serde_json::json!({ "?": { "name": name } });
+        let step = |the: &str, from: usize, to: usize| {
+            serde_json::json!({
+                "assert": { "with": { "to": { "the": the, "as": "entity:" } } },
+                "where": {
+                    "this": var(format!("v{:02}", order(from))),
+                    "to": var(format!("v{:02}", order(to)))
+                }
+            })
+        };
+        let mut when: Vec<serde_json::Value> = Vec::new();
+        for copy in 0..copies {
+            for at in 0..6 {
+                when.push(step("p/a", copy * 6 + at, copy * 6 + NEXT[at]));
+                when.push(step("p/b", copy * 6 + at, copy * 6 + PERMUTED[at]));
+            }
+        }
+        if reversed {
+            when.reverse();
+        }
+        when.push(serde_json::json!({
+            "assert": { "with": { "k": { "the": "p/k", "as": "entity:" } } },
+            "where": { "this": var("this".into()), "k": var("x".into()) }
+        }));
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
+            "when": when
+        }))
+        .expect("descriptor parses");
+        descriptor.compile()
+    };
+    let three = rule(3, &|at| at, false).expect("three rings compile");
+    let respelled = rule(3, &|at| 17 - at, true).expect("three rings compile");
+    assert_eq!(three.this(), respelled.this());
+    for refused in [
+        rule(4, &|at| at, false),
+        rule(4, &|at| 23 - at, true),
+        rule(4, &|at| (at * 5 + 7) % 24, false),
     ] {
         assert!(
             matches!(refused, Err(TypeError::Unlabellable { bound: 1024 })),
