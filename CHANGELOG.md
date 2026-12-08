@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A stack names its selected layer `active:`, an alias a write can name
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+[#994](https://github.com/dialog-db/dialog-db/pull/994).
 
 Every stack now has a fourth layer beside `memory:`, `session:` and
 `control:`: `active:`, an **alias** (`LayerType::Alias`, type entity
