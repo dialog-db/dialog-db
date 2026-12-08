@@ -609,12 +609,16 @@ made a command of more than one member unusable.
 ### The notation reads a fact as `(subject :relation value)` and declares a relation with `claim`
 
 Step 9 of `design/stored-definitions/plan.md`. A `claim` declares a
-relation: `(claim (entity :grocery/done boolean) {:the :demo.grocery/done
-:cardinality :one})`, with `:in` for a layer, a record value type
-`{:title text :due (option text)}`, and a subject that is the type word
-`entity` or a named entity, `:invoke!`. A fact written with the short name
-is read or written as a fact of the claim's attribute, with its type,
-cardinality and layer.
+qualified relation, its short name applied to its value's type, the
+shape of a `command`'s head: `(claim (:grocery/done boolean) {:the
+:demo.grocery/done :cardinality :one})`, with `:in` for a layer and a
+record value type `(:todo/card {:title text :due (option text)})`. The
+older head, `(claim (entity :grocery/done boolean) {…})`, is still read
+and means the same; a claim is shown in the new one. A claim names a
+short relation: one named in full, `(claim (:demo.grocery/done boolean)
+{…})`, is refused, the attribute being what `:the` says. A fact written
+with the short name is read or written as a fact of the claim's
+attribute, with its type, cardinality and layer.
 
 What this changes for you:
 

@@ -6,48 +6,48 @@
 ; ---- Standard library: what every space has ----
 
 ; How a command ended. Transient.
-(claim (entity :command/status [:done :failed])
+(claim (:command/status [:done :failed])
   {:the :dialog.command/status :cardinality :one :in :control})
 
 ; The path a page answers.
-(claim (entity :route/path text)
+(claim (:route/path text)
   {:the :dialog.route/path :cardinality :one})
 
 ; What the part of a page's path named in braces captured, by its name.
-(claim (entity :site/param {keyword any})
+(claim (:site/param {keyword any})
   {:the :dialog.site/param :cardinality :one})
 
 ; Markup: what a page or a view shows. A query binds it, and nothing
 ; stores it.
-(claim (entity :html/render any)
+(claim (:html/render any)
   {:the :dialog.html/render :cardinality :one})
 
 
 ; ---- Data ----
 
 ; What has to be done.
-(claim (entity :todo/title text)
+(claim (:todo/title text)
   {:the :app.todo/title :cardinality :one})
 
 ; Whether it is still to do.
-(claim (entity :todo/status [:todo :done])
+(claim (:todo/status [:todo :done])
   {:the :app.todo/status :cardinality :one})
 
 ; When it is due. Not every todo has one.
-(claim (entity :todo/due text)
+(claim (:todo/due text)
   {:the :app.todo/due :cardinality :one})
 
 ; Labels. A todo can have several.
-(claim (entity :todo/tag text)
+(claim (:todo/tag text)
   {:the :app.todo/tag :cardinality :many})
 
 ; A list's todos, each at a position. One todo per position: putting
 ; another at the same position replaces it.
-(claim (entity :list/item {text entity})
+(claim (:list/item {text entity})
   {:the :app.list/item :cardinality :one})
 
 ; A list's name.
-(claim (entity :list/name text)
+(claim (:list/name text)
   {:the :app.list/name :cardinality :one})
 
 

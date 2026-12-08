@@ -1,17 +1,29 @@
-//! Claims: what a short name refers to. A `claim` declares a stored
-//! relation: its short name, the subject it is of, its value's type,
-//! the attribute its facts are kept under (`:the`), its cardinality and
-//! its layer.
+//! Claims: what a short name refers to. A `claim` declares a qualified
+//! relation: the short name a document uses, its value's type, the
+//! attribute its facts are kept under (`:the`), its cardinality and its
+//! layer. Its head is the short name applied to the type, the shape of a
+//! `command`'s:
 //!
 //! ```clj
-//! (claim (entity :grocery/done boolean)
+//! (claim (:grocery/done boolean)
 //!   {:the :demo.grocery/done :cardinality :one})
 //! ```
 //!
+//! The older head, `(entity :grocery/done boolean)`, is still read, and
+//! means the same: the word `entity` said nothing a claim keeps (the
+//! maintainer, 2026-12-07). A claim is shown back in the head above
+//! whichever it was written in ([`Claim::form`]).
+//!
+//! A claim names a short relation: one written in full, a dotted domain
+//! and a name, `(claim (:demo.grocery/done boolean) {…})`, is refused,
+//! since the attribute is what `:the` says. The claim a `concept` or a
+//! `view` written in full declares for itself is the one exception
+//! ([`Relations::concept`]).
+//!
 //! A command is a claim like any other: `(command (:todo/create {…})
-//! {:the :app.todo/create})` expands to `(claim (entity :todo/create
-//! {…}) {:the :app.todo/create :cardinality :many :in :control})`
-//! (`prelude.clj`). How a send's entity is derived is [`invocation`].
+//! {:the :app.todo/create})` expands to `(claim (:todo/create {…}) {:the
+//! :app.todo/create :cardinality :many :in :control})` (`prelude.clj`).
+//! How a send's entity is derived is [`invocation`].
 //!
 //! A claim is identified by its name and its signature, the value's
 //! type, not by its name alone (the maintainer,
@@ -333,7 +345,11 @@ pub struct Claim {
     /// The layer its facts are kept in, `control`, where it says one.
     pub layer: Option<String>,
     /// The form that declared it, for what a refusal says, and what its
-    /// reference is taken of.
+    /// reference is taken of: as written, its head the short name applied
+    /// to the type, `(:grocery/done boolean)`, the type as a claim writes
+    /// it ([`Type::form`]). A head written in the older spelling,
+    /// `(entity :grocery/done boolean)`, is given in this one, so a claim
+    /// is the same claim, of one reference, in either.
     pub form: Syntax,
     /// Whether a `concept` declared it.
     pub concept: bool,
@@ -356,10 +372,9 @@ impl Claim {
         }
     }
 
-    /// Its signature, as a refusal names it: `(entity :grocery/done
-    /// boolean)`.
+    /// Its signature, as a refusal names it: `(:grocery/done boolean)`.
     pub fn signature(&self) -> String {
-        format!("(entity :{} {})", self.name, self.value.form())
+        head(&self.name, &self.value).to_string()
     }
 
     /// Whether `other` has this one's signature: its value's type.
@@ -375,14 +390,47 @@ impl Claim {
         }
     }
 
-    /// Read a `(claim …)`.
+    /// Read a `(claim …)` a document declares, written or expanded from
+    /// a `command` or a rule about syntax: its head in either spelling,
+    /// `(:grocery/done boolean)` or `(entity :grocery/done boolean)`.
+    ///
+    /// A relation named in full in its head, `(:demo.grocery/done
+    /// boolean)`, is refused: a claim names a short relation, and keeps
+    /// its facts under the attribute `:the` says.
     pub fn read(tree: &Syntax) -> Result<Claim, Refusal> {
+        let (claim, name_at) = Claim::declared(tree)?;
+        if let Some((domain, name)) = claim
+            .name
+            .split_once('/')
+            .filter(|_| attribute_shape(&claim.name))
+        {
+            let short = format!("{}/{name}", domain.rsplit('.').next().unwrap_or(domain));
+            return Err((
+                name_at,
+                Error::Refused(format!(
+                    "{} names the relation :{} in full: a claim names a short relation, and puts \
+                     the attribute its facts are kept under in `:the`, `(claim ({} {}) {{:the :{} \
+                     …}})`",
+                    claim.form,
+                    claim.name,
+                    super::keyword(&short),
+                    claim.value.form(),
+                    claim.name
+                )),
+            ));
+        }
+        Ok(claim)
+    }
+
+    /// Read a `(claim …)`, its relation named short or in full, and the
+    /// way to the name as written.
+    fn declared(tree: &Syntax) -> Result<(Claim, Path), Refusal> {
         let refused = |path: Path, message: String| (path, Error::Refused(message));
         let shape = || {
             format!(
-                "{tree} is no claim: a claim is `(claim (entity :name type) {{:the :domain/name \
-                 :cardinality :one}})`, and a command is declared `(command (:name {{…}}) {{:the \
-                 :domain/name}})`"
+                "{tree} is no claim: a claim is `(claim (:name type) {{:the :domain.name/name \
+                 :cardinality :one}})`, its short name applied to its value's type, and a command \
+                 is declared `(command (:name {{…}}) {{:the :domain.name/name}})`"
             )
         };
         let operand = tree
@@ -407,37 +455,94 @@ impl Claim {
             return Err(refused(Path::new(), shape()));
         };
         let map_at = *map_at;
-        let Syntax::Application(subject, parts) = relation else {
+        let Syntax::Application(operator, parts) = relation else {
             return Err(refused(vec![Segment::Item(0)], shape()));
         };
-        let [name, value] = parts.items.as_slice() else {
-            return Err(refused(vec![Segment::Item(0)], shape()));
+        let at = |segments: &[Segment]| {
+            let mut path = vec![Segment::Item(0)];
+            path.extend_from_slice(segments);
+            path
         };
-        match &**subject {
-            Syntax::Reference(word) if word == "entity" => {}
-            other => {
+        // The head, `(:grocery/done boolean)`, or in the older spelling
+        // `(entity :grocery/done boolean)`: the name, the type as written,
+        // and where each was written. A record the head applies its name
+        // to, `(:todo/create {:title text})`, reads as the call of its
+        // fields, and is the record again.
+        let (name, value, name_at, value_at) = match &**operator {
+            Syntax::Reference(word) if word == "entity" => {
+                let [name, value] = parts.items.as_slice() else {
+                    return Err(refused(at(&[]), shape()));
+                };
+                if !parts.terms.is_empty() {
+                    return Err(refused(at(&[]), shape()));
+                }
+                (
+                    name,
+                    value.clone(),
+                    at(&[Segment::Item(0)]),
+                    at(&[Segment::Item(1)]),
+                )
+            }
+            name if name.as_label().is_some() => match (parts.items.as_slice(), &parts.terms) {
+                ([value], terms) if terms.is_empty() => (
+                    name,
+                    value.clone(),
+                    at(&[Segment::Operator]),
+                    at(&[Segment::Item(0)]),
+                ),
+                ([] | [_], terms) if !terms.is_empty() => (
+                    name,
+                    super::called_record(parts),
+                    at(&[Segment::Operator]),
+                    at(&[]),
+                ),
+                _ => return Err(refused(at(&[]), shape())),
+            },
+            _ if parts.items.len() == 2 => {
                 return Err(refused(
-                    vec![Segment::Item(0), Segment::Operator],
+                    at(&[Segment::Operator]),
                     format!(
-                        "{tree} is of {other}: a claim's subject is the type `entity`, \
-                         `(claim (entity :todo/title text) {{…}})`; a command is declared \
-                         `(command (:todo/create {{…}}) {{:the :app.todo/create}})`"
+                        "{tree} is of {operator}: a claim's head is its short name applied to \
+                         its value's type, `(claim (:todo/title text) {{…}})`; a command is \
+                         declared `(command (:todo/create {{…}}) {{:the :app.todo/create}})`"
                     ),
                 ));
             }
-        }
-        let name_at = vec![Segment::Item(0), Segment::Item(0)];
+            name => (
+                name,
+                parts.items.first().cloned().unwrap_or(Syntax::Blank),
+                at(&[Segment::Operator]),
+                at(&[Segment::Item(0)]),
+            ),
+        };
+        let shown = |value: Syntax| {
+            let mut shown = tree.clone();
+            if let Some(head) = shown
+                .operand_mut()
+                .and_then(|operand| operand.items.first_mut())
+            {
+                *head = Syntax::Application(
+                    Box::new(name.clone()),
+                    crate::syntax::Parameters {
+                        items: vec![value],
+                        terms: Default::default(),
+                    },
+                );
+            }
+            shown
+        };
+        let written = shown(value.clone());
         let name = name.as_label().ok_or_else(|| {
             refused(
-                name_at,
+                name_at.clone(),
                 format!(
-                    "{tree} names the relation {name}: a relation is named by a keyword, \
+                    "{written} names the relation {name}: a relation is named by a keyword, \
                      `:todo/title`"
                 ),
             )
         })?;
-        let value_at = vec![Segment::Item(0), Segment::Item(1)];
-        let value = Type::read(value).map_err(|error| (value_at, error))?;
+        let value = Type::read(&value).map_err(|error| (value_at, error))?;
+        let tree = &shown(value.form());
         let Syntax::Map(entries) = map else {
             return Err(refused(vec![Segment::Item(map_at)], shape()));
         };
@@ -504,7 +609,7 @@ impl Claim {
                 format!("{tree} says no `:cardinality`: `:one` or `:many`"),
             )
         })?;
-        Ok(Claim {
+        let claim = Claim {
             name: name.to_string(),
             value,
             the,
@@ -512,8 +617,21 @@ impl Claim {
             layer,
             form: tree.clone(),
             concept: false,
-        })
+        };
+        Ok((claim, name_at))
     }
+}
+
+/// A claim's head: its short name applied to its value's type as a claim
+/// writes it, `(:grocery/done boolean)`, `(:todo/create {:title text})`.
+fn head(name: &str, value: &Type) -> Syntax {
+    Syntax::Application(
+        Box::new(super::keyword(name)),
+        crate::syntax::Parameters {
+            items: vec![value.form()],
+            terms: Default::default(),
+        },
+    )
 }
 
 /// A query in the agreed spelling: a relation computed when asked, and
@@ -629,18 +747,33 @@ impl Relations {
     /// - No layer: a deduction's layer is inferred from what it was
     ///   deduced from.
     ///
-    /// `claim` is the form the concept expanded to, its members the
-    /// variables of the head: it is declared with each typed.
+    /// `claim` is the form the concept expanded to, `(claim (:demo.grocery/item
+    /// {…}) {…})`, its members the variables of the head: it is declared
+    /// with each typed. It names its relation in full, which a claim a
+    /// document declares may not ([`Claim::read`]): this one is the
+    /// concept's own, which the prelude's rule of a concept or a view
+    /// written in full gives beside its `deduce`, never a form a document
+    /// writes, so it is read here and not refused.
     pub fn concept(claim: &Syntax, members: &[(String, Field)]) -> Result<Claim, Refusal> {
         let mut typed = claim.clone();
-        if let Some(Syntax::Application(_, relation)) = typed
+        if let Some(Syntax::Application(operator, relation)) = typed
             .operand_mut()
             .and_then(|operand| operand.items.first_mut())
-            && let Some(value) = relation.items.get_mut(1)
         {
-            *value = Type::Record(members.to_vec()).form();
+            let record = Type::Record(members.to_vec()).form();
+            match &**operator {
+                Syntax::Reference(word) if word == "entity" => {
+                    if let Some(value) = relation.items.get_mut(1) {
+                        *value = record;
+                    }
+                }
+                _ => {
+                    relation.items = vec![record];
+                    relation.terms.clear();
+                }
+            }
         }
-        let mut claim = Claim::read(&typed)?;
+        let (mut claim, _) = Claim::declared(&typed)?;
         claim.concept = true;
         Ok(claim)
     }

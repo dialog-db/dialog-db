@@ -20,17 +20,17 @@ use session::Notebook;
 /// A grocery list, and two commands whose payloads are records of
 /// several members.
 const CLAIMS: &str = r#"
-(claim (entity :grocery/name text)
+(claim (:grocery/name text)
   {:the :demo.grocery/name :cardinality :one})
-(claim (entity :grocery/done boolean)
+(claim (:grocery/done boolean)
   {:the :demo.grocery/done :cardinality :one})
-(claim (entity :grocery/count natural)
+(claim (:grocery/count natural)
   {:the :demo.grocery/count :cardinality :one})
-(claim (entity :grocery/note text)
+(claim (:grocery/note text)
   {:the :demo.grocery/note :cardinality :many})
-(claim (entity :list/title text)
+(claim (:list/title text)
   {:the :demo.list/title :cardinality :many})
-(claim (entity :list/slot {text entity})
+(claim (:list/slot {text entity})
   {:the :demo.list/slot :cardinality :one})
 (command (:grocery/add {:list entity :title text})
   {:the :demo.grocery/add})
@@ -94,7 +94,7 @@ async fn it_writes_a_record_a_rule_builds() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(claim (entity :grocery/card {:title text :done boolean})
+            r#"(claim (:grocery/card {:title text :done boolean})
                  {:the :demo.grocery/card :cardinality :one})
                (assert (?i :grocery/card {:title ?n :done ?d})
                  (?i :grocery/name ?n :grocery/done ?d))
@@ -332,7 +332,7 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(claim (entity :grocery/item {:name text :done boolean})
+            r#"(claim (:grocery/item {:name text :done boolean})
                  {:the :demo.grocery/item :cardinality :many})
                (concept (?item :grocery/item {:name ?name :done ?done})
                  (?item :grocery/name ?name :grocery/done ?done))
@@ -367,7 +367,7 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     // has, with another value type, declares a second claim of that
     // name, and a use whose terms fit both is refused, naming both.
     let refused = refusals(
-        "(claim (entity :grocery/name {:done boolean})
+        "(claim (:grocery/name {:done boolean})
            {:the :demo.grocery/name-done :cardinality :many})
          (concept (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
          (select (?item :grocery/name ?n))",
@@ -401,7 +401,7 @@ async fn it_keeps_a_keyed_collection_an_entry_a_key() -> Result<()> {
         ]
     );
     let refused = refusals(
-        "(claim (entity :list/by-item {entity text}) {:the :demo.list/by-item :cardinality :one})",
+        "(claim (:list/by-item {entity text}) {:the :demo.list/by-item :cardinality :one})",
     )?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("a key is `text` or `keyword`")),

@@ -371,6 +371,21 @@ pub struct Endless {
     pub through: Vec<String>,
 }
 
+/// The claim [`Error::Undeclared`] suggests for `relation`, as written,
+/// `:grocery/done`: of the short name, and where it is written in full,
+/// `:demo.grocery/done`, of the short name with the attribute in `:the`,
+/// since a claim names a short relation.
+fn declaration(relation: &str) -> String {
+    let name = relation.strip_prefix(':').unwrap_or(relation);
+    match name.split_once('/') {
+        Some((domain, rest)) if phase::claim::attribute_shape(name) => format!(
+            "(claim (:{}/{rest} text) {{:the :{name} :cardinality :one}})",
+            domain.rsplit('.').next().unwrap_or(domain)
+        ),
+        _ => format!("(claim ({relation} text) {{:the :domain/name :cardinality :one}})"),
+    }
+}
+
 /// Why a document was not read, expanded or compiled.
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -382,10 +397,7 @@ pub enum Error {
     Unknown(String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
-    #[error(
-        "{0} is a relation no claim declares: declare it, `(claim (entity {0} text) {{:the \
-         :domain/name :cardinality :one}})`"
-    )]
+    #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
     Undeclared(String),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name

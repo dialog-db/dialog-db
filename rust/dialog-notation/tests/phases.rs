@@ -142,7 +142,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     let [claim, deduce] = full.forms().try_into().expect("two forms");
     assert_eq!(
         claim,
-        one("(claim (entity :demo.grocery/entry {:name ?name})
+        one("(claim (:demo.grocery/entry {:name ?name})
                {:the :demo.grocery/entry :cardinality :many})")
     );
     assert_eq!(
@@ -281,7 +281,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
             step(
                 "concept",
                 vec![],
-                r#"(all (claim (entity :demo.grocery/open {:name ?name})
+                r#"(all (claim (:demo.grocery/open {:name ?name})
                           {:the :demo.grocery/open :cardinality :many})
                         (deduce {:when   #{(?item :grocery/name ?name)
                                            (unless (?item :grocery/done true))
@@ -292,7 +292,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
             step(
                 "unless",
                 vec![Segment::Item(1)],
-                r#"(all (claim (entity :demo.grocery/open {:name ?name})
+                r#"(all (claim (:demo.grocery/open {:name ?name})
                           {:the :demo.grocery/open :cardinality :many})
                         (deduce {:when   #{(?item :grocery/name ?name) (?name != "milk")}
                                  :unless #{(?item :grocery/done true)}
@@ -302,7 +302,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
             step(
                 "unequal",
                 vec![Segment::Item(1)],
-                r#"(all (claim (entity :demo.grocery/open {:name ?name})
+                r#"(all (claim (:demo.grocery/open {:name ?name})
                           {:the :demo.grocery/open :cardinality :many})
                         (deduce {:when   #{(?item :grocery/name ?name)}
                                  :unless #{(?item :grocery/done true) (?name = "milk")}
@@ -717,8 +717,8 @@ async fn it_runs_the_toggle() -> Result<()> {
 /// naming both, and one that fits neither, naming both.
 #[dialog_common::test]
 fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
-    let claims = "(claim (entity :grocery/size text) {:the :demo.grocery/label :cardinality :one})
-       (claim (entity :grocery/size natural) {:the :demo.grocery/count :cardinality :one})";
+    let claims = "(claim (:grocery/size text) {:the :demo.grocery/label :cardinality :one})
+       (claim (:grocery/size natural) {:the :demo.grocery/count :cardinality :one})";
     let relations = relations(claims)?;
     let resolve = |text: &str| {
         let core = phase::expand(&one(text))?.expect("a core form");
@@ -747,8 +747,8 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
     let ambiguous = resolve("(assert (?i :grocery/size 3) (?i :grocery/size ?s))");
     assert!(
         matches!(&ambiguous, Err((_, Error::Several(_, heads, _))) if heads == &[
-            "(entity :grocery/size text)".to_string(),
-            "(entity :grocery/size natural)".to_string(),
+            "(:grocery/size text)".to_string(),
+            "(:grocery/size natural)".to_string(),
         ]),
         "{ambiguous:?}"
     );
@@ -926,9 +926,9 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
         .submit(
             r#"(command (:todo/create {:title text :due (option text)})
                  {:the :app.todo/create})
-               (claim (entity :todo/title text) {:the :app.todo/title :cardinality :one})
-               (claim (entity :todo/due text) {:the :app.todo/due :cardinality :one})
-               (claim (entity :todo/card {:title text :due (option text)})
+               (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
+               (claim (:todo/due text) {:the :app.todo/due :cardinality :one})
+               (claim (:todo/card {:title text :due (option text)})
                  {:the :app.todo/card :cardinality :one})
 
                (assert* [(?todo :todo/title ?title :todo/due (option ?due))
@@ -975,17 +975,31 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
 /// things, in a claim and in a fact, read and printed apart.
 #[dialog_common::test]
 async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()> {
-    let record =
-        one("(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})");
+    let record = one("(claim (:doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})");
     let dictionary =
-        one("(claim (entity :doc/index {text entity}) {:the :demo.doc/index :cardinality :one})");
+        one("(claim (:doc/index {text entity}) {:the :demo.doc/index :cardinality :one})");
+    // The reader reads the record the name is applied to as the call of
+    // its fields, `(:doc/meta text: text)`; the claim shows it back as
+    // the record, and the dictionary as the dictionary.
+    let shown = |claim: &Syntax| -> Result<String> {
+        Ok(phase::Claim::read(claim)
+            .map_err(|(_, e)| e)?
+            .form
+            .to_string())
+    };
     assert_eq!(
-        record.to_string(),
-        "(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})"
+        shown(&record)?,
+        "(claim (:doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})"
     );
     assert_eq!(
-        dictionary.to_string(),
-        "(claim (entity :doc/index {text entity}) {:the :demo.doc/index :cardinality :one})"
+        shown(&dictionary)?,
+        "(claim (:doc/index {text entity}) {:the :demo.doc/index :cardinality :one})"
+    );
+    // In the older head the two are printed apart as written.
+    assert_eq!(
+        one("(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})")
+            .to_string(),
+        "(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})"
     );
     let typed = |claim: &Syntax| -> Result<phase::Type> {
         Ok(phase::Claim::read(claim).map_err(|(_, e)| e)?.value)
@@ -1031,17 +1045,14 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
 /// Every `:the` is `domain/name`, its domain holding a `.`.
 #[dialog_common::test]
 fn it_refuses_an_attribute_whose_domain_has_no_dot() -> Result<()> {
-    let refused =
-        refusals("(claim (entity :grocery/size text) {:the :grocery/size :cardinality :one})")?;
+    let refused = refusals("(claim (:grocery/size text) {:the :grocery/size :cardinality :one})")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("dotted domain")),
         "{refused:?}"
     );
     assert!(
-        refusals(
-            "(claim (entity :grocery/size text) {:the :demo.grocery/size :cardinality :one})"
-        )?
-        .is_empty()
+        refusals("(claim (:grocery/size text) {:the :demo.grocery/size :cardinality :one})")?
+            .is_empty()
     );
     Ok(())
 }
@@ -1063,7 +1074,7 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
     );
     assert!(
         refusals(&format!(
-            "(claim (entity :grocery/entry {{:name text}}) {{:the :demo.grocery/entry :cardinality :many}})
+            "(claim (:grocery/entry {{:name text}}) {{:the :demo.grocery/entry :cardinality :many}})
              {concept}"
         ))?
         .is_empty()

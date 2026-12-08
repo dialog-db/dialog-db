@@ -731,11 +731,15 @@ fn form(tokens: &[Token], at: &mut usize, depth: usize) -> Result<(Form, Mark), 
             // field name a parameter name, `:of` the entity. It reads to
             // the call's form, so a printer writes the call; each value
             // keeps where it was written, and each field name is where
-            // its parameter name is.
+            // its parameter name is. A type word written bare as a key,
+            // `{text entity}`, is a keyed collection's key type and no
+            // field name: `(:list/item {text entity})`, the head of a
+            // claim, stays the collection it says.
             if let [Part::Bare(Form::Map(entries))] = parts.as_slice()
                 && !entries.is_empty()
                 && entries.iter().all(|(key, _)| {
-                    (matches!(key, Form::Symbol(name) if !name.is_empty() && name != "...")
+                    (matches!(key, Form::Symbol(name)
+                        if !name.is_empty() && name != "..." && !is_type_word(name))
                         && key.field_name().is_some())
                         || matches!(key, Form::Label(name) if is_type_word(name))
                 })

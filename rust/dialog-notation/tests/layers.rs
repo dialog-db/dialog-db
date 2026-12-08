@@ -252,7 +252,7 @@ async fn it_writes_into_session_through_a_bare_branch_on_a_filesystem_branch() -
 /// in the generic form: the toggle reads the layer `?layer` the item's
 /// state is in and writes the flipped state into that same layer.
 const LAYERED_TOGGLE: &str = "
-(claim (entity :grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
+(claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
 (command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})
 (induce {:when   #{(_ :grocery/toggle {:item ?item})
                    (?layer claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})

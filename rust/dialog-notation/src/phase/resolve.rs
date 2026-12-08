@@ -5,7 +5,7 @@
 //!
 //! ```clj
 //! (?item :grocery/done ?done)
-//! ; resolves, through (claim (entity :grocery/done boolean)
+//! ; resolves, through (claim (:grocery/done boolean)
 //! ;                     {:the :demo.grocery/done :cardinality :one}), to
 //! (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //! ```
