@@ -1447,6 +1447,64 @@ mod tests {
         );
     }
 
+    /// A rule whose one premise reads `ping` in the layer slot `a` and
+    /// `pong` in the slot `b`, the slots bound to the variables `layers`,
+    /// which nothing else reads.
+    fn layers_bound_once(layers: [&str; 2]) -> DeductiveRule {
+        compile(serde_json::json!({
+            "deduce": { "with": {
+                "seen": { "the": "log/seen", "as": "entity:" },
+                "heard": { "the": "log/heard", "as": "entity:" }
+            } },
+            "when": [{
+                "assert": { "with": {
+                    "ping": { "the": "cmd/ping", "as": "entity:", "in": { "?": { "name": "a" } } },
+                    "pong": { "the": "cmd/pong", "as": "entity:", "in": { "?": { "name": "b" } } }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "ping": { "?": { "name": "seen" } },
+                    "pong": { "?": { "name": "heard" } },
+                    "a": { "?": { "name": layers[0] } },
+                    "b": { "?": { "name": layers[1] } }
+                }
+            }]
+        }))
+    }
+
+    /// The rule a compiled rule runs, its working premises, is the rule
+    /// it is stored as. Two slots bound to one variable nothing else
+    /// reads read `ping` and `pong` in one layer, whichever it is; the
+    /// identity and the body say so, and so must the premises the rule
+    /// evaluates, or the rule as compiled pairs a `ping` and a `pong`
+    /// from two layers that the rule read back from its body does not.
+    #[dialog_common::test]
+    fn it_runs_slots_sharing_a_variable_read_once_in_one_layer_as_stored() {
+        let shared = layers_bound_once(["layer", "layer"]);
+        let apart = layers_bound_once(["one", "other"]);
+        assert_ne!(shared.this(), apart.this(), "one layer, or one each");
+        let running = |rule: &DeductiveRule| {
+            DeductiveRule::new(
+                rule.conclusion().clone(),
+                rule.analysis().premises().cloned().collect(),
+            )
+            .expect("the premises a rule runs compile")
+        };
+        let decoded = DeductiveRule::decode(&shared.encode()).expect("the body decodes");
+        assert_eq!(decoded.this(), shared.this(), "the body is the rule");
+        assert_eq!(
+            running(&shared).this(),
+            shared.this(),
+            "the premises the rule runs read both fields in one layer"
+        );
+        assert_eq!(
+            running(&shared).encode(),
+            running(&decoded).encode(),
+            "the rule as compiled runs what the rule as stored runs"
+        );
+        assert_eq!(running(&apart).this(), apart.this(), "one layer each");
+    }
+
     /// A head whose `out` field writes into the layer `?at`, with `at`
     /// bound by the premise reading `source`.
     fn head_layer(source: &str) -> serde_json::Value {
@@ -2034,8 +2092,9 @@ mod tests {
     }
 
     /// A layer slot named like a field is that field's parameter: bound,
-    /// the field and the layer are both what it is bound to; unbound, the
-    /// layer is the field's value. Neither is the rule leaving the field
+    /// the field and the layer are both what it is bound to, which is the
+    /// rule with a slot of its own bound to the same; unbound, the layer
+    /// is the field's value. Neither is the rule leaving the field
     /// unbound, and the field's binding survives the stored body.
     #[dialog_common::test]
     fn it_reads_a_slot_named_like_a_field_as_the_fields_parameter() {
@@ -2056,8 +2115,12 @@ mod tests {
         );
         assert_ne!(shared.this(), loose.this(), "the field bound, or not");
         assert_ne!(shared.encode(), loose.encode(), "the field bound, or not");
-        // One parameter and two bound alike read the same rows, but are
-        // not merged: the slot named like a field is spelled as the field.
+        assert_eq!(
+            shared.this(),
+            split.this(),
+            "one parameter, or two bound alike"
+        );
+        assert_eq!(shared.encode(), split.encode(), "one body");
         round_trips(&shared);
         round_trips(&split);
         round_trips(&loose);
@@ -2168,42 +2231,292 @@ mod tests {
         round_trips(&forward);
     }
 
-    /// A rule whose variables no structure tells apart and no swap of two
-    /// leaves alike, four directed three-cycles, would take more spellings
-    /// than the search tries to name. The best it found would depend on
-    /// the names it was written with, so it is refused rather than given
-    /// an identity those names decide.
+    /// Four directed three-cycles nothing tells apart, beside a loop that
+    /// binds the head: telling their variables apart takes 1944 leaves,
+    /// but the cycles swap with each other and turn in place, and the
+    /// search, which keeps the symmetries it finds, visits a few. The rule
+    /// compiles, with one identity and one body however its cycles are
+    /// listed and named. (The release before refused it at 1024 leaves.)
     #[dialog_common::test]
-    fn it_refuses_a_rule_too_symmetric_to_name() {
-        let edge = serde_json::json!({
-            "from": { "the": "probe/from", "as": "entity:" },
-            "to": { "the": "probe/to", "as": "entity:" }
-        });
-        let mut when = vec![serde_json::json!({
-            "assert": { "with": edge },
-            "where": { "this": var("this"), "from": var("x"), "to": var("x") }
-        })];
-        for at in 0..12 {
-            let next = at / 3 * 3 + (at + 1) % 3;
-            when.push(serde_json::json!({
+    fn it_names_alike_cycles_alike_for_every_spelling() {
+        let cycles = |prefix: &str, order: &dyn Fn(usize) -> usize| {
+            let edge = serde_json::json!({
+                "from": { "the": "probe/from", "as": "entity:" },
+                "to": { "the": "probe/to", "as": "entity:" }
+            });
+            let mut when = vec![serde_json::json!({
                 "assert": { "with": edge },
-                "where": {
-                    "this": var(&format!("e{at}")),
-                    "from": var(&format!("v{at}")),
-                    "to": var(&format!("v{next}"))
-                }
-            }));
+                "where": { "this": var("this"), "from": var("x"), "to": var("x") }
+            })];
+            for at in (0..12).map(order) {
+                let next = at / 3 * 3 + (at + 1) % 3;
+                when.push(serde_json::json!({
+                    "assert": { "with": edge },
+                    "where": {
+                        "this": var(&format!("{prefix}e{at}")),
+                        "from": var(&format!("{prefix}v{at}")),
+                        "to": var(&format!("{prefix}v{next}"))
+                    }
+                }));
+            }
+            compile(serde_json::json!({
+                "deduce": { "with": { "x": { "the": "log/out", "as": "entity:" } } },
+                "when": when
+            }))
+        };
+        let given = cycles("a", &|at| at);
+        for other in [
+            cycles("z", &|at| 11 - at),
+            cycles("m", &|at| (at * 5 + 7) % 12),
+        ] {
+            assert_eq!(given.this(), other.this());
+            assert_eq!(given.encode(), other.encode());
         }
-        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
-            "deduce": { "with": { "x": { "the": "log/out", "as": "entity:" } } },
+        round_trips(&given);
+    }
+
+    /// A premise over three fields of `p/c`, each `(name, bound to, read
+    /// in the layer slot)`, beside one binding `x` to `p/a`.
+    fn layered(fields: [(&str, &str, &str); 3], slots: &[(&str, &str)]) -> DeductiveRule {
+        let mut with = serde_json::Map::new();
+        let mut bind = serde_json::Map::new();
+        for (name, bound, slot) in fields {
+            with.insert(
+                name.into(),
+                serde_json::json!({ "the": "p/c", "in": var(slot) }),
+            );
+            bind.insert(name.into(), var(bound));
+        }
+        for (slot, bound) in slots {
+            bind.insert((*slot).into(), var(bound));
+        }
+        bind.insert("this".into(), var("this"));
+        compile(serde_json::json!({
+            "deduce": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
+            "when": [
+                { "assert": { "with": with }, "where": bind },
+                {
+                    "assert": { "with": { "a": { "the": "p/a", "as": "entity:" } } },
+                    "where": { "a": var("x"), "this": var("this") }
+                }
+            ]
+        }))
+    }
+
+    /// Fields alike that read in each other's layers in a cycle are one
+    /// rule however they are named. A slot named like a field bound to a
+    /// variable reads in the layer that variable is, so it is the rule
+    /// reading in a slot of its own bound to that variable, and renaming
+    /// the fields, the slots that name them kept, is the same rule.
+    #[dialog_common::test]
+    fn it_names_fields_reading_in_each_others_layers_alike() {
+        let given = layered(
+            [("f0", "x", "f1"), ("f1", "y", "f2"), ("f2", "y", "f0")],
+            &[],
+        );
+        let spellings = [
+            // Renamed throughout, the cycle turned around.
+            layered(
+                [("f0", "x", "f2"), ("f2", "y", "f1"), ("f1", "y", "f0")],
+                &[],
+            ),
+            layered([("b", "x", "a"), ("a", "y", "c"), ("c", "y", "b")], &[]),
+            // The fields renamed, the slots kept: still a field of `y` in a
+            // `y` layer, another in an `x` one, and the `x` field in `y`.
+            layered(
+                [("f0", "x", "f1"), ("f2", "y", "f2"), ("f1", "y", "f0")],
+                &[],
+            ),
+            // Each slot one of its own, bound to what it named.
+            layered(
+                [("f0", "x", "s"), ("f1", "y", "s"), ("f2", "y", "t")],
+                &[("s", "y"), ("t", "x")],
+            ),
+        ];
+        for (at, spelled) in spellings.iter().enumerate() {
+            assert_eq!(given.this(), spelled.this(), "spelling {at}");
+            assert_eq!(given.encode(), spelled.encode(), "spelling {at}");
+        }
+        round_trips(&given);
+    }
+
+    /// `this` knows `count` people, each attending a school in one city,
+    /// each school staffed by someone living there when `hops` is 3: alike
+    /// branches of `hops` variables each. The branches are listed in the
+    /// order `order` gives, their variables named under `prefix`.
+    pub(crate) fn branches(
+        count: usize,
+        hops: usize,
+        prefix: &str,
+        order: impl Fn(usize) -> usize,
+    ) -> DeductiveRule {
+        let premise = |the: &str, this: serde_json::Value, is: serde_json::Value| {
+            serde_json::json!({
+                "assert": { "with": { "is": { "the": the, "as": "entity:" } } },
+                "where": { "this": this, "is": is }
+            })
+        };
+        let mut when = Vec::new();
+        for at in (0..count).map(order) {
+            let named = |part: &str| var(&format!("{prefix}{part}{at}"));
+            when.push(premise("p/knows", var("this"), named("p")));
+            when.push(premise("p/attends", named("p"), named("s")));
+            if hops == 3 {
+                when.push(premise("p/staffed", named("s"), named("t")));
+                when.push(premise("p/lives", named("t"), var("city")));
+            } else {
+                when.push(premise("p/in", named("s"), var("city")));
+            }
+        }
+        compile(serde_json::json!({
+            "deduce": { "with": { "city": { "the": "log/city", "as": "entity:" } } },
             "when": when
         }))
-        .expect("descriptor parses");
-        let refused = descriptor.compile();
-        assert!(
-            matches!(refused, Err(TypeError::Unlabellable { bound: 1024 })),
-            "{refused:?}"
-        );
+    }
+
+    /// A rule of alike branches, each a few variables swapped together,
+    /// compiles, and has one identity and one body whichever order its
+    /// branches are listed in and however its variables are named: the
+    /// search tries one of branches that swap, not every order of them.
+    #[dialog_common::test]
+    fn it_names_alike_branches_alike_for_every_spelling() {
+        for hops in [2, 3] {
+            for count in [7, 10, 16] {
+                let given = branches(count, hops, "a", |at| at);
+                let reversed = branches(count, hops, "z", |at| count - 1 - at);
+                let shuffled = branches(count, hops, "m", |at| (at * 3 + 5) % count);
+                assert_eq!(given.this(), reversed.this(), "{count} of {hops}");
+                assert_eq!(given.this(), shuffled.this(), "{count} of {hops}");
+                assert_eq!(given.encode(), shuffled.encode(), "{count} of {hops}");
+            }
+        }
+    }
+
+    /// A head of two alike collection fields, each entry's key read from
+    /// one premise and its value from another: crossed, each field's key
+    /// beside the other field's value, or straight, beside its own. The
+    /// key operands are named after their fields, so swapping two of them
+    /// alone changes no name; only a swap of the fields with their keys
+    /// is a symmetry, and the search, which takes its symmetries from
+    /// leaves spelled alike, never skips a key's branch for the other's.
+    /// Each rule is one identity however its premises are written, and
+    /// the crossed rule is not the straight one.
+    #[dialog_common::test]
+    fn it_tells_key_operands_apart_by_the_fields_they_key() {
+        let collected = |crossed: bool, reversed: bool, prefix: &str| {
+            let entry = |key: &str, value: &str| {
+                serde_json::json!({
+                    "assert": { "with": { "e": { "the": "p/entry", "as": "entity:" } } },
+                    "where": { "this": var(key), "e": var(value) }
+                })
+            };
+            let source = |key: &str, item: &str| {
+                serde_json::json!({
+                    "assert": { "with": {
+                        "k": { "the": "p/key", "as": "entity:" },
+                        "v": { "the": "p/value", "as": "entity:" }
+                    } },
+                    "where": { "this": var("this"), "k": var(key), "v": var(item) }
+                })
+            };
+            let (l, m) = (format!("{prefix}l"), format!("{prefix}m"));
+            let mut when = vec![
+                source("l/key", &l),
+                source("m/key", &m),
+                entry(&l, if crossed { "m" } else { "l" }),
+                entry(&m, if crossed { "l" } else { "m" }),
+            ];
+            if reversed {
+                when.reverse();
+            }
+            let field = serde_json::json!({
+                "the": { "domain": "p.list", "keyed": "sequence" },
+                "as": "entity:"
+            });
+            compile(serde_json::json!({
+                "deduce": { "with": { "l": field, "m": field } },
+                "when": when
+            }))
+        };
+        let crossed = collected(true, false, "a");
+        assert_eq!(crossed.this(), collected(true, true, "z").this());
+        assert_eq!(crossed.encode(), collected(true, true, "z").encode());
+        let straight = collected(false, false, "a");
+        assert_eq!(straight.this(), collected(false, true, "z").this());
+        assert_ne!(crossed.this(), straight.this());
+        round_trips(&crossed);
+    }
+
+    /// A premise written twice is the premise once: a rule is the
+    /// conjunction of its premises, and a conjunction does not change
+    /// when one of its parts is repeated. Here the repeated premise is
+    /// the one that links two head fields of one attribute, which no
+    /// other part of the rule tells apart.
+    #[dialog_common::test]
+    fn it_names_a_rule_with_a_premise_written_twice_as_the_rule_with_it_once() {
+        let field = |the: &str| serde_json::json!({ "the": the, "as": "entity:" });
+        let linked = |copies: usize| {
+            let mut when = vec![serde_json::json!({
+                "assert": { "with": { "b": field("p/b") } },
+                "where": { "this": var("this"), "b": var("this") }
+            })];
+            for _ in 0..copies {
+                when.push(serde_json::json!({
+                    "assert": { "with": { "c": field("p/c") } },
+                    "where": { "this": var("b"), "c": var("a") }
+                }));
+            }
+            // Of cardinality many: two writes of one attribute about one
+            // entity under cardinality one conflict.
+            let many = serde_json::json!({ "the": "h/x", "as": "entity:", "cardinality": "many" });
+            compile(serde_json::json!({
+                "deduce": { "with": { "a": many.clone(), "b": many } },
+                "when": when
+            }))
+        };
+        let once = linked(1);
+        for copies in [2, 3] {
+            let repeated = linked(copies);
+            assert_eq!(once.this(), repeated.this(), "{copies} copies");
+            assert_eq!(once.encode(), repeated.encode(), "{copies} copies");
+        }
+        round_trips(&once);
+    }
+
+    /// A premise repeated with its concept's field named otherwise, or
+    /// with a variable it alone reads named otherwise, is the premise
+    /// once all the same: neither name is part of what it matches.
+    #[dialog_common::test]
+    fn it_names_a_rule_with_a_premise_repeated_under_other_names_as_the_rule_with_it_once() {
+        let field = |the: &str| serde_json::json!({ "the": the, "as": "entity:" });
+        let rule = |repeats: &[(&str, &str)]| {
+            let mut when = vec![serde_json::json!({
+                "assert": { "with": { "c": field("p/c"), "k": field("p/k") } },
+                "where": { "this": var("this"), "c": var("x"), "k": var("y") }
+            })];
+            for (name, other) in repeats {
+                when.push(serde_json::json!({
+                    "assert": { "with": { *name: field("p/c"), "k": field("p/k") } },
+                    "where": { "this": var("this"), *name: var("x"), "k": var(other) }
+                }));
+            }
+            compile(serde_json::json!({
+                "deduce": { "with": { "x": field("h/x") } },
+                "when": when
+            }))
+        };
+        let once = rule(&[]);
+        for repeats in [
+            &[("c", "y")][..],
+            &[("other", "y")][..],
+            &[("c", "z")][..],
+            &[("other", "z"), ("c", "w")][..],
+        ] {
+            let repeated = rule(repeats);
+            assert_eq!(once.this(), repeated.this(), "{repeats:?}");
+            assert_eq!(once.encode(), repeated.encode(), "{repeats:?}");
+        }
+        round_trips(&once);
     }
 
     /// Two writes about two entities, `?this` and `?x`: a head of no one
@@ -2290,39 +2603,48 @@ mod tests {
         assert_eq!(joined.encode(), renamed.encode());
     }
 
-    /// A rule whose head is a set of writes and whose variables are too
-    /// symmetric to name is refused as one whose head is a concept's is
-    /// (see [`it_refuses_a_rule_too_symmetric_to_name`]).
+    /// A rule whose head is a set of writes, its body the alike cycles of
+    /// [`it_names_alike_cycles_alike_for_every_spelling`], is named as one
+    /// whose head is a concept's is: one identity and one body however its
+    /// cycles are listed and named. (The release before refused both at
+    /// 1024 leaves.)
     #[dialog_common::test]
-    fn it_refuses_a_rule_of_writes_too_symmetric_to_name() {
-        let edge = serde_json::json!({
-            "from": { "the": "probe/from", "as": "entity:" },
-            "to": { "the": "probe/to", "as": "entity:" }
-        });
-        let mut when = vec![serde_json::json!({
-            "assert": { "with": edge },
-            "where": { "this": var("this"), "from": var("x"), "to": var("x") }
-        })];
-        for at in 0..12 {
-            let next = at / 3 * 3 + (at + 1) % 3;
-            when.push(serde_json::json!({
+    fn it_names_a_rule_of_writes_with_alike_cycles_alike_for_every_spelling() {
+        let cycles = |prefix: &str, order: &dyn Fn(usize) -> usize| {
+            let edge = serde_json::json!({
+                "from": { "the": "probe/from", "as": "entity:" },
+                "to": { "the": "probe/to", "as": "entity:" }
+            });
+            let mut when = vec![serde_json::json!({
                 "assert": { "with": edge },
-                "where": {
-                    "this": var(&format!("e{at}")),
-                    "from": var(&format!("v{at}")),
-                    "to": var(&format!("v{next}"))
-                }
-            }));
+                "where": { "this": var("this"), "from": var("x"), "to": var("x") }
+            })];
+            for at in (0..12).map(order) {
+                let next = at / 3 * 3 + (at + 1) % 3;
+                when.push(serde_json::json!({
+                    "assert": { "with": edge },
+                    "where": {
+                        "this": var(&format!("{prefix}e{at}")),
+                        "from": var(&format!("{prefix}v{at}")),
+                        "to": var(&format!("{prefix}v{next}"))
+                    }
+                }));
+            }
+            let descriptor: DeduceDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": two_entity_writes(),
+                "when": when
+            }))
+            .expect("descriptor parses");
+            descriptor.compile().expect("rule compiles")
+        };
+        let given = cycles("a", &|at| at);
+        for other in [
+            cycles("z", &|at| 11 - at),
+            cycles("m", &|at| (at * 5 + 7) % 12),
+        ] {
+            assert_eq!(given.this(), other.this());
+            assert_eq!(given.encode(), other.encode());
         }
-        let descriptor: DeduceDescriptor = serde_json::from_value(serde_json::json!({
-            "deduce": two_entity_writes(),
-            "when": when
-        }))
-        .expect("descriptor parses");
-        let refused = descriptor.compile();
-        assert!(
-            matches!(refused, Err(TypeError::Unlabellable { bound: 1024 })),
-            "{refused:?}"
-        );
+        round_trips(&given);
     }
 }
