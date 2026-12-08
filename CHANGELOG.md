@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A dispatch that rewrites a durable layer's pointer leaves the stack reading the layer where it points
 
-[#PR_NUMBER](https://github.com/dialog-db/dialog-db/pull/PR_NUMBER).
+[#1001](https://github.com/dialog-db/dialog-db/pull/1001).
 
 A durable layer, `memory:<name>`, stands where the primary's pointer facts
 of it name. A dispatch through a stack that wrote those facts without
