@@ -4298,6 +4298,13 @@ where
 ///   dissolves (the rightward fusion a single edit takes when a delete
 ///   defunds it) nor appears.
 ///
+/// The taken edits wait in a [`Taken`] overlay, last write per key, and
+/// land on the run together in one ordered pass when no more can be taken:
+/// landing each in turn moved, on average, half the run's entries per edit,
+/// which made a batch cost the run's length per edit. Their checks read
+/// the run through the overlay, so each sees the run the edits before it
+/// made, as landing them in turn would.
+///
 /// The regroup that follows then re-derives every interior cut of the run
 /// from its entries, as it does after one edit. Like the descent of a
 /// single edit, taking one drops any op its key has buffered on the path.
@@ -4313,43 +4320,46 @@ where
     Value: self::Value,
     D: Distribution,
 {
-    let terminal = match follow(root, path)? {
-        TransientNode::Segment(segment) if !segment.entries().is_empty() => {
-            terminal_cut::<Key, Value, D>(segment.entries(), None, manifest)
+    let (terminal, first, last) = match follow(root, path)? {
+        TransientNode::Segment(segment) => {
+            match (segment.entries().first(), segment.entries().last()) {
+                (Some(first), Some(last)) => (
+                    terminal_cut::<Key, Value, D>(
+                        segment.entries(),
+                        &Taken::default(),
+                        None,
+                        manifest,
+                    ),
+                    first.key.clone(),
+                    last.key.clone(),
+                ),
+                _ => return Ok(0),
+            }
         }
         _ => return Ok(0),
     };
-    let mut taken = 0;
+    let mut taken = Taken::default();
+    let mut count = 0;
     while let Some(edit) = ahead.get(0)? {
-        let TransientNode::Segment(segment) = follow(root, path)? else {
-            break;
-        };
-        let entries = segment.entries();
-        let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
-            break;
-        };
         // The run's minimum stands: the edit sorts above its first entry.
-        if edit.key() <= &first.key {
+        // Taken edits sort strictly inside the run, so its first and last
+        // entries are the merged run's still.
+        if edit.key() <= &first {
             #[cfg(test)]
             run_work::refused_minimum();
             break;
         }
         // The run's last entry stands: the edit sorts below it.
-        if edit.key() >= &last.key {
+        if edit.key() >= &last {
             break;
         }
-        let landing = match edit {
-            Edit::Upsert(entry) => match entries.binary_search_by(|e| e.key.cmp(&entry.key)) {
-                Ok(at) => Landing::Update(at, entry),
-                Err(at) => Landing::Insert(at, entry),
-            },
-            Edit::Delete(key) => match entries.binary_search_by(|e| e.key.cmp(key)) {
-                Ok(at) => Landing::Remove(at),
-                Err(_) => Landing::Absent,
-            },
+        let TransientNode::Segment(segment) = follow(root, path)? else {
+            break;
         };
         // The cut closing the run is decided as it was.
-        if terminal_cut::<Key, Value, D>(entries, Some(landing), manifest) != terminal {
+        if terminal_cut::<Key, Value, D>(segment.entries(), &taken, Some(edit), manifest)
+            != terminal
+        {
             #[cfg(test)]
             run_work::refused_terminal();
             break;
@@ -4363,39 +4373,183 @@ where
                 .novelty
                 .remove_key::<Key>(path[depth], edit.key().as_ref())?;
         }
+        taken.take(edit);
+        count += 1;
+        #[cfg(test)]
+        run_work::taken();
+    }
+    if count > 0 {
         let TransientNode::Segment(segment) = follow(root, path)? else {
             return Err(DialogSearchTreeError::Node(
                 "Path did not reach a segment".into(),
             ));
         };
-        land(segment, edit, origins);
-        taken += 1;
-        #[cfg(test)]
-        run_work::taken();
+        taken.land(segment, origins);
     }
-    Ok(taken)
+    Ok(count)
 }
 
-/// Where an edit taken into a merged run lands among its entries.
-enum Landing<'a, Key, Value> {
-    /// A new entry, inserted at this index.
-    Insert(usize, &'a SegmentEntry<Key, Value>),
-    /// A new value for the entry at this index.
-    Update(usize, &'a SegmentEntry<Key, Value>),
-    /// The entry at this index removed.
-    Remove(usize),
-    /// A delete of a key the run does not hold: nothing changes.
-    Absent,
+/// The edits [`take_run_edits`] took into a merged run and has not landed:
+/// for each key, the last one's outcome, a new entry or `None` for a
+/// delete. Ordered by key, so they land in one pass over the run.
+struct Taken<Key, Value> {
+    edits: BTreeMap<Key, Option<SegmentEntry<Key, Value>>>,
+}
+
+impl<Key, Value> Default for Taken<Key, Value> {
+    fn default() -> Self {
+        Self {
+            edits: BTreeMap::new(),
+        }
+    }
+}
+
+impl<Key, Value> Taken<Key, Value>
+where
+    Key: self::Key,
+    Value: self::Value,
+{
+    /// Takes `edit`: it replaces whatever an earlier edit left for its key.
+    fn take(&mut self, edit: Edit<Key, Value>) {
+        match edit {
+            Edit::Upsert(entry) => {
+                self.edits.insert(entry.key.clone(), Some(entry));
+            }
+            Edit::Delete(key) => {
+                self.edits.insert(key, None);
+            }
+        }
+    }
+
+    /// Lands the taken edits on `segment` in one ordered pass, and keeps
+    /// `origins` in step as landing them one at a time would ([`land`]):
+    /// a piece an edit lands in is dropped, and a piece after an insert or
+    /// a delete moves by it.
+    ///
+    /// In the stored run's positions, an edit of a key the run holds (an
+    /// update or a delete) lands at that key and drops the piece holding
+    /// it; a new key lands in the gap before the first key above it and
+    /// drops a piece it falls strictly inside; a delete of a key the run
+    /// never held drops the piece whose span its gap starts or falls in, as
+    /// one at a time it would. An insert later deleted in the same batch is
+    /// counted as that delete, which drops at least what one at a time
+    /// drops: a dropped piece is re-encoded from its entries, which gives
+    /// the bytes reusing it would.
+    fn land(self, segment: &mut TransientSegment<Key, Value>, origins: &mut Vec<PieceOrigin>) {
+        let stored = segment.take_entries();
+        // Each edit's position among the stored entries, whether it hits
+        // a stored key, and how many entries it adds (+1), removes (-1) or
+        // neither.
+        let mut landings: Vec<(usize, bool, isize)> = Vec::with_capacity(self.edits.len());
+        let mut entries = Vec::with_capacity(stored.len() + self.edits.len());
+        let mut stored = stored.into_iter().enumerate().peekable();
+        for (key, outcome) in self.edits {
+            while let Some((_, entry)) = stored.next_if(|(_, entry)| entry.key < key) {
+                entries.push(entry);
+            }
+            match stored.next_if(|(_, entry)| entry.key == key) {
+                Some((at, mut entry)) => match outcome {
+                    Some(new) => {
+                        entry.set_value(new.into_entry().value);
+                        entries.push(entry);
+                        landings.push((at, true, 0));
+                    }
+                    None => landings.push((at, true, -1)),
+                },
+                None => {
+                    let at = stored.peek().map_or(usize::MAX, |(at, _)| *at);
+                    match outcome {
+                        Some(new) => {
+                            entries.push(new);
+                            landings.push((at, false, 1));
+                        }
+                        None => landings.push((at, false, 0)),
+                    }
+                }
+            }
+        }
+        entries.extend(stored.map(|(_, entry)| entry));
+        *segment.entries_mut() = entries;
+        origins.retain_mut(|origin| {
+            let mut shift = 0isize;
+            for &(at, hit, delta) in &landings {
+                let dirty = if hit || delta == 0 {
+                    origin.start <= at && at < origin.end
+                } else {
+                    origin.start < at && at < origin.end
+                };
+                if dirty {
+                    return false;
+                }
+                if at < origin.start || (at == origin.start && !hit) {
+                    shift += delta;
+                }
+            }
+            origin.start = (origin.start as isize + shift) as usize;
+            origin.end = (origin.end as isize + shift) as usize;
+            true
+        });
+    }
+
+    /// The entries of the run as the taken edits and then `edit` leave it,
+    /// last first, as keys and weights: the stored entries in `stored`
+    /// with the overlay's outcomes in place of theirs.
+    fn rev<'a>(
+        &'a self,
+        stored: &'a [SegmentEntry<Key, Value>],
+        edit: Option<&'a Edit<Key, Value>>,
+        manifest: &'a Manifest,
+    ) -> impl Iterator<Item = (&'a [u8], usize)> + 'a {
+        let edit = edit.map(|edit| match edit {
+            Edit::Upsert(entry) => (&entry.key, Some(entry)),
+            Edit::Delete(key) => (key, None),
+        });
+        let mut edit = edit.into_iter().peekable();
+        let mut taken = self
+            .edits
+            .iter()
+            .rev()
+            .map(|(key, outcome)| (key, outcome.as_ref()))
+            .peekable();
+        let mut stored = stored.iter().rev().peekable();
+        std::iter::from_fn(move || {
+            loop {
+                let top = [
+                    edit.peek().map(|(key, _)| *key),
+                    taken.peek().map(|(key, _)| *key),
+                    stored.peek().map(|entry| &entry.key),
+                ]
+                .into_iter()
+                .flatten()
+                .max()?
+                .clone();
+                // The latest word on the key wins: the edit, then the
+                // overlay, then the stored entry.
+                let from_edit = edit.next_if(|(key, _)| **key == top);
+                let from_taken = taken.next_if(|(key, _)| **key == top);
+                let from_stored = stored.next_if(|entry| entry.key == top);
+                let outcome = match (from_edit, from_taken) {
+                    (Some((_, outcome)), _) | (None, Some((_, outcome))) => outcome,
+                    (None, None) => from_stored,
+                };
+                if let Some(entry) = outcome {
+                    return Some((entry.key.as_ref(), entry.weight(manifest)));
+                }
+            }
+        })
+    }
 }
 
 /// The decision on the seam after the last of `entries`, as the regroup
-/// takes it under the banked coin, after `landing` (or as they stand):
-/// [`Distribution::leaf_cut`] of the last entry with the weight of the
-/// vetoed stretch it ends ([`trailing_stretch_weight`] over the edited
-/// sequence). `landing` never touches the last entry.
+/// takes it under the banked coin, after the `taken` edits and then `edit`
+/// (or as they stand): [`Distribution::leaf_cut`] of the last entry with
+/// the weight of the vetoed stretch it ends ([`trailing_stretch_weight`]
+/// over the edited sequence). Neither touches the last entry. Reads only
+/// the stretch, from the end.
 fn terminal_cut<Key, Value, D>(
     entries: &[SegmentEntry<Key, Value>],
-    landing: Option<Landing<'_, Key, Value>>,
+    taken: &Taken<Key, Value>,
+    edit: Option<&Edit<Key, Value>>,
     manifest: &Manifest,
 ) -> bool
 where
@@ -4403,40 +4557,15 @@ where
     Value: self::Value,
     D: Distribution,
 {
-    let count = entries.len();
-    let last = &entries[count - 1];
-    // The edited sequence, read by index without building it.
-    let len = match landing {
-        Some(Landing::Insert(..)) => count + 1,
-        Some(Landing::Remove(_)) => count - 1,
-        _ => count,
-    };
-    let at = |index: usize| -> (&[u8], usize) {
-        let stored = |index: usize| {
-            let entry = &entries[index];
-            (entry.key.as_ref(), entry.weight(manifest))
-        };
-        match &landing {
-            Some(Landing::Insert(position, entry)) => match index.cmp(position) {
-                std::cmp::Ordering::Less => stored(index),
-                std::cmp::Ordering::Equal => (entry.key.as_ref(), entry.weight(manifest)),
-                std::cmp::Ordering::Greater => stored(index - 1),
-            },
-            Some(Landing::Update(position, entry)) if index == *position => {
-                (entries[*position].key.as_ref(), entry.weight(manifest))
-            }
-            Some(Landing::Remove(position)) if index >= *position => stored(index + 1),
-            _ => stored(index),
-        }
-    };
-    let mut index = len - 1;
-    let (mut key, mut bank) = at(index);
-    while index > 0 {
-        let (previous, weight) = at(index - 1);
+    let last = &entries[entries.len() - 1];
+    let mut sequence = taken.rev(entries, edit, manifest);
+    let (mut key, mut bank) = sequence
+        .next()
+        .expect("the run's last entry stands under the edits it takes");
+    for (previous, weight) in sequence {
         if !D::vetoes(previous, key, manifest) {
             break;
         }
-        index -= 1;
         key = previous;
         bank += weight;
     }

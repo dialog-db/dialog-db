@@ -14,6 +14,32 @@ says how to cut a release.
 
 ## Unreleased
 
+### A commit's writes on one force-split run land on it in one pass
+
+Not yet in a pull request; measured in `research/forced-run-widening`.
+
+Since #986 a commit's writes that land inside one force-split run are
+taken into the merged run and the run is re-shaped once. Each write was
+still landed in turn, as an insert into or removal from the merged run's
+entries, moving on average half of them: a cost of the run's length per
+write. The writes now wait in an ordered overlay, the checks that decide
+whether the run takes a write read the run through it, and they land in
+one pass. The tree it produces is the same, byte for byte.
+
+What this changes for you:
+
+- Nothing in the API, the stored tree or what a commit returns.
+- `commit-succeed`, whose writes land on a run, counts 29% fewer
+  instructions (327.5 M to 233.2 M); with its text values salted so they
+  do not, it is unchanged within 0.2%.
+
+Why: a commit whose writes landed on a run still paid the run's length per
+write, which depended only on where the coins put the cuts.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
+
 ### A branch merge's writes on one force-split run of the tree re-shape it once
 
 Not yet in a pull request; measured in `research/forced-run-widening`.
