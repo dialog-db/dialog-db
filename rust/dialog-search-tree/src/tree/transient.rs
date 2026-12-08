@@ -793,6 +793,14 @@ where
     /// Atomicity is the caller's: on error the batch is dropped and never
     /// persisted, leaving the original tree untouched. The caller seals a
     /// successful integration with [`persist`](Self::persist).
+    ///
+    /// The writes a window of changes decides are applied together, through
+    /// [`replay`](Self::replay), when the window is done: the tree is the
+    /// one a write per change makes, byte for byte, and the writes that land
+    /// on one force-split run re-shape it once instead of once each. A
+    /// change is decided against the tree as the window found it and the
+    /// writes the window decided before it, which is what the tree reads
+    /// after the writes before it, so the decisions are the same too.
     pub async fn integrate<Env, Changes>(
         mut self,
         changes: Changes,
@@ -811,6 +819,8 @@ where
         // How many of the pending changes the last opening covered: the
         // next window opens when they have all been applied.
         let mut opened = 0usize;
+        // The writes the open window decided, not yet applied.
+        let mut decided = Decided::default();
         loop {
             while !exhausted && pending.len() < OPEN_LOOKAHEAD {
                 match changes.next().await {
@@ -829,6 +839,10 @@ where
             // every window is opened; a node the environment holds answers
             // at once.
             if opened == 0 {
+                // The window before is decided: apply its writes before
+                // this one opens, so the nodes it opens are the ones its
+                // descents will read.
+                self = self.write_decided(&mut decided, storage).await?;
                 // Widen the window until it names enough distinct stored
                 // nodes to be worth a round trip, the changes run out, or
                 // the window hits its ceiling. Nothing is read meanwhile,
@@ -865,9 +879,12 @@ where
             opened -= 1;
 
             match change {
-                Change::Add(entry) => match self.get(&entry.key, storage).await? {
+                Change::Add(entry) => match match decided.held(&entry.key) {
+                    Some(held) => held,
+                    None => self.get(&entry.key, storage).await?,
+                } {
                     None => {
-                        self = self.insert(entry.key, entry.value, storage).await?;
+                        decided.write(entry.key, Some(entry.value));
                     }
                     Some(existing) => {
                         if existing != entry.value {
@@ -897,21 +914,44 @@ where
                                 Value::fuse(existing.clone(), &entry.value)
                             };
                             if fused != existing {
-                                self = self.insert(entry.key, fused, storage).await?;
+                                decided.write(entry.key, Some(fused));
                             }
                         }
                     }
                 },
                 Change::Remove(entry) => {
-                    if let Some(existing) = self.get(&entry.key, storage).await?
+                    let held = match decided.held(&entry.key) {
+                        Some(held) => held,
+                        None => self.get(&entry.key, storage).await?,
+                    };
+                    if let Some(existing) = held
                         && existing == entry.value
                     {
-                        self = self.delete(&entry.key, storage).await?;
+                        decided.write(entry.key, None);
                     }
                 }
             }
         }
-        Ok(self)
+        self.write_decided(&mut decided, storage).await
+    }
+
+    /// Applies the writes `decided` holds, in the order they were decided,
+    /// and empties it.
+    async fn write_decided<Env>(
+        self,
+        decided: &mut Decided<Key, Value>,
+        storage: &Env,
+    ) -> Result<Self, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let ops = decided.take();
+        if ops.is_empty() {
+            return Ok(self);
+        }
+        self.replay(ops, storage).await
     }
 
     /// Open the nodes the pending changes' descents are about to read,
@@ -1445,6 +1485,55 @@ where
     },
     /// Explicit entries, sorted ascending by key.
     Entries(Vec<Entry<Key, Value>>),
+}
+
+/// The writes [`TransientTree::integrate`] decided for one window of
+/// changes and has not applied: the ops, in the order they were decided,
+/// and each key's value after them (`None` for a delete), which a later
+/// change of the window to the same key reads in place of the tree.
+struct Decided<Key, Value> {
+    ops: Vec<NoveltyEntry<Value>>,
+    after: HashMap<Key, Option<Value>>,
+}
+
+impl<Key, Value> Default for Decided<Key, Value> {
+    fn default() -> Self {
+        Self {
+            ops: Vec::new(),
+            after: HashMap::new(),
+        }
+    }
+}
+
+impl<Key, Value> Decided<Key, Value>
+where
+    Key: self::Key,
+    Value: self::Value,
+{
+    /// The value `key` holds once the decided writes are applied, when one
+    /// of them wrote it: `Some(None)` for a delete. `None` when none did,
+    /// and the tree holds what it held when the window opened.
+    fn held(&self, key: &Key) -> Option<Option<Value>> {
+        self.after.get(key).cloned()
+    }
+
+    /// Decides a write: `Some` value for an insert, `None` for a delete.
+    fn write(&mut self, key: Key, value: Option<Value>) {
+        self.ops.push(NoveltyEntry {
+            key: key.as_ref().to_vec(),
+            op: match &value {
+                Some(value) => NoveltyOp::Assert(value.clone()),
+                None => NoveltyOp::Retract,
+            },
+        });
+        self.after.insert(key, value);
+    }
+
+    /// The decided ops, in order, leaving it empty.
+    fn take(&mut self) -> Vec<NoveltyEntry<Value>> {
+        self.after.clear();
+        std::mem::take(&mut self.ops)
+    }
 }
 
 /// Computes the identity hash used for last-write-wins conflict resolution: the
@@ -12551,7 +12640,8 @@ mod replay_tests {
     use super::run_work;
     use crate::helpers::Blocks;
     use crate::{
-        Delta, Manifest, NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree, TransientTree,
+        Change, Delta, Entry, Manifest, NoveltyEntry, NoveltyOp, PersistentNode, PersistentTree,
+        TransientTree, Value,
     };
 
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -12934,6 +13024,135 @@ mod replay_tests {
             "the batches must reach both refusals (minimum {}, terminal {})",
             minimum - refused.0,
             terminal - refused.1
+        );
+        Ok(())
+    }
+
+    /// The tree `changes` make of `tree` decided and written one change at
+    /// a time: what [`TransientTree::integrate`] did before it applied a
+    /// window's writes together, kept here as the reference.
+    async fn integrated_one_at_a_time(
+        tree: &Tree,
+        changes: &[Change<TreeKey, Vec<u8>>],
+        storage: &Blocks,
+    ) -> Result<Blake3Hash> {
+        let mut edit = tree.edit();
+        for change in changes {
+            match change.clone() {
+                Change::Add(entry) => match edit.get(&entry.key, storage).await? {
+                    None => edit = edit.insert(entry.key, entry.value, storage).await?,
+                    Some(existing) if existing != entry.value => {
+                        let replaces = match entry.value.prevails_over(&existing) {
+                            Some(verdict) => verdict,
+                            None => {
+                                super::value_identity(&entry.value)?.as_bytes()
+                                    > super::value_identity(&existing)?.as_bytes()
+                            }
+                        };
+                        let fused = if replaces {
+                            Value::fuse(entry.value, &existing)
+                        } else {
+                            Value::fuse(existing.clone(), &entry.value)
+                        };
+                        if fused != existing {
+                            edit = edit.insert(entry.key, fused, storage).await?;
+                        }
+                    }
+                    Some(_) => {}
+                },
+                Change::Remove(entry) => {
+                    if edit.get(&entry.key, storage).await? == Some(entry.value) {
+                        edit = edit.delete(&entry.key, storage).await?;
+                    }
+                }
+            }
+        }
+        let mut delta = Delta::zero();
+        let root = edit.persist(&mut delta)?.root().clone();
+        store(&mut delta, storage);
+        Ok(root)
+    }
+
+    /// The tree `changes` make of `tree` through [`TransientTree::integrate`].
+    async fn integrated(
+        tree: &Tree,
+        changes: &[Change<TreeKey, Vec<u8>>],
+        storage: &Blocks,
+    ) -> Result<Blake3Hash> {
+        let stream = futures_util::stream::iter(changes.iter().cloned().map(Ok));
+        let edit = tree.edit().integrate(stream, storage).await?;
+        let mut delta = Delta::zero();
+        let root = edit.persist(&mut delta)?.root().clone();
+        store(&mut delta, storage);
+        Ok(root)
+    }
+
+    /// The changes a batch of ops spells: an assert adds its value, and a
+    /// retract removes the value the tree holds for the key, or, one time
+    /// in three, a value it does not hold, which `integrate` must skip.
+    async fn changes_of(
+        tree: &Tree,
+        ops: Vec<NoveltyEntry<Vec<u8>>>,
+        rng: &mut u64,
+        storage: &Blocks,
+    ) -> Result<Vec<Change<TreeKey, Vec<u8>>>> {
+        let mut changes = Vec::with_capacity(ops.len());
+        for op in ops {
+            let key: TreeKey = op.key.as_slice().try_into()?;
+            changes.push(match op.op {
+                NoveltyOp::Assert(value) => Change::Add(Entry::new(key, value)),
+                NoveltyOp::Retract => {
+                    let held = tree.get(&key, storage).await?;
+                    let value = match held {
+                        Some(value) if !xorshift(rng).is_multiple_of(3) => value,
+                        _ => vec![0xee; 1 + (xorshift(rng) % 30) as usize],
+                    };
+                    Change::Remove(Entry::new(key, value))
+                }
+            });
+        }
+        Ok(changes)
+    }
+
+    /// For many random streams of changes over trees full of force-split
+    /// runs, under several manifests, in key order (as a differential hands
+    /// them over) and in arrival order, with keys that repeat in a stream,
+    /// adds that contend with a held value and removes of a value the tree
+    /// does not hold: `integrate`, which applies a window's writes
+    /// together, makes the same root as deciding and writing one change at
+    /// a time. The same root is the same tree, every node byte for byte.
+    ///
+    /// Would fail if a change were decided against the tree without the
+    /// writes decided before it in its window (a repeated key would read
+    /// the stale value), or if the window's writes were applied out of
+    /// order.
+    #[dialog_common::test]
+    async fn it_integrates_a_window_as_its_changes_one_at_a_time() -> Result<()> {
+        let storage = Blocks::new();
+        let seeds: u64 = if cfg!(target_arch = "wasm32") { 4 } else { 16 };
+        let (merges, _, taken) = run_work::counts();
+        let mut rng = 0x6A09_E667_F3BC_C908u64;
+        for manifest in manifests() {
+            for seed in 0..seeds {
+                let (tree, _, batches) = seeded(&manifest, seed, &storage).await?;
+                for (round, ops) in batches.into_iter().enumerate() {
+                    let changes = changes_of(&tree, ops, &mut rng, &storage).await?;
+                    assert_eq!(
+                        integrated(&tree, &changes, &storage).await?,
+                        integrated_one_at_a_time(&tree, &changes, &storage).await?,
+                        "seed {seed} round {round} under {manifest:?}: integrate must \
+                         make the tree its changes make one at a time"
+                    );
+                }
+            }
+        }
+        let (merged, _, took) = run_work::counts();
+        assert!(
+            merged > merges && took > taken,
+            "the streams must reach force-split runs and take changes into them \
+             (merges {}, taken {})",
+            merged - merges,
+            took - taken
         );
         Ok(())
     }

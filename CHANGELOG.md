@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A branch merge's writes on one force-split run of the tree re-shape it once
+
+Not yet in a pull request; measured in `research/forced-run-widening`.
+
+`TransientTree::integrate`, which a branch merge applies the other side's
+changes through, decided and wrote one change at a time, so every write
+into a force-split run checked or re-shaped the whole run. It now decides
+a window of changes against the tree and the window's own decided writes,
+then applies the window's writes together through the batch replay a
+commit uses, which re-shapes a run once for the writes on it. The tree it
+produces is the same, byte for byte, and so is every decision.
+
+What this changes for you:
+
+- Nothing in the API, the stored tree or what a merge returns.
+- A merge of many changes into one run costs the run once instead of once
+  per change. A merge that writes little into runs (`pull-merge`) counts
+  1.5% more instructions: an edit with others behind it on its run widens
+  the run where a lone edit could pass the cheaper check.
+
+Why: which merges paid the run's length per change depended only on where
+the coins happened to put the cuts.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
+
 ### A commit's writes on one force-split run of the tree re-shape it once
 
 [#986](https://github.com/dialog-db/dialog-db/pull/986).
