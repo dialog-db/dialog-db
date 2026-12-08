@@ -413,6 +413,102 @@ async fn it_draws_a_list_with_no_rows_and_with_one_again_on_a_filesystem_branch(
     draws_an_empty_list(&branch, &operator).await
 }
 
+/// What a row is drawn from changing while the view is subscribed: a
+/// task's title and then its status redraw its row, the others as they
+/// were and in their order; the list's name redraws the header and no
+/// row; and the title of a task on no list redraws nothing.
+async fn redraws_what_a_row_is_drawn_from<E: Writer>(branch: &Branch, operator: &E) -> Result<()> {
+    let mut analyzer = listed(branch, operator).await?;
+    let mut standing = subscribed(&mut analyzer, branch, SHOWN)?;
+    let (_, now) = shown(standing.poll(operator).await?)?;
+    assert_eq!(
+        now,
+        outline(&[("todo", "Buy milk"), ("todo", "Call the plumber")])
+    );
+
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (?todo :todo/title "Buy oat milk") (list:home :list/item {"a" ?todo}))"#,
+    )
+    .await?;
+    let (_, now) = shown(standing.poll(operator).await?)?;
+    assert_eq!(
+        now,
+        outline(&[("todo", "Buy oat milk"), ("todo", "Call the plumber")]),
+        "the retitled row is drawn with its new title, the other as it was"
+    );
+
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (?todo :todo/status :done) (list:home :list/item {"b" ?todo}))"#,
+    )
+    .await?;
+    let (_, now) = shown(standing.poll(operator).await?)?;
+    assert_eq!(
+        now,
+        outline(&[("todo", "Buy oat milk"), ("done", "Call the plumber")]),
+        "the row whose status changed is drawn done"
+    );
+
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (list:home :list/name "Errands"))"#,
+    )
+    .await?;
+    let (_, now) = shown(standing.poll(operator).await?)?;
+    let mut renamed = outline(&[("todo", "Buy oat milk"), ("done", "Call the plumber")]);
+    renamed[2] = "Errands".into();
+    assert_eq!(now, renamed, "the header is drawn with the new name");
+
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (todo:stray :todo/title "On no list"))"#,
+    )
+    .await?;
+    standing.poll(operator).await?;
+    submit(
+        &mut analyzer,
+        branch,
+        operator,
+        r#"(assert (todo:stray :todo/title "Still on no list"))"#,
+    )
+    .await?;
+    // The view reads every title, so the subscription may look again;
+    // no row of it moves.
+    let moved = standing.subscription.poll(operator).await?;
+    ensure!(
+        moved.as_ref().is_none_or(|delta| delta.is_empty()),
+        "a task on no list redraws nothing: {:?}",
+        moved.map(|delta| (delta.asserted.len(), delta.retracted.len()))
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_redraws_what_a_row_is_drawn_from_on_a_volatile_branch() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    redraws_what_a_row_is_drawn_from(&branch, &operator).await
+}
+
+/// On the filesystem provider; see the volatile one for the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_redraws_what_a_row_is_drawn_from_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = support::filesystem::branch(root.path()).await?;
+    redraws_what_a_row_is_drawn_from(&branch, &operator).await
+}
+
 /// A button drawn in a row sends the command of that row's task: the
 /// page fires the second row's binding, the mount gives the handler, it
 /// is sent, and the second task is done while the first is not.
