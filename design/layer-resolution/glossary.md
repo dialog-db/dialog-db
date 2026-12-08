@@ -8,9 +8,11 @@
   layers.
 - **durable layer:** a layer declared to be a persistent tree, whose
   pointer (the revision it stands at) is a pair of facts in the primary.
-- **channel:** a layer whose rows live for one tick inside a dispatch:
-  rules in that dispatch read them, nothing reads them afterwards. A
-  layer nothing declares is one, created on first use.
+- **channel:** a layer with two ends. Rules read on it what the Rust
+  side put there, and what rules write to it arrives at the Rust side;
+  its rows live for one tick inside a dispatch. A layer nothing declares
+  behaves as a channel nobody opened: writes go nowhere, reads are empty,
+  nothing is created.
 - **active layer:** the layer a write that names none lands in. Today the
   `dialog.session/layer` row of `session:`, called the selection in the
   code.

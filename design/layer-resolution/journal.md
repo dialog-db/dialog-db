@@ -74,8 +74,11 @@
 
 - Changed later the same day (Irakli): a layer nothing declares is a
   channel, not an in-memory layer, so reads and writes there cost almost
-  nothing. Consequence to confirm: a row written to an undeclared layer
-  is seen by rules in that dispatch and is not readable afterwards. A
+  nothing. The agent described that as "seen by rules in that dispatch";
+  Irakli corrected it: rules see on a channel only what the Rust side
+  put there, so an undeclared layer is a channel nobody opened: a write
+  goes nowhere and creates nothing, a read is empty. A diagnostic, which
+  is deferred, is then the only way an author learns of a mistyped name. A
   layer declared only in the session, never persisted, is still a real
   in-memory layer.
 
