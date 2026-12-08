@@ -83,3 +83,13 @@
   in-memory layer.
 
 **Backtracked.** None; the topic was opened today from a review finding.
+
+## 2026-12-08, Directing: a name that is both a channel and a declared layer
+
+**Asked.** What happens when a session or memory declaration arrives for a name a channel is open on. Irakli: closing the channel, failing the transaction and "session wins" all "suck"; the declaration he has in mind comes from the engine itself (a rule or a transaction), not from Rust. He offered a third option: session and channel as one kind of thing, differing in whether assertions are retained, with ports.
+
+**Learned.** Read from code rather than from remarks, after being told to: declarations resolve from three ranked sources; the prefix checks were the only naming enforcement; `control:` is a loopback whose rows still live a tick, so wiring and lifetime are two properties, not one; a session store already logs assertions and retractions per instant.
+
+**Decided.** No naming enforcement (Irakli; opinion). Any layer nothing declares is a channel (Irakli; opinion). Not decided: the conflict. Both conflict rules are held out of the live-layers pull request. The supervisor's earlier proposals (rank the stack's declaration first; refuse a live `Stack::declare`) do not cover a declaration made by a rule and are withdrawn.
+
+**Agenda.** A new column for direction.md: one kind of in-memory layer with a retention and an optional outside end. Before it can be compared: (1) how the outside end's reader carries retractions; (2) what happens to held rows when retention changes mid-session, both ways; (3) whether an outside end on a durable layer means anything before publish; (4) that a layer with no end attached costs what it does today (a measurement).
