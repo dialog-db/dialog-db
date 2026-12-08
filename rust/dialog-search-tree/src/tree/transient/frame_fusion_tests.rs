@@ -347,3 +347,67 @@ async fn it_deletes_index_cuts_into_canonical_trees() -> Result<()> {
     assert_eq!(one.root(), other.root(), "the order of two deletes");
     Ok(())
 }
+
+/// The edits of the report the insert path was named in, under its
+/// manifest: two inserts of keys that are not in seed 35's tree and the
+/// delete of one that is. Applied in every one of the six orders, each one
+/// persisted on its own, they must make one root, the one the surviving
+/// entries make from scratch. Without the re-cut of a fused frame's later
+/// pieces the orders that delete last made a second root.
+#[dialog_common::test]
+async fn it_lands_on_one_root_whatever_order_the_edits_take() -> Result<()> {
+    let manifest = Manifest {
+        fanout_n: 1,
+        max_separator: 8,
+        max_segment: 300,
+        frame_ceiling_factor: 1,
+        ..Manifest::default()
+    };
+    let storage = Blocks::new();
+    let entries = clustered(35);
+    let (first, second, doomed) = (key(2, 57, 0), key(2, 148, 0), key(2, 192, 0));
+    let held = |key: &TreeKey| {
+        entries
+            .binary_search_by(|(other, _)| other.cmp(key))
+            .is_ok()
+    };
+    assert!(!held(&first) && !held(&second) && held(&doomed));
+    let tree = inserted(&manifest, &entries, &storage).await?;
+
+    let mut survivors: Vec<_> = entries
+        .iter()
+        .filter(|(key, _)| *key != doomed)
+        .cloned()
+        .collect();
+    survivors.push((first, vec![14; 14]));
+    survivors.push((second, vec![12; 12]));
+    survivors.sort();
+    let scratch = inserted(&manifest, &survivors, &storage).await?;
+
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut edited = tree.clone();
+        for edit in order {
+            let mut delta = Delta::zero();
+            let transient = match edit {
+                0 => edited.edit().insert(first, vec![14; 14], &storage).await?,
+                1 => edited.edit().insert(second, vec![12; 12], &storage).await?,
+                _ => edited.edit().delete(&doomed, &storage).await?,
+            };
+            edited = transient.persist(&mut delta)?;
+            store(&mut delta, &storage);
+        }
+        assert_eq!(
+            edited.root(),
+            scratch.root(),
+            "edits in the order {order:?}"
+        );
+    }
+    Ok(())
+}

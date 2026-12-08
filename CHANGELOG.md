@@ -14,6 +14,84 @@ says how to cut a release.
 
 ## Unreleased
 
+### A stitch keeps a buffered write when its range takes no stored entry from the node holding it
+
+[#988](https://github.com/dialog-db/dialog-db/pull/988).
+
+A tree persisted without `canonicalize` holds writes in the buffers of
+its index nodes. An index node covers the keys past its last stored
+entry up to the next node's first, and can buffer a write for one of
+them. When a range handed to `TransientTree::stitch` started in that
+gap, or ended before the node's first stored entry, the carve took no
+stored entry from the node, dropped it, and dropped the writes buffered
+in it for keys inside the range. The carve now hands those writes to
+the nearest node it keeps, and when the range holds no stored entry at
+all it builds the part from the buffered writes alone.
+
+What this changes for you:
+
+- A key written to a buffered tree reads back from a stitch of a range
+  that contains it. Before, a stitch, and so a `Branch::pull` over
+  trees committed without `canonicalize`, could lose such a write.
+- A stitch of sources that hold no buffered writes is unchanged.
+
+Why: a buffered write is part of the tree's content, and a range of the
+tree includes every write to a key inside it.
+
+### A stitch, and so a pull, leaves the tree its entries make from scratch
+
+[#988](https://github.com/dialog-db/dialog-db/pull/988).
+
+`TransientTree::stitch` builds a tree from key ranges carved out of
+other trees, and `Branch::pull` writes the merged tree with it. Under
+byte pacing some cuts depend on more than the seam they sit on. The
+frame ceiling splits an index or leaf frame heavier than the ceiling at
+cuts placed from the frame's first child, the backstop splits a vetoed
+stretch over `max_segment` at cuts elected over the whole stretch, and
+the leaf cut that closes a vetoed stretch is decided with the weight of
+the whole stretch. The stitch re-cut only the nodes on its seams, so
+where a range bound or a seam between two ranges fell inside such a
+frame or stretch, it kept cuts placed for the source's frame, not the
+stitched one. A range that started after the last key of a node also
+kept its source's separator on its leftmost links. The tree that
+resulted was one no order of inserts makes, so two replicas that pulled
+the same entries could hold different roots.
+
+The stitch now merges each node on a seam with the other pieces of its
+split frame or stretch and re-cuts them whole, does the same at a
+trimmed outer edge, re-decides the cut that closes a stretch a seam cuts
+into, and gives a trimmed left edge the empty separator all the way
+down.
+
+What this changes for you:
+
+- A stitch, and the tree `Branch::pull` writes, has the root a tree
+  built from the same entries has. Before, it could differ.
+- Where a split frame or stretch touches a seam or a trimmed edge, the
+  stitch also reads that frame's other pieces, and writes them again
+  when their cuts move. Elsewhere it reads what it read before.
+- A stitch whose single range covers its whole source still returns the
+  source's root and writes nothing.
+
+Why: the dialog search tree must be a function of its entries alone, so
+replicas that hold the same facts have the same root.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and the node format is unchanged. A
+  tree an older release's stitch or pull wrote in the old shape reads
+  as before, and the next edit or pull that re-cuts those frames writes
+  the canonical shape. A replica on an older release still writes the
+  old shape when it pulls, which this release reads, so the two can
+  hold the same entries under different roots until one of them re-cuts
+  the frame. A diff or pull between them descends into the differing
+  nodes and compares entries; no answer changes.
+- Under the default format the ceiling splits a leaf frame heavier
+  than three times `max_segment`, which the leaf coin leaves in trees
+  of ordinary size, so a pull whose seam fell in one reached the leaf
+  case. Split index frames and vetoed stretches need far larger trees
+  or keys that share more than 511 bytes.
+
 ### An edit that dissolves an index cut leaves the tree its entries make from scratch
 
 [#988](https://github.com/dialog-db/dialog-db/pull/988).

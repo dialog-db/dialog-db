@@ -38,7 +38,7 @@ use rkyv::{
     validation::{Validator, archive::ArchiveValidator, shared::SharedValidator},
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     marker::PhantomData,
     ops::{Bound, RangeBounds, RangeInclusive},
 };
@@ -1020,12 +1020,23 @@ where
     /// Every range's source is a tree of `subject`'s, whose nodes the
     /// stitched tree reads.
     ///
-    /// Reads are bounded by the piece seams. Carving a range loads only the
-    /// nodes on the two spines covering its bounds, and joining two adjacent
-    /// pieces loads only their facing edge spines. Interior nodes of a range
-    /// stay [`Node::Persistent`] links, are never fetched, and are re-emitted
-    /// verbatim at persist time, so the persist delta scales with the seams,
-    /// not the entry count.
+    /// Reads are bounded by the piece seams. Carving a range loads the nodes
+    /// on the two spines covering its bounds, and joining two adjacent
+    /// pieces loads their facing edge spines. Under byte pacing
+    /// (`max_segment` non-zero) a frame heavier than the frame ceiling, and
+    /// a vetoed stretch heavier than `max_segment`, is split into pieces at
+    /// cuts that depend on the whole frame or stretch, so a seam or a
+    /// trimmed edge that cuts into one can move every one of its cuts: the
+    /// stitch then also loads its other pieces, the siblings joined to a
+    /// spine node by forced seams, and re-cuts it whole. Where the cut that
+    /// closes a vetoed stretch dissolves because a seam or a trim changed
+    /// the stretch, the leaf after it is loaded too. Without byte pacing,
+    /// or where no split frame or stretch touches a spine, nothing else is
+    /// loaded.
+    /// Interior nodes of a range stay [`Node::Persistent`] links, are never
+    /// fetched, and are re-emitted verbatim at persist time, so the persist
+    /// delta scales with the seams (and the split frames on them), not the
+    /// entry count.
     pub async fn stitch<Env>(
         subject: &Subject,
         pieces: Vec<Piece<'_, Key, Value, D>>,
@@ -1069,7 +1080,7 @@ where
         // interior children are still persistent links. A part also remembers
         // its source root when carving left the source untouched, enabling the
         // single-piece fast path below.
-        let mut parts: Vec<(TransientNode<Key, Value>, Rank, Option<Blake3Hash>)> = Vec::new();
+        let mut parts: Vec<StitchPart<Key, Value>> = Vec::new();
         for piece in pieces {
             match piece {
                 Piece::Range { source, range } => {
@@ -1078,14 +1089,15 @@ where
                     let Some(root) = source.stored_root() else {
                         continue;
                     };
-                    if let Some((node, height, trim)) =
-                        carve(root.clone(), &range, env, reading).await?
+                    if let Some((node, height, trim, trimmed)) =
+                        carve::<Key, Value, D, Env>(root.clone(), &range, &manifest, env, reading)
+                            .await?
                     {
                         let whole = match trim {
                             Trim::Unchanged => Some(root.clone()),
                             _ => None,
                         };
-                        parts.push((node, height, whole));
+                        parts.push((node, height, whole, trimmed));
                     }
                 }
                 Piece::Entries(entries) => {
@@ -1099,6 +1111,7 @@ where
                             }),
                             1,
                             None,
+                            Trimmed::default(),
                         ));
                     }
                 }
@@ -1110,7 +1123,7 @@ where
         // carries the source's manifest, not the default — a later edit of
         // the stitched tree must run under the format its nodes were
         // written with.
-        if let [(_, _, Some(root))] = parts.as_slice() {
+        if let [(_, _, Some(root), _)] = parts.as_slice() {
             return Ok(TransientTree::with_manifest(
                 subject.clone(),
                 root.clone(),
@@ -1128,65 +1141,106 @@ where
         // leftmost link of the persisted result and break the byte-for-byte
         // canonicality the stitch promises. Re-floor the first part's left
         // edge; untouched whole-source parts are already canonical.
-        if let Some((node, _, whole)) = parts.first_mut()
+        if let Some((node, _, whole, _)) = parts.first_mut()
             && whole.is_none()
         {
-            refloor_leftmost(node)?;
+            refloor_leftmost(node, env, reading).await?;
+        }
+
+        // Under byte pacing an outer edge the carve cut into can leave forced
+        // cuts placed for content the trim dropped: the ceiling's in a split
+        // index or leaf frame (placed from a start the trim moved, or for a
+        // weight it took away), the backstop's in a vetoed stretch. No join
+        // re-cuts an outer edge, so re-cut it here: the first part's left
+        // edge when its start was trimmed, the last part's right edge when
+        // its end was. The left edge is re-cut after the re-floor, which
+        // changes its first link's weight.
+        if manifest.max_segment > 0 && !parts.is_empty() {
+            if parts[0].2.is_none() && parts[0].3.start {
+                let (node, height, _, trimmed) = &mut parts[0];
+                lift_edge_frames::<Key, Value, D, Env>(node, true, &manifest, env, reading).await?;
+                // A trimmed vetoed stretch banks less weight into the cut that
+                // closes it, which can dissolve; the first leaf then joins the
+                // rest as a part of its own (`split_dissolved_leaf`).
+                if let Some(first) = split_dissolved_leaf::<Key, Value, D>(&[], node, &manifest)? {
+                    let rest = (
+                        std::mem::replace(node, first),
+                        *height,
+                        None,
+                        Trimmed {
+                            start: false,
+                            end: trimmed.end,
+                        },
+                    );
+                    *height = 1;
+                    trimmed.end = false;
+                    parts.insert(1, rest);
+                }
+            }
+            let last = parts.len() - 1;
+            let left = parts[0].2.is_none() && parts[0].3.start;
+            let right = parts[last].2.is_none() && parts[last].3.end;
+            let mut edges = Vec::new();
+            if left || (right && last == 0) {
+                edges.push((0, left, right && last == 0));
+            }
+            if right && last > 0 {
+                edges.push((last, false, true));
+            }
+            for (at, left, right) in edges {
+                let (node, height, _, _) = &mut parts[at];
+                let part = std::mem::replace(
+                    node,
+                    TransientNode::Index(TransientIndex {
+                        children: Vec::new(),
+                        novelty: Novelty::new(),
+                    }),
+                );
+                let (run, novelty) =
+                    recut_edges::<Key, Value, D>(part, *height, left, right, &manifest)?;
+                (*node, *height) = seat_run(run, novelty, *height)?;
+            }
         }
 
         // Fold the parts left to right. Each join lifts the two facing edge
-        // spines (the only loads it performs), levels the shorter part with
+        // spines, with the other pieces of any split frame or leaf run on
+        // them (`lift_edge_frames`), levels the shorter part with
         // single-child wrappers that the join dismantles again, and re-cuts
-        // the seam level by level; everything off the seam is carried over
-        // untouched.
+        // the seam level by level; everything off the seam frames is carried
+        // over untouched. When the leaf cut closing the right part's first
+        // leaf dissolves behind the left part's last run, that leaf is joined
+        // on its own first (`split_dissolved_leaf`), so the second join
+        // decides the dissolved seam.
+        let mut queue: VecDeque<(TransientNode<Key, Value>, Rank)> = parts
+            .into_iter()
+            .map(|(node, height, _, _)| (node, height))
+            .collect();
         let mut merged: Option<(TransientNode<Key, Value>, Rank)> = None;
-        for (node, height, _) in parts {
+        while let Some((node, height)) = queue.pop_front() {
             merged = Some(match merged {
                 None => (node, height),
                 Some((left, left_height)) => {
                     let target = left_height.max(height);
                     let mut left = raise(left, left_height, target);
                     let mut right = raise(node, height, target);
-                    lift_boundary_spine(&mut left, false, env, reading).await?;
-                    lift_boundary_spine(&mut right, true, env, reading).await?;
-                    let (mut run, seam_novelty) =
-                        concat_levels::<Key, Value, D>(left, right, target, &manifest)?;
-                    if run.len() == 1 {
-                        // Keep the accumulator's nominal height tight so later
-                        // joins pad as little as possible.
-                        let mut node = run.pop().expect("run has one node").into_transient()?;
-                        // Ops the join lifted off the seam are pending against
-                        // this run; re-attach them to the node that covers it,
-                        // each op routed to its link.
-                        if !seam_novelty.is_empty() {
-                            match &mut node {
-                                TransientNode::Index(index) => {
-                                    let bounds = link_bounds(&index.children)?;
-                                    index.novelty.route::<Key>(&bounds, seam_novelty)?;
-                                }
-                                // A segment cannot hold a buffer, so wrap it in
-                                // an index that can; a single link takes every
-                                // op.
-                                TransientNode::Segment(_) => {
-                                    let mut novelty = Novelty::new();
-                                    novelty.route::<Key>(&[], seam_novelty)?;
-                                    node = TransientNode::Index(TransientIndex {
-                                        children: vec![node.into()],
-                                        novelty,
-                                    });
-                                }
-                            }
-                        }
-                        (node, target)
-                    } else {
-                        let mut index = TransientIndex {
-                            children: run,
-                            novelty: Novelty::new(),
-                        };
-                        let bounds = link_bounds(&index.children)?;
-                        index.novelty.route::<Key>(&bounds, seam_novelty)?;
-                        (TransientNode::Index(index), target + 1)
+                    lift_edge_frames::<Key, Value, D, Env>(
+                        &mut left, false, &manifest, env, reading,
+                    )
+                    .await?;
+                    lift_edge_frames::<Key, Value, D, Env>(
+                        &mut right, true, &manifest, env, reading,
+                    )
+                    .await?;
+                    let before = edge_segment(&left, false)?.0.entries();
+                    if let Some(first) =
+                        split_dissolved_leaf::<Key, Value, D>(before, &mut right, &manifest)?
+                    {
+                        queue.push_front((right, target));
+                        right = raise(first, 1, target);
                     }
+                    let (run, seam_novelty) =
+                        concat_levels::<Key, Value, D>(left, right, target, &manifest)?;
+                    seat_run(run, seam_novelty, target)?
                 }
             });
         }
@@ -3783,18 +3837,25 @@ where
 /// `head` and the nodes of `rest` are siblings of height `level`, in memory
 /// (a regroup built them or a widening lifted them), with `head` about to
 /// fuse with the subtree on its left. A seam between two of them whose
-/// separator ranks at or under the
-/// level's threshold is not a coin cut: the ceiling placed it, greedily from
-/// the frame's first child ([`cap::index_frame_cut_positions`]). Fusing a
-/// left sibling into `head` moves where that frame starts, which moves every
-/// forced cut after it up to the frame's closing coin cut. Fusing `head`
-/// alone would keep the followers' forced cuts as they were placed from the
-/// old start, a shape that depends on the edit that led to it. The followers
-/// joined are exactly those up to the next coin cut; a coin cut starts a new
-/// frame, whose cuts the fusion cannot move.
+/// separator ranks at or under the level's threshold is not a coin cut: the
+/// ceiling placed it, greedily from the frame's first child
+/// ([`cap::index_frame_cut_positions`]). Fusing a left sibling into `head`
+/// moves where that frame starts, which moves every forced cut after it up
+/// to the frame's closing coin cut. Fusing `head` alone would keep the
+/// followers' forced cuts as they were placed from the old start, a shape
+/// that depends on the edit that led to it. The followers joined are
+/// exactly those up to the next coin cut; a coin cut starts a new frame,
+/// whose cuts the fusion cannot move.
 ///
 /// Only index levels under a frame ceiling have such seams; elsewhere this
 /// joins nothing. The joined nodes' buffered ops are routed onto `head`.
+///
+/// This cannot load, so a follower still stored (a [`Node::Persistent`]
+/// link) is an error, in debug and release builds alike: joining around it
+/// would leave the frame half re-cut, a tree no insert order makes. Every
+/// caller hands pieces a regroup built or a widening lifted. The stitch,
+/// whose pieces can be stored, merges split frames with
+/// [`merge_forced_index_runs`] instead, which loads them.
 fn join_frame_pieces<Key, Value, D>(
     head: &mut TransientNode<Key, Value>,
     rest: &mut Vec<Node<Key, Value>>,
@@ -3824,8 +3885,9 @@ where
         // Every caller hands pieces a regroup built or a widening lifted; a
         // stored piece here would be a frame no widening reached.
         if matches!(node, Node::Persistent(_)) {
-            debug_assert!(false, "a piece of a split index frame was not lifted");
-            break;
+            return Err(DialogSearchTreeError::Node(
+                "A piece of a split index frame was not lifted".into(),
+            ));
         }
         joined += 1;
     }
@@ -3850,10 +3912,11 @@ where
     Ok(())
 }
 
-/// Splices `run` into `children` at `insert_at` after fusing the run's first
-/// node, with the pieces of its index frame after it
-/// ([`join_frame_pieces`]), with the child immediately to the left, then
-/// re-cuts the child list.
+/// Fuses the run's first node into the child immediately left of
+/// `insert_at`, splices the run into `children` there, and re-cuts the
+/// child list. Before the fusion, the first node takes in the nodes after
+/// it that are pieces of the same split index frame
+/// ([`join_frame_pieces`]), so the fusion re-cuts that whole frame.
 ///
 /// This realizes a dissolved left-edge cut: the seam at the run's left edge
 /// no longer sustains its index-level boundary, so the neighboring subtrees'
@@ -4409,29 +4472,70 @@ enum Trim {
     Trimmed,
 }
 
+/// Which ends of a source a [`carve`] cut entries from.
+#[derive(Clone, Copy, Default)]
+struct Trimmed {
+    /// Entries before the range's start were dropped.
+    start: bool,
+    /// Entries after the range's end were dropped.
+    end: bool,
+}
+
+/// A carved part: its root, its height, the trim outcome and which ends the
+/// trim cut.
+type Carved<Key, Value> = (TransientNode<Key, Value>, Rank, Trim, Trimmed);
+
+/// A part of a stitch: its root, its height, its source's root when it is
+/// that whole source, and which ends its carve cut.
+type StitchPart<Key, Value> = (TransientNode<Key, Value>, Rank, Option<Blake3Hash>, Trimmed);
+
 /// Carves out of the persisted tree rooted at `root` the subtree holding the
-/// entries within `range`, loading only the two boundary spines.
+/// entries within `range`, loading only the two boundary spines and, under
+/// byte pacing, the pieces of a split frame or leaf run the end bound cuts
+/// into.
 ///
-/// The carved subtree keeps the source's height and stays canonical without
-/// any re-cutting: the cut rule is per key, so removing a prefix or a suffix
-/// of a canonically cut node leaves every surviving cut in place, and the
-/// open-ended edge nodes it creates are exactly the leftmost/rightmost nodes
-/// of the piece where open runs are canonical. Children strictly inside the
-/// range remain [`Node::Persistent`] links and are never loaded. Returns the
-/// carved root, its height, and the trim outcome, or `None` when the tree is
-/// empty or no entry falls within the range.
-async fn carve<Key, Value, Env>(
+/// The carved subtree keeps the source's height. Without byte pacing every
+/// cut is a coin cut, decided by its seam alone, so removing a prefix or a
+/// suffix keeps every surviving cut. Under byte pacing some are not. The
+/// frame ceiling places forced cuts in an index frame greedily from its
+/// first child, and only while the frame is heavier than the ceiling
+/// ([`cap::index_frame_cut_positions`]); a leaf frame's forced cuts and a
+/// vetoed stretch's are elected over the whole frame or stretch
+/// ([`cap::frame_cut_positions`], [`cap::forced_cut_positions`]); and the
+/// leaf cut that closes a vetoed stretch is decided with the stretch's
+/// whole weight. Dropping the first entries of such a frame or stretch, or
+/// its last ones, can move all of these, so a carved part's edges can keep
+/// cuts its entries do not call for. The carve does not re-cut them itself:
+/// a join re-cuts everything on its seam spines, and
+/// [`TransientTree::stitch`] re-cuts the stitch's own outer edges.
+///
+/// What the carve does do, when it cuts the end under byte pacing, is merge
+/// each node on the end spine with the pieces before it of its split frame
+/// or leaf run ([`widen_end_frames`]) before trimming. Trimming can empty
+/// the end spine's child and leave its left sibling as the last child, and
+/// only before the trim does the seam between the two say whether they
+/// shared a frame. Merged, a sibling that shared the frame is in memory for
+/// the re-cut; one that did not ends at a coin cut, so nothing inside it
+/// moves.
+///
+/// Children strictly inside the range otherwise remain [`Node::Persistent`]
+/// links and are never loaded. Returns the carved root, its height, the trim
+/// outcome and which ends were cut, or `None` when the tree is empty or no
+/// entry falls within the range.
+async fn carve<Key, Value, D, Env>(
     root: Blake3Hash,
     range: &RangeInclusive<Key>,
+    manifest: &Manifest,
     env: &Env,
     reading: &Reading,
-) -> Result<Option<(TransientNode<Key, Value>, Rank, Trim)>, DialogSearchTreeError>
+) -> Result<Option<Carved<Key, Value>>, DialogSearchTreeError>
 where
     Key: self::Key,
     Value: self::Value,
     Value::Archived: for<'a> CheckBytes<
             Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
         > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    D: Distribution,
     Env: Provider<Read<PersistentNode<Key, Value>>>
         + Provider<Preload<PersistentNode<Key, Value>>>
         + ConditionalSync,
@@ -4449,11 +4553,13 @@ where
     // Lift the spine covering each range bound so the trim below can edit the
     // boundary nodes in place. The two descents share a prefix until they
     // diverge; every child off these spines stays a persistent link.
-    let mut height: Rank = 0;
-    for bound in [range.start(), range.end()] {
-        let mut path = Vec::new();
+    let mut paths: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for (bound, path) in [range.start(), range.end()]
+        .into_iter()
+        .zip(paths.iter_mut())
+    {
         loop {
-            let node = follow(&mut root, &path)?;
+            let node = follow(&mut root, path)?;
             match node {
                 TransientNode::Index(index) => {
                     let at = child_for::<Key, Value>(&index.children, bound)?;
@@ -4463,13 +4569,269 @@ where
                 TransientNode::Segment(_) => break,
             }
         }
-        height = path.len() as Rank;
+    }
+    let [start_path, mut end_path] = paths;
+    let height = end_path.len() as Rank;
+
+    // The trim cuts an end exactly when the bound's spine leaves a sibling
+    // outside it at some level, or its segment holds an entry past the bound.
+    let trimmed = Trimmed {
+        start: start_path.iter().any(|&at| at > 0)
+            || follow(&mut root, &start_path)?
+                .as_segment()?
+                .entries()
+                .first()
+                .is_some_and(|entry| &entry.key < range.start()),
+        end: {
+            let mut inner = false;
+            for depth in 0..end_path.len() {
+                let siblings = follow(&mut root, &end_path[..depth])?
+                    .as_index()?
+                    .children
+                    .len();
+                inner |= end_path[depth] + 1 < siblings;
+            }
+            inner
+                || follow(&mut root, &end_path)?
+                    .as_segment()?
+                    .entries()
+                    .last()
+                    .is_some_and(|entry| &entry.key > range.end())
+        },
+    };
+
+    if trimmed.end {
+        widen_end_frames::<Key, Value, D, Env>(
+            &mut root,
+            &start_path,
+            &mut end_path,
+            manifest,
+            env,
+            reading,
+        )
+        .await?;
     }
 
-    match trim_to_range(&mut root, range, true, true)? {
-        Trim::Empty => Ok(None),
-        trim => Ok(Some((root, height, trim))),
+    let mut orphans = Vec::new();
+    match trim_to_range(&mut root, range, true, true, &mut orphans)? {
+        Trim::Empty => {
+            // The range holds no stored entry, but writes buffered for it
+            // may remain. They are the range's whole content: the last op
+            // for each key decides it, and with nothing stored beneath, a
+            // retraction leaves nothing. What is asserted becomes a part
+            // of its own, built as loose entries are.
+            let mut latest: BTreeMap<Vec<u8>, NoveltyOp<Value>> = BTreeMap::new();
+            for entry in orphans {
+                latest.insert(entry.key, entry.op);
+            }
+            let mut entries = Vec::new();
+            for (key, op) in latest {
+                if let NoveltyOp::Assert(value) = op {
+                    entries.push(SegmentEntry::from(Entry {
+                        key: Key::try_from_bytes(&key)?,
+                        value,
+                    }));
+                }
+            }
+            if entries.is_empty() {
+                return Ok(None);
+            }
+            let run = regroup_entries::<Key, Value, D>(entries, Vec::new(), manifest);
+            Ok(Some((
+                TransientNode::Index(TransientIndex {
+                    children: run,
+                    novelty: Novelty::new(),
+                }),
+                1,
+                Trim::Trimmed,
+                Trimmed::default(),
+            )))
+        }
+        trim => Ok(Some((root, height, trim, trimmed))),
     }
+}
+
+/// Whether the seam at a sibling's left edge `separator`, between two
+/// siblings of height `level`, is a forced cut: one the frame ceiling
+/// placed, where the coin at that level does not cut. The same mark
+/// [`merge_forced_index_runs`] and [`join_frame_pieces`] read; a long
+/// separator is a forced leaf seam and never an index anchor.
+fn forced_index_seam<D: Distribution>(
+    separator: &Separator,
+    level: Rank,
+    manifest: &Manifest,
+) -> bool {
+    separator.len() as u32 <= manifest.max_separator
+        && D::seam_rank(separator.hashed(), manifest) <= BOTTOM_RANK + level
+}
+
+/// Merges the sibling pieces `lo..=hi` of the index at `parent_path` into
+/// one node at `lo`, lifting the ones still stored: index pieces into one
+/// index over their children, segments into one segment over their entries
+/// at the first piece's separator (as [`merge_forced_run`] does). Each index
+/// piece's buffered ops are routed onto the merged node and the parent's own
+/// are routed again over its shortened child list. Returns where each
+/// piece's children (or entries) start in the merged node.
+async fn merge_pieces<Key, Value, Env>(
+    root: &mut TransientNode<Key, Value>,
+    parent_path: &[usize],
+    lo: usize,
+    hi: usize,
+    env: &Env,
+    reading: &Reading,
+) -> Result<Vec<usize>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+{
+    for member in lo..=hi {
+        let parent = follow(root, parent_path)?.as_index_mut()?;
+        lift(&mut parent.children[member], env, reading).await?;
+    }
+    let parent = follow(root, parent_path)?.as_index_mut()?;
+    let pending = parent.novelty.take_all::<Key>()?;
+    let members: Vec<Node<Key, Value>> = parent
+        .children
+        .splice(lo..=hi, std::iter::empty())
+        .collect();
+    let mut starts = Vec::with_capacity(members.len());
+    let leaves = matches!(
+        members.first(),
+        Some(Node::Transient(TransientNode::Segment(_)))
+    );
+    let merged = if leaves {
+        // The pieces of a leaf run: one segment holding their entries, at
+        // the run's own left separator. Segments hold no buffer.
+        let mut entries = Vec::new();
+        let mut separator = None;
+        for member in members {
+            let TransientNode::Segment(segment) = member.into_transient()? else {
+                return Err(DialogSearchTreeError::Node(
+                    "Leaf run piece was not a segment".into(),
+                ));
+            };
+            let (piece, piece_separator) = segment.into_parts();
+            separator.get_or_insert(piece_separator);
+            starts.push(entries.len());
+            entries.extend(piece);
+        }
+        TransientNode::Segment(TransientSegment::new(
+            entries,
+            separator.unwrap_or_default(),
+        ))
+    } else {
+        let mut children = Vec::new();
+        let mut carried = Vec::new();
+        for member in members {
+            let TransientNode::Index(mut piece) = member.into_transient()? else {
+                return Err(DialogSearchTreeError::Node(
+                    "Index frame piece was not an index node".into(),
+                ));
+            };
+            carried.extend(piece.novelty.take_all::<Key>()?);
+            starts.push(children.len());
+            children.append(&mut piece.children);
+        }
+        let mut merged = TransientIndex {
+            children,
+            novelty: Novelty::new(),
+        };
+        if !carried.is_empty() {
+            let bounds = link_bounds(&merged.children)?;
+            merged.novelty.route::<Key>(&bounds, carried)?;
+        }
+        TransientNode::Index(merged)
+    };
+    parent.children.insert(lo, Node::Transient(merged));
+    if !pending.is_empty() {
+        let bounds = link_bounds(&parent.children)?;
+        parent.novelty.route::<Key>(&bounds, pending)?;
+    }
+    Ok(starts)
+}
+
+/// Merges, at every level of a carve's end spine, the spine's node with the
+/// pieces before it of its split frame (or, at the leaf level, of its split
+/// leaf run), so the trim and the re-cut after it see the whole frame (see
+/// [`carve`]).
+///
+/// Top-down, like [`merge_forced_index_runs`], but leftwards only and never
+/// past the start spine: a piece after the end spine, or before the start
+/// spine where the two share a parent, is trimmed away, so loading it would
+/// buy nothing. Does nothing without a frame ceiling, where no index seam is
+/// forced. `end_path` is kept pointing at the end spine through the merges;
+/// `start_path` is read only, since every merge lies at or after it.
+async fn widen_end_frames<Key, Value, D, Env>(
+    root: &mut TransientNode<Key, Value>,
+    start_path: &[usize],
+    end_path: &mut [usize],
+    manifest: &Manifest,
+    env: &Env,
+    reading: &Reading,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    D: Distribution,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+{
+    if manifest.max_segment == 0 {
+        return Ok(());
+    }
+    let ceiling = manifest.frame_ceiling() > 0;
+    let depths = end_path.len();
+    for d in 1..=depths {
+        // The node at depth `d` has height `depths - d`; its seams to its
+        // siblings were cut at that level. At the leaf level a forced seam
+        // is one whose separator is longer than `max_separator`, the mark
+        // both kinds of leaf anchor store.
+        let level = (depths - d) as Rank;
+        if level > 0 && !ceiling {
+            continue;
+        }
+        let parent_path = end_path[..d - 1].to_vec();
+        // Where the start spine runs through the same parent, the merge
+        // stops at its node. A merge never moves an index at or before the
+        // start spine's (it begins at that node at the earliest, whose
+        // children stay first), so `start_path` stays valid throughout.
+        let shared = start_path[..d - 1] == end_path[..d - 1];
+        let at = end_path[d - 1];
+        let floor = if shared { start_path[d - 1] } else { 0 };
+        let lo = {
+            let children = &follow(root, &parent_path)?.as_index()?.children;
+            let mut lo = at;
+            while lo > floor
+                && if level == 0 {
+                    children[lo].separator()?.len() > manifest.max_separator as usize
+                } else {
+                    forced_index_seam::<D>(children[lo].edge()?, level, manifest)
+                }
+            {
+                lo -= 1;
+            }
+            lo
+        };
+        if lo == at {
+            continue;
+        }
+        let starts = merge_pieces(root, &parent_path, lo, at, env, reading).await?;
+        end_path[d - 1] = lo;
+        if d < depths {
+            end_path[d] += starts[at - lo];
+        }
+    }
+    Ok(())
 }
 
 /// Trims `node` in place to the entries within `range`, descending only the
@@ -4482,11 +4844,20 @@ where
 /// links included), and the at most two straddling children are trimmed
 /// recursively. An emptied node reports [`Trim::Empty`] so its parent removes
 /// it in turn.
+///
+/// An index node can lose every child to the trim and still hold buffered
+/// ops within the range: a write buffered for a key past its last stored
+/// entry, say, when the range starts between the two. Those ops are pending
+/// writes of the carved range, so an emptied node hands them up in `orphans`
+/// (older ops first) and the nearest ancestor that keeps a child buffers
+/// them again. When no ancestor does, they reach the caller, which owns
+/// them.
 fn trim_to_range<Key, Value>(
     node: &mut TransientNode<Key, Value>,
     range: &RangeInclusive<Key>,
     trim_start: bool,
     trim_end: bool,
+    orphans: &mut Vec<NoveltyEntry<Value>>,
 ) -> Result<Trim, DialogSearchTreeError>
 where
     Key: self::Key,
@@ -4576,6 +4947,7 @@ where
                 }
             }
             if children.is_empty() {
+                orphans.extend(buffered);
                 return Ok(Trim::Empty);
             }
 
@@ -4584,9 +4956,18 @@ where
             // one child for both when a single child remains. These are
             // exactly the children the carve descent lifted.
             let both = trim_start && trim_end && children.len() == 1;
+            // Ops handed up by a child the trim emptied. They sat deeper
+            // than this node's own, so they are older and go first.
+            let mut below = Vec::new();
             if trim_end {
                 let last = children.len() - 1;
-                match trim_to_range(lifted_child(&mut children[last])?, range, both, true)? {
+                match trim_to_range(
+                    lifted_child(&mut children[last])?,
+                    range,
+                    both,
+                    true,
+                    &mut below,
+                )? {
                     Trim::Empty => {
                         children.remove(last);
                         changed = true;
@@ -4596,7 +4977,13 @@ where
                 }
             }
             if trim_start && !both && !children.is_empty() {
-                match trim_to_range(lifted_child(&mut children[0])?, range, true, false)? {
+                match trim_to_range(
+                    lifted_child(&mut children[0])?,
+                    range,
+                    true,
+                    false,
+                    &mut below,
+                )? {
                     Trim::Empty => {
                         children.remove(0);
                         changed = true;
@@ -4605,7 +4992,12 @@ where
                     Trim::Unchanged => {}
                 }
             }
+            below.extend(buffered);
+            let buffered = below;
             if children.is_empty() {
+                // No child is left to route the surviving ops to: hand them
+                // to the parent rather than drop them with this node.
+                orphans.extend(buffered);
                 return Ok(Trim::Empty);
             }
 
@@ -4628,21 +5020,34 @@ where
 
 /// Resets the leftmost seam of a stitch's FIRST part to the empty separator,
 /// walking first children down to the leftmost segment (index levels derive
-/// their left edge from it, so nothing else needs touching). The carve lifts
-/// the whole start-bound spine, so on a start-trimmed part the walk stays on
-/// transient nodes all the way down; a persistent leftmost child can only
-/// mean the part kept its source's own left edge, whose stored separators
-/// are already the canonical empty string, so the walk stops there.
-fn refloor_leftmost<Key, Value>(
+/// their left edge from it, so nothing else needs touching).
+///
+/// The carve lifts the whole start-bound spine, so on a start-trimmed part
+/// the walk mostly stays on transient nodes. A persistent leftmost child
+/// with the empty separator is its source's own left edge, already
+/// canonical all the way down, so the walk stops there. One with any other
+/// separator is a sibling the trim exposed when it emptied the start
+/// spine's node (the range starts after that node's last key): every link
+/// down its left edge stores that separator, so the walk lifts it and goes
+/// on.
+async fn refloor_leftmost<Key, Value, Env>(
     part: &mut TransientNode<Key, Value>,
+    env: &Env,
+    reading: &Reading,
 ) -> Result<(), DialogSearchTreeError>
 where
     Key: self::Key,
     Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
 {
-    let mut node = part;
+    let mut path = Vec::new();
     loop {
-        match node {
+        match follow(part, &path)? {
             TransientNode::Segment(segment) => {
                 segment.separator = Separator::default();
                 return Ok(());
@@ -4651,12 +5056,400 @@ where
                 let first = index.children.first_mut().ok_or_else(|| {
                     DialogSearchTreeError::Node("Index was unexpectedly empty".into())
                 })?;
-                match first {
-                    Node::Transient(child) => node = child,
-                    Node::Persistent(_) => return Ok(()),
+                if let Node::Persistent(link) = first {
+                    if link.separator.as_slice().is_empty() {
+                        return Ok(());
+                    }
+                    lift(first, env, reading).await?;
+                }
+                path.push(0);
+            }
+        }
+    }
+}
+
+/// Lifts an edge spine of a stitched part, as [`lift_boundary_spine`] does,
+/// and under byte pacing merges each node on it with the other pieces of
+/// what was split around it, so a re-cut along the spine sees them whole:
+/// at index levels, under a frame ceiling, the pieces of its split index
+/// frame ([`merge_forced_index_runs`]); at the leaf level the segments of
+/// its leaf run, the pieces a frame ceiling or the vetoed-stretch backstop
+/// split apart ([`merge_forced_run`]).
+///
+/// On the leftmost spine the pieces merged are the node's followers, on the
+/// rightmost its preceders: an edge node has no siblings on its outer side.
+/// They are loaded when still stored. That is the one load beyond the spine
+/// itself, and only a split frame or run touching the spine has such
+/// pieces: without byte pacing, or where every seam beside the spine is a
+/// coin cut, this lifts the spine and nothing else.
+async fn lift_edge_frames<Key, Value, D, Env>(
+    root: &mut TransientNode<Key, Value>,
+    leftmost: bool,
+    manifest: &Manifest,
+    env: &Env,
+    reading: &Reading,
+) -> Result<(), DialogSearchTreeError>
+where
+    Key: self::Key + ConditionalSync + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+    D: Distribution,
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+{
+    let mut path = lift_boundary_spine(root, leftmost, env, reading).await?;
+    if manifest.max_segment == 0 {
+        return Ok(());
+    }
+    if manifest.frame_ceiling() > 0 {
+        merge_forced_index_runs::<Key, Value, D, Env>(
+            root,
+            &mut path,
+            &mut [],
+            env,
+            reading,
+            manifest,
+        )
+        .await?;
+    }
+    merge_forced_run(root, &mut path, &mut [], env, reading, manifest).await?;
+    Ok(())
+}
+
+/// Re-cuts a stitched part along its leftmost spine when `left` and its
+/// rightmost when `right`, bottom-up, regrouping each transient edge node's
+/// children at its level. Returns the run of nodes of height `height` that
+/// stands for `node`, with the buffered ops lifted off the nodes the
+/// regroups dismantled (as [`concat_levels`] does).
+///
+/// This is how a stitch re-cuts the frames its own outer edges cut into: a
+/// first part whose start was trimmed and a last part whose end was. Each
+/// edge node regrouped must hold the whole of every frame it has a piece of,
+/// which [`lift_edge_frames`] arranges on the left edge and the carve's
+/// [`widen_end_frames`] on the right. A persistent child on an edge is left
+/// as it is: the trim exposed it, and the seam it lost was a coin cut at
+/// its level (or the carve would have merged it), so no frame inside it
+/// changed.
+fn recut_edges<Key, Value, D>(
+    node: TransientNode<Key, Value>,
+    height: Rank,
+    left: bool,
+    right: bool,
+    manifest: &Manifest,
+) -> Result<JoinedRun<Key, Value>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+    D: Distribution,
+{
+    let mut index = match node {
+        TransientNode::Index(index) => index,
+        // An edge segment holds its whole leaf run (merged before the
+        // trim or by `merge_forced_run`), whose forced cuts are re-derived
+        // from its entries.
+        TransientNode::Segment(segment) => {
+            let (entries, floor) = segment.into_parts();
+            return Ok((
+                regroup_entries::<Key, Value, D>(entries, floor.into_bytes(), manifest),
+                Vec::new(),
+            ));
+        }
+    };
+    let mut novelty = Vec::new();
+    let only = index.children.len() == 1;
+    if right && let Some(Node::Transient(_)) = index.children.last() {
+        let last = index
+            .children
+            .pop()
+            .expect("a last child was just seen")
+            .into_transient()?;
+        let (run, ops) =
+            recut_edges::<Key, Value, D>(last, height - 1, left && only, true, manifest)?;
+        novelty.extend(ops);
+        index.children.extend(run);
+    }
+    if left
+        && !(right && only)
+        && let Some(Node::Transient(_)) = index.children.first()
+    {
+        let first = remove_first(&mut index.children)?.into_transient()?;
+        let (run, ops) = recut_edges::<Key, Value, D>(first, height - 1, true, false, manifest)?;
+        novelty.extend(ops);
+        index.children.splice(0..0, run);
+    }
+    // Deepest first, as in `concat_levels`: the ops lifted from below are
+    // older than this node's own, and the stable sort keeps the newest op
+    // for a key last.
+    novelty.extend(index.novelty.take_all::<Key>()?);
+    novelty.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok((
+        regroup_children::<Key, Value, D>(index.children, height, manifest)?,
+        novelty,
+    ))
+}
+
+/// The segment at the end of a part's leftmost spine, or its rightmost when
+/// not `leftmost`, with whether the part holds a leaf beyond it. The spine
+/// must be lifted.
+fn edge_segment<Key, Value>(
+    node: &TransientNode<Key, Value>,
+    leftmost: bool,
+) -> Result<(&TransientSegment<Key, Value>, bool), DialogSearchTreeError> {
+    let mut node = node;
+    let mut beyond = false;
+    loop {
+        match node {
+            TransientNode::Segment(segment) => return Ok((segment, beyond)),
+            TransientNode::Index(index) => {
+                beyond |= index.children.len() > 1;
+                let child = if leftmost {
+                    index.children.first()
+                } else {
+                    index.children.last()
+                };
+                match child {
+                    Some(Node::Transient(child)) => node = child,
+                    Some(Node::Persistent(_)) => {
+                        return Err(DialogSearchTreeError::Node(
+                            "Stitched edge spine was not lifted".into(),
+                        ));
+                    }
+                    None => {
+                        return Err(DialogSearchTreeError::Node(
+                            "Stitched index was unexpectedly empty".into(),
+                        ));
+                    }
                 }
             }
         }
+    }
+}
+
+/// Whether the leaf cut that closes `run`, a part's first segment, no
+/// longer holds once `before` (the entries of the run just before it in
+/// the stitched tree, empty at the stitch's left edge) precedes it.
+///
+/// Under byte pacing a leaf cut at an accepted seam is decided with the
+/// weight of the vetoed stretch that ends there banked
+/// ([`Distribution::leaf_cut`]), so it depends on where that stretch
+/// starts. A trim that drops the stretch's first keys, or a join that
+/// puts more of the stretch in front of it, re-decides it. A cut inside
+/// the join's window is re-decided by the regroup; the one closing the
+/// window is not (a regroup never cuts after its last entry), so it is
+/// checked here. `run` must hold its whole leaf run (`merge_forced_run`),
+/// so the seam after it is an accepted one, and `before` must start at an
+/// accepted seam, so no stretch reaches past it.
+fn closing_cut_dissolves<Key, Value, D>(
+    before: &[SegmentEntry<Key, Value>],
+    run: &[SegmentEntry<Key, Value>],
+    manifest: &Manifest,
+) -> bool
+where
+    Key: self::Key,
+    Value: self::Value,
+    D: Distribution,
+{
+    if manifest.max_segment == 0 {
+        return false;
+    }
+    let Some(last) = run.last() else {
+        return false;
+    };
+    let entry = |at: usize| {
+        if at < before.len() {
+            &before[at]
+        } else {
+            &run[at - before.len()]
+        }
+    };
+    let mut at = before.len() + run.len() - 1;
+    let mut weight = last.weight(manifest);
+    while at > 0 && D::vetoes(entry(at - 1).key.as_ref(), entry(at).key.as_ref(), manifest) {
+        at -= 1;
+        weight += entry(at).weight(manifest);
+    }
+    !D::leaf_cut(last.hashed(), weight, manifest)
+}
+
+/// Takes a part's leftmost segment out of it, as a part of its own: an
+/// index of height 1 over the segment. Index nodes the removal empties go
+/// with it. The buffered ops of the nodes on the leftmost spine are taken
+/// off: those below the rest's new left edge go onto the new part, the
+/// others onto `part`'s root, deepest first as everywhere a buffer moves
+/// up. The leftmost spine must be lifted and the part must hold another
+/// leaf.
+fn split_leftmost_segment<Key, Value>(
+    part: &mut TransientNode<Key, Value>,
+) -> Result<TransientNode<Key, Value>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+{
+    // Detaches the leftmost segment below `index`, collecting each spine
+    // node's buffer by depth; reports whether `index` was emptied.
+    fn detach<Key, Value>(
+        index: &mut TransientIndex<Key, Value>,
+        buffers: &mut Vec<Vec<NoveltyEntry<Value>>>,
+    ) -> Result<(TransientSegment<Key, Value>, bool), DialogSearchTreeError>
+    where
+        Key: self::Key,
+        Value: self::Value,
+        Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        >,
+    {
+        buffers.push(index.novelty.take_all::<Key>()?);
+        let segment = match index.children.first_mut() {
+            Some(Node::Transient(TransientNode::Index(child))) => {
+                let (segment, emptied) = detach(child, buffers)?;
+                if emptied {
+                    index.children.remove(0);
+                }
+                segment
+            }
+            Some(Node::Transient(TransientNode::Segment(_))) => {
+                match index.children.remove(0).into_transient()? {
+                    TransientNode::Segment(segment) => segment,
+                    TransientNode::Index(_) => unreachable!("matched a segment above"),
+                }
+            }
+            _ => {
+                return Err(DialogSearchTreeError::Node(
+                    "Stitched edge spine was not lifted".into(),
+                ));
+            }
+        };
+        Ok((segment, index.children.is_empty()))
+    }
+
+    let mut buffers = Vec::new();
+    let root = part.as_index_mut()?;
+    let (segment, emptied) = detach(root, &mut buffers)?;
+    if emptied {
+        return Err(DialogSearchTreeError::Node(
+            "Split a stitched part's only leaf".into(),
+        ));
+    }
+    let boundary = root
+        .children
+        .first()
+        .ok_or_else(|| DialogSearchTreeError::Node("Stitched index was unexpectedly empty".into()))?
+        .separator()?
+        .to_vec();
+    let mut below = Vec::new();
+    let mut above = Vec::new();
+    for entry in buffers.into_iter().rev().flatten() {
+        if entry.key.as_slice() < boundary.as_slice() {
+            below.push(entry);
+        } else {
+            above.push(entry);
+        }
+    }
+    below.sort_by(|a, b| a.key.cmp(&b.key));
+    above.sort_by(|a, b| a.key.cmp(&b.key));
+    if !above.is_empty() {
+        let bounds = link_bounds(&root.children)?;
+        root.novelty.route::<Key>(&bounds, above)?;
+    }
+    let mut novelty = Novelty::new();
+    if !below.is_empty() {
+        novelty.route::<Key>(&[], below)?;
+    }
+    Ok(TransientNode::Index(TransientIndex {
+        children: vec![TransientNode::Segment(segment).into()],
+        novelty,
+    }))
+}
+
+/// Splits off `right`'s first segment when the leaf cut closing it
+/// dissolves behind `before` ([`closing_cut_dissolves`]), returning it as a
+/// part of height 1 to join first; `right` keeps the rest. Joining the two
+/// in turn puts the dissolved seam inside the second join's leaf window,
+/// whose regroup decides it. The seam after the rest's first run is not
+/// moved: the dissolved seam is an accepted one, where the bank resets.
+fn split_dissolved_leaf<Key, Value, D>(
+    before: &[SegmentEntry<Key, Value>],
+    right: &mut TransientNode<Key, Value>,
+    manifest: &Manifest,
+) -> Result<Option<TransientNode<Key, Value>>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+    D: Distribution,
+{
+    if manifest.max_segment == 0 || matches!(right, TransientNode::Segment(_)) {
+        return Ok(None);
+    }
+    let (first, beyond) = edge_segment(right, true)?;
+    if !beyond || !closing_cut_dissolves::<Key, Value, D>(before, first.entries(), manifest) {
+        return Ok(None);
+    }
+    split_leftmost_segment(right).map(Some)
+}
+
+/// Seats a run of nodes of height `height` and the buffered ops pending
+/// against it as one stitched part: the single node itself, or an index
+/// over the run one level up. A segment cannot hold a buffer, so a lone
+/// segment with ops is wrapped too.
+fn seat_run<Key, Value>(
+    mut run: Vec<Node<Key, Value>>,
+    novelty: Vec<NoveltyEntry<Value>>,
+    height: Rank,
+) -> Result<(TransientNode<Key, Value>, Rank), DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+{
+    if run.len() == 1 {
+        // Keep the part's nominal height tight so later joins pad as little
+        // as possible.
+        let mut node = run.pop().expect("run has one node").into_transient()?;
+        // Ops lifted off the dismantled nodes are pending against this run;
+        // re-attach them to the node that covers it, each op routed to its
+        // link.
+        if !novelty.is_empty() {
+            match &mut node {
+                TransientNode::Index(index) => {
+                    let bounds = link_bounds(&index.children)?;
+                    index.novelty.route::<Key>(&bounds, novelty)?;
+                }
+                // A segment cannot hold a buffer, so wrap it in an index that
+                // can; a single link takes every op.
+                TransientNode::Segment(_) => {
+                    let mut buffer = Novelty::new();
+                    buffer.route::<Key>(&[], novelty)?;
+                    node = TransientNode::Index(TransientIndex {
+                        children: vec![node.into()],
+                        novelty: buffer,
+                    });
+                }
+            }
+        }
+        Ok((node, height))
+    } else {
+        let mut index = TransientIndex {
+            children: run,
+            novelty: Novelty::new(),
+        };
+        let bounds = link_bounds(&index.children)?;
+        index.novelty.route::<Key>(&bounds, novelty)?;
+        Ok((TransientNode::Index(index), height + 1))
     }
 }
 
@@ -4675,15 +5468,15 @@ fn lifted_child<Key, Value>(
 }
 
 /// Lifts an edge spine of a stitched part to transient form: the leftmost
-/// spine when `leftmost`, otherwise the rightmost. A join re-cuts exactly
-/// these spines, so they are the only nodes it needs loaded; nodes that are
-/// already transient cost nothing.
+/// spine when `leftmost`, otherwise the rightmost. A join re-cuts these
+/// spines; nodes that are already transient cost nothing. Returns the path
+/// of child indices down the spine.
 async fn lift_boundary_spine<Key, Value, Env>(
     root: &mut TransientNode<Key, Value>,
     leftmost: bool,
     env: &Env,
     reading: &Reading,
-) -> Result<(), DialogSearchTreeError>
+) -> Result<Vec<usize>, DialogSearchTreeError>
 where
     Key: self::Key,
     Value: self::Value,
@@ -4715,7 +5508,7 @@ where
             TransientNode::Segment(_) => break,
         }
     }
-    Ok(())
+    Ok(path)
 }
 
 /// Levels a stitched part up to height `to` by wrapping it in single-child
@@ -4735,6 +5528,11 @@ fn raise<Key, Value>(
     })
 }
 
+/// A joined run of nodes together with the buffered ops lifted off the nodes
+/// the join dismantled. The ops are pending writes with no home until the
+/// caller re-attaches them to a node covering the run.
+type JoinedRun<Key, Value> = (Vec<Node<Key, Value>>, Vec<NoveltyEntry<Value>>);
+
 /// Joins two adjacent, equal-height subtrees (every key of `left` sorts
 /// before every key of `right`) into the canonical run of nodes covering
 /// both, re-cutting only the seam.
@@ -4743,19 +5541,23 @@ fn raise<Key, Value>(
 /// `right`'s leftmost spine in lock-step (both lifted by the caller), join the
 /// facing leaves by concatenating their entries, then on the way up splice
 /// each joined run between the remaining children and re-cut at that level.
-/// Children off the seam pass through untouched, persistent links included,
-/// because a canonical cut depends only on each child's own upper-bound rank:
-/// cuts away from the seam cannot move.
+///
+/// A coin cut depends only on its seam's separator, so coin cuts away from
+/// the seam cannot move. A forced cut can: the frame ceiling places forced
+/// cuts greedily from a frame's first child
+/// ([`cap::index_frame_cut_positions`]), and the join gives the right
+/// part's first frame at each level a new start (the left part's last
+/// frame, when the seam is not a coin cut there), and the left part's last
+/// frame new children after its end. Each spine node must therefore hold
+/// every piece of its frame, so the regroup at its level re-cuts the whole
+/// frame; the caller arranges that with [`lift_edge_frames`], which merges a
+/// spine node with the pieces its frame was split into. With that, children
+/// off the seam frames pass through untouched, persistent links included.
 ///
 /// Returns the joined run together with the buffered ops lifted off the nodes
 /// the join dismantled. Regrouping discards the index nodes that held those
 /// buffers, so the caller must re-attach them to a node covering the run; they
 /// are pending writes, and dropping them loses data.
-/// A joined run of nodes together with the buffered ops lifted off the nodes
-/// the join dismantled. The ops are pending writes with no home until the
-/// caller re-attaches them to a node covering the run.
-type JoinedRun<Key, Value> = (Vec<Node<Key, Value>>, Vec<NoveltyEntry<Value>>);
-
 fn concat_levels<Key, Value, D>(
     left: TransientNode<Key, Value>,
     right: TransientNode<Key, Value>,
@@ -11152,3 +11954,9 @@ mod buffer_edit_interaction_tests {
 
 #[cfg(test)]
 mod frame_fusion_tests;
+
+#[cfg(test)]
+mod stitch_frame_tests;
+
+#[cfg(test)]
+mod stitch_buffer_tests;
