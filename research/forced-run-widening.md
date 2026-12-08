@@ -1,6 +1,8 @@
 # The cost of forced-run widening
 
-**Status: Exploring.** The record of the runs is the
+**Status: Evaluating.** Two changes are built and measured against main
+(branch merge written as one batch per window; a batch's edits landed
+in one pass); not in a pull request. The record of the runs is the
 [journal](forced-run-widening/journal.md).
 
 Found as a side result of `research/split-value-index` (journal entry

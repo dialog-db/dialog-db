@@ -46,7 +46,7 @@ runs, in the journal's "Where things stand"; they change together.
 
 ## Topics
 
-- [Forced-run widening](forced-run-widening.md): **Exploring.** What an
+- [Forced-run widening](forced-run-widening.md): **Evaluating.** What an
   edit into a force-split run of the dialog search tree costs against the
   run's length and the edits into it, how often edits land in one, and
   whether the cost is inherent to canonical shape.

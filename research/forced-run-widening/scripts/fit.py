@@ -18,6 +18,9 @@ import numpy as np
 rows = []
 for line in open(sys.argv[1]):
     path, region, run, edits, seed, ir, merges, recuts, taken, root = line.rstrip("\n").split("\t")
+    # A run stopped before it finished leaves a line without its counts.
+    if not (ir and merges and root) or int(ir) == 0:
+        continue
     rows.append(dict(path=path, region=region, L=int(run), n=int(edits), seed=int(seed),
                      ir=int(ir), merges=int(merges), recuts=int(recuts), taken=int(taken), root=root))
 seed = int(sys.argv[2]) if len(sys.argv) > 2 else 1

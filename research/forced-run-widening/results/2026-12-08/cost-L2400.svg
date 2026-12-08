@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" font-family="sans-serif" font-size="11">
+<rect width="640" height="400" fill="white"/>
+<text x="320.0" y="20" text-anchor="middle" font-size="13">Instructions, n edits into one run of 2400 entries (harness, seed 1)</text>
+<line x1="60" y1="340" x2="580" y2="340" stroke="black"/>
+<line x1="60" y1="60" x2="60" y2="340" stroke="black"/>
+<text x="320.0" y="385" text-anchor="middle">edits n</text>
+<text x="15" y="200.0" text-anchor="middle" transform="rotate(-90 15 200.0)">million instructions</text>
+<text x="60.0" y="355" text-anchor="middle">1</text>
+<text x="275.9253261676786" y="355" text-anchor="middle">10</text>
+<text x="491.8506523353571" y="355" text-anchor="middle">100</text>
+<text x="55" y="344.0" text-anchor="end">1</text>
+<line x1="60" y1="340.0" x2="580" y2="340.0" stroke="#eee"/>
+<text x="55" y="250.66666666666669" text-anchor="end">10</text>
+<line x1="60" y1="246.66666666666669" x2="580" y2="246.66666666666669" stroke="#eee"/>
+<text x="55" y="157.33333333333334" text-anchor="end">100</text>
+<line x1="60" y1="153.33333333333334" x2="580" y2="153.33333333333334" stroke="#eee"/>
+<text x="55" y="64.0" text-anchor="end">1000</text>
+<line x1="60" y1="60.0" x2="580" y2="60.0" stroke="#eee"/>
+<polyline points="60.0,250.8 190.0,239.5 320.0,219.8 450.0,190.9 580.0,146.0" fill="none" stroke="#1f77b4" stroke-width="2"/>
+<circle cx="60.0" cy="250.8" r="2.5" fill="#1f77b4"/>
+<circle cx="190.0" cy="239.5" r="2.5" fill="#1f77b4"/>
+<circle cx="320.0" cy="219.8" r="2.5" fill="#1f77b4"/>
+<circle cx="450.0" cy="190.9" r="2.5" fill="#1f77b4"/>
+<circle cx="580.0" cy="146.0" r="2.5" fill="#1f77b4"/>
+<rect x="70" y="51" width="10" height="10" fill="#1f77b4"/>
+<text x="85" y="60">branch integrate</text>
+<polyline points="60.0,256.6 190.0,249.7 320.0,243.8 450.0,241.6 580.0,235.7" fill="none" stroke="#d62728" stroke-width="2"/>
+<circle cx="60.0" cy="256.6" r="2.5" fill="#d62728"/>
+<circle cx="190.0" cy="249.7" r="2.5" fill="#d62728"/>
+<circle cx="320.0" cy="243.8" r="2.5" fill="#d62728"/>
+<circle cx="450.0" cy="241.6" r="2.5" fill="#d62728"/>
+<circle cx="580.0" cy="235.7" r="2.5" fill="#d62728"/>
+<rect x="70" y="67" width="10" height="10" fill="#d62728"/>
+<text x="85" y="76">branch replay</text>
+<polyline points="60.0,250.3 190.0,209.4 320.0,177.6 450.0,123.9 580.0,66.9" fill="none" stroke="#2ca02c" stroke-width="2"/>
+<circle cx="60.0" cy="250.3" r="2.5" fill="#2ca02c"/>
+<circle cx="190.0" cy="209.4" r="2.5" fill="#2ca02c"/>
+<circle cx="320.0" cy="177.6" r="2.5" fill="#2ca02c"/>
+<circle cx="450.0" cy="123.9" r="2.5" fill="#2ca02c"/>
+<circle cx="580.0" cy="66.9" r="2.5" fill="#2ca02c"/>
+<rect x="70" y="83" width="10" height="10" fill="#2ca02c"/>
+<text x="85" y="92">main integrate</text>
+<polyline points="60.0,256.0 190.0,251.3 320.0,244.7 450.0,239.2 580.0,224.7" fill="none" stroke="#ff7f0e" stroke-width="2"/>
+<circle cx="60.0" cy="256.0" r="2.5" fill="#ff7f0e"/>
+<circle cx="190.0" cy="251.3" r="2.5" fill="#ff7f0e"/>
+<circle cx="320.0" cy="244.7" r="2.5" fill="#ff7f0e"/>
+<circle cx="450.0" cy="239.2" r="2.5" fill="#ff7f0e"/>
+<circle cx="580.0" cy="224.7" r="2.5" fill="#ff7f0e"/>
+<rect x="70" y="99" width="10" height="10" fill="#ff7f0e"/>
+<text x="85" y="108">main replay</text>
+</svg>
