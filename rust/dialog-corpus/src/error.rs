@@ -87,6 +87,15 @@ pub enum DialogCorpusError {
     #[error("Corrupt stored entry: {0}")]
     CorruptEntry(String),
 
+    /// A read named an alias layer, a name for another layer such as a
+    /// stack's `active:`. An alias holds no rows, and where it points is
+    /// bound when a write lands, never read as a premise: the read is
+    /// refused rather than answered empty. Names the alias.
+    #[error(
+        "A read cannot name the alias layer {0}: read its dialog.layer/alias for the layer it stands for"
+    )]
+    AliasRead(String),
+
     /// An attempt to export the database failed
     #[error("Could not export data: {0}")]
     Export(String),
