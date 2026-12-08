@@ -17,6 +17,7 @@
 //! | `(assert* [head…] …)`, `(retract* [head…] …)` | the same with every head | `assert*`, `retract*` |
 //! | `(deduce head attribute… premise…)`, `(deduce* [head…] …)` | `(deduce {:when #{premise…} :assert #{head…} …})` | `deduce`, `deduce*` |
 //! | `(concept head attribute… premise…)` | `(deduce {… :name relation})`, and the claim of a relation written in full | `concept` |
+//! | `(view head attribute… premise…)`, its markup repeating `(... X)` | `(all claim deduce view)`: the claim of `:dialog.view/rows`, a deduction folding a row `X` for each match of what X reads into a list of the view's rows, and the view reading that list, or an empty one, where the repeat stood | `repeat` |
 //! | `(view head attribute… premise…)` | the same as `concept`, the markup an `=` constraint | `view` |
 //! | `(rule fact premise…)`, `(rule (assert fact) …)`, `(rule (retract fact) …)` | `(deduce …)`, `(induce …)` | `rule` |
 //! | a send, `(:todo/create {…})`, among the heads | the fact of its invocation, `(?invocation :todo/create {…})`, and `({:relation :todo/create :payload {…}} entity/from ?invocation)` among the premises | `send` |
@@ -79,12 +80,23 @@
 //!    `it_receives_one_invocation_from_data_a_rule_and_a_handler`
 //!    (`tests/commands.rs`): the handler, the send a rule concludes and
 //!    the send as data derive one entity.
+//! 5. **A formula over syntax**, `(input syntax/repeat output)` among a
+//!    rule's premises, computes what a pattern cannot say ([`formula`]):
+//!    finding the one repeat at any depth of a markup, telling the
+//!    premises the rows read from those the rest reads by the variables
+//!    each names, and choosing what orders the rows. The rule that asks
+//!    it, `repeat` in the prelude, says what the form becomes; the
+//!    formula only takes the form apart. Pinned by
+//!    `it_expands_a_view_that_repeats_to_a_fold_of_its_rows_and_a_drawing`
+//!    (`tests/lists.rs`).
 //!
 //! Nothing of what each written form means is here: take the prelude's
 //! rule for a word away and that word expands to nothing
 //! (`it_expands_nothing_the_prelude_has_no_rule_for`, `tests/phases.rs`).
 
 use std::sync::LazyLock;
+
+pub(crate) mod formula;
 
 use crate::Error;
 use crate::pattern::{Binding, Bindings, Order, fill_in, matches_in};
@@ -129,6 +141,9 @@ pub struct Rule {
     pattern: Syntax,
     when: Vec<(String, Syntax)>,
     unless: Vec<(String, Syntax)>,
+    /// The formulas over syntax among its premises, `(input name
+    /// output)`, in the order written ([`formula`]).
+    formulas: Vec<(Syntax, String, Syntax)>,
     answer: Answer,
 }
 
@@ -190,7 +205,28 @@ impl Rule {
         };
         let mut pattern = None;
         let mut when = Vec::new();
+        let mut formulas = Vec::new();
         for premise in &core.when {
+            if let Some((input, name, output)) =
+                super::formula_parts(&premise.form).filter(|(_, name, _)| formula::is_formula(name))
+            {
+                // A record's keys are its members' names, as a template
+                // fills them and a formula gives them.
+                let output = match output {
+                    Syntax::Map(entries) if !crate::select::is_set(output) => Syntax::Map(
+                        entries
+                            .iter()
+                            .map(|(key, value)| match key.as_label() {
+                                Some(label) => (Syntax::Reference(label.into()), value.clone()),
+                                None => (key.clone(), value.clone()),
+                            })
+                            .collect(),
+                    ),
+                    other => other.clone(),
+                };
+                formulas.push((input.clone(), name.to_string(), output));
+                continue;
+            }
             if premise.form.applies() == Some("expand") {
                 match premise
                     .form
@@ -238,14 +274,22 @@ impl Rule {
             pattern,
             when,
             unless,
+            formulas,
             answer,
         }))
     }
 
     /// What the rule's pattern binds of `form`, where every test of it
-    /// holds and none of its `:unless` does.
-    fn applies(&self, form: &Syntax) -> Option<Bindings> {
-        let bindings = matches_in(form, &self.pattern, Bindings::new(), Order::Written)?;
+    /// holds and none of its `:unless` does, and what each of its
+    /// formulas over syntax binds after it ([`formula`]): a variable
+    /// only the rule names is named apart by `fresh`, as the template
+    /// names it. A formula that gives nothing leaves the rule unapplied;
+    /// one that refuses refuses the form.
+    fn applies(&self, form: &Syntax, fresh: &str) -> Result<Option<Bindings>, Error> {
+        let Some(mut bindings) = matches_in(form, &self.pattern, Bindings::new(), Order::Written)
+        else {
+            return Ok(None);
+        };
         let holds = |(kind, part): &(String, Syntax)| match part {
             Syntax::Variable(name) => match bindings.get(name) {
                 Some(Binding::One(part)) => crate::expand::is_shaped(kind, part),
@@ -253,7 +297,20 @@ impl Rule {
             },
             part => crate::expand::is_shaped(kind, part),
         };
-        (self.when.iter().all(holds) && !self.unless.iter().any(holds)).then_some(bindings)
+        if !self.when.iter().all(holds) || self.unless.iter().any(holds) {
+            return Ok(None);
+        }
+        for (input, name, output) in &self.formulas {
+            let given = fill_in(input, &bindings, fresh, Order::Written)?;
+            let Some(made) = formula::evaluate(name, &given)? else {
+                return Ok(None);
+            };
+            match matches_in(&made, output, bindings, Order::Written) {
+                Some(bound) => bindings = bound,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(bindings))
     }
 
     /// The word the rule's pattern applies, where it applies one.
@@ -623,11 +680,17 @@ impl Rules {
         }
         let tag = fresh(form);
         for (path, site) in sites {
-            let Some((rule, bindings)) = self
-                .rules
-                .iter()
-                .find_map(|rule| rule.applies(site).map(|bindings| (rule, bindings)))
-            else {
+            let mut applied = None;
+            for rule in &self.rules {
+                if let Some(bindings) = rule
+                    .applies(site, &tag)
+                    .map_err(|error| refused(site, error))?
+                {
+                    applied = Some((rule, bindings));
+                    break;
+                }
+            }
+            let Some((rule, bindings)) = applied else {
                 continue;
             };
             let made = match &rule.answer {
@@ -648,9 +711,14 @@ impl Rules {
             let made = printed(made).map_err(|error| refused(site, error))?;
             let whole = match path.as_slice() {
                 [] => made,
+                // A form of several that becomes several stands for each
+                // of them in its place: `(all …)` is never inside another.
                 [Segment::Item(at)] => {
                     let mut parts = several(form).map(<[Syntax]>::to_vec).unwrap_or_default();
-                    parts[*at] = made;
+                    let made = several(&made)
+                        .map(<[Syntax]>::to_vec)
+                        .unwrap_or_else(|| vec![made]);
+                    parts.splice(*at..=*at, made);
                     super::apply("all", parts)
                 }
                 _ => unreachable!("a site is the form or one of `(all …)`"),
@@ -754,14 +822,50 @@ impl Rules {
     /// of the agreed spelling. A core form given as it stands is read as
     /// one, after the rules that apply to a core form.
     pub fn expanded(&self, form: &Syntax) -> Result<Option<(Core, Option<Syntax>)>, Refusal> {
+        let Some(Expanded { mut cores, claims }) = self.expanded_all(form)? else {
+            return Ok(None);
+        };
+        if cores.len() > 1 {
+            return Err((
+                Path::new(),
+                Error::Refused(format!(
+                    "{form} expands to {} rules, and is expanded by `expand_all`",
+                    cores.len()
+                )),
+            ));
+        }
+        let core = cores.remove(0);
+        let claim = owned(&claims, &core).or_else(|| claims.last().cloned());
+        Ok(Some((core, claim)))
+    }
+
+    /// `form` expanded until no rule applies: each core form it stands
+    /// for, in the order the rules gave them, each member with where it
+    /// was written in `form`, and the claims declared beside them. One
+    /// form may stand for several rules: a `view` whose markup repeats a
+    /// part, `(... X)`, is the rule that folds the rows into a list and
+    /// the rule that draws the markup reading it (`prelude.clj`,
+    /// `repeat`). `None` where `form` is no form of the agreed spelling.
+    pub fn expanded_all(&self, form: &Syntax) -> Result<Option<Expanded>, Refusal> {
         if Rule::is(form) {
             return Ok(None);
         }
         let read = facts(form);
         let steps = self.steps(form)?;
         let last = steps.last().map_or(&read, |step| &step.form);
-        let (core, claim) = parts(last);
-        let Some(core) = core else {
+        let forms = several(last)
+            .map(<[Syntax]>::to_vec)
+            .unwrap_or_else(|| vec![last.clone()]);
+        let mut written = Vec::new();
+        let mut claims = Vec::new();
+        for each in forms {
+            match each.applies() {
+                Some("claim") => claims.push(each),
+                Some("deduce" | "induce") => written.push(each),
+                _ => {}
+            }
+        }
+        if written.is_empty() {
             if steps.is_empty() {
                 return Ok(None);
             }
@@ -772,18 +876,22 @@ impl Rules {
                      expands at last to `(deduce {{…}})` or `(induce {{…}})`"
                 )),
             ));
-        };
-        let Some(mut core) =
-            Core::read(&core).map_err(|(inside, error)| match steps.is_empty() {
-                true => (inside, error),
-                false => (Path::new(), error),
-            })?
-        else {
-            return Ok(None);
-        };
-        locate(&mut core, form, &read);
-        handlers(&mut core);
-        Ok(Some((core, claim)))
+        }
+        let mut cores = Vec::new();
+        for each in &written {
+            let Some(mut core) =
+                Core::read(each).map_err(|(inside, error)| match steps.is_empty() {
+                    true => (inside, error),
+                    false => (Path::new(), error),
+                })?
+            else {
+                return Ok(None);
+            };
+            locate(&mut core, form, &read);
+            handlers(&mut core);
+            cores.push(core);
+        }
+        Ok(Some(Expanded { cores, claims }))
     }
 
     /// `form` expanded until no rule applies: its core form, as
@@ -792,11 +900,56 @@ impl Rules {
         Ok(self.expanded(form)?.map(|(core, _)| core))
     }
 
+    /// `form` expanded until no rule applies: each core form it stands
+    /// for ([`expanded_all`](Self::expanded_all)); none where it is no
+    /// form of the agreed spelling.
+    pub fn expand_all(&self, form: &Syntax) -> Result<Vec<Core>, Refusal> {
+        Ok(self
+            .expanded_all(form)?
+            .map(|expanded| expanded.cores)
+            .unwrap_or_default())
+    }
+
     /// The claim `form` declares as it expands, where it declares one: a
     /// `concept` or a `view` that writes its relation in full.
     pub fn declared(&self, form: &Syntax) -> Result<Option<Syntax>, Refusal> {
         Ok(self.expanded(form)?.and_then(|(_, claim)| claim))
     }
+}
+
+/// What a form expands to: each core form it stands for, and the claims
+/// declared beside them ([`Rules::expanded_all`]).
+#[derive(Clone, Debug)]
+pub struct Expanded {
+    /// The core forms, in the order the rules gave them.
+    pub cores: Vec<Core>,
+    /// The claims declared beside them: the claim of a `concept` or a
+    /// `view` that writes its relation in full, and the claim of the
+    /// rows a repeating view folds.
+    pub claims: Vec<Syntax>,
+}
+
+/// The claim among `claims` of the relation `core` is named for, `:name
+/// :demo.grocery/item`: the claim a `concept` or a `view` written in
+/// full declares for itself.
+pub(crate) fn owned(claims: &[Syntax], core: &Core) -> Option<Syntax> {
+    let name = core.key("name").and_then(Syntax::as_label)?;
+    claims
+        .iter()
+        .find(|claim| {
+            claim
+                .operand()
+                .and_then(|operand| operand.items.get(1))
+                .and_then(|attributes| match attributes {
+                    Syntax::Map(entries) => entries
+                        .iter()
+                        .find(|(key, _)| super::member(key) == Some("the"))
+                        .and_then(|(_, the)| the.as_label()),
+                    _ => None,
+                })
+                == Some(name)
+        })
+        .cloned()
 }
 
 /// `core` with each send a value of its `:when` holds, a handler in
@@ -951,4 +1104,10 @@ pub fn declared(form: &Syntax) -> Result<Option<Syntax>, Refusal> {
 /// form ([`Rules::expand`]).
 pub fn expand(form: &Syntax) -> Result<Option<Core>, Refusal> {
     Rules::prelude().expand(form)
+}
+
+/// `form` expanded by the prelude's rules until none applies: each core
+/// form it stands for ([`Rules::expand_all`]).
+pub fn expand_all(form: &Syntax) -> Result<Vec<Core>, Refusal> {
+    Rules::prelude().expand_all(form)
 }

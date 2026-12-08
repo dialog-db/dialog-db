@@ -1256,6 +1256,38 @@ mod tests {
         );
     }
 
+    /// An untyped variable a left join binds and a coalesce reads as
+    /// its source stays set-widened: the coalesce reads absence, so it
+    /// does not narrow its source to a present value. Were it to, the
+    /// plan would demote the left join to a plain scan and the rows the
+    /// fallback is for would never reach the coalesce.
+    #[dialog_common::test]
+    fn it_keeps_an_untyped_coalesce_source_set_widened() {
+        use crate::constraint::{Coalesce, Constraint};
+        let premises = vec![
+            OptionalAttributeQuery::new(
+                Term::from(the!("person/nickname")),
+                Term::<Entity>::var("this"),
+                Term::<Any>::var("nick"),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+            .into(),
+            Premise::Assert(Proposition::Constraint(Constraint::Coalesce(
+                Coalesce::new(
+                    Term::<Any>::var("nick"),
+                    Term::<Any>::constant("anonymous".to_string()),
+                    Term::<Any>::var("display"),
+                ),
+            ))),
+        ];
+        let env = TypeEnv::infer(&premises).unwrap();
+        assert!(
+            env.get("nick").expect("nick inferred").is_optional(),
+            "the coalesce must not strip Nothing from its untyped source"
+        );
+    }
+
     /// A variable used as `Term<String>` in one premise and as
     /// `Term<u32>` in another has no consistent type: inference
     /// must report a conflict rather than silently producing one

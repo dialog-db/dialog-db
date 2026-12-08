@@ -24,6 +24,12 @@
 ; template's map, `... {?key ?value}` gives them back as keys of the map.
 ; A set is built in the order its members are written.
 ;
+; Where no shape says what a part is, a premise may be a formula over
+; syntax, `(input syntax/name output)`: `input` is filled from what the
+; rule took so far, and what the formula gives is matched by `output` as
+; a pattern is. One that gives nothing leaves the rule unapplied; one
+; that refuses refuses the form (`expand/formula.rs`).
+;
 ; Each rule applies to a whole form, and, where a form stands for
 ; several, `(all form…)`, to each of them. The first rule written here
 ; that applies is the step; a document's rules come after these.
@@ -138,6 +144,37 @@
 (deduce {:when   #{(expand (concept ?head ... _)) (:fact ?head)}
          :assert #{(refusal ?head "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`")}
          :name   :concept})
+
+; A view whose markup repeats a part, `(... X)`, is two rules: one folds
+; a row of `X` for each match of the premises it repeats over into a
+; list, in the order of the key they read it at (or of the rows, where
+; none is keyed), and one draws the markup with that list where the
+; repeat stood, reading it as a list that may be missing, so that with
+; no rows the view is drawn with an empty one. The list is a fact of an
+; entity derived from the view's relation and its subject, so two views
+; of one subject keep theirs apart. `syntax/repeat` says which premises
+; are read once per row; the view it leaves is expanded by the rules
+; below.
+(deduce {:when   #{(expand (view (?subject ?relation ?value)
+                             ... {?key ?attribute} ... ?premise))
+                   (:keyword ?relation)
+                   ({:head (?subject ?relation ?value) :body [... ?premise] :row ?row :rows ?rows}
+                    syntax/repeat
+                    {:each [... ?each] :rest [... ?rest] :markup ?markup :by ?by})}
+         :assert #{(syntax (all (claim (:dialog.view/rows any)
+                                  {:the :dialog.view/rows :cardinality :one})
+                                (deduce {:when   #{... ?each
+                                                   (?row = ?markup)
+                                                   ({:view ?relation :of ?subject} entity/from ?listed)}
+                                         :assert #{(?listed :dialog.view/rows (list ?row by: ?by))}})
+                                (view (?subject ?relation ?value)
+                                  ... {?key ?attribute}
+                                  ... ?rest
+                                  ({:view ?relation :of ?subject} entity/from ?listed)
+                                  (?listed :dialog.view/rows (option ?found))
+                                  (?none = [])
+                                  ({:source ?found :fallback ?none} coalesce ?rows))))}
+         :name   :repeat})
 
 ; A view expands as a concept does: its markup is an `=` constraint
 ; among its premises. What would set it apart, how a later view

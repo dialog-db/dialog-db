@@ -2920,6 +2920,19 @@ impl Scope {
                 cells.insert("is".into(), is);
                 Ok(json!({ "assert": "dialog/position", "where": cells }))
             }
+            // `(:coalesce source: ?found fallback: ?none is: ?rows)`: the
+            // engine's `coalesce`, `is:` the source where it has a value
+            // and the fallback where it is absent.
+            "coalesce" if result.is_none() => {
+                let mut cells = Map::new();
+                for cell in ["source", "fallback", "is"] {
+                    let term = formula
+                        .at(cell)
+                        .ok_or_else(|| missing(&format!("`{cell}:` part")))?;
+                    cells.insert(cell.into(), self.term(term, None)?);
+                }
+                Ok(json!({ "assert": "coalesce", "where": cells }))
+            }
             "value" | "==" if result.is_none() => {
                 let this = self.term(subject()?, None)?;
                 let is = self.term(formula.at("is").ok_or_else(|| missing("`is:` part"))?, None)?;

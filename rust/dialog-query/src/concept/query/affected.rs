@@ -599,12 +599,21 @@ fn reading_attribute<'r>(
     let attribute = Value::from(Relation::from(fact.the.clone()));
     premises.iter().filter_map(move |premise| {
         let slots = attribute_premise(premise)?;
-        slots
-            .the
-            .as_constant()
-            .is_none_or(|value| *value == attribute)
-            .then_some(slots.bind)
+        reads_relation(slots.the, &attribute).then_some(slots.bind)
     })
+}
+
+/// Whether a premise's attribute slot `the` reads facts of
+/// `attribute`: a constant naming it, or a variable its kind admits.
+/// A variable is refined where the premise reads a keyed collection,
+/// to the symbols under the collection's domain of its key's shape
+/// ([`The::kind`](crate::attribute::The::kind)); a fact of any other
+/// relation is none of its entries.
+fn reads_relation(the: &Term<Relation>, attribute: &Value) -> bool {
+    match the.as_constant() {
+        Some(value) => value == attribute,
+        None => the.kind().is_none_or(|kind| kind.admits(attribute)),
+    }
 }
 
 /// The concept application of a premise, and whether it is negated.
@@ -644,6 +653,13 @@ where
         if let Some(Slots { the, of, is, bind }) = attribute_premise(premise) {
             for change in changes {
                 let fact = change.fact;
+                let attribute = Value::from(Relation::from(fact.the.clone()));
+                // A fact of a relation the premise does not read binds
+                // nothing into it: a keyed collection's premise reads
+                // its domain's entries alone.
+                if !reads_relation(the, &attribute) {
+                    continue;
+                }
                 let mut matched = Match::new();
                 let mut scope = Environment::new();
                 if !bind_slot(
@@ -651,7 +667,7 @@ where
                     &mut scope,
                     the.as_constant(),
                     the.name(),
-                    Value::from(Relation::from(fact.the.clone())),
+                    attribute,
                 ) {
                     continue;
                 }
@@ -1393,6 +1409,85 @@ mod tests {
             affected_entities(&labelled, &[retagged], &[], &env, || Some(&env)).await?,
             Some(BTreeSet::from([doc])),
             "a tag change reaches the document linking to it"
+        );
+        Ok(())
+    }
+
+    /// A premise reading a keyed collection's entries reads its own
+    /// domain's facts alone. Its attribute slot is a variable, refined
+    /// to the symbols under the domain; a fact of another relation, the
+    /// title of a todo the list holds, is no entry of the list, and is
+    /// not bound into it as one (the todo taken for a list, its title for
+    /// the todo), which failed the recomputation with `Cannot assign
+    /// variable`. An entry of the domain is bound into it and reaches the
+    /// list holding it.
+    #[dialog_common::test]
+    async fn it_binds_a_change_into_a_keyed_read_only_from_its_domain() -> anyhow::Result<()> {
+        use crate::rule::DeductiveRuleDescriptor;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let list = Entity::new()?;
+        let todo = Entity::new()?;
+        branch
+            .transaction()
+            .assert(the!("test.list.item/a").of(list.clone()).is(todo.clone()))
+            .assert(
+                the!("test.todo/title")
+                    .of(todo.clone())
+                    .is("Bread".to_string()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "title": { "the": "test.list/titled", "as": "text:" } } },
+            "when": [
+                {
+                    "assert": { "the": { "domain": "test.list.item", "keyed": "dictionary" },
+                                "cardinality": "many" },
+                    "where": { "of": { "?": { "name": "this" } },
+                               "key": { "?": { "name": "key" } },
+                               "is": { "?": { "name": "todo" } } }
+                },
+                {
+                    "assert": { "the": "test.todo/title", "cardinality": "one" },
+                    "where": { "of": { "?": { "name": "todo" } },
+                               "is": { "?": { "name": "title" } } }
+                }
+            ]
+        }))?;
+        let rule = rule.compile()?;
+        let titled = rule.conclusion().clone();
+        let mut registry = RuleRegistry::new();
+        registry.register(rule)?;
+        let env = TestEnv::new(&branch, &operator, registry);
+
+        let retitled = Fact {
+            the: "test.todo/title".parse()?,
+            of: todo.clone(),
+            is: Value::String("Bread".to_string()),
+            cause: None,
+        };
+        let reached = affected_entities(&titled, &[retitled], &[], &env, || Some(&env)).await?;
+        assert!(
+            reached.as_ref().is_some_and(|heads| !heads.contains(&todo)),
+            "a title is no entry of a list, and its todo no list: {reached:?}"
+        );
+
+        let entry = Fact {
+            the: "test.list.item/a".parse()?,
+            of: list.clone(),
+            is: Value::Entity(todo.clone()),
+            cause: None,
+        };
+        assert_eq!(
+            affected_entities(&titled, &[entry], &[], &env, || Some(&env)).await?,
+            Some(BTreeSet::from([list])),
+            "an entry of the domain reaches the list holding it"
         );
         Ok(())
     }

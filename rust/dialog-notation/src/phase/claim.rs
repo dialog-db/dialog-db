@@ -778,6 +778,18 @@ impl Relations {
         Ok(claim)
     }
 
+    /// A claim an expansion declares beside its rules for a relation of
+    /// its own, read as it is written: the claim of the rows a view whose
+    /// markup repeats a part folds, `(claim (:dialog.view/rows any)
+    /// {:the :dialog.view/rows :cardinality :one})` (`prelude.clj`,
+    /// `repeat`). It names its relation in full, which a claim a document
+    /// declares may not ([`Claim::read`]); as the claim of a concept
+    /// written in full ([`Relations::concept`]), it is what a rule about
+    /// syntax gives, so it is read here and not refused.
+    pub fn own(claim: &Syntax) -> Result<Claim, Refusal> {
+        Claim::declared(claim).map(|(claim, _)| claim)
+    }
+
     /// Whether a claim of `name` has `value` for its value, of any
     /// entity: the claim a concept with no `:the` of its own derives
     /// into.

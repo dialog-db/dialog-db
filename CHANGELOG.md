@@ -32,7 +32,7 @@ Why: the read of a derived optional field widens the field's type to
 admit `Nothing`. With no type to widen, the slot was inferred to demand a
 value, so the entity's absent row was dropped.
 
-### A view shows a list: its rows are a deduction folding them by position
+### A view shows a list: a view whose markup repeats is two rules, a deduction folding its rows and the view drawing them
 
 [#992](https://github.com/dialog-db/dialog-db/pull/992).
 
@@ -42,9 +42,19 @@ are read at, and `(?list :list/size (count ?todo))` counts. A deduction
 so written is stored as the engine's fold and shown back as written. A
 view reads the folded relation and puts it in its markup, `(?view =
 [:ul ?rows])`, and `dialog-html` draws a list of elements standing as a
-child as its elements, in order. The haiku todo list shows its tasks so
-(`tests/fixtures/haiku-list.clj`), and creating, completing and
-removing a task moves the list.
+child as its elements, in order.
+
+A `view` whose markup repeats, `(... [:li …])`, is now written as one
+form and expands to two rules (the prelude's `repeat`): a deduction
+folding a row for each match of what the repeat reads into
+`:dialog.view/rows` of an entity derived from the view's relation and
+subject, ordered by the key of the first keyed read the rows make
+(`(?list :list/item {?position ?todo})`), and the view, which reads
+that list as one that may be missing, coalesces it to an empty list,
+and puts it where the repeat stood. A list with no rows is drawn with
+none. The haiku todo list shows its tasks so
+(`tests/fixtures/haiku-list.clj`), and creating, moving and removing a
+task moves the drawing.
 
 What this changes for you:
 
@@ -53,13 +63,44 @@ What this changes for you:
   `primitive::Term::Fold` has `by`, and `primitive::LIST` is new.
 - `dialog_html::markup::Markup` draws a child that is a list whose
   first item is no tag as its items; an empty list draws nothing.
-- A view whose markup repeats, `(... X)`, is still refused where it is
-  compiled; the refusal now says to write its rows as a folding
-  deduction the view reads.
+- A `view` that repeats installs two rules, and reports both
+  (`Did::Installed` for each). Retracting the view takes retracting
+  both entities. `phase::expand_all` and `phase::Expanded` give every
+  core form a form expands to; `phase::expand` refuses a form that
+  expands to more than one.
+- A rule about syntax may ask a formula over syntax among its
+  premises, `(input syntax/repeat output)`.
+- The notation spells the engine's `coalesce` constraint,
+  `({:source ?a :fallback ?b} coalesce ?c)`.
+- Refused, as not supported, where the view is expanded: two repeats
+  in one markup, or one inside another; rows sharing a variable other
+  than the view's subject with what the view reads outside the repeat;
+  and a subject only the rows read. A repeat in a rule written as a
+  core or primitive form is still refused where it is compiled.
+- `dialog-query`: a `coalesce` whose source has no type no longer
+  narrows the source to a present value. Before, a rule reading a
+  relation as optional into an untyped variable and coalescing it
+  turned the optional read into a required one, so an entity with no
+  value yielded no row and the fallback never applied; now it yields
+  the fallback.
+- `dialog-query`: a subscription keeping a rule up to date no longer
+  binds a change of one relation into the rule's keyed read of another
+  (`Cannot assign variable` while the rule's rows were recomputed); a
+  keyed read is woken only by a change of a relation in its domain.
 
 Why: a list on screen is derived data, a deduction whose head folds
 (step 6 of the stored definitions plan); nothing collects rows at
-render time.
+render time. Writing the two rules by hand made an author name a
+relation that is only the view's.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A view that repeats was refused before,
+  so no stored rule changes. One stored now is two engine rules, the
+  one folding its rows deducing `dialog.view/rows` facts, and a build
+  from before the fold leaves that rule inert as the entry below says.
+  A form that repeats nothing compiles to the rules, and the
+  identities, it did.
 
 ### A stored deduction may fold a write's value: a count, or a list ordered by position
 

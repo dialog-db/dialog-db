@@ -13,7 +13,7 @@ use crate::syntax::Syntax;
 use crate::written::Segment;
 
 use super::claim::{Claim, Relations};
-use super::expand::{Rule, Rules};
+use super::expand::{Expanded, Rule, Rules, owned};
 use super::{Refusal, ask, is_fact, node_at, resolve};
 
 /// What the phases made of a document.
@@ -163,7 +163,7 @@ fn declare_with(
     for pass in 0..2 {
         for &at in &deriving {
             let tree = &trees[at];
-            let (core, declared) = match rules.expanded(tree) {
+            let Expanded { cores, claims } = match rules.expanded_all(tree) {
                 Ok(Some(expanded)) => expanded,
                 Ok(None) => continue,
                 Err(refusal) => {
@@ -173,52 +173,85 @@ fn declare_with(
                     continue;
                 }
             };
-            let Some(name) = core.key("name").and_then(Syntax::as_label) else {
-                continue;
-            };
-            let when: Vec<_> = core
-                .when
-                .iter()
-                .filter_map(|member| resolve::premise(member, relations).ok())
-                .map(|(premise, _)| premise)
-                .collect();
-            let Some(head) = core.assert.first() else {
-                continue;
-            };
-            let members = resolve::concept_members(&head.form, &when);
-            match declared {
-                Some(claim) => match Relations::concept(&claim, &members) {
+            // A claim no rule of the form is named for is one of a
+            // relation of the expansion's own, declared as written.
+            for claim in claims.iter().filter(|claim| {
+                !cores
+                    .iter()
+                    .any(|core| owned(&claims, core).as_ref() == Some(claim))
+            }) {
+                match Relations::own(claim) {
                     Ok(claim) => relations.declare(claim),
                     Err((_, error)) if pass == 1 => {
                         refused.push((at, (vec![Segment::Item(0)], error)));
                     }
                     Err(_) => {}
-                },
-                None if pass == 1
-                    && !relations
-                        .has_concept(name, &super::claim::Type::Record(members.clone())) =>
-                {
-                    refused.push((
-                        at,
-                        (
-                            vec![Segment::Item(0)],
-                            crate::Error::Refused(format!(
-                                "{tree} derives `:{name}`, and no claim of `:{name}` with its \
-                                 record is declared: declare a claim for it, `(claim (:{name} \
-                                 {}) {{:the :domain.name/{} :cardinality :many}})`, or \
-                                 write the relation in full in its head, `:domain.name/{}`",
-                                super::claim::Type::Record(members.clone()).form(),
-                                name.rsplit('/').next().unwrap_or(name),
-                                name.rsplit('/').next().unwrap_or(name)
-                            )),
-                        ),
-                    ));
                 }
-                None => {}
+            }
+            for core in &cores {
+                let declared = owned(&claims, core);
+                declare_concept(tree, at, pass, core, declared, relations, &mut refused);
             }
         }
     }
     refused
+}
+
+/// Declare what the rule `core`, of the form `tree` at `at`, derives
+/// into: the claim it expands to, `declared`, typed by its body, or, with
+/// no `:the`, the claim of its name and signature already declared. What
+/// is refused is said of the second `pass`.
+fn declare_concept(
+    tree: &Syntax,
+    at: usize,
+    pass: usize,
+    core: &super::Core,
+    declared: Option<Syntax>,
+    relations: &mut Relations,
+    refused: &mut Vec<(usize, Refusal)>,
+) {
+    let Some(name) = core.key("name").and_then(Syntax::as_label) else {
+        return;
+    };
+    let when: Vec<_> = core
+        .when
+        .iter()
+        .filter_map(|member| resolve::premise(member, relations).ok())
+        .map(|(premise, _)| premise)
+        .collect();
+    let Some(head) = core.assert.first() else {
+        return;
+    };
+    let members = resolve::concept_members(&head.form, &when);
+    match declared {
+        Some(claim) => match Relations::concept(&claim, &members) {
+            Ok(claim) => relations.declare(claim),
+            Err((_, error)) if pass == 1 => {
+                refused.push((at, (vec![Segment::Item(0)], error)));
+            }
+            Err(_) => {}
+        },
+        None if pass == 1
+            && !relations.has_concept(name, &super::claim::Type::Record(members.clone())) =>
+        {
+            refused.push((
+                at,
+                (
+                    vec![Segment::Item(0)],
+                    crate::Error::Refused(format!(
+                        "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
+                         declared: declare a claim for it, `(claim (:{name} {}) {{:the \
+                         :domain.name/{} :cardinality :many}})`, or write the relation in full \
+                         in its head, `:domain.name/{}`",
+                        super::claim::Type::Record(members.clone()).form(),
+                        name.rsplit('/').next().unwrap_or(name),
+                        name.rsplit('/').next().unwrap_or(name)
+                    )),
+                ),
+            ));
+        }
+        None => {}
+    }
 }
 
 /// Put `trees` through the phases, declaring into `relations`, and
@@ -267,15 +300,25 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 continue;
             }
         }
-        let resolved = rules.expand(tree).and_then(|core| {
-            core.map(|core| resolve::resolve(&core, relations))
-                .transpose()
+        // A form may stand for several rules, each its primitive form,
+        // and each said to be the form's.
+        let resolved = rules.expand_all(tree).and_then(|cores| {
+            cores
+                .iter()
+                .map(|core| resolve::resolve(core, relations))
+                .collect::<Result<Vec<_>, _>>()
         });
         match resolved {
-            Ok(Some(resolved)) => {
-                phased.primitive.insert(at, vec![resolved.primitive.form()]);
+            Ok(resolved) if resolved.is_empty() => {}
+            Ok(resolved) => {
+                phased.primitive.insert(
+                    at,
+                    resolved
+                        .iter()
+                        .map(|resolved| resolved.primitive.form())
+                        .collect(),
+                );
             }
-            Ok(None) => {}
             Err(refusal) => phased.refuse(at, tree, refusal),
         }
     }

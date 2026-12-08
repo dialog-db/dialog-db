@@ -63,8 +63,9 @@ pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
             "{repeat} repeats markup once per row its premises match, in a rule: a list made of \
              every match is a second relation, deduced by a rule folding the rows by the \
              position they are read at, `(?list :list/rows (list ?row by: ?position))`, which \
-             the view reads and puts in its markup, and a view is not yet split into the two. \
-             A page, a query, repeats markup"
+             the rule drawing the markup reads and puts where the repeat stood. A `view` is \
+             split into the two as it is expanded; a rule written as a core or a primitive form \
+             writes the two. A page, a query, repeats markup"
         )));
     }
     let steps = rules(&sent(definition)?, description.as_deref())?;
@@ -493,6 +494,30 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 vec![left.clone()],
                 BTreeMap::from([(String::new(), right.clone())]),
             )),
+            // `({:source ?found :fallback ?none} coalesce ?rows)`: the
+            // engine's `coalesce`, its cells the record's members.
+            "coalesce" => {
+                let Syntax::Map(entries) = left else {
+                    return Err(Error::Refused(format!(
+                        "{tree}: coalesce takes a record, `{{:source ?a :fallback ?b}}`"
+                    )));
+                };
+                let mut terms = BTreeMap::from([("is".to_string(), right.clone())]);
+                for (key, part) in entries {
+                    match member(key) {
+                        Some(cell @ ("source" | "fallback")) => {
+                            terms.insert(cell.to_string(), part.clone());
+                        }
+                        _ => {
+                            return Err(Error::Refused(format!(
+                                "{tree}: coalesce takes `:source` and `:fallback`, and {key} is \
+                                 neither"
+                            )));
+                        }
+                    }
+                }
+                Ok(application(label("coalesce")?, Vec::new(), terms))
+            }
             other => Err(Error::Unsupported(format!(
                 "{tree}: the constraint `{other}` has no spelling in a rule of the notation yet"
             ))),

@@ -3,7 +3,9 @@
 //! stored body, read back and shown as a primitive form
 //! (`phase::engine::shown`), is the form written, compared whole: every
 //! member, and in each every cell, record, type, `... _`, layer and
-//! `:deduced`.
+//! `:deduced`. A form that stands for several rules, a view whose markup
+//! repeats a part, resolves to a primitive form for each, and each is
+//! compared once.
 //!
 //! What may differ is what the engine does not keep: the names of
 //! variables (the comparison pairs each variable written with one shown,
@@ -39,8 +41,10 @@ const GROCERY: &str = include_str!("fixtures/grocery.clj");
 /// The todo list.
 const TODO: &str = include_str!("fixtures/haiku-todo.clj");
 
-/// The haiku todo list's view of a list: a deduction folding its rows by
-/// position, the view reading them, and a removal.
+/// The haiku todo list's view of a list, whose markup repeats a row for
+/// each task: two rules of one form, the deduction folding the rows by
+/// position and the one drawing the list around them; and a removal and
+/// a move.
 const LISTED: &str = include_str!("fixtures/haiku-list.clj");
 
 /// The toggle written with its retraction.
@@ -127,24 +131,30 @@ fn round_trip(text: &str) -> Result<Vec<Result<String>>> {
     ensure!(refused.is_empty(), "{refused:?}");
     let mut found = Vec::new();
     for tree in &trees {
-        let Ok(Some(core)) = phase::expand(tree) else {
+        // A form may stand for several rules, a view that repeats a part
+        // of its markup for two: each is compared with the primitive
+        // form it was, once.
+        let Ok(cores) = phase::expand_all(tree) else {
             continue;
         };
-        let Ok(resolved) = phase::resolve(&core, &relations) else {
-            continue;
-        };
-        let definition = resolved.primitive;
-        let compiled = phase::compile(&definition).map_err(|error| anyhow!("{tree}: {error}"))?;
-        let rules: Vec<&Step> = compiled
-            .steps
-            .iter()
-            .filter(|step| matches!(step, Step::Deduce(_) | Step::Induce(_)))
-            .collect();
-        match rules.as_slice() {
-            // A form with no fact premise is data, written once.
-            [] => continue,
-            [rule] => found.push(compare(&definition, rule)),
-            more => bail!("{tree} compiles to {} rules", more.len()),
+        for core in cores {
+            let Ok(resolved) = phase::resolve(&core, &relations) else {
+                continue;
+            };
+            let definition = resolved.primitive;
+            let compiled =
+                phase::compile(&definition).map_err(|error| anyhow!("{tree}: {error}"))?;
+            let rules: Vec<&Step> = compiled
+                .steps
+                .iter()
+                .filter(|step| matches!(step, Step::Deduce(_) | Step::Induce(_)))
+                .collect();
+            match rules.as_slice() {
+                // A form with no fact premise is data, written once.
+                [] => continue,
+                [rule] => found.push(compare(&definition, rule)),
+                more => bail!("{tree} compiles to {} rules", more.len()),
+            }
         }
     }
     Ok(found)
@@ -225,6 +235,14 @@ fn same(written: &Syntax, shown: &Syntax, renaming: Renaming) -> Vec<Renaming> {
         (Syntax::Blank, Syntax::Blank) => vec![renaming],
         (Syntax::Constant(left), Syntax::Constant(right)) if left == right => vec![renaming],
         (Syntax::Reference(left), Syntax::Reference(right)) if left == right => vec![renaming],
+        // A list written with no variable in it, `[]` among them, is
+        // stored as the constant it builds and shown back as that
+        // constant, which prints as what was written.
+        (Syntax::Tuple(_), Syntax::Constant(_)) | (Syntax::Constant(_), Syntax::Tuple(_))
+            if written.to_string() == shown.to_string() =>
+        {
+            vec![renaming]
+        }
         (Syntax::Tuple(left), Syntax::Tuple(right)) => in_order(left, right, renaming),
         (Syntax::Map(left), Syntax::Map(right)) => {
             let entry =
@@ -458,7 +476,7 @@ fn it_reads_back_each_fixtures_rules_as_the_primitive_forms_they_were() -> Resul
         ("clear", CLEAR, 1),
         ("keyed", KEYED, 1),
         ("folded", FOLDED, 1),
-        ("haiku-list", &format!("{TODO}\n{LISTED}"), 6),
+        ("haiku-list", &format!("{TODO}\n{LISTED}"), 7),
         ("records", RECORDS, 2),
     ] {
         let found = round_trip(text).map_err(|error| anyhow!("{name}: {error}"))?;

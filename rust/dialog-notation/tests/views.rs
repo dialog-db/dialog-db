@@ -499,33 +499,80 @@ fn phases(text: &str) -> Result<(Syntax, Syntax)> {
     Ok((core.form(), resolved.primitive.form()))
 }
 
-/// A view whose markup repeats, `(... X)`: it expands and resolves with
-/// the repeat kept where it is written, a handler in it resolved where it
-/// stands. Repeating markup once per match is a list of the matches, a
-/// second relation deduced by a rule that folds the rows by position,
-/// which the view reads (`tests/lists.rs`); a view is not yet split into
-/// the two, so the written view and its primitive form given as text are
-/// refused alike, `Unsupported`, where they are compiled, the message
-/// saying how the list is written. A page, a query, repeats markup
-/// (`tests/pages.rs`).
+/// A view whose markup repeats, `(... X)`, is two rules (`prelude.clj`,
+/// `repeat`; the list end to end is `tests/lists.rs`): one folds a row
+/// for each match of what the repeat reads into a list, a handler in the
+/// row sent from it, its invocation derived there; the other draws the
+/// markup with the list where the repeat stood. Each resolves through the
+/// claims, the rows' to the claim the split declares. A view whose
+/// subject only the repeat reads could not be drawn with no row, and is
+/// refused, `Unsupported`, where it is expanded; a primitive form holding
+/// a repeat, which writes the two rules itself, where it is compiled. A
+/// page, a query, repeats markup (`tests/pages.rs`).
 #[dialog_common::test]
-fn it_expands_and_resolves_a_view_that_repeats_and_refuses_to_store_it() -> Result<()> {
-    let view = r#"(view (?item :grocery/listing {:html ?view})
-                   (?item :grocery/name ?name)
-                   (?view = [:ul (... [:li [:button {:onclick (:grocery/toggle {:item ?item})}]
-                                           ?name])]))"#;
-    let (expanded, resolved) = phases(view)?;
-    assert_eq!(
-        expanded,
-        core_form(
-            r#"(deduce
-                 {:when   #{(?item :grocery/name ?name)
-                            (?view = [:ul (... [:li [:button {:onclick (?invocation :grocery/toggle {:item ?item})}]
-                                                    ?name])])
-                            ({:relation :grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
-                  :assert #{(?item :grocery/listing {:html ?view})}
-                  :name   :grocery/listing})"#
+fn it_splits_a_view_that_repeats_and_refuses_one_it_cannot_split() -> Result<()> {
+    let listing = |outside: &str| {
+        format!(
+            r#"(view (?item :grocery/listing {{:html ?view}})
+                 {outside}
+                 (?item :grocery/name ?name)
+                 (?view = [:ul (... [:li [:button {{:onclick (:grocery/toggle {{:item ?item}})}}]
+                                         ?name])]))"#
         )
+    };
+    let view = listing("(?item :grocery/done _)");
+    let cores = phase::expand_all(&one(&view)).map_err(|(_, error)| error)?;
+    // Declaring the view declares the relation its rows are folded
+    // into, `:dialog.view/rows`, as the document would.
+    let relations = relations(&format!("{GROCERY}\n{MORE}\n{view}"))?;
+    let resolved = cores
+        .iter()
+        .map(|core| {
+            phase::resolve(core, &relations)
+                // Untagged: what the template names apart, `?row[0]`,
+                // does not read back as text.
+                .map(|resolved| resolved.primitive.form().to_string().replace("[0]", ""))
+                .map_err(|(_, error)| error)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        resolved,
+        [
+            core_form(
+                r#"(deduce
+                     {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                                (?row = [:li [:button {:onclick (:control claim/many
+                                                                     {:the :demo.grocery/toggle
+                                                                      :of ?invocation
+                                                                      :is {:item ?item}})}]
+                                            ?name])
+                                ({:view :grocery/listing :of ?item} entity/from ?listed)
+                                ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
+                      :assert #{(_ claim/one {:the :dialog.view/rows :of ?listed
+                                              :is (list ?row by: ?row)})}})"#
+            )
+            .to_string(),
+            core_form(
+                r#"(deduce
+                     {:when   #{(_ claim/one {:the :demo.grocery/done :of ?item :is (boolean _)})
+                                (?view = [:ul ?rows])
+                                ({:view :grocery/listing :of ?item} entity/from ?listed)
+                                (_ claim/one {:the :dialog.view/rows :of ?listed :is (option ?found)})
+                                (?none = [])
+                                ({:source ?found :fallback ?none} coalesce ?rows)}
+                      :assert #{(_ claim/many {:the :demo.grocery/listing :of ?item :is {:html ?view}})}
+                      :name   :grocery/listing})"#
+            )
+            .to_string(),
+        ]
+    );
+
+    let inside = listing("");
+    let refused = refusals(&format!("{MORE}\n{inside}"))?;
+    assert!(
+        matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
+            if message.starts_with("(... [:li") && message.contains("only inside the repeat")),
+        "{inside}: {refused:?}"
     );
     let primitive = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
@@ -536,18 +583,12 @@ fn it_expands_and_resolves_a_view_that_repeats_and_refuses_to_store_it() -> Resu
                                             ?name])])
                     ({:relation :demo.grocery/toggle :payload {:item ?item}} entity/from ?invocation)}
           :assert #{(_ claim/many {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
-    assert_eq!(
-        resolved,
-        core_form(&primitive.replace("}})}})", "}})}\n :name :grocery/listing})"))
+    let refused = refusals(&format!("{MORE}\n{primitive}"))?;
+    assert!(
+        matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
+            if message.starts_with("(... [:li") && message.contains("(list ?row by: ?position)")),
+        "{primitive}: {refused:?}"
     );
-    for text in [view, primitive] {
-        let refused = refusals(&format!("{MORE}\n{text}"))?;
-        assert!(
-            matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
-                if message.starts_with("(... [:li") && message.contains("(list ?row by: ?position)")),
-            "{text}: {refused:?}"
-        );
-    }
     Ok(())
 }
 

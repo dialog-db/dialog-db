@@ -390,7 +390,7 @@ fn repeats(premises: Vec<Syntax>, head: &Syntax) -> Result<Vec<Syntax>, Error> {
 
 /// Each `X` of a repeat `(... X)` in `markup`; a repeat inside another is
 /// a later step.
-fn repeated_in(markup: &Syntax, found: &mut Vec<Syntax>) -> Result<(), Error> {
+pub(crate) fn repeated_in(markup: &Syntax, found: &mut Vec<Syntax>) -> Result<(), Error> {
     match markup {
         Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) =>
         {
@@ -425,7 +425,7 @@ fn repeated_in(markup: &Syntax, found: &mut Vec<Syntax>) -> Result<(), Error> {
 }
 
 /// `markup` with each repeat in it taken out.
-fn without_repeats(markup: &Syntax) -> Syntax {
+pub(crate) fn without_repeats(markup: &Syntax) -> Syntax {
     match markup {
         Syntax::Application(operator, _) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
             Syntax::Blank

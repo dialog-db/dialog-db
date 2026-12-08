@@ -329,8 +329,9 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
         names,
         [
             "command", "command", "fact", "assert", "retract", "assert*", "assert*", "retract*",
-            "retract*", "deduce", "deduce*", "deduce*", "concept", "concept", "concept", "view",
-            "view", "view", "the", "rule", "rule", "rule", "send", "send", "unless", "unequal",
+            "retract*", "deduce", "deduce*", "deduce*", "concept", "concept", "concept", "repeat",
+            "view", "view", "view", "the", "rule", "rule", "rule", "send", "send", "unless",
+            "unequal",
         ]
     );
 }

@@ -24,6 +24,7 @@ use std::fmt::Display;
 use crate::EvaluationError;
 
 use crate::type_system::unifier::{Context, Type as UnifierType, UnifyError, lift};
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{
     Binding, Cardinality, Environment, Field, Parameters, Requirement, Schema, Selection, Term,
@@ -176,7 +177,17 @@ impl Coalesce {
                 description:
                     "Optional input term: value flows to `is` when Present, else `fallback` does."
                         .into(),
-                content_type: self.source.kind(),
+                // An untyped source admits any value or none: the slot
+                // reads absence, so it must not narrow the variable to
+                // a present value. Were it to, the rule's inference
+                // would strip `Nothing` from the source and the left
+                // join binding it would be demoted to a plain scan,
+                // dropping the very rows the fallback is for.
+                content_type: Some(
+                    self.source
+                        .kind()
+                        .unwrap_or_else(|| Kind::from(Primitive::ALL).optional()),
+                ),
                 requirement: Requirement::required(),
                 cardinality: Cardinality::One,
             },
