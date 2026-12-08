@@ -12,7 +12,7 @@
     "archive.get": 0,
     "archive.get.bytes": 0,
     "archive.put": 1,
-    "archive.put.bytes": 12476,
+    "archive.put.bytes": 12692,
     "span.apply_batch_reusing": 1,
     "span.buffer_records": 2,
     "span.commit": 1,
@@ -23,13 +23,13 @@
     "span.settle": 1,
     "span.write_instructions": 1
   },
-  "instructions": 9371503,
-  "instructions_outside_allocator": 6960967,
+  "instructions": 9343199,
+  "instructions_outside_allocator": 6962515,
   "allocations": {
-    "alloc.bytes": 6662008,
-    "alloc.calls": 10988,
-    "free.calls": 10423,
-    "realloc.calls": 660,
-    "realloc.from.bytes": 205978
+    "alloc.bytes": 6657091,
+    "alloc.calls": 10865,
+    "free.calls": 10307,
+    "realloc.calls": 661,
+    "realloc.from.bytes": 206320
   }
 }

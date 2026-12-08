@@ -408,6 +408,97 @@ async fn commits_after_a_pull<S: PeerSpace>(
     Ok(())
 }
 
+/// Claims of `item/size` of `count` entities sorting below [`ITEM`] and
+/// `count` sorting above it: enough that each fact ordering's region of
+/// the tree spans several leaves, so the leaf a claim of [`ITEM`] lands in
+/// holds keys of its ordering alone, whatever else the tree holds.
+fn neighbours(count: usize) -> Result<Vec<Instruction>> {
+    let mut instructions = Vec::with_capacity(2 * count);
+    for at in 0..count {
+        instructions.push(assert(
+            "item/size",
+            &format!("item:0{at:05}"),
+            &format!("size {at}"),
+        )?);
+        instructions.push(assert(
+            "item/size",
+            &format!("item:2{at:05}"),
+            &format!("size {at}"),
+        )?);
+    }
+    Ok(instructions)
+}
+
+/// A replica pulls, merges and then commits over a claim of a type this
+/// release does not know that sits in a leaf whose every other key is of
+/// its ordering: the leaf cannot be split into that ordering's columns, so
+/// it is kept whole-key. Neither the pull nor the commit fails, the claims
+/// beside it read, and the claim stays stored. The leaf's keys are fixed,
+/// so where the claim lands does not depend on the identities the test
+/// draws, as it did for [`commits_after_a_pull`], which failed in some
+/// runs only.
+async fn a_pull_into_a_leaf_of_its_ordering<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for type_byte in UNKNOWN_TYPES {
+        let repo = test_repo(session, peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        write(
+            &main,
+            session,
+            vec![assert("doc/note", ITEM, "ours")?],
+            vec![],
+        )
+        .await?;
+        let upstream = repo.branch("upstream").open().perform(session).await?;
+        write(&upstream, session, neighbours(1_000)?, vec![]).await?;
+        let entries = unknown_typed(&upstream, "item/size", type_byte)?;
+        let keys = write(
+            &upstream,
+            session,
+            vec![assert("item/size", ITEM, "large")?],
+            entries,
+        )
+        .await?;
+
+        main.pull(crate::Download::MinimalRanges)
+            .from(&upstream)
+            .perform(session)
+            .await?;
+        write(
+            &main,
+            session,
+            vec![assert("item/size", "item:000000", "small")?],
+            vec![],
+        )
+        .await?;
+        main.refresh(session).await?;
+        assert_eq!(
+            every(&main, session, "item/size", ITEM).await?,
+            vec![Value::String("large".into())],
+            "type {type_byte}: the readable claim beside it reads"
+        );
+        assert_eq!(
+            every(&main, session, "item/size", "item:000000")
+                .await?
+                .len(),
+            2,
+            "type {type_byte}: the commit after the pull lands"
+        );
+        assert_eq!(
+            every(&main, session, "doc/note", ITEM).await?,
+            vec![Value::String("ours".into())],
+            "type {type_byte}: the local claim stands"
+        );
+        assert!(
+            holds(&main, session, &keys).await?,
+            "the pulled claim stays"
+        );
+    }
+    Ok(())
+}
+
 /// The history and coverage entries of a retraction of `doc/title` of an
 /// entity that is not a URI (`r f:qq`), as `first`, standing at
 /// `branch`'s next version and covering its head's: the entries of a
@@ -585,6 +676,11 @@ on_both!(
     commits_after_a_pull,
     commits_after_pulling_a_claim_of_a_type_it_does_not_know_land,
     commits_after_pulling_a_claim_of_a_type_it_does_not_know_land_on_the_filesystem
+);
+on_both!(
+    a_pull_into_a_leaf_of_its_ordering,
+    a_pull_lands_a_claim_of_a_type_it_does_not_know_in_a_leaf_of_its_ordering,
+    a_pull_lands_a_claim_of_a_type_it_does_not_know_in_a_leaf_of_its_ordering_on_the_filesystem
 );
 on_both!(
     screened_merge,
