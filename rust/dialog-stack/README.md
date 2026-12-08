@@ -34,9 +34,11 @@ selected layer `active:`, an **alias**: a write naming `active:` lands
 where a write naming no layer does, in the layer `active:` stands for
 when the commit lands, and is read back as a row of that layer.
 `active:` holds no rows: a read naming it is refused
-(`EvaluationError::AliasRead`), and where it points is the row
-`active: dialog.layer/alias <layer>`, `memory:` until another layer is
-selected. A read with `in` left unbound reads every layer and binds
+(`EvaluationError::AliasRead`), as is a rule whose premise names it
+(`RuleError::AliasRead`, when the rule is installed). Where it points
+is the one row `active: dialog.layer/alias <layer>`, `memory:` until
+another layer is selected; whatever writes that cell, it lands holding
+one row naming a layer other than `active:`. A read with `in` left unbound reads every layer and binds
 each row's layer. A read with `in` bound reads that one layer.
 
 A stack describes itself with facts. It writes the facts of its four

@@ -269,28 +269,90 @@ impl Statement for Selection {
     }
 }
 
-/// Refuse a write in `shares` that would point [`ACTIVE`] at itself or
-/// at a layer named under it: its `dialog.layer/alias` row naming one,
-/// in [`SESSION`]. Refused with [`CommitError::InvalidPlacement`] before
-/// anything is settled, so nothing is written.
-pub(crate) fn refuse_active_alias(shares: &[(Entity, Changes)]) -> Result<(), CommitError> {
+/// Whether `own`, a stack's own layer, points [`ACTIVE`] at the
+/// primary as it should: one `dialog.layer/alias` row, naming
+/// [`MEMORY`].
+pub(crate) fn points_at_primary(own: &Ephemeral) -> bool {
+    matches!(
+        own.scan(&alias_of_active()).as_slice(),
+        [fact] if fact.is == Value::Entity(memory_layer())
+    )
+}
+
+/// Settle the `dialog.layer/alias` cell of [`ACTIVE`] in what `ticks`
+/// write into [`SESSION`], tick by tick, so that it lands holding one
+/// row naming one layer whatever wrote it: a plain write, a staged one,
+/// a rule head.
+///
+/// A write pointing [`ACTIVE`] at itself, at a layer named under it, or
+/// at a value that is no layer is refused with
+/// [`CommitError::InvalidPlacement`] before anything lands, so nothing
+/// is written. On a stack's own layer `own`, the cell is then replaced
+/// by what it comes to: the last layer a tick writes, under any
+/// cardinality, or, where the tick only retracts, what the rows `own`
+/// holds come to once retracted, [`MEMORY`] when that is not one layer.
+/// The rows it held that are not that layer are retracted, and the
+/// layer is written unless it held it, so a tick that changes nothing
+/// writes nothing. A line alone has no selection, and its cell is left
+/// as written once nothing in it is refused.
+pub(crate) fn settle_alias<'a>(
+    ticks: impl Iterator<Item = &'a mut Vec<(Entity, Changes)>>,
+    own: Option<&Ephemeral>,
+) -> Result<(), CommitError> {
     let (session, active, alias) = (session_layer(), active_layer(), alias_attr());
-    for (layer, share) in shares {
-        if *layer != session {
-            continue;
-        }
-        for (of, the, change) in share.iter() {
-            if *of != active || *the != alias {
+    let mut held: Option<Vec<Value>> = None;
+    for shares in ticks {
+        for (layer, share) in shares.iter_mut() {
+            if *layer != session {
                 continue;
             }
-            if let Change::Assert(Value::Entity(to), _) = change
-                && names_active(to)
-            {
-                return Err(CommitError::InvalidPlacement {
-                    attribute: format!("dialog.layer/alias of {ACTIVE}"),
-                    value: format!("{to}: active: stands for a layer, never for itself"),
-                });
+            let cell = share.take_cell(&alias, &active);
+            if cell.is_empty() {
+                continue;
             }
+            for change in &cell {
+                match change {
+                    Change::Assert(Value::Entity(to), _) if !names_active(to) => {}
+                    Change::Assert(to, _) => {
+                        return Err(CommitError::InvalidPlacement {
+                            attribute: format!("dialog.layer/alias of {ACTIVE}"),
+                            value: format!("{to:?}: active: stands for a layer, never for itself"),
+                        });
+                    }
+                    Change::Retract(_) => {}
+                }
+            }
+            let Some(own) = own else {
+                share.put_cell(alias.clone(), active.clone(), cell);
+                continue;
+            };
+            let held = held.get_or_insert_with(|| {
+                own.scan(&alias_of_active())
+                    .into_iter()
+                    .map(|fact| fact.is)
+                    .collect()
+            });
+            let mut rows = held.clone();
+            for change in cell {
+                match change {
+                    Change::Assert(to, _) => rows = vec![to],
+                    Change::Retract(from) => rows.retain(|row| *row != from),
+                }
+            }
+            let to = match rows.as_slice() {
+                [to] => to.clone(),
+                _ => Value::Entity(memory_layer()),
+            };
+            let mut settled: Vec<Change> = held
+                .iter()
+                .filter(|row| **row != to)
+                .map(|row| Change::Retract(row.clone()))
+                .collect();
+            if !held.contains(&to) {
+                settled.push(Change::Assert(to.clone(), Cardinality::Many));
+            }
+            share.put_cell(alias.clone(), active.clone(), settled);
+            *held = vec![to];
         }
     }
     Ok(())
@@ -522,8 +584,10 @@ impl Recorded<'_> {
     /// [`MEMORY`] (see [`alias_attr`]). Those the own layer already holds
     /// are left out, so a stack restored from a backup
     /// ([`OpenStack::restore`](crate::OpenStack::restore)) writes none of
-    /// them again, and keeps the selection the backup holds, whichever
-    /// layer it names.
+    /// them again, and keeps the selection the backup holds when it is
+    /// one row naming a layer `active:` can stand for. A cell holding no
+    /// row, more than one, or one naming `active:` itself is pointed
+    /// back at [`MEMORY`] instead.
     pub(crate) fn implied(&self) -> Changes {
         let rows: [Row; 5] = [
             (
@@ -558,12 +622,23 @@ impl Recorded<'_> {
                 implied.associate(the, of, is, Cardinality::One);
             }
         }
-        if self.own.scan(&alias_of_active()).is_empty() {
+        // The cell holds one row naming a layer, or is pointed back at
+        // the primary: a backup restored with no row, with more than
+        // one, or with one that names no layer `active:` can stand for.
+        let rows = self.own.scan(&alias_of_active());
+        let stands = matches!(
+            rows.as_slice(),
+            [fact] if matches!(&fact.is, Value::Entity(layer) if !names_active(layer))
+        );
+        if !stands {
+            for fact in rows {
+                implied.dissociate(alias_attr(), active_layer(), fact.is);
+            }
             implied.associate(
                 alias_attr(),
                 active_layer(),
                 Value::Entity(memory_layer()),
-                Cardinality::One,
+                Cardinality::Many,
             );
         }
         implied

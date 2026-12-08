@@ -205,7 +205,7 @@ use parking_lot::RwLock;
 
 use crate::placement::{
     LayerDeclaration, LayerType, Layers, Observed, Recorded, Selection, alias_name, channel_name,
-    control_layer, durable_name, memory_layer, selected, session_layer,
+    control_layer, durable_name, memory_layer, points_at_primary, selected, session_layer,
 };
 use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -694,9 +694,12 @@ impl Stack {
     /// stands for when its commit lands, except a write under `dialog.`
     /// (rules, layer declarations, revisions), which lands in the
     /// primary whatever `active:` stands for. Selecting
-    /// [`MEMORY`](crate::MEMORY) is selecting the primary, as `None` is:
-    /// the row is never removed, and names `memory:` from the moment the
-    /// stack opens until another layer is selected. A selected layer the
+    /// [`MEMORY`](crate::MEMORY) is selecting the primary, as `None` is,
+    /// and `None` writes it whenever the row is anything but one naming
+    /// `memory:`. The cell holds one row from the moment the stack opens,
+    /// whatever lands in it: a write of it under any cardinality, by a
+    /// rule head or by hand, replaces the row, and a retraction of the
+    /// row it holds points `active:` back at the primary. A selected layer the
     /// stack does not hold refuses the commit that would land a write in
     /// it with [`CommitError::UnboundLayer`]; selecting `active:` itself,
     /// or a layer named under it, is refused with
@@ -705,10 +708,10 @@ impl Stack {
     /// The selection takes effect from the dispatch after the one that
     /// writes it, once it has published.
     pub fn select(&self, layer: Option<Entity>) -> invoke::Invocation {
-        match (layer, self.selected()) {
-            (Some(layer), _) => self.assert(Selection(layer)),
-            (None, Some(_)) => self.assert(Selection(memory_layer())),
-            (None, None) => self.invocation(),
+        match layer {
+            Some(layer) => self.assert(Selection(layer)),
+            None if points_at_primary(&self.inner.own) => self.invocation(),
+            None => self.assert(Selection(memory_layer())),
         }
     }
 
@@ -2683,23 +2686,29 @@ mod tests {
     /// refused when it is read, so none can fire whatever `active:`
     /// stands for.
     #[dialog_common::test]
-    fn it_refuses_a_rule_with_no_premise() {
-        let rule: Result<InductiveRule, _> = serde_json::from_value(serde_json::json!({
-            "assert!": {
-                "with": { "echo": { "the": "doc/echo", "as": "Text", "in": "active:" } }
-            },
-            "when": []
-        }));
+    fn it_refuses_a_rule_with_no_premise() -> Result<()> {
+        let descriptor: dialog_query::rule::InductiveRuleDescriptor =
+            serde_json::from_value(serde_json::json!({
+                "assert!": {
+                    "with": { "echo": { "the": "doc/echo", "as": "Text", "in": "active:" } }
+                },
+                "when": []
+            }))?;
+        let rule = descriptor.compile();
         assert!(
-            matches!(&rule, Err(error) if error.to_string().contains("does not bind variable \"this\"")),
+            matches!(
+                &rule,
+                Err(dialog_query::TypeError::UnboundVariable { variable, .. }) if variable == "this"
+            ),
             "{:?}",
             rule.map(|_| ())
         );
+        Ok(())
     }
 
-    /// A read naming `active:` is refused with `AliasRead`, never
-    /// answered empty: `active:` holds no rows, and where it points is
-    /// read from its `dialog.layer/alias` row.
+    /// A read naming `active:`, or a layer under it, is refused with
+    /// `AliasRead`, never answered empty: `active:` holds no rows, and
+    /// where it points is read from its `dialog.layer/alias` row.
     #[dialog_common::test]
     async fn it_refuses_a_read_naming_active() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
@@ -2714,20 +2723,433 @@ mod tests {
             .perform(&operator)
             .await?;
         stack.select(Some(state.clone())).perform(&operator).await?;
-        let read: Result<Vec<dialog_query::Claim>, EvaluationError> = stack
-            .query()
-            .select(
-                selected_query().with_layer(Term::Constant(dialog_corpus::Value::Entity(
-                    crate::active_layer(),
-                ))),
-            )
+        for name in ["active:", "active:x"] {
+            let read: Result<Vec<dialog_query::Claim>, EvaluationError> = stack
+                .query()
+                .select(
+                    selected_query()
+                        .with_layer(Term::Constant(dialog_corpus::Value::Entity(name.parse()?))),
+                )
+                .perform(&operator)
+                .try_vec()
+                .await;
+            assert!(
+                matches!(&read, Err(EvaluationError::AliasRead { layer }) if layer == name),
+                "{name}: {read:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The rule `doc/title(x) = t ⊢ good/echo(x) = t`, which reads no
+    /// alias.
+    fn good_echo() -> Result<InductiveRule> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "echo": { "the": "good/echo", "as": "Text" } } },
+            "when": [{
+                "assert": { "with": { "t": { "the": "doc/title", "as": "Text" } } },
+                "where": { "this": { "?": { "name": "this" } }, "t": { "?": { "name": "echo" } } }
+            }]
+        }))?)
+    }
+
+    /// Rules whose premises read `active:` (or a layer under it) in
+    /// every place a premise can name a layer, by what they show.
+    fn alias_readers() -> Result<Vec<(&'static str, Statements)>> {
+        let title = |layer: &str| {
+            serde_json::json!({
+                "assert": { "with": { "t": { "the": "doc/title", "as": "Text", "in": layer } } },
+                "where": { "this": { "?": { "name": "this" } }, "t": { "?": { "name": "echo" } } }
+            })
+        };
+        let head = serde_json::json!({ "with": { "echo": { "the": "bad/echo", "as": "Text" } } });
+        let inductive = |rule: serde_json::Value| -> Result<Statements> {
+            let rule: InductiveRule = serde_json::from_value(rule)?;
+            Ok(Statements::Inductive(rule))
+        };
+        Ok(vec![
+            (
+                "a premise beside a command",
+                inductive(serde_json::json!({
+                    "assert!": head,
+                    "when": [
+                        {
+                            "assert": { "with": { "doc": { "the": "cmd.mark/doc", "as": "Entity" } } },
+                            "where": { "doc": { "?": { "name": "this" } } }
+                        },
+                        title("active:")
+                    ]
+                }))?,
+            ),
+            (
+                "a layer under active:",
+                inductive(serde_json::json!({ "assert!": head, "when": [title("active:x")] }))?,
+            ),
+            (
+                "a negated premise",
+                inductive(serde_json::json!({
+                    "assert!": head,
+                    "when": [title(crate::MEMORY)],
+                    "unless": [{
+                        "assert": {
+                            "with": { "u": { "the": "doc/hidden", "as": "Text", "in": "active:" } }
+                        },
+                        "where": { "this": { "?": { "name": "this" } } }
+                    }]
+                }))?,
+            ),
+            (
+                "an optional field",
+                inductive(serde_json::json!({
+                    "assert!": { "with": {
+                        "echo": { "the": "bad/echo", "as": "Text" },
+                        "other": { "the": "bad/other", "as": "Text", "optional": true }
+                    } },
+                    "when": [{
+                        "assert": { "with": {
+                            "t": { "the": "doc/title", "as": "Text" },
+                            "o": { "the": "doc/other", "as": "Text", "optional": true, "in": "active:" }
+                        } },
+                        "where": {
+                            "this": { "?": { "name": "this" } },
+                            "t": { "?": { "name": "echo" } },
+                            "o": { "?": { "name": "other" } }
+                        }
+                    }]
+                }))?,
+            ),
+            (
+                "a field of a concept premise",
+                inductive(serde_json::json!({
+                    "assert!": head,
+                    "when": [{
+                        "assert": { "with": {
+                            "t": { "the": "doc/title", "as": "Text" },
+                            "u": { "the": "doc/subtitle", "as": "Text", "in": "active:" }
+                        } },
+                        "where": {
+                            "this": { "?": { "name": "this" } },
+                            "t": { "?": { "name": "echo" } },
+                            "u": { "?": { "name": "subtitle" } }
+                        }
+                    }]
+                }))?,
+            ),
+            (
+                "a deductive rule",
+                Statements::Deductive(
+                    serde_json::from_value::<dialog_query::rule::DeductiveRuleDescriptor>(
+                        serde_json::json!({ "deduce": head, "when": [title("active:")] }),
+                    )?
+                    .compile()?,
+                ),
+            ),
+        ])
+    }
+
+    /// A rule of either kind, to install beside another.
+    enum Statements {
+        Inductive(InductiveRule),
+        Deductive(dialog_query::DeductiveRule),
+    }
+
+    /// A rule whose premise reads `active:` is refused when it is
+    /// installed, with `InvalidRule` carrying `RuleError::AliasRead`,
+    /// wherever the premise names it: beside a command, under
+    /// `active:`, negated, as an optional field, as a field of a
+    /// concept premise, in a deductive rule. The commit installing it
+    /// writes nothing: the rule installed beside it in the same commit
+    /// is not installed either, and a later write of the attribute the
+    /// refused rule reads commits, and fires neither.
+    #[dialog_common::test]
+    async fn it_refuses_to_install_a_rule_reading_active() -> Result<()> {
+        for (shape, bad) in alias_readers()? {
+            let (operator, peer) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &peer).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let before = branch.revision();
+            let install = branch.transaction().assert(good_echo()?);
+            let install = match bad {
+                Statements::Inductive(rule) => install.assert(rule),
+                Statements::Deductive(rule) => install.assert(rule),
+            };
+            let refused = install.commit().publish().perform(&operator).await;
+            assert!(
+                matches!(
+                    &refused,
+                    Err(CommitError::InvalidRule {
+                        reason: crate::RuleError::AliasRead { .. },
+                        ..
+                    })
+                ),
+                "{shape}: {:?}",
+                refused.err()
+            );
+            branch.refresh(&operator).await?;
+            assert_eq!(branch.revision(), before, "{shape}: nothing committed");
+
+            let stack = branch.stack().perform(&operator).await?;
+            let doc: Entity = "doc:1".parse()?;
+            stack
+                .assert(
+                    dialog_query::the!("doc/title")
+                        .of(doc.clone())
+                        .is("Notes".to_string()),
+                )
+                .perform(&operator)
+                .await?;
+            branch.refresh(&operator).await?;
+            for echo in ["good/echo", "bad/echo"] {
+                assert!(
+                    committed::<String>(&branch, &operator, echo, &doc)
+                        .await?
+                        .is_empty(),
+                    "{shape}: {echo} was not installed"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A premise whose layer is a variable binds it to the layer each
+    /// row lies in, and no row lies in `active:`: a write naming
+    /// `active:` is read back in the layer it landed in, the selected
+    /// one or the primary.
+    #[dialog_common::test]
+    async fn it_binds_no_variable_layer_to_active() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let seen: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": { "at": { "the": "log/at", "as": "Entity", "in": "session:state" } }
+            },
+            "when": [{
+                "assert": {
+                    "with": {
+                        "t": { "the": "doc/title", "as": "Text", "in": { "?": { "name": "at" } } }
+                    }
+                },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "t": { "?": { "name": "title" } },
+                    "at": { "?": { "name": "at" } }
+                }
+            }]
+        }))?;
+        branch
+            .transaction()
+            .assert(seen)
+            .commit()
+            .publish()
             .perform(&operator)
-            .try_vec()
-            .await;
-        assert!(
-            matches!(&read, Err(EvaluationError::AliasRead { layer }) if layer == crate::ACTIVE),
-            "{read:?}"
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        let title = |doc: &Entity| {
+            dialog_query::the!("doc/title")
+                .of(doc.clone())
+                .is("Notes".to_string())
+                .at(crate::active_layer())
+        };
+        let (first, second): (Entity, Entity) = ("doc:1".parse()?, "doc:2".parse()?);
+        stack.assert(title(&first)).perform(&operator).await?;
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        stack.assert(title(&second)).perform(&operator).await?;
+        let entity = |layer: &Entity| format!("{:?}", dialog_corpus::Value::Entity(layer.clone()));
+        assert_eq!(
+            held(&memory, "log/at", &first)?,
+            vec![entity(&memory_layer())]
         );
+        assert_eq!(held(&memory, "log/at", &second)?, vec![entity(&state)]);
+        Ok(())
+    }
+
+    /// `doc:1 review/target <layer>` makes a rule point `active:` at
+    /// `<layer>`: a head writing `dialog.layer/alias` of the entity
+    /// whose `dialog.layer/type` is `alias:`, into `session:`.
+    fn point_active() -> Result<InductiveRule> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "alias": {
+                        "the": "dialog.layer/alias", "as": "Entity", "pick": "last",
+                        "in": "session:"
+                    }
+                }
+            },
+            "when": [
+                {
+                    "assert": {
+                        "with": {
+                            "kind": { "the": "dialog.layer/type", "as": "Entity", "in": "session:" }
+                        }
+                    },
+                    "where": { "this": { "?": { "name": "this" } }, "kind": "alias:" }
+                },
+                {
+                    "assert": { "with": { "target": { "the": "review/target", "as": "Entity" } } },
+                    "where": {
+                        "this": { "?": { "name": "doc" } },
+                        "target": { "?": { "name": "alias" } }
+                    }
+                }
+            ]
+        }))?)
+    }
+
+    /// A rule may point `active:` at a layer deliberately, and the
+    /// selection follows from the next dispatch; a rule that would
+    /// point it at `active:` or a layer under it is refused with
+    /// `InvalidPlacement` as a plain write is, and the commit that
+    /// fired it writes nothing.
+    #[dialog_common::test]
+    async fn it_refuses_a_rule_pointing_active_at_itself() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        branch
+            .transaction()
+            .assert(point_active()?)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let own = ephemeral(&stack, &session_layer())
+            .expect("its own layer")
+            .clone();
+        let alias = || held(&own, "dialog.layer/alias", &crate::active_layer());
+        let entity =
+            |layer: &Entity| vec![format!("{:?}", dialog_corpus::Value::Entity(layer.clone()))];
+        let target = |doc: &str, layer: &Entity| -> Result<_> {
+            Ok(dialog_query::the!("review/target")
+                .of(doc.parse::<Entity>()?)
+                .is(layer.clone()))
+        };
+
+        for (doc, name) in [("doc:1", "active:"), ("doc:2", "active:x")] {
+            let before = branch.revision();
+            let sequence = own.revision().sequence;
+            let refused = stack
+                .assert(target(doc, &name.parse()?)?)
+                .perform(&operator)
+                .await;
+            assert!(
+                matches!(&refused, Err(CommitError::InvalidPlacement { .. })),
+                "{name}: {:?}",
+                refused.err()
+            );
+            branch.refresh(&operator).await?;
+            assert_eq!(branch.revision(), before, "{name}: nothing committed");
+            assert_eq!(own.revision().sequence, sequence, "{name}: nothing landed");
+            assert_eq!(alias()?, entity(&memory_layer()), "{name}");
+        }
+        stack
+            .assert(primary_flag(&"doc:3".parse()?, true))
+            .perform(&operator)
+            .await?;
+
+        stack
+            .assert(target("doc:4", &state)?)
+            .perform(&operator)
+            .await?;
+        assert_eq!(alias()?, entity(&state), "a rule selects deliberately");
+        assert_eq!(stack.selected(), Some(state.clone()));
+        Ok(())
+    }
+
+    /// `active: dialog.layer/alias <layer>` written into `session:`
+    /// with cardinality `cardinality`.
+    fn alias_row(layer: &Entity, cardinality: Cardinality) -> impl Statement + use<> {
+        AttributeStatement {
+            the: QueryRelation::from(crate::alias_attr()),
+            of: crate::active_layer(),
+            is: dialog_corpus::Value::Entity(layer.clone()),
+            cause: None,
+            cardinality: Some(cardinality),
+        }
+        .at(session_layer())
+    }
+
+    /// The alias cell of `active:` holds exactly one row whatever lands
+    /// in it: a write of it with cardinality many replaces the row as
+    /// one does, a retraction of the row it holds points `active:` back
+    /// at the primary, and `select(None)` restores the primary whenever
+    /// the cell holds anything else, even rows written into the stack's
+    /// own layer directly. A stack opened from a backup whose cell does
+    /// not hold one layer points `active:` at the primary.
+    #[dialog_common::test]
+    async fn it_keeps_one_alias_row_whatever_lands() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let own = ephemeral(&stack, &session_layer())
+            .expect("its own layer")
+            .clone();
+        let alias = || held(&own, "dialog.layer/alias", &crate::active_layer());
+        let entity =
+            |layer: &Entity| vec![format!("{:?}", dialog_corpus::Value::Entity(layer.clone()))];
+
+        stack
+            .assert(alias_row(&state, Cardinality::Many))
+            .perform(&operator)
+            .await?;
+        assert_eq!(alias()?, entity(&state), "a write of many replaces the row");
+        assert_eq!(stack.selected(), Some(state.clone()));
+
+        stack
+            .assert(Changes::new())
+            .retract(alias_row(&state, Cardinality::One))
+            .perform(&operator)
+            .await?;
+        assert_eq!(
+            alias()?,
+            entity(&memory_layer()),
+            "retracting the row points active: at the primary"
+        );
+        stack
+            .assert(Changes::new())
+            .retract(alias_row(&memory_layer(), Cardinality::One))
+            .perform(&operator)
+            .await?;
+        assert_eq!(alias()?, entity(&memory_layer()), "and keeps it there");
+
+        // Rows written into the stack's own layer directly, past every
+        // commit: two of them.
+        own.assert(AttributeStatement {
+            the: QueryRelation::from(crate::alias_attr()),
+            of: crate::active_layer(),
+            is: dialog_corpus::Value::Entity(state.clone()),
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        })?;
+        assert_eq!(alias()?.len(), 2, "two rows, written directly");
+        let restored = branch
+            .stack()
+            .restore(stack.backup())
+            .perform(&operator)
+            .await?;
+        let restored_own = ephemeral(&restored, &session_layer()).expect("its own layer");
+        assert_eq!(
+            held(restored_own, "dialog.layer/alias", &crate::active_layer())?,
+            entity(&memory_layer()),
+            "a restored stack holds one row"
+        );
+
+        stack.select(None).perform(&operator).await?;
+        assert_eq!(
+            alias()?,
+            entity(&memory_layer()),
+            "select(None) restores one row"
+        );
+        assert_eq!(stack.selected(), None);
         Ok(())
     }
 

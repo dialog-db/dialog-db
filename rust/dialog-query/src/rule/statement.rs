@@ -96,7 +96,7 @@ pub fn invalid_attr() -> CorpusRelation {
 
 /// The `dialog.rule/error` attribute: a rule a branch holds and does not
 /// evaluate, valued with the diagnostic, its kind first (`older`,
-/// `newer`, `forged`, `undecodable`, `ill-typed`, `cycle`). It answers
+/// `newer`, `forged`, `undecodable`, `ill-typed`, `cycle`, `alias-read`). It answers
 /// every rule `dialog.rule/invalid` and `dialog.rule/quarantined` answer,
 /// as one kind of thing: a rule that did not compile here. Never stored:
 /// a branch answers it from the rules its layers hold.

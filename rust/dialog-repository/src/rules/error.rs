@@ -19,8 +19,11 @@ use std::sync::LazyLock;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
-use dialog_query::{DeductiveRule, InductiveRule};
+use dialog_query::{
+    ConceptDescriptor, DeductiveRule, InductiveRule, Negation, Premise, Proposition, Term,
+};
 
+use crate::placement::names_active;
 use crate::rules::source_attr;
 use crate::{CommitError, RuleCache, Staged};
 
@@ -61,6 +64,14 @@ pub enum RuleError {
         /// The concepts of the cycle it closed, sorted.
         cycle: Vec<Entity>,
     },
+    /// A premise reads the alias layer `active:`, or a layer named under
+    /// it. A read names the layer its rows lie in, and none lies in an
+    /// alias: a rule reading one would match what the selection points
+    /// at, and nothing would fire it again when the selection moves.
+    AliasRead {
+        /// The layer the premise names.
+        layer: Entity,
+    },
 }
 
 impl RuleError {
@@ -73,6 +84,7 @@ impl RuleError {
             RuleError::Undecodable { .. } => "undecodable",
             RuleError::IllTyped { .. } => "ill-typed",
             RuleError::Cycle { .. } => "cycle",
+            RuleError::AliasRead { .. } => "alias-read",
         }
     }
 
@@ -131,6 +143,10 @@ impl Display for RuleError {
                 }
                 f.write_str(" with an absence test, so the rule is set aside")
             }
+            RuleError::AliasRead { layer } => write!(
+                f,
+                "a premise reads {layer}, an alias a read cannot name: it names a layer rows lie in"
+            ),
         }
     }
 }
@@ -159,11 +175,17 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         return Err(RuleError::Newer { format });
     }
     let deductive = match hydrate_deductive(stamp) {
-        Ok(rule) if rule.stored_as(entity) => return Ok(Hydrated::Deductive(rule)),
+        Ok(rule) if rule.stored_as(entity) => {
+            return refuse_alias_read(rule.analysis().premises())
+                .map(|_| Hydrated::Deductive(rule));
+        }
         other => other,
     };
     let inductive = match InductiveRule::read_stamped(stamp) {
-        Ok(rule) if rule.stored_as(entity) => return Ok(Hydrated::Inductive(rule)),
+        Ok(rule) if rule.stored_as(entity) => {
+            return refuse_alias_read(rule.analysis().premises())
+                .map(|_| Hydrated::Inductive(rule));
+        }
         other => other,
     };
     if let Some(format) = format.filter(|format| *format < TERMS_FORMAT) {
@@ -176,6 +198,45 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         }
         (Err(BodyError::Undecodable(reason)), Err(_)) => Err(RuleError::Undecodable { reason }),
     }
+}
+
+/// Refuse premises of which one reads the alias layer `active:` or a
+/// layer under it: as a positive or a negated premise, as an attribute
+/// or an optional one, or as a field of a concept premise or of a
+/// concept a field conforms to. A layer that is a variable binds to the
+/// layer a row lies in, which is never an alias, and is not refused.
+fn refuse_alias_read<'a>(premises: impl Iterator<Item = &'a Premise>) -> Result<(), RuleError> {
+    fn named(layer: Option<&Term<Entity>>) -> Result<(), RuleError> {
+        match layer {
+            Some(Term::Constant(Value::Entity(layer))) if names_active(layer) => {
+                Err(RuleError::AliasRead {
+                    layer: layer.clone(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+    fn concept(descriptor: &ConceptDescriptor) -> Result<(), RuleError> {
+        for (_, field) in descriptor.with().iter() {
+            named(field.descriptor().layer())?;
+            if let Some(conforms) = field.conforms() {
+                concept(conforms)?;
+            }
+        }
+        Ok(())
+    }
+    for premise in premises {
+        let proposition = match premise {
+            Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => proposition,
+        };
+        match proposition {
+            Proposition::Attribute(query) => named(Some(query.layer()))?,
+            Proposition::OptionalAttribute(query) => named(Some(query.query().layer()))?,
+            Proposition::Concept(query) => concept(&query.predicate)?,
+            Proposition::Formula(_) | Proposition::Constraint(_) | Proposition::Resolver(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a commit writing a rule body that is no rule here: every

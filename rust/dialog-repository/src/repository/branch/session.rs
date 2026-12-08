@@ -44,7 +44,7 @@ use tokio::sync::OnceCell;
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
-use crate::placement::{active_layer, memory_layer, selected, session_layer};
+use crate::placement::{active_layer, memory_layer, names_active, selected, session_layer};
 use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::select::line_manifest;
@@ -1536,9 +1536,9 @@ impl<'a> QueryEnv<'a> {
             self.record_demand(&input, &manifest);
             let wanted = input.layer().cloned();
             // `active:` names the layer a write lands in, bound when the
-            // write lands; it holds no rows, and a read naming it is
-            // refused rather than answered empty.
-            if let Some(alias) = wanted.as_ref().filter(|layer| **layer == active_layer()) {
+            // write lands; it holds no rows, and a read naming it, or a
+            // layer under it, is refused rather than answered empty.
+            if let Some(alias) = wanted.as_ref().filter(|layer| names_active(layer)) {
                 return Err(DialogCorpusError::AliasRead(alias.to_string()));
             }
             let named = A::NAMED || wanted.is_some();

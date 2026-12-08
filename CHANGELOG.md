@@ -42,12 +42,28 @@ What this changes for you:
   write under `dialog.` naming `active:` lands in the primary, as one
   naming no layer does. A selected layer the stack does not hold
   refuses the commit with `CommitError::UnboundLayer`, as before.
-- A read naming `active:` (`in: "active:"`) is refused with the new
-  `EvaluationError::AliasRead` (`DialogCorpusError::AliasRead` at the
-  store), never answered empty.
-- `Stack::select(Some(active:))`, or a layer named under `active:`, is
-  refused with `CommitError::InvalidPlacement`, and nothing is
-  written. A layer declared `active:` or under it, or declared
+- A query reading `active:` or a layer under it (`in: "active:"`) is
+  refused with the new `EvaluationError::AliasRead`
+  (`DialogCorpusError::AliasRead` at the store), never answered empty.
+- A rule with a premise reading `active:` or a layer under it, positive
+  or negated, as an optional field or a field of a concept premise, is
+  refused when it is installed, with `CommitError::InvalidRule` carrying
+  the new `RuleError::AliasRead` (code `alias-read`). The commit writes
+  nothing, the other rules it installs included. Such a rule written
+  elsewhere is inert here and answered under `dialog.rule/error`. A
+  premise whose layer is a variable never binds it to `active:`, which
+  holds no rows.
+- The `dialog.layer/alias` cell of `active:` holds one row whatever
+  writes it: a write under cardinality many replaces the row as one
+  under one does, a retraction of the row points `active:` back at
+  `memory:`, and `Stack::select(None)` rewrites the cell whenever it is
+  anything but one row naming `memory:`. A stack restored from a backup
+  whose cell is not one row naming a layer stands `active:` at
+  `memory:`.
+- Pointing `active:` at itself, at a layer named under it, or at a
+  value that is no layer is refused with `CommitError::InvalidPlacement`
+  whatever writes it, `Stack::select(Some(active:))`, a plain write or a
+  rule head, and nothing is written. A layer declared `active:` or under it, or declared
   `LayerType::Alias`, fails the stack's open with
   `CommitError::InvalidPlacement`, as does a channel created under
   `active:`.
@@ -77,6 +93,11 @@ alias row is a fact anyone can read on purpose.
   `active:` at the primary until `select` is run again. A backup taken
   by this release holds the alias rows; an earlier release restoring
   it reads no selection from them.
+- A rule an earlier release stored with a premise reading `active:`
+  read an empty layer there. This release does not evaluate it and
+  answers it under `dialog.rule/error` as `alias-read`; nothing is
+  rewritten. Retract it, or install it again reading the layer it
+  meant.
 
 ### `dialog-peer-iroh` builds on iroh 1.6.0
 
@@ -107,7 +128,6 @@ see [iroh's release notes](https://github.com/n0-computer/iroh/releases).
   reads the `%5E` form, but passes over a claim of an entity such as
   `file://host/C:/x`, whose host it drops. `did:key:` entities, labels and other URIs with
   no `/` path are not affected.
-
 
 ### A leaf holding a key that does not parse is stored with its keys whole
 

@@ -28,7 +28,7 @@ use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
     Observed, Pointer, Recorded, active_layer, control_layer, follows_selection, memory_layer,
-    refuse_active_alias, selected, session_layer, take_dispatched,
+    selected, session_layer, settle_alias, take_dispatched,
 };
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
@@ -1244,7 +1244,6 @@ where
     // before anything is settled: the primary never settles a cell that
     // will not land in it. The selected layer is routed as any named
     // one, so one the stack does not hold refuses the commit.
-    refuse_active_alias(&shares)?;
     let selection = stack.as_ref().and_then(|stack| selected(&stack.own));
     if let Some(layer) = &selection {
         let moved = changes.take_cells(follows_selection);
@@ -1296,7 +1295,9 @@ where
             }
         })
         .collect();
-    let (shares, primary) = route_shares(shares, &held)?;
+    let (mut shares, primary) = route_shares(shares, &held)?;
+    let own = stack.as_ref().map(|stack| &stack.own);
+    settle_alias(once(&mut shares), own)?;
     changes.apply(primary);
     // The link's commands and its writes into channels, before the rows
     // the channels' outside ends sent and the stack's revision rows join
@@ -1369,6 +1370,10 @@ where
             ticks.push(derived);
         }
     }
+    // What the rules wrote into the alias cell of `active:` lands as a
+    // plain write does: settled to one row, tick after tick, and refused
+    // when it would point `active:` at itself.
+    settle_alias(ticks.iter_mut(), own)?;
     let durables = match &stack {
         Some(stack) => {
             Box::pin(mint_durables(
