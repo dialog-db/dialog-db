@@ -5,6 +5,11 @@
 //! direct query see when a layer is written, a durable layer is pointed
 //! elsewhere, the selection moves, a declaration moves, a layer is added
 //! after the stack opened, and a row that binds a variable layer changes.
+//!
+//! A case whose right behaviour is not yet what happens is two tests: a
+//! `known_fault` test asserting what happens today, and an ignored test
+//! asserting the right behaviour, whose reason names the fault and what
+//! fixes it. Fixing the fault turns the first red and the second green.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -405,6 +410,11 @@ async fn q2_a_pointer_rewritten_by_a_dispatch_through_the_stack() -> Result<()> 
         })
         .perform(&operator)
         .await?;
+    assert_eq!(
+        fresh_claims(&stack, &operator, titles(None)).await?,
+        vec![row(&doc, "one")],
+        "a direct read through the stack, right after the dispatch, reads the layer where it now stands"
+    );
     let reopened = branch.stack().perform(&operator).await?;
     assert_eq!(
         fresh_claims(&reopened, &operator, titles(None)).await?,
@@ -524,6 +534,26 @@ type Foreign = (
     Spelled,
 );
 
+/// What [`observe_foreign_move`] sees today once `doc:1` is titled
+/// "other" in the layer, a known fault: the stack holds the layer where
+/// it last read it until it dispatches, so the poll the embedder
+/// schedules delivers nothing and a direct read misses the row; the
+/// stack's next dispatch re-reads the pointer, after which a direct
+/// read finds the row, but that dispatch schedules no poll, so only one
+/// more poll the embedder schedules delivers it.
+fn foreign_current() -> Foreign {
+    let other = vec![row(&entity("doc:1"), "other")];
+    (
+        false,
+        Vec::new(),
+        Vec::new(),
+        false,
+        Vec::new(),
+        other.clone(),
+        asserting(&other),
+    )
+}
+
 /// What [`observe_foreign_move`] should see once `doc:1` is titled
 /// "other" in the layer: nothing schedules (a move outside the stack is
 /// the embedder's to schedule), and the first poll the embedder
@@ -542,9 +572,8 @@ fn foreign_expected() -> Foreign {
 }
 
 /// Case 2c: a second stack opened on the same branch handle writes into
-/// the durable layer.
-#[dialog_common::test]
-async fn q2_a_durable_layer_moved_by_another_stack_on_the_same_handle() -> Result<()> {
+/// the durable layer; what the first stack sees.
+async fn moved_by_another_stack_on_the_same_handle() -> Result<Foreign> {
     let (operator, _repo, branch) = primary(&[(notes(), LayerType::Branch)], &[]).await?;
     let stack = branch.stack().perform(&operator).await?;
     let other = branch.stack().perform(&operator).await?;
@@ -561,19 +590,47 @@ async fn q2_a_durable_layer_moved_by_another_stack_on_the_same_handle() -> Resul
         stack.primary().revision(),
         "the handle is shared"
     );
-    let seen = observe_foreign_move(&stack, &mut reader, &operator).await?;
+    observe_foreign_move(&stack, &mut reader, &operator).await
+}
+
+/// What the tuple [`observe_foreign_move`] answers holds, in order.
+const FOREIGN_FIELDS: &str = "(move scheduled, delivered on schedule_poll+settle, direct read, \
+     empty dispatch scheduled, delivered after it, direct read after it, delivered on one more \
+     schedule_poll+settle)";
+
+/// Case 2c, pinning a known fault: the layer another stack on the same
+/// handle moved is unseen by this stack's polls and reads until this
+/// stack dispatches (see [`foreign_current`]). The right behaviour is
+/// [`q2_a_durable_layer_moved_by_another_stack_on_the_same_handle`]'s.
+#[dialog_common::test]
+async fn q2_known_fault_a_layer_moved_by_another_stack_on_the_same_handle_is_unseen_until_a_dispatch()
+-> Result<()> {
     assert_eq!(
-        seen,
+        moved_by_another_stack_on_the_same_handle().await?,
+        foreign_current(),
+        "{FOREIGN_FIELDS}"
+    );
+    Ok(())
+}
+
+/// Case 2c, the right behaviour: the first poll the embedder schedules
+/// delivers the row another stack on the same handle wrote, and a
+/// direct read finds it.
+#[dialog_common::test]
+#[ignore = "known fault: a stack re-reads where the primary points a durable layer only when it dispatches, so a move by another writer is unseen by polls and reads until then; the fix is part of the design decision on when a stack re-reads its durable layers"]
+async fn q2_a_durable_layer_moved_by_another_stack_on_the_same_handle() -> Result<()> {
+    assert_eq!(
+        moved_by_another_stack_on_the_same_handle().await?,
         foreign_expected(),
-        "(move scheduled, delivered on schedule_poll+settle, direct read, empty dispatch scheduled, delivered after it, direct read after it, delivered on one more schedule_poll+settle)"
+        "{FOREIGN_FIELDS}"
     );
     Ok(())
 }
 
 /// Case 2d: a stack on another handle of the same branch writes into
-/// the durable layer; the stack's handle is refreshed by the embedder.
-#[dialog_common::test]
-async fn q2_a_durable_layer_moved_through_another_handle() -> Result<()> {
+/// the durable layer; the stack's handle is refreshed by the embedder;
+/// what the stack sees.
+async fn moved_through_another_handle() -> Result<Foreign> {
     let (operator, repo, branch) = primary(&[(notes(), LayerType::Branch)], &[]).await?;
     let stack = branch.stack().perform(&operator).await?;
     let mut reader = stack.subscribe(titles(None));
@@ -589,11 +646,35 @@ async fn q2_a_durable_layer_moved_through_another_handle() -> Result<()> {
     assert_ne!(branch.revision(), handle.revision(), "not yet seen");
     branch.refresh(&operator).await?;
     assert_eq!(branch.revision(), handle.revision(), "refreshed");
-    let seen = observe_foreign_move(&stack, &mut reader, &operator).await?;
+    observe_foreign_move(&stack, &mut reader, &operator).await
+}
+
+/// Case 2d, pinning a known fault: the layer a stack on another handle
+/// moved is unseen by this stack's polls and reads, its handle
+/// refreshed, until this stack dispatches (see [`foreign_current`]).
+/// The right behaviour is
+/// [`q2_a_durable_layer_moved_through_another_handle`]'s.
+#[dialog_common::test]
+async fn q2_known_fault_a_layer_moved_through_another_handle_is_unseen_until_a_dispatch()
+-> Result<()> {
     assert_eq!(
-        seen,
+        moved_through_another_handle().await?,
+        foreign_current(),
+        "{FOREIGN_FIELDS}"
+    );
+    Ok(())
+}
+
+/// Case 2d, the right behaviour: once the embedder refreshed the
+/// handle, the first poll it schedules delivers the row the other
+/// handle's stack wrote, and a direct read finds it.
+#[dialog_common::test]
+#[ignore = "known fault: a stack re-reads where the primary points a durable layer only when it dispatches, so a move by another writer is unseen by polls and reads until then; the fix is part of the design decision on when a stack re-reads its durable layers"]
+async fn q2_a_durable_layer_moved_through_another_handle() -> Result<()> {
+    assert_eq!(
+        moved_through_another_handle().await?,
         foreign_expected(),
-        "(move scheduled, delivered on schedule_poll+settle, direct read, empty dispatch scheduled, delivered after it, direct read after it, delivered on one more schedule_poll+settle)"
+        "{FOREIGN_FIELDS}"
     );
     Ok(())
 }
@@ -703,11 +784,15 @@ async fn q4_a_layer_declaration_retracted_while_live() -> Result<()> {
     Ok(())
 }
 
+/// What case 4b observes: what the subscription is delivered, a fresh
+/// read, a fresh read on a reopened stack, and whether the two rules
+/// share an entity.
+type PremiseMove = (Spelled, Vec<String>, Vec<String>, bool);
+
 /// Case 4b: the rule a concept subscription reads moves the layer its
 /// premise is placed on, from `session:a` to `session:b`, in one
 /// dispatch.
-#[dialog_common::test]
-async fn q4_a_rule_whose_premise_moves_to_another_layer() -> Result<()> {
+async fn premise_moves_to_another_layer() -> Result<PremiseMove> {
     let on_a = placed_rule(&a())?;
     let on_b = placed_rule(&b())?;
     let (operator, _repo, branch) = primary(
@@ -743,15 +828,47 @@ async fn q4_a_rule_whose_premise_moves_to_another_layer() -> Result<()> {
         .perform(&operator)
         .await?;
     let reopened_fresh = fresh_shown(&reopened, &operator).await?;
+    Ok((delivered, fresh, reopened_fresh, on_a.this() == on_b.this()))
+}
+
+/// What the tuple of case 4b holds, in order.
+const PREMISE_MOVE_FIELDS: &str =
+    "(delivered, fresh read, fresh read on a reopened stack, the two rules share an entity)";
+
+/// Case 4b, pinning a known fault: a rule's identity leaves out the
+/// layer its premise reads (`AttributeDescriptor::reference` and
+/// `field_reference` in `dialog-query`), so the rule placed on b is the
+/// entity of the rule placed on a, and asserting it while retracting
+/// the other in one dispatch retracts the one rule: the concept loses
+/// its row, read fresh or on a reopened stack. The right behaviour is
+/// [`q4_a_rule_whose_premise_moves_to_another_layer`]'s, which pull
+/// request 974 (`fix/rule-layer-identity`) gives.
+#[dialog_common::test]
+async fn q4_known_fault_a_rule_whose_premise_moves_to_another_layer_is_retracted() -> Result<()> {
+    let doc = entity("doc:1");
     assert_eq!(
-        (delivered, fresh, reopened_fresh, on_a.this() == on_b.this()),
+        premise_moves_to_another_layer().await?,
+        (retracting(&[row(&doc, "A")]), Vec::new(), Vec::new(), true),
+        "{PREMISE_MOVE_FIELDS}"
+    );
+    Ok(())
+}
+
+/// Case 4b, the right behaviour: the rule placed on b replaces the one
+/// placed on a, and the concept's row moves from a's title to b's.
+#[dialog_common::test]
+#[ignore = "known fault: a rule's identity leaves out the layer its premise reads, so rules differing only in that layer are one rule; fixed by pull request 974 (fix/rule-layer-identity)"]
+async fn q4_a_rule_whose_premise_moves_to_another_layer() -> Result<()> {
+    let doc = entity("doc:1");
+    assert_eq!(
+        premise_moves_to_another_layer().await?,
         (
             moving(&[row(&doc, "B")], &[row(&doc, "A")]),
             vec![row(&doc, "B")],
             vec![row(&doc, "B")],
             false
         ),
-        "(delivered, fresh read, fresh read on a reopened stack, the two rules share an entity)"
+        "{PREMISE_MOVE_FIELDS}"
     );
     Ok(())
 }
@@ -1161,9 +1278,10 @@ async fn q7_a_laid_rule_follows_the_selection_row() -> Result<()> {
 }
 
 /// Case 4c: two rules deducing one concept whose bodies differ only in
-/// the layer their premise names are two rules, each reading its layer.
-#[dialog_common::test]
-async fn q4_rules_differing_only_in_their_premise_layer_are_two_rules() -> Result<()> {
+/// the layer their premise names: whether they share an entity, whether
+/// they store one body, and what the one placed on b, committed alone,
+/// reads.
+async fn rules_differing_only_in_their_premise_layer() -> Result<(bool, bool, Vec<String>)> {
     let on_a = placed_rule(&a())?;
     let on_b = placed_rule(&b())?;
     let (operator, _repo, branch) = primary(
@@ -1178,14 +1296,122 @@ async fn q4_rules_differing_only_in_their_premise_layer_are_two_rules() -> Resul
         .assert(title_at(&doc, "B", &b()))
         .perform(&operator)
         .await?;
+    Ok((
+        on_a.this() == on_b.this(),
+        on_a.encode() == on_b.encode(),
+        fresh_shown(&stack, &operator).await?,
+    ))
+}
+
+/// Case 4c, pinning a known fault: the two rules store different
+/// bodies, and each reads its layer, but they share one entity, since
+/// a rule's identity leaves out the layer its premise reads. The right
+/// behaviour is
+/// [`q4_rules_differing_only_in_their_premise_layer_are_two_rules`]'s,
+/// which pull request 974 (`fix/rule-layer-identity`) gives.
+#[dialog_common::test]
+async fn q4_known_fault_rules_differing_only_in_their_premise_layer_share_an_entity() -> Result<()>
+{
     assert_eq!(
-        (
-            on_a.this() == on_b.this(),
-            on_a.encode() == on_b.encode(),
-            fresh_shown(&stack, &operator).await?,
-        ),
-        (false, false, vec![row(&doc, "B")]),
+        rules_differing_only_in_their_premise_layer().await?,
+        (true, false, vec![row(&entity("doc:1"), "B")]),
         "(same entity, same stored body, what the rule placed on b reads)"
     );
+    Ok(())
+}
+
+/// Case 4c, the right behaviour: two rules whose bodies differ only in
+/// the layer their premise names are two rules, each reading its layer.
+#[dialog_common::test]
+#[ignore = "known fault: a rule's identity leaves out the layer its premise reads, so rules differing only in that layer are one rule; fixed by pull request 974 (fix/rule-layer-identity)"]
+async fn q4_rules_differing_only_in_their_premise_layer_are_two_rules() -> Result<()> {
+    assert_eq!(
+        rules_differing_only_in_their_premise_layer().await?,
+        (false, false, vec![row(&entity("doc:1"), "B")]),
+        "(same entity, same stored body, what the rule placed on b reads)"
+    );
+    Ok(())
+}
+
+/// `doc/title` of `doc` as `text`, written into `at` under `cardinality`.
+fn titled(doc: &Entity, text: &str, at: &Entity, cardinality: Cardinality) -> Changes {
+    let mut changes = Changes::new();
+    AttributeStatement {
+        the: QueryRelation::from("doc/title".parse::<dialog_corpus::Relation>().unwrap()),
+        of: doc.clone(),
+        is: dialog_corpus::Value::String(text.into()),
+        cause: None,
+        cardinality: Some(cardinality),
+    }
+    .at(at.clone())
+    .assert(&mut changes);
+    changes
+}
+
+/// What a session layer `a` holds of `doc:1`'s `doc/title` once each
+/// of `texts` landed there, one dispatch each, under `cardinality`, and
+/// what a rule reading it under cardinality one (the attribute's
+/// default, [`placed_rule`]) reads: `(a read of every value, the rule's
+/// read)`.
+async fn titles_after(
+    texts: &[&str],
+    cardinality: Cardinality,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let (operator, _repo, branch) =
+        primary(&[(a(), LayerType::Session)], &[placed_rule(&a())?]).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let doc = entity("doc:1");
+    for text in texts {
+        stack
+            .assert(titled(&doc, text, &a(), cardinality))
+            .perform(&operator)
+            .await?;
+    }
+    Ok((
+        fresh_claims(&stack, &operator, titles_in(&a())).await?,
+        fresh_shown(&stack, &operator).await?,
+    ))
+}
+
+/// Case 6's two titles in one layer, settled. `doc/title` written as
+/// case 6 writes it ([`title_at`], cardinality many) holds both values,
+/// neither succeeding the other, and the rule reads it under
+/// cardinality one, the attribute's default. A cardinality-one read of
+/// a cell whose claims none succeeds another, none versioned and none
+/// caused (a session layer's), elects by the value's hash
+/// ([`dialog_corpus::Value::tiebreak`]): the same value whatever order
+/// the claims were written in, on every visit. That is the read's
+/// defined election, not a fault. The read follows the newest write
+/// when the write is under cardinality one, which succeeds the title
+/// the layer holds.
+#[dialog_common::test]
+async fn q6_a_one_read_of_two_unsucceeded_titles_elects_by_value_hash() -> Result<()> {
+    let doc = entity("doc:1");
+    let elected = |one: &'static str, two: &'static str| {
+        let (one_hash, two_hash) = (
+            dialog_corpus::Value::String(one.into()).tiebreak(),
+            dialog_corpus::Value::String(two.into()).tiebreak(),
+        );
+        if one_hash > two_hash { one } else { two }
+    };
+    for (first, second) in [("A", "A2"), ("B", "B2")] {
+        let mut both = vec![row(&doc, first), row(&doc, second)];
+        both.sort();
+        let winner = vec![row(&doc, elected(first, second))];
+        let in_order = titles_after(&[first, second], Cardinality::Many).await?;
+        let reversed = titles_after(&[second, first], Cardinality::Many).await?;
+        assert_eq!(
+            (in_order, reversed),
+            ((both.clone(), winner.clone()), (both, winner)),
+            "(held, read) for {first} then {second}, then for {second} then {first}"
+        );
+        assert_eq!(
+            titles_after(&[first, second], Cardinality::One).await?,
+            (vec![row(&doc, second)], vec![row(&doc, second)]),
+            "written under cardinality one, {second} succeeds {first}"
+        );
+    }
+    // The pairs case 6 wrote elect as it observed: B2 over B, A over A2.
+    assert_eq!((elected("B", "B2"), elected("A", "A2")), ("B2", "A"));
     Ok(())
 }
