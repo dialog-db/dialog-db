@@ -2,80 +2,81 @@
 
 ## Where things stand
 
-**Status: Exploring.** Measured on every axis but soak. By the bars as
-written, the split **fails**: it costs more than 5% on commit blocks and
-bytes at K = 16 whenever there is more than one commit, and it regresses
-gated scenarios (`subscribe-fanout` and `subscribe-pulled` allocate 9.5%
-more and run 5–6% more instructions; traced to two more leaves, and so
-two more root children, where the leaf boundaries happen to fall at
-the catalog's size of 200: at 100, 150 and 400 notes the split
-allocates less). The read side is what the
-hypothesis said: under the split a per-attribute range, prefix or exact
-value costs the same at every K, and main's grows with K; at N = 1,000
-main's growth clears the success bar's 3×, at N = 10,000 it does not
-(1.6–2.2× on blocks, 2.4–2.9× on instructions), and at N = 100,000 it is
-under 2× on both (1.45–1.97×), which is the failure condition's own
-words. A wide range keeps growing with K on main at every N (16× in
-blocks at N = 100,000). At K = 1 the split reads cost up to 38% more than
-main's at N = 10,000 and 100,000: at 10,000 that is all in the first
-warm pass after a cold one (steady passes cost the same, cold costs
-13% less); at 100,000 the probes land in more and larger leaves.
-Backlinks are equal in blocks except one or two at N = 10,000, K ≥ 8:
-the same leaves, plus one index node where the smaller VAE region now
-straddles an index boundary. A value-only scalar lookup becomes a
-scan of every scalar claim (504 billion instructions for 20 lookups at
-N = 100,000, K = 16). Moving the
-status to Shelved, or asking for a variant that keeps the read gain
-without the write cost, is the maintainer's call.
+**Status: Exploring.** Measured on every axis but soak, on macOS
+(retired instructions, 2026-12-07) and again under callgrind on Linux
+(instructions outside the allocator, the perf gate's measure,
+2026-12-08). The two sittings agree on every block and byte, and on
+every bar's standing. By the bars as written, the split **fails**:
+
+- **Commit:** past 5% on blocks and bytes at K = 16 whenever more than
+  one transaction writes (+8% to +86% blocks); within the bar for a
+  one-transaction seed and at K = 1. Its instructions outside the
+  allocator are lower or equal everywhere.
+- **Gated scenarios:** `subscribe-fanout` and `subscribe-pulled` +4.5%
+  instructions and +9.5% allocation calls, `number-scan` +1.5%, the
+  same in three rounds. The subscriptions' cause is two more root
+  children where the leaf boundaries fall at the catalog's size; on
+  salted data the split's tree is larger or smaller about as often
+  (`export-walk`, 12 datasets), so this is one dataset's cuts, but the
+  bar is stated against that dataset.
+- **Reads:** under the split a per-attribute range, prefix or exact
+  value costs the same at every K (its K = 16 within 1.25× of its K = 1
+  everywhere). Main's K = 16 over its K = 1 clears the 3× success bar
+  only at N = 1,000; at N = 10,000 it is 1.6–3.4× (middle, and failure
+  on blocks for floats and prefixes); at N = 100,000, 1.45–2.2× (failure
+  on blocks for all three, on instructions for two). A wide range
+  keeps growing with K on main at every N.
+- **Backlinks:** equal blocks except one or two at N = 10,000, K ≥ 8 (an
+  index node); instructions within 1% at N = 100,000, up to +4.7% cold
+  at N = 10,000.
+- **What is given up:** a value-only scalar lookup becomes a scan of
+  every scalar claim (50 to 60,000 times main's instructions, growing
+  with N and K); no production call site issues one.
+
+The five unknowns the macOS sitting left are traced
+("the first warm pass at K = 1" through "commit-succeed and main's
+replay"); none is a defect in the variant, and no bar's standing moved:
+
+1. The first warm pass at K = 1 is a leaf's second touch decoding the
+   whole leaf into a memo (`should_memoize_keys`); same cost per key in
+   both layouts, the split's probes touch more keys there.
+2. The larger leaves at N = 100,000, K = 1 are where the 20 probes
+   happen to land; moved probes erase them. The split's level-1 index
+   is one node more at every position.
+3. The per-row commits' extra blocks are the attribute-first region's
+   leaves each commit rewrites (about 54–58 per commit at K = 16 against
+   main's 5–7): inherent to the layout for append-heavy attributes.
+4. and 5. `commit-succeed`'s −58% and `transaction-reads`' replay are
+   main's forced-run widening (`merge_forced_run`, a regroup of the
+   whole run per edit), which main's value region hits in this dataset
+   and the split's does not; other seed values reverse it. A cost of
+   the search tree on main, worth its own topic.
+
+Moving the status to Shelved, or asking for a variant that keeps the
+read gain without the write cost, is the maintainer's call. What the
+callgrind sitting adds to that call: the read gain at realistic N is
+under 2× on blocks for narrow ranges, the write cost is structural, and
+the catalog's differences in both directions are partly where one
+dataset's cuts fall.
 
 Built, on the branch `research/split-value-index` (ported onto main
-`db993097`, see the last entry; every number below was measured before
-the port, on the `dialog-tui` head `5a64e18c`): the variant behind `DIALOG_TREE_VALUE_ORDER=1` (a
-fresh tree's manifest gets `value_order = 1`); the `overlap-read`,
+`db993097`): the variant behind `DIALOG_TREE_VALUE_ORDER=1` (a fresh
+tree's manifest gets `value_order = 1`); the `overlap-read`,
 `overlap-commit` and `overlap-append` scenarios and the retired
 instruction counter in `dialog-perf`; the tracing instruments
 (`overlap-shape`, `DIALOG_PERF_SHAPE`, `DIALOG_PERF_ALLOC_STACKS`,
 `DIALOG_PERF_TRACE`, `DIALOG_PERF_CANONICAL`, `DIALOG_PERF_ONLY`,
-`DIALOG_PERF_REPEAT`; journal, "tracing: the instruments"); and a fix
-to a bug on main that this found, a value prefix on a named attribute
+`DIALOG_PERF_REPEAT`; journal, "tracing: the instruments"); the
+callgrind instruments (`dialog_perf_segment` dumps, the instrumentation
+start request, `perf callgrind`, `DIALOG_PERF_SHIFT`, `DIALOG_PERF_SALT`,
+the `trace-reshape` feature; "instruments for callgrind"); and a fix to
+a bug on main that this found, a value prefix on a named attribute
 missing values, now its own pull request (#995).
 
-Tables and charts: [`results/2026-12-07.md`](results/2026-12-07.md);
-the traces' tables are in the journal, from "tracing: the instruments"
-on.
-
-### Open for the callgrind run
-
-No cause found so far is a defect in the variant; no bar's standing
-moved. Still without a cause (commands from a Linux checkout, in the
-dev shell, after `cargo build -p dialog-perf --release`; run each with
-and without `DIALOG_TREE_VALUE_ORDER=1`):
-
-- **The first warm pass at K = 1, N = 10,000** (+1.47 M instructions
-  once, under the split). Measure the measured phase with one warm pass
-  and with two, and diff the per-function costs:
-  `DIALOG_PERF_ONLY=int-exact DIALOG_PERF_REPEAT=1 valgrind --tool=callgrind --toggle-collect=dialog_perf_measured --callgrind-out-file=r1.cg target/release/perf run overlap-read --size 10000`,
-  then `DIALOG_PERF_REPEAT=2` into `r2.cg`, and `callgrind_annotate`
-  each.
-- **Larger leaves on the K = 1 path at N = 100,000.** Whether they are
-  chance at the 20 probe positions: rerun `overlap-shape` with other
-  probe positions (change `window` in `overlap.rs`) and compare
-  `path.int-exact.level2.bytes`:
-  `target/release/perf run overlap-shape --size 100000`.
-- **Per-row commits** (+86% blocks at N = 1,000, +12% at 10,000), and
-  whether the end of every attribute's run is rewritten: the
-  per-commit write census, buffered and canonical:
-  `DIALOG_PERF_K=1 DIALOG_PERF_TRACE=1 target/release/perf run overlap-append --size 1000`,
-  the same with `DIALOG_PERF_CANONICAL=1`, at N = 1,000 and 10,000 and
-  K = 1 and 16; read the `write.leaf.*`, `write.index.*` and
-  `write.buffered.*` counters.
-- **Why `commit-succeed` runs 50% fewer instructions** under the split:
-  `valgrind --tool=callgrind --toggle-collect=dialog_perf_measured --callgrind-out-file=cs.cg target/release/perf run commit-succeed`.
-- **Main's replay in `transaction-reads` from 350 entities** (2–4× the
-  bytes and up to 38% more instructions than the split, growing faster
-  than the entities): the same callgrind command on
-  `perf run transaction-reads --size 400`, looking under
-  `hitchhiker::replay`.
+Tables and charts: [`results/2026-12-07.md`](results/2026-12-07.md)
+(macOS) and [`results/2026-12-08.md`](results/2026-12-08.md)
+(callgrind); the traces' tables are in the journal, from "tracing: the
+instruments" on.
 
 ## Datasets
 
@@ -1015,6 +1016,182 @@ topic.
 differences are not evidence for or against the split. The catalog's
 comparison is read with that in mind (below).
 
+## 2026-12-08 — the K sweep under callgrind
+
+**Question.** Do the read bars stand where the macOS sitting put them
+when instructions are counted exactly, outside the allocator?
+
+**Method.** `overlap-read` under callgrind (`cgrun.sh`: seeding
+uninstrumented, one dump per segment the harness closes, so each kind's
+cold pass and first warm pass are counted apart), main and split from one
+binary. N = 1,000 and 10,000 at K = 1, 2, 4, 8, 16, 32, three runs each;
+N = 100,000 at K = 1, 2, 4, 8, 16, one run each. Instructions are those
+outside the allocator, the perf gate's measure; the medians are in the
+results file. `text-value-only` under callgrind at N = 1,000 (all K) and
+10,000 (K ≤ 4); beyond that it costs up to hundreds of billions of
+instructions per point, so its larger points ran natively for blocks.
+
+**Results.** Measured. Blocks and bytes read repeated exactly in every
+run, and at N = 1,000 they equal the macOS sitting's block for block
+(`int-narrow` main 5, 8, 15, 23, 33, 43; split 5, 5, 5, 5, 6, 6).
+Instructions outside the allocator spread by at most 0.11% over three
+runs (totals, allocator included, by up to 6.4%: the heap's layout).
+Main's K = 16 over its own K = 1 against the split's, by the bar's
+measures:
+
+| kind | N | blocks main / split | cold instr main / split | first warm pass main / split |
+|---|---|---|---|---|
+| int-narrow | 1,000 | 6.60× / 1.20× | 4.96× / 1.10× | 5.43× / 1.01× |
+| int-narrow | 10,000 | 2.18× / 1.00× | 1.67× / 1.05× | 3.37× / 1.01× |
+| int-narrow | 100,000 | 1.83× / 1.00× | 2.18× / 1.07× | 2.13× / 1.02× |
+| float-narrow | 1,000 | 4.00× / 1.25× | 4.19× / 1.12× | 4.94× / 1.01× |
+| float-narrow | 10,000 | 1.65× / 1.00× | 2.03× / 1.02× | 2.79× / 0.99× |
+| float-narrow | 100,000 | 1.45× / 1.00× | 1.59× / 0.98× | 1.70× / 0.99× |
+| text-prefix | 1,000 | 7.75× / 1.17× | 4.98× / 1.06× | 6.13× / 1.01× |
+| text-prefix | 10,000 | 1.63× / 1.00× | 1.76× / 1.00× | 2.77× / 0.96× |
+| text-prefix | 100,000 | 1.68× / 1.00× | 1.85× / 1.05× | 1.90× / 1.01× |
+
+- The split's own K = 16 is within 1.25× of its K = 1 everywhere: that
+  half of the success bar holds at every N.
+- Main's half: at least 3× on every measure at N = 1,000 (success); at
+  N = 10,000 between 1.63× and 3.37× depending on kind and measure
+  (`int-narrow`'s first warm pass clears 3×, its cold pass is under 2×);
+  at N = 100,000 under 2× on blocks for all three kinds and on
+  instructions for `float-narrow` and `text-prefix` (failure), 2.1–2.2×
+  for `int-narrow`'s instructions (middle).
+- The same standings as on macOS except two borderline cells that move
+  with the measure, not the machine: `int-narrow` at N = 10,000, first
+  warm pass, 3.37× here against 2.9× on macOS (retired instructions,
+  allocator included), and `int-narrow` at N = 100,000, 2.13× against
+  1.97×. The bar does not say which instruction count it means; on the
+  gate's measure these two land one category higher.
+- Backlinks: blocks equal at N = 1,000 and 100,000 (every K) and at
+  N = 10,000 for K ≤ 4; one or two blocks more under the split at
+  N = 10,000, K ≥ 8, as before (an index node). Instructions within 1% at
+  N = 100,000 and at N = 10,000 for K ≤ 4; +3.9% to +4.7% cold at
+  N = 10,000, K = 8 and 16 (the extra node's decode); at N = 1,000 the
+  split is 0.5–9.6% cheaper for K ≤ 8 and 2–5% dearer cold at K = 16
+  and 32.
+- At N = 100,000, K = 1 the split costs more than main again (28 against
+  23 blocks, 16.9 against 11.9 M cold): the shape of unknown 2 at these
+  probe positions ("larger leaves at N = 100,000, K = 1").
+- Not run: N = 100,000 at K = 32. Under valgrind the seed of that point
+  outgrew this machine: the split's run was killed by the kernel at
+  4.4 GB beside three others, and main's was stopped at 4.6 GB after 2 h
+  24 min, still seeding, to let the K = 16 pair finish. K = 32 does not
+  enter the bar (K = 16 over K = 1).
+
+**Decision.** The bar's standings are the macOS sitting's: success at
+N = 1,000, failure on blocks at N = 10,000 for `float-narrow` and
+`text-prefix` and at N = 100,000 for all three, the middle elsewhere.
+Nothing to fix in the variant; no bar moved.
+
+## 2026-12-08 — commit and append under callgrind
+
+**Question.** Does the commit bar stand when the write path's
+instructions are counted exactly?
+
+**Method.** `overlap-commit` (the seed, measured, about 20,000 claims a
+transaction) at N = 300, 1,000 and 10,000 and `overlap-append` (50 rows,
+one transaction each, onto N rows) at N = 1,000 and 10,000, K = 1 and 16,
+under callgrind. Three runs per point at N ≤ 1,000; one at N = 10,000,
+where the three-run points had already shown blocks exact and
+instructions outside the allocator within 0.06%.
+
+**Results.** Measured; split against main.
+
+| scenario | N | K | blocks | bytes | instructions |
+|---|---|---|---|---|---|
+| commit | 300 | 1 | 36 → 37 (+2.8%) | +0.1% | −0.2% |
+| commit | 300 | 16 | 231 → 228 (−1.3%) | +0.4% | −0.9% |
+| commit | 1,000 | 1 | 96 → 95 (−1.0%) | +0.0% | −0.3% |
+| commit | 1,000 | 16 | 856 → 926 (+8.2%) | +13.5% | −14.0% |
+| commit | 10,000 | 1 | 1,210 → 1,209 (−0.1%) | −0.3% | −13.0% |
+| commit | 10,000 | 16 | 10,007 → 11,328 (+13.2%) | +19.3% | −30.9% |
+| append | 1,000 | 1 | 113 → 111 (−1.8%) | +4.8% | −19.1% |
+| append | 1,000 | 16 | 596 → 1,111 (+86.4%) | +79.7% | −0.1% |
+| append | 10,000 | 1 | 163 → 131 (−19.6%) | −23.1% | −16.6% |
+| append | 10,000 | 16 | 713 → 800 (+12.2%) | +9.2% | −2.2% |
+
+Blocks and bytes are the macOS sitting's exactly. Instructions outside
+the allocator are lower or equal under the split at every point, down to
+−31%; the per-row commits' extra blocks at K = 16 are the leaves of the
+attribute-first region each commit rewrites ("per-row commits: which
+blocks").
+
+The one disagreement with macOS is `overlap-append` at K = 16, where the
+retired instructions there were +13.0% (N = 1,000) and +3.0%
+(N = 10,000) under the split. Outside the allocator they are −0.1% and
+−2.2% here; with the allocator, callgrind's totals are +3.1%
+(4,343 → 4,479 M; the allocator's share 794 → 931 M, +17%) and −6.2%.
+So the split's extra instructions on macOS were allocation (inferred: the
+allocations of the larger set of rewritten leaves), whose cost depends on the platform's
+allocator; the work outside it is the same.
+
+**Decision.** The commit bar fails as on macOS: past 5% on blocks and
+bytes at K = 16 whenever more than one transaction writes, at both N.
+A one-transaction seed is within the bar (N = 300). Instructions are no
+argument either way: they are lower everywhere, partly through main's
+forced-run widening ("commit-succeed and main's replay").
+
+## 2026-12-08 — the catalog under callgrind
+
+**Question.** Which gated scenarios does the split regress on the gate's
+own measure?
+
+**Method.** `perf sweep` (callgrind, the gate's configuration) three
+times under each setting, then `perf compare --base` main against split
+for each round, and main against main and split against split across
+rounds.
+
+**Results.** Measured. Across rounds each setting is within 0.1% of
+itself on every scenario, counters exact. Main against split, identical
+in all three rounds, the gate's regressions (instructions over 1%,
+counters exact):
+
+| scenario | instructions outside the allocator | counters |
+|---|---|---|
+| subscribe-fanout | +4.6% | alloc calls +9.5%, alloc bytes +3.2%, put bytes 3,824 → 3,968 |
+| subscribe-pulled | +4.5% | alloc calls +9.5%, alloc bytes +2.9%, get bytes 3,824 → 3,968 |
+| number-scan | +1.5% | unchanged |
+| transaction-reads | −8.5% | realloc'd bytes +28.7% |
+
+and improvements past 1%: `number-range-mixed` −68%, `commit-succeed`
+−58%, `number-range-wide` −52%, `first-query` −11%,
+`number-range-narrow` −11%, `commit-derived` −8.5%, `query-member`
+−2.1%. Every other scenario within 1%. `export-walk` returns 57 items
+under the split against 49: the export streams every node, and the
+split's value region holds 19 leaves where main's holds 10, for the same
+4,000 entries and 0.1% more bytes.
+
+Whether those 8 nodes are the layout or chance: `export-walk` over its
+data with the text values salted (`DIALOG_PERF_SALT`, 11 salts and none),
+nodes in the whole tree:
+
+| salt | none | a | b | c | d | e | f | g | h | i | j | k |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| main | 49 | 55 | 58 | 54 | 57 | 41 | 54 | 58 | 45 | 52 | 56 | 55 |
+| split | 57 | 59 | 56 | 48 | 54 | 44 | 53 | 70 | 48 | 56 | 53 | 54 |
+
+Main averages 52.8, the split 54.3; the split is larger in 6 of 12; the
+paired difference is +1.5 ± 1.5 (standard error), not distinguishable
+from none. The unsalted +8 is where the cuts fall in that one dataset.
+
+The same as macOS: `subscribe-*` (+5.2% and +5.8% retired there) and
+`number-scan` (+2.0%) regress; the counters that move are the same.
+`transaction-reads` differs (−0.6% on macOS, −8.5% here); the base moved
+from `5a64e18c` to `db993097` between the sittings, and its cost is the
+forced-run widening traced above, which depends on where the cuts fall.
+
+**Decision.** The "no gated scenario regresses" bar fails, as on macOS:
+`subscribe-fanout`, `subscribe-pulled` and `number-scan` regress past
+the gate's 1%. The subscriptions' cause is traced (two more root
+children at the catalog's size; "why the subscriptions allocate more
+under the split"); the salt test above says such shape differences go
+either way between datasets, so the catalog's regressions and its
+improvements are both partly where one dataset's cuts fall. The bar is
+stated against the catalog as it is, and against it the split fails.
+
 ## How to reproduce
 
 From the repository root, in the dev shell or with a stable toolchain:
@@ -1089,10 +1266,14 @@ DIALOG_PERF_K=16 valgrind --tool=callgrind --instr-atstart=no \
   --dump-before=dialog_perf_segment --callgrind-out-file=cg \
   target/release/perf run overlap-read --size 10000
 target/release/perf callgrind cg.1 cg.2 cg   # collected, allocator, outside
-# every job of the sitting, four at a time, then the tables and charts
-python3 $S/queue.py $S/jobs.txt queue.log 4 12
-python3 $S/collect.py "$TMPDIR/runs/read" "$TMPDIR/runs/read.json"
-python3 $S/report.py "$TMPDIR/runs" "$TMPDIR/svg" "$TMPDIR/body.md"
+# every job of the sitting, three at a time, then the tables and charts
+export W="$TMPDIR" S="$PWD/$S" && cp target/release/perf "$W/perf"
+mkdir -p "$W"/runs/{read,commit,append,native,sweep}
+python3 $S/queue.py $S/jobs.txt "$W/queue.log" 3 12
+python3 $S/collect.py "$W/runs/read" "$W/runs/read.json"
+python3 $S/report.py "$W/runs" "$W/out/svg" "$W/out/body.md"
+python3 $S/catalog.py "$W/runs/sweep"
+for r in 1 2 3; do target/release/perf compare --base "$W/runs/sweep/main-r$r" "$W/runs/sweep/split-r$r"; done
 # probe positions moved on (unknown 2), and other seed data (unknowns 4, 5)
 DIALOG_PERF_SHIFT=37 DIALOG_PERF_ONLY=int-exact target/release/perf run overlap-shape --size 100000
 DIALOG_PERF_SALT=a target/release/perf run commit-succeed
@@ -1103,12 +1284,15 @@ target/release/perf run transaction-reads --size 400 2>&1 | grep '^reshape'
 python3 $S/incl.py main=main.cg split=split.cg --top 30
 ```
 
-`jobs.txt` names its paths under `$W`; set `W` to a scratch directory
-and `PERF_BIN` before running it.
+`jobs.txt` names its paths under `$W` (the runs, and the binary at
+`$W/perf`) and `$S` (the scripts); `trace-jobs.txt` holds the probe-shift
+runs of unknown 2. A run that closes no segment (commit, append) needs
+the `cgrun.sh` here; an older copy failed after valgrind on those, and
+`retsv.sh` summarises the dumps such a run left.
 
 `DIALOG_PERF_RETIRED` and every `*.instructions*` counter it feeds are
 macOS-only (`proc_pid_rusage`); on Linux they are absent and the
 instruction counts come from callgrind (`perf sweep` runs it by
-default, or the commands under "Open for the callgrind run").
+default, or the callgrind sitting's commands above).
 `fanout.py` reads `retired.instructions` and prints `None` without it;
 `stacks.py` needs `atos` (macOS).

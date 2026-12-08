@@ -1,0 +1,28 @@
+1.5 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=0 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-main-s0.json 2> $W/trace/shape/n100000-k1-main-s0.err
+1.5 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=0 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-split-s0.json 2> $W/trace/shape/n100000-k1-split-s0.err
+1.5 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=37 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-main-s37.json 2> $W/trace/shape/n100000-k1-main-s37.err
+1.5 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=37 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-split-s37.json 2> $W/trace/shape/n100000-k1-split-s37.err
+1.5 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=125 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-main-s125.json 2> $W/trace/shape/n100000-k1-main-s125.err
+1.5 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=125 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-split-s125.json 2> $W/trace/shape/n100000-k1-split-s125.err
+1.5 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=250 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-main-s250.json 2> $W/trace/shape/n100000-k1-main-s250.err
+1.5 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=250 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-split-s250.json 2> $W/trace/shape/n100000-k1-split-s250.err
+1.5 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=333 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-main-s333.json 2> $W/trace/shape/n100000-k1-main-s333.err
+1.5 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=333 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-split-s333.json 2> $W/trace/shape/n100000-k1-split-s333.err
+1.5 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=421 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-main-s421.json 2> $W/trace/shape/n100000-k1-main-s421.err
+1.5 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=1 DIALOG_PERF_SHIFT=421 $W/perf run overlap-shape --size 100000 > $W/trace/shape/n100000-k1-split-s421.json 2> $W/trace/shape/n100000-k1-split-s421.err
+1 DIALOG_PERF_K=1 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 1000 > $W/trace/census/buffered-n1000-k1-main.json 2> $W/trace/census/buffered-n1000-k1-main.err
+1 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=1 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 1000 > $W/trace/census/buffered-n1000-k1-split.json 2> $W/trace/census/buffered-n1000-k1-split.err
+1 DIALOG_PERF_K=16 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 1000 > $W/trace/census/buffered-n1000-k16-main.json 2> $W/trace/census/buffered-n1000-k16-main.err
+1 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=16 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 1000 > $W/trace/census/buffered-n1000-k16-split.json 2> $W/trace/census/buffered-n1000-k16-split.err
+1 DIALOG_PERF_K=1 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 10000 > $W/trace/census/buffered-n10000-k1-main.json 2> $W/trace/census/buffered-n10000-k1-main.err
+1 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=1 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 10000 > $W/trace/census/buffered-n10000-k1-split.json 2> $W/trace/census/buffered-n10000-k1-split.err
+1 DIALOG_PERF_K=16 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 10000 > $W/trace/census/buffered-n10000-k16-main.json 2> $W/trace/census/buffered-n10000-k16-main.err
+1 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=16 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 10000 > $W/trace/census/buffered-n10000-k16-split.json 2> $W/trace/census/buffered-n10000-k16-split.err
+1 DIALOG_PERF_CANONICAL=1 DIALOG_PERF_K=1 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 1000 > $W/trace/census/canonical-n1000-k1-main.json 2> $W/trace/census/canonical-n1000-k1-main.err
+1 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_CANONICAL=1 DIALOG_PERF_K=1 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 1000 > $W/trace/census/canonical-n1000-k1-split.json 2> $W/trace/census/canonical-n1000-k1-split.err
+1 DIALOG_PERF_CANONICAL=1 DIALOG_PERF_K=16 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 1000 > $W/trace/census/canonical-n1000-k16-main.json 2> $W/trace/census/canonical-n1000-k16-main.err
+1 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_CANONICAL=1 DIALOG_PERF_K=16 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 1000 > $W/trace/census/canonical-n1000-k16-split.json 2> $W/trace/census/canonical-n1000-k16-split.err
+1 DIALOG_PERF_CANONICAL=1 DIALOG_PERF_K=1 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 10000 > $W/trace/census/canonical-n10000-k1-main.json 2> $W/trace/census/canonical-n10000-k1-main.err
+1 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_CANONICAL=1 DIALOG_PERF_K=1 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 10000 > $W/trace/census/canonical-n10000-k1-split.json 2> $W/trace/census/canonical-n10000-k1-split.err
+1 DIALOG_PERF_CANONICAL=1 DIALOG_PERF_K=16 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 10000 > $W/trace/census/canonical-n10000-k16-main.json 2> $W/trace/census/canonical-n10000-k16-main.err
+1 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_CANONICAL=1 DIALOG_PERF_K=16 DIALOG_PERF_TRACE=1 $W/perf run overlap-append --size 10000 > $W/trace/census/canonical-n10000-k16-split.json 2> $W/trace/census/canonical-n10000-k16-split.err

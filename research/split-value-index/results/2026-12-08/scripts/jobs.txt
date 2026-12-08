@@ -1,0 +1,165 @@
+# The sitting's runs in the order they were queued: <memory-gb> <command>.
+# Run with: python3 queue.py jobs.txt queue.log <slots> <memory-gb>, with W set to a
+# scratch directory holding the release perf binary at $W/perf, and S to this folder.
+# The memory figures over-reserved: an N = 100,000 run peaks at 2-5 GB (K <= 16).
+# Lines marked 'not run' were queued and dropped; the journal says why.
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 1 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 1 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 2 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 2 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 4 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 4 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 8 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 8 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 16 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 16 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 32 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 32 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 1 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 1 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 2 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 2 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 4 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 4 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 8 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 8 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 16 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 16 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 32 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 32 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 1 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 1 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 2 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 2 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 4 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 4 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 8 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 8 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 16 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 16 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 32 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 1000 32 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 1 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 1 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 2 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 2 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 4 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 4 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.8 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 8 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+0.8 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 8 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 16 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 16 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 32 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 32 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.2 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 1 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.2 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 1 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 1 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 1 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 2 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 2 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 4 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 4 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.8 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 8 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+0.8 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 8 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 16 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 16 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 32 main 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 32 split 2 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 1 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 1 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 2 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 2 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 4 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 4 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the,text-value-only
+0.8 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 8 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+0.8 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 8 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 16 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 16 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 32 main 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 10000 32 split 3 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 1 main 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 1 split 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 16 main 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 16 split 1 
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 1 main 1 
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 1 split 1 
+1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 16 main 1 
+1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 16 split 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 1 main 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 1 split 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 16 main 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 16 split 2 
+# not run (one run at N = 10,000 sufficed): 0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 1 main 2 
+# not run (one run at N = 10,000 sufficed): 0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 1 split 2 
+# not run (one run at N = 10,000 sufficed): 1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 16 main 2 
+# not run (one run at N = 10,000 sufficed): 1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 16 split 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 1 main 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 1 split 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 16 main 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 1000 16 split 3 
+# not run (one run at N = 10,000 sufficed): 0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 1 main 3 
+# not run (one run at N = 10,000 sufficed): 0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 1 split 3 
+# not run (one run at N = 10,000 sufficed): 1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 16 main 3 
+# not run (one run at N = 10,000 sufficed): 1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/append overlap-append 10000 16 split 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 1 main 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 1 split 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 16 main 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 16 split 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 1 main 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 1 split 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 16 main 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 16 split 1 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 1 main 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 1 split 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 16 main 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 16 split 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 1 main 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 1 split 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 16 main 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 16 split 2 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 1 main 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 1 split 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 16 main 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 300 16 split 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 1 main 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 1 split 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 16 main 3 
+0.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 1000 16 split 3 
+1.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 2 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 2 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+2 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 4 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+2 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 4 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+3.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 8 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+3.5 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 8 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 1 main 1 
+0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 1 split 1 
+1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 16 main 1 
+1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 16 split 1 
+# not run (one run at N = 10,000 sufficed): 0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 1 main 2 
+# not run (one run at N = 10,000 sufficed): 0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 1 split 2 
+# not run (one run at N = 10,000 sufficed): 1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 16 main 2 
+# not run (one run at N = 10,000 sufficed): 1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 16 split 2 
+# not run (one run at N = 10,000 sufficed): 0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 1 main 3 
+# not run (one run at N = 10,000 sufficed): 0.6 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 1 split 3 
+# not run (one run at N = 10,000 sufficed): 1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 16 main 3 
+# not run (one run at N = 10,000 sufficed): 1.0 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/commit overlap-commit 10000 16 split 3 
+0.8 DIALOG_PERF_K=8 DIALOG_PERF_ONLY=text-value-only $W/perf run overlap-read --size 10000 > $W/runs/native/overlap-read-n10000-k8-main.json 2> $W/runs/native/overlap-read-n10000-k8-main.err
+0.8 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=8 DIALOG_PERF_ONLY=text-value-only $W/perf run overlap-read --size 10000 > $W/runs/native/overlap-read-n10000-k8-split.json 2> $W/runs/native/overlap-read-n10000-k8-split.err
+1.0 DIALOG_PERF_K=16 DIALOG_PERF_ONLY=text-value-only $W/perf run overlap-read --size 10000 > $W/runs/native/overlap-read-n10000-k16-main.json 2> $W/runs/native/overlap-read-n10000-k16-main.err
+1.0 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=16 DIALOG_PERF_ONLY=text-value-only $W/perf run overlap-read --size 10000 > $W/runs/native/overlap-read-n10000-k16-split.json 2> $W/runs/native/overlap-read-n10000-k16-split.err
+1.6 DIALOG_PERF_K=32 DIALOG_PERF_ONLY=text-value-only $W/perf run overlap-read --size 10000 > $W/runs/native/overlap-read-n10000-k32-main.json 2> $W/runs/native/overlap-read-n10000-k32-main.err
+1.6 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=32 DIALOG_PERF_ONLY=text-value-only $W/perf run overlap-read --size 10000 > $W/runs/native/overlap-read-n10000-k32-split.json 2> $W/runs/native/overlap-read-n10000-k32-split.err
+2 $W/perf sweep --out-dir $W/runs/sweep/main-r1 > $W/runs/sweep/main-r1.log 2>&1
+2 DIALOG_TREE_VALUE_ORDER=1 $W/perf sweep --out-dir $W/runs/sweep/split-r1 > $W/runs/sweep/split-r1.log 2>&1
+2 $W/perf sweep --out-dir $W/runs/sweep/main-r2 > $W/runs/sweep/main-r2.log 2>&1
+2 DIALOG_TREE_VALUE_ORDER=1 $W/perf sweep --out-dir $W/runs/sweep/split-r2 > $W/runs/sweep/split-r2.log 2>&1
+2 $W/perf sweep --out-dir $W/runs/sweep/main-r3 > $W/runs/sweep/main-r3.log 2>&1
+2 DIALOG_TREE_VALUE_ORDER=1 $W/perf sweep --out-dir $W/runs/sweep/split-r3 > $W/runs/sweep/split-r3.log 2>&1
+7 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 16 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+7 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 16 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+1.2 DIALOG_PERF_K=1 DIALOG_PERF_ONLY=text-value-only $W/perf run overlap-read --size 100000 > $W/runs/native/overlap-read-n100000-k1-main.json 2> $W/runs/native/overlap-read-n100000-k1-main.err
+1.2 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=1 DIALOG_PERF_ONLY=text-value-only $W/perf run overlap-read --size 100000 > $W/runs/native/overlap-read-n100000-k1-split.json 2> $W/runs/native/overlap-read-n100000-k1-split.err
+6 DIALOG_PERF_K=16 DIALOG_PERF_ONLY=text-value-only $W/perf run overlap-read --size 100000 > $W/runs/native/overlap-read-n100000-k16-main.json 2> $W/runs/native/overlap-read-n100000-k16-main.err
+6 DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_K=16 DIALOG_PERF_ONLY=text-value-only $W/perf run overlap-read --size 100000 > $W/runs/native/overlap-read-n100000-k16-split.json 2> $W/runs/native/overlap-read-n100000-k16-split.err
+# not run (outgrew the machine under valgrind): 13 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 32 main 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the
+# not run (outgrew the machine under valgrind): 13 PERF_BIN=$W/perf $S/cgrun.sh $W/runs/read overlap-read 100000 32 split 1 int-narrow,float-narrow,text-prefix,int-wide,int-exact,text-exact,backlink-any,backlink-the

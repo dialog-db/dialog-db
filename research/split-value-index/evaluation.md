@@ -36,10 +36,12 @@ tree depth's.
 
 Each query kind runs twice inside the measured phase: cold, after every
 cache the peer holds is let go of (blocks and bytes read are what the
-query faults in), then warm. Instructions are the process's retired
-instructions from `proc_pid_rusage` (macOS; this machine has no
-valgrind), so they carry noise and are reported over three runs or more.
-Blocks and bytes read are exact.
+query faults in), then warm. Instructions were first the process's retired instructions
+from `proc_pid_rusage` (macOS, 2026-12-07: noisy, reported over three
+runs), then callgrind's instructions outside the allocator, the perf
+gate's measure (Linux, 2026-12-08: within 0.11% over three runs), each
+pass counted apart. Blocks and bytes read are exact, and the two
+sittings' agree.
 
 ## Axes
 
@@ -52,11 +54,13 @@ Blocks and bytes read are exact.
 - **Reports:** blocks and bytes read cold; instructions cold and warm;
   per K and N.
 - **Harness:** `overlap-read`.
-- **Status:** measured, N = 1,000 and 10,000 at K = 1–32, N = 100,000 at
-  K = 1 and 16. The split's K = 1 cost is traced in part: at
-  N = 10,000 it is a one-time cost in the first warm pass (steady warm
-  passes equal, cold 13% cheaper); at N = 100,000 the probes land in
-  more and larger leaves. What the first warm pass does is open.
+- **Status:** measured on macOS (N = 1,000 and 10,000 at K = 1–32,
+  N = 100,000 at K = 1 and 16) and under callgrind (N = 1,000 and 10,000
+  at K = 1–32, N = 100,000 at K = 1–16; K = 32 there outgrew the
+  machine under valgrind). Same standings on both. The split's K = 1
+  cost is traced: the first warm pass is a leaf's second touch decoding
+  the whole leaf into a memo, same cost per key in both layouts; at
+  N = 100,000 the larger leaves are where the probes land.
 
 ### 2. Per-attribute value range, wide
 
@@ -112,11 +116,13 @@ positions over a sorted list) are this axis at K = 1.
 - **Reports:** as 1. Bar: within 1% of main on blocks read and
   instructions.
 - **Harness:** `overlap-read`.
-- **Status:** measured, as 1. Instructions carry a spread of up to 2.7%
-  over three runs here, so the 1% bar cannot be resolved for them on
-  this machine; blocks can. Traced: the one or two extra blocks at
-  N = 10,000, K ≥ 8 are an index node (same leaves), where the smaller
-  VAE region straddles an index boundary.
+- **Status:** measured, as 1. On macOS instructions carried a spread
+  of up to 2.7%, too wide for the 1% bar; under callgrind they resolve
+  it: within 1% at N = 100,000 and at N = 10,000 for K ≤ 4, up to +4.7%
+  cold at N = 10,000, K = 8 and 16, and at N = 1,000 up to 9.6% cheaper
+  for K ≤ 8 and up to 5% dearer at K = 16 and 32. Traced: the one or
+  two extra blocks at N = 10,000, K ≥ 8 are an index node (same
+  leaves), where the smaller VAE region straddles an index boundary.
 
 ### 7. Value-only scalar lookup (what is given up)
 
@@ -148,9 +154,13 @@ positions over a sorted list) are this axis at K = 1.
   gated `commit-*`, `number-commit` and `transaction-reads` scenarios.
 - **Reports:** blocks written, bytes written, instructions. Bar: within
   2% of main (failure past 5% on blocks or bytes).
-- **Status:** measured at N = 1,000 and 10,000, K = 1 and 16, three runs
-  each. The per-row commits' extra blocks are not traced yet (the write
-  census is built; journal, "Open for the callgrind run").
+- **Status:** measured at N = 1,000 and 10,000, K = 1 and 16, on macOS
+  and under callgrind (identical blocks and bytes). Traced: the per-row
+  commits' extra blocks are the attribute-first region's leaves each
+  commit rewrites, inherent to the layout for append-heavy attributes.
+  Instructions outside the allocator are lower or equal under the split
+  at every point; macOS's +13% on `overlap-append` at K = 16 was
+  allocation.
 
 ### 9. Tree size
 
@@ -162,7 +172,9 @@ positions over a sorted list) are this axis at K = 1.
 - **Status:** reported with axis 8. The seed written in one transaction
   (N = 300) is the closest measure of the tree's own size: within 0.4% of
   main's bytes at K = 1 and 16. The final tree of a many-commit seed was
-  not walked.
+  not walked. The catalog's `export-walk` tree, walked over 12 salted
+  datasets: 52.8 nodes on main against 54.3 under the split on average,
+  +1.5 ± 1.5, not distinguishable from none.
 
 ### 10. Cold remote reads (round trips)
 
@@ -181,11 +193,16 @@ per block, the scan's preload aside).
   under both settings, interleaved.
 - **Reports:** counters (exact), and retired instructions per run of the
   phase where they are taken.
-- **Status:** measured, three rounds; see the journal. Traced: the
-  `subscribe-*` regression is two more root children at the catalog's
-  size (leaf boundaries; the split allocates less at 100, 150 and 400
-  notes), and `transaction-reads`' extra reallocated bytes are which
-  leaves its writes land in (the sign flips with size).
+- **Status:** measured, three rounds on macOS and three under callgrind
+  with `perf compare` (the gate itself): `subscribe-fanout` and
+  `subscribe-pulled` +4.5%, `number-scan` +1.5%, in every round.
+  Traced: the `subscribe-*` regression is two more root children at the
+  catalog's size (leaf boundaries; the split allocates less at 100, 150
+  and 400 notes), `transaction-reads`' extra reallocated bytes are which
+  leaves its writes land in (the sign flips with size), and
+  `commit-succeed`'s −58% is main's forced-run widening, which other
+  seed values move to the split. Over 12 salted datasets the split's
+  tree is no larger than main's on average (`export-walk`).
 
 ### 12. What the estimate reports
 
