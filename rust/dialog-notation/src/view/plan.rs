@@ -352,7 +352,9 @@ impl Defined {
         for part in parts {
             match (part.applies(), items(part)) {
                 (Some("required"), [_, rules @ ..]) => defined.required = premises(rules)?,
-                (Some("call"), [call]) => defined.calls.push(call.clone()),
+                // A call's checks, `(call CALL check…)`, go with it: a
+                // view of a query that calls another is refused.
+                (Some("call"), [call, ..]) => defined.calls.push(call.clone()),
                 (Some(COLLECT), [Syntax::Variable(target), item, source]) => {
                     let from = match (source.applies(), items(source)) {
                         (Some("rows"), [_, rules @ ..]) => From::Rows(premises(rules)?),

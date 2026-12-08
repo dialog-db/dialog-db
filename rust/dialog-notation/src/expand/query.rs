@@ -1064,7 +1064,8 @@ impl Expander {
             return Err(asks(tree));
         };
         let head = head.clone();
-        let body = self.body(name, conditions)?;
+        let mut body = self.body(name, conditions)?;
+        let checks = checked_by_calls(&mut body);
         if self.asking {
             collected_inputs(&head, &body)?;
         }
@@ -1084,6 +1085,7 @@ impl Expander {
             .required
             .iter()
             .chain(&body.calls)
+            .chain(checks.iter().flatten())
             .chain(body.collects.iter().map(|collect| &collect.condition))
             .cloned()
             .collect();
@@ -1160,8 +1162,10 @@ impl Expander {
             required.extend(rules);
             parts.push(apply("required", required));
         }
-        for call in &body.calls {
-            parts.push(apply("call", vec![call.clone()]));
+        for (call, checked) in body.calls.iter().zip(&checks) {
+            let mut call = vec![call.clone()];
+            call.extend(checked.iter().cloned());
+            parts.push(apply("call", call));
         }
         let outer: Vec<String> = {
             let mut outer = variables(
@@ -1469,6 +1473,60 @@ fn about(conditions: &[Syntax]) -> Option<Syntax> {
         .find(|(_, count)| *count == most)
         .map(|(name, _)| Syntax::Variable(name))
 }
+
+/// The comparisons among `body`'s required conditions that compare what
+/// a call binds, `(> ?k : "a")` where `?k` is a member of a query's
+/// answer, taken out of them, each kept for the first call of `body`'s
+/// after which what it compares is bound: one list for each call. A
+/// comparison binds nothing, and the required conditions are one rule of
+/// Dialog-DB's, read before any call is answered, so beside them it
+/// would ask Dialog-DB to report a variable no premise of that rule
+/// binds. It is checked of each row the call joins instead
+/// ([`crate::select`]). A comparison of what the required reads bind
+/// stays among them, where Dialog-DB reads it, and one of what nothing
+/// binds stays there too, refused as it is.
+fn checked_by_calls(body: &mut Body) -> Vec<Vec<Syntax>> {
+    let mut checks = vec![Vec::new(); body.calls.len()];
+    let compares = |condition: &Syntax| {
+        matches!(
+            condition.applies(),
+            Some(LESS | AT_MOST | GREATER | AT_LEAST)
+        )
+    };
+    let read = variables(
+        body.required
+            .iter()
+            .filter(|condition| !compares(condition) && condition.applies() != Some("unless")),
+    );
+    let mut kept = Vec::new();
+    for condition in std::mem::take(&mut body.required) {
+        let compared = variables([&condition]);
+        let call = compares(&condition)
+            .then(|| {
+                (0..body.calls.len()).find(|at| {
+                    let called = variables(&body.calls[..=*at]);
+                    compared
+                        .iter()
+                        .all(|name| read.contains(name) || called.contains(name))
+                })
+            })
+            .flatten()
+            .filter(|_| compared.iter().any(|name| !read.contains(name)));
+        match call {
+            Some(at) => checks[at].push(condition),
+            None => kept.push(condition),
+        }
+    }
+    body.required = kept;
+    checks
+}
+
+/// The comparisons Dialog-DB reads, as the analyzer writes them: `(> ?k
+/// : "a")`.
+pub(crate) const LESS: &str = "<";
+pub(crate) const AT_MOST: &str = "<=";
+pub(crate) const GREATER: &str = ">";
+pub(crate) const AT_LEAST: &str = ">=";
 
 /// The head's variables a call gives a value for: its entity and each
 /// field, where the call writes a constant.

@@ -110,15 +110,9 @@
                         :position text})     ; The key of its first entry.
   {:the :xyz.chat/create})
 
-; CHANGED: what a post says is its `:body`, where the old post said
-; `text:`. A send whose payload has a member named as a type word,
-; `(:chat/post {:text "hi" …})`, is refused against its own command
-; (`it_sends_a_command_whose_member_is_named_as_a_type_word`,
-; `tests/chat.rs`).
-
 ; Posting a message to a channel, from a page.
 (command (:chat/post {:channel entity        ; The channel.
-                      :body text             ; What it says.
+                      :text text             ; What it says.
                       :page entity           ; The page it was posted from.
                       :nonce text            ; Keeps two posts of one text apart.
                       :author entity         ; Who posts it.
@@ -147,7 +141,7 @@
 (assert (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x)
   :name :chat/message
 
-  (_ :chat/post {:channel ?c :body ?x :page ?p :nonce ?n :author ?a :time ?t})
+  (_ :chat/post {:channel ?c :text ?x :page ?p :nonce ?n :author ?a :time ?t})
   ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m))
 
 ; A post to a channel puts its message in the channel's log at the post's
@@ -157,7 +151,7 @@
           (?c :channel/head ?next)]
   :name :chat/entry
 
-  (_ :chat/post {:channel ?c :body ?x :page ?p :nonce ?n :position ?k})
+  (_ :chat/post {:channel ?c :text ?x :page ?p :nonce ?n :position ?k})
   (?c :channel/head ?head)
   ({:of ?head :with 1} math/sum ?next)
   ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m))

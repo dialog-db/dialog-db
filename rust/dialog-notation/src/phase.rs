@@ -172,10 +172,7 @@ pub(crate) fn subjectless_value(tree: &Syntax) -> Option<Syntax> {
 /// part with no name the member `:of`, and a member named as a type word
 /// the keyword it was written as.
 pub(crate) fn called_record(operand: &Parameters) -> Syntax {
-    let name = |field: &str| match is_type_word(field) {
-        true => keyword(field),
-        false => Syntax::Reference(field.to_string()),
-    };
+    let name = member_key;
     let mut entries: Vec<(Syntax, Syntax)> = operand
         .items
         .first()
@@ -282,6 +279,17 @@ pub(crate) fn member(key: &Syntax) -> Option<&str> {
             Some(name)
         }
         other => other.as_label(),
+    }
+}
+
+/// The key a record's member `name` is written under, [`member`]'s
+/// inverse: `title` the name, as `:title` reads, and a member named as a
+/// type word the keyword `:text`, since the bare word `text` is a keyed
+/// collection's key type.
+pub(crate) fn member_key(name: &str) -> Syntax {
+    match is_type_word(name) {
+        true => keyword(name),
+        false => Syntax::Reference(name.to_string()),
     }
 }
 

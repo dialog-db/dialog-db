@@ -279,6 +279,9 @@ struct Defined {
     head: Syntax,
     required: Option<Rows>,
     calls: Vec<Syntax>,
+    /// For each call, the comparisons checked of each row it joins: what
+    /// they compare a call binds ([`crate::expand::query`]).
+    checks: Vec<Vec<Syntax>>,
     collects: Vec<Collect>,
     shapes: Vec<(String, Syntax)>,
 }
@@ -480,6 +483,7 @@ impl Selection {
                 head: head.clone(),
                 required: None,
                 calls: Vec::new(),
+                checks: Vec::new(),
                 collects: Vec::new(),
                 shapes: Vec::new(),
             };
@@ -488,7 +492,10 @@ impl Selection {
                     (Some("required"), [columns, rules @ ..]) => {
                         defined.required = Some(selection.rows(columns, rules)?);
                     }
-                    (Some("call"), [call]) => defined.calls.push(call.clone()),
+                    (Some("call"), [call, checks @ ..]) => {
+                        defined.calls.push(call.clone());
+                        defined.checks.push(checks.to_vec());
+                    }
                     (
                         Some(word @ ("collect" | REPEAT)),
                         [Syntax::Variable(target), item, source],
@@ -772,6 +779,66 @@ impl Selection {
     }
 }
 
+/// Whether `row` holds where each of `checks` does, a comparison as the
+/// analyzer writes one, `(> ?k : "a")`, of what a call bound.
+fn checked(checks: &[Syntax], row: &Row) -> Result<bool, Error> {
+    use crate::expand::query::{AT_LEAST, AT_MOST, GREATER, LESS};
+    for check in checks {
+        let side = |term: Option<&Syntax>| match term {
+            Some(Syntax::Variable(name)) => row.get(name).cloned(),
+            Some(constant @ Syntax::Constant(_)) => Some(constant.clone()),
+            _ => None,
+        };
+        let operand = check.operand();
+        let (Some(Syntax::Constant(of)), Some(Syntax::Constant(with))) = (
+            side(operand.and_then(|operand| operand.items.first())),
+            side(operand.and_then(|operand| operand.terms.get(""))),
+        ) else {
+            return Err(Error::Refused(format!(
+                "{check} compares what the row it checks has no value for"
+            )));
+        };
+        let holds = match (check.applies(), ordering(&of, &with)) {
+            (_, None) => false,
+            (Some(LESS), Some(order)) => order.is_lt(),
+            (Some(AT_MOST), Some(order)) => order.is_le(),
+            (Some(GREATER), Some(order)) => order.is_gt(),
+            (Some(AT_LEAST), Some(order)) => order.is_ge(),
+            _ => return Err(malformed(check)),
+        };
+        if !holds {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// How `of` orders against `with` as Dialog-DB's comparisons order them
+/// (`rust/dialog-query/src/constraint/compare.rs`): two numbers by value,
+/// whatever types they were read as; two values of one comparable type,
+/// text, a symbol, an entity or bytes, by their order-preserving
+/// encoding, the order the value index sorts by. A NaN, and any other
+/// pair, orders not at all, and no comparison of it holds.
+fn ordering(of: &Value, with: &Value) -> Option<Ordering> {
+    let nan = |value: &Value| matches!(value, Value::Float(float) if float.is_nan());
+    if nan(of) || nan(with) {
+        return None;
+    }
+    if let Some(order) = of.cmp_number(with) {
+        return Some(order);
+    }
+    let comparable = matches!(
+        (of, with),
+        (Value::String(_), Value::String(_))
+            | (Value::Symbol(_), Value::Symbol(_))
+            | (Value::Entity(_), Value::Entity(_))
+            | (Value::Bytes(_), Value::Bytes(_))
+    );
+    comparable.then(|| {
+        dialog_corpus::encode_value_owned(of).cmp(&dialog_corpus::encode_value_owned(with))
+    })
+}
+
 /// What tells rows apart, and groups them: how each value is written.
 fn keyed<'a>(values: impl Iterator<Item = Option<&'a Syntax>>) -> String {
     values
@@ -867,10 +934,14 @@ impl Evaluation<'_> {
             Some(required) => self.rows(required)?,
             None => vec![Row::new()],
         };
-        for call in &defined.calls {
+        for (call, checks) in defined.calls.iter().zip(&defined.checks) {
             let mut joined = Vec::new();
             for row in &rows {
-                joined.extend(self.called(call, row)?);
+                for extended in self.called(call, row)? {
+                    if checked(checks, &extended)? {
+                        joined.push(extended);
+                    }
+                }
             }
             rows = joined;
         }
