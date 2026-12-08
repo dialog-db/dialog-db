@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A query asks what a form expands to, `syntax/expand`
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR). The engine
+[#997](https://github.com/dialog-db/dialog-db/pull/997). The engine
 declares a third formula whose code the notation supplies:
 `syntax/expand`, a form as data in, what the rules about syntax of the
 prelude expand it to out. It is the expand phase as a relation a query
@@ -66,7 +66,7 @@ are not facts on a branch yet, and is not offered until they are.
 
 ### The phases a query asks are `syntax/read` and `syntax/analyze`
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR). The engine's
+[#997](https://github.com/dialog-db/dialog-db/pull/997). The engine's
 formula `notation/read` is renamed `syntax/read`, and its resolver
 `notation/analyze` is renamed `syntax/analyze`: the same cells, the
 same rows, the notation's code behind them. With `syntax/expand`, every
