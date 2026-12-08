@@ -425,9 +425,12 @@ pub enum TypeError {
     #[error("Application requires at least one non-blank parameter")]
     UnparameterizedApplication,
 
-    /// A type whose bounds no value of it lies within: a natural at most
-    /// -1, or a number at least 5 and at most 3. Its interval is
-    /// advisory, so it would admit every value of its members.
+    /// A type of numbers only, admitting no absence, whose integer bounds
+    /// no value of it lies within: a natural at most -1, or a number at
+    /// least 5 and at most 3. Its interval is advisory, so it would admit
+    /// every value of its members. Only those bounds are read: a natural
+    /// more than 5 and less than 6, or float or text bounds out of order,
+    /// are not refused.
     #[error("A type no value inhabits: no value of the type is {bounds}")]
     EmptyInterval {
         /// The bounds, as written.

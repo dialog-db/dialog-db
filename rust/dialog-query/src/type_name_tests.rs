@@ -19,7 +19,7 @@ use std::iter::once;
 
 use crate::error::TypeError;
 use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRule, InductiveRuleDescriptor};
-use crate::type_system::wire::{encode, legacy, read as read_type};
+use crate::type_system::wire::{WireError, encode, legacy, read as read_type};
 use crate::type_system::{ConceptRef, NameShape, Primitive, Type as Kind};
 use crate::{Entity, Type, Value};
 
@@ -363,7 +363,10 @@ fn it_keeps_a_bound_past_64_bits_through_its_body() {
     // are refused.
     for digits in ["5", "01180591620717411303424", "+1180591620717411303424"] {
         let spelled = json!({ "type": { "uint": {} }, ">=": { "natural:": digits } });
-        assert!(read_type(&spelled).is_err(), "{digits}: refused");
+        assert!(
+            matches!(read_type(&spelled), Err(WireError::Bound { .. })),
+            "{digits}: refused"
+        );
     }
 }
 
@@ -572,4 +575,112 @@ fn it_says_why_bounds_are_not_one_interval() {
             "{is}: {error}"
         );
     }
+}
+
+/// A numeric bound written as a whole number and as its float is one
+/// bound: the identity already reads it as one number, and the body
+/// writes it in the one kind of number the type reads it as, an integer
+/// where the type has an integer member and a float where its only
+/// number is the float. Bounds that are not whole keep their spelling.
+#[dialog_common::test]
+fn it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling() {
+    for (member, written) in [("int", json!(5)), ("uint", json!(5)), ("float", json!(5.0))] {
+        let one = demanding_or_why(json!({ "type": { member: {} }, ">=": 5 }))
+            .unwrap_or_else(|error| panic!("{member}: {error}"));
+        let other = demanding_or_why(json!({ "type": { member: {} }, ">=": 5.0 }))
+            .unwrap_or_else(|error| panic!("{member}: {error}"));
+        assert_eq!(one.this(), other.this(), "{member}: one identity");
+        assert_eq!(one.encode(), other.encode(), "{member}: one body");
+        assert_eq!(
+            encode(&constraint_type(&one.encode()))[">="],
+            written,
+            "{member}: written so"
+        );
+        let read = DeductiveRule::decode(&one.encode()).expect("the body reads back");
+        assert_eq!(read.this(), one.this(), "{member}: read back as the rule");
+        assert_eq!(
+            read.encode(),
+            one.encode(),
+            "{member}: the same bytes again"
+        );
+    }
+    let fractional = demanding_or_why(json!({ "type": { "int": {} }, ">=": 5.5 }))
+        .expect("a fractional bound on integers compiles");
+    assert_eq!(
+        encode(&constraint_type(&fractional.encode()))[">="],
+        json!(5.5),
+        "a bound that is not whole keeps its spelling"
+    );
+}
+
+/// Bounds the `EmptyInterval` check does not read leave the rule as it
+/// was: the check refuses integer bounds out of order and naturals bounded
+/// below zero, nothing else, and these still compile, their `type`
+/// constraint admitting every value of its members as any bounded one
+/// does.
+#[dialog_common::test]
+fn it_accepts_bounds_the_empty_interval_check_does_not_read() {
+    for is in [
+        json!({ "type": { "uint": {} }, ">": 5, "<": 6 }),
+        json!({ "type": { "float": {} }, ">=": 5.0, "<=": 3.0 }),
+        json!({ "type": { "uint": {} }, "<": -0.5 }),
+        json!({ "type": { "uint": {} }, ">": { "natural:": u128::MAX.to_string() } }),
+        json!({ "type": { "text": {} }, ">=": "b", "<=": "a" }),
+    ] {
+        demanding_or_why(is.clone()).unwrap_or_else(|error| panic!("{is}: {error}"));
+    }
+}
+
+/// A type that admits absence is never emptied by its bounds: it still
+/// admits a missing value, so bounds no number lies within leave the
+/// rule compiling.
+#[dialog_common::test]
+fn it_keeps_a_type_that_admits_absence_whatever_its_bounds() {
+    for is in [
+        json!({ "type": { "uint": {}, "option": {} }, "<=": -1 }),
+        json!({ "type": { "int": {}, "option": {} }, ">=": 5, "<=": 3 }),
+    ] {
+        demanding_or_why(is.clone()).unwrap_or_else(|error| panic!("{is}: {error}"));
+    }
+}
+
+/// A rule reading `demo.t/value` of something whose `demo.t/other` is the
+/// constant `other`.
+fn reading_constant(other: Json) -> DeductiveRule {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+        "when": [
+            {
+                "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            },
+            {
+                "assert": { "with": { "other": { "the": "demo.t/other" } } },
+                "where": { "this": { "?": { "name": "this" } }, "other": other }
+            }
+        ]
+    }))
+    .expect("the rule reads");
+    rule.compile().expect("the rule compiles")
+}
+
+/// A constant written as a whole number and as its float has one
+/// identity, since a rule's identity reads a number by its value, and so
+/// must have one body: two bodies under one entity fire neither.
+///
+/// It does not hold yet: the body writes a constant as the `Value` it was
+/// given, `natural:` 5 or `float:` 5.0, while the identity reads both as
+/// the number 5. Writing one spelling is a change to how a term's
+/// constant is encoded, outside the type's wire form, so it is pinned
+/// here until that change lands.
+#[dialog_common::test]
+#[ignore = "a constant 5 and 5.0 share an identity but not a body; the term encoding writes the Value as given"]
+fn it_identifies_a_constant_written_whole_or_as_a_float_by_one_body() {
+    let whole = reading_constant(json!(5));
+    let float = reading_constant(json!(5.0));
+    assert_eq!(whole.this(), float.this(), "one identity");
+    assert_eq!(whole.encode(), float.encode(), "one body");
 }
