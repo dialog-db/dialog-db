@@ -319,27 +319,34 @@ impl UpgradeRules<'_> {
                 }
                 continue;
             }
+            // Where a rule stays under the entity, every body that moves
+            // is withdrawn from it, each on its own: one rule may have
+            // left more than one body there (in two formats, say), and a
+            // body left behind beside the rule that stays makes two
+            // bodies under its entity, so neither fires. The entity keeps
+            // the indexes the rule that stays reads by.
+            let kept_here = kept.contains(&stored.of);
+            if kept_here {
+                transaction = transaction.retract(statement(
+                    source_attr(),
+                    stored.of.clone(),
+                    stored.is.clone(),
+                ));
+            }
             if upgraded
                 .reinstalled
                 .contains(&(stored.of.clone(), identity.clone()))
             {
                 continue;
             }
-            // Every rule fact the earlier release wrote under the
-            // entity, withdrawn, once; an entity may hold more than one
-            // body, each reinstalled under its own identity. Where a rule
-            // stays under the entity, only the body that moves is
-            // withdrawn, and the entity keeps the indexes its rule reads by.
-            if kept.contains(&stored.of) {
-                transaction = transaction.retract(statement(
-                    source_attr(),
-                    stored.of.clone(),
-                    stored.is.clone(),
-                ));
-            } else if !upgraded
-                .reinstalled
-                .iter()
-                .any(|(from, _)| *from == stored.of)
+            // Every rule fact the earlier release wrote under an entity
+            // no rule stays under, withdrawn, once; an entity may hold
+            // more than one body, each reinstalled under its own identity.
+            if !kept_here
+                && !upgraded
+                    .reinstalled
+                    .iter()
+                    .any(|(from, _)| *from == stored.of)
             {
                 let facts: Vec<_> = branch
                     .claims()
