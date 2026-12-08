@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A value prefix on a named attribute finds every match
+
+[#995](https://github.com/dialog-db/dialog-db/pull/995). A selector that
+names an attribute and constrains the value by a string prefix, such as
+`person/name` beginning with `Al`, now returns every value of that
+attribute with the prefix. It used to miss the value equal to the prefix
+and every value whose next byte sorts below the attribute's first: over
+`Al`, `Alice` and `Alzbeta` it returned only `Alzbeta`.
+
+What this changes for you:
+
+- A query or a `Selector` with `the` set and `is_starting_with` returns
+  rows it used to drop. A prefix with no attribute named was not affected.
+- Nothing stored changes, and no signature moves.
+
+Why: the scan's lower edge wrote the attribute after the prefix, which is
+an unterminated fragment of the value, so the edge sorted above values it
+should have included and the scan began past them.
+
 ### `dialog-peer-iroh` builds on iroh 1.6.0
 
 [#963](https://github.com/dialog-db/dialog-db/pull/963). The workspace
