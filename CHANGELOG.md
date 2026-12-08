@@ -43,6 +43,209 @@ to land in the tree.
 
 - Nothing stored or synced changes.
 
+### A stitch keeps a buffered write when its range takes no stored entry from the node holding it
+
+[#988](https://github.com/dialog-db/dialog-db/pull/988).
+
+A tree persisted without `canonicalize` holds writes in the buffers of
+its index nodes. An index node covers the keys past its last stored
+entry up to the next node's first, and can buffer a write for one of
+them. When a range handed to `TransientTree::stitch` started in that
+gap, or ended before the node's first stored entry, the carve took no
+stored entry from the node, dropped it, and dropped the writes buffered
+in it for keys inside the range. The carve now hands those writes to
+the nearest node it keeps. When the range holds no stored entry at all,
+the stitch seats them in the buffer of the part beside the range. They
+stay buffered either way: a stitch does not flush. Only a stitch with
+no stored entry in any of its ranges, which has no node to buffer in,
+writes them as entries.
+
+What this changes for you:
+
+- A key written to a buffered tree reads back from a stitch of a range
+  that contains it. Before, a stitch, and so a `Branch::pull` over
+  trees committed without `canonicalize`, could lose such a write.
+- A stitch of sources that hold no buffered writes is unchanged.
+
+Why: a buffered write is part of the tree's content, and a range of the
+tree includes every write to a key inside it.
+
+### A stitch, and so a pull, leaves the tree its entries make from scratch
+
+[#988](https://github.com/dialog-db/dialog-db/pull/988).
+
+`TransientTree::stitch` builds a tree from key ranges carved out of
+other trees, and `Branch::pull` writes the merged tree with it. Under
+byte pacing some cuts depend on more than the seam they sit on. The
+frame ceiling splits an index or leaf frame heavier than the ceiling at
+cuts placed from the frame's first child, the backstop splits a vetoed
+stretch over `max_segment` at cuts elected over the whole stretch, and
+the leaf cut that closes a vetoed stretch is decided with the weight of
+the whole stretch. The stitch re-cut only the nodes on its seams, so
+where a range bound or a seam between two ranges fell inside such a
+frame or stretch, it kept cuts placed for the source's frame, not the
+stitched one. A range that started after the last key of a node also
+kept its source's separator on its leftmost links. The tree that
+resulted was one no order of inserts makes, so two replicas that pulled
+the same entries could hold different roots.
+
+The stitch now merges each node on a seam with the other pieces of its
+split frame or stretch and re-cuts them whole, does the same at a
+trimmed outer edge, re-decides the cut that closes a stretch a seam cuts
+into, and gives a trimmed left edge the empty separator all the way
+down.
+
+What this changes for you:
+
+- A stitch, and the tree `Branch::pull` writes, has the root a tree
+  built from the same entries has. Before, it could differ.
+- Where a split frame or stretch touches a seam or a trimmed edge, the
+  stitch also reads that frame's other pieces, and writes them again
+  when their cuts move. Elsewhere it reads what it read before.
+- A stitch whose single range covers its whole source still returns the
+  source's root and writes nothing.
+
+Why: the dialog search tree must be a function of its entries alone, so
+replicas that hold the same facts have the same root.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and the node format is unchanged. A
+  tree an older release's stitch or pull wrote in the old shape reads
+  as before, and the next edit or pull that re-cuts those frames writes
+  the canonical shape. A replica on an older release still writes the
+  old shape when it pulls, which this release reads, so the two can
+  hold the same entries under different roots until one of them re-cuts
+  the frame. A diff or pull between them descends into the differing
+  nodes and compares entries; no answer changes.
+- Under the default format the ceiling splits a leaf frame heavier
+  than three times `max_segment`, which the leaf coin leaves in trees
+  of ordinary size, so a pull whose seam fell in one reached the leaf
+  case. Split index frames and vetoed stretches need far larger trees
+  or keys that share more than 511 bytes.
+
+### An edit that dissolves an index cut leaves the tree its entries make from scratch
+
+[#988](https://github.com/dialog-db/dialog-db/pull/988).
+
+Under byte pacing, an index frame (the children between two coin cuts at
+one level) heavier than the frame ceiling is split at cuts placed left
+to right from the frame's first child. A delete of an index node's
+first key can lower the rank of the seam at the node's left edge so it
+no longer cuts, and the node then fuses into its left sibling. (An
+insert at a leaf's start re-derives the same separator, so it never
+does.) The fusion re-cut only the first piece of the split frame after
+the seam and kept the later pieces' cuts, which had been placed from the
+frame's old start. The tree that resulted was one no order of inserts
+makes, so two replicas holding the same entries could hold different
+roots, depending on which keys they had once held. The fusion now
+re-cuts every piece of that frame.
+
+What this changes for you:
+
+- After such an edit the root is the one a tree built from the same
+  entries has. Before, the root could depend on the order in which
+  the same edits were applied, and differ from a fresh build of the
+  same entries.
+- An edit that did not reach this fusion writes the same nodes as
+  before.
+
+Why: the dialog search tree must be a function of its entries alone, so
+replicas that hold the same facts have the same root.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and the node format is unchanged. An
+  older replica may hold a tree such a fusion left in the old shape; it
+  reads as before, and the next edit that re-cuts that frame writes the
+  canonical one. A replica on an older release that applies such an edit
+  still writes the old shape, which this release reads, so the two can
+  hold the same entries under different roots until one of them re-cuts
+  the frame. A diff or pull between them descends into the differing
+  nodes and compares entries; no answer changes.
+- Under the default format an index frame is split only where about
+  three thousand children of one level sit between two coin cuts, which
+  takes some 200 MB of leaves. Smaller trees never reached this.
+
+### A peer over iroh can be watched
+
+[#877](https://github.com/dialog-db/dialog-db/pull/877).
+
+`memory::Watch` against an `Iroh` site was refused as `Unsupported`, so a
+replica following a peer's branch had to resolve the cell again on a
+timer. The watch now runs on a QUIC stream of its own: the peer answers
+with the cell as it stands, then with each new state, coalesced to the
+newest, so a reader that keeps reading never misses the last state the
+cell takes. The peer verifies the watch's chain again before each
+delivery, and every `Responder::recheck_interval` (30 s by default) while
+the cell is idle. A revoked or lapsed grant ends the watch with
+`MemoryError::Authorization`.
+
+What this changes for you:
+
+- `Responder` serves through `changes::Announcing`, a store wrapper
+  that announces every successful publish and retract made through it to
+  the watches following those cells. `Responder::store()` now returns
+  that wrapper (`inner()` reaches the store beneath). An embedder that
+  writes the same store locally writes through `Responder::store()` to be
+  heard; writes made to the store beneath reach no watcher until the next
+  announced one.
+- `serve::Answer` has a new variant, `Watching`. A `match` over it needs
+  an arm for it.
+- A peer that does not know the watch command, or a channel that cannot
+  stream, answers `Rejection::Unsupported`, so replication fetches
+  instead.
+- Each watch holds a QUIC stream open on the one connection to its peer,
+  and QUIC allows 100 at once by default: a client can follow at most
+  about 100 cells on one peer before its other exchanges with that peer
+  wait.
+- A store failure while watching is the watch's last answer: the peer
+  sends it and ends the stream, and the watcher begins again.
+
+Why: replacing polling with a live follow over the same peer-to-peer
+link that already carries the blocks, without giving up the UCAN check
+that every other exchange gets.
+
+#### Compatibility and migration
+
+- A peer over iroh can be watched: nothing stored changes and nothing is
+  rewritten. The watch is a new command on the wire, on a QUIC stream of
+  its own. An older peer does not know it and answers
+  `Rejection::Unsupported`, and a newer replica then fetches the cell as
+  before; an older replica never sends it. An embedder runs nothing, but
+  writes it makes to the store a `Responder` serves go through
+  `Responder::store()` to reach watchers.
+
+### `dialog-peer-iroh` builds on iroh 1.6.0
+
+[#963](https://github.com/dialog-db/dialog-db/pull/963). The workspace
+moves `iroh` and `iroh-base` from 1.2.0 to 1.6.0, still pinned to the
+exact version.
+
+What this changes for you:
+
+- Move your own `iroh` and `iroh-base` dependencies to `=1.6.0`. An
+  `Endpoint` built with iroh 1.2 no longer fits `Channel::new`, and the
+  build fails until both sides agree.
+- No dialog signature changes.
+- `url` moves to 2.5.9, which iroh 1.6 brings in and which follows the
+  URL standard more closely. An entity with a `^` in its path is now
+  written with `%5E` (`https://h/a^b` is `https://h/a%5Eb`), and
+  `file://host/C:/x` keeps its host.
+
+Why: dialog's exact pin held every embedder on iroh 1.2.0 until dialog
+moved. This picks up iroh's fixes since then, security fixes included;
+see [iroh's release notes](https://github.com/n0-computer/iroh/releases).
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An entity an earlier release stored with a
+  raw `^` in its path no longer reads, and its claims are passed over;
+  assert them again to store them under the `%5E` form. An older release
+  reads the `%5E` form, but passes over a claim of an entity such as
+  `file://host/C:/x`, whose host it drops. `did:key:` entities, labels and other URIs with
+  no `/` path are not affected.
+
 ### A leaf holding a key that does not parse is stored with its keys whole
 
 [#970](https://github.com/dialog-db/dialog-db/pull/970).
