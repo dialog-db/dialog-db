@@ -14,6 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
+### A commit's writes on one force-split run of the tree re-shape it once
+
+[#986](https://github.com/dialog-db/dialog-db/pull/986).
+
+A force-split run is a stretch of the dialog search tree too heavy for one
+leaf that no natural cut may split, stored as several pieces. A commit
+whose writes landed on one re-checked, merged and re-shaped the whole run
+for each write, and grew the merged run one entry at a time at exact
+capacity. A commit now merges the run once, applies every write that lands
+strictly inside it, and re-shapes it once, with the merged run sized for
+the entries the writes add. The tree it produces is the same, byte for
+byte.
+
+What this changes for you:
+
+- Nothing in the API, the stored tree or what a commit returns.
+- A commit whose writes land on such a run allocates much less, and
+  whether they do no longer moves its cost: `commit-succeed` allocates
+  25% fewer times and asks for 89% fewer bytes, and `commit-derived`
+  with its facts on a run copies 2.5 MB through `realloc` instead of
+  17.9 MB.
+
+Why: which commits paid this depended only on where their facts happened
+to land in the tree.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
+
 ### A stitch keeps a buffered write when its range takes no stored entry from the node holding it
 
 [#988](https://github.com/dialog-db/dialog-db/pull/988).
