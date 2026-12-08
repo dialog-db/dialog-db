@@ -1,6 +1,6 @@
 //! The notation's code for the formulas the engine declares and a crate
 //! of dialog's own supplies (`dialog_query::supplied`): `syntax/read`,
-//! the crate's reader, and `notation/analyze`, for now its analyzer over
+//! the crate's reader, `syntax/expand`, expansion by the prelude, and `notation/analyze`, for now its analyzer over
 //! the definitions it holds in memory. Supplied to a query's environment
 //! with [`supply`], read is asked by a document's `select` over texts a
 //! branch holds, a row a form, each place in an editor's terms, a line
@@ -13,15 +13,17 @@
 use anyhow::Result;
 use dialog_corpus::{Composite, Value};
 use dialog_notation::live::Live;
+use dialog_notation::phase::Rules;
 use dialog_notation::supplied::supply;
 use dialog_notation::{
-    Analyzer, Answer, Applied, ApplyError, Error, Selection, Step, apply, check, compile_with,
-    parse,
+    Analyzer, Answer, Applied, ApplyError, Error, Segment, Selection, Step, apply, check,
+    compile_with, parse,
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
+use dialog_query::error::{EvaluationError, TypeError};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
-use dialog_query::supplied::{NotationAnalyzeQuery, SyntaxReadQuery};
+use dialog_query::supplied::{NotationAnalyzeQuery, SyntaxExpandQuery, SyntaxReadQuery};
 use dialog_query::{FormulaQuery, Parameters, Premise, Proposition, ResolverQuery, Term};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -419,6 +421,8 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
          (query (cell/shown ?c is: ?v) (cell ?c source: ?s) (syntax/read text: ?s at: ?n) \
            (view ?v [:p ?n])) \
          (select (cell/shown ?c is: ?v))",
+        "(rule (cell/bad ?c said: ?r) (cell ?c source: ?s) (syntax/read text: ?s tree: ?t) \
+           (syntax/expand tree: ?t said: ?r))",
     ] {
         let refused = match notebook.apply(text).await {
             Err(ApplyError::Refused(refused)) => refused,
@@ -429,7 +433,7 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
         };
         assert!(
             matches!(&refused.refusal, Some(Error::Refused(why))
-                if why.contains("(syntax/read …) is asked in a `select` alone")),
+                if why.contains("…) is asked in a `select` alone")),
             "{text}: {refused:?}"
         );
     }
@@ -465,5 +469,232 @@ async fn it_refuses_notation_analyze_in_a_document() -> Result<()> {
             if why.contains("(notation/analyze …)") && why.contains("ordered list")),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// A premise asking `syntax/expand` of the constant `tree`, or of the
+/// variable `?tree` where there is none, each output named as a
+/// variable of its own.
+fn expand_of(tree: Option<Value>) -> Result<Premise> {
+    let mut terms = Parameters::new();
+    terms.insert(
+        "tree".into(),
+        tree.map_or_else(|| Term::var("tree"), Term::Constant),
+    );
+    for cell in ["expanded", "said"] {
+        terms.insert(cell.into(), Term::var(cell));
+    }
+    Ok(Premise::Assert(Proposition::Formula(
+        FormulaQuery::SyntaxExpand(SyntaxExpandQuery::new(terms)?),
+    )))
+}
+
+/// The items of the list `row` holds under `cell`.
+fn items(row: &PremiseRow, cell: &str) -> Vec<Value> {
+    match row.get(cell) {
+        Some(Value::Composite(list)) if list.is_list() => list.items().collect(),
+        other => panic!("{cell} is {other:?}"),
+    }
+}
+
+/// What `form` expands to by the prelude, as `syntax/expand` gives it:
+/// the claim it declares, then its core form, each as data.
+fn expanded_by_the_prelude(form: &str) -> Result<Vec<Value>> {
+    let tree = &parse(form)?[0];
+    let (core, claim) = Rules::prelude()
+        .expanded(tree)
+        .map_err(|(_, error)| error)?
+        .expect("a form of the agreed spelling");
+    Ok(claim
+        .into_iter()
+        .chain([core.form()])
+        .map(|form| form.value())
+        .collect::<Result<_, _>>()?)
+}
+
+/// The rows of `premises`, selecting `selected`, asked on a branch that
+/// holds nothing, through an environment the notation supplied.
+async fn asked(premises: Vec<Premise>, selected: &[&str]) -> Result<Vec<PremiseRow>> {
+    let (operator, profile) = test_session_with_peer().await;
+    supply(
+        &operator,
+        &Analyzer::new()?.with_policies(dialog_html::policies()),
+    );
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let query = PremiseQuery::new(premises, selected.iter().copied())?;
+    Ok(branch
+        .query()
+        .select(query)
+        .perform(&operator)
+        .try_vec()
+        .await?)
+}
+
+/// `syntax/read` and `syntax/expand` asked in one query: a text in, the
+/// forms it reads, and each form's expansion by the prelude out, a row a
+/// form. A fact on its own and a `concept` written in full expand to
+/// what the expand phase gives them, the concept to the claim it
+/// declares and its `deduce`; a `select`, which no rule of the prelude
+/// expands, to nothing, with nothing said.
+#[dialog_common::test]
+async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
+    let fact = "(item:1 :grocery/done false)";
+    let concept = "(concept (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))";
+    let select = "(select (?t :todo/title ?x))";
+    let text = format!("{fact}\n{concept}\n{select}");
+    let mut rows = asked(
+        vec![read_of(&text)?, expand_of(None)?],
+        &["at", "expanded", "said"],
+    )
+    .await?;
+    rows.sort_by_key(|row| natural(row, "at"));
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(items(&rows[0], "expanded"), expanded_by_the_prelude(fact)?);
+    assert_eq!(
+        items(&rows[1], "expanded"),
+        expanded_by_the_prelude(concept)?
+    );
+    assert_eq!(
+        items(&rows[1], "expanded").len(),
+        2,
+        "the claim and the rule"
+    );
+    assert!(items(&rows[2], "expanded").is_empty(), "{rows:?}");
+    for row in &rows {
+        assert!(items(row, "said").is_empty(), "{row:?}");
+    }
+    Ok(())
+}
+
+/// A form the prelude refuses is a row, not a failure of the query: its
+/// `expanded` is empty, and `said` holds the refusal, its `code` the kind
+/// of refusal the expand phase gives and its `path` the way into the
+/// form to the part refused. A form beside it in the same text expands
+/// as it would alone. A value that is no form is said to be one.
+#[dialog_common::test]
+async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
+    let refused = "(assert* (?i :grocery/done true) (?i :grocery/name \"x\"))";
+    let phase = dialog_notation::phase::expand(&parse(refused)?[0]);
+    assert!(
+        matches!(&phase, Err((path, Error::Refused(why)))
+            if path == &[Segment::Item(0)] && why.contains("in a list")),
+        "{phase:?}"
+    );
+    let fact = "(item:1 :grocery/done false)";
+    let mut rows = asked(
+        vec![read_of(&format!("{refused} {fact}"))?, expand_of(None)?],
+        &["at", "expanded", "said"],
+    )
+    .await?;
+    rows.sort_by_key(|row| natural(row, "at"));
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(items(&rows[0], "expanded").is_empty(), "{rows:?}");
+    let said = items(&rows[0], "said");
+    let [Value::Composite(record)] = said.as_slice() else {
+        panic!("one refusal: {said:?}");
+    };
+    let field = |key: &str| record.first(&Value::String(key.into()));
+    assert_eq!(field("code"), Some(Value::String("refused".into())));
+    assert!(
+        matches!(field("message"), Some(Value::String(why)) if why.contains("in a list")),
+        "{record:?}"
+    );
+    assert_eq!(
+        field("path"),
+        Some(Value::Composite(Composite::list([Value::UnsignedInt(0)])?))
+    );
+    assert_eq!(items(&rows[1], "expanded"), expanded_by_the_prelude(fact)?);
+    assert!(items(&rows[1], "said").is_empty());
+
+    let rows = asked(
+        vec![expand_of(Some(Value::UnsignedInt(7)))?],
+        &["expanded", "said"],
+    )
+    .await?;
+    let said = items(&rows[0], "said");
+    let [Value::Composite(record)] = said.as_slice() else {
+        panic!("one refusal: {said:?}");
+    };
+    assert_eq!(
+        record.first(&Value::String("code".into())),
+        Some(Value::String("read".into()))
+    );
+    Ok(())
+}
+
+/// A premise asking `syntax/expand` is held to its cells: its `tree` is
+/// required, and an output given a constant its cell's type does not
+/// admit is refused, each as the declaration's type error.
+#[dialog_common::test]
+fn it_holds_a_premise_asking_expand_to_its_cells() {
+    let mut missing = Parameters::new();
+    missing.insert("expanded".into(), Term::var("expanded"));
+    let refused = SyntaxExpandQuery::new(missing);
+    assert!(
+        matches!(&refused, Err(TypeError::OmittedRequirement { .. })),
+        "{refused:?}"
+    );
+    let mut mistyped = Parameters::new();
+    mistyped.insert("tree".into(), Term::var("tree"));
+    mistyped.insert("said".into(), Term::Constant(Value::String("no".into())));
+    let refused = SyntaxExpandQuery::new(mistyped);
+    assert!(
+        matches!(&refused, Err(TypeError::KindMismatch { .. })),
+        "{refused:?}"
+    );
+}
+
+/// A query asking `syntax/expand` where the environment holds nothing
+/// for it fails, naming it, before a row is read: never a query that
+/// answers nothing.
+#[dialog_common::test]
+async fn it_fails_a_query_asking_expand_where_nothing_is_supplied() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let tree = parse("(item:1 :grocery/done false)")?[0].value()?;
+    let query = PremiseQuery::new(vec![expand_of(Some(tree))?], ["expanded", "said"])?;
+    let answered = branch
+        .query()
+        .select(query)
+        .perform(&operator)
+        .try_vec()
+        .await;
+    assert!(
+        matches!(&answered, Err(EvaluationError::Unsupplied { formula }) if formula == "syntax/expand"),
+        "{answered:?}"
+    );
+    Ok(())
+}
+
+/// A document asks `syntax/expand` in a `select`, after `syntax/read`,
+/// as it asks `syntax/read`: a row a form of each cell's text, with what
+/// the form expands to.
+#[dialog_common::test]
+async fn it_expands_what_read_reads_in_a_documents_select() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .write(
+            "x:1",
+            "(item:1 :grocery/done false) (select (?t :todo/title ?x))",
+        )
+        .await?;
+    let rows = notebook
+        .answers(
+            r#"(select (cell/expanded ?c at: ?n is: ?e said: ?r)
+                 (cell ?c source: ?s)
+                 (syntax/read text: ?s at: ?n tree: ?t)
+                 (syntax/expand tree: ?t expanded: ?e said: ?r))"#,
+        )
+        .await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows[0].starts_with("(cell/expanded x:1 at: 0 is: [{")
+            && rows[0].contains(":name /induce")
+            && rows[0].ends_with("said: [])"),
+        "the fact expands to its `induce`, with nothing said: {rows:?}"
+    );
+    assert_eq!(rows[1], "(cell/expanded x:1 at: 1 is: [] said: [])");
     Ok(())
 }

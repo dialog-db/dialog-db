@@ -3649,7 +3649,7 @@ impl Expander {
             // be in: `syntax.read`.
             if let Some(name) = word
                 .as_deref()
-                .filter(|word| [crate::supplied::READ, crate::supplied::ANALYZE].contains(word))
+                .filter(|word| crate::supplied::NAMES.contains(word))
                 && !self.concepts.contains(name)
                 && let Syntax::Application(_, operand) = &tree
             {
@@ -5909,6 +5909,7 @@ mod tests {
                 THIS,
                 POSITION,
                 crate::supplied::READ,
+                crate::supplied::EXPAND,
                 crate::supplied::ANALYZE,
                 crate::primitive::QUOTE,
                 crate::select::COLLECT,

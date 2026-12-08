@@ -1,5 +1,5 @@
 //! The formulas the engine declares and a crate of dialog's own supplies,
-//! `syntax/read` and the resolver `notation/analyze`: each is asked in
+//! `syntax/read`, `syntax/expand` and the resolver `notation/analyze`: each is asked in
 //! a premise query through the implementation the environment holds, a
 //! premise asking one where none is held fails the query naming it, a
 //! rule holding one is refused when it is compiled and leaves nothing
@@ -25,8 +25,8 @@ use dialog_query::concept::query::ConceptQuery;
 use dialog_query::error::{EvaluationError, TypeError};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::supplied::{
-    Facts, NotationAnalyze, NotationAnalyzeQuery, Output, Selected, SyntaxRead, SyntaxReadQuery,
-    supply_analyze, supply_read,
+    Facts, NotationAnalyze, NotationAnalyzeQuery, Output, Selected, SyntaxExpand,
+    SyntaxExpandQuery, SyntaxRead, SyntaxReadQuery, supply_analyze, supply_expand, supply_read,
 };
 use dialog_query::{
     ConceptDescriptor, DeductiveRule, DeductiveRuleDescriptor, FormulaQuery, InductiveRule,
@@ -95,6 +95,22 @@ impl SyntaxRead for Broken {
             Broken::Missing => row.push(("at", Value::UnsignedInt(0))),
         }
         Ok(vec![row])
+    }
+}
+
+/// An expander whose row breaks its declaration as it is told to.
+impl SyntaxExpand for Broken {
+    fn expand(&self, _: &Value) -> Result<Output, EvaluationError> {
+        let empty = || Value::Composite(Composite::list([]).expect("a list"));
+        Ok(match self {
+            Broken::Mistyped => vec![("expanded", text("x")), ("said", empty())],
+            Broken::Undeclared => vec![
+                ("expanded", empty()),
+                ("said", empty()),
+                ("tree", text("again")),
+            ],
+            Broken::Missing => vec![("expanded", empty())],
+        })
     }
 }
 
@@ -170,6 +186,16 @@ fn read_premise(cell: &str) -> Result<Premise, TypeError> {
     terms.insert(cell.into(), Term::var("out"));
     Ok(Premise::Assert(Proposition::Formula(
         FormulaQuery::SyntaxRead(SyntaxReadQuery::new(terms)?),
+    )))
+}
+
+/// `syntax/expand` of `?text`, taken for a tree, its `said` as `?out`.
+fn expand_premise() -> Result<Premise, TypeError> {
+    let mut terms = Parameters::new();
+    terms.insert("tree".into(), Term::var("text"));
+    terms.insert("said".into(), Term::var("out"));
+    Ok(Premise::Assert(Proposition::Formula(
+        FormulaQuery::SyntaxExpand(SyntaxExpandQuery::new(terms)?),
     )))
 }
 
@@ -280,6 +306,7 @@ async fn it_fails_a_query_asking_what_no_implementation_is_held_for() -> Result<
     let empty = repo.branch("empty").open().perform(&session).await?;
     for (premise, name) in [
         (read_premise("tree")?, "syntax/read"),
+        (expand_premise()?, "syntax/expand"),
         (analyze_premise()?, "notation/analyze"),
     ] {
         let query = PremiseQuery::new(vec![texts(), premise], ["out"])?.this("this")?;
@@ -298,6 +325,7 @@ async fn it_fails_a_query_asking_what_no_implementation_is_held_for() -> Result<
     write(&branch, &session, the!("note/text"), &"id:a".parse()?, "hi").await?;
     for (premise, name) in [
         (read_premise("tree")?, "syntax/read"),
+        (expand_premise()?, "syntax/expand"),
         (analyze_premise()?, "notation/analyze"),
     ] {
         let query = PremiseQuery::new(vec![texts(), premise], ["out"])?.this("this")?;
@@ -327,6 +355,15 @@ fn it_reads_a_declared_formula_written_as_data() -> Result<()> {
     assert!(
         matches!(&read, Proposition::Formula(FormulaQuery::SyntaxRead(_))),
         "{read:?}"
+    );
+    let written = serde_json::json!({
+        "assert": "syntax/expand",
+        "where": { "tree": { "?": { "name": "tree" } }, "said": { "?": { "name": "out" } } }
+    });
+    let expand: Proposition = serde_json::from_value(written)?;
+    assert!(
+        matches!(&expand, Proposition::Formula(FormulaQuery::SyntaxExpand(_))),
+        "{expand:?}"
     );
     let written = serde_json::json!({
         "assert": "notation/analyze",
@@ -365,6 +402,7 @@ async fn refuses_a_rule_holding_a_supplied_formula<S: PeerSpace>(
     .await?;
     for (premise, name) in [
         (read_premise("tree")?, "syntax/read"),
+        (expand_premise()?, "syntax/expand"),
         (analyze_premise()?, "notation/analyze"),
     ] {
         let premises = || vec![texts(), premise.clone()];
@@ -730,6 +768,49 @@ async fn it_leaves_a_selected_variable_a_row_does_not_bind_out_of_the_row() -> R
             Some(&a),
             &BTreeMap::from([("text".to_string(), text("hi"))])
         )]
+    );
+    Ok(())
+}
+
+/// What a premise query expanding one text by `broken` answers.
+async fn broken_expansion(broken: Broken) -> Result<Result<Vec<PremiseRow>, EvaluationError>> {
+    let (session, peer) = test_session_with_peer().await;
+    supply_expand(&session, Arc::new(broken));
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    write(&branch, &session, the!("note/text"), &"id:a".parse()?, "hi").await?;
+    let query = PremiseQuery::new(vec![texts(), expand_premise()?], ["out"])?.this("this")?;
+    Ok(branch
+        .query()
+        .select(query)
+        .perform(&session)
+        .try_vec()
+        .await)
+}
+
+/// An expander's row is held to the cells declared for `syntax/expand`
+/// as a reader's is to `syntax/read`'s: a mistyped output, an undeclared
+/// one and one left out each fail the query, naming the formula and the
+/// cell.
+#[dialog_common::test]
+async fn it_fails_a_query_whose_expander_breaks_its_declaration() -> Result<()> {
+    let answered = broken_expansion(Broken::Mistyped).await?;
+    assert!(
+        matches!(&answered, Err(EvaluationError::MistypedOutput { formula, cell, .. })
+            if formula == "syntax/expand" && cell == "expanded"),
+        "{answered:?}"
+    );
+    let answered = broken_expansion(Broken::Undeclared).await?;
+    assert!(
+        matches!(&answered, Err(EvaluationError::UndeclaredOutput { formula, cell })
+            if formula == "syntax/expand" && cell == "tree"),
+        "{answered:?}"
+    );
+    let answered = broken_expansion(Broken::Missing).await?;
+    assert!(
+        matches!(&answered, Err(EvaluationError::MissingOutput { formula, cell })
+            if formula == "syntax/expand" && cell == "said"),
+        "{answered:?}"
     );
     Ok(())
 }

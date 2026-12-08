@@ -95,6 +95,8 @@ Proposed by the agent, not decided: this table; that order is held a node and no
 
 **Renamed, 2026-12-08, by the maintainer:** "Should be syntax/read not notation/read." The formula written `notation/read` below is `syntax/read` in the code, the same cells; the text below keeps the name it had when it was written. `notation/analyze` keeps its name until he decides it.
 
+**Built, 2026-12-08: `syntax/expand`.** The expand phase by the prelude alone, a formula: `tree` in, one row out, `expanded` (the claim a form declares, then its core form, each as data) and `said` (a refusal, a record of `code`, `message`, `path`). A refusal is a row, as `notation/analyze` says one, so a query over many texts answers for each. It is the one phase after read that is a function of its input alone today: resolving needs the claims in force, compiling and showing back need a primitive form or an engine rule as a value, which the "three typed names" proposal below leaves open (`rust/dialog-notation/src/supplied.rs`, `tests/supplied.rs`).
+
 ### What the code is today
 
 Read at `87e56fdc0`; facts unless marked.

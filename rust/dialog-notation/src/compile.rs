@@ -32,7 +32,7 @@ use dialog_query::formula::entity::derive;
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
-use dialog_query::supplied::SyntaxReadQuery;
+use dialog_query::supplied::{SyntaxExpandQuery, SyntaxReadQuery};
 use dialog_query::{
     Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, DeductiveRule,
     DeductiveRuleDescriptor, FormulaQuery, InductiveRule, InductiveRuleDescriptor, ListPattern,
@@ -3020,7 +3020,11 @@ impl Scope {
         }
         if formula.subject.is_some() {
             return Err(Error::Refused(format!(
-                "({name} …) has a part without a parameter name, and every part of it has one: `text:`"
+                "({name} …) has a part without a parameter name, and every part of it has one: `{}:`",
+                match name {
+                    crate::supplied::EXPAND => "tree",
+                    _ => "text",
+                }
             )));
         }
         let mut cells = Cells::new();
@@ -3031,12 +3035,15 @@ impl Scope {
                 serde_json::from_value(term).map_err(|error| refused("the term", error))?,
             );
         }
-        let asked = SyntaxReadQuery::new(cells)
-            .map_err(|error| Error::Refused(format!("({name} …): {error}")))?;
-        self.asked.push((
-            name,
-            DialogPremise::Assert(Proposition::Formula(FormulaQuery::SyntaxRead(asked))),
-        ));
+        let failed = |error| Error::Refused(format!("({name} …): {error}"));
+        let asked = match name {
+            crate::supplied::EXPAND => {
+                FormulaQuery::SyntaxExpand(SyntaxExpandQuery::new(cells).map_err(failed)?)
+            }
+            _ => FormulaQuery::SyntaxRead(SyntaxReadQuery::new(cells).map_err(failed)?),
+        };
+        self.asked
+            .push((name, DialogPremise::Assert(Proposition::Formula(asked))));
         Ok(Json::Null)
     }
 

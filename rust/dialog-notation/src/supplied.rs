@@ -1,6 +1,6 @@
 //! The notation's code for the formulas the engine declares and a crate
-//! of dialog's own supplies ([`dialog_query::supplied`]): `syntax/read`
-//! and `notation/analyze`. The engine owns their names and cells; this
+//! of dialog's own supplies ([`dialog_query::supplied`]): `syntax/read`,
+//! `syntax/expand` and `notation/analyze`. The engine owns their names and cells; this
 //! module is what they do, held in a query's environment by
 //! [`supply`].
 //!
@@ -17,9 +17,25 @@
 //! | declared | the notation's code gives a row for |
 //! |---|---|
 //! | `syntax/read` | each form [`parse_document`] reads of the text: `at`, its place among them; `tree`, the form as data ([`Syntax::value`](crate::Syntax::value)); its range |
+//! | `syntax/expand` | the form given as `tree`, expanded by the rules about syntax of the prelude ([`Rules::prelude`]) alone: `expanded`, the claim it declares beside its rule, where it declares one, then its core form ([`Core::form`](crate::phase::Core::form)), each as data; `said`, the refusal of it, a record of `code`, `message` and `path` |
 //! | `notation/analyze` | each thing [`Analyzer::analyze`] says of the forms together: `at`, the form it is about; `severity`, `"error"` or `"warning"`; `code`, its kind as a word; `message`; `path`, the way to the part of the form it is about |
 //!
-//! A document asks `syntax/read` in a `select`, or a `query` a select
+//! `syntax/expand` is a function of the form alone: the prelude is
+//! compiled in, and a rule about syntax a document defines is not read,
+//! so a form only such a rule expands expands to nothing here. A refusal
+//! is a row, not a failure of the query: a query over the forms of many
+//! texts answers for each, and a form refused is said where it is, as
+//! `notation/analyze` says it. Its `path` is the way into the form as
+//! given, as `notation/analyze`'s is.
+//!
+//! ```clj
+//! (select (cell/expanded ?c at: ?n is: ?e said: ?r)
+//!   (cell ?c source: ?s)
+//!   (syntax/read text: ?s at: ?n tree: ?t)
+//!   (syntax/expand tree: ?t expanded: ?e said: ?r))
+//! ```
+//!
+//! A document asks `syntax/read` and `syntax/expand` in a `select`, or a `query` a select
 //! asks, alone: a rule is stored and read back from its body, and the
 //! engine refuses a rule holding a formula whose code is not its own. It
 //! does not ask `notation/analyze` yet: its `forms` is a list of a
@@ -40,15 +56,21 @@
 
 use dialog_corpus::{Composite, Value};
 use dialog_query::error::EvaluationError;
-use dialog_query::supplied::{Facts, NotationAnalyze, Output, Selected, SyntaxRead};
+use dialog_query::supplied::{Facts, NotationAnalyze, Output, Selected, SyntaxExpand, SyntaxRead};
 
 use crate::analyze::Analyzer;
+use crate::data;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
+use crate::phase::Rules;
 use crate::written::{Point, Segment, Span};
 use crate::{Error, Syntax};
 
-pub use dialog_query::supplied::{ANALYZE, READ};
+pub use dialog_query::supplied::{ANALYZE, EXPAND, READ};
+
+/// The declared names whose code is the notation's, each a word of the
+/// notation: no concept or query is declared under one.
+pub(crate) const NAMES: [&str; 3] = [READ, EXPAND, ANALYZE];
 
 /// The label a formula of `name` is kept by in an analyzed tree, a
 /// name an entity's scheme may be: `syntax.read`.
@@ -59,20 +81,22 @@ pub(crate) fn keyword(name: &str) -> String {
 /// The declared formula a label of an analyzed tree names, where it
 /// names one whose code is the notation's.
 pub(crate) fn named(keyword: &str) -> Option<&'static str> {
-    [READ, ANALYZE]
+    NAMES
         .into_iter()
         .find(|name| self::keyword(name) == keyword)
 }
 
-/// Hold the notation's code for `syntax/read` and `notation/analyze`
-/// in `env`, the environment queries run in: the reader, and an
-/// analyzer over what `analyzer` defines now (temporary, see the module
-/// docs). Asking either where nothing is held fails the query with
+/// Hold the notation's code for `syntax/read`, `syntax/expand` and
+/// `notation/analyze` in `env`, the environment queries run in: the
+/// reader, the expander by the prelude, and an analyzer over what
+/// `analyzer` defines now (temporary, see the module docs). Asking one
+/// where nothing is held fails the query with
 /// [`EvaluationError::Unsupplied`].
 #[cfg(feature = "repository")]
 pub fn supply(env: &(impl dialog_common::Holds + ?Sized), analyzer: &Analyzer) {
     use std::sync::Arc;
     dialog_query::supplied::supply_read(env, Arc::new(Read));
+    dialog_query::supplied::supply_expand(env, Arc::new(Expand));
     dialog_query::supplied::supply_analyze(
         env,
         Arc::new(Analyze {
@@ -88,6 +112,16 @@ pub struct Read;
 impl SyntaxRead for Read {
     fn read(&self, text: &str) -> Result<Vec<Output>, EvaluationError> {
         Ok(forms(text))
+    }
+}
+
+/// `syntax/expand`: the rules about syntax of the prelude.
+#[derive(Debug)]
+pub struct Expand;
+
+impl SyntaxExpand for Expand {
+    fn expand(&self, tree: &Value) -> Result<Output, EvaluationError> {
+        Ok(expansion(tree))
     }
 }
 
@@ -122,6 +156,59 @@ fn forms(text: &str) -> Vec<Output> {
             Some(row)
         })
         .collect()
+}
+
+/// The row of `syntax/expand` for `tree`: the forms the prelude expands
+/// it to, or what is refused of it. A value that is no form is said to
+/// be one, as `notation/analyze` says it.
+fn expansion(tree: &Value) -> Output {
+    let refused = |code: &str, message: String, path: &[Segment]| {
+        (Vec::new(), vec![refusal(code, message, path)])
+    };
+    let (expanded, said) = match Syntax::try_from(tree) {
+        Err(error) => refused("read", format!("the value is not a form: {error}"), &[]),
+        Ok(form) => match Rules::prelude().expanded(&form) {
+            Ok(None) => (Vec::new(), Vec::new()),
+            Ok(Some((core, claim))) => match claim
+                .into_iter()
+                .chain([core.form()])
+                .map(|form| form.value())
+                .collect::<Result<Vec<_>, _>>()
+            {
+                Ok(forms) => (forms, Vec::new()),
+                Err(error) => refused(word(&error), error.to_string(), &[]),
+            },
+            Err((path, error)) => refused(word(&error), error.to_string(), &path),
+        },
+    };
+    // A form nested as deep as a composite holds is one level too deep
+    // in a list: that is said, and nothing given.
+    let (expanded, said) = match data::list(expanded) {
+        Ok(expanded) => (expanded, said),
+        Err(error) => (
+            list(Vec::new()),
+            vec![refusal(word(&error), error.to_string(), &[])],
+        ),
+    };
+    vec![("expanded", expanded), ("said", list(said))]
+}
+
+/// A list of `items` that encodes: no form, each record of text and a
+/// path. Where it would not, empty text, which the engine refuses as a
+/// mistyped output, so the query fails saying so.
+fn list(items: Vec<Value>) -> Value {
+    data::list(items).unwrap_or_else(|_| Value::String(String::new()))
+}
+
+/// What `syntax/expand` says it refused: a record of its `code`,
+/// `message` and `path`.
+fn refusal(code: &str, message: String, path: &[Segment]) -> Value {
+    data::record([
+        ("code", data::text(code)),
+        ("message", data::text(message)),
+        ("path", way(path)),
+    ])
+    .unwrap_or_else(|_| Value::String(String::new()))
 }
 
 /// A row of `notation/analyze` for each thing `analyzer` says of `forms`
@@ -205,28 +292,32 @@ fn way(path: &[Segment]) -> Value {
 /// The kind of what `diagnostic` says, as a word: its refusal's kind,
 /// or `warning` for what is said without refusing.
 fn code(diagnostic: &Diagnostic) -> &'static str {
-    match &diagnostic.refusal {
-        None => "warning",
-        Some(Error::Read(_)) => "read",
-        Some(Error::Unknown(_)) => "unknown",
-        Some(Error::Undeclared(_)) => "undeclared",
-        Some(Error::Unfitting(..)) => "unfitting",
-        Some(Error::Forged(_)) => "forged",
-        Some(Error::Subjectless(_)) => "subjectless",
-        Some(Error::Ambiguous(..)) => "ambiguous",
-        Some(Error::Refused(_)) => "refused",
-        Some(Error::Unplaced(_)) => "unplaced",
-        Some(Error::AliasRead(_)) => "aliased",
-        Some(Error::Unkeyed(..)) => "unkeyed",
-        Some(Error::Unsupported(_)) => "unsupported",
-        Some(Error::Reserved(_)) => "reserved",
-        Some(Error::Clash(..)) => "clash",
-        Some(Error::Unsafe(_)) => "unsafe",
-        Some(Error::Unchecked(_)) => "unchecked",
-        Some(Error::Twice(..)) => "twice",
-        Some(Error::Several(..)) => "several",
-        Some(Error::Cycle(..)) => "cycle",
-        Some(Error::Endless(_)) => "endless",
+    diagnostic.refusal.as_ref().map_or("warning", word)
+}
+
+/// The kind of a refusal, as a word.
+fn word(error: &Error) -> &'static str {
+    match error {
+        Error::Read(_) => "read",
+        Error::Unknown(_) => "unknown",
+        Error::Undeclared(_) => "undeclared",
+        Error::Unfitting(..) => "unfitting",
+        Error::Forged(_) => "forged",
+        Error::Subjectless(_) => "subjectless",
+        Error::Ambiguous(..) => "ambiguous",
+        Error::Refused(_) => "refused",
+        Error::Unplaced(_) => "unplaced",
+        Error::AliasRead(_) => "aliased",
+        Error::Unkeyed(..) => "unkeyed",
+        Error::Unsupported(_) => "unsupported",
+        Error::Reserved(_) => "reserved",
+        Error::Clash(..) => "clash",
+        Error::Unsafe(_) => "unsafe",
+        Error::Unchecked(_) => "unchecked",
+        Error::Twice(..) => "twice",
+        Error::Several(..) => "several",
+        Error::Cycle(..) => "cycle",
+        Error::Endless(_) => "endless",
     }
 }
 

@@ -14,6 +14,56 @@ says how to cut a release.
 
 ## Unreleased
 
+### A query asks what a form expands to, `syntax/expand`
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR). The engine
+declares a third formula whose code the notation supplies:
+`syntax/expand`, a form as data in, what the rules about syntax of the
+prelude expand it to out. It is the expand phase as a relation a query
+asks, after `syntax/read`: a text in, its forms, and each form's
+expansion, in one query.
+
+What this changes for you:
+
+- New: `(syntax/expand tree: ?t expanded: ?e said: ?r)`. `tree` is the
+  form as data, as `syntax/read` gives it. Each tree gives one row:
+  `expanded`, a list of the forms it expands to, each as data, the claim
+  it declares beside its rule (a `concept` written in full) and then its
+  core form, `(deduce {…})` or `(induce {…})`; and `said`, a list of what
+  is refused of it, each a record of `code`, `message` and `path`.
+- A refusal is a row, not a failure of the query: `expanded` is empty
+  and `said` holds it, its `path` the way into the form to the part
+  refused. A value that is no form is said to be one, code `read`. A
+  form no rule of the prelude applies to and that is no core form, a
+  `select` or a `query`, expands to nothing, with nothing said.
+- It expands by the prelude alone. A rule about syntax a document
+  defines is not read, so a form only such a rule expands gives nothing.
+- New in `dialog_query::supplied`: the constant `EXPAND`, the trait
+  `SyntaxExpand`, the premise `SyntaxExpandQuery`
+  (`FormulaQuery::SyntaxExpand`) and `supply_expand` (hidden from the
+  docs, as `supply_read` is). `dialog_notation::supplied::supply` now
+  supplies it beside the reader and the analyzer.
+- As `syntax/read`: a document asks it in a `select`, or a `query` a
+  select asks; a rule holding it is refused (`TypeError::SuppliedInRule`,
+  and `Error::Refused` in a document); asked where nothing is supplied it
+  fails with `EvaluationError::Unsupplied`; a row that breaks its cells
+  fails with `MistypedOutput`, `MissingOutput` or `UndeclaredOutput`.
+  `syntax/expand` is a word of the notation: no concept or query may be
+  declared under it.
+- `FormulaQuery` has a new variant, so an exhaustive `match` outside the
+  crate needs the arm.
+
+Why: the maintainer, 2026-12-08, asked for the phases as formulas a
+query can ask, in the family of `syntax/read`. Expansion by the prelude
+is a function of the form alone, so its rows are what its input says
+and nothing held in memory. Resolving needs the claims in force, which
+are not facts on a branch yet, and is not offered until they are.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or syncs changes. No rule may hold the
+  formula, so none is stored; an older release does not know the name.
+
 ### The formula that reads a text's forms is `syntax/read`
 
 [#PR](https://github.com/dialog-db/dialog-db/pull/PR). The engine's
