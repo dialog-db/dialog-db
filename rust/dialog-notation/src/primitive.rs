@@ -316,7 +316,7 @@ pub struct Rule {
 }
 
 /// What the reader makes of `'x`: `(quote x)`. Where a value stands, a
-/// quoted form is the form as data, the value `notation/read` gives as
+/// quoted form is the form as data, the value `syntax/read` gives as
 /// its tree.
 pub const QUOTE: &str = "quote";
 

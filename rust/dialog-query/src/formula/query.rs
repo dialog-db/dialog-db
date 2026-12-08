@@ -11,7 +11,7 @@ use crate::formula::math::{Difference, Floor, Modulo, Product, Quotient, Round, 
 use crate::formula::number::Numeric;
 use crate::formula::string::{Concatenate, Length, Like, Lowercase, Uppercase};
 use crate::selection::{Match, Selection};
-use crate::supplied::{self, NotationReadQuery, READ, READ_CELLS};
+use crate::supplied::{self, READ, READ_CELLS, SyntaxReadQuery};
 use crate::term::Term;
 use crate::types::Any;
 use crate::{Binding, Environment, Formula, Parameters, Schema, Value, try_stream};
@@ -56,22 +56,22 @@ macro_rules! define_formulas {
                 #[serde(rename = $name)]
                 $variant($q),
             )*
-            /// Formula `notation/read`: declared here, its implementation
+            /// Formula `syntax/read`: declared here, its implementation
             /// supplied by the notation through the environment
             /// ([`crate::supplied`]). No rule may hold it.
-            #[serde(rename = "notation/read")]
-            NotationRead(NotationReadQuery),
+            #[serde(rename = "syntax/read")]
+            SyntaxRead(SyntaxReadQuery),
         }
 
         impl FormulaQuery {
             /// Returns the formal notation name (e.g. `"math/sum"`).
             pub fn name(&self) -> &'static str {
-                match self { $( Self::$variant(_) => $name, )* Self::NotationRead(_) => READ }
+                match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ }
             }
 
             /// Returns the static cell definitions for this formula.
             pub(crate) fn cells(&self) -> &'static Cells {
-                match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::NotationRead(_) => &READ_CELLS }
+                match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::SyntaxRead(_) => &READ_CELLS }
             }
 
             /// Runs the formula's resolve logic against the given bindings.
@@ -80,7 +80,7 @@ macro_rules! define_formulas {
                     $( Self::$variant(_) => <$ty>::resolve(bindings), )*
                     // Asked of its implementation, which only the
                     // environment holds: `evaluate` finds it there.
-                    Self::NotationRead(_) => Err(EvaluationError::Unsupplied {
+                    Self::SyntaxRead(_) => Err(EvaluationError::Unsupplied {
                         formula: READ.into(),
                     }),
                 }
@@ -95,7 +95,7 @@ macro_rules! define_formulas {
             ) -> Result<Vec<Match>, EvaluationError> {
                 match self {
                     $( Self::$variant(_) => <$ty>::resolve_with(bindings, cache), )*
-                    Self::NotationRead(_) => Err(EvaluationError::Unsupplied {
+                    Self::SyntaxRead(_) => Err(EvaluationError::Unsupplied {
                         formula: READ.into(),
                     }),
                 }
@@ -103,12 +103,12 @@ macro_rules! define_formulas {
 
             /// Returns the base cost of evaluating this formula.
             pub fn cost(&self) -> usize {
-                match self { $( Self::$variant(_) => <$ty>::cost(), )* Self::NotationRead(_) => NotationReadQuery::cost() }
+                match self { $( Self::$variant(_) => <$ty>::cost(), )* Self::SyntaxRead(_) => SyntaxReadQuery::cost() }
             }
 
             /// Returns the parameters for this formula application.
             pub fn parameters(&self) -> Parameters {
-                match self { $( Self::$variant(q) => q.clone().into(), )* Self::NotationRead(q) => q.terms().clone() }
+                match self { $( Self::$variant(q) => q.clone().into(), )* Self::SyntaxRead(q) => q.terms().clone() }
             }
 
             /// This formula applied to `terms` instead of its own: the
@@ -116,8 +116,8 @@ macro_rules! define_formulas {
             pub fn with_parameters(&self, terms: Parameters) -> Result<Self, crate::error::TypeError> {
                 match self {
                     $( Self::$variant(_) => Ok(Self::$variant(<$ty>::apply(terms)?)), )*
-                    Self::NotationRead(_) => {
-                        Ok(Self::NotationRead(NotationReadQuery::new(terms)?))
+                    Self::SyntaxRead(_) => {
+                        Ok(Self::SyntaxRead(SyntaxReadQuery::new(terms)?))
                     }
                 }
             }
@@ -313,7 +313,7 @@ impl FormulaQuery {
             // supplies is asked of what the environment holds, and a
             // query asking one where none is held fails before it reads a
             // row: it is never a query that answers nothing.
-            if let FormulaQuery::NotationRead(query) = &formula {
+            if let FormulaQuery::SyntaxRead(query) = &formula {
                 let reader = reader.ok_or_else(|| EvaluationError::Unsupplied {
                     formula: READ.into(),
                 })?;

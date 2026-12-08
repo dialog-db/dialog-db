@@ -42,7 +42,7 @@ const UNKEYED: &str = "premises:";
 /// rule: each row is the values of the variables it selects, and the
 /// entity a variable binds when it is asked for one ([`this`](Self::this)).
 ///
-/// It needs no entity: `notation/read` of a constant text, alone, is a
+/// It needs no entity: `syntax/read` of a constant text, alone, is a
 /// premise query, and so is `notation/analyze` of a constant document.
 /// It is where a formula or resolver the engine declares and a crate of
 /// dialog's own supplies ([`crate::supplied`]) is asked, since no rule

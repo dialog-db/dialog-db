@@ -93,6 +93,8 @@ Proposed by the agent, not decided: this table; that order is held a node and no
 
 **Decision:** how a notebook cell parses a text, gets its diagnostics and gets completions with ordinary `select`s, and what dialog-query needs for that. **For:** the maintainer, 2026-11-26: "I also want us to manifest LSP we talked about through query engine … it would not be a separate thing but rather leverage regular queries utilizing formulas and resolvers to do it." It is his decision of 2026-11-12 (claims: "every phase is available to the query engine"), decided and not built. **Not decided:** the matrix below, for the maintainer.
 
+**Renamed, 2026-12-08, by the maintainer:** "Should be syntax/read not notation/read." The formula written `notation/read` below is `syntax/read` in the code, the same cells; the text below keeps the name it had when it was written. `notation/analyze` keeps its name until he decides it.
+
 ### What the code is today
 
 Read at `87e56fdc0`; facts unless marked.

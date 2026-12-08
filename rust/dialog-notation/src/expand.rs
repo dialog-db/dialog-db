@@ -3644,9 +3644,9 @@ impl Expander {
                     operand.clone(),
                 ));
             }
-            // `(notation/read text: ?s at: ?n …)` and `notation/analyze`,
+            // `(syntax/read text: ?s at: ?n …)` and `notation/analyze`,
             // whose code is the notation's, kept by a label a `/` cannot
-            // be in: `notation.read`.
+            // be in: `syntax.read`.
             if let Some(name) = word
                 .as_deref()
                 .filter(|word| [crate::supplied::READ, crate::supplied::ANALYZE].contains(word))

@@ -15,7 +15,7 @@
 //! | `(:id domain label: term …)` | the entity `entity/derive` makes of the domain, the parameter names and each value in turn |
 //! | `(report A)` with one read as its premise | a [`ConceptQuery`] |
 //! | `(report A)` with any other premises | a [`DeductiveRule`] deriving the report, and a [`ConceptQuery`] of it |
-//! | `(report A)` whose premises ask `notation/read` | a [`PremiseQuery`] of them, and no rule: a rule cannot hold it ([`crate::supplied`]) |
+//! | `(report A)` whose premises ask `syntax/read` | a [`PremiseQuery`] of them, and no rule: a rule cannot hold it ([`crate::supplied`]) |
 //! | `description: "…"` on a rule Dialog-DB keeps | a [`ConceptStatement`] asserting `syntax.meta/description` of the rule's entity |
 //! | `(dialog.n.select …)` of a query whose answer is markup | a [`Plan`](crate::Plan): its layers, each a query of its own, that a back end maintains it by; nothing written |
 //! | `(dialog.n.select …)`, a query asked | a [`Selection`](crate::select::Selection): the [`ConceptQuery`]s its rows come from, put together in memory; nothing written |
@@ -32,7 +32,7 @@ use dialog_query::formula::entity::derive;
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
-use dialog_query::supplied::NotationReadQuery;
+use dialog_query::supplied::SyntaxReadQuery;
 use dialog_query::{
     Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, DeductiveRule,
     DeductiveRuleDescriptor, FormulaQuery, InductiveRule, InductiveRuleDescriptor, ListPattern,
@@ -1813,7 +1813,7 @@ fn shape(
             // tuple, so a tuple where a value stands is a list.
             Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
             // `'(todo ?t)`: the form as data (`design-quote.md`), the
-            // value `notation/read` gives as its tree, so a `?t` in it is a
+            // value `syntax/read` gives as its tree, so a `?t` in it is a
             // literal, matched as the form holds it, never bound.
             Syntax::Application(_, operand) if node.applies() == Some(QUOTE) => {
                 match (operand.items.as_slice(), operand.terms.is_empty()) {
@@ -3031,11 +3031,11 @@ impl Scope {
                 serde_json::from_value(term).map_err(|error| refused("the term", error))?,
             );
         }
-        let asked = NotationReadQuery::new(cells)
+        let asked = SyntaxReadQuery::new(cells)
             .map_err(|error| Error::Refused(format!("({name} …): {error}")))?;
         self.asked.push((
             name,
-            DialogPremise::Assert(Proposition::Formula(FormulaQuery::NotationRead(asked))),
+            DialogPremise::Assert(Proposition::Formula(FormulaQuery::SyntaxRead(asked))),
         ));
         Ok(Json::Null)
     }

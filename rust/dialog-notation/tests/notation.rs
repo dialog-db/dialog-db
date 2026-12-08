@@ -3398,7 +3398,7 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
 }
 
 /// A quoted form where a value stands is the form as data (maintainer,
-/// 2026-11-26; `design/macros/design-quote.md`): the value `notation/read`
+/// 2026-11-26; `design/macros/design-quote.md`): the value `syntax/read`
 /// gives as the tree of the same text, so the two are equal by content,
 /// and a select joining a quoted form kept with the reader's tree of its
 /// text answers it. A variable in it is a literal: `'(todo ?t)` is not
@@ -3425,7 +3425,7 @@ async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
             &mut notebook,
             r#"(select (xyz.same ?n at: ?a)
                  (xyz.note ?n form: ?f)
-                 (notation/read text: "(todo ?t title: \"x\")" tree: ?f at: ?a))"#
+                 (syntax/read text: "(todo ?t title: \"x\")" tree: ?f at: ?a))"#
         )
         .await?,
         vec!["(xyz.same note:1 at: 0)"]

@@ -524,7 +524,7 @@ pub const FORMS: [&str; 36] = [
     "call",
     "required",
     "dialog/position",
-    "notation/read",
+    "syntax/read",
     "notation/analyze",
     "count",
     "count-distinct",

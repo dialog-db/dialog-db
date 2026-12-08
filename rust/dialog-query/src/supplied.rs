@@ -7,7 +7,7 @@
 //!
 //! | declared | of | gives a row for |
 //! |---|---|---|
-//! | the formula `notation/read` | `text` | each form read: `at`, `tree`, and its range |
+//! | the formula `syntax/read` | `text` | each form read: `at`, `tree`, and its range |
 //! | the resolver `notation/analyze` | `forms` | each thing said of a form of the document: `at`, `severity`, `code`, `message`, `path` |
 //!
 //! Their implementation is supplied by the crate that has it, the
@@ -77,7 +77,7 @@ use crate::types::Any;
 use crate::{Binding, Parameters, Value, try_stream};
 
 /// The formula that reads a text's forms.
-pub const READ: &str = "notation/read";
+pub const READ: &str = "syntax/read";
 
 /// The resolver that says what is refused of a form, and what is said
 /// of it without refusing.
@@ -113,9 +113,9 @@ pub trait Facts: ConditionalSync {
     fn select(&self, selector: Selector<Constrained>) -> Matched<'_>;
 }
 
-/// The implementation of `notation/read`: the rows for a text, one a
+/// The implementation of `syntax/read`: the rows for a text, one a
 /// form, each of the cells declared for it.
-pub trait NotationRead: fmt::Debug + ConditionalSend + ConditionalSync {
+pub trait SyntaxRead: fmt::Debug + ConditionalSend + ConditionalSync {
     /// The forms of `text`. The same text gives the same rows.
     fn read(&self, text: &str) -> Result<Vec<Output>, EvaluationError>;
 }
@@ -125,7 +125,7 @@ pub trait NotationRead: fmt::Debug + ConditionalSend + ConditionalSync {
 /// it. It is given the document's forms at once, in the order written,
 /// so what it says of one form may depend on the others: a rule on the
 /// concept a form above it defines. Each row's `at` is the place of the
-/// form it is about among `forms`, from zero, as `notation/read`'s `at`
+/// form it is about among `forms`, from zero, as `syntax/read`'s `at`
 /// is among the forms it reads. It may read the facts it needs, the
 /// definitions a form uses that the document does not, through `facts`.
 pub trait NotationAnalyze: fmt::Debug + ConditionalSend + ConditionalSync {
@@ -134,25 +134,25 @@ pub trait NotationAnalyze: fmt::Debug + ConditionalSend + ConditionalSync {
 }
 
 /// The key the environment holds a reader under.
-const READER: &str = "dialog-query/supplied/notation/read";
+const READER: &str = "dialog-query/supplied/syntax/read";
 
 /// The key the environment holds an analyzer under.
 const ANALYZER: &str = "dialog-query/supplied/notation/analyze";
 
-struct Reader(Arc<dyn NotationRead>);
+struct Reader(Arc<dyn SyntaxRead>);
 
 struct Analyzer(Arc<dyn NotationAnalyze>);
 
-/// Hold `implementation` in `env` as what `notation/read` asks, in place
+/// Hold `implementation` in `env` as what `syntax/read` asks, in place
 /// of any held before.
 ///
 /// For dialog's own crates, the notation's, and nobody else: whatever
 /// `env` holds here is what every query run through it means by
-/// `notation/read`, so another implementation makes a query's answer
+/// `syntax/read`, so another implementation makes a query's answer
 /// depend on which code is linked where it runs, which no replica can
 /// see. It is hidden from the docs for that reason; see the module's.
 #[doc(hidden)]
-pub fn supply_read(env: &(impl Holds + ?Sized), implementation: Arc<dyn NotationRead>) {
+pub fn supply_read(env: &(impl Holds + ?Sized), implementation: Arc<dyn SyntaxRead>) {
     env.hold(READER.into(), Arc::new(Reader(implementation)));
 }
 
@@ -170,7 +170,7 @@ pub fn supply_analyze(env: &(impl Holds + ?Sized), implementation: Arc<dyn Notat
 }
 
 /// The reader `env` holds, if one.
-pub(crate) fn reader(env: &(impl Holds + ?Sized)) -> Option<Arc<dyn NotationRead>> {
+pub(crate) fn reader(env: &(impl Holds + ?Sized)) -> Option<Arc<dyn SyntaxRead>> {
     let held = env.held(READER)?;
     held.downcast_ref::<Reader>().map(|reader| reader.0.clone())
 }
@@ -233,7 +233,7 @@ pub(crate) static ANALYZE_CELLS: LazyLock<Cells> = LazyLock::new(|| {
             .cell("forms", Some(Kind::from(ValueType::List)))
             .the(
                 "the document's forms, in the order written, each as data, as \
-                 `notation/read` gives a form's `tree`",
+                 `syntax/read` gives a form's `tree`",
             )
             .required();
         builder
@@ -302,15 +302,15 @@ fn checked(
     Ok(rows)
 }
 
-/// A premise asking `notation/read`: the terms of its cells.
+/// A premise asking `syntax/read`: the terms of its cells.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Parameters", into = "Parameters")]
-pub struct NotationReadQuery {
+pub struct SyntaxReadQuery {
     terms: Parameters,
 }
 
-impl NotationReadQuery {
-    /// `notation/read` applied to `terms`, held to its cells.
+impl SyntaxReadQuery {
+    /// `syntax/read` applied to `terms`, held to its cells.
     pub fn new(terms: Parameters) -> Result<Self, TypeError> {
         Ok(Self {
             terms: READ_CELLS.conform(terms)?,
@@ -328,17 +328,17 @@ impl NotationReadQuery {
     }
 
     /// The matches the reader's rows make of `matched`: each row held to
-    /// the cells declared for `notation/read`, then written to its own
+    /// the cells declared for `syntax/read`, then written to its own
     /// copy of the row in, a row whose value disagrees with what it
     /// binds already filtered, as every formula's is. A text the row in
     /// does not bind as text is a row that does not match.
     pub(crate) fn expand(
         &self,
         matched: Match,
-        reader: &dyn NotationRead,
+        reader: &dyn SyntaxRead,
     ) -> Result<Vec<Match>, EvaluationError> {
         let mut bindings = Bindings::new(
-            Arc::new(FormulaQuery::NotationRead(self.clone())),
+            Arc::new(FormulaQuery::SyntaxRead(self.clone())),
             matched,
             self.terms.clone(),
         );
@@ -373,7 +373,7 @@ impl NotationReadQuery {
     }
 }
 
-impl TryFrom<Parameters> for NotationReadQuery {
+impl TryFrom<Parameters> for SyntaxReadQuery {
     type Error = TypeError;
 
     fn try_from(terms: Parameters) -> Result<Self, TypeError> {
@@ -381,8 +381,8 @@ impl TryFrom<Parameters> for NotationReadQuery {
     }
 }
 
-impl From<NotationReadQuery> for Parameters {
-    fn from(query: NotationReadQuery) -> Self {
+impl From<SyntaxReadQuery> for Parameters {
+    fn from(query: SyntaxReadQuery) -> Self {
         query.terms
     }
 }
@@ -392,7 +392,7 @@ static BLANK: LazyLock<Term<Any>> = LazyLock::new(Term::blank);
 /// A premise asking `notation/analyze`: the terms of its cells. Its
 /// `forms` is a list the asker gives, a constant or one a fact holds:
 /// no fold builds an ordered list from rows, so a query cannot gather
-/// it from `notation/read`'s.
+/// it from `syntax/read`'s.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Parameters", into = "Parameters")]
 pub struct NotationAnalyzeQuery {

@@ -1,5 +1,5 @@
 //! The notation's code for the formulas the engine declares and a crate
-//! of dialog's own supplies ([`dialog_query::supplied`]): `notation/read`
+//! of dialog's own supplies ([`dialog_query::supplied`]): `syntax/read`
 //! and `notation/analyze`. The engine owns their names and cells; this
 //! module is what they do, held in a query's environment by
 //! [`supply`].
@@ -7,7 +7,7 @@
 //! ```clj
 //! (select (cell/form ?c at: ?n line: ?l character: ?h)
 //!   (cell ?c source: ?s)
-//!   (notation/read text: ?s at: ?n start-line: ?l start-character: ?h))
+//!   (syntax/read text: ?s at: ?n start-line: ?l start-character: ?h))
 //! ```
 //!
 //! A place is said as an editor speaking LSP says it: a line and a
@@ -16,10 +16,10 @@
 //!
 //! | declared | the notation's code gives a row for |
 //! |---|---|
-//! | `notation/read` | each form [`parse_document`] reads of the text: `at`, its place among them; `tree`, the form as data ([`Syntax::value`](crate::Syntax::value)); its range |
+//! | `syntax/read` | each form [`parse_document`] reads of the text: `at`, its place among them; `tree`, the form as data ([`Syntax::value`](crate::Syntax::value)); its range |
 //! | `notation/analyze` | each thing [`Analyzer::analyze`] says of the forms together: `at`, the form it is about; `severity`, `"error"` or `"warning"`; `code`, its kind as a word; `message`; `path`, the way to the part of the form it is about |
 //!
-//! A document asks `notation/read` in a `select`, or a `query` a select
+//! A document asks `syntax/read` in a `select`, or a `query` a select
 //! asks, alone: a rule is stored and read back from its body, and the
 //! engine refuses a rule holding a formula whose code is not its own. It
 //! does not ask `notation/analyze` yet: its `forms` is a list of a
@@ -40,7 +40,7 @@
 
 use dialog_corpus::{Composite, Value};
 use dialog_query::error::EvaluationError;
-use dialog_query::supplied::{Facts, NotationAnalyze, NotationRead, Output, Selected};
+use dialog_query::supplied::{Facts, NotationAnalyze, Output, Selected, SyntaxRead};
 
 use crate::analyze::Analyzer;
 use crate::diagnostic::{Diagnostic, Severity};
@@ -51,7 +51,7 @@ use crate::{Error, Syntax};
 pub use dialog_query::supplied::{ANALYZE, READ};
 
 /// The label a formula of `name` is kept by in an analyzed tree, a
-/// name an entity's scheme may be: `notation.read`.
+/// name an entity's scheme may be: `syntax.read`.
 pub(crate) fn keyword(name: &str) -> String {
     name.replace('/', ".")
 }
@@ -64,7 +64,7 @@ pub(crate) fn named(keyword: &str) -> Option<&'static str> {
         .find(|name| self::keyword(name) == keyword)
 }
 
-/// Hold the notation's code for `notation/read` and `notation/analyze`
+/// Hold the notation's code for `syntax/read` and `notation/analyze`
 /// in `env`, the environment queries run in: the reader, and an
 /// analyzer over what `analyzer` defines now (temporary, see the module
 /// docs). Asking either where nothing is held fails the query with
@@ -81,11 +81,11 @@ pub fn supply(env: &(impl dialog_common::Holds + ?Sized), analyzer: &Analyzer) {
     );
 }
 
-/// `notation/read`: the crate's reader.
+/// `syntax/read`: the crate's reader.
 #[derive(Debug)]
 pub struct Read;
 
-impl NotationRead for Read {
+impl SyntaxRead for Read {
     fn read(&self, text: &str) -> Result<Vec<Output>, EvaluationError> {
         Ok(forms(text))
     }
@@ -104,7 +104,7 @@ impl NotationAnalyze for Analyze {
     }
 }
 
-/// A row of `notation/read` for each form of `text` read.
+/// A row of `syntax/read` for each form of `text` read.
 fn forms(text: &str) -> Vec<Output> {
     let lines = Lines::of(text);
     let parsed = parse_document(text);

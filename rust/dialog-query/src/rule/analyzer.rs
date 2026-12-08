@@ -526,7 +526,7 @@ pub(crate) fn analyze_head(
             Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => proposition,
         };
         match proposition {
-            Proposition::Formula(FormulaQuery::NotationRead(_)) => Some(READ),
+            Proposition::Formula(FormulaQuery::SyntaxRead(_)) => Some(READ),
             Proposition::Resolver(resolver)
                 if matches!(**resolver, ResolverQuery::NotationAnalyze(_)) =>
             {

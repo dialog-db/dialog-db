@@ -145,7 +145,7 @@ pub(crate) fn subjectless(tree: &Syntax) -> bool {
 /// Whether `name` names a formula the notation compiles, called in the
 /// older spelling as `(:boolean/not ?d is: ?f)`: one of Dialog-DB's
 /// ([`crate::compile::ENGINE_FORMULAS`]), or one whose code is the
-/// notation's (`notation/read`, `notation/analyze`).
+/// notation's (`syntax/read`, `notation/analyze`).
 pub(crate) fn formula_name(name: &str) -> bool {
     crate::compile::ENGINE_FORMULAS
         .iter()

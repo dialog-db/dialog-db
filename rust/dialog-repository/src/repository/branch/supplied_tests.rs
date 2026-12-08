@@ -1,5 +1,5 @@
 //! The formulas the engine declares and a crate of dialog's own supplies,
-//! `notation/read` and the resolver `notation/analyze`: each is asked in
+//! `syntax/read` and the resolver `notation/analyze`: each is asked in
 //! a premise query through the implementation the environment holds, a
 //! premise asking one where none is held fails the query naming it, a
 //! rule holding one is refused when it is compiled and leaves nothing
@@ -25,8 +25,8 @@ use dialog_query::concept::query::ConceptQuery;
 use dialog_query::error::{EvaluationError, TypeError};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::supplied::{
-    Facts, NotationAnalyze, NotationAnalyzeQuery, NotationRead, NotationReadQuery, Output,
-    Selected, supply_analyze, supply_read,
+    Facts, NotationAnalyze, NotationAnalyzeQuery, Output, Selected, SyntaxRead, SyntaxReadQuery,
+    supply_analyze, supply_read,
 };
 use dialog_query::{
     ConceptDescriptor, DeductiveRule, DeductiveRuleDescriptor, FormulaQuery, InductiveRule,
@@ -43,7 +43,7 @@ use crate::{Branch, Repository};
 #[derive(Debug)]
 struct Words;
 
-impl NotationRead for Words {
+impl SyntaxRead for Words {
     fn read(&self, text: &str) -> Result<Vec<Output>, EvaluationError> {
         let mut rows = Vec::new();
         let mut from = 0;
@@ -71,7 +71,7 @@ enum Broken {
     Missing,
 }
 
-impl NotationRead for Broken {
+impl SyntaxRead for Broken {
     fn read(&self, _: &str) -> Result<Vec<Output>, EvaluationError> {
         let range = || {
             vec![
@@ -163,13 +163,13 @@ fn texts() -> Premise {
     }))
 }
 
-/// `notation/read` of `?text`, its `cell` as `?out`.
+/// `syntax/read` of `?text`, its `cell` as `?out`.
 fn read_premise(cell: &str) -> Result<Premise, TypeError> {
     let mut terms = Parameters::new();
     terms.insert("text".into(), Term::var("text"));
     terms.insert(cell.into(), Term::var("out"));
     Ok(Premise::Assert(Proposition::Formula(
-        FormulaQuery::NotationRead(NotationReadQuery::new(terms)?),
+        FormulaQuery::SyntaxRead(SyntaxReadQuery::new(terms)?),
     )))
 }
 
@@ -245,7 +245,7 @@ async fn read_facts<S: PeerSpace>(
         .await?)
 }
 
-/// A premise query asks `notation/read` through the reader the
+/// A premise query asks `syntax/read` through the reader the
 /// environment holds: a row for each form it reads of each text.
 #[dialog_common::test]
 async fn it_asks_the_reader_the_environment_holds() -> Result<()> {
@@ -279,7 +279,7 @@ async fn it_fails_a_query_asking_what_no_implementation_is_held_for() -> Result<
     let repo = test_repo(&session, &peer).await;
     let empty = repo.branch("empty").open().perform(&session).await?;
     for (premise, name) in [
-        (read_premise("tree")?, "notation/read"),
+        (read_premise("tree")?, "syntax/read"),
         (analyze_premise()?, "notation/analyze"),
     ] {
         let query = PremiseQuery::new(vec![texts(), premise], ["out"])?.this("this")?;
@@ -297,7 +297,7 @@ async fn it_fails_a_query_asking_what_no_implementation_is_held_for() -> Result<
     let branch = repo.branch("main").open().perform(&session).await?;
     write(&branch, &session, the!("note/text"), &"id:a".parse()?, "hi").await?;
     for (premise, name) in [
-        (read_premise("tree")?, "notation/read"),
+        (read_premise("tree")?, "syntax/read"),
         (analyze_premise()?, "notation/analyze"),
     ] {
         let query = PremiseQuery::new(vec![texts(), premise], ["out"])?.this("this")?;
@@ -320,12 +320,12 @@ async fn it_fails_a_query_asking_what_no_implementation_is_held_for() -> Result<
 #[dialog_common::test]
 fn it_reads_a_declared_formula_written_as_data() -> Result<()> {
     let written = serde_json::json!({
-        "assert": "notation/read",
+        "assert": "syntax/read",
         "where": { "text": { "?": { "name": "text" } }, "tree": { "?": { "name": "out" } } }
     });
     let read: Proposition = serde_json::from_value(written)?;
     assert!(
-        matches!(&read, Proposition::Formula(FormulaQuery::NotationRead(_))),
+        matches!(&read, Proposition::Formula(FormulaQuery::SyntaxRead(_))),
         "{read:?}"
     );
     let written = serde_json::json!({
@@ -364,7 +364,7 @@ async fn refuses_a_rule_holding_a_supplied_formula<S: PeerSpace>(
     )
     .await?;
     for (premise, name) in [
-        (read_premise("tree")?, "notation/read"),
+        (read_premise("tree")?, "syntax/read"),
         (analyze_premise()?, "notation/analyze"),
     ] {
         let premises = || vec![texts(), premise.clone()];
@@ -436,7 +436,7 @@ fn it_refuses_a_premise_query_selecting_what_nothing_binds() -> Result<()> {
     Ok(())
 }
 
-/// A subscription over a premise query asking `notation/read` follows
+/// A subscription over a premise query asking `syntax/read` follows
 /// the texts it reads: a commit that changes one retracts the rows of
 /// the old text and asserts those of the new.
 #[dialog_common::test]
@@ -544,7 +544,7 @@ async fn it_evaluates_a_premise_query_holding_a_resolver_again_whole() -> Result
 
 /// `notation/analyze` takes a document's forms at once, so what it says
 /// of one form can depend on the others; each row says which form it is
-/// about, by its place in the list, from zero, as `notation/read`'s `at`
+/// about, by its place in the list, from zero, as `syntax/read`'s `at`
 /// does. Given two forms, the first defined, it answers one row, for the
 /// second.
 #[dialog_common::test]
@@ -603,7 +603,7 @@ fn it_refuses_an_analysis_of_what_is_not_a_list_of_forms() {
     );
 }
 
-/// `notation/read` of the constant `text`, its `at` as `?at` and its
+/// `syntax/read` of the constant `text`, its `at` as `?at` and its
 /// `tree` as `?tree`.
 fn read_text(text: &str) -> Result<Premise, TypeError> {
     let mut terms = Parameters::new();
@@ -611,7 +611,7 @@ fn read_text(text: &str) -> Result<Premise, TypeError> {
     terms.insert("at".into(), Term::var("at"));
     terms.insert("tree".into(), Term::var("tree"));
     Ok(Premise::Assert(Proposition::Formula(
-        FormulaQuery::NotationRead(NotationReadQuery::new(terms)?),
+        FormulaQuery::SyntaxRead(SyntaxReadQuery::new(terms)?),
     )))
 }
 
@@ -625,7 +625,7 @@ fn placed(rows: &[PremiseRow], cell: &str) -> Vec<(Value, Value)> {
     placed
 }
 
-/// A premise query needs no entity: `notation/read` asked of a constant
+/// A premise query needs no entity: `syntax/read` asked of a constant
 /// text, and no other premise, answers a row a form on a branch that
 /// holds nothing, each row the values it selects and no entity.
 #[dialog_common::test]
@@ -757,7 +757,7 @@ async fn it_fails_a_query_whose_reader_mistypes_an_output() -> Result<()> {
     let answered = broken_answer(Broken::Mistyped).await?;
     assert!(
         matches!(&answered, Err(EvaluationError::MistypedOutput { formula, cell, .. })
-            if formula == "notation/read" && cell == "at"),
+            if formula == "syntax/read" && cell == "at"),
         "{answered:?}"
     );
     Ok(())
@@ -770,7 +770,7 @@ async fn it_fails_a_query_whose_reader_writes_an_undeclared_cell() -> Result<()>
     let answered = broken_answer(Broken::Undeclared).await?;
     assert!(
         matches!(&answered, Err(EvaluationError::UndeclaredOutput { formula, cell })
-            if formula == "notation/read" && cell == "text"),
+            if formula == "syntax/read" && cell == "text"),
         "{answered:?}"
     );
     Ok(())
@@ -783,7 +783,7 @@ async fn it_fails_a_query_whose_reader_leaves_an_output_out() -> Result<()> {
     let answered = broken_answer(Broken::Missing).await?;
     assert!(
         matches!(&answered, Err(EvaluationError::MissingOutput { formula, cell })
-            if formula == "notation/read" && cell == "tree"),
+            if formula == "syntax/read" && cell == "tree"),
         "{answered:?}"
     );
     Ok(())
