@@ -50,7 +50,9 @@ What this changes for you:
   the fields that read in each: a premise reading two fields in one
   unbound layer is not the one reading them in two. A slot bound to a
   blank, or to a variable nothing else reads, is an unbound slot, in
-  the identity and in the stored body.
+  the identity, in the stored body and in what the rule runs: two slots
+  bound to one such variable read their fields in one layer, as the
+  rule read back from its body does.
 - What a premise's fields and layer slots are called is part of neither
   the identity nor the stored body: the canonical spelling names the
   fields `#0`, `#1`, … and the slots `#n`, … after them, each in an
@@ -140,7 +142,9 @@ their body is stored under, or one replaces the other and neither fires.
   under an entity that is not its identity now: it is inert in the same
   way until `Branch::upgrade_rules` moves it, in its new canonical body.
   So may a rule with a premise written more than once, including two
-  premises that differ only in variables each uses once. Run
+  premises that differ only in variables each uses once, in the names
+  they give their concept's fields or layer slots, or in their
+  descriptions. Run
   `Branch::upgrade_rules` after upgrading whether or not your rules name
   a layer. Other rules naming no layer are left as they are; tests pin
   the entities and body bytes of rules naming no layer, or only

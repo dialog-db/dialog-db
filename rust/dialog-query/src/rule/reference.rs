@@ -1301,6 +1301,64 @@ mod tests {
         );
     }
 
+    /// A rule whose one premise reads `ping` in the layer slot `a` and
+    /// `pong` in the slot `b`, the slots bound to the variables `layers`,
+    /// which nothing else reads.
+    fn layers_bound_once(layers: [&str; 2]) -> DeductiveRule {
+        compile(serde_json::json!({
+            "deduce": { "with": {
+                "seen": { "the": "log/seen", "as": "entity:" },
+                "heard": { "the": "log/heard", "as": "entity:" }
+            } },
+            "when": [{
+                "assert": { "with": {
+                    "ping": { "the": "cmd/ping", "as": "entity:", "in": { "?": { "name": "a" } } },
+                    "pong": { "the": "cmd/pong", "as": "entity:", "in": { "?": { "name": "b" } } }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "ping": { "?": { "name": "seen" } },
+                    "pong": { "?": { "name": "heard" } },
+                    "a": { "?": { "name": layers[0] } },
+                    "b": { "?": { "name": layers[1] } }
+                }
+            }]
+        }))
+    }
+
+    /// The rule a compiled rule runs, its working premises, is the rule
+    /// it is stored as. Two slots bound to one variable nothing else
+    /// reads read `ping` and `pong` in one layer, whichever it is; the
+    /// identity and the body say so, and so must the premises the rule
+    /// evaluates, or the rule as compiled pairs a `ping` and a `pong`
+    /// from two layers that the rule read back from its body does not.
+    #[dialog_common::test]
+    fn it_runs_slots_sharing_a_variable_read_once_in_one_layer_as_stored() {
+        let shared = layers_bound_once(["layer", "layer"]);
+        let apart = layers_bound_once(["one", "other"]);
+        assert_ne!(shared.this(), apart.this(), "one layer, or one each");
+        let running = |rule: &DeductiveRule| {
+            DeductiveRule::new(
+                rule.conclusion().clone(),
+                rule.analysis().premises().cloned().collect(),
+            )
+            .expect("the premises a rule runs compile")
+        };
+        let decoded = DeductiveRule::decode(&shared.encode()).expect("the body decodes");
+        assert_eq!(decoded.this(), shared.this(), "the body is the rule");
+        assert_eq!(
+            running(&shared).this(),
+            shared.this(),
+            "the premises the rule runs read both fields in one layer"
+        );
+        assert_eq!(
+            running(&shared).encode(),
+            running(&decoded).encode(),
+            "the rule as compiled runs what the rule as stored runs"
+        );
+        assert_eq!(running(&apart).this(), apart.this(), "one layer each");
+    }
+
     /// A head whose `out` field writes into the layer `?at`, with `at`
     /// bound by the premise reading `source`.
     fn head_layer(source: &str) -> serde_json::Value {
