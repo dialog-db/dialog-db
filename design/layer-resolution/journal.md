@@ -1,0 +1,68 @@
+# Journal
+
+## Reflective inquiry
+
+|  | Understanding | Activity |
+|---|---|---|
+| **Status** | A read's sources are resolved outside the query, in three places: which layers a read with no layer covers, which store and revision a name stands for, and which layer's value wins. Reading a layer through a premise bound from data is observed correctly today for session layers. See the [claims](claims.md). | Directing. The problem is stated; three approaches are in the [matrix](direction.md); two engine gaps are being fixed on `feat/stack-layers-live` (a durable layer moved elsewhere; layers realized on write). |
+| **Agenda** | Whether election can take the rank of the layer a claim came from. What a composite costs a read. How Bloom's lattices and Dedalus say "one value per key, the highest rank wins". What `:in` means on a derived concept. What happens to in-memory rows when their layer is later declared durable. | Next sitting starts at: can precedence be said as a ranked order and an electing pick? Then the cost measurement as a research topic, then the notation for the target layer. |
+
+## 2026-12-08, Diagnosing to Directing: what a read through `active:` should mean
+
+**Asked.**
+
+- Irakli, of a read whose layer variable is bound to the `active:` alias
+  matching no rows: "Why not read from active layer?" Then: "that is a
+  serious wart, I'm not even sure :active worth having", and "subscriptions
+  need to become layer aware or they will be blind to changes to layers".
+- Whether `Stack::subscribe` observes a layer added or re-pointed. Answered
+  by tests on main (#1001): writes and binding-row changes yes; a layer
+  added to an open stack no; a durable layer moved by another stack no.
+- Irakli: was the earlier approach, a rule that reads the selected layer
+  first, more honest? Tested: the selection row as a premise is followed
+  exactly (`q7_*`).
+- Irakli: does naming a layer hide the revision and the source it is read
+  from? Read from the code: yes, `Stack::layer` resolves a name to one of
+  three kinds of store, and the poll compensates with a check per kind.
+- Irakli: a special reference for system state, or regular state the
+  subscription can react to? The agent: regular state, with one fixed
+  root.
+- What a read of a layer the stack does not hold should do. Irakli: not an
+  error ("subscription that used to work and now errors is the worst kind
+  of issue"); a diagnostic, when diagnostics exist; and bind layers on
+  demand.
+- What a read with no layer should mean. Irakli offered internal and
+  external layers, or a layer on every read with merging by rule or
+  concept; accepted the second ("This is fine"), with the model of a
+  drawing application: read a composite, draw on the active layer.
+
+**Learned.**
+
+- The agent proposed dropping `active:` and making the layer optional;
+  withdrawn. `active:` was a symptom: a fourth special case for something
+  that is already a row (`dialog.session/layer`).
+- The agent proposed that every source expose a position and reads go
+  through revision rows; a worker's cost argument says that is worse than
+  today for memory layers, which are already maintained from their
+  instants. Narrowed to: facts that decided what was read go in the cover.
+  Still a hypothesis; not measured.
+- The agent called "a layer cannot be added to an open stack" by design;
+  it is what the code does, and the maintainer did not decide it.
+- The agent kept "an undeclared durable layer is refused"; Irakli: a name
+  carries no kind, so there is no such thing. An undeclared layer is
+  in-memory.
+- A suspected fault in inductive seeding with a variable layer was refuted
+  on main (5 tests); it came from the alias.
+
+**Decided.**
+
+- Session layers are realized on write; a durable layer moved elsewhere is
+  observed, by recording its pointer facts in the cover. Both being built,
+  as a pull request to main. Rests on the open cost hypothesis in the
+  ledger.
+- #994 (`active:`) stays paused. Not yet dropped: what the notation's
+  short write form names depends on this topic.
+- Not decided: the approach (the matrix leans to C), the notation for the
+  target layer, how precedence is said.
+
+**Backtracked.** None; the topic was opened today from a review finding.
