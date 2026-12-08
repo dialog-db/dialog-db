@@ -97,3 +97,15 @@
 **Later the same sitting.** Irakli doubted one representation for both ("would incur added overhead"); the code agrees in direction, unmeasured. He then proposed separating input from output. Checked against code: the output is already one thing (a share per layer per dispatch); `control:` shows retention is the input's, not the wiring's. Agenda now starts with: can in-dispatch visibility be stated the same way for a tick input and a retained input.
 
 **Decided, end of sitting.** The name collision: refuse the open when a session or memory layer holds the name; close the channel, with a reason, when such a declaration arrives later; never retain what was sent. Decided on an opinion (Irakli): a mistaken retention re-fires rules, a dropped message does not, and the case is rare. The input/output model is not pursued; its claims stay in the ledger marked so. The in-dispatch visibility question leaves the agenda with it. Agenda returns to: can precedence be said as a ranked order and an electing pick.
+
+## 2026-12-08, Directing (backtracked within the sitting): the name is the kind
+
+**Asked.** Irakli: in hindsight, is there a design where sessions and channels cannot overlap.
+
+**Learned.** Every option examined today coped with one cause: kind is a replicated, writable fact about a name. Main had the kind in the name AND in a fact, and its naming checks existed to keep the two agreeing. Removing the fact, not the name rule, removes the case.
+
+**Decided.** The name is the kind; no fact declares one (Irakli agreed). Unknown `session:<x>` is created on first write; unknown `memory:<x>` is created on first write over the empty tree (Irakli); any other name is a channel that goes nowhere until Rust opens it. Rests on an opinion and on the open hypothesis that declarations are then only a listing.
+
+**Backtracked.** From the three decisions earlier in this sitting (no naming enforcement; refuse the open; close on a later declaration). They coped with a collision this removes. What was learned: the removal of enforcement was aimed at the wrong half of a redundancy.
+
+**Agenda.** The worker's inventory of what still reads declarations; then composites and the ranked pick.
