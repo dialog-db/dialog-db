@@ -288,9 +288,9 @@ fn carried(constant: &Value) -> Option<&'static str> {
 }
 
 /// A value's term, its type and whether it may be missing: `(option
-/// (boolean ?x))` is `?x`, boolean, optional. A record is the record,
-/// its members' types left to the values that bind them; a member
-/// `(option …)` is kept for the record's pattern.
+/// (boolean ?x))` is `?x`, boolean, optional. A record is the record as
+/// written, each member's type, `(boolean ?done)`, and `(option …)` kept
+/// in its pattern.
 fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
     if let Some(inner) = option(is) {
         let (term, kind, _) = value(inner);
@@ -305,29 +305,7 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
     }
     match is {
         Syntax::Constant(constant) => (is.clone(), carried(constant).map(str::to_string), false),
-        Syntax::Map(_) => (record(is), None, false),
         other => (other.clone(), None, false),
-    }
-}
-
-/// A record pattern with its members' types taken off, but on a member
-/// that may be missing, which the engine reads by its type.
-fn record(is: &Syntax) -> Syntax {
-    match is {
-        Syntax::Map(entries) => Syntax::Map(
-            entries
-                .iter()
-                .map(|(key, member_value)| {
-                    let member_value = match (option(member_value), typed(member_value)) {
-                        (Some(_), _) => member_value.clone(),
-                        (None, Some((_, term))) => term.clone(),
-                        (None, None) => record(member_value),
-                    };
-                    (key.clone(), member_value)
-                })
-                .collect(),
-        ),
-        other => other.clone(),
     }
 }
 

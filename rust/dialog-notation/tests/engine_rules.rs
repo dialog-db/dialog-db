@@ -318,6 +318,112 @@ async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
     Ok(())
 }
 
+/// A member of a record a rule reads written with its type, `(boolean
+/// ?done)` or `(boolean _)`, takes only a value of that type. A record
+/// takes one holding more than it names, `... _` written or not: a
+/// record in a fact pattern is open by default.
+#[dialog_common::test]
+async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
+    let text = r#"(claim (entity :grocery/entry any) {:the :demo.grocery/entry :cardinality :many})
+(claim (entity :grocery/seen text) {:the :demo.grocery/seen :cardinality :many})
+(claim (entity :grocery/open text) {:the :demo.grocery/open :cardinality :many})
+(claim (entity :grocery/flagged text) {:the :demo.grocery/flagged :cardinality :many})
+(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item
+                                  :is {:title (text ?title) :done (boolean ?done)}})}
+         :assert #{(:memory claim/many {:the :demo.grocery/seen :of ?item :is ?title})}})
+(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item :is {:title (text ?title) ... _}})}
+         :assert #{(:memory claim/many {:the :demo.grocery/open :of ?item :is ?title})}})
+(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item
+                                  :is {:title (text ?title) :done (boolean _) ... _}})}
+         :assert #{(:memory claim/many {:the :demo.grocery/flagged :of ?item :is ?title})}})"#;
+    let (rules, deduce, induce) = installed(text)?;
+    assert_eq!((rules.len(), deduce, induce), (3, 0, 3), "{rules:?}");
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(text).await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook
+        .submit(
+            r#"(item:1 :grocery/entry {:title "milk" :done true})
+               (item:2 :grocery/entry {:title "eggs" :done "yes"})
+               (item:3 :grocery/entry {:title "tea" :done false :note "loose"})"#,
+        )
+        .await?;
+    let sorted = |mut found: Vec<String>| {
+        found.sort();
+        found
+    };
+    assert_eq!(
+        sorted(rows(&mut notebook, "(select (?i :grocery/seen ?t))").await?),
+        [
+            r#"(demo.grocery item:1 seen: "milk")"#,
+            r#"(demo.grocery item:3 seen: "tea")"#
+        ],
+        "typed: not eggs, whose done is no boolean"
+    );
+    assert_eq!(
+        sorted(rows(&mut notebook, "(select (?i :grocery/open ?t))").await?),
+        [
+            r#"(demo.grocery item:1 open: "milk")"#,
+            r#"(demo.grocery item:2 open: "eggs")"#,
+            r#"(demo.grocery item:3 open: "tea")"#
+        ]
+    );
+    assert_eq!(
+        sorted(rows(&mut notebook, "(select (?i :grocery/flagged ?t))").await?),
+        [
+            r#"(demo.grocery item:1 flagged: "milk")"#,
+            r#"(demo.grocery item:3 flagged: "tea")"#
+        ],
+        "a blank typed boolean: not eggs"
+    );
+    Ok(())
+}
+
+/// A record in a fact pattern is open by default: with no `...` it takes
+/// a stored record holding members it does not name. A record `==`
+/// compares with is closed: it takes only a record holding exactly the
+/// members it names.
+#[dialog_common::test]
+async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Result<()> {
+    let text = r#"(claim (entity :grocery/entry any) {:the :demo.grocery/entry :cardinality :many})
+(claim (entity :grocery/seen text) {:the :demo.grocery/seen :cardinality :many})
+(claim (entity :grocery/exact text) {:the :demo.grocery/exact :cardinality :many})
+(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item :is {:title ?title}})}
+         :assert #{(:memory claim/many {:the :demo.grocery/seen :of ?item :is ?title})}})
+(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item :is ?entry})
+                   (?entry = {:title ?title})}
+         :assert #{(:memory claim/many {:the :demo.grocery/exact :of ?item :is ?title})}})"#;
+    let (rules, deduce, induce) = installed(text)?;
+    assert_eq!((rules.len(), deduce, induce), (2, 0, 2), "{rules:?}");
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(text).await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook
+        .submit(
+            r#"(item:1 :grocery/entry {:title "milk"})
+               (item:2 :grocery/entry {:title "tea" :note "loose"})"#,
+        )
+        .await?;
+    let sorted = |mut found: Vec<String>| {
+        found.sort();
+        found
+    };
+    assert_eq!(
+        sorted(rows(&mut notebook, "(select (?i :grocery/seen ?t))").await?),
+        [
+            r#"(demo.grocery item:1 seen: "milk")"#,
+            r#"(demo.grocery item:2 seen: "tea")"#
+        ],
+        "open: tea, whose record also holds :note"
+    );
+    assert_eq!(
+        sorted(rows(&mut notebook, "(select (?i :grocery/exact ?t))").await?),
+        [r#"(demo.grocery item:1 exact: "milk")"#],
+        "closed: not tea, whose record also holds :note"
+    );
+    Ok(())
+}
+
 /// A rule reads a keyed collection's entries, each by its key.
 #[dialog_common::test]
 async fn it_reads_a_collections_entries_by_key_in_a_rule() -> Result<()> {

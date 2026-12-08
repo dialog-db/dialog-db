@@ -237,21 +237,35 @@ relation.
 [#987](https://github.com/dialog-db/dialog-db/pull/987), on the engine's
 patterns in cells ([#990](https://github.com/dialog-db/dialog-db/pull/990)).
 A record in a fact's value, in what `entity/from` is given, or in a
-value a rule writes, compiles to the pattern in that cell. A constraint
-building a record only a write holds, `(?view = [:li …])`, stays the
-constraint it was. A retraction of `_`, or of a variable no premise
-binds, is a write of a blank, which retracts whatever the cell holds.
-A fact of a keyed collection's entry, `{:the {:domain :app.list.item
-:name ?k} …}`, is read in a rule's body by its key. A `select` of a
-fact that asks `:deduced` reads it through the engine's attribute
-premise. A stored rule shows back as the form it was compiled from with
-nothing added and nothing folded away (`tests/round_trip.rs`).
+value a rule writes, compiles to the pattern in that cell, as written:
+each member's type, `(boolean ?done)` or `(entity _)`, is in the
+pattern and takes only a value of that type. A constraint building a record only a
+write holds, `(?view = [:li …])`, stays the constraint it was. A
+retraction of `_` is a write of a blank, which retracts whatever the
+cell holds. A fact of a keyed collection's entry, `{:the {:domain
+:app.list.item :name ?k} …}`, is read in a rule's body by its key. A
+`select` of a fact that asks `:deduced` reads it through the engine's
+attribute premise. A stored rule shows back as the form it was compiled
+from, but for the names of its variables (`tests/round_trip.rs`
+compares the two whole).
 
 What this changes for you:
 
 - A rule's body holds no `==` beside a record, no optional read of a
   cell a retraction takes back, and keeps a record-building constraint;
   its entity differs from the one it had.
+- A typed member of a record a rule reads, `{:done (boolean ?done)}`,
+  passes over a record whose member is of another type; the type was
+  dropped and it matched.
+- A record in a fact pattern is open by default: `{:title ?t}` takes a
+  stored record holding more than `:title`, `{:title ?t ... _}` means
+  the same, and `{:title ?t ... ?rest}` binds the rest. A record `==`
+  compares with, one a rule builds, writes or gives `entity/from` is
+  closed, and a write of `... _` is refused as `Error::Refused`. A
+  stored rule shows an open record back with `... _`.
+- A retraction of a variable no premise binds, `:retract #{(?item
+  :grocery/done ?gone)}`, is refused as `Error::Refused`, naming `_`; it
+  retracted whatever the cell holds, as `_` now does.
 - A rule reading a keyed collection's entries by key compiles; it was
   refused as `Error::Unsupported`.
 - `(select (_ claim/many {… :deduced true}))` reads only what a rule
