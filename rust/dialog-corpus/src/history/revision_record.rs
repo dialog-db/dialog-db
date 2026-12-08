@@ -204,7 +204,7 @@ impl RevisionRecord {
         // key this builds is dropped.
         let encoded = EncodedValue::new(&fact.is, manifest);
         let (entity_key, attribute_key, _) =
-            fact_index_keys_with(&fact, encoded.value_type, encoded.payload);
+            fact_index_keys_with(&fact, encoded.value_type, encoded.payload, manifest);
         let mut datum = Datum::for_fact(&fact);
         datum.version = Some(version);
         let added = State::Added(datum);

@@ -32,8 +32,10 @@ dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-query = { workspace = true }
 dialog-remote-s3 = { workspace = true }
 dialog-repository = { workspace = true }
+dialog-search-tree = { workspace = true }
 dialog-storage = { workspace = true }
 futures-util = { workspace = true }
+libc = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }

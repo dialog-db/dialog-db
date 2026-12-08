@@ -50,7 +50,7 @@ use std::iter::repeat_n;
 use std::sync::{Arc, Mutex};
 
 use dialog_common::ConditionalSync;
-use dialog_search_tree::{Change, DialogSearchTreeError, Differential, Entry};
+use dialog_search_tree::{Change, DialogSearchTreeError, Differential, Entry, Manifest};
 
 use crate::Value;
 use crate::history::{Context, REVISION_ATTRIBUTE, RevisionRecord, Version};
@@ -59,9 +59,9 @@ use crate::model::decode_value;
 use crate::tree::Corpus;
 use crate::tree::fetch_spilled;
 use crate::{
-    ATTRIBUTE_KEY_TAG, AttributeKeyPart, BLOB_KEY_TAG, CONTEXT_KEY_TAG, COVERAGE_KEY_TAG, Datum,
-    ENTITY_KEY_TAG, EntityKey, EntityKeyPart, HISTORY_KEY_TAG, Key, KeyViewConstruct,
-    KeyViewMut as _, State, VALUE_KEY_TAG,
+    ATTRIBUTE_KEY_TAG, ATTRIBUTE_VALUE_KEY_TAG, AttributeKeyPart, BLOB_KEY_TAG, CONTEXT_KEY_TAG,
+    COVERAGE_KEY_TAG, Datum, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, HISTORY_KEY_TAG, Key,
+    KeyViewConstruct, KeyViewMut as _, State, VALUE_KEY_TAG, value_index_tag,
 };
 
 /// The full key span of one region tag.
@@ -178,13 +178,18 @@ pub fn spans_from_bounds(bounds: Vec<(Vec<u8>, Option<Vec<u8>>)>) -> Vec<RangeIn
         .collect()
 }
 
-/// The data regions' key ranges (EAV/AEV/VAE and the blob index), for
+/// The data regions' key ranges (EAV/AEV/VAE, the blob index, and the
+/// attribute-first value order of a split tree, empty in any other), for
 /// scoping the second merge pass.
-pub fn data_scope() -> [RangeInclusive<Key>; 2] {
+pub fn data_scope() -> [RangeInclusive<Key>; 3] {
     let lo = vec![ENTITY_KEY_TAG];
     let mut hi = vec![VALUE_KEY_TAG];
     hi.extend(repeat_n(u8::MAX, KEY_SPAN_FILLER));
-    [Key::from(lo)..=Key::from(hi), tag_span(BLOB_KEY_TAG)]
+    [
+        Key::from(lo)..=Key::from(hi),
+        tag_span(BLOB_KEY_TAG),
+        tag_span(ATTRIBUTE_VALUE_KEY_TAG),
+    ]
 }
 
 /// The entity-ordered key span of the `(entity, attribute)` slot a
@@ -221,14 +226,14 @@ pub fn coverage_range(key: &Key) -> Option<RangeInclusive<Key>> {
 /// such as a claim of a value type this release does not know: its other
 /// orderings cannot be read off it, so it is left as it is (and passed
 /// over, [`pass_over`](crate::pass_over)).
-pub fn covered_keys(key: &Key) -> Option<[Key; 3]> {
+pub fn covered_keys(key: &Key, manifest: &Manifest) -> Option<[Key; 3]> {
     let Some(mut parts) = parse_key(key.as_ref()) else {
         crate::pass_over(Some(key.as_ref()), unparsed(key.as_ref()));
         return None;
     };
     parts.tag = ATTRIBUTE_KEY_TAG;
     let attribute = Key::from(build_key(&parts));
-    parts.tag = VALUE_KEY_TAG;
+    parts.tag = value_index_tag(parts.value_type, manifest);
     let value = Key::from(build_key(&parts));
     Some([key.clone(), attribute, value])
 }
@@ -336,6 +341,9 @@ where
             );
             return Ok(screened);
         };
+        // The third order of a covered claim is the one `local` keys its
+        // value's type in (`value_index_tag`).
+        let manifest = local.manifest(storage).await?;
         let candidates = local.stream_range(range, storage);
         futures_util::pin_mut!(candidates);
         while let Some(candidate) = futures_util::StreamExt::next(&mut candidates).await {
@@ -352,7 +360,7 @@ where
             // observed is untouched); partial coverage replaces it with
             // the entry standing on its surviving claims, at all three
             // orderings.
-            let Some(keys) = covered_keys(&candidate.key) else {
+            let Some(keys) = covered_keys(&candidate.key, &manifest) else {
                 continue;
             };
             let surviving = datum.retire_covered(&superseded);

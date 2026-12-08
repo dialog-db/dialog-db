@@ -16,12 +16,15 @@ mod commit;
 mod export;
 mod member;
 mod number;
+mod overlap;
 mod read;
 mod replica;
 mod rule;
 mod subscribe;
 mod transaction;
 mod window;
+
+pub(crate) use overlap::shape;
 
 /// What a measured phase produced, by name: rows read, facts committed.
 pub type Outcome = BTreeMap<String, u64>;
@@ -372,9 +375,52 @@ pub fn catalog() -> Vec<Spec> {
     ]
 }
 
-/// The scenario named `name`.
+/// Scenarios run ad hoc for a research topic, by `perf run`: not swept
+/// and not gated, so no baseline is recorded for them.
+pub fn research() -> Vec<Spec> {
+    vec![
+        Spec {
+            name: "overlap-read",
+            size: 1000,
+            about: "value ranges, prefixes, exact values and backlinks on one of `DIALOG_PERF_K` attributes sharing a value type, cold and warm (research/split-value-index)",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(overlap::read(size)),
+        },
+        Spec {
+            name: "overlap-commit",
+            size: 1000,
+            about: "the commits that seed `overlap-read`: `size` rows at `DIALOG_PERF_K` attributes per value type (research/split-value-index)",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(overlap::commit(size)),
+        },
+        Spec {
+            name: "overlap-append",
+            size: 1000,
+            about: "50 rows committed one transaction each onto `size` rows, at `DIALOG_PERF_K` attributes per value type (research/split-value-index)",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(overlap::append(size)),
+        },
+        Spec {
+            name: "overlap-shape",
+            size: 1000,
+            about: "the tree of `overlap-read`'s rows and the blocks each query kind reads, by level (research/split-value-index)",
+            cross_cpu_pct: 0.0,
+            layout_pct: 0.0,
+            prepare: |size| Box::pin(overlap::shape(size)),
+        },
+    ]
+}
+
+/// The scenario named `name`, in the catalog or among the research
+/// scenarios.
 pub fn spec(name: &str) -> Option<Spec> {
-    catalog().into_iter().find(|spec| spec.name == name)
+    catalog()
+        .into_iter()
+        .chain(research())
+        .find(|spec| spec.name == name)
 }
 
 /// The `stuff` population: `stuff/name` and `stuff/role` per entity.

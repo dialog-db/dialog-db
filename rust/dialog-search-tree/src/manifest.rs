@@ -52,6 +52,7 @@ mod code {
     pub const MAX_SEPARATOR: u64 = 0x04;
     pub const VALUE_ENCODING: u64 = 0x05;
     pub const MAX_SEGMENT: u64 = 0x06;
+    pub const VALUE_ORDER: u64 = 0x07;
     pub const FRAME_CEILING_FACTOR: u64 = 0x08;
     pub const ANCHOR_SELECTOR: u64 = 0x0a;
     pub const ENTRY_OVERHEAD: u64 = 0x0c;
@@ -70,6 +71,15 @@ mod code {
 /// band, and is read only to be rewritten under this one.
 pub const NUMBER_BAND: u32 = 1;
 
+/// The `value_order` under which a scalar-valued claim's third index order
+/// is attribute-first (attribute ‖ type ‖ value ‖ entity), so a range over
+/// one attribute's values is one key range, and only an entity-valued
+/// claim keeps the value-first order backlinks read. A research setting
+/// (`research/split-value-index`): a fresh tree takes it from
+/// `DIALOG_TREE_VALUE_ORDER`, and a tree whose manifest leaves the field
+/// at 0 keys every claim's third order value-first.
+pub const SPLIT_VALUE_ORDER: u32 = 1;
+
 /// The format parameters of a tree, carried by every node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
@@ -87,6 +97,11 @@ pub struct Manifest {
     /// every number in one band in dialog-number's encoding. Critical: a
     /// tree's readers build keys the way its writers did.
     pub value_encoding: u32,
+    /// How a claim's third index order is keyed: 0 value-first for every
+    /// claim, [`SPLIT_VALUE_ORDER`] attribute-first for a scalar value and
+    /// value-first for an entity. Critical: a tree's readers build keys the
+    /// way its writers did.
+    pub value_order: u32,
     /// Node weight target between coin-decided cuts; 0 turns byte pacing
     /// off. A run between accepted seams whose summed entry weight exceeds
     /// it is force-split at deterministic, leaf-level-only positions.
@@ -159,13 +174,14 @@ impl Extensions {
 /// these, to decide what to omit and what an absent field stands for; a new
 /// tree takes [`Manifest::default`], which the experiment environment can
 /// override.
-const TABLE_DEFAULTS: [(u64, u64); 11] = [
+const TABLE_DEFAULTS: [(u64, u64); 12] = [
     (code::INLINE_N, 4096),
     (code::FANOUT_N, 8),
     (code::SPILL_PREFIX, 64),
     (code::MAX_SEPARATOR, 512),
     (code::VALUE_ENCODING, 0),
     (code::MAX_SEGMENT, 65536),
+    (code::VALUE_ORDER, 0),
     (code::FRAME_CEILING_FACTOR, 3),
     (code::ANCHOR_SELECTOR, 1),
     (code::ENTRY_OVERHEAD, 64),
@@ -191,6 +207,7 @@ impl Manifest {
             inline_n: 0,
             spill_prefix: 0,
             value_encoding: 0,
+            value_order: 0,
             max_segment: 0,
             frame_ceiling_factor: 0,
             anchor_selector: 0,
@@ -216,7 +233,7 @@ impl Manifest {
     }
 
     /// The known fields as `(code, value)` pairs, in ascending code order.
-    fn known_fields(&self) -> [(u64, u64); 11] {
+    fn known_fields(&self) -> [(u64, u64); 12] {
         [
             (code::INLINE_N, u64::from(self.inline_n)),
             (code::FANOUT_N, u64::from(self.fanout_n)),
@@ -224,6 +241,7 @@ impl Manifest {
             (code::MAX_SEPARATOR, u64::from(self.max_separator)),
             (code::VALUE_ENCODING, u64::from(self.value_encoding)),
             (code::MAX_SEGMENT, u64::from(self.max_segment)),
+            (code::VALUE_ORDER, u64::from(self.value_order)),
             (
                 code::FRAME_CEILING_FACTOR,
                 u64::from(self.frame_ceiling_factor),
@@ -252,6 +270,7 @@ impl Manifest {
             code::MAX_SEPARATOR => self.max_separator = fit(code, value)?,
             code::VALUE_ENCODING => self.value_encoding = fit(code, value)?,
             code::MAX_SEGMENT => self.max_segment = fit(code, value)?,
+            code::VALUE_ORDER => self.value_order = fit(code, value)?,
             code::FRAME_CEILING_FACTOR => self.frame_ceiling_factor = fit(code, value)?,
             code::ANCHOR_SELECTOR => self.anchor_selector = fit(code, value)?,
             code::ENTRY_OVERHEAD => self.entry_overhead = fit(code, value)?,
@@ -433,6 +452,11 @@ impl Default for Manifest {
                     // `DIALOG_TREE_VALUE_ENCODING=0` creates per-type-band
                     // trees, so the perf suite measures both from one binary.
                     value_encoding: env_override("DIALOG_TREE_VALUE_ENCODING", NUMBER_BAND),
+                    // The split value order is a research setting: off
+                    // unless `DIALOG_TREE_VALUE_ORDER=1` creates trees
+                    // under it, so the perf harness measures both layouts
+                    // from one binary (`research/split-value-index`).
+                    value_order: env_override("DIALOG_TREE_VALUE_ORDER", table.value_order),
                     ..table
                 }
             })
@@ -567,6 +591,7 @@ mod tests {
             inline_n: 70_000,
             spill_prefix: 32,
             value_encoding: 1,
+            value_order: 1,
             max_segment: 0,
             frame_ceiling_factor: 0,
             anchor_selector: 0,
@@ -593,7 +618,7 @@ mod tests {
         let mut sorted = codes.clone();
         sorted.sort_unstable();
         assert_eq!(codes, sorted);
-        assert_eq!(codes.len(), 11);
+        assert_eq!(codes.len(), 12);
         Ok(())
     }
 
@@ -682,7 +707,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} ({code:#x}) is in the table but not the code"));
             assert_eq!(*known, code);
             assert_eq!(value.to_string(), default, "{name}'s default");
-            let critical = matches!(name, "inline_n" | "spill_prefix" | "value_encoding");
+            let critical = matches!(
+                name,
+                "inline_n" | "spill_prefix" | "value_encoding" | "value_order"
+            );
             assert_eq!(code::is_critical(code), critical, "{name}'s parity");
             rows += 1;
         }

@@ -13,10 +13,15 @@
 //! where the heap put the block, and varies between runs; what it may
 //! copy depends on how the code grows its buffers, so a buffer grown
 //! without a `reserve` shows here.
+//!
+//! With `DIALOG_PERF_ALLOC_STACKS` naming a file, the calls are also
+//! recorded with the stack they were made from (see [`stacks`]).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+mod stacks;
 
 /// A global allocator that counts the measured phase's calls. The `perf`
 /// binary installs it; without it the counts stay empty.
@@ -37,6 +42,7 @@ fn alloced(layout: Layout) {
     if ON.load(Relaxed) {
         ALLOC.fetch_add(1, Relaxed);
         ALLOC_BYTES.fetch_add(layout.size() as u64, Relaxed);
+        stacks::record(stacks::ALLOC, layout.size(), 0);
     }
 }
 
@@ -80,6 +86,7 @@ unsafe impl GlobalAlloc for Counting {
             if new_size > layout.size() {
                 ALLOC_BYTES.fetch_add((new_size - layout.size()) as u64, Relaxed);
             }
+            stacks::record(stacks::REALLOC, new_size, layout.size());
         }
         // SAFETY: the caller's contract, passed on.
         unsafe { System.realloc(ptr, layout, new_size) }
@@ -91,6 +98,7 @@ pub fn start() {
     for counter in [&ALLOC, &ALLOC_BYTES, &FREE, &REALLOC, &REALLOC_FROM_BYTES] {
         counter.store(0, Relaxed);
     }
+    stacks::start();
     ON.store(true, Relaxed);
 }
 
@@ -98,6 +106,7 @@ pub fn start() {
 /// empty when [`Counting`] is not the global allocator.
 pub fn stop() -> BTreeMap<String, u64> {
     ON.store(false, Relaxed);
+    stacks::stop();
     let counts = [
         ("alloc.calls", ALLOC.load(Relaxed)),
         ("alloc.bytes", ALLOC_BYTES.load(Relaxed)),

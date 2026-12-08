@@ -51,7 +51,7 @@ use dialog_corpus::{
     KeyViewConstruct, Relation, Selector, SortKey, Standing, Statement, Update, fact_index_keys,
     selector_admits_key, sort_key,
 };
-use dialog_search_tree::Manifest;
+use dialog_search_tree::{Manifest, SPLIT_VALUE_ORDER};
 use parking_lot::RwLock;
 
 mod chunks;
@@ -341,7 +341,7 @@ impl Facts {
             return Vec::new();
         }
         let rows = self.map.range(range.start(), range.end());
-        if range_is_exact(window.selector) {
+        if range_is_exact(window.selector, &self.manifest) {
             return rows.map(|(_, fact)| fact.clone()).collect();
         }
         // The range holds entries the selector excludes (an exact value
@@ -491,8 +491,10 @@ impl<'s> Window<'s> {
 /// value bound or attribute range (whose range takes an exclusive end in,
 /// for the per-entry check to drop), and an exact component behind a free
 /// one (a value behind an entity whose attribute is free), leave entries
-/// in the range the selector excludes.
-fn range_is_exact(selector: &Selector<Constrained>) -> bool {
+/// in the range the selector excludes. So does a scalar value alone under
+/// a manifest that keys scalars attribute-first ([`SPLIT_VALUE_ORDER`]):
+/// its range spans every attribute of the value's type.
+fn range_is_exact(selector: &Selector<Constrained>, manifest: &Manifest) -> bool {
     let narrowed = selector.entity_prefix().is_some()
         || selector.attribute_name().is_some()
         || selector.name_shape().is_some()
@@ -510,11 +512,13 @@ fn range_is_exact(selector: &Selector<Constrained>) -> bool {
             && selector.value().is_none();
     }
     match (selector.entity(), selector.attribute(), selector.value()) {
-        (Some(_), Some(_), _)
-        | (Some(_), None, None)
-        | (None, Some(_), _)
-        | (None, None, Some(_))
-        | (None, None, None) => true,
+        (Some(_), Some(_), _) | (Some(_), None, None) | (None, Some(_), _) | (None, None, None) => {
+            true
+        }
+        (None, None, Some(value)) => {
+            manifest.value_order != SPLIT_VALUE_ORDER
+                || value.data_type() == dialog_corpus::ValueDataType::Entity
+        }
         (Some(_), None, Some(_)) => false,
     }
 }
@@ -1986,7 +1990,10 @@ mod tests {
         let selector = Selector::new()
             .of("id:a".parse().expect("entity"))
             .is(Value::String("x".into()));
-        assert!(!range_is_exact(&selector), "the attribute stands between");
+        assert!(
+            !range_is_exact(&selector, &Manifest::default()),
+            "the attribute stands between"
+        );
         let mut answered: Vec<(String, String)> = held
             .scan(&selector)
             .into_iter()
@@ -2017,7 +2024,10 @@ mod tests {
             .the("doc/a".parse().expect("attribute"))
             .is_at_least(Value::String("k".into()))
             .is_at_most(Value::String("p".into()));
-        assert!(!range_is_exact(&selector), "a bound is no exact component");
+        assert!(
+            !range_is_exact(&selector, &Manifest::default()),
+            "a bound is no exact component"
+        );
         let answered: Vec<(String, String)> = held
             .scan(&selector)
             .into_iter()
@@ -2028,5 +2038,43 @@ mod tests {
             vec![("id:a".to_string(), "doc/a".to_string())],
             "the other attribute's entry inside the bounds is not answered"
         );
+    }
+
+    /// Under a manifest that keys scalars attribute-first, an exact scalar
+    /// value alone reads a range spanning every attribute of its type: the
+    /// held facts of other values in it are not answered.
+    #[dialog_common::test]
+    fn it_checks_a_value_alone_entry_by_entry_when_scalars_key_attribute_first() {
+        let mut held = Facts {
+            manifest: Manifest {
+                value_order: SPLIT_VALUE_ORDER,
+                ..Manifest::default()
+            },
+            ..Facts::default()
+        };
+        for fact in [
+            fact("id:a", "doc/a", "x"),
+            fact("id:b", "doc/b", "y"),
+            fact("id:c", "doc/c", "x"),
+        ] {
+            held.insert(fact);
+        }
+        let selector = Selector::new().is(Value::String("x".into()));
+        let value_first = Manifest {
+            value_order: 0,
+            ..Manifest::default()
+        };
+        assert!(range_is_exact(&selector, &value_first), "the value leads");
+        assert!(
+            !range_is_exact(&selector, &held.manifest),
+            "the attribute leads"
+        );
+        let mut answered: Vec<String> = held
+            .scan(&selector)
+            .into_iter()
+            .map(|fact| fact.of.to_string())
+            .collect();
+        answered.sort();
+        assert_eq!(answered, vec!["id:a".to_string(), "id:c".to_string()]);
     }
 }

@@ -44,6 +44,7 @@ pub mod compare;
 pub mod counters;
 pub mod env;
 pub mod report;
+pub mod retired;
 pub mod run;
 pub mod runner;
 pub mod scenario;

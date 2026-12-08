@@ -7,15 +7,37 @@ use crate::{
     AttributeKeyPart, EntityKeyPart, Fact, ValueDataType, key::fact_key, key::varkey,
     key::varkey::KeyParts, key::varkey::ValuePayload,
 };
-use dialog_search_tree::Manifest;
+use dialog_search_tree::{Manifest, SPLIT_VALUE_ORDER};
 
 use super::{Key, KeyView, KeyViewConstruct, KeyViewMut};
 
 /// Tag byte that identifies value-based index keys
 pub const VALUE_KEY_TAG: u8 = 2;
 
+/// Tag byte of the attribute-first value order (`attribute ‖ type ‖ value
+/// ‖ entity`) a tree under [`SPLIT_VALUE_ORDER`] keys a scalar-valued
+/// claim's third order in, so a range over one attribute's values is one
+/// key range (`research/split-value-index`). An entity-valued claim keeps
+/// [`VALUE_KEY_TAG`] there, and a tree under the default order holds no key
+/// of this tag.
+pub const ATTRIBUTE_VALUE_KEY_TAG: u8 = 7;
+
+/// The tag of the third order a claim whose value keys as `value_type` is
+/// written under, in a tree of format `manifest`: [`VALUE_KEY_TAG`], or
+/// under [`SPLIT_VALUE_ORDER`] [`ATTRIBUTE_VALUE_KEY_TAG`] for every value
+/// that is not an entity.
+pub fn value_index_tag(value_type: ValueDataType, manifest: &Manifest) -> u8 {
+    if manifest.value_order == SPLIT_VALUE_ORDER && value_type != ValueDataType::Entity {
+        ATTRIBUTE_VALUE_KEY_TAG
+    } else {
+        VALUE_KEY_TAG
+    }
+}
+
 /// A [`KeyType`] that is used when constructing an index of the [`Value`]s
-/// of [`Fact`]s.
+/// of [`Fact`]s: a claim's third order, under [`VALUE_KEY_TAG`], or under
+/// [`ATTRIBUTE_VALUE_KEY_TAG`] for a scalar claim of a tree whose manifest
+/// splits the value order (see [`value_index_tag`]).
 #[repr(transparent)]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ValueKey<K>(pub K);
@@ -93,15 +115,20 @@ impl KeyViewMut for ValueKey<Key> {
     }
 }
 
-/// Parse `key`'s components, mutate them, and rebuild the key bytes for the
-/// [`VALUE_KEY_TAG`] ordering.
+/// Parse `key`'s components, mutate them, and rebuild the key bytes in its
+/// value ordering: [`ATTRIBUTE_VALUE_KEY_TAG`] when the key is one, the
+/// [`VALUE_KEY_TAG`] ordering otherwise.
 ///
 /// See the note on `key::entity::rebuild`: real keys and both bound sentinels
 /// parse, so chained `set_*` calls preserve previously-set fields; the
 /// max-parts fallback is a malformed-input safety net.
 fn rebuild(key: Key, mutate: impl FnOnce(&mut KeyParts)) -> Key {
-    let mut parts = varkey::parse_key(key.as_ref()).unwrap_or_else(|| KeyParts::max(VALUE_KEY_TAG));
-    parts.tag = VALUE_KEY_TAG;
+    let tag = match key.as_ref().first() {
+        Some(&ATTRIBUTE_VALUE_KEY_TAG) => ATTRIBUTE_VALUE_KEY_TAG,
+        _ => VALUE_KEY_TAG,
+    };
+    let mut parts = varkey::parse_key(key.as_ref()).unwrap_or_else(|| KeyParts::max(tag));
+    parts.tag = tag;
     mutate(&mut parts);
     Key::from(varkey::build_key(&parts))
 }
@@ -141,7 +168,25 @@ impl ValueKey<Key> {
     /// value inlines on one path and spills on the other and the lookup
     /// misses.
     pub fn from_fact(fact: &Fact, manifest: &Manifest) -> Self {
-        Self(fact_key(VALUE_KEY_TAG, fact, manifest))
+        let tag = value_index_tag(fact.is.data_type().band(manifest.value_encoding), manifest);
+        Self(fact_key(tag, fact, manifest))
+    }
+
+    /// The third-order key of the claim another of its index keys names, in
+    /// a tree of format `manifest`: the projection [`FromKey`] makes, with the
+    /// tag [`value_index_tag`] picks for the key's value. A key that does not
+    /// parse projects as [`FromKey`] projects it.
+    ///
+    /// [`FromKey`]: super::FromKey
+    pub fn project<K: KeyView + AsRef<[u8]>>(key: &K, manifest: &Manifest) -> Self {
+        match varkey::parse_key(key.as_ref()) {
+            Some(mut parts) => {
+                parts.tag = value_index_tag(parts.value_type, manifest);
+                parts.version = None;
+                Self(Key::from(varkey::build_key(&parts)))
+            }
+            None => <Self as super::FromKey<K>>::from_key(key),
+        }
     }
 }
 

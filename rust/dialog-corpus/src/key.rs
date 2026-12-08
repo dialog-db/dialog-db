@@ -191,16 +191,18 @@ fn encoded_len_lower_bound(value: &Value) -> usize {
 /// Public for in-memory stores that key facts the way the tree does.
 pub fn fact_index_keys(fact: &crate::Fact, manifest: &Manifest) -> (Key, Key, Key) {
     let encoded = EncodedValue::new(&fact.is, manifest);
-    fact_index_keys_with(fact, encoded.value_type, encoded.payload)
+    fact_index_keys_with(fact, encoded.value_type, encoded.payload, manifest)
 }
 
 /// [`fact_index_keys`] with the value payload already in hand, so a caller
 /// that also needs the spill block (the instruction loop, via
-/// [`EncodedValue`]) encodes the value exactly once.
+/// [`EncodedValue`]) encodes the value exactly once. The third key is in
+/// the value order `manifest` keys the value's type in ([`value_index_tag`]).
 pub(crate) fn fact_index_keys_with(
     fact: &crate::Fact,
     value_type: ValueDataType,
     payload: ValuePayload,
+    manifest: &Manifest,
 ) -> (Key, Key, Key) {
     let mut parts = varkey::KeyParts {
         tag: ENTITY_KEY_TAG,
@@ -214,7 +216,7 @@ pub(crate) fn fact_index_keys_with(
     let eav = Key::from(varkey::build_key(&parts));
     parts.tag = ATTRIBUTE_KEY_TAG;
     let aev = Key::from(varkey::build_key(&parts));
-    parts.tag = VALUE_KEY_TAG;
+    parts.tag = value_index_tag(value_type, manifest);
     let vae = Key::from(varkey::build_key(&parts));
     (eav, aev, vae)
 }
@@ -236,9 +238,13 @@ pub(crate) fn fact_key(tag: u8, fact: &crate::Fact, manifest: &Manifest) -> Key 
 }
 
 /// Re-projects an existing index key of any ordering into all three
-/// orderings — `(EAV, AEV, VAE)` — with a single parse. Errors on a key that
+/// orderings — `(EAV, AEV, VAE)` — with a single parse, the third in the
+/// value order `manifest` keys the value's type in. Errors on a key that
 /// does not parse (corruption), rather than silently projecting garbage.
-pub(crate) fn reproject_index_keys(key: &Key) -> Result<(Key, Key, Key), crate::DialogCorpusError> {
+pub(crate) fn reproject_index_keys(
+    key: &Key,
+    manifest: &Manifest,
+) -> Result<(Key, Key, Key), crate::DialogCorpusError> {
     let mut parts = varkey::parse_key(key.as_ref()).ok_or_else(|| {
         crate::DialogCorpusError::InvalidKey(
             "key does not parse while re-projecting orderings".to_string(),
@@ -248,7 +254,7 @@ pub(crate) fn reproject_index_keys(key: &Key) -> Result<(Key, Key, Key), crate::
     let eav = Key::from(varkey::build_key(&parts));
     parts.tag = ATTRIBUTE_KEY_TAG;
     let aev = Key::from(varkey::build_key(&parts));
-    parts.tag = VALUE_KEY_TAG;
+    parts.tag = value_index_tag(parts.value_type, manifest);
     let vae = Key::from(varkey::build_key(&parts));
     Ok((eav, aev, vae))
 }
@@ -397,6 +403,17 @@ const VAE_SCHEMA: &[TreeComponent] = &[
     TreeComponent::arena_var(),
 ];
 
+/// Column schema for the attribute-first value ordering of a split tree
+/// (`tag ‖ attribute ‖ value_type ‖ value_payload ‖ entity`): the AEV
+/// schema's columns, the payload before the entity.
+const AVE_SCHEMA: &[TreeComponent] = &[
+    TreeComponent::dictionary(TAG_LENGTH),
+    TreeComponent::dictionary_var(),
+    TreeComponent::dictionary(VALUE_DATA_TYPE_LENGTH),
+    TreeComponent::arena_var(),
+    TreeComponent::arena_var(),
+];
+
 /// The blob index ordering (`BLOB_KEY_TAG ‖ blob_hash ‖ 0…`) has a single
 /// large distinct component after the tag; store it as one variable arena.
 const BLOB_SCHEMA: &[TreeComponent] = &[
@@ -437,6 +454,7 @@ impl TreeKey for Key {
             ENTITY_KEY_TAG => Schema::new(EAV_SCHEMA),
             ATTRIBUTE_KEY_TAG => Schema::new(AEV_SCHEMA),
             VALUE_KEY_TAG => Schema::new(VAE_SCHEMA),
+            ATTRIBUTE_VALUE_KEY_TAG => Schema::new(AVE_SCHEMA),
             BLOB_KEY_TAG => Schema::new(BLOB_SCHEMA),
             // History tag and any future ordering: opaque whole key.
             _ => Schema::opaque(),

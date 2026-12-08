@@ -41,6 +41,20 @@ pub struct Probe {
     /// The length of the first block read since the last mark: the root,
     /// for a phase that starts by faulting a tree in.
     first_read: std::sync::Arc<std::sync::Mutex<Option<usize>>>,
+    /// While a research scenario watches ([`Env::capture`]), every block
+    /// moved, as it moved.
+    captured: std::sync::Arc<std::sync::Mutex<Option<Vec<Moved>>>>,
+}
+
+/// One block a watched phase moved ([`Env::capture`]).
+#[derive(Clone, Debug)]
+pub struct Moved {
+    /// Whether the block was written (rather than read).
+    pub written: bool,
+    /// The block's hash, as its address names it.
+    pub hash: [u8; 32],
+    /// The block's bytes.
+    pub bytes: Vec<u8>,
 }
 
 impl Probe {
@@ -54,6 +68,17 @@ impl Probe {
             tally: Tally::default(),
             log,
             first_read: Default::default(),
+            captured: Default::default(),
+        }
+    }
+
+    fn capture(&self, written: bool, block: &[u8]) {
+        if let Some(moved) = self.captured.lock().expect("the capture").as_mut() {
+            moved.push(Moved {
+                written,
+                hash: *blake3::hash(block).as_bytes(),
+                bytes: block.to_vec(),
+            });
         }
     }
 
@@ -103,6 +128,24 @@ impl Env {
             .or_insert(0) += value;
     }
 
+    /// Start keeping every block moved through the operator, for a
+    /// research scenario that asks which nodes a phase read or wrote.
+    pub fn capture(&self) {
+        *self.operator.meter().captured.lock().expect("the capture") = Some(Vec::new());
+    }
+
+    /// Stop keeping blocks, and take the ones kept since
+    /// [`capture`](Self::capture).
+    pub fn captured(&self) -> Vec<Moved> {
+        self.operator
+            .meter()
+            .captured
+            .lock()
+            .expect("the capture")
+            .take()
+            .unwrap_or_default()
+    }
+
     /// The counters scenarios added with [`count`](Self::count).
     pub fn extra(&self) -> BTreeMap<String, u64> {
         self.extra.lock().expect("the extra counters").clone()
@@ -113,11 +156,13 @@ impl Meter for Probe {
     fn wrote(&self, block: &[u8]) {
         self.tally.wrote(block);
         self.record("put", block);
+        self.capture(true, block);
     }
 
     fn read(&self, block: &[u8]) {
         self.tally.read(block);
         self.record("get", block);
+        self.capture(false, block);
         self.first_read
             .lock()
             .expect("the first read")
@@ -254,6 +299,34 @@ impl Env {
             .repository
             .branch(SCENARIO_BRANCH)
             .open()
+            .perform(&self.operator)
+            .await?;
+        Ok(())
+    }
+
+    /// Commit `changes` to the branch, flushing every write buffer into
+    /// the canonical tree its facts determine, and publish the head.
+    pub async fn commit_canonical(&self, changes: Changes) -> Result<()> {
+        self.branch
+            .transaction()
+            .integrate(changes)
+            .commit()
+            .canonicalize()
+            .publish()
+            .perform(&self.operator)
+            .await?;
+        Ok(())
+    }
+
+    /// Publish a commit that changes nothing but flushes every write
+    /// buffer, leaving the head on the canonical tree its facts determine.
+    pub async fn canonicalize(&self) -> Result<()> {
+        self.branch
+            .transaction()
+            .commit()
+            .allow_empty()
+            .canonicalize()
+            .publish()
             .perform(&self.operator)
             .await?;
         Ok(())

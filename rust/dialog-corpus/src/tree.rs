@@ -48,16 +48,16 @@ use std::sync::{Arc, Mutex};
 use crate::history::{Cause as HistoryCause, Claim, Record, RecordEntries, Version};
 use crate::key::value_payload as build_value_payload;
 use crate::{
-    ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, Cause,
-    CorpusWriter, Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart,
-    Fact, FactView, Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Selector,
-    SelectorMatch, Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey,
-    decode_value_parts, encode_bytes, encode_value_owned,
+    ATTRIBUTE_KEY_TAG, ATTRIBUTE_VALUE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart,
+    Cardinality, Cause, CorpusWriter, Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG,
+    EntityKey, EntityKeyPart, Fact, FactView, Instruction, Key, KeyView, KeyViewConstruct,
+    KeyViewMut, Selector, SelectorMatch, Standing, State, VALUE_KEY_TAG, Value, ValueDataType,
+    ValueKey, decode_value_parts, encode_bytes, encode_value_owned,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
     key::{EncodedValue, fact_index_keys, fact_index_keys_with, reproject_index_keys},
     make_reference, match_selector_and_key_ref,
     selector::Constrained,
-    value_predicates_admit,
+    value_index_tag, value_predicates_admit,
 };
 use crate::{NUMBER_BAND, encode_key_value_owned};
 
@@ -419,7 +419,7 @@ fn value_lower_edge(value: &Value, manifest: &Manifest) -> Vec<u8> {
 /// superset of the matches; [`match_selector_and_key_ref`] filters
 /// the rest) and tightens the range whenever every more-significant
 /// dimension is exact.
-fn apply_prefix_bounds<K: KeyViewMut>(
+fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
     start: K,
     end: K,
     selector: &Selector<Constrained>,
@@ -519,6 +519,24 @@ fn apply_prefix_bounds<K: KeyViewMut>(
         let bytes = prefix.as_bytes();
         let lo = prefix_lower(&bytes[..bytes.len().min(manifest.spill_prefix as usize)]);
         let hi = prefix_upper(bytes);
+        // The lower edge's fragment is unterminated, so whatever follows it
+        // in the key compares against the stored value's next byte: an
+        // attribute set after it (`Al ‖ person/name`) sorts above `Alice`
+        // (`i` < `p`), and the scan would begin past the matches. The fields
+        // after the value slot go to their minimum first, which a stored
+        // continuation or terminator never sorts below; the per-entry check
+        // keeps the result exact.
+        match start.as_ref().first() {
+            Some(&VALUE_KEY_TAG) => {
+                start = start
+                    .set_attribute(AttributeKeyPart(&[]))
+                    .set_entity(EntityKeyPart(&[]));
+            }
+            Some(&ATTRIBUTE_VALUE_KEY_TAG) => {
+                start = start.set_entity(EntityKeyPart(&[]));
+            }
+            _ => {}
+        }
         start = start.set_value(ValueDataType::String, ValuePayload::Inline(lo));
         end = end.set_value(ValueDataType::String, ValuePayload::Inline(hi));
     }
@@ -1587,9 +1605,10 @@ pub fn selector_range(
             || selector.value_lower().is_some()
             || selector.value_upper().is_some())
     {
+        let tag = value_index_tag(selector_value_type(selector, manifest), manifest);
         let (start, end) = apply_prefix_bounds(
-            ValueKey(exact_bound(VALUE_KEY_TAG, false)),
-            ValueKey(exact_bound(VALUE_KEY_TAG, true)),
+            ValueKey(exact_bound(tag, false)),
+            ValueKey(exact_bound(tag, true)),
             selector,
             manifest,
         );
@@ -1618,6 +1637,21 @@ pub fn selector_range(
         );
         start.into_key()..=end.into_key()
     }
+}
+
+/// The key type of the values a value-constrained selector reads: its exact
+/// value's, its bounds', or text for a prefix. It picks the value order the
+/// scan reads (see [`value_index_tag`]): under the split order a scalar's
+/// range is attribute-first, an entity's value-first. A scalar range with
+/// no attribute named is then the whole attribute-first region, filtered
+/// per entry: the lookup the split gives up.
+fn selector_value_type(selector: &Selector<Constrained>, manifest: &Manifest) -> ValueDataType {
+    selector
+        .value()
+        .or(selector.value_lower().map(|bound| &bound.value))
+        .or(selector.value_upper().map(|bound| &bound.value))
+        .map(|value| value.data_type().band(manifest.value_encoding))
+        .unwrap_or(ValueDataType::String)
 }
 
 /// Which attribute namespaces an instruction stream may write.
@@ -1815,7 +1849,7 @@ where
                 // reference come from the same pass.
                 let encoded = EncodedValue::new(&fact.is, manifest);
                 let (entity_key, attribute_key, value_key) =
-                    fact_index_keys_with(&fact, encoded.value_type, encoded.payload);
+                    fact_index_keys_with(&fact, encoded.value_type, encoded.payload, manifest);
 
                 // Persist a spilling value's bytes as a content-addressed
                 // block before recording the fact; the key holds only the
@@ -2026,7 +2060,8 @@ where
                         buffer_record(&mut history_records, record, version);
                     }
                     superseded_versions = versions;
-                    let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
+                    let (entity_key, attribute_key, value_key) =
+                        reproject_index_keys(&key, manifest)?;
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
@@ -2036,7 +2071,8 @@ where
                 // whose record names their versions, so every replica
                 // that takes the write evicts them too.
                 for (key, versions) in unread {
-                    let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
+                    let (entity_key, attribute_key, value_key) =
+                        reproject_index_keys(&key, manifest)?;
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
@@ -2064,7 +2100,7 @@ where
                 // cell held it.
                 let encoded = EncodedValue::new(&fact.is, manifest);
                 let (entity_key, attribute_key, value_key) =
-                    fact_index_keys_with(&fact, encoded.value_type, encoded.payload);
+                    fact_index_keys_with(&fact, encoded.value_type, encoded.payload, manifest);
                 stage_spilled_value(staged, encoded.spill);
                 let mut datum = Datum::for_fact(&fact);
                 datum.version = version;
@@ -2575,6 +2611,9 @@ mod number_semantics_tests;
 
 #[cfg(test)]
 pub(crate) mod unparsed_key_tests;
+
+#[cfg(test)]
+mod split_order_tests;
 
 #[cfg(test)]
 mod selector_range_tests {

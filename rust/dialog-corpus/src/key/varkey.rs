@@ -33,8 +33,8 @@ use std::borrow::Cow;
 
 use crate::history::VERSION_LENGTH;
 use crate::{
-    ATTRIBUTE_KEY_TAG, BLOB_KEY_TAG, COVERAGE_KEY_TAG, ENTITY_KEY_TAG, HISTORY_KEY_TAG,
-    VALUE_KEY_TAG, ValueDataType, decode_bytes_cow, encode_bytes,
+    ATTRIBUTE_KEY_TAG, ATTRIBUTE_VALUE_KEY_TAG, BLOB_KEY_TAG, COVERAGE_KEY_TAG, ENTITY_KEY_TAG,
+    HISTORY_KEY_TAG, VALUE_KEY_TAG, ValueDataType, decode_bytes_cow, encode_bytes,
 };
 
 /// The length of a spilled value's content-addressed reference.
@@ -264,6 +264,8 @@ pub fn field(bytes: &[u8], _tag: u8, which: Field) -> &[u8] {
         (Some(ATTRIBUTE_KEY_TAG), Field::Entity) => 2,
         (Some(VALUE_KEY_TAG), Field::Relation) => 3,
         (Some(VALUE_KEY_TAG), Field::Entity) => 4,
+        (Some(ATTRIBUTE_VALUE_KEY_TAG), Field::Relation) => 1,
+        (Some(ATTRIBUTE_VALUE_KEY_TAG), Field::Entity) => 4,
         _ => return &[],
     };
     match split_components(bytes) {
@@ -385,6 +387,14 @@ pub fn build_key(parts: &KeyParts) -> Vec<u8> {
             // and entity that follow are still recoverable.
             write_value_slot(parts, &mut out);
             encode_bytes(&parts.attribute, &mut out);
+            encode_bytes(&parts.entity, &mut out);
+        }
+        ATTRIBUTE_VALUE_KEY_TAG => {
+            // AVE: attribute, value slot, entity. The attribute leads so
+            // one attribute's values are one run in value order; the slot
+            // is self-delimiting, so the entity after it is recoverable.
+            encode_bytes(&parts.attribute, &mut out);
+            write_value_slot(parts, &mut out);
             encode_bytes(&parts.entity, &mut out);
         }
         HISTORY_KEY_TAG | COVERAGE_KEY_TAG => {
@@ -567,6 +577,11 @@ fn split(bytes: &[u8], records: bool) -> Option<Vec<&[u8]>> {
         VALUE_KEY_TAG => {
             push_value_tail!();
             push_var!(); // attribute
+            push_var!(); // entity
+        }
+        ATTRIBUTE_VALUE_KEY_TAG => {
+            push_var!(); // attribute
+            push_value_tail!();
             push_var!(); // entity
         }
         BLOB_KEY_TAG => {
@@ -817,6 +832,12 @@ pub fn parse_key_layout(bytes: &[u8]) -> Option<KeyLayout> {
             let (entity, end) = Span::read(bytes, at)?;
             (false, entity, attribute, value_type, payload, end)
         }
+        ATTRIBUTE_VALUE_KEY_TAG => {
+            let (attribute, at) = Span::read(bytes, 1)?;
+            let (value_type, payload, at) = value_slot(bytes, at)?;
+            let (entity, end) = Span::read(bytes, at)?;
+            (false, entity, attribute, value_type, payload, end)
+        }
         HISTORY_KEY_TAG | COVERAGE_KEY_TAG => {
             // The version leads, read raw: it is fixed-width and already
             // order-preserving, so it carries no length prefix and no
@@ -966,7 +987,7 @@ mod tests {
     #![allow(clippy::unused_async)]
 
     use super::*;
-    use crate::{ATTRIBUTE_KEY_TAG, ENTITY_KEY_TAG, VALUE_KEY_TAG};
+    use crate::{ATTRIBUTE_KEY_TAG, ATTRIBUTE_VALUE_KEY_TAG, ENTITY_KEY_TAG, VALUE_KEY_TAG};
 
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -994,7 +1015,12 @@ mod tests {
     /// variable-length entities and attributes of different lengths.
     #[dialog_common::test]
     async fn it_round_trips_every_ordering() -> anyhow::Result<()> {
-        for tag in [ENTITY_KEY_TAG, ATTRIBUTE_KEY_TAG, VALUE_KEY_TAG] {
+        for tag in [
+            ENTITY_KEY_TAG,
+            ATTRIBUTE_KEY_TAG,
+            VALUE_KEY_TAG,
+            ATTRIBUTE_VALUE_KEY_TAG,
+        ] {
             for (entity, attribute) in [
                 (b"entity:short".as_slice(), b"person/age".as_slice()),
                 (
@@ -1031,7 +1057,12 @@ mod tests {
             },
             version: None,
         };
-        for tag in [ENTITY_KEY_TAG, ATTRIBUTE_KEY_TAG, VALUE_KEY_TAG] {
+        for tag in [
+            ENTITY_KEY_TAG,
+            ATTRIBUTE_KEY_TAG,
+            VALUE_KEY_TAG,
+            ATTRIBUTE_VALUE_KEY_TAG,
+        ] {
             let mut original = spilled.clone();
             original.tag = tag;
             let bytes = build_key(&original);
@@ -1057,7 +1088,12 @@ mod tests {
     /// max parts, silently widening a value-scan's lower bound.
     #[dialog_common::test]
     async fn it_round_trips_the_min_sentinel() -> anyhow::Result<()> {
-        for tag in [ENTITY_KEY_TAG, ATTRIBUTE_KEY_TAG, VALUE_KEY_TAG] {
+        for tag in [
+            ENTITY_KEY_TAG,
+            ATTRIBUTE_KEY_TAG,
+            VALUE_KEY_TAG,
+            ATTRIBUTE_VALUE_KEY_TAG,
+        ] {
             let min = KeyParts::min(tag);
             let bytes = build_key(&min);
             let parsed = parse_key(&bytes).expect("min sentinel parses");
@@ -1156,7 +1192,12 @@ mod tests {
     /// deleted unrelated facts (the two-commit data-loss bug).
     #[dialog_common::test]
     async fn it_keeps_set_fields_across_a_max_bound_chain() -> anyhow::Result<()> {
-        for tag in [ENTITY_KEY_TAG, ATTRIBUTE_KEY_TAG, VALUE_KEY_TAG] {
+        for tag in [
+            ENTITY_KEY_TAG,
+            ATTRIBUTE_KEY_TAG,
+            VALUE_KEY_TAG,
+            ATTRIBUTE_VALUE_KEY_TAG,
+        ] {
             // The raw max sentinel parses.
             let max = build_key(&KeyParts::max(tag));
             let parsed = parse_key(&max).expect("max sentinel parses");
@@ -1213,7 +1254,12 @@ mod tests {
     async fn it_parses_spilled_keys_whose_hash_begins_with_the_escape_byte() -> anyhow::Result<()> {
         let mut prefix = Vec::new();
         crate::encode_bytes(b"leading-bytes-of-a-large-value", &mut prefix);
-        for tag in [ENTITY_KEY_TAG, ATTRIBUTE_KEY_TAG, VALUE_KEY_TAG] {
+        for tag in [
+            ENTITY_KEY_TAG,
+            ATTRIBUTE_KEY_TAG,
+            VALUE_KEY_TAG,
+            ATTRIBUTE_VALUE_KEY_TAG,
+        ] {
             let original = KeyParts {
                 tag,
                 entity: b"entity:doc".to_vec(),

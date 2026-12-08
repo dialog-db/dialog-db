@@ -1094,11 +1094,14 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                                 }
                             }
                         }
+                        // The covered claims' third order is the one the
+                        // trees stitched here key their values' types in.
+                        let manifest = local_tree.manifest(&tree_store).await?;
                         for (key, surviving) in retire {
                             // A claim whose key does not parse is left as
                             // it is: its other orderings cannot be read
                             // off it.
-                            let Some(keys) = merge::covered_keys(&key) else {
+                            let Some(keys) = merge::covered_keys(&key, &manifest) else {
                                 continue;
                             };
                             for key in keys {

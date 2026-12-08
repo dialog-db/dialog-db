@@ -61,6 +61,11 @@ runs, in the journal's "Where things stand"; they change together.
   answer read in place from the leaves to the page: late materialization,
   a join keyed on stored bytes, optional fields left-merged, and a binary
   answer frame.
+- [Split value index](split-value-index.md): **Exploring.** Scalar claims
+  keyed attribute-first (attribute ‖ type ‖ value ‖ entity) instead of
+  value-first, entity-valued ones kept value-first for backlinks, so a
+  range or prefix over one attribute's values stops reading every other
+  attribute of its type in the range.
 - [Single-file format](single-file-format.md): **Building**, on
   [dialog-db/dialog-db#733](https://github.com/dialog-db/dialog-db/pull/733).
   A replica's blocks in one append-only file, every token stored once.

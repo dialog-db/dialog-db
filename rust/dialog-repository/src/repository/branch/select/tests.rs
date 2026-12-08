@@ -699,6 +699,47 @@ async fn it_selects_by_value_prefix() -> Result<()> {
     Ok(())
 }
 
+/// A value prefix on a named attribute finds every value of that attribute
+/// beginning with the prefix, whatever byte follows the prefix in the
+/// value. The prefix is an unterminated fragment of the value slot, so a
+/// range's lower edge that set the attribute after it (`Al ‖ person/name`)
+/// sorted above `Alice` (`i` < `p`) and the scan began past every match.
+#[dialog_common::test]
+async fn it_selects_by_value_prefix_on_a_named_attribute() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let alice = Entity::new()?;
+    let al = Entity::new()?;
+    let alzbeta = Entity::new()?;
+
+    assert_all(
+        &branch,
+        [
+            fact("person/name", alice.clone(), Value::String("Alice".into()))?,
+            fact("person/name", al, Value::String("Al".into()))?,
+            fact("person/name", alzbeta, Value::String("Alzbeta".into()))?,
+            fact("person/city", alice, Value::String("Albuquerque".into()))?,
+        ],
+        &operator,
+    )
+    .await?;
+
+    let name: Relation = "person/name".parse()?;
+    let selected = select(
+        &branch,
+        Selector::new().the(name).is_starting_with("Al"),
+        &operator,
+    )
+    .await?;
+    assert_eq!(
+        strings(&selected),
+        vec!["Al".to_string(), "Alice".into(), "Alzbeta".into()],
+        "every name beginning with Al, and no city"
+    );
+    Ok(())
+}
+
 /// A numeric bound reads each number through the lens its type names, as
 /// a field declared with that type does: a natural bound `>= 20` finds the
 /// stored `30.0` and `50`, and `25.5`, which it sees as `25`. A value of
