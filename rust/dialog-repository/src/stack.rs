@@ -879,6 +879,7 @@ mod tests {
     use dialog_query::attribute::Relation as QueryRelation;
     use dialog_query::attribute::statement::AttributeStatement;
     use dialog_query::query::{Application, Output as _};
+    use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
     use dialog_query::types::Type as ValueType;
     use dialog_query::types::{Any, Scalar};
     use dialog_query::{
@@ -2687,13 +2688,12 @@ mod tests {
     /// stands for.
     #[dialog_common::test]
     fn it_refuses_a_rule_with_no_premise() -> Result<()> {
-        let descriptor: dialog_query::rule::InductiveRuleDescriptor =
-            serde_json::from_value(serde_json::json!({
-                "assert!": {
-                    "with": { "echo": { "the": "doc/echo", "as": "Text", "in": "active:" } }
-                },
-                "when": []
-            }))?;
+        let descriptor: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": { "echo": { "the": "doc/echo", "as": "Text", "in": "active:" } }
+            },
+            "when": []
+        }))?;
         let rule = descriptor.compile();
         assert!(
             matches!(
@@ -2838,7 +2838,7 @@ mod tests {
             (
                 "a deductive rule",
                 Statements::Deductive(
-                    serde_json::from_value::<dialog_query::rule::DeductiveRuleDescriptor>(
+                    serde_json::from_value::<DeductiveRuleDescriptor>(
                         serde_json::json!({ "deduce": head, "when": [title("active:")] }),
                     )?
                     .compile()?,
