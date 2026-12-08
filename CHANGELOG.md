@@ -14,6 +14,70 @@ says how to cut a release.
 
 ## Unreleased
 
+### A stack names its selected layer `active:`, an alias a write can name
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+
+Every stack now has a fourth layer beside `memory:`, `session:` and
+`control:`: `active:`, an **alias** (`LayerType::Alias`, type entity
+`alias:`) for the layer the stack has selected. The stack declares it in
+its own layer when it opens, `active: dialog.layer/type alias:` and
+`active: dialog.layer/alias memory:`, and `Stack::select` rewrites the
+second row: to the layer selected, or back to `memory:` for `None`. The
+row is there for as long as the stack is open. A write naming `active:`
+(`.at(active_layer())`, `in: "active:"` in a descriptor, a rule head)
+lands where a write naming no layer does, in the layer `active:` stands
+for when its commit lands, and is read back as a row of that layer;
+`active:` itself holds no rows. The `session: dialog.session/layer`
+row that held the selection before is gone.
+
+What this changes for you:
+
+- `selection_attr()` (`dialog.session/layer`) is removed. Where
+  `active:` points is `alias_attr()` (`dialog.layer/alias`) of
+  `active_layer()` (`ACTIVE`, `"active:"`), in `session:`, and it reads
+  `memory:` with nothing selected, where no row was read before.
+- A write naming `active:` lands in the selected layer, or in the
+  primary with none selected and on a branch used outside a stack. A
+  write under `dialog.` naming `active:` lands in the primary, as one
+  naming no layer does. A selected layer the stack does not hold
+  refuses the commit with `CommitError::UnboundLayer`, as before.
+- A read naming `active:` (`in: "active:"`) is refused with the new
+  `EvaluationError::AliasRead` (`DialogCorpusError::AliasRead` at the
+  store), never answered empty.
+- `Stack::select(Some(active:))`, or a layer named under `active:`, is
+  refused with `CommitError::InvalidPlacement`, and nothing is
+  written. A layer declared `active:` or under it, or declared
+  `LayerType::Alias`, fails the stack's open with
+  `CommitError::InvalidPlacement`, as does a channel created under
+  `active:`.
+- `LayerType` has a new variant, `Alias`: a `match` over it needs an
+  arm.
+- `Stack::select(None)` writes the primary as the selection instead of
+  retracting the row, so a subscription over the alias row is delivered
+  the move. `Stack::selected()` still returns `None` while `active:`
+  stands for the primary, and `Stack::select(Option<Entity>)` keeps its
+  signature.
+- Where a write with no layer named lands does not change.
+
+Why: where a write lands is an address bound when its commit lands,
+not a premise. A rule that read the selection row as a premise to
+choose its head's layer would fire again whenever the selection moved;
+a layer name a write can spell keeps the address late-bound, and the
+alias row is a fact anyone can read on purpose.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. `active:` and its rows live in
+  `session:`, the stack's own in-memory layer, which is never written to
+  a tree, a branch or a remote, and a write naming `active:` is stored
+  under the layer it lands in. A backup (`Stack::backup`) taken by an
+  earlier release holds its selection as `dialog.session/layer`, which
+  this release no longer reads: a stack restored from it stands
+  `active:` at the primary until `select` is run again. A backup taken
+  by this release holds the alias rows; an earlier release restoring
+  it reads no selection from them.
+
 ### `dialog-peer-iroh` builds on iroh 1.6.0
 
 [#963](https://github.com/dialog-db/dialog-db/pull/963). The workspace
@@ -43,6 +107,7 @@ see [iroh's release notes](https://github.com/n0-computer/iroh/releases).
   reads the `%5E` form, but passes over a claim of an entity such as
   `file://host/C:/x`, whose host it drops. `did:key:` entities, labels and other URIs with
   no `/` path are not affected.
+
 
 ### A leaf holding a key that does not parse is stored with its keys whole
 

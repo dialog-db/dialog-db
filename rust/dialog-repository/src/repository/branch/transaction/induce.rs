@@ -92,7 +92,7 @@ use futures_util::{StreamExt as _, TryStreamExt};
 
 use crate::Ephemeral;
 use crate::placement::{
-    control_layer, follows_selection, memory_layer, session_layer, take_dispatched,
+    active_layer, control_layer, follows_selection, memory_layer, session_layer, take_dispatched,
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
@@ -1951,6 +1951,10 @@ fn written_heads(
                 },
                 _ => None,
             };
+            // A head naming `active:` lands where one naming no layer
+            // does: `active:` holds no rows, and stands for the selected
+            // layer as the commit lands.
+            let named = named.filter(|layer| *layer != active_layer());
             let layer = match named {
                 Some(layer) => Some(layer),
                 None if follows_selection(&attribute) => selected.cloned(),

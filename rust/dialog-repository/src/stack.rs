@@ -128,10 +128,11 @@
 //! diff the head against. A durable layer has no row: the primary's
 //! pointer fact of it is the record. The rows exist from the moment the
 //! stack opens, which writes them as one instant with the facts of the
-//! three layers every stack has (`control: dialog.layer/type channel:`,
+//! four layers every stack has (`control: dialog.layer/type channel:`,
 //! `session: dialog.layer/type session:`, `memory: dialog.layer/type
-//! branch:` and `memory: dialog.layer/branch <the primary's branch
-//! entity>`). After that a row is written only when its layer **moved**,
+//! branch:`, `memory: dialog.layer/branch <the primary's branch
+//! entity>`, `active: dialog.layer/type alias:` and `active:
+//! dialog.layer/alias memory:`). After that a row is written only when its layer **moved**,
 //! when the revision it stands at is not the one the stack holds for it:
 //! after a dispatch publishes and lands its commands, for the layers its
 //! commit, its writes and its commands moved, and after [`Stack::sync`]
@@ -150,10 +151,15 @@
 //! or the sync that moves the layer writes.
 //!
 //! The stack's own layer also holds which layer is **selected**
-//! ([`Stack::select`]): while one is, a write with no layer named
-//! lands in it rather than the primary, as a stroke lands on the layer
+//! ([`Stack::select`]), as the layer its alias
+//! [`ACTIVE`](crate::ACTIVE) stands for, `active: dialog.layer/alias
+//! <layer>`, the primary until another is selected: a write naming
+//! `active:`, or no layer, lands in it, as a stroke lands on the layer
 //! an image editor has selected. The machinery under `dialog.` (rules,
 //! layer declarations, the revision rows) never follows the selection.
+//! A read naming `active:` is refused: where a write lands is bound when
+//! its commit lands, never read as a premise, and a read of the alias
+//! row says where `active:` points.
 //!
 //! What the stack holds of its own are its **declarations**
 //! ([`Stack::declare`]): layers this process declares for itself,
@@ -198,7 +204,7 @@ use dialog_search_tree::nodes;
 use parking_lot::RwLock;
 
 use crate::placement::{
-    LayerDeclaration, LayerType, Layers, Observed, Recorded, Selection, channel_name,
+    LayerDeclaration, LayerType, Layers, Observed, Recorded, Selection, alias_name, channel_name,
     control_layer, durable_name, memory_layer, selected, session_layer,
 };
 use crate::repository::branch::session::Composite;
@@ -331,6 +337,9 @@ impl OpenStack {
         // Every declared layer's name is checked before anything is read
         // or written, so a refused declaration writes nothing.
         for (entity, kind) in layers {
+            // `active:` is the stack's alias for its selected layer, and
+            // an alias is the stack's alone: neither is declared.
+            alias_name(&entity, kind)?;
             if entity == memory || entity == own_name || entity == control {
                 continue;
             }
@@ -348,6 +357,8 @@ impl OpenStack {
                     durable_name(&entity)?;
                     durables.push(entity);
                 }
+                // Refused by `alias_name` above.
+                LayerType::Alias => {}
             }
         }
         // A durable layer is where the primary, as the stack read it,
@@ -675,29 +686,36 @@ impl Stack {
         Ok(())
     }
 
-    /// Select `layer`, or clear the selection with `None`: a dispatch
-    /// writing the stack's own layer's `dialog.session/layer` row of
-    /// [`SESSION`](crate::SESSION), under `last`. While a layer is
-    /// selected, a write with no layer named, and a rule head whose
-    /// descriptor names none, lands in it rather than the primary,
-    /// except a write under `dialog.` (rules, layer declarations,
-    /// revisions), which never follows the selection. Selecting
-    /// [`MEMORY`](crate::MEMORY) is selecting the primary. A selected
-    /// layer the stack does not hold refuses the commit that would
-    /// land a write in it with [`CommitError::UnboundLayer`].
+    /// Point [`ACTIVE`](crate::ACTIVE) at `layer`, or back at the
+    /// primary with `None`: a dispatch writing the stack's own layer's
+    /// `active: dialog.layer/alias <layer>` row, under `last`. A write
+    /// naming `active:`, and one with no layer named (a rule head whose
+    /// descriptor names none among them), lands in the layer `active:`
+    /// stands for when its commit lands, except a write under `dialog.`
+    /// (rules, layer declarations, revisions), which lands in the
+    /// primary whatever `active:` stands for. Selecting
+    /// [`MEMORY`](crate::MEMORY) is selecting the primary, as `None` is:
+    /// the row is never removed, and names `memory:` from the moment the
+    /// stack opens until another layer is selected. A selected layer the
+    /// stack does not hold refuses the commit that would land a write in
+    /// it with [`CommitError::UnboundLayer`]; selecting `active:` itself,
+    /// or a layer named under it, is refused with
+    /// [`CommitError::InvalidPlacement`], and nothing is written.
     ///
     /// The selection takes effect from the dispatch after the one that
     /// writes it, once it has published.
     pub fn select(&self, layer: Option<Entity>) -> invoke::Invocation {
         match (layer, self.selected()) {
             (Some(layer), _) => self.assert(Selection(layer)),
-            (None, Some(current)) => self.invocation().retract(Selection(current)),
+            (None, Some(_)) => self.assert(Selection(memory_layer())),
             (None, None) => self.invocation(),
         }
     }
 
-    /// The layer selected in the stack's own layer, if any (see
-    /// [`select`](Self::select)).
+    /// The layer [`ACTIVE`](crate::ACTIVE) stands for, if it is another
+    /// than the primary (see [`select`](Self::select)): `None` while it
+    /// stands for the primary, `memory:`, as it does when nothing else
+    /// has been selected.
     pub fn selected(&self) -> Option<Entity> {
         selected(&self.inner.own)
     }
@@ -2242,6 +2260,578 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(branch.revision(), before, "nothing reached the tree");
+        Ok(())
+    }
+
+    /// `active:` is a layer the stack declares in its own layer when it
+    /// opens, an alias (`active: dialog.layer/type alias:`), and where it
+    /// points is a row a query reads: `active: dialog.layer/alias
+    /// memory:`, the primary, while nothing else is selected; the
+    /// selected layer after a select; the primary again once the
+    /// selection is cleared, which rewrites the row rather than removing
+    /// it, as selecting `memory:` does. `Stack::selected` reads `None`
+    /// while the row names the primary.
+    #[dialog_common::test]
+    async fn it_reads_where_active_points() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let own = ephemeral(&stack, &session_layer())
+            .expect("its own layer")
+            .clone();
+        let active = crate::active_layer();
+        let alias = || read::<Entity>(stack.query(), &operator, "dialog.layer/alias", &active);
+        let entity =
+            |layer: &Entity| vec![format!("{:?}", dialog_corpus::Value::Entity(layer.clone()))];
+
+        assert_eq!(
+            read::<Entity>(stack.query(), &operator, "dialog.layer/type", &active).await?,
+            entity(&"alias:".parse()?),
+            "an alias, declared when the stack opened"
+        );
+        assert_eq!(
+            alias().await?,
+            entity(&memory_layer()),
+            "the primary, at open"
+        );
+        assert_eq!(
+            held(&own, "dialog.layer/alias", &active)?,
+            entity(&memory_layer()),
+            "one row, in session:"
+        );
+        assert_eq!(stack.selected(), None, "none other than the primary");
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        assert_eq!(alias().await?, entity(&state), "the selected layer");
+        assert_eq!(stack.selected(), Some(state.clone()));
+
+        stack.select(None).perform(&operator).await?;
+        assert_eq!(
+            alias().await?,
+            entity(&memory_layer()),
+            "clearing the selection points it at the primary"
+        );
+        assert_eq!(stack.selected(), None);
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        stack
+            .select(Some(memory_layer()))
+            .perform(&operator)
+            .await?;
+        assert_eq!(
+            alias().await?,
+            entity(&memory_layer()),
+            "as selecting memory: does"
+        );
+        assert_eq!(stack.selected(), None);
+        Ok(())
+    }
+
+    /// A subscription over where `active:` points reads the primary at
+    /// first, and is delivered the move of the alias row by the dispatch
+    /// a select runs, and its move back by a select of `None`.
+    #[dialog_common::test]
+    async fn it_delivers_a_select_to_a_subscription_over_the_alias() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let query = AttributeQuery::from(
+            Term::<QueryRelation>::from(QueryRelation::from(crate::alias_attr()))
+                .of(Term::<Entity>::var("e"))
+                .is(Term::<Entity>::var("v")),
+        );
+        let row = |layer: &Entity| {
+            format!(
+                "{} {:?}",
+                crate::active_layer(),
+                dialog_corpus::Value::Entity(layer.clone())
+            )
+        };
+        let spelled = |deltas: Vec<crate::Delta<dialog_query::Claim>>| {
+            deltas
+                .iter()
+                .map(|delta| (selected(&delta.asserted), selected(&delta.retracted)))
+                .collect::<Vec<_>>()
+        };
+        let mut reader = stack.subscribe(query);
+        stack.settle(&operator).await?;
+        assert_eq!(
+            spelled(reader.poll()),
+            vec![(vec![row(&memory_layer())], Vec::new())],
+            "the initial set: the primary"
+        );
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        stack.settle(&operator).await?;
+        assert_eq!(
+            spelled(reader.poll()),
+            vec![(vec![row(&state)], vec![row(&memory_layer())])],
+            "the select is delivered"
+        );
+
+        stack.select(None).perform(&operator).await?;
+        stack.settle(&operator).await?;
+        assert_eq!(
+            spelled(reader.poll()),
+            vec![(vec![row(&memory_layer())], vec![row(&state)])],
+            "and so is clearing it"
+        );
+        Ok(())
+    }
+
+    /// A write naming `active:` lands in the layer `active:` stands for
+    /// when its commit lands: the primary with nothing selected, the
+    /// selected layer after a select, the primary again after the
+    /// selection is cleared. Its row is read as a row of that layer,
+    /// never of `active:`, which holds none.
+    #[dialog_common::test]
+    async fn it_lands_a_write_naming_active_in_the_layer_it_stands_for() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        let active = crate::active_layer();
+        let (first, second, third): (Entity, Entity, Entity) =
+            ("doc:1".parse()?, "doc:2".parse()?, "doc:3".parse()?);
+        let where_ = || {
+            located(
+                &stack,
+                &operator,
+                selected_query().with_layer(Term::var("where")),
+            )
+        };
+
+        stack
+            .assert(flag(&first, true, &active))
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<bool>(&branch, &operator, "ui/selected", &first).await?,
+            vec!["Boolean(true)".to_string()],
+            "with nothing selected, the primary"
+        );
+        assert_eq!(
+            where_().await?,
+            vec!["Boolean(true) in memory:".to_string()]
+        );
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        let before = branch.revision();
+        stack
+            .assert(flag(&second, true, &active))
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            held(&memory, "ui/selected", &second)?,
+            vec!["Boolean(true)".to_string()],
+            "with a layer selected, that layer"
+        );
+        assert_eq!(branch.revision(), before, "and not the primary");
+        assert_eq!(
+            where_().await?,
+            vec![
+                "Boolean(true) in memory:".to_string(),
+                format!("Boolean(true) in {state}"),
+            ],
+            "read as a row of the layer it landed in"
+        );
+
+        stack.select(None).perform(&operator).await?;
+        stack
+            .assert(flag(&third, true, &active))
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<bool>(&branch, &operator, "ui/selected", &third).await?,
+            vec!["Boolean(true)".to_string()],
+            "with the selection cleared, the primary again"
+        );
+        assert!(held(&memory, "ui/selected", &third)?.is_empty());
+        Ok(())
+    }
+
+    /// A write a transaction stages naming `active:` is read back by the
+    /// transaction, before it commits, as a row of the layer `active:`
+    /// stands for, where the commit will land it, never of `active:`.
+    #[dialog_common::test]
+    async fn it_reads_a_staged_write_naming_active_as_a_row_of_its_layer() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        let tx = stack
+            .transaction()
+            .assert(flag(&"doc:1".parse()?, true, &crate::active_layer()));
+        let claims: Vec<Row> = tx
+            .query()
+            .select(Located(selected_query().with_layer(Term::var("where"))))
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        let rows: Vec<String> = claims
+            .iter()
+            .map(|Row { claim, layer }| format!("{} in {layer}", claim.of))
+            .collect();
+        assert_eq!(rows, vec![format!("doc:1 in {state}")]);
+        Ok(())
+    }
+
+    /// A write under `dialog.` naming `active:` lands in the primary
+    /// whatever `active:` stands for, as one naming no layer does: the
+    /// machinery never follows the selection.
+    #[dialog_common::test]
+    async fn it_lands_machinery_naming_active_in_the_primary() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        stack.select(Some(state.clone())).perform(&operator).await?;
+
+        let other = layer("other");
+        stack
+            .assert(
+                LayerDeclaration::new(other.clone(), LayerType::Session).at(crate::active_layer()),
+            )
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<Entity>(&branch, &operator, "dialog.layer/type", &other).await?,
+            vec!["Entity(session:)".to_string()],
+            "the declaration landed in the primary"
+        );
+        assert!(held(&memory, "dialog.layer/type", &other)?.is_empty());
+        Ok(())
+    }
+
+    /// A rule head naming `active:` lands where `active:` stands for as
+    /// the dispatch's commit lands: the primary with nothing selected,
+    /// the selected layer after a select.
+    #[dialog_common::test]
+    async fn it_lands_a_rule_head_naming_active_in_the_layer_it_stands_for() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let mark: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "note": { "the": "doc/note", "as": "Text", "pick": "last", "in": "active:" }
+                }
+            },
+            "when": [
+                {
+                    "assert": {
+                        "with": {
+                            "doc": { "the": "cmd.mark/doc", "as": "Entity" },
+                            "note": { "the": "cmd.mark/note", "as": "Text" }
+                        }
+                    },
+                    "where": {
+                        "doc": { "?": { "name": "this" } },
+                        "note": { "?": { "name": "note" } }
+                    }
+                }
+            ]
+        }))?;
+        branch
+            .transaction()
+            .assert(mark)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        let marked = |command: &str, doc: &Entity, note: &str| -> Result<Changes> {
+            let command: Entity = command.parse()?;
+            let mut marked = Changes::new();
+            dialog_query::the!("cmd.mark/doc")
+                .of(command.clone())
+                .is(doc.clone())
+                .assert(&mut marked);
+            dialog_query::the!("cmd.mark/note")
+                .of(command)
+                .is(note.to_string())
+                .assert(&mut marked);
+            Ok(marked)
+        };
+        let (first, second): (Entity, Entity) = ("doc:1".parse()?, "doc:2".parse()?);
+
+        stack
+            .invoke(marked("cmd:1", &first, "first")?)
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<String>(&branch, &operator, "doc/note", &first).await?,
+            vec!["String(\"first\")".to_string()],
+            "with nothing selected, the head lands in the primary"
+        );
+        assert!(held(&memory, "doc/note", &first)?.is_empty());
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        let before = branch.revision();
+        stack
+            .invoke(marked("cmd:2", &second, "second")?)
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            held(&memory, "doc/note", &second)?,
+            vec!["String(\"second\")".to_string()],
+            "with a layer selected, the head lands in it"
+        );
+        assert_eq!(branch.revision(), before, "and not in the primary");
+        Ok(())
+    }
+
+    /// The hazard a premise on the selection would carry: a rule whose
+    /// premises read durable facts alone and whose head names `active:`
+    /// fires once, for the write it is premised on, and a change of the
+    /// selection alone fires it again for nothing: the dispatch that
+    /// selects, and the one after it, write nothing anywhere but the
+    /// alias row, since where a head lands is bound as the commit lands
+    /// and is no premise.
+    #[dialog_common::test]
+    async fn it_fires_no_rule_again_when_only_the_selection_moves() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let echo: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": {
+                    "echo": { "the": "doc/echo", "as": "Text", "pick": "last", "in": "active:" }
+                }
+            },
+            "when": [
+                {
+                    "assert": {
+                        "with": { "title": { "the": "doc/title", "as": "Text" } }
+                    },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "title": { "?": { "name": "echo" } }
+                    }
+                }
+            ]
+        }))?;
+        branch
+            .transaction()
+            .assert(echo)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
+        let doc: Entity = "doc:1".parse()?;
+        stack
+            .assert(
+                dialog_query::the!("doc/title")
+                    .of(doc.clone())
+                    .is("Notes".to_string()),
+            )
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<String>(&branch, &operator, "doc/echo", &doc).await?,
+            vec!["String(\"Notes\")".to_string()],
+            "the rule fired once, into the primary"
+        );
+
+        let (head, sequence) = (branch.revision(), memory.revision().sequence);
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        stack.assert(Changes::new()).perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(branch.revision(), head, "nothing reached the primary");
+        assert_eq!(
+            memory.revision().sequence,
+            sequence,
+            "nothing reached the selected layer"
+        );
+        assert!(held(&memory, "doc/echo", &doc)?.is_empty());
+
+        stack.select(None).perform(&operator).await?;
+        stack.assert(Changes::new()).perform(&operator).await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(branch.revision(), head, "nor when it moves back");
+        assert_eq!(memory.revision().sequence, sequence);
+        Ok(())
+    }
+
+    /// A rule with no premise binds no subject for its head: it is
+    /// refused when it is read, so none can fire whatever `active:`
+    /// stands for.
+    #[dialog_common::test]
+    fn it_refuses_a_rule_with_no_premise() {
+        let rule: Result<InductiveRule, _> = serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": { "echo": { "the": "doc/echo", "as": "Text", "in": "active:" } }
+            },
+            "when": []
+        }));
+        assert!(
+            matches!(&rule, Err(error) if error.to_string().contains("does not bind variable \"this\"")),
+            "{:?}",
+            rule.map(|_| ())
+        );
+    }
+
+    /// A read naming `active:` is refused with `AliasRead`, never
+    /// answered empty: `active:` holds no rows, and where it points is
+    /// read from its `dialog.layer/alias` row.
+    #[dialog_common::test]
+    async fn it_refuses_a_read_naming_active() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let state = declare_state(&branch, &operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let doc: Entity = "doc:1".parse()?;
+        stack
+            .assert(flag(&doc, true, &state))
+            .assert(primary_flag(&doc, true))
+            .perform(&operator)
+            .await?;
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        let read: Result<Vec<dialog_query::Claim>, EvaluationError> = stack
+            .query()
+            .select(
+                selected_query().with_layer(Term::Constant(dialog_corpus::Value::Entity(
+                    crate::active_layer(),
+                ))),
+            )
+            .perform(&operator)
+            .try_vec()
+            .await;
+        assert!(
+            matches!(&read, Err(EvaluationError::AliasRead { layer }) if layer == crate::ACTIVE),
+            "{read:?}"
+        );
+        Ok(())
+    }
+
+    /// Selecting `active:` itself, or a layer named under it, is refused
+    /// with `InvalidPlacement`, and nothing is written: `active:` keeps
+    /// standing for the primary and the stack's own layer does not move.
+    #[dialog_common::test]
+    async fn it_refuses_to_select_active() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let own = ephemeral(&stack, &session_layer())
+            .expect("its own layer")
+            .clone();
+        let sequence = own.revision().sequence;
+        for name in ["active:", "active:x"] {
+            let refused = stack.select(Some(name.parse()?)).perform(&operator).await;
+            assert!(
+                matches!(&refused, Err(CommitError::InvalidPlacement { .. })),
+                "{name}: {:?}",
+                refused.err()
+            );
+            assert_eq!(own.revision().sequence, sequence, "{name}: nothing written");
+            assert_eq!(
+                held(&own, "dialog.layer/alias", &crate::active_layer())?,
+                vec![format!(
+                    "{:?}",
+                    dialog_corpus::Value::Entity(memory_layer())
+                )],
+                "{name}: active: still stands for the primary"
+            );
+        }
+        Ok(())
+    }
+
+    /// A layer declared `active:` or under it, or declared an alias, in
+    /// the schema or by the stack, fails the open with
+    /// `InvalidPlacement`, and nothing is written.
+    #[dialog_common::test]
+    async fn it_refuses_a_layer_declared_as_active_or_an_alias() -> Result<()> {
+        for (name, kind) in [
+            ("active:", LayerType::Session),
+            ("active:x", LayerType::Session),
+            ("session:x", LayerType::Alias),
+        ] {
+            let (operator, peer) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &peer).await;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let opened = branch
+                .stack()
+                .declare(LayerDeclaration::new(name.parse()?, kind))
+                .perform(&operator)
+                .await;
+            assert!(
+                matches!(opened, Err(CommitError::InvalidPlacement { .. })),
+                "{name} declared by the stack: {:?}",
+                opened.err()
+            );
+            branch
+                .transaction()
+                .assert(LayerDeclaration::new(name.parse()?, kind))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+            branch.refresh(&operator).await?;
+            let opened = branch.stack().perform(&operator).await;
+            assert!(
+                matches!(opened, Err(CommitError::InvalidPlacement { .. })),
+                "{name} declared in the schema: {:?}",
+                opened.err()
+            );
+            assert_eq!(
+                branch.overlay().revision().sequence,
+                0,
+                "{name}: nothing written"
+            );
+        }
+        Ok(())
+    }
+
+    /// On a branch used outside a stack, a write naming `active:` lands
+    /// in the primary: there is no selection, and `active:` stands for
+    /// the primary.
+    #[dialog_common::test]
+    async fn it_lands_a_write_naming_active_in_the_primary_outside_a_stack() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let doc: Entity = "doc:1".parse()?;
+        branch
+            .transaction()
+            .assert(flag(&doc, true, &crate::active_layer()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            committed::<bool>(&branch, &operator, "ui/selected", &doc).await?,
+            vec!["Boolean(true)".to_string()]
+        );
+        assert!(branch.overlay().is_empty(), "and nowhere else");
         Ok(())
     }
 
@@ -3796,7 +4386,7 @@ mod tests {
         Ok(())
     }
 
-    /// A channel named under `memory:` or `session:` is refused with
+    /// A channel named under `memory:`, `session:` or `active:` is refused with
     /// `InvalidPlacement`, declared in the schema or created at run time,
     /// and nothing is written into `session:`.
     #[dialog_common::test]
@@ -3809,7 +4399,7 @@ mod tests {
             .expect("its own layer")
             .clone();
         let sequence = own.revision().sequence;
-        for name in ["memory:x", "session:x"] {
+        for name in ["memory:x", "session:x", "active:x", "active:"] {
             let refused: Entity = name.parse()?;
             let created = stack.channel(&refused);
             assert!(
@@ -3820,7 +4410,7 @@ mod tests {
             assert_eq!(stack.layers(), implied_and([]), "{name}: nothing held");
         }
 
-        for name in ["memory:x", "session:x"] {
+        for name in ["memory:x", "session:x", "active:x", "active:"] {
             let (operator, peer) = test_session_with_peer().await;
             let repo = test_repo(&operator, &peer).await;
             let branch = repo.branch("main").open().perform(&operator).await?;
@@ -7248,7 +7838,7 @@ mod tests {
             "dialog.layer/type",
             "dialog.layer/branch",
             "dialog.layer/revision",
-            "dialog.session/layer",
+            "dialog.layer/alias",
             "dialog.provider/command",
         ] {
             assert!(

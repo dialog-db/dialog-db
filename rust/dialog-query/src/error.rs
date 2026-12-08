@@ -823,6 +823,17 @@ pub enum EvaluationError {
     #[error("Fact store: {0}")]
     Store(String),
 
+    /// A read named an alias layer (`in:`), such as a stack's `active:`,
+    /// which holds no rows: refused rather than answered empty. Names
+    /// the alias.
+    #[error(
+        "A read cannot name the alias layer {layer}: read its dialog.layer/alias for the layer it stands for"
+    )]
+    AliasRead {
+        /// The alias the read named.
+        layer: String,
+    },
+
     /// A serialization or deserialization error.
     #[error("Serialization error: {message}")]
     Serialization {
@@ -920,7 +931,10 @@ impl From<serde_json::Error> for EvaluationError {
 
 impl From<DialogCorpusError> for EvaluationError {
     fn from(value: DialogCorpusError) -> Self {
-        EvaluationError::Store(format!("{value}"))
+        match value {
+            DialogCorpusError::AliasRead(layer) => EvaluationError::AliasRead { layer },
+            value => EvaluationError::Store(format!("{value}")),
+        }
     }
 }
 

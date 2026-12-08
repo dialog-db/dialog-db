@@ -494,6 +494,11 @@ mod tests {
             "the declared layer's row"
         );
         assert_eq!(restored.selected(), Some(state.clone()), "the selection");
+        assert_eq!(
+            held(own, "dialog.layer/alias", &crate::active_layer())?,
+            vec![format!("{:?}", dialog_corpus::Value::Entity(state.clone()))],
+            "one row of the selection: the open did not write the primary beside it"
+        );
         let query = restored.query();
         let read = query
             .select(dialog_query::AttributeQuery::from(
