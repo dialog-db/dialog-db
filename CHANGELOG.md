@@ -138,6 +138,49 @@ compiled from.
   A rule body that does names a formula the previous release does not
   know, which it refuses, so such a rule is inert there.
 
+### A short-form write lands in the layer the stack has selected, `:active`
+
+[#987](https://github.com/dialog-db/dialog-db/pull/987), on the alias
+`active:` ([#994](https://github.com/dialog-db/dialog-db/pull/994)). A
+write of an `induce` written in short names whose claim names no layer,
+a rule's head or a plain asserted fact, `(d:1 :note/draft "hi")`,
+resolves to `(:active claim/one {…})` and compiles to a write naming
+`active:`: it lands in the layer the stack has selected when its commit
+lands, in the primary with none selected or outside a stack. It filled
+in `:memory`, which pinned it to the primary whatever was selected. A
+layer the author writes is kept: `:memory` still pins a write to the
+primary.
+
+What this changes for you:
+
+- With a layer selected (`Stack::select`), a short-form write lands in
+  it, where it landed in the primary. A primitive form shows the write
+  back as `(:active …)`.
+- A fact an `induce` asserts or retracts in the layer `_` is refused as
+  the new `Error::Unplaced`, naming `:active`, a layer and a bound
+  variable. A read keeps `_`.
+- A read of `:active`, in `:when`, `:unless` or a `select`, is refused
+  when the document is checked as the new `Error::AliasRead`; the
+  engine refused it only when the rule ran.
+- A retraction of `_` in `:active`, `(?item :grocery/done _)` of a
+  claim with no layer among them, is refused as `Error::Unsupported`:
+  it reads the cell in the layer it retracts from, and the engine reads
+  no `active:`. Name the layer, `(:memory claim/many {… :is _})`.
+- A `deduce` head is unchanged: its layer is `_`, inferred from what it
+  was deduced from.
+
+Why: where a write lands is the engine's to bind as the commit lands; a
+notation that names `memory:` worked against the selection.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule whose head the notation filled in
+  with `memory:` is another entity than the one it compiles to now: a
+  document applied again installs the new rule beside the old, which
+  keeps writing into the primary until it is retracted. A build without
+  #994 declares no layer `active:`, so it cannot place what such a rule
+  writes.
+
 ### A primitive form's record, `_` retraction and keyed read are each one member of its rule
 
 [#987](https://github.com/dialog-db/dialog-db/pull/987), on the engine's
@@ -233,8 +276,9 @@ Pull request: the draft joining the notation and the engine, stacked on
 in body format 6: every fact it asserts and retracts is a write of that
 rule, each about its own entity, over the form's premises. Before, the
 notation split a form into a rule a fact, each over a copy of the
-premises. A write lands in the layer its fact names: `:memory` for a
-claim with no `:in`, `:control` for a command.
+premises. A write lands in the layer its fact names: `:active`, the
+layer the stack has selected, for a claim with no `:in`, `:control` for
+a command.
 
 What this changes for you:
 
@@ -244,7 +288,7 @@ What this changes for you:
   engine rules where it installed seven; the grocery list three, as
   before.
 - A rule's entity differs from the one the split made, and a rule that
-  writes a claim of the memory layer names `in: memory:`; a rule of the
+  writes a claim of no layer names `in: active:`; a rule of the
   older spelling, which ties a constant in its head with an equality
   among its premises, is no longer the same entity as its agreed
   spelling.

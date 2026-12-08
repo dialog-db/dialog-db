@@ -30,7 +30,7 @@
 //!                    {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
 //!                  (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //!                  (?done boolean/not ?flipped)}
-//!          :assert #{(:memory claim/one
+//!          :assert #{(:active claim/one
 //!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
 //!          :name :grocery/flip})
 //! ```

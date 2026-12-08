@@ -100,6 +100,13 @@ pub const AMONG: &str = "among";
 /// command's lifetime.
 pub const CONTROL: &str = "control";
 
+/// The layer a stack has selected, an alias the engine binds when a
+/// commit lands (`dialog_repository::ACTIVE`): a write naming it lands in
+/// the selected layer, or in the primary with none selected or outside a
+/// stack. A write of a short form names it where its claim names no
+/// layer. It holds no facts of its own, so no read names it.
+pub const ACTIVE: &str = "active";
+
 /// The formula that holds where `==` does not: `(!= ?a is: ?b)`, the
 /// absence of `(== ?a is: ?b)`.
 pub const UNEQUAL: &str = "!=";

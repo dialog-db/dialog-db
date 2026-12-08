@@ -125,8 +125,10 @@ impl The {
 /// A fact pattern: `(layer selector {:the … :of … :is …})`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fact {
-    /// The layer: an entity (`:memory`, `:control`), `_` for any, or a
-    /// variable.
+    /// The layer: an entity (`:memory`, `:control`, `:active` for the
+    /// layer the stack has selected, which a write names and a read does
+    /// not), `_` for any, which a read names and a write of an `induce`
+    /// does not, or a variable.
     pub layer: Syntax,
     /// How its claims are read or written.
     pub selector: Selector,

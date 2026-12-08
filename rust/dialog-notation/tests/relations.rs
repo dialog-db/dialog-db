@@ -138,7 +138,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let older_induce = "(induce
          {:when   #{(:control claim/many {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
                     (_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
-          :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
+          :assert #{(:active claim/one {:the :demo.grocery/done :of ?item :is true})}})";
     let agreed_rule = "(rule (assert (?item :grocery/done true))
        (_ :grocery/pick {:item ?item})
        (?item :grocery/name ?name))";

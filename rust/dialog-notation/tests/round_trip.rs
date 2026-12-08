@@ -56,11 +56,13 @@ const PAIR: &str = r#"(claim (:pair/left text) {:the :demo.pair/left :cardinalit
 (assert* [(?a :pair/right "seen") (?b :pair/left "seen")]
   (?a :pair/with ?b))"#;
 
-/// A retraction of whatever a cell holds.
+/// A retraction of whatever a cell holds, in the layer it names: one of
+/// `_` in `:active` is refused (`tests/layers.rs`,
+/// `it_refuses_a_retraction_of_a_whole_cell_in_active`).
 const CLEAR: &str = "(claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :many})
 (command (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
 (induce {:when    #{(_ :grocery/clear {:item ?item})}
-         :retract #{(?item :grocery/done _)}})";
+         :retract #{(:memory claim/many {:the :demo.grocery/done :of ?item :is _})}})";
 
 /// A read of a keyed collection's entries, each by its key.
 const KEYED: &str = "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})

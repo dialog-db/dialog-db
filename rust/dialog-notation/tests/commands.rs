@@ -240,7 +240,7 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
                             (_ claim/many
                               {:the :demo.grocery/item :of ?item :is {:done (boolean ?done) ... _}})
                             (?done boolean/not ?flipped)}
-                  :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#
+                  :assert #{(:active claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#
         )
     );
     let todo = relations(TODO)?;
@@ -261,9 +261,9 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
                                :is {:list (entity ?list) :title (text ?title)
                                     :position (text ?position) ... _}})
                             ({:todo ?task} entity/from ?todo)}
-                  :assert #{(:memory claim/one {:the :app.todo/title :of ?todo :is ?title})
-                            (:memory claim/one {:the :app.todo/status :of ?todo :is :todo})
-                            (:memory claim/one {:the {:domain :app.list.item :name ?position}
+                  :assert #{(:active claim/one {:the :app.todo/title :of ?todo :is ?title})
+                            (:active claim/one {:the :app.todo/status :of ?todo :is :todo})
+                            (:active claim/one {:the {:domain :app.list.item :name ?position}
                                                 :of ?list :is ?todo})
                             (:control claim/one {:the :dialog.command/status :of ?task :is :done})}})"#
         )

@@ -532,7 +532,7 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
                               {:the :demo.grocery/item :of ?item
                                :is {:done (boolean ?done) ... _}})
                             (?done boolean/not ?flipped)}
-                  :assert #{(:memory claim/one
+                  :assert #{(:active claim/one
                               {:the :demo.grocery/done :of ?item :is ?flipped})}
                   :name        :grocery/flip
                   :description "Toggling an item flips whether it is done."})"#
@@ -630,7 +630,7 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
                           {:the :demo.grocery/item :of ?item
                            :is {:done (boolean ?done) ... _}})
                         (?done boolean/not ?flipped)}
-              :assert #{(:memory claim/one
+              :assert #{(:active claim/one
                           {:the :demo.grocery/done :of ?item :is ?flipped})}})
            (deduce
              {:when   #{(_ claim/many
@@ -727,13 +727,13 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
     assert_eq!(
         resolve("(item:1 :grocery/size \"large\")").map_err(|(_, e)| e)?,
         core_form(
-            r#"(induce {:assert #{(:memory claim/one {:the :demo.grocery/label :of item:1 :is "large"})}})"#
+            r#"(induce {:assert #{(:active claim/one {:the :demo.grocery/label :of item:1 :is "large"})}})"#
         )
     );
     assert_eq!(
         resolve("(item:1 :grocery/size 3)").map_err(|(_, e)| e)?,
         core_form(
-            r#"(induce {:assert #{(:memory claim/one {:the :demo.grocery/count :of item:1 :is 3})}})"#
+            r#"(induce {:assert #{(:active claim/one {:the :demo.grocery/count :of item:1 :is 3})}})"#
         )
     );
     assert_eq!(
@@ -741,7 +741,7 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
             .map_err(|(_, e)| e)?,
         core_form(
             r#"(induce {:when #{(_ claim/one {:the :demo.grocery/label :of ?i :is (text ?s)})}
-                        :assert #{(:memory claim/one {:the :demo.grocery/count :of ?i :is 3})}})"#
+                        :assert #{(:active claim/one {:the :demo.grocery/count :of ?i :is 3})}})"#
         )
     );
     let ambiguous = resolve("(assert (?i :grocery/size 3) (?i :grocery/size ?s))");
