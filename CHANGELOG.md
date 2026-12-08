@@ -14,6 +14,36 @@ says how to cut a release.
 
 ## Unreleased
 
+### `dialog-peer-iroh` builds on iroh 1.6.0
+
+[#963](https://github.com/dialog-db/dialog-db/pull/963). The workspace
+moves `iroh` and `iroh-base` from 1.2.0 to 1.6.0, still pinned to the
+exact version.
+
+What this changes for you:
+
+- Move your own `iroh` and `iroh-base` dependencies to `=1.6.0`. An
+  `Endpoint` built with iroh 1.2 no longer fits `Channel::new`, and the
+  build fails until both sides agree.
+- No dialog signature changes.
+- `url` moves to 2.5.9, which iroh 1.6 brings in and which follows the
+  URL standard more closely. An entity with a `^` in its path is now
+  written with `%5E` (`https://h/a^b` is `https://h/a%5Eb`), and
+  `file://host/C:/x` keeps its host.
+
+Why: dialog's exact pin held every embedder on iroh 1.2.0 until dialog
+moved. This picks up iroh's fixes since then, security fixes included;
+see [iroh's release notes](https://github.com/n0-computer/iroh/releases).
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An entity an earlier release stored with a
+  raw `^` in its path no longer reads, and its claims are passed over;
+  assert them again to store them under the `%5E` form. An older release
+  reads the `%5E` form, but passes over a claim of an entity such as
+  `file://host/C:/x`, whose host it drops. `did:key:` entities, labels and other URIs with
+  no `/` path are not affected.
+
 ### A leaf holding a key that does not parse is stored with its keys whole
 
 [#970](https://github.com/dialog-db/dialog-db/pull/970).
