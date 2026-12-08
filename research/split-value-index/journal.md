@@ -1069,6 +1069,43 @@ DIALOG_TREE_VALUE_ORDER=1 DIALOG_PERF_ALLOC_STACKS=split.txt target/release/perf
 python3 $S/stacks.py target/release/perf main.txt split.txt --depth 6
 ```
 
+The callgrind sitting of 2026-12-08 (Linux, valgrind 3.22; the scripts
+are in [`results/2026-12-08/scripts/`](results/2026-12-08/scripts/),
+`jobs.txt` is the order the runs were queued in):
+
+```sh
+cargo build -p dialog-perf --release
+export PERF_BIN="$PWD/target/release/perf"
+S=research/split-value-index/results/2026-12-08/scripts
+mkdir -p "$TMPDIR/runs/read"
+# one overlap run under callgrind: seeding uninstrumented, one dump per
+# segment the harness closes (setup, cold, warm of each kind), summarised
+# to <name>.tsv as label, collected, allocator, outside the allocator
+$S/cgrun.sh "$TMPDIR/runs/read" overlap-read 10000 16 main 1
+$S/cgrun.sh "$TMPDIR/runs/read" overlap-read 10000 16 split 1
+# the same by hand
+DIALOG_PERF_K=16 valgrind --tool=callgrind --instr-atstart=no \
+  --collect-atstart=no --toggle-collect=dialog_perf_measured --cache-sim=no \
+  --dump-before=dialog_perf_segment --callgrind-out-file=cg \
+  target/release/perf run overlap-read --size 10000
+target/release/perf callgrind cg.1 cg.2 cg   # collected, allocator, outside
+# every job of the sitting, four at a time, then the tables and charts
+python3 $S/queue.py $S/jobs.txt queue.log 4 12
+python3 $S/collect.py "$TMPDIR/runs/read" "$TMPDIR/runs/read.json"
+python3 $S/report.py "$TMPDIR/runs" "$TMPDIR/svg" "$TMPDIR/body.md"
+# probe positions moved on (unknown 2), and other seed data (unknowns 4, 5)
+DIALOG_PERF_SHIFT=37 DIALOG_PERF_ONLY=int-exact target/release/perf run overlap-shape --size 100000
+DIALOG_PERF_SALT=a target/release/perf run commit-succeed
+# which TransientTree::apply path each commit took, per index tag
+cargo build -p dialog-perf --release --features trace-reshape
+target/release/perf run transaction-reads --size 400 2>&1 | grep '^reshape'
+# per-function difference of two callgrind outputs (inclusive)
+python3 $S/incl.py main=main.cg split=split.cg --top 30
+```
+
+`jobs.txt` names its paths under `$W`; set `W` to a scratch directory
+and `PERF_BIN` before running it.
+
 `DIALOG_PERF_RETIRED` and every `*.instructions*` counter it feeds are
 macOS-only (`proc_pid_rusage`); on Linux they are absent and the
 instruction counts come from callgrind (`perf sweep` runs it by
