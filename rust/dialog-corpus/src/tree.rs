@@ -419,7 +419,7 @@ fn value_lower_edge(value: &Value, manifest: &Manifest) -> Vec<u8> {
 /// superset of the matches; [`match_selector_and_key_ref`] filters
 /// the rest) and tightens the range whenever every more-significant
 /// dimension is exact.
-fn apply_prefix_bounds<K: KeyViewMut>(
+fn apply_prefix_bounds<K: KeyViewMut + AsRef<[u8]>>(
     start: K,
     end: K,
     selector: &Selector<Constrained>,
@@ -519,6 +519,19 @@ fn apply_prefix_bounds<K: KeyViewMut>(
         let bytes = prefix.as_bytes();
         let lo = prefix_lower(&bytes[..bytes.len().min(manifest.spill_prefix as usize)]);
         let hi = prefix_upper(bytes);
+        // The lower edge's fragment is unterminated, so whatever follows it
+        // in the key compares against the stored value's next byte: an
+        // attribute set after it (`Al ‖ person/name`) sorts above `Alice`
+        // (`i` < `p`), and the scan would begin past the matches. On the
+        // value-first order the attribute and entity follow the value, so
+        // they go to their minimum first, which a stored continuation or
+        // terminator never sorts below; the per-entry check keeps the
+        // result exact.
+        if start.as_ref().first() == Some(&VALUE_KEY_TAG) {
+            start = start
+                .set_attribute(AttributeKeyPart(&[]))
+                .set_entity(EntityKeyPart(&[]));
+        }
         start = start.set_value(ValueDataType::String, ValuePayload::Inline(lo));
         end = end.set_value(ValueDataType::String, ValuePayload::Inline(hi));
     }
