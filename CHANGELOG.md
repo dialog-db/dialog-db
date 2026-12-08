@@ -65,13 +65,34 @@ What this changes for you:
   infinity or NaN, which `Type::with_interval` accepts) is refused when
   it compiles, with `TypeError::UnencodableConstant`, as a constant no
   body can carry is: no body could read such a bound back.
-- A rule whose type is bounded so no value of it lies within (a `uint`
-  at most -1, an integer at least 5 and at most 3) is refused when it
-  compiles, with the new `TypeError::EmptyInterval`. Before, it
-  compiled, and since a type's interval is advisory, its `type`
-  constraint admitted every `uint`. A type with members other than
-  numbers (`uint` or `text`, at most -1) is not refused: the bounds
-  hold back none of its texts.
+- A rule whose type, every member of it a number, has integer bounds
+  out of order (at least 5 and at most 3, or more than 3 and less than
+  3), or is of naturals only and bounded below zero (at most -1, less
+  than 0), is refused when it compiles, with the new
+  `TypeError::EmptyInterval`. Before, it compiled, and since a type's
+  interval is advisory, its `type` constraint admitted every `uint`. A
+  type with members other than numbers (`uint` or `text`, at most -1)
+  is not refused: the bounds hold back none of its texts. Nor is a type
+  that admits absence (`uint` or `option`, at most -1): it still admits
+  a missing value.
+- That check is not a complete test of whether bounds leave a value.
+  Bounds that leave none only for the type's step or range (a `uint`
+  more than 5 and less than 6, or more than the greatest natural), a
+  float bound on naturals (a `uint` less than -0.5), and float or text
+  bounds out of order (a `float` at least 5.0 and at most 3.0, a `text`
+  at least `"b"` and at most `"a"`) still compile, and their `type`
+  constraint admits every value of its members, as before.
+- A numeric bound written as a whole number and as its float (`>=: 5`,
+  `>=: 5.0`) is one bound, as it already was in the rule's identity, and
+  now has one body too: a type with an integer member writes a whole
+  bound as an integer, and a type whose only number is the float writes
+  an integer bound as a float. Before, the two spellings were one
+  identity with two bodies, so installing both stored two bodies under
+  one entity. A constant in a premise
+  (`"other": 5` and `"other": 5.0`) still has one identity and two
+  bodies: the body writes the constant as given, and that is a change to
+  how a term's constant is encoded, not to a type's, left for a later
+  change.
 - Bounds of two types say what is wrong with them: a float beside an
   integer (write both as floats), or integers no one integer type holds
   (`>= -3` beside a natural past the greatest integer). Before, both
@@ -109,13 +130,17 @@ reordered or extended, and a rule's identity must not depend on them.
   one's identity differs. Its author rewrites it with a finite bound.
 - A body the previous release stored with an integer bound tagged by
   another integer type than its value takes reads as the same rule and
-  is rewritten by `Branch::upgrade_rules` in the one spelling.
-- A body the previous release stored whose type is bounded so no value
-  of it lies within decodes, but the rule it holds is refused when it
-  compiles: `Branch::upgrade_rules` lists its entity under `undecodable`
-  and leaves it in place, inert. Under the previous release it admitted
-  every value of the type's members; its author drops or fixes the
-  bounds.
+  is rewritten by `Branch::upgrade_rules` in the one spelling. So is a
+  whole bound stored as a float on a type with an integer member, or an
+  integer bound on a type whose only number is the float.
+- A body the previous release stored whose type is refused as above
+  (integer bounds out of order, or naturals bounded below zero, with no
+  member but numbers and no absence) decodes, but the rule it holds is
+  refused when it compiles: `Branch::upgrade_rules` lists its entity
+  under `undecodable` and leaves it in place, inert. Under the previous
+  release it admitted every value of the type's members; its author
+  drops or fixes the bounds. A body whose bounds leave no value in a way
+  the check does not see is read and kept as before.
 
 ### The layer a rule reads or writes is part of its identity
 
