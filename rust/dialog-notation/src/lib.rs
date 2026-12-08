@@ -332,6 +332,8 @@ impl Error {
             Error::Forged(a) => Error::Forged(a),
             Error::Subjectless(a) => Error::Subjectless(a),
             Error::Refused(a) => Error::Refused(say(&a)),
+            Error::Unplaced(a) => Error::Unplaced(say(&a)),
+            Error::AliasRead(a) => Error::AliasRead(say(&a)),
             // The parameter name is the head's, as written.
             Error::Unkeyed(a, label) => Error::Unkeyed(say(&a), label),
             Error::Unsupported(a) => Error::Unsupported(say(&a)),
@@ -371,6 +373,21 @@ pub struct Endless {
     pub through: Vec<String>,
 }
 
+/// The claim [`Error::Undeclared`] suggests for `relation`, as written,
+/// `:grocery/done`: of the short name, and where it is written in full,
+/// `:demo.grocery/done`, of the short name with the attribute in `:the`,
+/// since a claim names a short relation.
+fn declaration(relation: &str) -> String {
+    let name = relation.strip_prefix(':').unwrap_or(relation);
+    match name.split_once('/') {
+        Some((domain, rest)) if phase::claim::attribute_shape(name) => format!(
+            "(claim (:{}/{rest} text) {{:the :{name} :cardinality :one}})",
+            domain.rsplit('.').next().unwrap_or(domain)
+        ),
+        _ => format!("(claim ({relation} text) {{:the :domain/name :cardinality :one}})"),
+    }
+}
+
 /// Why a document was not read, expanded or compiled.
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -382,10 +399,7 @@ pub enum Error {
     Unknown(String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
-    #[error(
-        "{0} is a relation no claim declares: declare it, `(claim (entity {0} text) {{:the \
-         :domain/name :cardinality :one}})`"
-    )]
+    #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
     Undeclared(String),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
@@ -417,6 +431,24 @@ pub enum Error {
     /// A form is understood and not allowed.
     #[error("{0}")]
     Refused(String),
+    /// A fact an `induce` asserts or retracts in the layer `_`, the fact
+    /// given as written: `_` is any layer, which a read may take and a
+    /// write cannot land in.
+    #[error(
+        "{0} writes into the layer `_`, any layer, and a write lands in one: name `:active`, the \
+         layer the stack has selected, a layer, `:memory` or `:session`, or a variable a premise \
+         binds, `?layer`"
+    )]
+    Unplaced(String),
+    /// A fact read in the layer `:active`, the fact given as written:
+    /// `:active` names where a write lands when its commit lands, and
+    /// holds no facts to read.
+    #[error(
+        "{0} reads the layer `:active`, which names where a write lands and holds no facts: read \
+         a layer, `:memory` or `:session`, any layer, `_`, or bind the layer each row is in, \
+         `?layer`"
+    )]
+    AliasRead(String),
     /// A write of a keyed concept that binds no key: the form, and the
     /// parameter name of the head field that holds the key.
     #[error("{0} writes no key: a keyed collection is written at its key, `{1}:`")]

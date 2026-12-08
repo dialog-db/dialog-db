@@ -204,8 +204,8 @@ fn declare_with(
                             vec![Segment::Item(0)],
                             crate::Error::Refused(format!(
                                 "{tree} derives `:{name}`, and no claim of `:{name}` with its \
-                                 record is declared: declare a claim for it, `(claim (entity \
-                                 :{name} {}) {{:the :domain.name/{} :cardinality :many}})`, or \
+                                 record is declared: declare a claim for it, `(claim (:{name} \
+                                 {}) {{:the :domain.name/{} :cardinality :many}})`, or \
                                  write the relation in full in its head, `:domain.name/{}`",
                                 super::claim::Type::Record(members.clone()).form(),
                                 name.rsplit('/').next().unwrap_or(name),

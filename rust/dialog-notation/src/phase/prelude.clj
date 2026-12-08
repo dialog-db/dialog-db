@@ -36,7 +36,7 @@
 ; fields, which `{... ?fields}` takes and gives back as the record.
 (deduce {:when   #{(expand (command (?relation {... ?fields}) ... {?key ?attribute} {:the ?the}))
                    (:keyword ?relation)}
-         :assert #{(syntax (claim (entity ?relation {... ?fields})
+         :assert #{(syntax (claim (?relation {... ?fields})
                              ... {?key ?attribute}
                              {:the ?the :cardinality :many :in :control}))}
          :name   :command})
@@ -112,7 +112,7 @@
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:relation ?relation)}
-         :assert #{(syntax (all (claim (entity ?relation ?value)
+         :assert #{(syntax (all (claim (?relation ?value)
                                   {:the ?relation :cardinality :many})
                                 (deduce {:when   #{... ?premise}
                                          :assert #{(?subject ?relation ?value)}
@@ -145,7 +145,7 @@
 (deduce {:when   #{(expand (view (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:relation ?relation)}
-         :assert #{(syntax (all (claim (entity ?relation ?value)
+         :assert #{(syntax (all (claim (?relation ?value)
                                   {:the ?relation :cardinality :many})
                                 (deduce {:when   #{... ?premise}
                                          :assert #{(?subject ?relation ?value)}

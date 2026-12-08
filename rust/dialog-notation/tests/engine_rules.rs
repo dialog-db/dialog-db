@@ -79,8 +79,8 @@ fn it_installs_one_engine_rule_a_definition_of_each_fixture() -> Result<()> {
 /// flips it back.
 #[dialog_common::test]
 async fn it_stores_a_toggle_that_retracts_what_it_flips_as_one_rule() -> Result<()> {
-    let claims = "(claim (entity :grocery/name text) {:the :demo.grocery/name :cardinality :one})
-                  (claim (entity :grocery/done boolean) {:the :demo.grocery/done :cardinality :many})
+    let claims = "(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
+                  (claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :many})
                   (command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})";
     let toggle = "(induce {:when    #{(_ :grocery/toggle {:item ?item})
                                      (?item :grocery/done ?done)
@@ -115,9 +115,9 @@ async fn it_stores_a_toggle_that_retracts_what_it_flips_as_one_rule() -> Result<
 /// match writes both.
 #[dialog_common::test]
 async fn it_stores_a_rule_writing_two_entities_from_one_match_as_one_rule() -> Result<()> {
-    let text = r#"(claim (entity :pair/left text) {:the :demo.pair/left :cardinality :many})
-                  (claim (entity :pair/right text) {:the :demo.pair/right :cardinality :many})
-                  (claim (entity :pair/with entity) {:the :demo.pair/with :cardinality :many})
+    let text = r#"(claim (:pair/left text) {:the :demo.pair/left :cardinality :many})
+                  (claim (:pair/right text) {:the :demo.pair/right :cardinality :many})
+                  (claim (:pair/with entity) {:the :demo.pair/with :cardinality :many})
                   (assert* [(?a :pair/right "seen") (?b :pair/left "seen")]
                     (?a :pair/with ?b))"#;
     let (rules, deduce, induce) = installed(text)?;
@@ -142,7 +142,7 @@ async fn it_stores_a_rule_writing_two_entities_from_one_match_as_one_rule() -> R
 /// fact pattern in a rule's premise.
 #[dialog_common::test]
 async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Result<()> {
-    let text = r#"(claim (entity :grocery/name text) {:the :demo.grocery/name :cardinality :one})
+    let text = r#"(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
                   (concept (?i :demo.grocery/label ?n) (?i :grocery/name ?n))"#;
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 1, 0), "{rules:?}");
@@ -150,7 +150,7 @@ async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Re
     let (_, said) = notebook
         .submit(&format!(
             r#"{text}
-               (claim (entity :grocery/seen text) {{:the :demo.grocery/seen :cardinality :many}})
+               (claim (:grocery/seen text) {{:the :demo.grocery/seen :cardinality :many}})
                (assert (?i :grocery/seen ?n)
                  (_ claim/many {{:the :demo.grocery/label :of ?i :is ?n}}))"#
         ))
@@ -189,12 +189,12 @@ const TODO_INDUCE: usize = 3;
 /// and binds which each is. A read that asks nothing reads both alike.
 #[dialog_common::test]
 async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
-    let text = r#"(claim (entity :grocery/name text) {:the :demo.grocery/name :cardinality :one})
-                  (claim (entity :grocery/label text) {:the :demo.grocery/label :cardinality :many})
-                  (claim (entity :grocery/deduced text) {:the :demo.grocery/deduced :cardinality :many})
-                  (claim (entity :grocery/written text) {:the :demo.grocery/written :cardinality :many})
-                  (claim (entity :grocery/any text) {:the :demo.grocery/any :cardinality :many})
-                  (claim (entity :grocery/how boolean) {:the :demo.grocery/how :cardinality :many})
+    let text = r#"(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
+                  (claim (:grocery/label text) {:the :demo.grocery/label :cardinality :many})
+                  (claim (:grocery/deduced text) {:the :demo.grocery/deduced :cardinality :many})
+                  (claim (:grocery/written text) {:the :demo.grocery/written :cardinality :many})
+                  (claim (:grocery/any text) {:the :demo.grocery/any :cardinality :many})
+                  (claim (:grocery/how boolean) {:the :demo.grocery/how :cardinality :many})
                   (deduce {:when   #{(_ claim/one {:the :demo.grocery/name :of ?i :is ?n})}
                            :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}})
                   (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n :deduced true})}
@@ -246,8 +246,8 @@ async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
 /// written, and a variable both.
 #[dialog_common::test]
 async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
-    let text = r#"(claim (entity :grocery/name text) {:the :demo.grocery/name :cardinality :one})
-                  (claim (entity :grocery/label text) {:the :demo.grocery/label :cardinality :many})
+    let text = r#"(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
+                  (claim (:grocery/label text) {:the :demo.grocery/label :cardinality :many})
                   (deduce {:when   #{(_ claim/one {:the :demo.grocery/name :of ?i :is ?n})}
                            :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}})"#;
     let mut notebook = Notebook::open().await?;
@@ -281,14 +281,17 @@ async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
 
 /// A retraction of `_` retracts whatever the cell holds, and nothing
 /// else: the rule is one premise and one write, and an entity whose cell
-/// holds nothing is left as it was.
+/// holds nothing is left as it was. The retraction names its layer,
+/// `:memory`: one of `_` in `:active`, what a short form writes into, is
+/// refused (`tests/layers.rs`,
+/// `it_refuses_a_retraction_of_a_whole_cell_in_active`).
 #[dialog_common::test]
 async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
-    let text = "(claim (entity :grocery/name text) {:the :demo.grocery/name :cardinality :one})
-                (claim (entity :grocery/tag text) {:the :demo.grocery/tag :cardinality :many})
+    let text = "(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
+                (claim (:grocery/tag text) {:the :demo.grocery/tag :cardinality :many})
                 (command (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
                 (induce {:when    #{(_ :grocery/clear {:item ?item})}
-                         :retract #{(?item :grocery/tag _)}})";
+                         :retract #{(:memory claim/many {:the :demo.grocery/tag :of ?item :is _})}})";
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");
     let mut notebook = Notebook::open().await?;
@@ -324,10 +327,10 @@ async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
 /// record in a fact pattern is open by default.
 #[dialog_common::test]
 async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
-    let text = r#"(claim (entity :grocery/entry any) {:the :demo.grocery/entry :cardinality :many})
-(claim (entity :grocery/seen text) {:the :demo.grocery/seen :cardinality :many})
-(claim (entity :grocery/open text) {:the :demo.grocery/open :cardinality :many})
-(claim (entity :grocery/flagged text) {:the :demo.grocery/flagged :cardinality :many})
+    let text = r#"(claim (:grocery/entry any) {:the :demo.grocery/entry :cardinality :many})
+(claim (:grocery/seen text) {:the :demo.grocery/seen :cardinality :many})
+(claim (:grocery/open text) {:the :demo.grocery/open :cardinality :many})
+(claim (:grocery/flagged text) {:the :demo.grocery/flagged :cardinality :many})
 (induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item
                                   :is {:title (text ?title) :done (boolean ?done)}})}
          :assert #{(:memory claim/many {:the :demo.grocery/seen :of ?item :is ?title})}})
@@ -385,9 +388,9 @@ async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
 /// members it names.
 #[dialog_common::test]
 async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Result<()> {
-    let text = r#"(claim (entity :grocery/entry any) {:the :demo.grocery/entry :cardinality :many})
-(claim (entity :grocery/seen text) {:the :demo.grocery/seen :cardinality :many})
-(claim (entity :grocery/exact text) {:the :demo.grocery/exact :cardinality :many})
+    let text = r#"(claim (:grocery/entry any) {:the :demo.grocery/entry :cardinality :many})
+(claim (:grocery/seen text) {:the :demo.grocery/seen :cardinality :many})
+(claim (:grocery/exact text) {:the :demo.grocery/exact :cardinality :many})
 (induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item :is {:title ?title}})}
          :assert #{(:memory claim/many {:the :demo.grocery/seen :of ?item :is ?title})}})
 (induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item :is ?entry})
@@ -427,8 +430,8 @@ async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Re
 /// A rule reads a keyed collection's entries, each by its key.
 #[dialog_common::test]
 async fn it_reads_a_collections_entries_by_key_in_a_rule() -> Result<()> {
-    let text = "(claim (entity :list/item {text entity}) {:the :app.list/item :cardinality :one})
-                (claim (entity :todo/listed text) {:the :app.todo/listed :cardinality :many})
+    let text = "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+                (claim (:todo/listed text) {:the :app.todo/listed :cardinality :many})
                 (assert (?todo :todo/listed ?position) (?list :list/item {?position ?todo}))";
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");

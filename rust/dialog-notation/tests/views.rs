@@ -484,9 +484,9 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
 
 /// Claims a view of the grocery list may conclude into, and a note an
 /// item may have.
-const MORE: &str = r#"(claim (entity :grocery/note text) {:the :demo.grocery/note :cardinality :one})
-(claim (entity :grocery/card {:html any}) {:the :demo.grocery/card :cardinality :many})
-(claim (entity :grocery/listing {:html any}) {:the :demo.grocery/listing :cardinality :many})"#;
+const MORE: &str = r#"(claim (:grocery/note text) {:the :demo.grocery/note :cardinality :one})
+(claim (:grocery/card {:html any}) {:the :demo.grocery/card :cardinality :many})
+(claim (:grocery/listing {:html any}) {:the :demo.grocery/listing :cardinality :many})"#;
 
 /// `text`'s one form expanded, then resolved through the grocery list's
 /// claims and `MORE`'s.

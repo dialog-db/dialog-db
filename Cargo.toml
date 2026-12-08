@@ -106,8 +106,8 @@ ipld-core = { version = "0.4", features = ["serde"] }
 # different type. An exact pin makes a divergence a resolver error rather than
 # a puzzling mismatch at the call site. `iroh-base` moves with it, since
 # `IrohAddress` wraps an `EndpointAddr` from there.
-iroh = { version = "=1.2.0", default-features = false }
-iroh-base = { version = "=1.2.0" }
+iroh = { version = "=1.6.0", default-features = false }
+iroh-base = { version = "=1.6.0" }
 form_urlencoded = "1"
 # getrandom = "0.3"
 getrandom = "0.2"
@@ -199,7 +199,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ucan = { git = "https://github.com/tonk-labs/rs-ucan.git", branch = "main", package = "ucan" }
 varsig = { git = "https://github.com/tonk-labs/rs-ucan.git", branch = "main", package = "varsig" }
 ulid = "1"
-url = { version = "2", features = ["serde"] }
+url = { version = "2.5.9", features = ["serde"] }
 ureq = { version = "2", features = ["json"] }
 percent-encoding = "2"
 wasm-bindgen = "=0.2.126"

@@ -214,23 +214,48 @@ compiled from.
   A rule body that does names a formula the previous release does not
   know, which it refuses, so such a rule is inert there.
 
-### A subscription reading a deduced relation by attribute moves with the rules' inputs
+### A short-form write lands in the layer the stack has selected, `:active`
 
-[#993](https://github.com/dialog-db/dialog-db/pull/993)
-
-A subscription whose body reads a relation that stored rules derive through
-an attribute premise is now maintained through those rules. It is
-maintained as a read of the relation's concept already was.
+[#987](https://github.com/dialog-db/dialog-db/pull/987), on the alias
+`active:` ([#994](https://github.com/dialog-db/dialog-db/pull/994)). A
+write of an `induce` written in short names whose claim names no layer,
+a rule's head or a plain asserted fact, `(d:1 :note/draft "hi")`,
+resolves to `(:active claim/one {…})` and compiles to a write naming
+`active:`: it lands in the layer the stack has selected when its commit
+lands, in the primary with none selected or outside a stack. It filled
+in `:memory`, which pinned it to the primary whatever was selected. A
+layer the author writes is kept: `:memory` still pins a write to the
+primary.
 
 What this changes for you:
 
-- A commit of a fact a deriving rule reads moves the rows of such a
-  subscription. Before, the rows stood until the subscription was
-  evaluated again.
+- With a layer selected (`Stack::select`), a short-form write lands in
+  it, where it landed in the primary. A primitive form shows the write
+  back as `(:active …)`.
+- A fact an `induce` asserts or retracts in the layer `_` is refused as
+  the new `Error::Unplaced`, naming `:active`, a layer and a bound
+  variable. A read keeps `_`.
+- A read of `:active`, in `:when`, `:unless` or a `select`, is refused
+  when the document is checked as the new `Error::AliasRead`; the
+  engine refused it only when the rule ran.
+- A retraction of `_` in `:active`, `(?item :grocery/done _)` of a
+  claim with no layer among them, is refused as `Error::Unsupported`:
+  it reads the cell in the layer it retracts from, and the engine reads
+  no `active:`. Name the layer, `(:memory claim/many {… :is _})`.
+- A `deduce` head is unchanged: its layer is `_`, inferred from what it
+  was deduced from.
 
-Why: the maintenance followed concept premises to the rules behind them,
-but took an attribute premise to read only what is written under its
-relation.
+Why: where a write lands is the engine's to bind as the commit lands; a
+notation that names `memory:` worked against the selection.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A rule whose head the notation filled in
+  with `memory:` is another entity than the one it compiles to now: a
+  document applied again installs the new rule beside the old, which
+  keeps writing into the primary until it is retracted. A build without
+  #994 declares no layer `active:`, so it cannot place what such a rule
+  writes.
 
 ### A primitive form's record, `_` retraction and keyed read are each one member of its rule
 
@@ -327,8 +352,9 @@ Pull request: the draft joining the notation and the engine, stacked on
 in body format 6: every fact it asserts and retracts is a write of that
 rule, each about its own entity, over the form's premises. Before, the
 notation split a form into a rule a fact, each over a copy of the
-premises. A write lands in the layer its fact names: `:memory` for a
-claim with no `:in`, `:control` for a command.
+premises. A write lands in the layer its fact names: `:active`, the
+layer the stack has selected, for a claim with no `:in`, `:control` for
+a command.
 
 What this changes for you:
 
@@ -338,7 +364,7 @@ What this changes for you:
   engine rules where it installed seven; the grocery list three, as
   before.
 - A rule's entity differs from the one the split made, and a rule that
-  writes a claim of the memory layer names `in: memory:`; a rule of the
+  writes a claim of no layer names `in: active:`; a rule of the
   older spelling, which ties a constant in its head with an equality
   among its premises, is no longer the same entity as its agreed
   spelling.
@@ -721,12 +747,16 @@ made a command of more than one member unusable.
 ### The notation reads a fact as `(subject :relation value)` and declares a relation with `claim`
 
 Step 9 of `design/stored-definitions/plan.md`. A `claim` declares a
-relation: `(claim (entity :grocery/done boolean) {:the :demo.grocery/done
-:cardinality :one})`, with `:in` for a layer, a record value type
-`{:title text :due (option text)}`, and a subject that is the type word
-`entity` or a named entity, `:invoke!`. A fact written with the short name
-is read or written as a fact of the claim's attribute, with its type,
-cardinality and layer.
+qualified relation, its short name applied to its value's type, the
+shape of a `command`'s head: `(claim (:grocery/done boolean) {:the
+:demo.grocery/done :cardinality :one})`, with `:in` for a layer and a
+record value type `(:todo/card {:title text :due (option text)})`. The
+older head, `(claim (entity :grocery/done boolean) {…})`, is still read
+and means the same; a claim is shown in the new one. A claim names a
+short relation: one named in full, `(claim (:demo.grocery/done boolean)
+{…})`, is refused, the attribute being what `:the` says. A fact written
+with the short name is read or written as a fact of the claim's
+attribute, with its type, cardinality and layer.
 
 What this changes for you:
 
@@ -2050,6 +2080,24 @@ Why: #858 ranks `max` and `min` over a listed type by the listing and
 deprecates `top`; the notation does not keep a spelling the engine is
 taking away.
 
+### A subscription reading a deduced relation by attribute moves with the rules' inputs
+
+[#993](https://github.com/dialog-db/dialog-db/pull/993)
+
+A subscription whose body reads a relation that stored rules derive through
+an attribute premise is now maintained through those rules. It is
+maintained as a read of the relation's concept already was.
+
+What this changes for you:
+
+- A commit of a fact a deriving rule reads moves the rows of such a
+  subscription. Before, the rows stood until the subscription was
+  evaluated again.
+
+Why: the maintenance followed concept premises to the rules behind them,
+but took an attribute premise to read only what is written under its
+relation.
+
 ### A read sees written and deduced facts alike, and a deduced fact has a layer
 
 [#981](https://github.com/dialog-db/dialog-db/pull/981), absorbing
@@ -2506,6 +2554,101 @@ premise it refuses and why.
   a variable relation (possible when another premise bound it) reads as
   `ill-typed` here, is not evaluated, and is answered under
   `dialog.rule/error`. Before, it fired on its other premises only.
+
+### A stack names its selected layer `active:`, an alias a write can name
+
+[#994](https://github.com/dialog-db/dialog-db/pull/994).
+
+Every stack now has a fourth layer beside `memory:`, `session:` and
+`control:`: `active:`, an **alias** (`LayerType::Alias`, type entity
+`alias:`) for the layer the stack has selected. The stack declares it in
+its own layer when it opens, `active: dialog.layer/type alias:` and
+`active: dialog.layer/alias memory:`, and `Stack::select` rewrites the
+second row: to the layer selected, or back to `memory:` for `None`. The
+row is there for as long as the stack is open. A write naming `active:`
+(`.at(active_layer())`, `in: "active:"` in a descriptor, a rule head)
+lands where a write naming no layer does, in the layer `active:` stands
+for when its commit lands, and is read back as a row of that layer;
+`active:` itself holds no rows. The `session: dialog.session/layer`
+row that held the selection before is gone.
+
+What this changes for you:
+
+- `selection_attr()` (`dialog.session/layer`) is removed. Where
+  `active:` points is `alias_attr()` (`dialog.layer/alias`) of
+  `active_layer()` (`ACTIVE`, `"active:"`), in `session:`, and it reads
+  `memory:` with nothing selected, where no row was read before.
+- A write naming `active:` lands in the selected layer, or in the
+  primary with none selected and on a branch used outside a stack. A
+  write under `dialog.` naming `active:` lands in the primary, as one
+  naming no layer does. A selected layer the stack does not hold
+  refuses the commit with `CommitError::UnboundLayer`, as before.
+- A read naming `active:` (`in: "active:"`) is refused with the new
+  `EvaluationError::AliasRead` (`DialogCorpusError::AliasRead` at the
+  store), never answered empty.
+- `Stack::select(Some(active:))`, or a layer named under `active:`, is
+  refused with `CommitError::InvalidPlacement`, and nothing is
+  written. A layer declared `active:` or under it, or declared
+  `LayerType::Alias`, fails the stack's open with
+  `CommitError::InvalidPlacement`, as does a channel created under
+  `active:`.
+- `LayerType` has a new variant, `Alias`: a `match` over it needs an
+  arm.
+- `Stack::select(None)` writes the primary as the selection instead of
+  retracting the row, so a subscription over the alias row is delivered
+  the move. `Stack::selected()` still returns `None` while `active:`
+  stands for the primary, and `Stack::select(Option<Entity>)` keeps its
+  signature.
+- Where a write with no layer named lands does not change.
+
+Why: where a write lands is an address bound when its commit lands,
+not a premise. A rule that read the selection row as a premise to
+choose its head's layer would fire again whenever the selection moved;
+a layer name a write can spell keeps the address late-bound, and the
+alias row is a fact anyone can read on purpose.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. `active:` and its rows live in
+  `session:`, the stack's own in-memory layer, which is never written to
+  a tree, a branch or a remote, and a write naming `active:` is stored
+  under the layer it lands in. A backup (`Stack::backup`) taken by an
+  earlier release holds its selection as `dialog.session/layer`, which
+  this release no longer reads: a stack restored from it stands
+  `active:` at the primary until `select` is run again. A backup taken
+  by this release holds the alias rows; an earlier release restoring
+  it reads no selection from them.
+
+### `dialog-peer-iroh` builds on iroh 1.6.0
+
+[#963](https://github.com/dialog-db/dialog-db/pull/963). The workspace
+moves `iroh` and `iroh-base` from 1.2.0 to 1.6.0, still pinned to the
+exact version.
+
+What this changes for you:
+
+- Move your own `iroh` and `iroh-base` dependencies to `=1.6.0`. An
+  `Endpoint` built with iroh 1.2 no longer fits `Channel::new`, and the
+  build fails until both sides agree.
+- No dialog signature changes.
+- `url` moves to 2.5.9, which iroh 1.6 brings in and which follows the
+  URL standard more closely. An entity with a `^` in its path is now
+  written with `%5E` (`https://h/a^b` is `https://h/a%5Eb`), and
+  `file://host/C:/x` keeps its host.
+
+Why: dialog's exact pin held every embedder on iroh 1.2.0 until dialog
+moved. This picks up iroh's fixes since then, security fixes included;
+see [iroh's release notes](https://github.com/n0-computer/iroh/releases).
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An entity an earlier release stored with a
+  raw `^` in its path no longer reads, and its claims are passed over;
+  assert them again to store them under the `%5E` form. An older release
+  reads the `%5E` form, but passes over a claim of an entity such as
+  `file://host/C:/x`, whose host it drops. `did:key:` entities, labels and other URIs with
+  no `/` path are not affected.
+
 
 ### A leaf holding a key that does not parse is stored with its keys whole
 

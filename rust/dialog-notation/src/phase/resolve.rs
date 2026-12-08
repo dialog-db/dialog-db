@@ -5,15 +5,20 @@
 //!
 //! ```clj
 //! (?item :grocery/done ?done)
-//! ; resolves, through (claim (entity :grocery/done boolean)
+//! ; resolves, through (claim (:grocery/done boolean)
 //! ;                     {:the :demo.grocery/done :cardinality :one}), to
 //! (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //! ```
 //!
 //! - The layer is the claim's, `:control` for a command; with none, a
-//!   read is of any layer, `_`, a write of an `induce` lands in
-//!   `:memory`, and a deduction takes the layer of what it was deduced
-//!   from, `_`.
+//!   read is of any layer, `_`, a write of an `induce` names `:active`,
+//!   the layer the stack has selected when its commit lands (the primary
+//!   with none selected, or outside a stack), and a deduction takes the
+//!   layer of what it was deduced from, `_`. A layer the author wrote is
+//!   kept: `:memory` pins a write to the primary.
+//! - A fact an `induce` asserts or retracts names one layer: `_` there is
+//!   refused, [`Error::Unplaced`]. A read names no `:active`, which holds
+//!   no facts, [`Error::AliasRead`].
 //! - The relation is `claim/one` or `claim/many`, as the claim's
 //!   cardinality says.
 //! - A read types a variable or a hole by the claim, `(boolean ?done)`;
@@ -204,6 +209,12 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
     ] {
         for (at, member) in members.iter().enumerate() {
             if let Some(fact) = primitive_fact(member)? {
+                if role == Role::Write && fact.layer == Syntax::Blank {
+                    return Err((
+                        member.written(&[Segment::Operator]),
+                        Error::Unplaced(member.form.to_string()),
+                    ));
+                }
                 into.push(fact);
                 continue;
             }
@@ -382,10 +393,12 @@ pub(crate) fn premise(
     relations: &Relations,
 ) -> Result<(Premise, Option<Use>), Refusal> {
     if let Some(fact) = primitive_fact(member)? {
+        read(&fact, member)?;
         return Ok((Premise::Fact(Box::new(fact)), None));
     }
     if is_fact(&member.form) {
         let (fact, used) = fact(member, relations, Role::Read)?;
+        read(&fact, member)?;
         return Ok((Premise::Fact(Box::new(fact)), Some(used)));
     }
     if typed(&member.form).is_some() || formula_parts(&member.form).is_some() {
@@ -464,6 +477,20 @@ fn derivation(
         output,
     );
     Ok((derived, Some(used)))
+}
+
+/// Whether `fact`, read as `member` was written, reads a layer there
+/// is: `:active` names where a write lands, bound when its commit lands,
+/// and holds no facts, so a read of it is refused here rather than when
+/// the rule runs ([`Error::AliasRead`]).
+fn read(fact: &Fact, member: &Member) -> Result<(), Refusal> {
+    match fact.layer.as_label() == Some(crate::primitive::ACTIVE) {
+        true => Err((
+            member.written(&[]),
+            Error::AliasRead(member.form.to_string()),
+        )),
+        false => Ok(()),
+    }
 }
 
 /// Whether the formula or constraint `premise` names one there is.
@@ -590,7 +617,7 @@ fn resolved(
     }
     let layer = match (&claim.layer, role) {
         (Some(layer), _) => keyword(layer),
-        (None, Role::Write) => keyword("memory"),
+        (None, Role::Write) => keyword(crate::primitive::ACTIVE),
         (None, _) => Syntax::Blank,
     };
     let (the, is) = match &claim.value {
@@ -850,5 +877,7 @@ pub(crate) fn body(
     {
         return Ok(Err(Some(name.to_string())));
     }
-    fact(member, relations, Role::Read).map(|(fact, _)| Ok(fact))
+    let (fact, _) = fact(member, relations, Role::Read)?;
+    read(&fact, member)?;
+    Ok(Ok(fact))
 }

@@ -21,19 +21,19 @@ use session::Notebook;
 /// one picked.
 const CLAIMS: &str = r#"
 ; A grocery item's name.
-(claim (entity :grocery/name text)
+(claim (:grocery/name text)
   {:the :demo.grocery/name :cardinality :one})
 
 ; Whether it has been picked up.
-(claim (entity :grocery/done boolean)
+(claim (:grocery/done boolean)
   {:the :demo.grocery/done :cardinality :one})
 
 ; Labels. An item can have several.
-(claim (entity :grocery/tag text)
+(claim (:grocery/tag text)
   {:the :demo.grocery/tag :cardinality :many})
 
 ; How an item is shown.
-(claim (entity :grocery/card {:title text :note (option text)})
+(claim (:grocery/card {:title text :note (option text)})
   {:the :demo.grocery/card :cardinality :one})
 
 ; Marking an item done. A command: it wakes rules and is not kept.
@@ -138,7 +138,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let older_induce = "(induce
          {:when   #{(:control claim/many {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
                     (_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
-          :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
+          :assert #{(:active claim/one {:the :demo.grocery/done :of ?item :is true})}})";
     let agreed_rule = "(rule (assert (?item :grocery/done true))
        (_ :grocery/pick {:item ?item})
        (?item :grocery/name ?name))";
@@ -247,13 +247,13 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     // (`tests/phases.rs` reads one back, present and absent).
     assert!(refusals("(select (?i :grocery/card {:title ?t :note (option ?n)}))")?.is_empty());
     let refused = refusals(
-        "(claim (entity :grocery/aisles (list text)) {:the :demo.grocery/aisles :cardinality :one})",
+        "(claim (:grocery/aisles (list text)) {:the :demo.grocery/aisles :cardinality :one})",
     )?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("(list …)")),
         "{refused:?}"
     );
-    let refused = refusals("(claim (entity :grocery/size text) {:the :size :cardinality :one})")?;
+    let refused = refusals("(claim (:grocery/size text) {:the :size :cardinality :one})")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("dotted domain")),
         "{refused:?}"
@@ -263,8 +263,186 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     // each).
     assert!(
         refusals(
-            "(claim (entity :grocery/size text) {:the :demo.grocery/size :cardinality :one})
-             (claim (entity :grocery/size natural) {:the :demo.grocery/size-n :cardinality :one})",
+            "(claim (:grocery/size text) {:the :demo.grocery/size :cardinality :one})
+             (claim (:grocery/size natural) {:the :demo.grocery/size-n :cardinality :one})",
+        )?
+        .is_empty()
+    );
+    Ok(())
+}
+
+/// The claims `text` declares, as the analyzer declares them, of the
+/// short name `name`.
+fn declared(text: &str, name: &str) -> Result<Vec<dialog_notation::phase::Claim>> {
+    let mut relations = dialog_notation::phase::Relations::new();
+    let refused =
+        dialog_notation::phase::declare(&dialog_notation::phase::read(text)?, &mut relations);
+    anyhow::ensure!(refused.is_empty(), "{refused:?}");
+    Ok(relations.claims(name).to_vec())
+}
+
+/// A claim's head is its short name applied to its value's type,
+/// `(:grocery/done boolean)`, the shape of a command's; the older head,
+/// `(entity :grocery/done boolean)`, is still read (the maintainer,
+/// 2026-12-07). The two are one claim: equal, of one reference, shown in
+/// the new head, and the rules over either compile to the same entities.
+/// A claim written in the new head is shown as it was written.
+#[dialog_common::test]
+fn it_reads_a_claim_in_either_head_as_the_same_claim() -> Result<()> {
+    for (name, new, old) in [
+        (
+            "grocery/done",
+            "(claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
+            "(claim (entity :grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
+        ),
+        (
+            "grocery/card",
+            "(claim (:grocery/card {:note (option text) :title text})
+               {:the :demo.grocery/card :cardinality :one})",
+            "(claim (entity :grocery/card {:title text :note (option text)})
+               {:the :demo.grocery/card :cardinality :one})",
+        ),
+        (
+            "doc/meta",
+            "(claim (:doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})",
+            "(claim (entity :doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})",
+        ),
+        (
+            "list/item",
+            "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})",
+            "(claim (entity :list/item {text entity}) {:the :app.list/item :cardinality :one})",
+        ),
+        (
+            "todo/status",
+            "(claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :control})",
+            "(claim (entity :todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :control})",
+        ),
+        (
+            "html/render",
+            "(claim (:html/render any) {:the :app.html/render :cardinality :many})",
+            "(claim (entity :html/render any) {:the :app.html/render :cardinality :many})",
+        ),
+    ] {
+        let [written] = declared(new, name)?.try_into().expect("one claim");
+        let [older] = declared(old, name)?.try_into().expect("one claim");
+        assert_eq!(older, written, "{old}");
+        assert_eq!(older.refers(), written.refers(), "{old}");
+        // Shown back in the new head, which reads as the same claim and
+        // shows back unchanged.
+        let shown = written.form.to_string();
+        assert!(shown.starts_with(&format!("(claim (:{name} ")), "{shown}");
+        assert_eq!(older.form.to_string(), shown);
+        let [again] = declared(&shown, name)?.try_into().expect("one claim");
+        assert_eq!(again, written, "{shown}");
+        assert_eq!(again.form.to_string(), shown);
+    }
+    // Written in the new head with its members in order, it shows back
+    // as written, to the character.
+    let card = "(claim (:grocery/card {:note (option text) :title text}) \
+                {:the :demo.grocery/card :cardinality :one})";
+    assert_eq!(declared(card, "grocery/card")?[0].form.to_string(), card);
+
+    // What the claims declare compiles the same: the old head, kept
+    // covered here, gives the rules of the new one.
+    let older = CLAIMS.replace("(claim (:", "(claim (entity :");
+    assert_ne!(older, CLAIMS);
+    let text = "(assert (?item :grocery/done true)
+       (_ :grocery/pick {:item ?item})
+       (?item :grocery/name ?name))
+     (assert (?item :grocery/tag \"seen\")
+       (?item :grocery/card {:title ?title}))";
+    assert_eq!(rules(&older, text)?, rules(CLAIMS, text)?);
+    assert_eq!(rules(CLAIMS, text)?.len(), 2);
+    Ok(())
+}
+
+/// A claim names a short relation and keeps its facts under the
+/// attribute `:the` says: a relation named in full in its head, in
+/// either spelling, is refused at the name, saying so (the maintainer,
+/// 2026-12-07: "you should not be able to claim full names is kind of the
+/// point"). Before, `(claim (entity :demo.grocery/done boolean) {:the
+/// :demo.other/done …})` was read, and a fact of `:demo.grocery/done` was
+/// kept under `demo.other/done`. Nothing is declared, and a document that
+/// writes such a claim writes nothing.
+#[dialog_common::test]
+async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
+    for claim in [
+        "(claim (:demo.grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
+        "(claim (entity :demo.grocery/done boolean) {:the :demo.other/done :cardinality :one})",
+    ] {
+        let refused = refusals(claim)?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Refused(message)]
+                if message.contains("names the relation :demo.grocery/done in full")
+                    && message.contains("a claim names a short relation")
+                    && message.contains("`:the`")
+                    && message.contains("(claim (:grocery/done boolean)")
+                    && !message.contains("(entity")),
+            "{refused:?}"
+        );
+        // At the name as written.
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&mut analyzer, claim);
+        let [diagnostic] = checked
+            .refusals()
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("one");
+        assert_eq!(
+            diagnostic.form.as_ref().map(ToString::to_string).as_deref(),
+            Some(":demo.grocery/done"),
+            "{claim}"
+        );
+        // Nothing declared.
+        let mut relations = dialog_notation::phase::Relations::new();
+        let refused =
+            dialog_notation::phase::declare(&dialog_notation::phase::read(claim)?, &mut relations);
+        assert!(
+            matches!(refused.as_slice(), [(_, (_, Error::Refused(_)))]),
+            "{refused:?}"
+        );
+        assert!(relations.claims("demo.grocery/done").is_empty());
+
+        // Nothing written: the document is refused whole, the fact
+        // beside the claim with it.
+        let mut notebook = Notebook::open().await?;
+        let submitted = notebook
+            .submitted(&format!("{claim}\n(item:1 :demo.grocery/done true)"))
+            .await;
+        assert!(
+            submitted.as_ref().is_err_and(|error| matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::Refused(message)) if message.contains("in full")
+            )),
+            "{submitted:?}"
+        );
+        notebook
+            .submit(
+                "(claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
+                 (claim (:other/done boolean) {:the :demo.other/done :cardinality :one})",
+            )
+            .await?;
+        assert!(
+            notebook
+                .submit("(select (?i :grocery/done ?d))")
+                .await?
+                .0
+                .is_empty()
+        );
+        assert!(
+            notebook
+                .submit("(select (?i :other/done ?d))")
+                .await?
+                .0
+                .is_empty()
+        );
+    }
+    // A concept or a view written in full declares its own claim of the
+    // full name, and is not refused: the claim is the expansion's, not
+    // one the document writes (`tests/phases.rs`).
+    assert!(
+        refusals(
+            "(concept (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))"
         )?
         .is_empty()
     );

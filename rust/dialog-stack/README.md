@@ -29,11 +29,17 @@ points at, named `memory:<name>`.
 Where a row lies is a dimension of the row, `in`, next to `the`, `of`
 and `is`. A write with no layer named lands in the primary, or in the
 layer the stack has selected (`Stack::select`), except a write under
-`dialog.`, which never follows the selection. A read with `in` left
-unbound reads every layer and binds each row's layer. A read with `in`
-bound reads that one layer.
+`dialog.`, which never follows the selection. The stack names the
+selected layer `active:`, an **alias**: a write naming `active:` lands
+where a write naming no layer does, in the layer `active:` stands for
+when the commit lands, and is read back as a row of that layer.
+`active:` holds no rows: a read naming it is refused
+(`EvaluationError::AliasRead`), and where it points is the row
+`active: dialog.layer/alias <layer>`, `memory:` until another layer is
+selected. A read with `in` left unbound reads every layer and binds
+each row's layer. A read with `in` bound reads that one layer.
 
-A stack describes itself with facts. It writes the facts of its three
+A stack describes itself with facts. It writes the facts of its four
 implied layers into `session:` when it opens. The declared layers are
 facts in the primary's tree:
 
@@ -43,6 +49,8 @@ control:        dialog.layer/type        channel:
 session:        dialog.layer/type        session:
 memory:         dialog.layer/type        branch:
 memory:         dialog.layer/branch      <the primary's branch entity>
+active:         dialog.layer/type        alias:
+active:         dialog.layer/alias       memory:
 
 ; declared, stored in the primary's tree
 session:tab     dialog.layer/type        session:
@@ -77,7 +85,8 @@ stack's own, each one outranking the one before. A layer declared with
 
 [`Stack::layers`] lists the three implied layers first, then the session
 layers and channels the schema declares, then its durable layers, then
-the channels created at run time.
+the channels created at run time. `active:` is a name for one of them,
+no store, and is not listed.
 
 ```rust,no_run
 # use dialog_corpus::Entity;
@@ -715,7 +724,8 @@ let stack = branch.stack().restore(backup).perform(&env).await?;
 | `dialog.branch/revision` | the primary's branch entity | `session:` | nobody: it is the branch metadata, read as a row of `session:` | always current |
 | `dialog.branch/revision` | `memory:<name>` | `memory:` | the dispatch that writes into the layer, or the sync that merges it | in the primary commit that moves the layer |
 | `dialog.branch/tree` | `memory:<name>` | `memory:` | beside `dialog.branch/revision` | in the same commit |
-| `dialog.session/layer` | `session:` | `session:` | [`Stack::select`] | the dispatch it runs; it takes effect from the next one |
+| `dialog.layer/type` | `active:` | `session:` | the stack | when it opens, as `alias:` |
+| `dialog.layer/alias` | `active:` | `session:` | the stack, then [`Stack::select`] | when it opens, as `memory:`; then the dispatch `select` runs, which takes effect from the next one |
 | `dialog.command/invoked` | a command | `control:`, one tick | the dispatch's own commit | in the tick the command is stimulus of |
 | `dialog.command/answered` | a command | `control:`, one tick | the effect's answer dispatch | a provider answered |
 | `dialog.command/failed` | a command | `control:`, one tick | the effect's answer dispatch | the provider failed |
@@ -725,7 +735,7 @@ let stack = branch.stack().restore(backup).perform(&env).await?;
 
 The attributes are exported as functions, so a query or a rule names
 them without spelling them out: [`layer_type_attr`],
-[`layer_branch_attr`], [`revision_attr`], [`selection_attr`],
+[`layer_branch_attr`], [`revision_attr`], [`alias_attr`],
 [`invoked_attr`], [`answered_attr`], [`failed_attr`],
 [`unhandled_attr`], [`progress_attr`] and [`provided_attr`]. Rows in
 `session:` and `control:` are process-local: none of them is stored or

@@ -128,7 +128,7 @@ fn it_declares_a_command_as_an_ordinary_claim() -> Result<()> {
     let step = phase::expand_once(&command)
         .map_err(|(_, e)| e)?
         .expect("a step");
-    let claim = "(claim (entity :grocery/toggle {:item entity})
+    let claim = "(claim (:grocery/toggle {:item entity})
                    {:the :demo.grocery/toggle :cardinality :many :in :control})";
     assert_eq!((step.rule.as_str(), &step.form), ("command", &one(claim)));
     let declared = |text: &str| -> Result<Vec<(String, String, Option<String>)>> {
@@ -142,7 +142,7 @@ fn it_declares_a_command_as_an_ordinary_claim() -> Result<()> {
     assert_eq!(
         declared(claim)?,
         [(
-            "(entity :grocery/toggle {:item entity})".to_string(),
+            "(:grocery/toggle {:item entity})".to_string(),
             "demo.grocery/toggle".to_string(),
             Some("control".to_string())
         )]
@@ -240,7 +240,7 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
                             (_ claim/many
                               {:the :demo.grocery/item :of ?item :is {:done (boolean ?done) ... _}})
                             (?done boolean/not ?flipped)}
-                  :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#
+                  :assert #{(:active claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#
         )
     );
     let todo = relations(TODO)?;
@@ -261,9 +261,9 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
                                :is {:list (entity ?list) :title (text ?title)
                                     :position (text ?position) ... _}})
                             ({:todo ?task} entity/from ?todo)}
-                  :assert #{(:memory claim/one {:the :app.todo/title :of ?todo :is ?title})
-                            (:memory claim/one {:the :app.todo/status :of ?todo :is :todo})
-                            (:memory claim/one {:the {:domain :app.list.item :name ?position}
+                  :assert #{(:active claim/one {:the :app.todo/title :of ?todo :is ?title})
+                            (:active claim/one {:the :app.todo/status :of ?todo :is :todo})
+                            (:active claim/one {:the {:domain :app.list.item :name ?position}
                                                 :of ?list :is ?todo})
                             (:control claim/one {:the :dialog.command/status :of ?task :is :done})}})"#
         )
@@ -447,9 +447,9 @@ async fn it_refuses_a_send_to_a_relation_not_declared() -> Result<()> {
 /// payload derives, asked of the engine.
 const PING: &str = r#"
 (command (:demo/ping {:n text}) {:the :demo.test/ping})
-(claim (entity :demo/heard text) {:the :demo.test/heard :cardinality :many})
-(claim (entity :demo/go text) {:the :demo.test/go :cardinality :many})
-(claim (entity :demo/button {:html any}) {:the :demo.test/button :cardinality :many})
+(claim (:demo/heard text) {:the :demo.test/heard :cardinality :many})
+(claim (:demo/go text) {:the :demo.test/go :cardinality :many})
+(claim (:demo/button {:html any}) {:the :demo.test/button :cardinality :many})
 (assert (?task :demo/heard ?n) (?task :demo/ping {:n ?n}))
 (view (?x :demo/button {:html ?view})
   (?x :demo/go ?n)
@@ -518,7 +518,7 @@ async fn it_writes_a_second_fact_of_the_invocation_it_derives() -> Result<()> {
     let (_, said) = notebook
         .submit(&format!(
             r#"{PING}
-               (claim (entity :demo/note text) {{:the :demo.test/note :cardinality :many}})
+               (claim (:demo/note text) {{:the :demo.test/note :cardinality :many}})
                (assert* [(?task :demo/ping {{:n ?n}}) (?task :demo/note "sent by a rule")]
                  (?x :demo/go ?n)
                  ({{:relation :demo/ping :payload {{:n ?n}}}} entity/from ?task))"#
@@ -594,7 +594,7 @@ async fn it_refuses_a_relation_of_an_entity_written_with_no_subject() -> Result<
 /// the todo, naming the invocation it was made under, as `:todo/add`
 /// derives the todo from it.
 const MADE_UNDER: &str = "
-(claim (entity :todo/made-under entity) {:the :app.todo/made-under :cardinality :many})
+(claim (:todo/made-under entity) {:the :app.todo/made-under :cardinality :many})
 (assert (?todo :todo/made-under ?task)
   (?task :todo/create {:list ?list :title ?title :position ?position})
   ({:todo ?task} entity/from ?todo))";
@@ -780,7 +780,7 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     notebook
         .submit(
             r#"(:todo/create {:list list:home :title "Water plants" :position "c"})
-               (claim (entity :list/watered boolean) {:the :app.list/watered :cardinality :one})
+               (claim (:list/watered boolean) {:the :app.list/watered :cardinality :one})
                (assert (:todo/create {:list ?l :title "Water plants" :position "c"})
                  (?l :list/watered true))
                (assert (:todo/create {:list ?l :title "Feed the cat" :position "d"})
@@ -883,7 +883,7 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
 /// where it is compiled: nothing rewrites it into another name.
 #[dialog_common::test]
 fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
-    let claims = "(claim (entity :doc/index {keyword any})
+    let claims = "(claim (:doc/index {keyword any})
                     {:the :demo.doc/index :cardinality :many})";
     let refused = refusals(claims, "(doc:1 :doc/index {:todo/create 1})")?;
     assert!(
@@ -907,7 +907,7 @@ fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
 /// heard.
 const POST: &str = r#"(command (:note/post {:the text :relation text :payload text :is text :of text})
                         {:the :demo.note/post})
-                      (claim (entity :note/heard text) {:the :demo.note/heard :cardinality :many})
+                      (claim (:note/heard text) {:the :demo.note/heard :cardinality :many})
                       (assert (note:1 :note/heard ?is)
                         (_ :note/post {:the ?the :relation ?relation :payload ?payload :is ?is
                                      :of ?of}))"#;
@@ -950,7 +950,7 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
 /// member by member derives, and it is delivered as that send is.
 #[dialog_common::test]
 async fn it_sends_a_payload_bound_whole() -> Result<()> {
-    let requests = r#"(claim (entity :grocery/request {:item entity})
+    let requests = r#"(claim (:grocery/request {:item entity})
                         {:the :demo.grocery/request :cardinality :many})
                       ; A request toggles its item: its payload is sent whole.
                       (assert (:grocery/toggle ?payload)
@@ -1024,7 +1024,7 @@ const SCHEDULE: &str = r#"
 (command (:todo/plan {:todo entity}) {:the :app.todo/plan})
 (command (:todo/schedule {:todo entity :due (option text)})
   {:the :app.todo/schedule})
-(claim (entity :todo/scheduled entity) {:the :app.todo/scheduled :cardinality :many})
+(claim (:todo/scheduled entity) {:the :app.todo/scheduled :cardinality :many})
 (assert (:todo/schedule {:todo ?todo :due (option ?due)})
   :name :todo/schedule
   (_ :todo/plan {:todo ?todo})

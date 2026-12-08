@@ -225,6 +225,20 @@ fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>
                  holds for one tick and nothing keeps it"
             )));
         }
+        // A retraction of `_` reads the cell it takes in the layer it
+        // retracts from, and the engine refuses a read of `:active`,
+        // which stands for a layer only when the commit lands.
+        if fact.layer.as_label() == Some(primitive::ACTIVE) && fact.is == Syntax::Blank {
+            return Err(Error::Unsupported(format!(
+                "{form} retracts whatever {} holds in `:active`: a retraction of `_` reads the \
+                 cell in the layer it retracts from, and Dialog-DB reads no `:active`, which \
+                 stands for a layer only when the commit lands. Name the layer, `(:memory {} …)` \
+                 or `(:session {} …)`, or retract a value",
+                fact.the.form(),
+                fact.selector.name(),
+                fact.selector.name()
+            )));
+        }
         heads.push(Written {
             retract: true,
             read: head(fact)?,

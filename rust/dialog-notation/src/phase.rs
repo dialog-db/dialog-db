@@ -30,7 +30,7 @@
 //!                    {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
 //!                  (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //!                  (?done boolean/not ?flipped)}
-//!          :assert #{(:memory claim/one
+//!          :assert #{(:active claim/one
 //!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
 //!          :name :grocery/flip})
 //! ```
@@ -163,6 +163,15 @@ pub(crate) fn subjectless_value(tree: &Syntax) -> Option<Syntax> {
     if operand.terms.is_empty() {
         return operand.items.first().cloned();
     }
+    Some(called_record(operand))
+}
+
+/// The record a call of its fields was written as: `(:todo/create
+/// {:title text})` reads as the call `(:todo/create title: text)`
+/// (`form.rs`), and its parts are the record `{:title text}` again, its
+/// part with no name the member `:of`, and a member named as a type word
+/// the keyword it was written as.
+pub(crate) fn called_record(operand: &Parameters) -> Syntax {
     let name = |field: &str| match is_type_word(field) {
         true => keyword(field),
         false => Syntax::Reference(field.to_string()),
@@ -179,7 +188,7 @@ pub(crate) fn subjectless_value(tree: &Syntax) -> Option<Syntax> {
             .iter()
             .map(|(field, value)| (name(field), value.clone())),
     );
-    Some(Syntax::Map(entries))
+    Syntax::Map(entries)
 }
 
 /// The parts of a fact of one relation: its subject, `None` where it is

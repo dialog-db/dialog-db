@@ -3,14 +3,14 @@
 
 ; A list's rows: each todo of it as a list item, its status and title,
 ; listed by the position it sits at. Derived, never written.
-(claim (entity :list/rows any) {:the :app.list/rows :cardinality :one})
+(claim (:list/rows any) {:the :app.list/rows :cardinality :one})
 (deduce {:when   #{(?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title])}
          :assert #{(?list :list/rows (list ?row by: ?position))}})
 
 ; The list shown: its rows in a `[:ul …]`.
-(claim (entity :list/view {:html any}) {:the :app.list/view :cardinality :many})
+(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})
 (view (?list :list/view {:html ?view})
   (?list :list/rows ?rows)
   (?view = [:ul ?rows]))
