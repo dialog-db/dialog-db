@@ -492,6 +492,12 @@ fn compile_rule_as<T: Compile>(
         reason: format!("canonical spelling fails analysis: {error:?}"),
     })?;
     if respelled {
+        // The body stores the canonical spelling, and reading it back
+        // plans it: one that does not plan (a variable a negation reads
+        // and nothing binds, say) is refused here with the error the
+        // reader would give, rather than stored and found unreadable.
+        Planner::with_types(analysis.premises.clone(), analysis.types.clone())
+            .plan(&Environment::new())?;
         analysis.authored = Some(Arc::new(authored));
     }
     analysis.canonical = Some(Arc::new(canonical.identity));

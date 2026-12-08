@@ -193,7 +193,6 @@ pub(crate) fn canonicalize(
     // The rule runs these premises, the ones its identity reads and its
     // body stores, so what runs cannot differ from what is stored.
     let premises = respelled.as_deref().unwrap_or(read);
-    let running = premises;
     let fields: Vec<(String, Option<String>)> = conclusion
         .with()
         .iter()
@@ -360,7 +359,7 @@ pub(crate) fn canonicalize(
         .filter(|(from, _)| !heads.contains(from))
         .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
         .collect();
-    let premises = rename_premises(running, &working)?;
+    let premises = rename_premises(respelled.as_deref().unwrap_or(read), &working)?;
     let reduce = rule
         .reduce
         .iter()
@@ -1238,10 +1237,44 @@ fn digest(premise: &Premise) -> u64 {
     hasher.finish()
 }
 
+/// How many premises a rule has before the search for one written twice
+/// digests them first. Below it every pair is compared, which costs less
+/// than digesting each premise does: [`same_premise`] tells apart two
+/// premises over other attributes or terms without building anything.
+/// From it on, the pairs outnumber the premises enough that digesting
+/// costs less. Set by `measure_the_search_for_repeated_premises`, in a
+/// release build: with 2 or 3 premises comparing every pair took 38 to
+/// 330 ns and digesting 230 to 330 ns; with 4 premises over one
+/// attribute digesting already took 575 ns to comparing's 875 ns, and
+/// from 6 premises on digesting costs less whatever they read.
+const DIGESTED: usize = 4;
+
 /// Whether a premise is written more than once (see [`same_premise`]).
-/// Only premises of one [`digest`] are compared, so a rule whose
-/// premises all bind different terms, as most do, compares none.
+/// In a rule of [`DIGESTED`] premises or more, only premises of one
+/// [`digest`] are compared, so a rule whose premises all bind different
+/// terms, as most do, compares none.
 fn repeats(premises: &[Premise]) -> Result<bool, TypeError> {
+    if premises.len() < DIGESTED {
+        pairwise_repeats(premises)
+    } else {
+        digested_repeats(premises)
+    }
+}
+
+/// [`repeats`], comparing every pair.
+fn pairwise_repeats(premises: &[Premise]) -> Result<bool, TypeError> {
+    for (at, premise) in premises.iter().enumerate() {
+        for earlier in &premises[..at] {
+            if same_premise(earlier, premise)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// [`repeats`], comparing only premises of one [`digest`].
+fn digested_repeats(premises: &[Premise]) -> Result<bool, TypeError> {
     let digests: Vec<u64> = premises.iter().map(digest).collect();
     let mut sorted = digests.clone();
     sorted.sort_unstable();
@@ -1259,8 +1292,21 @@ fn repeats(premises: &[Premise]) -> Result<bool, TypeError> {
 }
 
 /// `premises` with each written once (see [`same_premise`]), at its first
-/// place. Only premises of one [`digest`] are compared.
+/// place. In a rule of [`DIGESTED`] premises or more, only premises of one
+/// [`digest`] are compared.
 fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError> {
+    if premises.len() < DIGESTED {
+        let mut once: Vec<Premise> = Vec::with_capacity(premises.len());
+        'premises: for premise in premises {
+            for known in &once {
+                if same_premise(known, &premise)? {
+                    continue 'premises;
+                }
+            }
+            once.push(premise);
+        }
+        return Ok(once);
+    }
     let mut once: Vec<(u64, Premise)> = Vec::with_capacity(premises.len());
     'premises: for premise in premises {
         let digest = digest(&premise);
@@ -1279,15 +1325,18 @@ fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError> {
 /// leaves unbound. None when no premise has a slot to read otherwise,
 /// which most rules do not, and nothing is built.
 ///
-/// The parameters a concept application binds share one name space, so
-/// a field reading in `?at`, where `at` is a field (or a collection
-/// field's key), reads in the layer that is the value of `at`: what a
-/// slot of its own bound to what `at` is bound to reads in, or, where the
-/// premise binds nothing there, what a slot bound to the same new
-/// variable as `at` reads in. Two slots bound to one term read in one
-/// layer, as one slot does. Each such pair of spellings is one rule, and
-/// once every slot is one of its own and every bound layer one slot, no
-/// field's name and no slot's says anything, so none can order anything.
+/// A field reading in `?at`, where `at` is a field of the premise (or a
+/// collection field's key), reads in a slot the premise leaves unbound,
+/// whatever it binds `at` to: what the premise binds under `at` is the
+/// field's value, and a rule runs the slot as one nothing binds, so the
+/// field read in it reads in any layer, as the release before ran it
+/// too. Only a variable written as the layer's binding and the field's
+/// value both joins the two (`in: ?s` with `s: ?w` and `at: ?w`). Such a
+/// slot reads in what a slot of its own left unbound reads in. Two slots
+/// bound to one term read in one layer, as one slot does. Each such pair
+/// of spellings is one rule, and once every slot is one of its own and
+/// every bound layer one slot, no field's name and no slot's says
+/// anything, so none can order anything.
 fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
     fn query(premise: &Premise) -> Option<&ConceptQuery> {
         match premise {
@@ -1311,14 +1360,17 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
             .filter(|pattern| !matches!(pattern, Pattern::Term(term) if term.is_blank()))
     }
     /// Whether a slot of `query` reads otherwise than as one of its own:
-    /// one named like a field, or two bound to one term.
+    /// one named like a field, one bound to a blank, which binds it to
+    /// nothing, or two bound to one term.
     fn joins(query: &ConceptQuery) -> bool {
         let mut slots: Vec<&str> = Vec::new();
         for (_, field) in query.predicate.with().iter() {
             let Some(slot) = field.descriptor().layer().and_then(Term::name) else {
                 continue;
             };
-            if parameter(query, slot) {
+            if parameter(query, slot)
+                || (query.terms.contains(slot) && bound(query, slot).is_none())
+            {
                 return true;
             }
             if !slots.contains(&slot) {
@@ -1334,8 +1386,7 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
     if !premises.iter().filter_map(query).any(joins) {
         return Ok(None);
     }
-    // Names no author's parameter or variable has, each tried until free.
-    let taken: BTreeSet<String> = variables(premises);
+    // Names no author's parameter has, each tried until free.
     let mut fresh = 0usize;
     let mut next = |used: &dyn Fn(&str) -> bool| loop {
         let name = format!("\u{0}{fresh}");
@@ -1352,9 +1403,6 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
         };
         let free = |name: &str| query.terms.contains(name) || parameter(query, name);
         let mut terms = query.terms.clone();
-        // A field's parameter a slot names and the premise binds nothing
-        // to, bound to a new variable, once per parameter.
-        let mut parameters: BTreeMap<&str, Pattern> = BTreeMap::new();
         // Each bound layer's slot, and each unbound slot's own.
         let mut layers: Vec<(Pattern, String)> = Vec::new();
         let mut unbound: BTreeMap<&str, String> = BTreeMap::new();
@@ -1364,20 +1412,9 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
                 fields.push((name.to_string(), field.clone()));
                 continue;
             };
+            // A field's name binds the field: its slot is left unbound.
             let layer = if parameter(query, slot) {
-                Some(match bound(query, slot) {
-                    Some(pattern) => pattern,
-                    None => match parameters.get(slot) {
-                        Some(pattern) => pattern.clone(),
-                        None => {
-                            let variable = next(&|name: &str| taken.contains(name));
-                            let pattern = Pattern::Term(Term::var(&variable));
-                            terms.set(slot.to_string(), pattern.clone());
-                            parameters.insert(slot, pattern.clone());
-                            pattern
-                        }
-                    },
-                })
+                None
             } else {
                 terms.remove(slot);
                 bound(query, slot)
@@ -2278,8 +2315,10 @@ mod tests {
     }
 
     /// What a rule's compile costs, and how much of it the search for a
-    /// premise written twice takes, for chains of 2, 8 and 32 premises,
-    /// each over its own attribute and all over one. Run by hand:
+    /// premise written twice takes, for chains of 2 to 32 premises, each
+    /// over its own attribute and all over one, with what comparing every
+    /// pair and comparing only premises of one digest each take, which
+    /// sets [`DIGESTED`](super::DIGESTED). Run by hand:
     /// `cargo test --release -p dialog-query --lib -- --ignored --nocapture
     /// measure_the_search_for_repeated_premises`.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2292,7 +2331,7 @@ mod tests {
         use crate::premise::Premise;
         const ROUNDS: u32 = 200;
         for shared in [false, true] {
-            for length in [2usize, 8, 32] {
+            for length in [2usize, 3, 4, 6, 8, 12, 16, 32] {
                 let when: Vec<Value> = (0..length)
                     .map(|at| {
                         let attribute = if shared {
@@ -2335,8 +2374,19 @@ mod tests {
                     black_box(super::repeats(&premises).expect("compares"));
                 }
                 let repeats = start.elapsed() / ROUNDS;
+                let start = Instant::now();
+                for _ in 0..ROUNDS {
+                    black_box(super::pairwise_repeats(&premises).expect("compares"));
+                }
+                let pairwise = start.elapsed() / ROUNDS;
+                let start = Instant::now();
+                for _ in 0..ROUNDS {
+                    black_box(super::digested_repeats(&premises).expect("compares"));
+                }
+                let digested = start.elapsed() / ROUNDS;
                 println!(
-                    "REPEATS {} premises, {}: compile {compile:?}, repeats {repeats:?} ({:.2}%)",
+                    "REPEATS {} premises, {}: compile {compile:?}, repeats {repeats:?} ({:.2}%), \
+                     pairwise {pairwise:?}, digested {digested:?}",
                     length,
                     if shared {
                         "one attribute"

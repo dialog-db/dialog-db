@@ -60,14 +60,30 @@ What this changes for you:
   store one body, however fields alike in all but their names are
   named.
 - A layer slot named like one of the premise's fields, or like a
-  collection field's key, is that field's parameter: the field's value
-  is the layer read in, whether the premise binds it or not. The
-  premise is read as reading in a slot of its own bound to what the
-  field binds (to a variable of its own the field binds too, when the
-  premise leaves the field unbound), and two slots bound to one
-  variable or constant as one slot, so every way of writing one rule
-  has one identity and one body, however its fields and slots are
-  named.
+  collection field's key, is a slot the premise leaves unbound: what the
+  premise binds under the field's name is the field's value, so the
+  field read in that slot reads in any layer, whatever the field is
+  bound to (nothing, a blank, a variable, a constant). The release
+  before runs a slot named like a field so. Only a slot bound to the field's variable reads in the
+  layer that is its value (`in: ?s` with `s: ?w` and the field bound to
+  `?w`). The premise is read as reading in a slot of its own left
+  unbound, and two slots bound to one variable or constant as one slot,
+  so every way of writing one rule has one identity and one body,
+  however its fields and slots are named, and what a rule matches is
+  what it matched before.
+- A premise's optional field that is dropped because it reads nothing
+  (bound to nothing, a blank or a variable read nowhere else) takes with
+  it the binding of a layer slot no other field reads in. Before, such a
+  rule compiled, but the body it stored kept the binding, and reading
+  the body back failed with "unknown field", so the commit installing it
+  was refused with `InvalidRule`. Every rule that compiles now has a
+  body that reads back as it: the same identity, the same body, and the
+  premises the rule runs, which a property test checks over the identity
+  test's random rules and a grid over layer slots, `unless` and optional
+  fields. Compiling also plans the spelling the body stores, so a rule
+  whose stored spelling a reader would refuse (a variable only a
+  negation reads, say) is refused as it compiles, with the error the
+  reader gives (`TypeError::RequiredBindings`), rather than installed.
 - The labelling keeps every symmetry it finds, two leaves of its search
   spelled alike, and tries a member of a class only when no symmetry
   found so far takes a member already tried to it. Branches of
@@ -134,9 +150,33 @@ their body is stored under, or one replaces the other and neither fires.
   that moves is withdrawn from it in the one run, however many there
   are. A rule moved onto an entity whose bodies all move away is
   installed there with every index, whichever the upgrade reaches
-  first. No format changes. A rule reading or writing a constant layer is
-  stored in the bytes the earlier release wrote; one naming a variable
-  layer is stored in its new canonical spelling, its slots renamed.
+  first. No format changes. A rule reading or writing constant layers
+  alone is stored in the bytes the earlier release wrote, unless one of
+  its premises reads two or more fields of one attribute or is written
+  more than once (with its fields named otherwise, say): such a rule is
+  stored in its new canonical spelling, as a rule naming no layer is
+  (below). Of the 143 random rules reading constant layers alone that the
+  identity property test compiles, 87 are. A rule naming a variable layer
+  is stored in its new canonical spelling, its slots renamed. Every rule
+  the earlier release compiled compiles here, and none it refused does
+  (the same 1776 of the property test's 2000 random rules).
+- A rule can keep its entity and still be stored in another body: of
+  those 1776 rules, 58 keep the entity the earlier release gave them
+  with a body it did not write (57 naming no layer, most reading two
+  fields of one attribute, whose fields the canonical spelling now
+  orders by what they bind, and one reading an attribute premise in a
+  variable layer). An older replica holds the earlier body under that
+  entity, and this release reads it as the rule, which fires. Installing
+  the rule again before `Branch::upgrade_rules` runs adds this release's
+  body beside it: the entity holds two `dialog.rule/source` facts, and
+  the rule fires. Retracting the rule then withdraws only this
+  release's body and the indexes the two share, so the earlier body
+  stays with no index and the rule derives nothing; the next
+  `Branch::upgrade_rules` reinstalls it. `Branch::upgrade_rules` lists
+  such an entity under `rewritten`, withdraws the earlier body and
+  leaves the one this release writes, with its indexes; a second run
+  finds nothing. Run `Branch::upgrade_rules` before retracting a rule
+  installed by an earlier release.
 - A rule naming no layer whose premise reads two fields of one
   attribute, or whose labelling the earlier release cut off, may be
   under an entity that is not its identity now: it is inert in the same
