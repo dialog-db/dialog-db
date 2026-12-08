@@ -5,7 +5,7 @@
 |  | Understanding | Activity |
 |---|---|---|
 | **Status** | A read's sources are resolved outside the query, in three places: which layers a read with no layer covers, which store and revision a name stands for, and which layer's value wins. Reading a layer through a premise bound from data is observed correctly today for session layers. See the [claims](claims.md). | Directing. The problem is stated; three approaches are in the [matrix](direction.md); two engine gaps are being fixed on `feat/stack-layers-live` (a durable layer moved elsewhere; layers realized on write). |
-| **Agenda** | Whether election can take the rank of the layer a claim came from. What a composite costs a read. How Bloom's lattices and Dedalus say "one value per key, the highest rank wins". What `:in` means on a derived concept. What happens to in-memory rows when their layer is later declared durable. | Next sitting starts at: can precedence be said as a ranked order and an electing pick? Then the cost measurement as a research topic, then the notation for the target layer. |
+| **Agenda** | Whether election can take the rank of the layer a claim came from. What a composite costs a read. How Bloom's lattices and Dedalus say "one value per key, the highest rank wins". What `:in` means on a derived concept. What happens to in-memory rows when their layer is later declared durable. Whether a composite's membership is declared in the same two places a layer is. | Next sitting starts at: can precedence be said as a ranked order and an electing pick? Then the cost measurement as a research topic, then the notation for the target layer. |
 
 ## 2026-12-08, Diagnosing to Directing: what a read through `active:` should mean
 
@@ -64,5 +64,12 @@
   short write form names depends on this topic.
 - Not decided: the approach (the matrix leans to C), the notation for the
   target layer, how precedence is said.
+
+- Where a layer is declared (Irakli, answering whether a composite's
+  member rows are per process): in the primary, which is how a layer
+  survives across sessions and why its declaration syncs; and a layer
+  can also be added to a session without persisting it, which is where a
+  layer realized on demand is declared. Whether a composite's membership
+  follows the same two places was not answered.
 
 **Backtracked.** None; the topic was opened today from a review finding.
