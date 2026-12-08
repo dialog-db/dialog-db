@@ -28,7 +28,7 @@ use dialog_corpus::Value;
 use dialog_query::Fold;
 use dialog_query::query::PremiseQuery;
 use dialog_repository::{
-    Branch, LevelBroadcast, LevelChange as Changed, LevelNode, LevelReplica, LevelRow as Folded,
+    LevelBroadcast, LevelChange as Changed, LevelNode, LevelReplica, LevelRow as Folded,
     LevelSnapshot as Folding, LevelSubscription, RowKey as FoldKey,
 };
 
@@ -37,7 +37,7 @@ use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
 use super::plan::Plan;
-use crate::live::{LiveError, Reader};
+use crate::live::{Live, LiveError, Reader};
 
 /// A level subscription of a chain's nested fold, by its depth.
 enum Standing {
@@ -45,6 +45,17 @@ enum Standing {
     Two(Box<LevelSubscription<PremiseQuery, Fold<PremiseQuery, PremiseQuery>>>),
     Three(Box<LevelSubscription<PremiseQuery, lower::Two<PremiseQuery>>>),
     Four(Box<LevelSubscription<PremiseQuery, lower::Three<PremiseQuery>>>),
+}
+
+/// A level subscription of a chain's nested fold, over `live`'s stack
+/// when it has one and its branch otherwise.
+macro_rules! levels {
+    ($live:expr, $fold:expr) => {
+        match $live.stack() {
+            Some(stack) => stack.levels_subscription($fold),
+            None => $live.branch().subscribe_levels($fold),
+        }
+    };
 }
 
 /// The same on each depth's subscription.
@@ -84,9 +95,10 @@ pub struct Leveled {
 
 impl Leveled {
     /// Each chain of `plan`, for `entity` where it is given, kept over
-    /// `branch`. A plan that shows a count is refused: a count is kept
-    /// by a fold of its own, which is no level yet.
-    pub fn new(branch: &Branch, plan: &Plan, entity: Option<&Value>) -> Result<Self, LiveError> {
+    /// `live`: its branch, or the stack over it, whose layers each level
+    /// reads. A plan that shows a count is refused: a count is kept by a
+    /// fold of its own, which is no level yet.
+    pub fn new(live: &Live, plan: &Plan, entity: Option<&Value>) -> Result<Self, LiveError> {
         if !plan.counts.is_empty() {
             return Err(LiveError::Lower(LowerError::Counted {
                 view: plan.name.clone(),
@@ -104,10 +116,10 @@ impl Leveled {
                 .map(|depth| keyed_level_query(plan, folded, depth, entity))
                 .collect::<Result<Vec<_>, _>>()?;
             let standing = match nest(&plan.name, folded, &queries)? {
-                Nested::One(fold) => Standing::One(Box::new(branch.subscribe_levels(fold))),
-                Nested::Two(fold) => Standing::Two(Box::new(branch.subscribe_levels(fold))),
-                Nested::Three(fold) => Standing::Three(Box::new(branch.subscribe_levels(fold))),
-                Nested::Four(fold) => Standing::Four(Box::new(branch.subscribe_levels(fold))),
+                Nested::One(fold) => Standing::One(Box::new(levels!(live, fold))),
+                Nested::Two(fold) => Standing::Two(Box::new(levels!(live, fold))),
+                Nested::Three(fold) => Standing::Three(Box::new(levels!(live, fold))),
+                Nested::Four(fold) => Standing::Four(Box::new(levels!(live, fold))),
             };
             kept.push(Kept {
                 view: plan.name.clone(),

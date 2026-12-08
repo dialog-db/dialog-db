@@ -1,11 +1,15 @@
-//! A selection or a view kept current on a branch: the driver that lays
-//! the rules the notation's queries read, subscribes to each query, polls
-//! them, and hands back the answers or the view's patches.
+//! A selection or a view kept current on a branch, or on a stack over
+//! one: the driver that lays the rules the notation's queries read,
+//! subscribes to each query, polls them, and hands back the answers or
+//! the view's patches.
 //!
 //! Nothing here evaluates a query. Each query a [`Selection`] or a
 //! [`Plan`] holds is a Dialog-DB subscription, the rows of its parts by
 //! [`Branch::subscribe`] and every read Dialog-DB folds by
-//! [`Branch::subscribe_fold`]. Their rules are laid on the branch's
+//! [`Branch::subscribe_fold`]; kept on a stack ([`Live::over`]), by
+//! [`Stack::subscription`] and [`Stack::fold_subscription`], which read
+//! the primary and every layer the stack holds, so a query that names a
+//! layer reads that layer. Their rules are laid on the primary's
 //! session overlay, where a subscription finds them and from which
 //! nothing is committed. What is put together from the rows, a call
 //! joined to the query it calls and a collection the lowering does not
@@ -39,7 +43,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use dialog_capability::{Fork, Provider};
-use dialog_common::{ConditionalSync, Holds};
+use dialog_common::{ConditionalSend, ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Entity, Selector, Value};
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -49,9 +53,11 @@ use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_effects::memory::Resolve;
 use dialog_query::error::EvaluationError;
-use dialog_query::query::{PremiseQuery, PremiseRow};
-use dialog_query::{ConceptConclusion, ConceptQuery, FoldConclusion};
-use dialog_repository::{Branch, Delta, Ephemeral, FoldSubscription, RemoteSite, Subscription};
+use dialog_query::query::{Application, PremiseQuery, PremiseRow};
+use dialog_query::{ConceptConclusion, ConceptQuery, DeductiveRule, Fold, FoldConclusion};
+use dialog_repository::{
+    Branch, Delta, Ephemeral, FoldSubscription, RemoteSite, Stack, Subscription,
+};
 use dialog_search_tree::nodes;
 
 use crate::select::Selection;
@@ -128,7 +134,12 @@ pub enum LiveError {
     Lower(#[from] crate::view::lower::LowerError),
 }
 
-/// A branch the notation's selections and views are kept on.
+/// A branch the notation's selections and views are kept on, read alone
+/// ([`Live::new`]) or through a stack over it ([`Live::over`]). Through a
+/// stack, every read and every subscription reads what the stack reads:
+/// the primary and each layer it holds, so a query naming a layer reads
+/// that layer, and a write into a layer is seen by what is kept. Read
+/// alone, the branch has no layer but its own session overlay.
 ///
 /// What a selection kept standing or a view watched needs of a rule is
 /// laid on the branch's session overlay, and taken off when the last
@@ -149,7 +160,11 @@ pub enum LiveError {
 /// takes off again the rule and the marks this lay wrote.
 #[derive(Clone)]
 pub struct Live {
+    /// The branch, the stack's primary when there is a stack.
     branch: Branch,
+    /// The stack every read and subscription goes through, when there is
+    /// one.
+    stack: Option<Stack>,
 }
 
 /// The relation a selection or a view holding a rule on the overlay is
@@ -267,12 +282,66 @@ impl Drop for Lease {
 impl Live {
     /// Keep selections and views on `branch`.
     pub fn new(branch: Branch) -> Live {
-        Live { branch }
+        Live {
+            branch,
+            stack: None,
+        }
     }
 
-    /// The branch.
+    /// Keep selections and views on `stack`: each read and each
+    /// subscription reads the primary and every layer the stack holds.
+    pub fn over(stack: Stack) -> Live {
+        Live {
+            branch: stack.primary().clone(),
+            stack: Some(stack),
+        }
+    }
+
+    /// The branch: the stack's primary, when it is kept on a stack.
     pub fn branch(&self) -> &Branch {
         &self.branch
+    }
+
+    /// The stack it is kept on, if any.
+    pub fn stack(&self) -> Option<&Stack> {
+        self.stack.as_ref()
+    }
+
+    /// A subscription of `query`, through the stack when there is one.
+    fn subscribe<Q: Application>(&self, query: Q) -> Subscription<Q> {
+        match &self.stack {
+            Some(stack) => stack.subscription(query),
+            None => self.branch.subscribe(query),
+        }
+    }
+
+    /// A standing fold of `fold`, through the stack when there is one.
+    fn subscribe_fold<G: Application, Q: Application>(
+        &self,
+        fold: Fold<G, Q>,
+    ) -> FoldSubscription<G, Q> {
+        match &self.stack {
+            Some(stack) => stack.fold_subscription(fold),
+            None => self.branch.subscribe_fold(fold),
+        }
+    }
+
+    /// The rows of `query` as the branch, or the stack, stands, each rule
+    /// of `rules` laid over this read alone.
+    async fn read<Q, E: Reader>(
+        &self,
+        query: Q,
+        rules: &[DeductiveRule],
+        env: &E,
+    ) -> Result<Rows<Q::Conclusion>, EvaluationError>
+    where
+        Q: Application + ConditionalSend,
+        Q::Conclusion: ConditionalSend,
+    {
+        match &self.stack {
+            Some(stack) => stack.read(query, rules, env).await,
+            None => self.branch.read(query, rules, env).await,
+        }
     }
 
     /// Lay `rules` on the overlay, and hold them in `lease`: a rule that
@@ -422,10 +491,7 @@ impl Live {
         }
         let mut folded = Vec::new();
         for fold in &selection.folds {
-            let read = self
-                .branch
-                .read(fold.fold.clone(), &fold.rules, env)
-                .await?;
+            let read = self.read(fold.fold.clone(), &fold.rules, env).await?;
             gather(&mut left_out, read.left_out);
             folded.push(read.rows.iter().map(|row| fold.values(row)).collect());
         }
@@ -443,7 +509,7 @@ impl Live {
         env: &E,
     ) -> Result<Rows<BTreeMap<String, Value>>, LiveError> {
         if let Some(asked) = &query.asked {
-            let read: Rows<PremiseRow> = self.branch.read(asked.query.clone(), &[], env).await?;
+            let read: Rows<PremiseRow> = self.read(asked.query.clone(), &[], env).await?;
             return Ok(Rows {
                 rows: read
                     .rows
@@ -470,7 +536,6 @@ impl Live {
         env: &E,
     ) -> Result<Rows<ConceptConclusion>, LiveError> {
         Ok(self
-            .branch
             .read(query.select.clone(), query.rule.as_slice(), env)
             .await?)
     }
@@ -531,7 +596,7 @@ impl Live {
         env: &E,
     ) -> Result<(crate::view::places::Places, Frame), LiveError> {
         let places = crate::view::places::Places::of(plan)?;
-        let mut leveled = Leveled::new(&self.branch, plan, entity)?;
+        let mut leveled = Leveled::new(self, plan, entity)?;
         let frame = leveled.poll(env).await?;
         Ok((places, frame))
     }
@@ -548,12 +613,12 @@ impl Live {
             // A query asking a formula whose code is the notation's lays
             // no rule, and is kept by a subscription of its own kind.
             asked.push(match (&query.asked, read) {
-                (Some(premises), true) => Some(self.branch.subscribe(premises.query.clone())),
+                (Some(premises), true) => Some(self.subscribe(premises.query.clone())),
                 _ => None,
             });
             feeds.push(if read && query.asked.is_none() {
                 self.lay(&mut lease, &query.rule, query.derives.as_ref())?;
-                Some(self.branch.subscribe(query.select.clone()))
+                Some(self.subscribe(query.select.clone()))
             } else {
                 None
             });
@@ -561,7 +626,7 @@ impl Live {
         let mut folds = Vec::new();
         for folded in &selection.folds {
             self.lay(&mut lease, &folded.rules, None)?;
-            folds.push(self.branch.subscribe_fold(folded.fold.clone()));
+            folds.push(self.subscribe_fold(folded.fold.clone()));
         }
         Ok(Standing {
             rows: vec![Vec::new(); feeds.len()],
@@ -623,14 +688,14 @@ impl Live {
             }
             if let Some(folded) = folds.remove(&layer) {
                 self.lay(&mut lease, &folded.folded.rules, None)?;
-                let feed = self.branch.subscribe_fold(folded.folded.fold.clone());
+                let feed = self.subscribe_fold(folded.folded.fold.clone());
                 maintainer.given(plan.counts[folded.count].place);
                 layers.push(Some(Feed::Counted(Box::new((folded, feed)))));
                 continue;
             }
             let query = plan.query(layer, entity)?;
             self.lay(&mut lease, &query.rule, query.derives.as_ref())?;
-            let feed = self.branch.subscribe(query.select.clone());
+            let feed = self.subscribe(query.select.clone());
             layers.push(Some(Feed::Rows(Box::new((query, feed)))));
         }
         Ok((layers, lease))
@@ -777,10 +842,14 @@ impl Standing {
     pub async fn poll<E: Reader>(&mut self, env: &E) -> Result<Option<Vec<Syntax>>, LiveError> {
         // A subscription's rows are kept as it reports them, and whether
         // any moved is kept until the answers are given: a poll that
-        // fails part way leaves both for the next.
+        // fails part way leaves both for the next. A subscription that
+        // evaluated again and found the rows it had reports an empty
+        // change, which moves nothing: a write into a layer the
+        // selection does not read gives no answers again.
         for (feed, rows) in self.feeds.iter_mut().zip(&mut self.rows) {
             if let Some(feed) = feed
                 && let Some(delta) = feed.poll(env).await?
+                && !delta.is_empty()
             {
                 self.moved = true;
                 applied(rows, delta);
@@ -789,13 +858,16 @@ impl Standing {
         for (feed, rows) in self.asked.iter_mut().zip(&mut self.asked_rows) {
             if let Some(feed) = feed
                 && let Some(delta) = feed.poll(env).await?
+                && !delta.is_empty()
             {
                 self.moved = true;
                 applied(rows, delta);
             }
         }
         for (fold, rows) in self.folds.iter_mut().zip(&mut self.folded) {
-            if let Some(delta) = fold.poll(env).await? {
+            if let Some(delta) = fold.poll(env).await?
+                && !delta.is_empty()
+            {
                 self.moved = true;
                 applied(rows, delta);
             }
@@ -961,7 +1033,7 @@ impl Watched {
     fn leveled(&mut self) -> Result<&mut Leveled, LiveError> {
         let leveled = match self.leveled.take() {
             Some(leveled) => leveled,
-            None => Leveled::new(&self.live.branch, &self.plan, self.entity.as_ref())?,
+            None => Leveled::new(&self.live, &self.plan, self.entity.as_ref())?,
         };
         Ok(self.leveled.insert(leveled))
     }
@@ -1133,5 +1205,17 @@ pub(crate) fn gather(into: &mut Vec<LeftOut>, more: Vec<LeftOut>) {
         if !into.contains(&left_out) {
             into.push(left_out);
         }
+    }
+}
+
+impl From<&Branch> for Live {
+    fn from(branch: &Branch) -> Live {
+        Live::new(branch.clone())
+    }
+}
+
+impl From<&Stack> for Live {
+    fn from(stack: &Stack) -> Live {
+        Live::over(stack.clone())
     }
 }
