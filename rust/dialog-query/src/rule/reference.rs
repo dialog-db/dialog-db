@@ -2111,4 +2111,73 @@ mod tests {
         assert_ne!(crossed.this(), straight.this());
         round_trips(&crossed);
     }
+
+    /// A premise written twice is the premise once: a rule is the
+    /// conjunction of its premises, and a conjunction does not change
+    /// when one of its parts is repeated. Here the repeated premise is
+    /// the one that links two head fields of one attribute, which no
+    /// other part of the rule tells apart.
+    #[dialog_common::test]
+    fn it_names_a_rule_with_a_premise_written_twice_as_the_rule_with_it_once() {
+        let field = |the: &str| serde_json::json!({ "the": the, "as": "entity:" });
+        let linked = |copies: usize| {
+            let mut when = vec![serde_json::json!({
+                "assert": { "with": { "b": field("p/b") } },
+                "where": { "this": var("this"), "b": var("this") }
+            })];
+            for _ in 0..copies {
+                when.push(serde_json::json!({
+                    "assert": { "with": { "c": field("p/c") } },
+                    "where": { "this": var("b"), "c": var("a") }
+                }));
+            }
+            compile(serde_json::json!({
+                "deduce": { "with": { "a": field("h/x"), "b": field("h/x") } },
+                "when": when
+            }))
+        };
+        let once = linked(1);
+        for copies in [2, 3] {
+            let repeated = linked(copies);
+            assert_eq!(once.this(), repeated.this(), "{copies} copies");
+            assert_eq!(once.encode(), repeated.encode(), "{copies} copies");
+        }
+        round_trips(&once);
+    }
+
+    /// A premise repeated with its concept's field named otherwise, or
+    /// with a variable it alone reads named otherwise, is the premise
+    /// once all the same: neither name is part of what it matches.
+    #[dialog_common::test]
+    fn it_names_a_rule_with_a_premise_repeated_under_other_names_as_the_rule_with_it_once() {
+        let field = |the: &str| serde_json::json!({ "the": the, "as": "entity:" });
+        let rule = |repeats: &[(&str, &str)]| {
+            let mut when = vec![serde_json::json!({
+                "assert": { "with": { "c": field("p/c"), "k": field("p/k") } },
+                "where": { "this": var("this"), "c": var("x"), "k": var("y") }
+            })];
+            for (name, other) in repeats {
+                when.push(serde_json::json!({
+                    "assert": { "with": { *name: field("p/c"), "k": field("p/k") } },
+                    "where": { "this": var("this"), *name: var("x"), "k": var(other) }
+                }));
+            }
+            compile(serde_json::json!({
+                "deduce": { "with": { "x": field("h/x") } },
+                "when": when
+            }))
+        };
+        let once = rule(&[]);
+        for repeats in [
+            &[("c", "y")][..],
+            &[("other", "y")][..],
+            &[("c", "z")][..],
+            &[("other", "z"), ("c", "w")][..],
+        ] {
+            let repeated = rule(repeats);
+            assert_eq!(once.this(), repeated.this(), "{repeats:?}");
+            assert_eq!(once.encode(), repeated.encode(), "{repeats:?}");
+        }
+        round_trips(&once);
+    }
 }

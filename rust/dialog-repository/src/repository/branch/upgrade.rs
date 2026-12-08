@@ -281,6 +281,14 @@ impl UpgradeRules<'_> {
             .filter(|(stored, rule)| rule.identity() == stored.of)
             .map(|(stored, _)| stored.of.clone())
             .collect();
+        // Every rule to install, asserted only once every withdrawal is
+        // in: an entity the upgrade empties may be the identity of a
+        // rule it moves there, and rules that conclude alike share index
+        // facts, so a withdrawal after the install would take the
+        // installed rule's indexes with it, depending on which entity
+        // the upgrade reached first. Withdrawn first, they are written
+        // back whatever the order.
+        let mut installs: Vec<Decoded> = Vec::new();
         for (stored, rule) in decoded {
             let Value::Bytes(bytes) = &stored.is else {
                 continue;
@@ -304,10 +312,7 @@ impl UpgradeRules<'_> {
                     stored.of.clone(),
                     stored.is.clone(),
                 ));
-                transaction = match &rule {
-                    Decoded::Deductive(rule) => transaction.assert(rule),
-                    Decoded::Inductive(rule) => transaction.assert(rule),
-                };
+                installs.push(rule);
                 if !upgraded.rewritten.contains(&stored.of) {
                     upgraded.rewritten.push(stored.of.clone());
                 }
@@ -357,11 +362,14 @@ impl UpgradeRules<'_> {
                     transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
                 }
             }
-            transaction = match &rule {
+            installs.push(rule);
+            upgraded.reinstalled.push((stored.of.clone(), identity));
+        }
+        for rule in &installs {
+            transaction = match rule {
                 Decoded::Deductive(rule) => transaction.assert(rule),
                 Decoded::Inductive(rule) => transaction.assert(rule),
             };
-            upgraded.reinstalled.push((stored.of.clone(), identity));
         }
         // A transient marker under a concluded concept's earlier
         // identities, moved to its current one.

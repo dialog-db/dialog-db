@@ -157,24 +157,49 @@ pub(crate) fn canonicalize(
     let unjoined = self::unjoined(premises)?;
     let read = unjoined.as_deref().unwrap_or(premises);
     // A body variable used once matches what a blank matches and binds
-    // nothing anything else reads, so it is spelled as one. Most rules
-    // have none, and keep their premises and their variables as given.
-    let named = variables(read);
-    let once = once_used(conclusion, read, reduce, &named);
-    let (blanked, kept);
-    let (premises, given, named) = if once.is_empty() {
-        (read, premises, named)
-    } else {
-        blanked = blank_premises(read, &once)?;
-        let named = variables(&blanked);
+    // nothing anything else reads, so it is spelled as one. A premise
+    // written twice is the premise once: a rule is the conjunction of
+    // its premises, and repeating one changes nothing it matches, but
+    // counted twice it occurs twice where the labelling looks and can
+    // tell apart variables nothing else does. Two premises that differ
+    // only in a variable each uses once, or in how a layer slot is
+    // spelled, are one premise once spelled so. Dropping a repeat can
+    // leave a variable used once, so the two go on until neither
+    // changes anything. Most rules have neither, and keep their
+    // premises and their variables as given.
+    let mut respelled: Option<(Vec<Premise>, Option<Vec<Premise>>)> = None;
+    let named = loop {
+        let current = respelled.as_ref().map_or(read, |(current, _)| current);
+        let named = variables(current);
+        let once = once_used(conclusion, current, reduce, &named);
+        if once.is_empty() && !repeats(current)? {
+            break named;
+        }
+        let next = distinct(blank_premises(current, &once)?)?;
+        // Past the first pass, one that drops no premise and no variable
+        // changes nothing: a variable used once that no blank stands for
+        // (one a layer is read in, say) stays as it is.
+        if respelled.is_some() && next.len() == current.len() && variables(&next) == named {
+            break named;
+        }
         let given = match unjoined {
             Some(_) => {
-                kept = blank_premises(premises, &once)?;
-                kept.as_slice()
+                let given = match &respelled {
+                    Some((_, Some(given))) => given.as_slice(),
+                    _ => premises,
+                };
+                Some(distinct(blank_premises(given, &once)?)?)
             }
-            None => blanked.as_slice(),
+            None => None,
         };
-        (blanked.as_slice(), given, named)
+        respelled = Some((next, given));
+    };
+    let (premises, given) = match &respelled {
+        Some((current, given)) => (
+            current.as_slice(),
+            given.as_deref().unwrap_or(current.as_slice()),
+        ),
+        None => (read, premises),
     };
     let fields: Vec<(String, Option<String>)> = conclusion
         .with()
@@ -453,7 +478,7 @@ fn label(rule: &Rule<'_>) -> Result<Rename, TypeError> {
 /// the way there takes a member already tried to it: the branch it would
 /// open spells, leaf for leaf, as one already visited. The swaps of
 /// alike branches, variables that swap together, are checked before the
-/// search begins (see [`alike`]), so such branches are tried once,
+/// search begins (see [`same_premise`]), so such branches are tried once,
 /// whatever order they were written in.
 ///
 /// None when the leaves spell more than [`SEARCH_BOUND`] ways: the
@@ -1150,6 +1175,77 @@ fn unnamed(premise: &Premise, holes: &Rename) -> Result<(Premise, Rename), TypeE
         _ => Premise::Assert(Proposition::Concept(query)),
     };
     Ok((premise, Rename::new()))
+}
+
+/// Whether two premises are one premise: written alike, or alike but for
+/// the names they give their concept's fields and layer slots and the
+/// descriptions they carry, none of which is part of what they match.
+///
+/// Two premises that bind other terms, or apply concepts of other
+/// attributes, are told apart without building anything, so only a
+/// premise that may be written twice is read as the identity reads it.
+fn same_premise(one: &Premise, other: &Premise) -> Result<bool, TypeError> {
+    if one == other {
+        return Ok(true);
+    }
+    let (first, second) = match (one, other) {
+        (
+            Premise::Assert(Proposition::Concept(first)),
+            Premise::Assert(Proposition::Concept(second)),
+        )
+        | (
+            Premise::Unless(Negation(Proposition::Concept(first))),
+            Premise::Unless(Negation(Proposition::Concept(second))),
+        ) => (first, second),
+        _ => return Ok(false),
+    };
+    let (fields, others) = (first.predicate.with(), second.predicate.with());
+    if fields.iter().len() != others.iter().len()
+        || !fields
+            .iter()
+            .all(|(_, field)| others.iter().any(|(_, other)| field.the() == other.the()))
+    {
+        return Ok(false);
+    }
+    let (terms, others) = (&first.terms, &second.terms);
+    if !terms.has_shapes()
+        && !others.has_shapes()
+        && (terms.iter().count() != others.iter().count()
+            || !terms
+                .iter()
+                .all(|(_, term)| others.iter().any(|(_, other)| term == other)))
+    {
+        return Ok(false);
+    }
+    let plain = Rename::new();
+    Ok(unnamed(&without_descriptions(one), &plain)?.0
+        == unnamed(&without_descriptions(other), &plain)?.0)
+}
+
+/// Whether a premise is written more than once (see [`same_premise`]).
+fn repeats(premises: &[Premise]) -> Result<bool, TypeError> {
+    for (at, premise) in premises.iter().enumerate() {
+        for earlier in &premises[..at] {
+            if same_premise(earlier, premise)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// `premises` with each written once (see [`same_premise`]), at its first place.
+fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError> {
+    let mut once: Vec<Premise> = Vec::with_capacity(premises.len());
+    'premises: for premise in premises {
+        for known in &once {
+            if same_premise(known, &premise)? {
+                continue 'premises;
+            }
+        }
+        once.push(premise);
+    }
+    Ok(once)
 }
 
 /// `premises` with the layer slots of each concept premise read as what
