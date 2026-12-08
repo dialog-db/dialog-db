@@ -779,31 +779,58 @@ impl Selection {
     }
 }
 
-/// Whether `row` holds where each of `checks` does, a comparison as the
-/// analyzer writes one, `(> ?k : "a")`, of what a call bound.
+/// Whether `row` holds where each of `checks` does: a comparison as the
+/// analyzer writes one, `(> ?k : "a")` or `(!= ?k is: "a")`, of what a
+/// call bound. Each is decided by the constraint Dialog-DB reads it as,
+/// so a check of a joined row and a premise of a rule never disagree.
 fn checked(checks: &[Syntax], row: &Row) -> Result<bool, Error> {
     use crate::expand::query::{AT_LEAST, AT_MOST, GREATER, LESS};
+    use crate::primitive::UNEQUAL;
+    use dialog_query::constraint::{AtLeast, AtMost, Equality, GreaterThan, LessThan};
     for check in checks {
+        // A side's value, `None` where the row has none (an optional
+        // member the answer leaves out), and whether it is a literal of
+        // the check. A row holds a value as it is written
+        // ([`written`]): a symbol as its name, and bytes as the list of
+        // them, which a list is too. Which of the two a list is the row
+        // does not say, and Dialog-DB decides the two otherwise, so a
+        // check of one is refused rather than decided otherwise.
         let side = |term: Option<&Syntax>| match term {
-            Some(Syntax::Variable(name)) => row.get(name).cloned(),
-            Some(constant @ Syntax::Constant(_)) => Some(constant.clone()),
-            _ => None,
+            Some(Syntax::Variable(name)) => match row.get(name) {
+                None => Ok(None),
+                Some(Syntax::Constant(value)) => Ok(Some((value.clone(), false))),
+                Some(Syntax::Reference(symbol)) => symbol
+                    .parse()
+                    .map(|symbol| Some((Value::Symbol(symbol), false)))
+                    .map_err(|_| malformed(check)),
+                Some(other) => Err(Error::Refused(format!(
+                    "{check} compares ?{name}, which a query this one reads answers with \
+                     {other}, which is no scalar: a comparison of what a query it reads \
+                     answers is decided of scalars only, as the answer does not say whether a \
+                     list is bytes"
+                ))),
+            },
+            Some(Syntax::Constant(value)) => Ok(Some((value.clone(), true))),
+            _ => Err(malformed(check)),
         };
         let operand = check.operand();
-        let (Some(Syntax::Constant(of)), Some(Syntax::Constant(with))) = (
-            side(operand.and_then(|operand| operand.items.first())),
-            side(operand.and_then(|operand| operand.terms.get(""))),
-        ) else {
-            return Err(Error::Refused(format!(
-                "{check} compares what the row it checks has no value for"
-            )));
+        let with = match check.applies() {
+            Some(UNEQUAL) => "is",
+            _ => "",
         };
-        let holds = match (check.applies(), ordering(&of, &with)) {
-            (_, None) => false,
-            (Some(LESS), Some(order)) => order.is_lt(),
-            (Some(AT_MOST), Some(order)) => order.is_le(),
-            (Some(GREATER), Some(order)) => order.is_gt(),
-            (Some(AT_LEAST), Some(order)) => order.is_ge(),
+        let of = side(operand.and_then(|operand| operand.items.first()))?;
+        let with = side(operand.and_then(|operand| operand.terms.get(with)))?;
+        // As Dialog-DB reads a row: a side with no value orders against
+        // nothing, and is unequal to a side with one.
+        let holds = match (check.applies(), of, with) {
+            (Some(UNEQUAL), Some((of, _)), Some((with, _))) => !Equality::holds(&of, &with),
+            (Some(UNEQUAL), of, with) => of.is_some() != with.is_some(),
+            (Some(LESS | AT_MOST | GREATER | AT_LEAST), None, _)
+            | (Some(LESS | AT_MOST | GREATER | AT_LEAST), _, None) => false,
+            (Some(LESS), Some((of, a)), Some((with, b))) => LessThan::holds(&of, a, &with, b),
+            (Some(AT_MOST), Some((of, a)), Some((with, b))) => AtMost::holds(&of, a, &with, b),
+            (Some(GREATER), Some((of, a)), Some((with, b))) => GreaterThan::holds(&of, a, &with, b),
+            (Some(AT_LEAST), Some((of, a)), Some((with, b))) => AtLeast::holds(&of, a, &with, b),
             _ => return Err(malformed(check)),
         };
         if !holds {
@@ -811,32 +838,6 @@ fn checked(checks: &[Syntax], row: &Row) -> Result<bool, Error> {
         }
     }
     Ok(true)
-}
-
-/// How `of` orders against `with` as Dialog-DB's comparisons order them
-/// (`rust/dialog-query/src/constraint/compare.rs`): two numbers by value,
-/// whatever types they were read as; two values of one comparable type,
-/// text, a symbol, an entity or bytes, by their order-preserving
-/// encoding, the order the value index sorts by. A NaN, and any other
-/// pair, orders not at all, and no comparison of it holds.
-fn ordering(of: &Value, with: &Value) -> Option<Ordering> {
-    let nan = |value: &Value| matches!(value, Value::Float(float) if float.is_nan());
-    if nan(of) || nan(with) {
-        return None;
-    }
-    if let Some(order) = of.cmp_number(with) {
-        return Some(order);
-    }
-    let comparable = matches!(
-        (of, with),
-        (Value::String(_), Value::String(_))
-            | (Value::Symbol(_), Value::Symbol(_))
-            | (Value::Entity(_), Value::Entity(_))
-            | (Value::Bytes(_), Value::Bytes(_))
-    );
-    comparable.then(|| {
-        dialog_corpus::encode_value_owned(of).cmp(&dialog_corpus::encode_value_owned(with))
-    })
 }
 
 /// What tells rows apart, and groups them: how each value is written.

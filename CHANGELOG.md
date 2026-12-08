@@ -793,10 +793,14 @@ What this changes for you:
   answers as before.
 - A view of several definitions that an ask leaves open is refused as
   `Error::Several` where it was `Error::Ambiguous`.
-- A comparison of what a call binds, `(?k > "a")` beside `(?c
-  :chat/entry {:key ?k})`, is checked of each row the call joins, as
-  Dialog-DB orders the two values; Dialog-DB refused it when asked, its
-  premises binding nothing it compares.
+- A comparison of what a call binds, `(?k > "a")` or `(?k != "a")`
+  beside `(?c :chat/entry {:key ?k})`, is checked of each row the call
+  joins by Dialog-DB's own constraint (`LessThan::holds`,
+  `Equality::holds` and the rest, new in `dialog-query`); Dialog-DB
+  refused it when asked, its premises binding nothing it compares. A
+  check of an answer that is no scalar, bytes or a list, is refused when
+  asked, and a formula computed from what only a call binds is refused
+  when the query is defined, each saying which and why.
 - New: `Signature::constants` (each head constant by its parameter name,
   the entity's under `syntax::OF`), `Signature::fits(call)`,
   `definition::signed(form)`, which gives a definition closed over its

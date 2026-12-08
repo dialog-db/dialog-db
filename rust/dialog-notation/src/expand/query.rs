@@ -35,6 +35,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
+use crate::primitive::UNEQUAL;
 use crate::select::{
     COLLECT, COUNT, DISTINCT, PART, ROW, ROW_FIELD, SELECTED, collected, unknown_function,
 };
@@ -1065,7 +1066,7 @@ impl Expander {
         };
         let head = head.clone();
         let mut body = self.body(name, conditions)?;
-        let checks = checked_by_calls(&mut body);
+        let checks = checked_by_calls(&mut body)?;
         if self.asking {
             collected_inputs(&head, &body)?;
         }
@@ -1475,29 +1476,68 @@ fn about(conditions: &[Syntax]) -> Option<Syntax> {
 }
 
 /// The comparisons among `body`'s required conditions that compare what
-/// a call binds, `(> ?k : "a")` where `?k` is a member of a query's
-/// answer, taken out of them, each kept for the first call of `body`'s
-/// after which what it compares is bound: one list for each call. A
-/// comparison binds nothing, and the required conditions are one rule of
-/// Dialog-DB's, read before any call is answered, so beside them it
-/// would ask Dialog-DB to report a variable no premise of that rule
-/// binds. It is checked of each row the call joins instead
-/// ([`crate::select`]). A comparison of what the required reads bind
-/// stays among them, where Dialog-DB reads it, and one of what nothing
-/// binds stays there too, refused as it is.
-fn checked_by_calls(body: &mut Body) -> Vec<Vec<Syntax>> {
+/// a call binds, `(> ?k : "a")` or `(!= ?k is: "a")` where `?k` is a
+/// member of a query's answer, taken out of them, each kept for the
+/// first call of `body`'s after which what it compares is bound: one list
+/// for each call. A comparison binds nothing, and the required conditions
+/// are one rule of Dialog-DB's, read before any call is answered, so
+/// beside them it would ask Dialog-DB to report a variable no premise of
+/// that rule binds. It is checked of each row the call joins instead, by
+/// the constraint Dialog-DB reads it as ([`crate::select`]). A comparison
+/// of what the required reads bind stays among them, where Dialog-DB
+/// reads it, and one of what nothing binds stays there too, refused as it
+/// is. An equality needs no moving: the analysis puts one variable for
+/// the two it equates, and a constant it equates one with is what the
+/// call is asked for.
+///
+/// A formula computed from what only a call binds is refused: it is read
+/// with the required conditions, before the call is answered, and a
+/// formula is not computed of the rows a call joins.
+fn checked_by_calls(body: &mut Body) -> Result<Vec<Vec<Syntax>>, Error> {
     let mut checks = vec![Vec::new(); body.calls.len()];
     let compares = |condition: &Syntax| {
         matches!(
             condition.applies(),
-            Some(LESS | AT_MOST | GREATER | AT_LEAST)
+            Some(LESS | AT_MOST | GREATER | AT_LEAST | UNEQUAL)
         )
     };
-    let read = variables(
-        body.required
-            .iter()
-            .filter(|condition| !compares(condition) && condition.applies() != Some("unless")),
-    );
+    let formula = |condition: &Syntax| condition.is_formula() && condition.applies().is_none();
+    // What the required conditions bind before any call: what their reads
+    // bind, and what each formula computes, `is: ?x`.
+    let read = variables(body.required.iter().filter_map(|condition| {
+        match (formula(condition), condition.operand()) {
+            (true, Some(operand)) => operand.terms.get("is"),
+            (true, None) => None,
+            (false, _) => {
+                (!compares(condition) && condition.applies() != Some("unless")).then_some(condition)
+            }
+        }
+    }));
+    let called = variables(&body.calls);
+    for condition in body.required.iter().filter(|condition| formula(condition)) {
+        let inputs = condition.operand().map(|operand| {
+            variables(
+                operand.items.iter().chain(
+                    operand
+                        .terms
+                        .iter()
+                        .filter(|(name, _)| *name != "is")
+                        .map(|(_, term)| term),
+                ),
+            )
+        });
+        if let Some(input) = inputs
+            .unwrap_or_default()
+            .into_iter()
+            .find(|name| !read.contains(name) && called.contains(name))
+        {
+            return Err(Error::Refused(format!(
+                "{condition} computes from ?{input}, which only a query this one reads binds: a \
+                 formula is computed with the reads of the query, before the queries it reads \
+                 are answered, so a formula of what one of them answers is not computed yet"
+            )));
+        }
+    }
     let mut kept = Vec::new();
     for condition in std::mem::take(&mut body.required) {
         let compared = variables([&condition]);
@@ -1518,7 +1558,7 @@ fn checked_by_calls(body: &mut Body) -> Vec<Vec<Syntax>> {
         }
     }
     body.required = kept;
-    checks
+    Ok(checks)
 }
 
 /// The comparisons Dialog-DB reads, as the analyzer writes them: `(> ?k

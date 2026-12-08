@@ -1102,3 +1102,92 @@ async fn it_checks_each_comparison_of_what_a_query_it_reads_binds() -> Result<()
     assert!(late.iter().all(|row| row.contains(":time 10")), "{late:?}");
     Ok(())
 }
+
+/// An inequality of what a query it reads binds, `(?k != "b")` where
+/// `?k` is a member of `:chat/entry`'s answer, is checked of each row the
+/// call joins, as Dialog-DB decides `!=`. An equality is not moved, and
+/// needs no moving: the analysis joins the call on the value or the
+/// variable it equates. A formula computed from what only the call binds
+/// is refused when the query is defined, saying which formula and why.
+#[dialog_common::test]
+async fn it_checks_an_inequality_of_what_a_query_it_reads_binds() -> Result<()> {
+    let mut notebook = chat().await?;
+    notebook.submit(PEOPLE).await?;
+    notebook
+        .submit(&format!(
+            "{}
+             {}
+             {}
+             (:chat/open {{:page page:1 :channel channel:general}})
+             (query (?c :chat/entry {{:key ?k :text ?x}})
+               (?c :channel/log {{?k ?m}})
+               (?m :message/text ?x))",
+            post("hello", "1", "person:ada", "b"),
+            post("bye", "2", "person:bob", "c"),
+            post("d", "3", "person:bob", "d")
+        ))
+        .await?;
+    let keys = |answered: Vec<String>| -> Vec<String> {
+        answered
+            .iter()
+            .filter_map(|row| {
+                let (_, key) = row.split_once(":key \"")?;
+                Some(key.split('"').next()?.to_string())
+            })
+            .collect()
+    };
+    for (at, (premises, expected)) in [
+        (
+            r#"(?c :chat/entry {:key ?k}) (?k != "b")"#,
+            vec!["a", "c", "d"],
+        ),
+        (
+            r#"(?c :chat/entry {:key ?k}) ("b" != ?k)"#,
+            vec!["a", "c", "d"],
+        ),
+        (
+            "(?c :chat/entry {:key ?k :text ?x}) (?k != ?x)",
+            vec!["a", "b", "c"],
+        ),
+        (r#"(?c :chat/entry {:key ?k}) (?k = "b")"#, vec!["b"]),
+        ("(?c :chat/entry {:key ?k :text ?x}) (?k = ?x)", vec!["d"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, said) = notebook
+            .submit(&format!(
+                "(query (?c :chat/unequal-{at} {{:key ?k}}) {premises})"
+            ))
+            .await?;
+        assert!(said.is_empty(), "{premises}: {said:?}");
+        assert_eq!(
+            keys(
+                rows(
+                    &mut notebook,
+                    &format!("(select (?s :chat/unequal-{at} ?r))")
+                )
+                .await?
+            ),
+            expected,
+            "{premises}"
+        );
+    }
+    let computed = notebook
+        .submitted(
+            "(query (?c :chat/next {:key ?more})
+               (?c :chat/entry {:key ?k})
+               ({:of ?k :with 1} math/sum ?more))",
+        )
+        .await;
+    assert!(
+        computed.as_ref().is_err_and(|error| matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::Refused(message))
+                if message.contains("math/sum")
+                    && message.contains("computes from ?k, which only a query this one reads binds")
+        )),
+        "{computed:?}"
+    );
+    Ok(())
+}
