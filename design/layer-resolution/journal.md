@@ -56,7 +56,7 @@
 
 **Decided.**
 
-- Session layers are realized on write; a durable layer moved elsewhere is
+- A layer nothing declares is a channel (first decided as in-memory, see below); a durable layer moved elsewhere is
   observed, by recording its pointer facts in the cover. Both being built,
   as a pull request to main. Rests on the open cost hypothesis in the
   ledger.
@@ -71,5 +71,12 @@
   can also be added to a session without persisting it, which is where a
   layer realized on demand is declared. Whether a composite's membership
   follows the same two places was not answered.
+
+- Changed later the same day (Irakli): a layer nothing declares is a
+  channel, not an in-memory layer, so reads and writes there cost almost
+  nothing. Consequence to confirm: a row written to an undeclared layer
+  is seen by rules in that dispatch and is not readable afterwards. A
+  layer declared only in the session, never persisted, is still a real
+  in-memory layer.
 
 **Backtracked.** None; the topic was opened today from a review finding.

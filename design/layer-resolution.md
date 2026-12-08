@@ -53,6 +53,5 @@ Not decided. The direction the maintainer and the agent lean to, to be
 tested by the matrix and one measurement: every read names its source; the
 default source of a read is a **composite** whose membership and order are
 facts; a write with no layer lands in the **active** layer, which is a
-fact too; a layer nothing declares is an in-memory layer realized on first
-write; and a fact that decided what an evaluation read is recorded in that
+fact too; a layer nothing declares is a channel, created on first use; and a fact that decided what an evaluation read is recorded in that
 evaluation's demand cover.

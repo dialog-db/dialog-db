@@ -8,8 +8,9 @@
   layers.
 - **durable layer:** a layer declared to be a persistent tree, whose
   pointer (the revision it stands at) is a pair of facts in the primary.
-- **realized:** of a layer nothing declares, brought into being as an
-  in-memory layer by the first write that names it.
+- **channel:** a layer whose rows live for one tick inside a dispatch:
+  rules in that dispatch read them, nothing reads them afterwards. A
+  layer nothing declares is one, created on first use.
 - **active layer:** the layer a write that names none lands in. Today the
   `dialog.session/layer` row of `session:`, called the selection in the
   code.
