@@ -1766,6 +1766,7 @@ dependencies = [
  "dialog-query",
  "dialog-remote-s3",
  "dialog-repository",
+ "dialog-search-tree",
  "dialog-storage",
  "futures-util",
  "serde",
