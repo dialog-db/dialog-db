@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### A selection, a view and a document's answers read through a stack, its layers included
+
+[#1000](https://github.com/dialog-db/dialog-db/pull/1000)
+
+The notation's live driver (`Live`) and `answer` read only the bare branch.
+A document that wrote into a stack's layer could not read that layer back
+with a `select`, and a selection or view kept live never saw it.
+`Live::over(stack)` now keeps selections and views through the stack's
+subscriptions and reads, and `answer` takes a stack as well as a branch.
+
+What this changes for you:
+
+- `dialog_notation::answer(&stack, …)` answers through the stack. A
+  `select` that names a layer the stack holds reads that layer. Passing
+  `&branch` works as before.
+- `Live::over(stack)` keeps selections and views on a stack. A write
+  into a layer they read is delivered, and a write into another layer
+  is not. `Live::new(branch)` is unchanged.
+- `view::leveled::Leveled::new` takes a `&Live` instead of a `&Branch`.
+- `Standing::poll` gives `None`, not the same answers again, when the
+  only change since the last poll was a re-evaluation that found the
+  rows it had.
+
+Why: through the bare branch, a select or view naming a layer the
+document had declared and written into answered nothing, and said
+nothing about why.
+
 ### A deduced field of no declared type that may be missing is read back where it is absent
 
 [#993](https://github.com/dialog-db/dialog-db/pull/993)
