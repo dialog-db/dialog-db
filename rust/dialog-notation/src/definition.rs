@@ -44,7 +44,7 @@ use std::str::FromStr;
 
 use base58::ToBase58;
 use dialog_corpus::Entity;
-use dialog_query::rule::canonical::{Atom, labelling};
+use dialog_query::rule::canonical::{Atom, SEARCH_BOUND, labelling};
 
 use crate::Error;
 use crate::data;
@@ -457,7 +457,15 @@ fn canonical_parts(frame: &Syntax, set: &[Syntax]) -> Result<(Syntax, Vec<Syntax
             .map(|(index, local)| (local.clone(), format!("{CANONICAL}{index}")))
             .collect())
     };
-    let names = labelling(&locals, &atoms, name, spell)?;
+    // The engine gives no labelling where its search would visit more
+    // than its bound of spellings: the best one visited would depend on
+    // the names the author gave, and no canonical form is.
+    let names = labelling(&locals, &atoms, name, spell)?.ok_or_else(|| {
+        Error::Unsupported(format!(
+            "{frame} has variables so alike that naming them canonically would try more than \
+             {SEARCH_BOUND} spellings, so it has no canonical form: tell its variables apart"
+        ))
+    })?;
     let labels = positions(head, &names)?;
     let mut keyed = set
         .iter()
