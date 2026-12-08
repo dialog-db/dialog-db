@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A value prefix holding a zero byte finds the strings beginning with it
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR). A selector or query
+[#999](https://github.com/dialog-db/dialog-db/pull/999). A selector or query
 constraining a string value by a prefix that holds a zero byte, such as
 `A\0`, now returns the strings beginning with it. It used to return none
 of them, and to return a string the prefix extends: over `A`, `A\0` and
