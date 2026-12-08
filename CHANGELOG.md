@@ -14,6 +14,36 @@ says how to cut a release.
 
 ## Unreleased
 
+### A dispatch that rewrites a durable layer's pointer leaves the stack reading the layer where it points
+
+[#PR_NUMBER](https://github.com/dialog-db/dialog-db/pull/PR_NUMBER).
+
+A durable layer, `memory:<name>`, stands where the primary's pointer facts
+of it name. A dispatch through a stack that wrote those facts without
+writing into the layer, as a sync's merge does, left the stack holding the
+layer at its old revision while it recorded that it had read the new head:
+reads and subscriptions through the stack went on seeing the old layer,
+and the stack's next dispatch built on it, until something forced a fresh
+read. A dispatch now reads back, from the tree it commits, where the
+pointers it wrote leave each layer, and the stack holds the layer there.
+
+What this changes for you:
+
+- A read or a subscription through the stack after such a dispatch sees
+  the layer where the primary now points it, and the stack's next write
+  into the layer builds on that revision.
+- `Stack::sync` no longer re-reads every durable layer after its merge
+  dispatch: the dispatch reads back the layers it repointed.
+- `dialog_corpus::Changes::writes_cell` tells whether a batch writes a
+  given cell bound for the primary.
+- Nothing in what a replica stores or syncs.
+
+Why: the stack's record of the head it read the layers at was moved
+forward for every layer, but the layers' revisions only for those the
+dispatch wrote into, so the stack had no way to see it was stale. A
+dispatch that writes no pointer fact pays one lookup of two cells per
+durable layer and reads nothing; polls pay nothing.
+
 ### A commit's writes on one force-split run of the tree re-shape it once
 
 [#986](https://github.com/dialog-db/dialog-db/pull/986).

@@ -28,7 +28,7 @@ use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
     Observed, Pointer, Recorded, control_layer, follows_selection, memory_layer, selected,
-    session_layer, take_dispatched,
+    session_layer, take_dispatched, writes_pointer,
 };
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
@@ -140,11 +140,12 @@ pub struct TransactionBatch {
     /// [`record_revisions`]). `None` for a chain committed on the branch
     /// alone.
     revisions: Option<Recording>,
-    /// The trees this chain minted for the stack's durable layers, by
-    /// layer: the revision each layer's writes left it at, which the
-    /// chain's primary commit points at. Nothing publishes them: the
-    /// primary's publish is the layers' too.
-    durables: Vec<(Entity, Revision)>,
+    /// Where this chain left the stack's durable layers it moved, by
+    /// layer: the revision each layer's writes left it at, or the one a
+    /// pointer the chain wrote itself names (`None`: pointed nowhere),
+    /// which the chain's primary commit points at. Nothing publishes
+    /// them: the primary's publish is the layers' too.
+    durables: Vec<(Entity, Option<Revision>)>,
     /// The stack's durable layers and where the chain read them from:
     /// once the publish has won, the layers stand where the chain left
     /// them. `None` for a chain committed on the branch alone.
@@ -412,7 +413,7 @@ impl BatchPublish {
             if let Some((state, mut pinned)) = pinned {
                 for (layer, revision) in durables {
                     if let Some(at) = state.layers().iter().position(|held| *held == layer) {
-                        pinned.revisions[at] = Some(revision);
+                        pinned.revisions[at] = revision;
                     }
                 }
                 pinned.at = Some(tip.tree.clone());
@@ -1185,7 +1186,7 @@ async fn mint_link<Env>(
     canonicalize: bool,
     amend: Option<Amended>,
     stack: Option<StackContext>,
-    staged: Vec<(Entity, Revision)>,
+    staged: Vec<(Entity, Option<Revision>)>,
     env: &Env,
 ) -> Result<Link, CommitError>
 where
@@ -1353,7 +1354,16 @@ where
             ticks.push(derived);
         }
     }
-    let durables = match &stack {
+    // A link may write a durable layer's pointer itself rather than by a
+    // write into the layer, as a sync's merge does: the layer then stands
+    // where the tree the link mints points it, read back below. A link
+    // that writes none pays a probe of two cells per durable layer.
+    let repointed: Vec<&DurableLayer> = stack
+        .iter()
+        .flat_map(|stack| stack.durables.iter())
+        .filter(|durable| writes_pointer(&changes, &durable.layer))
+        .collect();
+    let mut durables = match &stack {
         Some(stack) => {
             Box::pin(mint_durables(
                 &stack.durables,
@@ -1386,6 +1396,11 @@ where
     .perform(env, line)
     .await?;
     if let Outcome::Minted(minted) = &outcome {
+        for durable in repointed {
+            let revision = Box::pin(durable.pointed_by(&minted.revision.tree, env)).await?;
+            durables.retain(|(layer, _)| *layer != durable.layer);
+            durables.push((durable.layer.clone(), revision));
+        }
         if !touches {
             carry_footprint(&rule_cache, previous.as_ref(), &minted.revision);
         }
@@ -1407,7 +1422,7 @@ type Link = (
     Outcome,
     Changes,
     Vec<Vec<(Entity, Changes)>>,
-    Vec<(Entity, Revision)>,
+    Vec<(Entity, Option<Revision>)>,
     Changes,
     u32,
 );
@@ -1425,10 +1440,10 @@ async fn mint_durables<Env>(
     durables: &[DurableLayer],
     ticks: &mut Vec<Vec<(Entity, Changes)>>,
     changes: &mut Changes,
-    mut staged: Vec<(Entity, Revision)>,
+    mut staged: Vec<(Entity, Option<Revision>)>,
     operator: &Capability<Operator>,
     env: &Env,
-) -> Result<Vec<(Entity, Revision)>, CommitError>
+) -> Result<Vec<(Entity, Option<Revision>)>, CommitError>
 where
     Env: Provider<BlobSize>
         + Provider<BlobImport>
@@ -1470,7 +1485,7 @@ where
         };
         let at = staged.iter().position(|(held, _)| *held == layer);
         let base = match at {
-            Some(at) => Some(staged.remove(at).1),
+            Some(at) => staged.remove(at).1,
             None => durable.revision.clone(),
         };
         let view = durable.view_at(base.as_ref());
@@ -1496,7 +1511,7 @@ where
                 None => continue,
             },
         };
-        staged.push((layer, revision));
+        staged.push((layer, Some(revision)));
     }
     Ok(staged)
 }
