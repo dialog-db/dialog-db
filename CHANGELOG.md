@@ -75,13 +75,29 @@ What this changes for you:
 - A rule whose search leaves spell more than 1024 ways is refused as it
   compiles with `TypeError::Unlabellable`. The search finds every one of
   those spellings whichever leaves its symmetries let it skip, so a
-  rule is refused for every way of writing it or for none; the smallest
-  rule known to be refused is a Steiner triple system on 15 points, 35
-  premises of three fields alike. A search is also cut off past 65536
-  leaves, a guard no measured rule comes near. Before, such a rule was
-  given the smallest of the spellings tried, which the names it was
-  written with could decide. `rule::canonical::labelling` returns
-  `Ok(None)` for such atoms, and `Ok(Some(names))` otherwise.
+  rule is refused for every way of writing it or for none. What counts
+  is not a rule's size but how many ways its parts that refinement
+  cannot tell apart can be spelled, multiplied over its alike parts: a
+  part whose variables only fixing one of them tells apart, and that no
+  permutation but the identity keeps, spells once per choice of that
+  variable, and alike parts multiply. Four rings of six variables, each
+  joined by a successor attribute and a permuting one (24 variables, 49
+  premises), spell `6^4 = 1296` ways and are refused; three rings
+  compile. So is a Steiner triple system on 15 points (35 premises of
+  three fields alike). A search is also cut off past 65536 leaves, a
+  guard no measured rule comes near. Before, such a rule was given the
+  smallest of the spellings tried, which the names it was written with
+  could decide. `rule::canonical::labelling` returns `Ok(None)` for such
+  atoms, and `Ok(Some(names))` otherwise.
+- A premise written more than once is the premise once: a rule with a
+  premise repeated, or with two premises that differ only in variables
+  each uses once, in the names they give their concept's fields or
+  layer slots, or in their descriptions, has the identity and the stored
+  body of the rule with it once. So `p(x, ?y1), p(x, ?y2)`, with `y1` and
+  `y2` read nowhere else, is the rule `p(x, _)`, where before it was
+  stored with that premise twice. Before, a repeated premise that linked
+  two head fields of one attribute could change the rule's identity, and
+  a repeat written with its fields named otherwise was a different rule.
 - A head field writing into a variable layer (`in: ?at`) writes into
   the layer its body binds `at` to. Before, the body's `at` was renamed
   or dropped when the rule compiled, so the head wrote into the primary
@@ -97,7 +113,9 @@ What this changes for you:
 - An attribute's and a concept's identities do not change.
 - `Branch::upgrade_rules` reinstalls each body stored under an entity
   that is not its identity under its own, and no longer drops a second
-  body stored under the same entity.
+  body stored under the same entity. It withdraws every rule fact it
+  moves before it installs anything, so a rule moved onto an entity the
+  upgrade empties keeps its indexes whichever entity it reaches first.
 
 Why: two rules that fire on different facts must not share the entity
 their body is stored under, or one replaces the other and neither fires.
@@ -112,33 +130,44 @@ their body is stored under, or one replaces the other and neither fires.
   each moved; where one of them is the rule reading in any layer, which
   belongs there, it keeps its body and indexes, and every body of a rule
   that moves is withdrawn from it in the one run, however many there
-  are. No format changes. A rule reading or writing a constant layer is
+  are. A rule moved onto an entity whose bodies all move away is
+  installed there with every index, whichever the upgrade reaches
+  first. No format changes. A rule reading or writing a constant layer is
   stored in the bytes the earlier release wrote; one naming a variable
   layer is stored in its new canonical spelling, its slots renamed.
 - A rule naming no layer whose premise reads two fields of one
   attribute, or whose labelling the earlier release cut off, may be
   under an entity that is not its identity now: it is inert in the same
   way until `Branch::upgrade_rules` moves it, in its new canonical body.
-  Run `Branch::upgrade_rules` after upgrading whether or not your rules
-  name a layer. Other rules naming no layer are left as they are; tests
-  pin the entities and body bytes of rules naming no layer, or only
+  So may a rule with a premise written more than once, including two
+  premises that differ only in variables each uses once. Run
+  `Branch::upgrade_rules` after upgrading whether or not your rules name
+  a layer. Other rules naming no layer are left as they are; tests pin
+  the entities and body bytes of rules naming no layer, or only
   constant ones.
 - A stored rule whose head writes into a variable layer its body binds
   nowhere no longer compiles: `Branch::upgrade_rules` lists it under
   `undecodable` and leaves it in place, where it stays inert. So does a
   stored rule too symmetric to name within the labelling's bound
-  (`TypeError::Unlabellable`), whose stored entity the earlier release
-  could have computed differently from another spelling of it.
-- An earlier release reads what this one writes, but finds a layered
-  rule under an entity it does not compute, so the rule is inert there.
+  (`TypeError::Unlabellable`), such as one of four or more alike parts
+  each spelled six ways, which the earlier release compiled by cutting
+  its search off and whose stored entity it could have computed
+  differently from another spelling of it.
+- An earlier release reads what this one writes, but finds a rule that
+  moved under an entity it does not compute, so the rule is inert there:
+  a rule naming a layer, and a rule naming none that moved (a premise
+  reading two fields of one attribute, a labelling the earlier release
+  cut off, a premise written more than once).
 - A replica on the earlier release must not run `Branch::upgrade_rules`
-  once a replica on this release has written rules that name a layer.
-  The earlier release decodes those bodies, finds them under an entity
-  that is not the identity it computes, and moves each back under that
-  identity, the entity of the rule reading in any layer: two rules that
-  differ only in their layer are again two bodies under one entity, and
-  neither fires. Sync carries that state to replicas on this release,
-  where `Branch::upgrade_rules` has to run again to separate them.
+  once a replica on this release has written a rule that moved, whether
+  it names a layer or not. The earlier release decodes those bodies,
+  finds them under an entity that is not the identity it computes, and
+  moves each back under that identity: for a rule naming a layer, the
+  entity of the rule reading in any layer, so two rules that differ
+  only in their layer are again two bodies under one entity and neither
+  fires; for a rule naming none, the entity it gave the rule, where this
+  release does not look. Sync carries that state to replicas on this
+  release, where `Branch::upgrade_rules` has to run again.
 
 ### A leaf holding a key that does not parse is stored with its keys whole
 
