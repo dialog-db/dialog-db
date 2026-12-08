@@ -56,8 +56,8 @@ impl Prepared for Rows {
             for index in 0..self.size {
                 let this = entity("stuff", index);
                 let facts = [
-                    fact(&this, "stuff/name", text(format!("name-{index}"))),
-                    fact(&this, "stuff/role", text(format!("role-{}", index % 8))),
+                    fact(&this, "stuff/name", text(super::salted("name", index))),
+                    fact(&this, "stuff/role", text(super::salted("role", index % 8))),
                 ];
                 self.env
                     .commit(assert_all(facts, Cardinality::Many))
@@ -94,7 +94,7 @@ impl Prepared for HotKey {
             for index in 0..self.size {
                 let this = entity("stuff", index);
                 let facts = [
-                    fact(&this, "stuff/name", text(format!("name-{index}"))),
+                    fact(&this, "stuff/name", text(super::salted("name", index))),
                     fact(&marker, "marker/context", text("current")),
                 ];
                 self.env
@@ -129,7 +129,7 @@ impl Prepared for Succeed {
                 fact(
                     &entity("stuff", index),
                     "stuff/name",
-                    text(format!("renamed-{index}")),
+                    text(super::salted("renamed", index)),
                 )
             });
             self.env.commit(assert_all(facts, Cardinality::One)).await?;

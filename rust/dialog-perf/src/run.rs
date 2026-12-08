@@ -45,6 +45,15 @@ pub fn run(scenario: &str, size: Option<usize>) -> Result<Report> {
 
     let after = counters.snapshot(prepared.env());
     eprintln!("{scenario} (size {size}): measured phase {elapsed:?}");
+    // How much of the tree the measured phase left sits in force-split
+    // runs, to stderr (see `crate::scenario::runs`). After the last
+    // snapshot, so the report is the same with or without it.
+    if std::env::var_os("DIALOG_PERF_RUNS").is_some() {
+        runtime.block_on(crate::scenario::runs::census(prepared.env()))?;
+        for (name, count) in since(&after, &counters.snapshot(prepared.env())) {
+            eprintln!("{name} {count}");
+        }
+    }
     Ok(Report {
         scenario: scenario.to_string(),
         size,

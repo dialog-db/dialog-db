@@ -13110,3 +13110,6 @@ mod stitch_frame_tests;
 
 #[cfg(test)]
 mod stitch_buffer_tests;
+
+#[cfg(test)]
+mod forced_run_cost;

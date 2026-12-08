@@ -20,6 +20,7 @@ mod pull;
 mod read;
 mod replica;
 mod rule;
+pub(crate) mod runs;
 mod subscribe;
 mod transaction;
 mod window;
@@ -401,13 +402,23 @@ fn stuff_name() -> ConceptDescriptor {
     }}))
 }
 
+/// Text the stuff scenarios write, with `DIALOG_PERF_SALT` (empty when
+/// unset) after its stem: `stem<salt>-<rest>`. The same layout under other
+/// key bytes, and so other cut coins, for a sitting that asks whether a
+/// cost belongs to where the coins happen to fall
+/// (`research/forced-run-widening`). Unset, every text is what it was.
+pub(crate) fn salted(stem: &str, rest: impl std::fmt::Display) -> String {
+    let salt = std::env::var("DIALOG_PERF_SALT").unwrap_or_default();
+    format!("{stem}{salt}-{rest}")
+}
+
 /// Commit `count` stuff entities, their two facts under `policy`.
 async fn seed_stuff(env: &Env, count: usize, policy: Cardinality) -> Result<()> {
     let facts = (0..count).flat_map(|index| {
         let this = entity("stuff", index);
         [
-            fact(&this, "stuff/name", text(format!("name-{index}"))),
-            fact(&this, "stuff/role", text(format!("role-{}", index % 8))),
+            fact(&this, "stuff/name", text(salted("name", index))),
+            fact(&this, "stuff/role", text(salted("role", index % 8))),
         ]
     });
     env.commit(assert_all(facts, policy)).await
