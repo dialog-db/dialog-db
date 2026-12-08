@@ -259,7 +259,7 @@ impl<'a> KeysQuery<'a> {
         // Pinned once, as a select pins its lines.
         let views = layer.pin();
         let overlay = layer.overlay_at(&views, &operator);
-        let composite = layer.composite(views);
+        let composite = layer.resolve(views, crate::erased(env)).await?;
         let query_env = QueryEnv::over(composite, overlay, env);
         let Some(selector) = request.selector() else {
             return Ok(CollectionKeys::none());

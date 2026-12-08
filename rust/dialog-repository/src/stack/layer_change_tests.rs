@@ -534,30 +534,12 @@ type Foreign = (
     Spelled,
 );
 
-/// What [`observe_foreign_move`] sees today once `doc:1` is titled
-/// "other" in the layer, a known fault: the stack holds the layer where
-/// it last read it until it dispatches, so the poll the embedder
-/// schedules delivers nothing and a direct read misses the row; the
-/// stack's next dispatch re-reads the pointer, after which a direct
-/// read finds the row, but that dispatch schedules no poll, so only one
-/// more poll the embedder schedules delivers it.
-fn foreign_current() -> Foreign {
-    let other = vec![row(&entity("doc:1"), "other")];
-    (
-        false,
-        Vec::new(),
-        Vec::new(),
-        false,
-        Vec::new(),
-        other.clone(),
-        asserting(&other),
-    )
-}
-
-/// What [`observe_foreign_move`] should see once `doc:1` is titled
-/// "other" in the layer: nothing schedules (a move outside the stack is
-/// the embedder's to schedule), and the first poll the embedder
-/// schedules delivers it.
+/// What [`observe_foreign_move`] sees once `doc:1` is titled "other" in
+/// the layer: nothing schedules (a move outside the stack is the
+/// embedder's to schedule), the first poll the embedder schedules
+/// delivers it, its pointer fact being in the subscription's demand
+/// cover, and a direct read, which reads the pointer at the head it
+/// reads, finds it.
 fn foreign_expected() -> Foreign {
     let other = vec![row(&entity("doc:1"), "other")];
     (
@@ -598,26 +580,11 @@ const FOREIGN_FIELDS: &str = "(move scheduled, delivered on schedule_poll+settle
      empty dispatch scheduled, delivered after it, direct read after it, delivered on one more \
      schedule_poll+settle)";
 
-/// Case 2c, pinning a known fault: the layer another stack on the same
-/// handle moved is unseen by this stack's polls and reads until this
-/// stack dispatches (see [`foreign_current`]). The right behaviour is
-/// [`q2_a_durable_layer_moved_by_another_stack_on_the_same_handle`]'s.
+/// Case 2c: the first poll the embedder schedules delivers the row
+/// another stack on the same handle wrote, a direct read finds it before
+/// any dispatch, and the stack's next dispatch, which reads the pointer
+/// where the poll left it, schedules nothing more.
 #[dialog_common::test]
-async fn q2_known_fault_a_layer_moved_by_another_stack_on_the_same_handle_is_unseen_until_a_dispatch()
--> Result<()> {
-    assert_eq!(
-        moved_by_another_stack_on_the_same_handle().await?,
-        foreign_current(),
-        "{FOREIGN_FIELDS}"
-    );
-    Ok(())
-}
-
-/// Case 2c, the right behaviour: the first poll the embedder schedules
-/// delivers the row another stack on the same handle wrote, and a
-/// direct read finds it.
-#[dialog_common::test]
-#[ignore = "known fault: a stack re-reads where the primary points a durable layer only when it dispatches, so a move by another writer is unseen by polls and reads until then; the fix is part of the design decision on when a stack re-reads its durable layers"]
 async fn q2_a_durable_layer_moved_by_another_stack_on_the_same_handle() -> Result<()> {
     assert_eq!(
         moved_by_another_stack_on_the_same_handle().await?,
@@ -649,27 +616,10 @@ async fn moved_through_another_handle() -> Result<Foreign> {
     observe_foreign_move(&stack, &mut reader, &operator).await
 }
 
-/// Case 2d, pinning a known fault: the layer a stack on another handle
-/// moved is unseen by this stack's polls and reads, its handle
-/// refreshed, until this stack dispatches (see [`foreign_current`]).
-/// The right behaviour is
-/// [`q2_a_durable_layer_moved_through_another_handle`]'s.
+/// Case 2d: once the embedder refreshed the handle, the first poll it
+/// schedules delivers the row the other handle's stack wrote, and a
+/// direct read finds it before any dispatch.
 #[dialog_common::test]
-async fn q2_known_fault_a_layer_moved_through_another_handle_is_unseen_until_a_dispatch()
--> Result<()> {
-    assert_eq!(
-        moved_through_another_handle().await?,
-        foreign_current(),
-        "{FOREIGN_FIELDS}"
-    );
-    Ok(())
-}
-
-/// Case 2d, the right behaviour: once the embedder refreshed the
-/// handle, the first poll it schedules delivers the row the other
-/// handle's stack wrote, and a direct read finds it.
-#[dialog_common::test]
-#[ignore = "known fault: a stack re-reads where the primary points a durable layer only when it dispatches, so a move by another writer is unseen by polls and reads until then; the fix is part of the design decision on when a stack re-reads its durable layers"]
 async fn q2_a_durable_layer_moved_through_another_handle() -> Result<()> {
     assert_eq!(
         moved_through_another_handle().await?,

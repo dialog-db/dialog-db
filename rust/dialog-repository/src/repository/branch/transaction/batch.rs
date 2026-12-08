@@ -779,7 +779,11 @@ impl TransactionCommit<&Branch> {
             && stack.pinned.at != base.as_ref().map(|head| head.tree.clone())
             && !stack.state.layers().is_empty()
         {
-            stack.state.refresh(base.as_ref(), env).await?;
+            // A layer that moved under the stack is a move a
+            // subscription may read: it schedules a poll.
+            if stack.state.refresh(base.as_ref(), env).await? {
+                stack.scheduled.store(true, Ordering::Release);
+            }
             return Err(PublishError::VersionMismatch {
                 expected: base_version,
                 current: Current::Unknown,
