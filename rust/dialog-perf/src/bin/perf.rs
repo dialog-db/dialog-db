@@ -21,7 +21,9 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
-use dialog_perf::{Against, SweepConfig, Tolerance, catalog, compare_dirs, run, sweep};
+use dialog_perf::{
+    Against, SweepConfig, Tolerance, callgrind_counts, catalog, compare_dirs, run, sweep,
+};
 
 /// Counts the measured phase's calls into the allocator.
 #[global_allocator]
@@ -46,6 +48,15 @@ enum Command {
     Sweep(SweepArgs),
     /// Compare two sweep directories and fail on regressions.
     Compare(CompareArgs),
+    /// Read callgrind output files: one line each, the instructions
+    /// collected, those in the allocator, and those outside it.
+    Callgrind(CallgrindArgs),
+}
+
+#[derive(Debug, Args)]
+struct CallgrindArgs {
+    /// Callgrind output files.
+    files: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -124,6 +135,17 @@ fn main() -> Result<ExitCode> {
         Command::Run(args) => {
             let report = run(&args.scenario, args.size)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Callgrind(args) => {
+            for file in &args.files {
+                let (collected, allocator) = callgrind_counts(file)?;
+                println!(
+                    "{} {collected} {allocator} {}",
+                    file.display(),
+                    collected - allocator
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::Sweep(args) => {

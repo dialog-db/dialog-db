@@ -708,6 +708,313 @@ No number has been re-measured on the port.
 the suites with the setting off and on, then re-measure main against the
 split on this base, so the tables above are confirmed or replaced.
 
+## 2026-12-08 — the Linux machine, for callgrind
+
+**Question.** Where do the callgrind counts of this sitting come from, and
+what are they comparable to?
+
+**Method.** Recorded the machine before running anything.
+
+**Results.** A cloud VM: Ubuntu 24.04.5, Linux 6.18 (KVM guest), x86_64,
+Intel Xeon @ 2.10 GHz (family 6, model 207), 4 vCPUs, 15 GB RAM, glibc
+2.39. Valgrind 3.22.0 from the system (`/usr/bin/valgrind`), not the nix
+dev shell's; Rust 1.100.1 stable from `rustup`, not the nix-pinned
+toolchain. The dialog-perf README measures the system `rustc` 2–6% off
+the nix one on the same code, and an instruction count depends on the
+CPU's feature flags.
+
+**Decision.** Instruction counts from this sitting are comparable only to
+each other, never to `perf/baseline` or to the macOS retired counts of the
+earlier entries; ratios (split over main, K = 16 over K = 1) are what
+carry over.
+
+## 2026-12-08 — the port, verified
+
+**Question.** Is the port onto main (`db993097`) sound: does every suite
+pass with the setting off, and with it on, do the same layout tests fail
+and no others?
+
+**Method.** `cargo test -p dialog-search-tree -p dialog-corpus -p
+dialog-query -p dialog-repository -p dialog-perf --no-fail-fast`, debug,
+with `DIALOG_TREE_VALUE_ORDER` unset and then set to 1. The `dialog-perf`
+build already carried this sitting's harness changes (the segment
+marker, below).
+
+**Results.** Measured:
+
+| setting | test binaries | passed | failed | ignored |
+|---|---|---|---|---|
+| off | 22 | 3,287 | 0 | 6 |
+| on | 22 | 3,278 | 9 | 6 |
+
+With the setting on, the 7 tests of the earlier list fail, and two more:
+`dialog-corpus` `merge::unparsed_record_tests::a_retraction_whose_entity_does_not_parse_is_screened`
+and `a_covered_claim_whose_key_does_not_parse_is_left_in_place`. Both came
+with main (the covered-claim paths that skip a key that does not parse),
+so they did not exist on the earlier base. Their fixture,
+`claim_entries`, hand-builds a text claim's third key with tag 2, which a
+split tree never holds; `covered_keys`, given the tree's manifest, names
+tag 7, so the screening retires a key the fixture did not write. That is
+the fixture pinning the layout, the same kind as the 7.
+
+To check the port's own change rather than reason about it, the fixture
+now builds the third key with `value_index_tag(String,
+&Manifest::default())`, as a fresh tree keys it. Both tests then pass
+with the setting off and on. With `covered_keys` put back to tag 2
+unconditionally (the code before the port's resolution), both fail with
+the setting on: the tests now pin the manifest wiring the port added.
+
+**Decision.** The port is sound: nothing failed with the setting off, and
+with it on every failure is a test that pins the tag-2 layout. The list
+of tests a pull request would have to settle is the 7, the two merge
+fixtures having been made setting-aware here.
+
+## 2026-12-08 — instruments for callgrind
+
+The retired-instruction counter has no Linux counterpart, and a run under
+full callgrind instrumentation seeds N = 100,000 rows at K = 32 for hours.
+Added to `dialog-perf`, none of them gated and none changing a report
+unless asked for:
+
+- `segment(label)` and the exported symbol `dialog_perf_segment`
+  (`rust/dialog-perf/src/lib.rs`): a run with
+  `--dump-before=dialog_perf_segment` gets one callgrind file per interval
+  the harness closes. `overlap-read` closes `<kind>.setup`, `<kind>.cold`
+  and `<kind>.warm`, so each kind's cold and warm instructions are counted
+  apart, as `instructions.cold` and `.warm` were on macOS.
+- `start_instrumentation()` before the measured phase (`run.rs`): valgrind's
+  client request for callgrind's `START_INSTRUMENTATION`, a no-op natively
+  and when instrumentation is already on (a sweep). With
+  `--instr-atstart=no` the seeding runs uninstrumented. Checked on
+  `overlap-read` N = 1,000, K = 1: every segment's instructions outside the
+  allocator equal those of a fully instrumented run to within 0.02%
+  (4,414,324 against 4,414,271 for `int-narrow` cold), at a third of the
+  time.
+- `perf callgrind <files>`: the instructions a callgrind file collected and
+  those in the allocator, read the way `sweep` reads them.
+- `DIALOG_PERF_ONLY` takes a comma-separated list of kinds;
+  `DIALOG_PERF_SHIFT=<w>` moves every probe of `overlap-read` and
+  `overlap-shape` on by `w` windows; `DIALOG_PERF_SALT=<s>` puts `s` into
+  the text values the `stuff` scenarios write (`name<s>-i`,
+  `role<s>-i`, `renamed<s>-i`): the same layout under other key bytes.
+- The `trace-reshape` feature (`dialog-search-tree` and `dialog-perf`):
+  counts which path each edit a batch replays takes through the transient
+  tree's `apply` (`rust/dialog-search-tree/src/reshape_census.rs`), by the
+  edit key's tag, printed as `reshape <path> t<tag> <count>`. Off, nothing
+  is compiled.
+
+## 2026-12-08 — the first warm pass at K = 1
+
+**Question.** What does the first warm pass after a cold one do once, that
+costs the split 1.47 M more retired instructions at N = 10,000, K = 1?
+
+**Method.** `overlap-read` N = 10,000, K = 1, `DIALOG_PERF_ONLY=int-exact`,
+`DIALOG_PERF_REPEAT=1` and `2`, both layouts, under callgrind with the
+segment dumps; per-function inclusive costs of the warm segment
+(`callgrind_annotate --inclusive=yes`), the second pass taken as the
+REPEAT=2 warm segment less the REPEAT=1 one; calls into
+`StreamingLeaf::next_key` counted from the call records.
+
+**Results.** Measured, instructions outside the allocator unless marked:
+
+| | main | split |
+|---|---|---|
+| cold pass | 12.07 M | 10.46 M |
+| first warm pass | 3.16 M | 4.32 M |
+| second warm pass (total) | 1.22 M | 1.20 M |
+| keys decoded (`next_key` calls), cold | 7,370 | 5,203 |
+| keys decoded, first warm | 3,844 | 5,847 |
+| keys decoded, second warm | 0 | 0 |
+| `next_key` inclusive, first warm | 2.09 M | 3.18 M |
+
+The macOS shape repeats: the split is cheaper cold, dearer in the first
+warm pass, and equal from the second on. The whole first-warm difference
+is key decoding, at the same 543 instructions a key in both layouts.
+
+**Cause.** `PersistentNode::should_memoize_keys`
+(`rust/dialog-search-tree/src/node/persistent.rs`, on `Buffer::should_memoize`
+in `dialog-common`): a leaf's first touch streams its keys only as far as
+the scan needs, and its second touch decodes the whole leaf into a memo
+(`materialize_keys`) that later touches reuse. The cold pass is every
+leaf's first touch, the first warm pass its second. The two passes
+together decode 11,214 keys under main and 11,050 under the split: the
+same work, divided differently. The split's probes stop earlier in their
+leaves cold (so the cold pass is cheaper) and leave more of each leaf to
+the memo decode. Which part of a leaf a probe lands in is where the leaf
+boundaries fall, so this is neither inherent to the layout nor a defect in
+the variant; it is a property of the memo policy, and a bar read from a
+first warm pass alone would be reading it.
+
+**Decision.** The K = 1 warm difference at N = 10,000 is explained. This
+sitting reports the cold pass and the first warm pass as the macOS one
+did, and the result says which pass a bar's number comes from.
+
+## 2026-12-08 — larger leaves at N = 100,000, K = 1
+
+**Question.** Are the larger and more numerous leaves the split's probes
+land in at N = 100,000, K = 1 systematic, or chance at the 20 probe
+positions?
+
+**Method.** `overlap-shape` N = 100,000, K = 1, both layouts, at six probe
+offsets: `DIALOG_PERF_SHIFT` = 0, 37, 125, 250, 333, 421 windows (the
+probes are 500 windows apart, so these land in other leaves). Natively;
+the counters repeat exactly.
+
+**Results.** Measured, `int-exact`'s cold path (blocks by level; average
+bytes of the leaves read):
+
+| shift | main leaves | main KB a leaf | split leaves | split KB a leaf | main / split level-1 nodes | `int-narrow` blocks main / split |
+|---|---|---|---|---|---|---|
+| 0 | 21 | 52.9 | 24 | 74.3 | 1 / 2 | 23 / 28 |
+| 37 | 20 | 88.4 | 20 | 69.8 | 1 / 2 | 22 / 23 |
+| 125 | 20 | 67.4 | 20 | 56.0 | 1 / 2 | 24 / 23 |
+| 250 | 20 | 86.4 | 20 | 83.1 | 1 / 2 | 23 / 24 |
+| 333 | 20 | 61.7 | 20 | 63.6 | 1 / 2 | 29 / 25 |
+| 421 | 20 | 82.3 | 20 | 93.4 | 1 / 2 | 22 / 23 |
+
+Index bytes read: main 151.0 KB, split 100.5 KB at every shift. Both trees
+have depth 3; main's root has 18 children, the split's 20.
+
+**Cause.** The extra leaves and the larger leaves are the default probe
+positions: at the five other offsets both read 20 leaves, and the leaf
+sizes go either way. What holds at every offset is one more level-1 node
+under the split. Inferred from the census, not traced node by node: the
+tag-7 region is 929 leaves for three scalar attributes, so attribute 0's
+integers are a run of about 310 leaves, and that run straddles two
+level-1 nodes where main's integer band sits under one. It is the same kind of boundary as the
+backlinks' extra index node, and costs fewer bytes (the split's index
+nodes on the path are smaller). Not a defect.
+
+**Decision.** At N = 100,000, K = 1 the split's narrow reads cost one
+index node more and otherwise what the probes' leaves happen to hold;
+the macOS K = 1 table (one shift) overstates the difference.
+
+## 2026-12-08 — per-row commits: which blocks
+
+**Question.** Why does a one-row commit at K = 16 write more under the
+split, and is it the end of every attribute's run being rewritten?
+
+**Method.** `overlap-append` with `DIALOG_PERF_TRACE=1` (the blocks of each
+of the 50 commits sorted into leaves and index nodes by the key tags they
+hold), buffered and with `DIALOG_PERF_CANONICAL=1` (every write buffer
+flushed), N = 1,000 and 10,000, K = 1 and 16, both layouts. Natively; the
+counters repeat exactly.
+
+**Results.** Measured, leaf blocks written over the 50 commits, by region
+(`t1` the AEV region, `t2` VAE, `t7` the split's AVE; a leaf holding two
+regions counted under both is listed with them):
+
+| commit | N | K | main t2 leaves | split t2 + t7 leaves | t1 leaves main / split | all blocks main / split |
+|---|---|---|---|---|---|---|
+| canonical | 1,000 | 16 | 247 + 28 (t2+3) | 92 + 2,706 | 2,612 / 2,612 | 3,242 / 5,743 |
+| canonical | 10,000 | 16 | 350 + 41 | 216 + 2,903 | 2,697 / 2,701 | 3,597 / 6,347 |
+| canonical | 1,000 | 1 | 240 | 90 + 150 | 336 / 336 | 839 / 789 |
+| canonical | 10,000 | 1 | 299 + 50 | 199 + 200 | 391 / 391 | 1,043 / 1,093 |
+| buffered | 1,000 | 16 | 94 + 15 | 31 + 468 | 287 / 422 | 596 / 1,111 |
+| buffered | 10,000 | 16 | 68 + 4 | 31 + 208 | 348 / 259 | 713 / 800 |
+| buffered | 1,000 | 1 | 13 | 7 + 6 | 21 / 21 | 113 / 111 |
+| buffered | 10,000 | 1 | 42 + 4 | 26 + 0 | 44 / 35 | 163 / 131 |
+
+**Cause.** Yes. Flushed, a one-row commit at K = 16 rewrites about 54 to
+58 leaves of the tag-7 region under the split, which is what the AEV
+region rewrites in both layouts (52 to 54): one leaf at the end of each of
+the 48 scalar attributes' runs, since every new row's values are each
+attribute's latest. Main's value region holds those values in three bands
+and rewrites 5 to 8 leaves. Buffered, the index nodes absorb most of it
+(9.4 against 2.2 leaves a commit at N = 1,000; 4.2 against 1.4 at 10,000),
+and the remainder is the gap the bar measures. At K = 1 the value regions
+write the same number of leaves; the split's smaller totals there are the
+buffers flushing other regions at other times (t0 and t1 differ too).
+
+Inherent to the layout for values that grow with time, as timestamps do:
+an attribute-first order puts each attribute's newest values at its own
+run's end, exactly as AEV puts each attribute's newest entity there. Not
+a wiring defect, so nothing to fix behind the setting.
+
+**Decision.** The commit bar's failure at K = 16 is the layout's price for
+append-heavy attributes, about one more leaf per scalar attribute per
+commit before buffering.
+
+## 2026-12-08 — commit-succeed and main's replay in transaction-reads
+
+**Question.** Why does `commit-succeed` run about half the instructions
+under the split, and why does main's replay in `transaction-reads` grow
+faster than its entities from 350 on?
+
+**Method.** Callgrind on `commit-succeed` (500) and `transaction-reads`
+(300, 400), both layouts, per-function inclusive costs; then the
+`trace-reshape` build at sizes 100 to 1,000 and 200 to 600; then the same
+under `DIALOG_PERF_SALT`, which writes the same layout with other text
+values (other key bytes, so other cut coins), and callgrind on four salts.
+
+**Results.** Measured. Instructions outside the allocator: `commit-succeed`
+981.9 M main, 410.5 M split (−58%); `transaction-reads` 400: 561.1 M against
+375.0 M (−33%); at 300: 250.9 M against 229.6 M. Under main, 467 M of
+`commit-succeed` is in `reshape_path` (with `regroup_entries_reusing`,
+`merge_forced_run`, `cut_plan`, `frame_cut_positions`) below
+`hitchhiker::replay_ops`; the split never enters `reshape_path` there.
+
+Which path the replayed edits take (`trace-reshape`), the
+`widened-forced-run` count by region:
+
+| scenario, size | main | split |
+|---|---|---|
+| commit-succeed 100, 200 | none | none |
+| commit-succeed 300 | t2: 1 | t3: 1 |
+| commit-succeed 400 | t2: 251 | t3: 1, t5: 1 |
+| commit-succeed 500 | t2: 502, t3: 22 | t3: 23 |
+| commit-succeed 600 | t2: 398 | t3: 1, t5: 1 |
+| commit-succeed 700 | t2: 276, t3: 58 | t3: 59, t5: 1 |
+| commit-succeed 800 | t1: 2, t2: 578 | t3: 1, t5: 1 |
+| commit-succeed 1,000 | t1: 3, t2: 989, t3: 112 | t1: 3, t3: 113, t5: 2 |
+| transaction-reads 300 | t2: 1 | t3: 1 |
+| transaction-reads 350 | t2: 151 | t3: 1 |
+| transaction-reads 400 | t2: 251 | t3: 1, t5: 1 |
+| transaction-reads 450 | t2: 440 | t3: 1, t5: 4 |
+
+Then `commit-succeed` 500 with the text values salted:
+
+| salt | widened, main | widened, split | instructions main | instructions split | split / main |
+|---|---|---|---|---|---|
+| none | t2: 502, t3: 22 | t3: 23 | 981.9 M | 410.5 M | −58% |
+| a | none | none | 245.2 M | 207.0 M | −16% |
+| b | none | t5: 2, t7: 53 | 199.6 M | 373.5 M | +87% |
+| c | none | none | | | |
+| d | t3: 52 | t3: 276 | | | |
+| e | t1: 63, t2: 96 | t1: 63 | | | |
+| f | none | none | | | |
+| g | t2: 107 | none | 403.1 M | 186.7 M | −54% |
+
+`transaction-reads` 400 salted: main's tag-2 forced run is gone under all
+seven salts; instructions a: 226.2 M against 209.2 M (−8%), b: 195.8 M
+against 242.6 M (+24%).
+
+**Cause.** One mechanism for both. When a leaf frame passes the frame
+ceiling (3 × `max_segment`) with no cut drawn, the tree force-splits it,
+and the pieces' anchors are a function of the whole run. So
+`TransientTree::apply` (`rust/dialog-search-tree/src/tree/transient.rs`)
+sends every membership-changing edit into such a run through
+`merge_forced_run`, which merges the run back and regroups it whole
+(`reshape_path`): a cost per edit in proportion to the run, so a batch of
+edits into one run is quadratic. In the unsalted data main's value region
+has such a run where the renames land, from 350 entities on, and the
+split's region does not. Salting the values moves it: it disappears from
+main, or appears in the split's region (salt b, where the split costs 87%
+more). It is where the key hashes put the cuts, frozen by a dataset whose
+keys repeat from one size to the next: not inherent to the layout, and not
+a defect in the variant. The −50% of the catalog is chance in the split's
+favour, as the subscriptions' +5% was chance against it.
+
+**Found on the way, about main:** the regroup per edit is main's cost too
+(salts e and g, unsalted 350 to 1,000). A batch of n inserts into one
+force-split run regroups it n times. It is a property of the search
+tree's forced-run widening, not of this research; noted for its own
+topic.
+
+**Decision.** `commit-succeed`'s and `transaction-reads`' instruction
+differences are not evidence for or against the split. The catalog's
+comparison is read with that in mind (below).
+
 ## How to reproduce
 
 From the repository root, in the dev shell or with a stable toolchain:

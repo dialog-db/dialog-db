@@ -32,7 +32,7 @@ impl Prepared for Reads {
             let mut rows = 0u64;
             for index in 0..self.size {
                 let this = entity("stuff", index);
-                let write = fact(&this, "stuff/name", text(format!("renamed-{index}")));
+                let write = fact(&this, "stuff/name", text(super::salted("renamed", index)));
                 transaction = transaction.integrate(assert_all([write], Cardinality::One));
                 let read: Vec<ConceptConclusion> = transaction
                     .query()

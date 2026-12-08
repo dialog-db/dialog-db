@@ -14,6 +14,10 @@ helpers = ["dialog-storage/helpers"]
 # duplicate block stores, for measurement harnesses. Off, the counters are
 # not compiled.
 audit = ["dialog-storage/audit"]
+# Counts which path each replayed edit takes through the transient tree's
+# `apply`, by key tag, for a measurement harness (`reshape_census`). Off,
+# nothing is recorded or compiled.
+trace-reshape = []
 integration-tests = []
 web-integration-tests = []
 

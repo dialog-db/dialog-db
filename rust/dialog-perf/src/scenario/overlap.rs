@@ -16,9 +16,12 @@
 //! the system counts them (see [`crate::retired`]),
 //! `<kind>.instructions.cold` and `<kind>.instructions.warm`. It also
 //! records the tree's own estimate of each range (`estimate.*`). For a
-//! sitting that profiles one kind, `DIALOG_PERF_ONLY` names the kind to
-//! run and `DIALOG_PERF_REPEAT` repeats its warm pass that many times
-//! (its `instructions.warm` is then the mean of one pass).
+//! sitting that profiles one kind, `DIALOG_PERF_ONLY` names the kinds to
+//! run (comma-separated) and `DIALOG_PERF_REPEAT` repeats its warm pass
+//! that many times (its `instructions.warm` is then the mean of one
+//! pass). Each kind's setup, cold run and warm passes close a
+//! [`crate::segment`] (`<kind>.setup`, `.cold`, `.warm`), so a callgrind
+//! run with `--dump-before=dialog_perf_segment` counts them apart.
 //!
 //! Two write scenarios go beside it: `overlap-commit` measures the
 //! batched commits that seed the rows, and `overlap-append` seeds them
@@ -211,10 +214,20 @@ fn between(kind: Kind, from: &Value, to: Option<&Value>) -> Term<dialog_query::t
     Term::var("value").with_kind(kind)
 }
 
-/// The first row of the `probe`th window, spread over the rows.
+/// The first row of the `probe`th window, spread over the rows, every
+/// window moved on by `DIALOG_PERF_SHIFT` windows (0 when unset), so a
+/// sitting can ask whether a cost belongs to the probes' positions.
 fn window(probe: usize, size: usize) -> usize {
     let windows = (size / WIDTH).max(1);
-    (probe * windows / PROBES) % windows
+    (probe * windows / PROBES + shift()) % windows
+}
+
+/// Windows every probe moves by, from `DIALOG_PERF_SHIFT`.
+fn shift() -> usize {
+    std::env::var("DIALOG_PERF_SHIFT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
 }
 
 /// One query kind of the read scenario: what it reads, and how many
@@ -405,14 +418,19 @@ impl Prepared for Read {
                 .max(1);
             for query in Query::ALL {
                 let name = query.name();
-                if only.as_deref().is_some_and(|only| only != name) {
+                if only
+                    .as_deref()
+                    .is_some_and(|only| !only.split(',').any(|only| only == name))
+                {
                     continue;
                 }
                 env.forget();
                 let (reads, bytes) = (env.tally().reads(), env.tally().read_bytes());
+                crate::segment(&format!("{name}.setup"));
                 let before = crate::retired::instructions();
                 let rows = query.run(env, self.size).await?;
                 let cold = crate::retired::instructions();
+                crate::segment(&format!("{name}.cold"));
                 let (reads, bytes) = (
                     env.tally().reads() - reads,
                     env.tally().read_bytes() - bytes,
@@ -421,6 +439,7 @@ impl Prepared for Read {
                     query.run(env, self.size).await?;
                 }
                 let warm = crate::retired::instructions();
+                crate::segment(&format!("{name}.warm"));
                 // A kind that returns other rows than it must is reported,
                 // not failed, so a layout that answers wrongly is seen with
                 // its cost; a sweep refuses to chart it.

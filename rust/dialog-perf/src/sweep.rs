@@ -116,6 +116,17 @@ fn run_child(exe: &Path, scenario: &str, config: &SweepConfig) -> Result<Report>
     Ok(report)
 }
 
+/// What one callgrind output file collected, and how much of it the
+/// allocator took ([`allocator`]'s reading): `(collected, allocator)`.
+/// For a sitting that reads files a run wrote itself, such as the
+/// interval files of [`crate::segment`].
+pub fn callgrind_counts(path: &Path) -> Result<(u64, u64)> {
+    let instructions = collected(path)?;
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let allocator = allocator(&text).with_context(|| format!("reading {}", path.display()))?;
+    Ok((instructions, allocator))
+}
+
 /// The allocator's entry points: the C allocator's, and Rust's
 /// global-allocator shims, which an over-aligned `realloc` copies in
 /// itself rather than in the C one, and in which the harness's counting

@@ -55,7 +55,7 @@ pub use report::Report;
 pub use run::run;
 pub use runner::Runner;
 pub use scenario::{Outcome, Prepared, Spec, catalog, spec};
-pub use sweep::{SweepConfig, sweep};
+pub use sweep::{SweepConfig, callgrind_counts, sweep};
 
 use std::ffi::c_void;
 
@@ -75,6 +75,70 @@ pub fn measured<F: FnOnce()>(phase: F) {
     let mut dynamic: &mut dyn FnMut() = &mut call;
     let context: *mut &mut dyn FnMut() = &mut dynamic;
     dialog_perf_measured(context.cast::<c_void>());
+}
+
+/// Ask callgrind to start instrumenting, if it runs under callgrind with
+/// `--instr-atstart=no`: a sitting whose setup is long (seeding 100,000
+/// rows) then runs it at valgrind's uninstrumented speed and has the
+/// measured phase counted as a sweep counts it. Called just before the
+/// measured phase, outside the symbol collection toggles on. A no-op
+/// outside valgrind, when instrumentation is already on, and on targets
+/// other than x86_64 Linux (`research/split-value-index`).
+pub fn start_instrumentation() {
+    // `VG_USERREQ_TOOL_BASE('C', 'T') + 4` in `valgrind/callgrind.h`.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    client_request((u64::from(b'C') << 24 | u64::from(b'T') << 16) + 4);
+}
+
+/// Valgrind's client request on amd64 (`valgrind.h`'s
+/// `VALGRIND_DO_CLIENT_REQUEST_EXPR`): the four rotations of `rdi` add up
+/// to 128 bits and the exchange of `rbx` with itself does nothing, so on
+/// real hardware it is a no-op; valgrind recognises the sequence and
+/// reads the request from the array `rax` points at.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn client_request(request: u64) {
+    let args: [u64; 6] = [request, 0, 0, 0, 0, 0];
+    // SAFETY: the sequence leaves every register it names as it found it
+    // (`rdi` is rotated by a multiple of 64, `rdx` holds the default the
+    // request may overwrite) and only reads `args`, which lives on this
+    // frame for the call.
+    unsafe {
+        std::arch::asm!(
+            "rol rdi, 3",
+            "rol rdi, 13",
+            "rol rdi, 61",
+            "rol rdi, 51",
+            "xchg rbx, rbx",
+            in("rax") args.as_ptr(),
+            inout("rdx") 0u64 => _,
+            inout("rdi") 0u64 => _,
+        );
+    }
+}
+
+/// Close one labelled interval of the measured phase, for a sitting that
+/// wants a scenario's instructions part by part under callgrind
+/// (`research/split-value-index`).
+///
+/// The call goes through [`dialog_perf_segment`], an exported symbol a
+/// run names in `--dump-before=dialog_perf_segment`: callgrind then
+/// writes what it collected since the last dump to a numbered file of its
+/// own and starts counting again, so the n-th file holds the interval the
+/// n-th `segment` closes. The label goes to stderr as `segment <label>`,
+/// after the dump, so its cost falls in the next interval. Outside
+/// valgrind, or without the option, this is a plain call and a line on
+/// stderr.
+pub fn segment(label: &str) {
+    dialog_perf_segment();
+    eprintln!("segment {label}");
+}
+
+/// The symbol a callgrind run dumps before; see [`segment`].
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn dialog_perf_segment() {
+    std::hint::black_box(());
 }
 
 /// The symbol callgrind toggles collection on; see [`measured`].

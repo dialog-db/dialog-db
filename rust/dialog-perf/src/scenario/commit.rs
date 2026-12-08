@@ -129,7 +129,7 @@ impl Prepared for Succeed {
                 fact(
                     &entity("stuff", index),
                     "stuff/name",
-                    text(format!("renamed-{index}")),
+                    text(super::salted("renamed", index)),
                 )
             });
             self.env.commit(assert_all(facts, Cardinality::One)).await?;

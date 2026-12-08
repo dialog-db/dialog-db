@@ -208,6 +208,9 @@ pub use encoding::*;
 mod walker;
 pub use walker::*;
 
+#[cfg(feature = "trace-reshape")]
+pub mod reshape_census;
+
 /// Helpers for testing and development.
 ///
 /// This module provides utilities for creating deterministic tree structures

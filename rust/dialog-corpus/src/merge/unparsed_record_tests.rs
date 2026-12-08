@@ -25,8 +25,8 @@ use crate::key::varkey::{KeyParts, ValuePayload, build_key};
 use crate::tree::unparsed_key_tests::{UNKNOWN_TYPES, unknown_typed};
 use crate::tree::{Corpus, CorpusExt as _};
 use crate::{
-    ATTRIBUTE_KEY_TAG, ArchiveDelta, Datum, ENTITY_KEY_TAG, Key, State, VALUE_KEY_TAG, Value,
-    ValueDataType, encode_value_owned,
+    ATTRIBUTE_KEY_TAG, ArchiveDelta, Datum, ENTITY_KEY_TAG, Key, State, Value, ValueDataType,
+    encode_value_owned, value_index_tag,
 };
 
 /// An entity that is not a URI, as another writer could key a claim by.
@@ -43,7 +43,8 @@ fn retracting() -> Version {
 }
 
 /// The three index entries of the claim of `item/size` of `entity` as
-/// `is`, standing at [`covered`]: keyed by `entity`'s bytes as they are.
+/// `is`, standing at [`covered`]: keyed by `entity`'s bytes as they are,
+/// the third in the value order a fresh tree keys text in.
 fn claim_entries(entity: &[u8], is: &str) -> Vec<(Key, State<Datum>)> {
     let mut datum = Datum {
         cause: None,
@@ -54,7 +55,8 @@ fn claim_entries(entity: &[u8], is: &str) -> Vec<(Key, State<Datum>)> {
         retraction: false,
     };
     datum.absorb_versions([&covered()]);
-    [ENTITY_KEY_TAG, ATTRIBUTE_KEY_TAG, VALUE_KEY_TAG]
+    let value_tag = value_index_tag(ValueDataType::String, &Manifest::default());
+    [ENTITY_KEY_TAG, ATTRIBUTE_KEY_TAG, value_tag]
         .into_iter()
         .map(|tag| {
             let parts = KeyParts {

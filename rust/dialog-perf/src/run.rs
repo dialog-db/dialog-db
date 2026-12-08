@@ -31,11 +31,14 @@ pub fn run(scenario: &str, size: Option<usize>) -> Result<Report> {
     let mut outcome = Err(anyhow!("the measured phase did not run"));
     #[cfg(feature = "trace-hydration")]
     let _ = dialog_query::hydration::take();
+    #[cfg(feature = "trace-reshape")]
+    let _ = dialog_search_tree::reshape_census::take();
     // Retired instructions, where the system counts them, for a sitting
     // without valgrind (see `crate::retired`): only when asked, so a gated
     // report carries exactly the counters its baseline does.
     let retired = std::env::var_os("DIALOG_PERF_RETIRED").is_some();
     let started_retired = crate::retired::instructions().filter(|_| retired);
+    crate::start_instrumentation();
     crate::allocator::start();
     crate::measured(|| outcome = runtime.block_on(prepared.measure()));
     let allocations = crate::allocator::stop();
@@ -47,6 +50,11 @@ pub fn run(scenario: &str, size: Option<usize>) -> Result<Report> {
     for ((site, what), count) in dialog_query::hydration::take() {
         let site = site.rsplit("rust/").next().unwrap_or(&site).to_string();
         eprintln!("hydrated {count:>8}  {what} @ {site}");
+    }
+    // Which path the measured phase's replayed edits took, by key tag.
+    #[cfg(feature = "trace-reshape")]
+    for ((path, tag), count) in dialog_search_tree::reshape_census::take() {
+        eprintln!("reshape {path} t{tag} {count}");
     }
     let elapsed = started.elapsed();
     let outcome = outcome.with_context(|| format!("measuring {scenario}"))?;

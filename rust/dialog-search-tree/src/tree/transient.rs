@@ -1430,6 +1430,8 @@ where
                 };
                 #[cfg(test)]
                 let moved = leaf.separator.as_slice() != separator.as_slice();
+                #[cfg(feature = "trace-reshape")]
+                crate::reshape_census::record("surgical", self.key().as_ref());
                 apply_to_segment(leaf, self);
                 leaf.separator = separator.into();
                 #[cfg(test)]
@@ -1740,6 +1742,8 @@ where
                 ));
             };
             if fast_path_keeps_canonical::<Key, Value, D>(segment.entries(), &self, &manifest) {
+                #[cfg(feature = "trace-reshape")]
+                crate::reshape_census::record("fast", self.key().as_ref());
                 apply_to_segment(segment, self);
                 // The seam at the segment's left edge moves with its first
                 // key: only a min-move re-derives the separator. Re-deriving
@@ -1773,6 +1777,24 @@ where
                 return Ok(Some(root));
             }
         }
+
+        #[cfg(feature = "trace-reshape")]
+        crate::reshape_census::record(
+            [
+                (is_boundary_delete, "boundary-delete"),
+                (is_orphan_append, "orphan-append"),
+                (dissolves_terminal_cut, "dissolves-terminal-cut"),
+                (dissolves_left_cut, "dissolves-left-cut"),
+                (raises_left_cut, "raises-left-cut"),
+                (moves_seam_under_ceiling, "moves-seam-under-ceiling"),
+                (widened, "widened-forced-run"),
+                (over_ceiling, "over-ceiling"),
+            ]
+            .into_iter()
+            .find_map(|(fired, gate)| fired.then_some(gate))
+            .unwrap_or("not-canonical"),
+            self.key().as_ref(),
+        );
 
         // The same widening as the leaf backstop, per INDEX level: a
         // force-split index frame's pieces are separate stored nodes, and

@@ -9,6 +9,7 @@ publish = false
 
 [features]
 trace-hydration = ["dialog-query/trace-hydration"]
+trace-reshape = ["dialog-search-tree/trace-reshape"]
 # Enable integration tests (tests with service provisioning)
 integration-tests = ["dialog-common/integration-tests"]
 # Enable web integration tests
