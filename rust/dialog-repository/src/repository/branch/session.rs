@@ -269,6 +269,11 @@ impl<'a> QueryLayer<'a> {
         self
     }
 
+    /// The layout of the stack read through, if any.
+    fn layout(&self) -> Option<&'a Layout> {
+        self.layers.as_deref().and_then(|layers| layers.layout)
+    }
+
     /// The lines pinned as `views` (see [`pin`](Self::pin)), with the
     /// memory layers and the durable layers, owned: what one query
     /// reads. Through a stack, what each layer name stands for is what
@@ -284,7 +289,7 @@ impl<'a> QueryLayer<'a> {
         views: Vec<View<'a>>,
         store: &dyn TreeEnv,
     ) -> Result<Composite, DialogCorpusError> {
-        let pinned = match self.layers.as_deref().and_then(|layers| layers.layout) {
+        let pinned = match self.layout() {
             Some(layout) => {
                 let primary = views.first().and_then(View::revision);
                 let unread = |error: crate::CommitError| {
@@ -636,7 +641,13 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // revisions the lines stood at now.
                 let views = layer.pin();
                 let overlay = layer.overlay_at(&views, &operator);
-                let composite = layer.resolve(views, erased(env)).await?;
+                // Only a read through a stack resolves its layers, boxed
+                // so a read through none carries no state for it.
+                let composite = if layer.layout().is_some() {
+                    Box::pin(layer.resolve(views, erased(env))).await?
+                } else {
+                    layer.composite(views, None)
+                };
                 let sources = composite.sources.clone();
                 let query_env = QueryEnv::reporting(composite, overlay, env, reporting);
                 let results = Box::pin(query.perform(&query_env));
@@ -1231,11 +1242,17 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// Record a selector's demanded range under `manifest`, when
-    /// recording is on.
+    /// recording is on. Through a stack, what the layer the read names
+    /// stands for, or with none every layer, decided what it reads: a
+    /// recording read holds that too, a name that stands for no layer
+    /// among them.
     #[inline(always)]
     fn record_demand(&self, selector: &Selector<Constrained>, manifest: &Manifest) {
         if let Some(demand) = &self.demand {
             demand.record(selector, manifest);
+            if self.holds_own_layer() {
+                demand.record_layer(selector.layer(), manifest);
+            }
         }
     }
 
@@ -1721,15 +1738,6 @@ impl<'a> QueryEnv<'a> {
             // refused rather than answered empty.
             if let Some(alias) = wanted.as_ref().filter(|layer| **layer == active_layer()) {
                 return Err(DialogCorpusError::AliasRead(alias.to_string()));
-            }
-            // Through a stack, what the layer the read names stands for,
-            // or with none every layer, decided what it reads: a
-            // recording read holds it, a name that stands for no layer
-            // among them.
-            if let Some(demand) = &self.demand
-                && self.holds_own_layer()
-            {
-                demand.record_layer(wanted.as_ref(), &manifest);
             }
             let named = A::NAMED || wanted.is_some();
             let mut sessions: Vec<FactStream<'a>> = Vec::new();
