@@ -121,3 +121,5 @@
 **Backtracked.** From all five models to the Problem. The claims they left stay in the ledger, superseded.
 
 **Agenda.** The worker's cost statement for resolution in the cover. Then, separately: composite membership and rank (research is in the ledger), and the notation fault on rank swaps.
+
+**Later, same day.** Decided (Irakli): naming a layer behaves as if a resolving premise stood there; authors do not write it. Opened: precedence. Two sketches from Irakli; the second (`:in [:memory :session]` on the claim) examined against the precedence probes. Agenda starts with his answer to: is per-field mixing acceptable, or is whole-entity precedence needed. Then a measurement of layer position as an election tier (a research topic), and whether an ordered list changes a descriptor's stored identity.
