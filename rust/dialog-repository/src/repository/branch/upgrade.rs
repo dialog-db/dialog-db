@@ -69,6 +69,13 @@
 //! entity, the earlier one too, so a retracted rule leaves nothing for
 //! the upgrade to install again.
 //!
+//! One body never fails the upgrade of a branch. A body that decodes as
+//! no rule, or as a rule whose body, as this release writes it, a commit
+//! refuses (bounds no value of its type lies within, once written as
+//! this release writes them), is listed in [`RulesUpgraded::undecodable`]
+//! and left where it is with every fact under its entity; every other
+//! rule is upgraded.
+//!
 //! The upgrade is idempotent and convergent: a second run finds
 //! nothing, and two replicas that upgrade concurrently write the same
 //! facts, since every identity is a function of what it identifies.
@@ -80,6 +87,7 @@
 //!
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
+use crate::rules::error::judge;
 use crate::rules::transient_attr;
 use crate::{Branch, CommitError, RemoteSite, Revision, Transient};
 use dialog_capability::{Fork, Provider};
@@ -114,7 +122,10 @@ pub struct RulesUpgraded {
     pub rewritten: Vec<Entity>,
     /// Rule entities whose stored body this release cannot decode as
     /// either kind of rule, in its own format or rewritten from an
-    /// earlier one. They are left as they are.
+    /// earlier one, or decodes as a rule whose body, as this release
+    /// writes it, a commit refuses (bounds no value of the type lies
+    /// within, once the body writes them). They are left as they are, and
+    /// every other rule is upgraded.
     pub undecodable: Vec<Entity>,
     /// Rule entities an earlier release stored whose body reads some
     /// attribute in a way no cardinality reproduces: under `max`, `min`
@@ -272,19 +283,33 @@ impl UpgradeRules<'_> {
         let mut transaction = branch.transaction();
         let mut conclusions: Vec<ConceptDescriptor> = Vec::new();
         let mut decoded = Vec::with_capacity(sources.len());
+        // The entities that keep a body the upgrade leaves as it is: one
+        // it cannot read, or one whose rule it would not install.
+        let mut left: Vec<Entity> = Vec::new();
         for view in sources {
             let stored = view.to_owned()?;
             let Value::Bytes(bytes) = &stored.is else {
                 continue;
             };
             match Decoded::read(bytes) {
+                // A rule whose body, as this release writes it, a commit
+                // would refuse is not installed: one body must not fail
+                // the upgrade of every other rule on the branch.
+                Read::Rule(rule) if judge(&rule.identity(), &rule.encode()).is_err() => {
+                    upgraded.undecodable.push(stored.of.clone());
+                    left.push(stored.of);
+                }
                 Read::Rule(rule) => decoded.push((stored, rule)),
                 Read::Unmapped(unmapped) => {
                     if !upgraded.unmapped.iter().any(|(of, _)| *of == stored.of) {
                         upgraded.unmapped.push((stored.of.clone(), unmapped));
                     }
+                    left.push(stored.of);
                 }
-                Read::Undecodable => upgraded.undecodable.push(stored.of.clone()),
+                Read::Undecodable => {
+                    upgraded.undecodable.push(stored.of.clone());
+                    left.push(stored.of);
+                }
             }
         }
         // The entities that hold a body stored under its identity. The
@@ -292,11 +317,14 @@ impl UpgradeRules<'_> {
         // layer they read one entity, that of the rule reading in any
         // layer, so such an entity may hold that rule beside others
         // that belong elsewhere: those move, and the rule that belongs
-        // there keeps its facts.
+        // there keeps its facts. An entity holding a body the upgrade
+        // leaves as it is keeps its facts too: only the bodies that move
+        // are withdrawn from it.
         let kept: Vec<Entity> = decoded
             .iter()
             .filter(|(stored, rule)| rule.identity() == stored.of)
             .map(|(stored, _)| stored.of.clone())
+            .chain(left)
             .collect();
         // Every rule to install, asserted only once every withdrawal is
         // in: an entity the upgrade empties may be the identity of a

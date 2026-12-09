@@ -868,6 +868,156 @@ async fn it_lists_a_body_with_a_refused_bound_as_undecodable_on_a_filesystem_bra
     refused_bound_scenario(&session, &peer).await
 }
 
+/// A rule demanding its value be an integer, as the release before this
+/// one stored it (format 4, `{"primitive": {"bits": 8}}`), and the entity
+/// it stored it under, measured on that release.
+const INTEGER_BEFORE: (&str, &str) = (
+    "rule:44fdcPypQ5762BoH8M2e7wa8u1gWiwuVBfWjMsVJQno4",
+    "a26472756c65a2647768656e82a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a1637468656c64656d6f2e742f76616c7565a2657768657265a2626973a1697072696d6974697665a1646269747308626f66a1613fa1646e616d65627e3066617373657274647479706566646564756365a16477697468a1627e30a1637468656b64656d6f2e742f6b65707466666f726d617404",
+);
+
+/// A rule demanding its value be a natural below the integer 0, as the
+/// release before this one stored it, and the entity it stored it under,
+/// measured on that release. That release admitted every natural by it;
+/// this one writes the bound as the natural 0 and refuses the rule, since
+/// no natural lies below it.
+const NATURAL_BELOW_ZERO_BEFORE: (&str, &str) = (
+    "rule:DzniYNqgcBT3hCzTYf6Fh1ugUPHutMrrtXRYYZGX223R",
+    "a26472756c65a2647768656e82a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a1637468656c64656d6f2e742f76616c7565a2657768657265a2626973a167726566696e656482a1646269747304a168696e74657276616ca2657570706572a267656e636f64656490188000000000000000000000000000000069696e636c7573697665f46a76616c75655f7479706568696e74656765723a626f66a1613fa1646e616d65627e3066617373657274647479706566646564756365a16477697468a1627e30a1637468656b64656d6f2e742f6b65707466666f726d617404",
+);
+
+/// A branch holds, as the release before this one stored them with their
+/// indexes, a rule demanding an integer and one demanding a natural below
+/// the integer 0, which this release refuses. `upgrade_rules` re-homes the
+/// first, which fires, lists the second under `undecodable` and leaves its
+/// body and indexes where they are; a second upgrade writes nothing.
+async fn one_refused_body_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let integer = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    assert!(
+        demanding(serde_json::json!({ "type": { "uint": {} }, "<": { "integer:": 0 } })).is_err(),
+        "no natural lies below 0, so the rule is refused here"
+    );
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let mut changes = Changes::new();
+    for (entity, body) in [INTEGER_BEFORE, NATURAL_BELOW_ZERO_BEFORE] {
+        let of: Entity = entity.parse()?;
+        for (the, is) in [
+            (
+                "dialog.rule/conclusion",
+                Value::Entity(integer.conclusion().this()),
+            ),
+            (
+                "dialog.rule/derives",
+                Value::Entity("on:demo.t/kept".parse()?),
+            ),
+            (
+                "dialog.rule/reads",
+                Value::Entity("on:demo.t/value".parse()?),
+            ),
+            ("dialog.rule/source", Value::Bytes(unhex(body))),
+        ] {
+            AttributeStatement {
+                the: Relation::from(the.parse::<CorpusRelation>()?),
+                of: of.clone(),
+                is,
+                cause: None,
+                cardinality: Some(Cardinality::Many),
+            }
+            .assert(&mut changes);
+        }
+    }
+    let (minus, plus) = (Entity::new()?, Entity::new()?);
+    for (of, is) in [
+        (&minus, Value::SignedInt(-3)),
+        (&plus, Value::SignedInt(4)),
+        (&Entity::new()?, Value::String("four".into())),
+    ] {
+        AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: of.clone(),
+            is,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    let refused: Entity = NATURAL_BELOW_ZERO_BEFORE.0.parse()?;
+    let refused_facts = rule_facts(&branch, session, &refused).await?;
+    assert_eq!(refused_facts.len(), 4, "a body and three indexes");
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        upgraded.reinstalled,
+        vec![(INTEGER_BEFORE.0.parse()?, integer.this())],
+        "{upgraded:?}"
+    );
+    assert_eq!(upgraded.undecodable, vec![refused.clone()], "{upgraded:?}");
+    assert!(upgraded.rewritten.is_empty(), "{upgraded:?}");
+    assert!(upgraded.unmapped.is_empty(), "{upgraded:?}");
+    assert!(upgraded.revision.is_some(), "the upgrade committed");
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &refused).await?,
+        refused_facts,
+        "the refused body and its indexes stay as they were"
+    );
+    assert_eq!(
+        rule_facts(&branch, session, &INTEGER_BEFORE.0.parse()?).await?,
+        Vec::<Fact>::new(),
+        "nothing is left under the re-homed rule's earlier entity"
+    );
+    let mut derived = kept(&repo, session, &integer).await?;
+    derived.sort_by_key(|(_, value)| format!("{value:?}"));
+    assert_eq!(
+        derived,
+        vec![(minus, Value::SignedInt(-3)), (plus, Value::SignedInt(4))],
+        "the re-homed rule fires"
+    );
+
+    let before = branch.revision();
+    let again = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        again,
+        RulesUpgraded {
+            undecodable: vec![refused],
+            ..RulesUpgraded::default()
+        },
+        "a second upgrade lists the refused body again and writes nothing"
+    );
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        branch.revision(),
+        before,
+        "the branch stands where it stood"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_upgrades_every_other_rule_beside_a_body_this_release_refuses_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    one_refused_body_scenario(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_upgrades_every_other_rule_beside_a_body_this_release_refuses_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_upgrades_every_other_rule_beside_a_body_this_release_refuses_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    one_refused_body_scenario(&session, &peer).await
+}
+
 /// What a rule demanding its value be an integer at least `bound`
 /// derives from the values 7, -1 and -7 as integers and 7 as a natural,
 /// each of its own thing, in the order of their spelling.
@@ -910,8 +1060,10 @@ async fn kept_by_an_integer_bound<S: PeerSpace>(
 /// one member is the integer, so no value is both and the rule derives
 /// nothing, from an integer 7 or a natural 7. A negative bound reads as
 /// an integer, and that rule derives every value, the bound being
-/// advisory. `it_reads_an_integer_above_a_lower_bound_that_is_not_negative`
-/// is what should hold instead (dialog-db/dialog-db#1005).
+/// advisory. The release before named types derived the same: nothing
+/// for `{int} >= 5`, every value for `{int} >= -5`.
+/// `it_reads_an_integer_above_a_lower_bound_that_is_not_negative` is what
+/// should hold instead (dialog-db/dialog-db#1005).
 #[dialog_common::test]
 async fn it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number()
 -> Result<()> {
@@ -940,6 +1092,10 @@ async fn it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative
 /// the bound is negative or not. It does not hold yet for a bound that is
 /// not negative: see
 /// `it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number`.
+/// It did not hold on the release before named types either: there the
+/// rule `{int} >= 5` derived no row from the same values, as here, and
+/// `{int} >= -5` derived every one, as here, so this is no regression of
+/// that release (dialog-db/dialog-db#1005).
 #[dialog_common::test]
 #[ignore = "an integer type with a lower bound that is not negative admits nothing; the bound reads as a natural"]
 async fn it_reads_an_integer_above_a_lower_bound_that_is_not_negative() -> Result<()> {

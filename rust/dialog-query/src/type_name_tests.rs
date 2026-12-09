@@ -535,6 +535,16 @@ fn it_refuses_bounds_no_value_of_the_type_lies_between() {
         json!({ "type": { "uint": {} }, ">=": -5, "<=": -1 }),
         json!({ "type": { "int": {} }, ">=": 5, "<=": 3 }),
         json!({ "type": { "int": {} }, ">": 3, "<": 3 }),
+        // A whole float bound is written as an integer, so it is read as
+        // one here too.
+        json!({ "type": { "uint": {} }, "<": 0.0 }),
+        json!({ "type": { "uint": {} }, "<=": -1.0 }),
+        json!({ "type": { "int": {} }, ">=": 5.0, "<=": 3.0 }),
+        json!({ "type": { "uint": {} }, "<": { "integer:": 0 } }),
+        // Integer bounds out of order on floats are refused as written,
+        // though the body would write them as floats.
+        json!({ "type": { "float": {} }, ">=": 5, "<=": 3 }),
+        json!({ "type": { "float": {} }, ">": 5, "<": 5 }),
     ] {
         let error = demanding_or_why(is.clone()).expect_err("an empty interval is refused");
         assert!(error.contains("no value"), "{is}: {error}");
@@ -661,6 +671,103 @@ fn it_accepts_bounds_the_empty_interval_check_does_not_read() {
     ] {
         demanding_or_why(is.clone()).unwrap_or_else(|error| panic!("{is}: {error}"));
     }
+}
+
+/// Every rule that compiles stores a body that reads back as itself, and
+/// every rule whose body would not read back is refused when it compiles,
+/// with a typed error, never once its body is stored. Run over a grid of
+/// member sets, bound literals and slots: each type alone, with one bound
+/// and with a lower and an upper bound. A body writes bounds in one kind
+/// of number ([`encode`]), so the check that refuses bounds no value lies
+/// within reads them so too: `{uint} < 0.0` is refused as `{uint} < 0` is.
+#[dialog_common::test]
+fn it_compiles_a_type_exactly_when_its_body_reads_back() {
+    let members = [
+        json!({ "uint": {} }),
+        json!({ "int": {} }),
+        json!({ "float": {} }),
+        json!({ "uint": {}, "int": {} }),
+        json!({ "int": {}, "float": {} }),
+        json!({ "uint": {}, "float": {} }),
+        json!({ "uint": {}, "option": {} }),
+        json!({ "uint": {}, "text": {} }),
+        json!({ "text": {} }),
+    ];
+    let bounds = [
+        json!(0),
+        json!(3),
+        json!(5),
+        json!(-1),
+        json!(-5),
+        json!(0.0),
+        json!(3.0),
+        json!(5.0),
+        json!(-1.0),
+        json!(1.5),
+        json!(-0.5),
+        json!({ "integer:": 0 }),
+        json!({ "integer:": 5 }),
+        json!({ "natural:": "1180591620717411303424" }),
+        json!("a"),
+        json!("b"),
+    ];
+    let mut types = Vec::new();
+    for member in &members {
+        types.push(json!({ "type": member }));
+        for bound in &bounds {
+            for slot in [">=", ">", "<=", "<"] {
+                types.push(json!({ "type": member, slot: bound }));
+            }
+            for upper in &bounds {
+                for (low, high) in [(">=", "<="), (">=", "<"), (">", "<="), (">", "<")] {
+                    types.push(json!({ "type": member, low: bound, high: upper }));
+                }
+            }
+        }
+    }
+    let (mut compiled, mut refused) = (0, 0);
+    for is in types {
+        let Ok(rule) = serde_json::from_value::<DeductiveRuleDescriptor>(json!({
+            "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+            "when": [
+                {
+                    "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "value": { "?": { "name": "value" } }
+                    }
+                },
+                { "assert": "type", "where": { "of": { "?": { "name": "value" } }, "is": is } }
+            ]
+        })) else {
+            // A type that does not read is refused before anything compiles.
+            continue;
+        };
+        match rule.compile() {
+            Ok(rule) => {
+                compiled += 1;
+                let read = DeductiveRule::decode(&rule.encode()).unwrap_or_else(|error| {
+                    panic!("{is}: compiles, but its body does not read back: {error}")
+                });
+                assert_eq!(read.this(), rule.this(), "{is}: read back as itself");
+                assert_eq!(read.encode(), rule.encode(), "{is}: the same bytes again");
+            }
+            Err(error) => {
+                refused += 1;
+                assert!(
+                    matches!(
+                        error,
+                        TypeError::EmptyInterval { .. } | TypeError::UnencodableConstant { .. }
+                    ),
+                    "{is}: refused with {error:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        compiled > 0 && refused > 0,
+        "{compiled} compiled, {refused} refused"
+    );
 }
 
 /// A type that admits absence is never emptied by its bounds: it still

@@ -32,9 +32,10 @@ What this changes for you:
 
 - A rule that types a variable, or holds a `type` constraint, has
   another body and another entity than it had. A rule that types
-  nothing keeps both. Every rule whose body holds a `boolean/not`, a
-  comparison or any formula whose slots carry a type is among the ones
-  that move.
+  nothing keeps both. A rule holding a `boolean/not` moves too, since
+  that formula types its slots. A comparison (`<`, `<=`, `>`, `>=`) or
+  an `==` over variables no type constrains types nothing, and keeps
+  its entity and its body.
 - `type_system::Type` serializes as its named form everywhere (in a
   rule descriptor, a schema's `Field`, a formula's `Cell`). It reads the
   named form exactly as written and still reads the derived one.
@@ -44,7 +45,16 @@ What this changes for you:
   exactly as written, each slot as the refinement it spells with
   nothing narrowed, so a type read and written again keeps its
   spelling; it is what `Type`'s `Deserialize` reads for that form, and
-  it refuses a slot it does not know. `wire::decode` still reads
+  it refuses a slot it does not know. It reads only what the writer
+  writes: a `domain` naming more than one segment (`"a/b"`) or none, a
+  `starts-with` that names a domain (`"todo.list/"`) or nothing, and an
+  `as` entry naming two concepts are refused with `WireError::Malformed`;
+  a prefix, name shape or `as` on a type with no member that carries one
+  with `WireError::Uninhabited`; a bound no member of the type orders
+  (`{text} >= {"symbol:": "a/b"}`, `{boolean} >= true`) with
+  `WireError::Bound`. Within a rule body, a key beside a concept `as`
+  lists refuses the body by name, as any unknown key does.
+  `wire::decode` still reads
   a `/query` request's type in either form, each constraint narrowing
   the set.
 - An interval bound is written as the literal it came from, tagged by
@@ -80,7 +90,16 @@ What this changes for you:
   3), or is of naturals only and bounded below zero (at most -1, less
   than 0), is refused when it compiles, with the new
   `TypeError::EmptyInterval`. Before, it compiled, and since a type's
-  interval is advisory, its `type` constraint admitted every `uint`. A
+  interval is advisory, its `type` constraint admitted every `uint`. The
+  bounds are checked as the body writes them, so a whole float bound is
+  read as the integer it equals and an integer bound in the one integer
+  type its values take: `{uint} < 0.0`, `{uint} <= -1.0`,
+  `{int} >= 5.0 <= 3.0` and `{uint} < {"integer:": 0}` are refused as
+  `{uint} < 0` is. Every rule that compiles stores a body that reads
+  back as the same rule, and a rule whose body would not is refused
+  when it compiles, not when a commit installs it. The bounds are
+  checked as written too, so `{float} >= 5 <= 3`, refused before bounds
+  had one spelling, still is. A
   type with members other than numbers (`uint` or `text`, at most -1)
   is not refused: the bounds hold back none of its texts. Nor is a type
   that admits absence (`uint` or `option`, at most -1): it still admits
@@ -114,6 +133,26 @@ What this changes for you:
 - Within a format 4 or 5 body, a slot of a named type this release does
   not know refuses the body, by name, as an unknown key anywhere else
   in it does.
+- A rule the previous release stored with one of those refused types
+  derived rows there, and derives none here: its body no longer
+  decodes, so the rule is inert, and `Branch::upgrade_rules` lists it
+  under `undecodable`. The bounds were advisory, so such a rule derived
+  every value of its type's members, or of the attribute it read when
+  the type sat in a typed premise or under `unless`: `{uint} < 0` gave
+  every natural, `{int} <= inf` every integer. The shapes are a type
+  bounded by an infinity, integer bounds out of order (`{int} >= 5 <=
+  3`), and a type of naturals bounded below zero (`{uint} < 0`,
+  `{uint} <= -5`, `{uint} < 0.0`), each with no member but numbers and
+  no absence. The author rewrites the rule: drops the bound, makes it
+  finite, or puts it in order. Of a corpus of 2039 rules typed every way
+  the previous release typed a value, 198 are such rules (108 bounded
+  by an infinity, 90 by bounds that leave no value), and 186 of them
+  derived rows there.
+- `Branch::upgrade_rules` never fails a branch over one body. A body
+  that decodes as a rule whose body, as this release writes it, a
+  commit would refuse is listed under `undecodable` and left in place,
+  with its indexes, and every other rule is upgraded. Before, such a
+  body made the upgrade fail and nothing on the branch was upgraded.
 
 Why: a bit mask means something else once the lattice's bits are
 reordered or extended, and a rule's identity must not depend on them.
@@ -142,9 +181,11 @@ reordered or extended, and a rule's identity must not depend on them.
 - A body the previous release stored whose type is bounded by a float
   that is not finite (an infinity, which it wrote) no longer decodes:
   the rule it holds is refused when it compiles. `Branch::upgrade_rules`
-  lists its entity under `undecodable` and leaves the body in place,
-  where it stays inert, as it was under the previous release once this
-  one's identity differs. Its author rewrites it with a finite bound.
+  lists its entity under `undecodable` and leaves the body and its
+  indexes in place, and upgrades every other rule. The rule derived
+  rows on the previous release, every value of its type's members, and
+  derives none here: its rows vanish on upgrade. Its author rewrites it
+  with a finite bound, or without one.
 - A body the previous release stored with a bounded type is reinstalled
   by `Branch::upgrade_rules` as every other body it stored is, in the
   one spelling of its bounds this release writes, whatever integer type
@@ -157,13 +198,23 @@ reordered or extended, and a rule's identity must not depend on them.
   already, and `Branch::upgrade_rules` rewrites it in place, listing its
   entity under `rewritten`.
 - A body the previous release stored whose type is refused as above
-  (integer bounds out of order, or naturals bounded below zero, with no
-  member but numbers and no absence) decodes, but the rule it holds is
-  refused when it compiles: `Branch::upgrade_rules` lists its entity
-  under `undecodable` and leaves it in place, inert. Under the previous
-  release it admitted every value of the type's members; its author
-  drops or fixes the bounds. A body whose bounds leave no value in a way
-  the check does not see is read and kept as before.
+  (integer bounds out of order, or naturals bounded below zero, whole
+  or as a float, with no member but numbers and no absence) no longer
+  decodes: the rule it holds is refused when it compiles.
+  `Branch::upgrade_rules` lists its entity under `undecodable` and
+  leaves the body and its indexes in place, inert, and upgrades every
+  other rule. Under the previous release it admitted every value of the
+  type's members and derived rows from them; here it derives none, so
+  its rows vanish on upgrade. Its author drops or fixes the bounds. A
+  body whose bounds leave no value in a way the check does not see is
+  read, moved and derives as before.
+- Of a corpus of 2039 rules the previous release stored (every way it
+  types a value, the comparisons and equalities it reads untyped, and a
+  `boolean/not`), the upgrade moves 1804 under their identity and keeps
+  37 where they are (the untyped comparisons and `==`), each deriving
+  the rows it derived there, and lists 198 under `undecodable`, 186 of
+  which derived rows there. No body fails the upgrade. A sample of it is
+  pinned as a fixture.
 
 ### The layer a rule reads or writes is part of its identity
 

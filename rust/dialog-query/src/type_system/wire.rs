@@ -427,10 +427,19 @@ fn apart(first: &Value, second: &Value) -> String {
 /// advisory, so such a type would otherwise admit every value of its
 /// members. A rule holding one is refused when it compiles.
 ///
+/// The bounds are read as written and as the body writes them
+/// ([`one_number`], then [`one_integer`]), and the type is refused when
+/// either leaves no value. As the body writes them, so a rule compiles
+/// only when the body it stores reads back: `{uint} < 0.0` is the body
+/// `{uint} < 0`, and is refused as that is. As written, so a rule refused
+/// before bounds had one spelling still is: `{float} >= 5 <= 3`, whose
+/// body would write float bounds this check does not order.
+///
 /// This is not a complete test of whether a value lies within the bounds:
 /// bounds that leave none only for the type's step or range (a natural
-/// more than 5 and less than 6), a float bound on integers, and float or
-/// text bounds out of order are not read, and such a type is kept.
+/// more than 5 and less than 6), a fractional float bound on integers, and
+/// float or text bounds out of order are not read, and such a type is
+/// kept.
 pub(crate) fn uninhabited(kind: &Type) -> Option<String> {
     let interval = kind.refinement()?.interval.as_ref()?;
     let mut bounds = Vec::with_capacity(2);
@@ -446,7 +455,13 @@ pub(crate) fn uninhabited(kind: &Type) -> Option<String> {
             (false, false) => "<",
         });
     }
-    empty(kind.primitive_part(), &bounds, &slots)
+    let primitive = kind.primitive_part();
+    if let Some(why) = empty(primitive, &bounds, &slots) {
+        return Some(why);
+    }
+    one_number(primitive, &mut bounds);
+    one_integer(&mut bounds);
+    empty(primitive, &bounds, &slots)
 }
 
 /// The integer bounds `bounds`, under `slots`, as a phrase, when no value
@@ -634,7 +649,11 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
                 if refinement.prefix.is_some() {
                     return Err(WireError::Malformed("a type has one prefix"));
                 }
-                refinement.prefix = Some(if slot == "domain" {
+                // A prefix ending at the name boundary is written as the
+                // domain it names, and only such a prefix is: a domain
+                // holding `/` and a `starts-with` naming a domain are
+                // spellings the writer never gives (see [`as_domain`]).
+                let prefix = if slot == "domain" {
                     only(value, "is", slot)?;
                     format!("{}/", field(value, "is", "domain")?)
                 } else {
@@ -642,19 +661,48 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
                         .as_str()
                         .ok_or(WireError::Malformed("starts-with"))?
                         .to_string()
-                });
+                };
+                if (slot == "domain") != as_domain(&prefix).is_some() || prefix.is_empty() {
+                    return Err(WireError::Malformed(if slot == "domain" {
+                        "domain: one name without `/`"
+                    } else {
+                        "starts-with: a prefix that is no domain"
+                    }));
+                }
+                if !admits(primitive, Primitive::TEXTUAL) {
+                    return Err(WireError::Uninhabited(if slot == "domain" {
+                        "domain"
+                    } else {
+                        "starts-with"
+                    }));
+                }
+                refinement.prefix = Some(prefix);
             }
             "name" => {
                 only(value, "case", slot)?;
+                if !admits(primitive, Primitive::from(ValueType::Symbol)) {
+                    return Err(WireError::Uninhabited("name"));
+                }
                 refinement.name_shape = Some(decode_shape(value)?);
             }
             "views" => refinement.views = decode_views(value)?.into_iter().collect::<Views>(),
-            "as" => refinement.conforms = decode_conformance(value)?.into_iter().collect(),
+            "as" => {
+                if !admits(primitive, Primitive::from(ValueType::Entity)) {
+                    return Err(WireError::Uninhabited("as"));
+                }
+                refinement.conforms = read_conformance(value)?.into_iter().collect();
+            }
             ">=" | ">" | "<=" | "<" => {
                 let bound = bound_value(value).map_err(|reason| WireError::Bound {
                     slot: slot.clone(),
                     reason,
                 })?;
+                if let Some(reason) = unordered(primitive, &bound) {
+                    return Err(WireError::Bound {
+                        slot: slot.clone(),
+                        reason,
+                    });
+                }
                 bounds.push(bound);
                 slots.push(slot.as_str());
             }
@@ -700,6 +748,39 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
         Type::Primitive(primitive)
     } else {
         Type::Refined(primitive, refinement)
+    })
+}
+
+/// Whether some value `primitive` admits is of a type `allowed` holds.
+/// A slot narrowing a type to members it has none of leaves no value,
+/// and [`decode`] refuses it for that; no type the query builds carries
+/// one, so none is written.
+fn admits(primitive: Primitive, allowed: Primitive) -> bool {
+    primitive
+        .intersect(allowed)
+        .is_some_and(|common| !common.required().is_empty())
+}
+
+/// Why `bound` bounds no value of `primitive`, when it bounds none: a
+/// literal no comparison orders, which [`Type::with_interval`] takes as
+/// no bound, or one ordering no member of the type, a number against no
+/// number or a text against no text. No type the query builds carries
+/// such a bound, so none is written.
+fn unordered(primitive: Primitive, bound: &Value) -> Option<String> {
+    let value_type = bound.data_type();
+    if !Primitive::COMPARABLE.contains(value_type) {
+        return Some(format!("a {} orders no value", value_type.uri()));
+    }
+    let ordered = if Primitive::NUMERIC.contains(value_type) {
+        Primitive::NUMERIC
+    } else {
+        Primitive::singleton(value_type)
+    };
+    (!admits(primitive, ordered)).then(|| {
+        format!(
+            "no member of the type orders against a {}",
+            value_type.uri()
+        )
     })
 }
 
@@ -759,6 +840,31 @@ fn decode_conformance(value: &Json) -> Result<Vec<ConceptRef>, WireError> {
             return Err(WireError::Malformed("as: entry"));
         };
         concepts.extend(entry.keys().map(|concept| ConceptRef(concept.clone())));
+    }
+    Ok(concepts)
+}
+
+/// [`decode_conformance`] for [`read`]: each entry names one concept, as
+/// the writer writes it, and a key in its parameter record, which no
+/// concept has yet, is one a body does not know.
+fn read_conformance(value: &Json) -> Result<Vec<ConceptRef>, WireError> {
+    let Json::Array(targets) = value else {
+        return Err(WireError::Malformed("as: expected an array"));
+    };
+    let mut concepts = Vec::with_capacity(targets.len());
+    for target in targets {
+        let Json::Object(entry) = target else {
+            return Err(WireError::Malformed("as: entry"));
+        };
+        let mut entries = entry.iter();
+        let (Some((concept, Json::Object(parameters))), None) = (entries.next(), entries.next())
+        else {
+            return Err(WireError::Malformed("as: an entry names one concept"));
+        };
+        for key in parameters.keys() {
+            body::unknown(|| format!("as.{concept}.{key}"));
+        }
+        concepts.push(ConceptRef(concept.clone()));
     }
     Ok(concepts)
 }
@@ -1490,6 +1596,106 @@ mod tests {
             legacy(&Type::from(ValueType::Boolean)),
             serde_json::json!({"primitive": {"bits": 2}}),
             "the shape a stored toggle rule held"
+        );
+    }
+
+    /// A stored type is read only in a spelling the writer gives one: a
+    /// domain of more than one name, a `starts-with` naming a domain, an
+    /// `as` entry naming two concepts, a prefix, name shape or
+    /// conformance on a type with no member that carries one, and a
+    /// bound ordering no member of the type are each refused, as
+    /// [`decode`] refuses the slots that leave no value. No release
+    /// stored a type in one of these: the release before named types
+    /// stored the bits, whose every interval, prefix and conformance in
+    /// a corpus of its bodies sits on a member that carries it.
+    #[dialog_common::test]
+    async fn it_reads_no_spelling_the_writer_never_gives() {
+        use serde_json::json;
+        for (is, why) in [
+            (
+                json!({"type": {"text": {}}, "domain": {"is": "a/b"}}),
+                "domain",
+            ),
+            (
+                json!({"type": {"text": {}}, "domain": {"is": ""}}),
+                "domain",
+            ),
+            (
+                json!({"type": {"text": {}}, "starts-with": "todo.list/"}),
+                "starts-with",
+            ),
+            (
+                json!({"type": {"text": {}}, "starts-with": ""}),
+                "starts-with",
+            ),
+            (
+                json!({"type": {"entity": {}}, "as": [{"concept:b": {}, "concept:a": {}}]}),
+                "as",
+            ),
+            (
+                json!({"type": {"entity": {}}, "as": [{"concept:a": 1}]}),
+                "as",
+            ),
+        ] {
+            assert!(
+                matches!(read(&is), Err(WireError::Malformed(what)) if what.starts_with(why)),
+                "{is}: {:?}",
+                read(&is)
+            );
+        }
+        for (is, slot) in [
+            (
+                json!({"type": {"boolean": {}}, "starts-with": "ab"}),
+                "starts-with",
+            ),
+            (
+                json!({"type": {"uint": {}}, "domain": {"is": "todo.list"}}),
+                "domain",
+            ),
+            (
+                json!({"type": {"text": {}}, "name": {"case": "symbol"}}),
+                "name",
+            ),
+            (
+                json!({"type": {"text": {}}, "as": [{"concept:a": {}}]}),
+                "as",
+            ),
+        ] {
+            assert!(
+                matches!(read(&is), Err(WireError::Uninhabited(what)) if what == slot),
+                "{is}: {:?}",
+                read(&is)
+            );
+        }
+        for (is, slot) in [
+            (
+                json!({"type": {"text": {}}, ">=": {"symbol:": "a/b"}}),
+                ">=",
+            ),
+            (json!({"type": {"text": {}}, "<": 5}), "<"),
+            (json!({"type": {"uint": {}}, ">=": "a"}), ">="),
+            (json!({"type": {"boolean": {}}, ">=": true}), ">="),
+            (json!({"type": {"option": {}}, "<=": 5}), "<="),
+        ] {
+            assert!(
+                matches!(read(&is), Err(WireError::Bound { slot: at, .. }) if at == slot),
+                "{is}: {:?}",
+                read(&is)
+            );
+        }
+        for is in [
+            json!({"type": {"text": {}}, "domain": {"is": "todo.list"}}),
+            json!({"type": {"text": {}}, "starts-with": "todo.list/N"}),
+            json!({"type": {"entity": {}}, "as": [{"concept:a": {}}, {"concept:b": {}}]}),
+            json!({"type": {"symbol": {}, "option": {}}, ">=": {"symbol:": "a/b"}}),
+            json!({"type": {"uint": {}, "text": {}}, "<=": 5}),
+        ] {
+            let kind = read(&is).unwrap_or_else(|error| panic!("{is}: {error}"));
+            assert_eq!(encode(&kind), is, "{is}: written as read");
+        }
+        assert!(
+            read(&json!({">=": "a"})).is_ok(),
+            "a type naming no set admits a text a text bound orders"
         );
     }
 }
