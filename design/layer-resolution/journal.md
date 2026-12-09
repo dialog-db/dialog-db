@@ -189,3 +189,16 @@
 - The perf baseline is re-recorded from main (pull request #1015).
 
 **Agenda.** Open, not decided: whether the requirement lives in the notation alone, compiling `:in _` to no `in` so stored rules and identities do not move (the agent's recommendation); what `:in _` returns for a cardinality-one cell held in several layers; whether a rule or a document may state one `:in` its premises inherit; whether a head written with `memory:` and the same head written with no `in` through the Rust API are one rule.
+
+## 2026-12-10 (later), Directing: the declaration is the `claim` form
+
+**Backtracked.** Not a phase, a reading. The entry above records "`:in` is required in a claim declaration" and then lists forms as if every premise carried `:in`. That was the agent's misreading. Irakli meant the `claim` form of the notation, `(claim (:note/text text) {:the :xyz.note/text :cardinality :one})`, which already takes `:in` (the prelude's `command` expands to a claim `:in :control`).
+
+**Learned.** In the agreed spelling a fact or premise, `(?n :note/text ?t)`, names no layer; the layer comes from the claim that declares the relation. The primitive form puts the layer first, `(session:a claim/one {:the … :of … :is …})`, with `_` for any layer.
+
+**Decided.** By Irakli:
+- A `claim` states `:in`: one layer, a list of layers, or `_` for any.
+- A claim over more than one layer is not declared `:cardinality :one`; it is `:many`, and a choice among the layers is written where the relation is applied, with `max` or `min`: `(?target :bookmark/name ?name :in (max ([memory: session:] ?layer)))`. A list without `max` is the variants.
+- `command` keeps filling the layer in: `channel:` (today `:control`), unless `:in` is written.
+
+**Agenda.** Whether two claims may declare one attribute (`:the`) with different layers and cardinalities, which a one-layer claim to write through and a many-layer claim to read through need. Whether a premise's `:in` may name a layer its claim does not list. The reader does not accept `:in` in relation position yet, and the fixtures spell layers `:memory`, `:session`, `:control`.
