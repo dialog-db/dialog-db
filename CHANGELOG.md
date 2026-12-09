@@ -77,10 +77,14 @@ What this changes for you:
   durable layers, then the session layers and channels the stack has
   made, in the order it made them. A fresh stack lists the first three
   and its durable layers alone.
-- New `CommitError::UnknownLayer { rule, layer }`: a rule whose head or
-  premise names a constant layer under no scheme of `memory:`,
-  `session:` or `channel:` is refused when it is committed, through a
-  branch or a stack, and nothing is stored.
+- New `CommitError::UnknownLayer { rule, layer }`: a rule that names a
+  constant layer under no scheme of `memory:`, `session:` or `channel:`
+  is refused when it is committed, through a branch or a stack, and
+  nothing is stored. A rule names a layer in a head field's `in`, a
+  concept premise's field's `in`, an attribute premise's `in`, the term
+  a premise binds a layer variable to, and a constant an equality
+  (`==`) or a `coalesce` sets a layer variable to, under `when` or
+  `unless`.
 - A layer under no scheme, bound at run time, reads nothing, and a write
   into it, a `.at(..)` or a rule head whose layer a command binds, is
   dropped. Before, such a write was refused with
@@ -122,10 +126,11 @@ What this changes for you:
   loopback `control:` among them.
 - `Branch::upgrade_rules` renames `control:` to `channel:`, and
   `control:<name>` to `channel:<name>`, in every stored rule naming one
-  as a layer, and lists each in the new `RulesUpgraded::renamed`, by the
-  entity its old body was stored under; it is also in `rewritten` or
-  `reinstalled`. A `control:` entity a rule reads as a value is left as
-  it is.
+  as a layer, in each of the places above, and in a `starts-with`
+  prefix testing a layer variable. It lists each in the new
+  `RulesUpgraded::renamed`, by the entity its old body was stored under;
+  it is also in `rewritten` or `reinstalled`. A `control:` entity a rule
+  reads as a value is left as it is.
 - New `RulesUpgraded::unknown_layers`: `Branch::upgrade_rules` leaves a
   rule naming any other layer under no scheme (`mail:box`) as it is, and
   lists it with the layer it names, rather than failing the whole
@@ -154,8 +159,9 @@ the layer itself.
   branch:` declaration of `memory:<name>`, and the pointer facts of a
   durable layer, are read as before.
 - An older replica holds rules naming its loopback, `control:`, or a
-  channel it named `control:<name>`, in a head's or a premise's `in`, in
-  any body format, written there or arrived by sync. Until the upgrade
+  channel it named `control:<name>`, as a layer in a head or a premise
+  or a premise's term, in any body format, written there or arrived by
+  sync. Until the upgrade
   runs, such a rule reads nothing from the loopback and writes nothing
   into it, and committing it again is refused with
   `CommitError::UnknownLayer`. Run `Branch::upgrade_rules`: it retracts
@@ -163,16 +169,18 @@ the layer itself.
   `channel:<name>`, lists it in `RulesUpgraded::renamed`, and the rule
   reads and writes the loopback again. A rule that names the layer in a
   descriptor keeps its entity, since a rule's identity does not cover
-  the layers its descriptors name yet (#974); one whose premise binds a
-  layer variable to `control:` gets a new identity and is re-installed
-  under it. A second run commits nothing. Sync can bring more such
+  the layers its descriptors name yet (#974); one that names it in a
+  premise's term (an attribute premise's `in`, a binding of a layer
+  variable, an equality) gets a new identity and is re-installed under
+  it. A second run commits nothing. Sync can bring more such
   rules from a replica still on the older release; they stay inert
   until the upgrade runs again.
-- An older release that syncs a renamed rule reads it, but that
+- An older release that syncs a renamed rule installs it, but that
   release's loopback is `control:` and it holds no `channel:` unless
-  declared, so when the rule's head writes into `channel:` there, its
-  dispatch is refused with `CommitError::UnboundLayer`. Upgrade every
-  replica sharing such rules.
+  declared. A rule whose head writes into `channel:` there makes every
+  commit that fires it fail with `CommitError::UnboundLayer`, a plain
+  transaction as well as an invocation or a dispatch, and nothing of
+  that commit is written. Upgrade every replica sharing such rules.
 - A stored rule naming a layer an earlier release declared under
   another name (`mail:box`) stays stored. It reads nothing from that
   layer and writes nothing into it until its author replaces it:
@@ -215,8 +223,9 @@ the layer itself.
   older release a session layer or channel is a layer only once
   declared, and `channel:` is no loopback. So a synced rule whose head
   writes into an undeclared `session:<name>`, into `channel:`, or into an
-  undeclared `channel:<name>` makes that replica's dispatch fail with
-  `CommitError::UnboundLayer` when the rule fires. A rule shared with
+  undeclared `channel:<name>` installs there, and then every commit on
+  that replica that fires it fails with `CommitError::UnboundLayer`, not
+  only an invocation or a dispatch. A rule shared with
   replicas still on an older release should write only into layers they
   declare.
 

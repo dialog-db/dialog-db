@@ -19,9 +19,10 @@ use std::sync::LazyLock;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
-use dialog_query::{DeductiveRule, InductiveRule, Term};
+use dialog_query::{DeductiveRule, InductiveRule};
 
 use crate::placement::is_layer;
+use crate::rules::layer_names::{Naming, each_layer_name, layer_named};
 use crate::rules::source_attr;
 use crate::{CommitError, RuleCache, Staged};
 
@@ -260,45 +261,30 @@ fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), Comm
     }
 }
 
-/// The first layer `rule` names, in its conclusion or a premise, whose
-/// name is no layer: its scheme is none of `memory:`, `session:` and
-/// `channel:`. A layer is named by a descriptor's constant `in:`, or by
-/// a premise binding the descriptor's `in:` variable to a constant. A
-/// layer a premise binds at run time is not seen here: such a layer
-/// reads nothing and takes no write.
+/// The first layer `rule` names whose name is no layer: its scheme is
+/// none of `memory:`, `session:` and `channel:`. A rule names a layer in
+/// each place [`each_layer_name`] visits: its head, a concept or
+/// attribute premise under `when` or `unless`, a premise binding a layer
+/// variable, an equality or a `coalesce` setting one. A layer a premise
+/// binds at run time is not seen here: such a layer reads nothing and
+/// takes no write.
 pub(crate) fn unknown_layer(rule: &Hydrated) -> Option<Entity> {
-    use dialog_query::{Negation, Premise, Proposition};
-    let (conclusion, analysis) = match rule {
-        Hydrated::Deductive(rule) => (rule.conclusion(), rule.analysis()),
-        Hydrated::Inductive(rule) => (rule.conclusion(), rule.analysis()),
-    };
-    let named = |layer: Option<Entity>| layer.filter(|layer| !is_layer(layer));
-    for (_, field) in conclusion.with().iter() {
-        if let Some(layer) = named(field.descriptor().constant_layer()) {
-            return Some(layer);
-        }
+    let mut spelled = match rule {
+        Hydrated::Deductive(rule) => serde_json::to_value(rule),
+        Hydrated::Inductive(rule) => serde_json::to_value(rule),
     }
-    for premise in analysis.premises() {
-        let query = match premise {
-            Premise::Assert(Proposition::Concept(query))
-            | Premise::Unless(Negation(Proposition::Concept(query))) => query,
-            _ => continue,
-        };
-        for (_, field) in query.predicate.with().iter() {
-            let descriptor = field.descriptor();
-            let bound = descriptor
-                .layer()
-                .and_then(|layer| layer.name())
-                .and_then(|name| match query.terms.get(name) {
-                    Some(Term::Constant(Value::Entity(layer))) => Some(layer.clone()),
-                    _ => None,
-                });
-            if let Some(layer) = named(descriptor.constant_layer().or(bound)) {
-                return Some(layer);
-            }
+    .ok()?;
+    let mut unknown = None;
+    each_layer_name(&mut spelled, &mut |naming, term| {
+        if unknown.is_none()
+            && naming == Naming::Layer
+            && let Some(layer) = layer_named(term)
+            && !is_layer(&layer)
+        {
+            unknown = Some(layer);
         }
-    }
-    None
+    });
+    unknown
 }
 
 /// The deductive rule `bytes` hold, in the `hydrate_rule` span: one per

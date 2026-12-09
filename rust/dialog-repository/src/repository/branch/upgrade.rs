@@ -49,18 +49,24 @@
 //! The earlier releases named their loopback `control:`, which this
 //! release names `channel:`, and a commit refuses a rule naming
 //! `control:`. A rule naming `control:` or a `control:<name>` as a layer,
-//! in a descriptor's `in` or in the term a premise binds a descriptor's
-//! layer variable to, is rewritten naming `channel:` or
-//! `channel:<name>` in its place: the old body is retracted and the
-//! renamed rule asserted, and the rule is listed in
+//! in any place a rule names one (see `rules::layer_names`: a
+//! descriptor's `in`, an attribute premise's `in`, the term a premise
+//! binds a layer variable to, the side of an equality or a `coalesce`
+//! setting one, under `when` or `unless`), is rewritten naming
+//! `channel:` or `channel:<name>` in its place, as is a `starts-with`
+//! prefix testing a layer variable that begins with one: the old body is
+//! retracted and the renamed rule asserted, and the rule is listed in
 //! [`RulesUpgraded::renamed`]. A `control:` entity a rule reads or writes
 //! as a value is left as it is. A rule's identity does not include the
-//! layers it names yet, so the renamed rule is stored under the entity
-//! of the old body, which the upgrade retracts: a reader takes one body
-//! per rule entity, the first in the tree's order, and beside the old
-//! body the renamed one would not fire. A replica that already holds the
-//! renamed body beside the old one, written again by its author, ends
-//! with the renamed body alone.
+//! layers its descriptors name yet, so a rule renamed in a descriptor
+//! alone is stored under the entity of the old body, which the upgrade
+//! retracts: a reader takes one body per rule entity, the first in the
+//! tree's order, and beside the old body the renamed one would not fire.
+//! A replica that already holds the renamed body beside the old one,
+//! written again by its author, ends with the renamed body alone. A
+//! premise's terms are part of the identity, so a rule renamed in one is
+//! another rule, re-installed under its identity and listed in
+//! [`RulesUpgraded::reinstalled`] too.
 //!
 //! A rule naming any other layer under no layer scheme, a layer an
 //! earlier release declared under another name, such as `mail:box`, is
@@ -89,6 +95,7 @@
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
 use crate::rules::error::{Hydrated, unknown_layer};
+use crate::rules::layer_names::{Naming, each_layer_name, named_mut};
 use crate::rules::transient_attr;
 use crate::{Branch, CommitError, RemoteSite, Revision, Transient};
 use dialog_capability::{Fork, Provider};
@@ -141,15 +148,15 @@ pub struct RulesUpgraded {
     pub unmapped: Vec<(Entity, Vec<Unmapped>)>,
     /// Rule entities whose body named an earlier release's loopback,
     /// `control:`, or a `control:<name>`, as a layer, in a head or a
-    /// premise, and is now asserted naming `channel:` or
+    /// premise or a premise's term, and is now asserted naming `channel:` or
     /// `channel:<name>` in its place, by the entity the body was stored
     /// under. The old body is retracted. Each is also listed in
     /// [`rewritten`](Self::rewritten), when it was stored under its
     /// identity, or in [`reinstalled`](Self::reinstalled), when it was
     /// not.
     pub renamed: Vec<Entity>,
-    /// Rule entities whose body names, in a head or a premise, a layer
-    /// under no layer scheme (`memory:`, `session:`, `channel:`) other
+    /// Rule entities whose body names, in a head, a premise or a
+    /// premise's term, a layer under no layer scheme (`memory:`, `session:`, `channel:`) other
     /// than `control:`, which is renamed ([`renamed`](Self::renamed)),
     /// with the first such layer: a rule an earlier release stored naming
     /// a layer it declared under another name, such as `mail:box`. A
@@ -265,9 +272,9 @@ impl Decoded {
 
     /// This rule naming `channel:` wherever it names an earlier release's
     /// loopback, `control:`, as a layer, and `channel:<name>` wherever it
-    /// names `control:<name>`: in an attribute descriptor's `in`, and in
-    /// the term a premise binds a descriptor's layer variable to. `None`
-    /// when it names neither, or when the rule renamed does not compile.
+    /// names `control:<name>`, in every place a rule names a layer (see
+    /// [`each_layer_name`]). `None` when it names neither, or when the
+    /// rule renamed does not compile.
     /// A `control:` entity the rule reads or writes as a value, not as a
     /// layer, is left as it is.
     fn renamed(&self) -> Option<Self> {
@@ -286,71 +293,29 @@ impl Decoded {
     }
 }
 
-/// The layer an earlier release named `control:` or `control:<name>`, by
-/// the name this release gives it: `channel:` or `channel:<name>`.
-fn renamed_layer(layer: &str) -> Option<String> {
-    layer
-        .strip_prefix(LEGACY_LOOPBACK)
-        .map(|name| format!("{CHANNEL}{name}"))
-}
-
-/// Rename, in place, `term` naming `control:` or `control:<name>` to
-/// name its channel. Whether it did.
-fn rename_layer(term: &mut Json) -> bool {
-    let Some(renamed) = term.as_str().and_then(renamed_layer) else {
+/// Rename, in place, `term`, where it names a layer as `naming` says,
+/// from `control:` or `control:<name>` (or a prefix beginning with
+/// either) to its channel. Whether it did.
+fn rename_layer(naming: Naming, term: &mut Json) -> bool {
+    let Some(name) = named_mut(naming, term) else {
         return false;
     };
-    *term = Json::String(renamed);
+    let Some(rest) = name.strip_prefix(LEGACY_LOOPBACK) else {
+        return false;
+    };
+    *name = format!("{CHANNEL}{rest}");
     true
 }
 
-/// Rename every layer `spelled`, a rule's descriptor as JSON, names
-/// `control:` or `control:<name>`: an attribute descriptor's constant
-/// `in` (an object holding `the` beside it), and a premise's `where`
-/// term bound to the variable a field of its concept names as its `in`.
-/// Whether it renamed any.
+/// Rename every layer `spelled`, a rule's spelling as JSON, names
+/// `control:` or `control:<name>`, in every place a rule names a layer
+/// ([`each_layer_name`]), and a `starts-with` prefix testing a layer
+/// variable that begins with one. Whether it renamed any.
 fn rename_layers(spelled: &mut Json) -> bool {
     let mut renamed = false;
-    match spelled {
-        Json::Array(items) => {
-            for item in items {
-                renamed |= rename_layers(item);
-            }
-        }
-        Json::Object(map) => {
-            // The layer variables of the concept a premise reads, which
-            // its `where` binds.
-            let variables: Vec<String> = map
-                .values()
-                .filter_map(|value| value.get("with")?.as_object())
-                .flat_map(|with| with.values())
-                .filter_map(|field| {
-                    let name = field.get("in")?.get("?")?.get("name")?.as_str()?;
-                    Some(name.to_owned())
-                })
-                .collect();
-            if let Some(Json::Object(terms)) = map.get_mut("where") {
-                for variable in variables {
-                    if let Some(term) = terms.get_mut(&variable) {
-                        renamed |= rename_layer(term);
-                    }
-                }
-            }
-            if map.contains_key("the")
-                && let Some(layer) = map.get_mut("in")
-            {
-                renamed |= rename_layer(layer);
-            }
-            for (key, value) in map.iter_mut() {
-                // A premise's terms are values, renamed above where one
-                // is a layer and left as they are elsewhere.
-                if key != "where" {
-                    renamed |= rename_layers(value);
-                }
-            }
-        }
-        _ => {}
-    }
+    each_layer_name(spelled, &mut |naming, term| {
+        renamed |= rename_layer(naming, term);
+    });
     renamed
 }
 
@@ -592,6 +557,49 @@ mod tests {
         );
         assert!(rule("channel:", "session:tab")?.renamed().is_none());
         let _: InductiveRule = serde_json::from_value(spelled)?;
+        Ok(())
+    }
+
+    /// A layer a premise's term names is renamed as one a descriptor
+    /// names: an attribute premise's `in` under `when` and `unless`, an
+    /// equality setting a layer variable, and the prefix a `starts-with`
+    /// tests a layer variable against. An equality setting a value is
+    /// left as it is.
+    #[dialog_common::test]
+    fn it_renames_control_in_a_premises_terms() -> anyhow::Result<()> {
+        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+        let read = |is: serde_json::Value, layer: serde_json::Value| {
+            serde_json::json!({
+                "assert": { "the": { "symbol:": "cmd.ping/target" }, "cardinality": "many" },
+                "where": { "of": var("this"), "is": is, "in": layer }
+            })
+        };
+        let rule = |named: &str, prefix: &str| -> anyhow::Result<Decoded> {
+            Ok(Decoded::Inductive(serde_json::from_value(
+                serde_json::json!({
+                    "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity", "in": "session:tab" } } },
+                    "when": [
+                        read(var("seen"), serde_json::json!(named)),
+                        read(var("value"), var("at")),
+                        { "assert": "==", "where": { "this": var("at"), "is": named } },
+                        { "assert": "==", "where": { "this": var("value"), "is": "control:" } },
+                        { "assert": "starts-with", "where": { "of": var("at"), "prefix": prefix } }
+                    ],
+                    "unless": [read(serde_json::json!({ "?": {} }), serde_json::json!(named))]
+                }),
+            )?))
+        };
+        let renamed = rule("control:mail", "control:")?
+            .renamed()
+            .expect("it names control: as a layer");
+        let expected = rule("channel:mail", "channel:")?;
+        assert_eq!(renamed.encode(), expected.encode());
+        assert_ne!(
+            renamed.identity(),
+            rule("control:mail", "control:")?.identity(),
+            "a term is part of the rule's identity"
+        );
+        assert!(renamed.renamed().is_none(), "renamed once");
         Ok(())
     }
 }
