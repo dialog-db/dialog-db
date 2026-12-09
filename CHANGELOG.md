@@ -203,13 +203,22 @@ What this changes for you:
   A body stored under its identity, in other bytes, is rewritten with
   the rule's indexes, whatever else the entity holds: the upgrade never
   deletes a body that reads as the rule belonging under its entity.
-- Retracting a rule withdraws every body stored under its entity that
-  reads as that rule, in an earlier format or spelling as well as in the
-  bytes this release writes, unless the same commit installs the rule
-  again. A body there that reads as another rule (one the release before
-  stored under that entity, which `Branch::upgrade_rules` moves) is left,
-  with the index facts it writes, which rules that conclude alike
-  share.
+- Retracting a rule withdraws every body stored for it that reads as
+  that rule, in an earlier format or spelling as well as in the bytes
+  this release writes, unless the same commit installs the rule again:
+  under its entity, and under each entity indexed as concluding what it
+  concludes, where an earlier release stored a rule whose identity has
+  since moved. Where a body is withdrawn, so is every index fact under
+  its entity that no body left there writes, so retracting any one body
+  of a rule, by a statement or by a `retract!` rule's firing, leaves
+  nothing of it. A body there that reads as another rule (one the
+  release before stored under that entity, which `Branch::upgrade_rules`
+  moves) is left, with the index facts it writes, which rules that
+  conclude alike share. Under an entity that also holds a body this
+  release cannot read, only the index facts the commit retracts are
+  withdrawn. A rule a stack's layer holds is retracted there with its
+  indexes; another body of it in that layer is left, inert without an
+  index, as nothing upgrades a layer.
 
 Why: two rules that fire on different facts must not share the entity
 their body is stored under, or one replaces the other and neither fires.
@@ -251,7 +260,11 @@ their body is stored under, or one replaces the other and neither fires.
   beside the earlier one, and the rule fires. Retracting the rule on
   this release, with or without installing it again first, withdraws
   both bodies and every index, so the upgrade finds nothing there and
-  the rule stays retracted. A rule retracted on the earlier release
+  the rule stays retracted. So does retracting a rule whose identity
+  moved before the upgrade runs: the body the earlier release stored
+  under its previous entity is withdrawn with its indexes, and the
+  upgrade does not install it again. `Branch::upgrade_rules` need not
+  run before rules are retracted. A rule retracted on the earlier release
   left that release's body of any rule stored beside it under its
   entity, without the indexes the two shared (two rules differing only
   in a layer, say): the upgrade reinstalls that rule with its indexes,

@@ -11,7 +11,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Fact, Relation as CorpusRelation, Selector, Value};
-use dialog_corpus::{Statement as _, selector::Constrained};
+use dialog_corpus::{Statement as _, Update as _, selector::Constrained};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
@@ -26,7 +26,7 @@ use futures_util::TryStreamExt as _;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
-use crate::{Branch, Repository};
+use crate::{Branch, Repository, Stack, session_layer};
 
 /// The entity `main` at `11a13275` stored the rule under.
 const ENTITY_BEFORE: &str = "rule:8o28babUbUxfXrtPyusJ93JF35SXbJvtEaBAcWj18eBC";
@@ -1021,4 +1021,383 @@ async fn it_keeps_the_indexes_of_a_rule_moved_onto_an_entity_reached_last_on_a_f
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     crossed_scenario(&session, &peer, LAST).await
+}
+
+/// `main` stored the rule reading `c` in `control:` under the entity this
+/// release gives [`alike`], its body with the indexes this release writes
+/// for it. On this release, before `upgrade_rules` runs, the rule is
+/// retracted: its body is found under that entity through the index of
+/// what it concludes, and withdrawn with every index there, so nothing
+/// is left for the upgrade to install again, under either entity.
+async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    inductive: bool,
+) -> Result<()> {
+    let elsewhere = Alike::new(inductive)?.this();
+    let rule = Alike::reading(inductive, Some("control:"))?;
+    assert_ne!(rule.this(), elsewhere, "the rule moved");
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let source = source_attr().as_str().to_string();
+    let mut facts: Vec<(String, Value)> = rule
+        .installed(&repo, session)
+        .await?
+        .into_iter()
+        .filter(|(the, _)| *the != source)
+        .collect();
+    facts.push((source, Value::Bytes(rule.before_in_control())));
+    landed(&branch, session, &elsewhere, facts).await?;
+
+    rule.write(&branch, session, true).await?;
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &elsewhere).await?,
+        Vec::<(String, Value)>::new(),
+        "the retraction withdraws the body main stored, and its indexes"
+    );
+    assert!(
+        !rule.fires(&repo, &branch, session).await?,
+        "the rule derives nothing"
+    );
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
+    assert!(upgraded.rewritten.is_empty(), "{upgraded:?}");
+    assert_eq!(upgraded.revision, None, "the upgrade finds nothing");
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &rule.this()).await?,
+        Vec::<(String, Value)>::new(),
+        "nothing is installed under the rule's identity"
+    );
+    assert!(
+        !rule.fires(&repo, &branch, session).await?,
+        "and the retracted rule stays retracted"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_withdraws_a_moved_rule_retracted_before_the_upgrade_on_a_volatile_branch() -> Result<()>
+{
+    for inductive in [false, true] {
+        let (session, peer) = test_session_with_peer().await;
+        retracted_before_the_upgrade_scenario(&session, &peer, inductive).await?;
+    }
+    Ok(())
+}
+
+/// Native only: the filesystem provider is the native one. The web run
+/// of `it_withdraws_a_moved_rule_retracted_before_the_upgrade_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_withdraws_a_moved_rule_retracted_before_the_upgrade_on_a_filesystem_branch()
+-> Result<()> {
+    for inductive in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        retracted_before_the_upgrade_scenario(&session, &peer, inductive).await?;
+    }
+    Ok(())
+}
+
+/// How one body of [`alike`] is retracted, the entity holding two.
+#[derive(Debug, Clone, Copy)]
+enum Withdrawal {
+    /// A statement retracts the body `main` wrote.
+    Statement,
+    /// A `retract!` rule retracts the body this release writes.
+    Firing,
+    /// A `retract!` rule retracts every body stored under the entity.
+    FiringOnEvery,
+}
+
+/// A `retract!` rule withdrawing `dialog.rule/source` of the entity a
+/// command names: the bytes the command names too, or, when `every`,
+/// every body stored there.
+fn retracting_bodies(every: bool) -> Result<InductiveRule> {
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let body = serde_json::json!({
+        "the": "dialog.rule/source", "as": "bytes:", "cardinality": "many"
+    });
+    let when = if every {
+        serde_json::json!([{
+            "assert": { "with": { "target": { "the": "kill/target" } } },
+            "where": { "this": var("cmd"), "target": var("this") }
+        }, {
+            "assert": { "with": { "body": body } },
+            "where": { "this": var("this"), "body": var("body") }
+        }])
+    } else {
+        serde_json::json!([{
+            "assert": { "with": {
+                "target": { "the": "kill/target" },
+                "bytes": { "the": "kill/bytes", "as": "bytes:" }
+            } },
+            "where": { "this": var("cmd"), "target": var("this"), "bytes": var("body") }
+        }])
+    };
+    let rule: InductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "retract!": { "with": { "body": body } },
+        "when": when
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// The entity this release gives [`alike`] holds two of its bodies,
+/// `main`'s and this release's, with its indexes, and the rule fires.
+/// One body is retracted by a statement or by a rule's firing: each body
+/// stored for the rule is withdrawn, and with the last one every index
+/// under the entity. Nothing is left, the rule derives nothing, and
+/// `upgrade_rules` finds nothing to install again.
+async fn withdrawn_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    inductive: bool,
+    withdrawal: Withdrawal,
+) -> Result<()> {
+    let rule = Alike::new(inductive)?;
+    let entity = rule.this();
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    landed(
+        &branch,
+        session,
+        &entity,
+        vec![(
+            source_attr().as_str().to_string(),
+            Value::Bytes(rule.before()),
+        )],
+    )
+    .await?;
+    rule.write(&branch, session, false).await?;
+    assert_eq!(sources(&repo, session, &entity).await?.len(), 2);
+    assert!(rule.fires(&repo, &branch, session).await?);
+
+    let retracting = match withdrawal {
+        Withdrawal::Statement => None,
+        Withdrawal::Firing => Some(retracting_bodies(false)?),
+        Withdrawal::FiringOnEvery => Some(retracting_bodies(true)?),
+    };
+    if let Some(retracting) = &retracting {
+        branch
+            .transaction()
+            .assert(retracting)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+    }
+    let command: Entity = "cmd:withdraw".parse()?;
+    let statement = |the: &str, of: &Entity, is: Value| -> Result<AttributeStatement> {
+        Ok(AttributeStatement {
+            the: relation(the)?,
+            of: of.clone(),
+            is,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        })
+    };
+    let transaction = match withdrawal {
+        Withdrawal::Statement => branch.transaction().retract(statement(
+            source_attr().as_str(),
+            &entity,
+            Value::Bytes(rule.before()),
+        )?),
+        Withdrawal::Firing | Withdrawal::FiringOnEvery => branch
+            .transaction()
+            .assert(statement(
+                "kill/target",
+                &command,
+                Value::Entity(entity.clone()),
+            )?)
+            .assert(statement(
+                "kill/bytes",
+                &command,
+                Value::Bytes(rule.encode()),
+            )?),
+    };
+    transaction.commit().publish().perform(session).await?;
+
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &entity).await?,
+        Vec::<(String, Value)>::new(),
+        "{withdrawal:?} withdraws every body of the rule and its indexes"
+    );
+    assert!(
+        !rule.fires(&repo, &branch, session).await?,
+        "the rule derives nothing"
+    );
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        upgraded.revision, None,
+        "the upgrade finds nothing: {upgraded:?}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_withdraws_every_body_of_a_rule_one_retraction_names_on_a_volatile_branch() -> Result<()>
+{
+    for inductive in [false, true] {
+        for withdrawal in [
+            Withdrawal::Statement,
+            Withdrawal::Firing,
+            Withdrawal::FiringOnEvery,
+        ] {
+            let (session, peer) = test_session_with_peer().await;
+            withdrawn_scenario(&session, &peer, inductive, withdrawal).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Native only: the filesystem provider is the native one. The web run
+/// of `it_withdraws_every_body_of_a_rule_one_retraction_names_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_withdraws_every_body_of_a_rule_one_retraction_names_on_a_filesystem_branch()
+-> Result<()> {
+    for inductive in [false, true] {
+        for withdrawal in [
+            Withdrawal::Statement,
+            Withdrawal::Firing,
+            Withdrawal::FiringOnEvery,
+        ] {
+            let root = tempfile::tempdir()?;
+            let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+            withdrawn_scenario(&session, &peer, inductive, withdrawal).await?;
+        }
+    }
+    Ok(())
+}
+
+/// What a stack's query derives through `rule`.
+async fn stack_derived<S: PeerSpace>(
+    stack: &Stack,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+) -> Result<usize> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("x".into(), Term::var("x"));
+    let rows = stack
+        .query()
+        .select(ConceptQuery {
+            predicate: rule.conclusion().clone(),
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(rows.len())
+}
+
+/// A stack's own layer holds [`alike`] as this release installs it, and,
+/// when `main_body`, the body `main` wrote beside it, and the rule
+/// derives for the stack's query. Retracting the rule in the layer
+/// retracts the body this release writes and every index, and the rule
+/// derives nothing. `main`'s body is left in the layer, inert without
+/// an index: a commit withdraws other bodies of a rule only from the
+/// primary, where rules are stored and `upgrade_rules` reads them, and
+/// no upgrade reads a layer.
+async fn layer_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    main_body: bool,
+) -> Result<()> {
+    let rule = Alike::new(false)?;
+    let Alike::Deductive(deductive) = &rule else {
+        unreachable!("a deducing rule")
+    };
+    let entity = rule.this();
+    let repo = test_repo(session, peer).await;
+    let mut facts = rule.installed(&repo, session).await?;
+    if main_body {
+        facts.push((
+            source_attr().as_str().to_string(),
+            Value::Bytes(rule.before()),
+        ));
+    }
+    let branch = repo.branch("main").open().perform(session).await?;
+    named(&branch, session).await?;
+    let stack = branch.stack().perform(session).await?;
+    let mut changes = Changes::new();
+    for (the, is) in facts {
+        changes.associate_in(
+            session_layer(),
+            relation(&the)?.into(),
+            entity.clone(),
+            is,
+            dialog_corpus::Cardinality::Many,
+        );
+    }
+    stack
+        .transaction()
+        .integrate(changes)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        stack_derived(&stack, session, deductive).await?,
+        1,
+        "the rule in the layer derives"
+    );
+
+    stack
+        .transaction()
+        .retract(deductive.at(session_layer()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        stack_derived(&stack, session, deductive).await?,
+        0,
+        "retracted in the layer, the rule derives nothing"
+    );
+    let own = stack
+        .layer(&session_layer())
+        .and_then(|layer| layer.ephemeral().cloned())
+        .expect("every stack holds its own layer");
+    let left: Vec<Value> = own
+        .scan(&Selector::new().of(entity.clone()))
+        .into_iter()
+        .map(|fact| fact.is)
+        .collect();
+    let expected = if main_body {
+        vec![Value::Bytes(rule.before())]
+    } else {
+        vec![]
+    };
+    assert_eq!(left, expected, "what the layer holds of the rule");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_retracts_a_rule_in_a_layer_on_a_volatile_branch() -> Result<()> {
+    for main_body in [false, true] {
+        let (session, peer) = test_session_with_peer().await;
+        layer_scenario(&session, &peer, main_body).await?;
+    }
+    Ok(())
+}
+
+/// Native only: the filesystem provider is the native one. The web run
+/// of `it_retracts_a_rule_in_a_layer_on_a_volatile_branch` pins the same
+/// scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_retracts_a_rule_in_a_layer_on_a_filesystem_branch() -> Result<()> {
+    for main_body in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        layer_scenario(&session, &peer, main_body).await?;
+    }
+    Ok(())
 }

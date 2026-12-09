@@ -1433,6 +1433,128 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
     Ok(())
 }
 
+/// A rule firing whose head layer is bound to an entity the stack holds
+/// no layer for is refused with `UnboundLayer`, with nothing written, as
+/// a command and as a plain commit whose facts fire the rule; the
+/// release before wrote such a head into the primary. Bound to
+/// `memory:`, the primary's own name, the head writes the primary.
+async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let domain = "cmd.any";
+    let command_rule: InductiveRule =
+        serde_json::from_value::<InductiveRuleDescriptor>(title_where_typed(domain, None))?
+            .compile()?;
+    let plain_rule: InductiveRule = serde_json::from_value::<InductiveRuleDescriptor>(json!({
+        "assert!": { "with": { "title": {
+            "the": "task/title", "as": "text:", "in": var("at")
+        } } },
+        "when": [{
+            "assert": { "with": {
+                "title": { "the": "plain/title", "as": "text:" },
+                "at": { "the": "plain/at" }
+            } },
+            "where": { "this": var("this"), "title": var("title"), "at": var("at") }
+        }]
+    }))?
+    .compile()?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(state(), LayerType::Session))
+        .assert(command_rule)
+        .assert(plain_rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    let nowhere = entity("layer:nowhere");
+
+    let stack = branch.stack().perform(session).await?;
+    let refused = stack
+        .invoke(command(
+            domain,
+            &[
+                ("task", Value::Entity(task())),
+                ("title", text("Buy milk")),
+                ("at", Value::Entity(nowhere.clone())),
+            ],
+        ))
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::CommitError::UnboundLayer { attribute, layer })
+                if attribute == "task/title" && layer == "layer:nowhere"
+        ),
+        "{:?}",
+        refused.map(|_| ())
+    );
+    assert_eq!(
+        in_state(&stack, "task/title")?,
+        Vec::<Value>::new(),
+        "no title in the state layer"
+    );
+    assert_eq!(
+        values(&branch, session, "task/title", &task()).await?,
+        Vec::<Value>::new(),
+        "no title in the primary"
+    );
+
+    let fire = |at: Value| {
+        let mut changes = Changes::new();
+        changes.associate(
+            relation("plain/title"),
+            task(),
+            text("Buy milk"),
+            Cardinality::One,
+        );
+        changes.associate(relation("plain/at"), task(), at, Cardinality::One);
+        changes
+    };
+    let refused = branch
+        .transaction()
+        .integrate(fire(Value::Entity(nowhere)))
+        .commit()
+        .publish()
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::CommitError::UnboundLayer { attribute, layer })
+                if attribute == "task/title" && layer == "layer:nowhere"
+        ),
+        "{:?}",
+        refused.map(|_| ())
+    );
+    for the in ["task/title", "plain/title", "plain/at"] {
+        assert_eq!(
+            values(&branch, session, the, &task()).await?,
+            Vec::<Value>::new(),
+            "a refused commit writes no {the}"
+        );
+    }
+
+    branch
+        .transaction()
+        .integrate(fire(Value::Entity(entity("memory:"))))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        values(&branch, session, "task/title", &task()).await?,
+        vec![text("Buy milk")],
+        "a head in memory: is written into the primary"
+    );
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr) => {
@@ -1551,6 +1673,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 title_in_a_layer_no_entity_names(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_refuses_a_head_written_in_a_layer_the_branch_lacks() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                title_in_a_layer_the_branch_lacks(&session, &peer).await
             }
         }
     };
