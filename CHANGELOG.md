@@ -81,10 +81,14 @@ What this changes for you:
   constant layer under no scheme of `memory:`, `session:` or `channel:`
   is refused when it is committed, through a branch or a stack, and
   nothing is stored. A rule names a layer in a head field's `in`, a
-  concept premise's field's `in`, an attribute premise's `in`, the term
-  a premise binds a layer variable to, and a constant an equality
-  (`==`) or a `coalesce` sets a layer variable to, under `when` or
-  `unless`.
+  concept premise's field's `in`, the `in` of a field of a concept
+  either conforms to, an attribute premise's `in`, the term a premise
+  binds a layer variable to, and a constant an equality (`==`) or a
+  `coalesce` sets equal to a layer variable (a `coalesce`'s `source` or
+  `fallback` when its `is` is one, its `is` when its `source` or
+  `fallback` is), under `when` or `unless`. A bound an ordering
+  comparison (`<`, `<=`, `>`, `>=`) orders a layer variable against is
+  not a layer and is not refused.
 - A layer under no scheme, bound at run time, reads nothing, and a write
   into it, a `.at(..)` or a rule head whose layer a command binds, is
   dropped. Before, such a write was refused with
@@ -130,7 +134,11 @@ What this changes for you:
   prefix testing a layer variable. It lists each in the new
   `RulesUpgraded::renamed`, by the entity its old body was stored under;
   it is also in `rewritten` or `reinstalled`. A `control:` entity a rule
-  reads as a value is left as it is.
+  reads as a value is left as it is, and so is a bound an ordering
+  comparison orders a layer variable against.
+- New `RulesUpgraded::ordered_layers`: each stored rule ordering a layer
+  variable against a bound naming `control:` or a `control:<name>`,
+  with the bounds, which `Branch::upgrade_rules` does not rename.
 - New `RulesUpgraded::unknown_layers`: `Branch::upgrade_rules` leaves a
   rule naming any other layer under no scheme (`mail:box`) as it is, and
   lists it with the layer it names, rather than failing the whole
@@ -171,10 +179,16 @@ the layer itself.
   descriptor keeps its entity, since a rule's identity does not cover
   the layers its descriptors name yet (#974); one that names it in a
   premise's term (an attribute premise's `in`, a binding of a layer
-  variable, an equality) gets a new identity and is re-installed under
-  it. A second run commits nothing. Sync can bring more such
-  rules from a replica still on the older release; they stay inert
-  until the upgrade runs again.
+  variable, an equality, a `coalesce`) gets a new identity and is
+  re-installed under it. A second run commits nothing. Sync can bring
+  more such rules from a replica still on the older release; they stay
+  inert until the upgrade runs again.
+- A rule ordering a layer variable against `control:` or a
+  `control:<name>` (`?at >= control:`) keeps that bound through the
+  upgrade, since `channel:` orders before `control:` and a renamed bound
+  would take in other names; it no longer holds for the loopback, so the
+  rule can stop matching it. `Branch::upgrade_rules` lists each such
+  rule in `RulesUpgraded::ordered_layers`; its author rewrites the bound.
 - An older release that syncs a renamed rule installs it, but that
   release's loopback is `control:` and it holds no `channel:` unless
   declared. A rule whose head writes into `channel:` there makes every

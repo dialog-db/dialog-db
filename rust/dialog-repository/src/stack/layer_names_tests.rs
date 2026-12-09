@@ -417,9 +417,47 @@ async fn unknown_at_install_scenario<S: PeerSpace>(
 
 /// Inductive rules naming `layer` in a premise's term rather than in a
 /// descriptor: an attribute premise's `in` under `when`, one under
-/// `unless`, and the side of an equality setting an attribute premise's
-/// layer variable.
+/// `unless`, the side of an equality setting an attribute premise's
+/// layer variable, and the `is` of a `coalesce` whose `source` is one;
+/// and rules naming it in the `in` of a field of a concept a head's
+/// field, or a concept premise's, conforms to.
 fn layer_term_rules(layer: &str) -> Result<Vec<InductiveRule>> {
+    let mut rules = premise_term_rules(layer)?;
+    rules.extend(conformed_rules(layer)?);
+    Ok(rules)
+}
+
+/// Inductive rules naming `layer` where a field of a head, or of a
+/// concept premise, conforms to a concept whose field reads it.
+fn conformed_rules(layer: &str) -> Result<Vec<InductiveRule>> {
+    let titled = serde_json::json!({
+        "with": { "title": { "the": "doc/title", "as": "Text", "in": layer } }
+    });
+    Ok(vec![
+        serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "headed": {
+                "the": "log/headed", "as": "Entity", "conforms": titled
+            } } },
+            "when": [{
+                "assert": { "with": { "target": { "the": "cmd.ping/target", "as": "Entity" } } },
+                "where": { "this": { "?": { "name": "this" } }, "target": { "?": { "name": "headed" } } }
+            }]
+        }))?,
+        serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "titled": { "the": "log/titled", "as": "Entity" } } },
+            "when": [{
+                "assert": { "with": { "target": {
+                    "the": "cmd.ping/target", "as": "Entity", "conforms": titled
+                } } },
+                "where": { "this": { "?": { "name": "this" } }, "target": { "?": { "name": "titled" } } }
+            }]
+        }))?,
+    ])
+}
+
+/// Inductive rules naming `layer` in a premise's term: see
+/// [`layer_term_rules`].
+fn premise_term_rules(layer: &str) -> Result<Vec<InductiveRule>> {
     let seen = serde_json::json!({ "with": { "seen": { "the": "log/seen", "as": "Entity" } } });
     let at = serde_json::json!({ "?": { "name": "at" } });
     Ok(vec![
@@ -440,6 +478,13 @@ fn layer_term_rules(layer: &str) -> Result<Vec<InductiveRule>> {
             "when": [
                 attribute_read("cmd.ping/target", "seen", at.clone()),
                 { "assert": "==", "where": { "this": at, "is": layer } }
+            ]
+        }))?,
+        serde_json::from_value(serde_json::json!({
+            "assert!": seen,
+            "when": [
+                attribute_read("cmd.ping/target", "seen", at.clone()),
+                { "assert": "coalesce", "where": { "source": at, "fallback": "memory:", "is": layer } }
             ]
         }))?,
     ])
@@ -1392,7 +1437,9 @@ async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
 /// reading a ping from it (`pinged`), one whose head names it
 /// (`marked`), one reading a ping with an attribute premise from it
 /// (`read`), one reading a ping from the layer an equality sets to it
-/// (`equal`), and one whose `unless` reads a ping from it (`unheard`).
+/// (`equal`), one whose `unless` reads a ping from it (`unheard`), and
+/// one reading a ping from the layer a `coalesce` sets it equal to
+/// (`coalesced`).
 fn loopback_rules(layer: &str) -> Result<Vec<Decoded>> {
     let entity = |the: &str, layer: Option<&str>| {
         let mut field = serde_json::json!({ "the": the, "as": "Entity" });
@@ -1464,6 +1511,16 @@ fn loopback_rules(layer: &str) -> Result<Vec<Decoded>> {
             "assert!": { "with": { "unheard": entity("log/unheard", tab) } },
             "when": [premise(ping(None), "unheard")],
             "unless": [attribute_read("cmd.ping/target", "", layer)]
+        }))?),
+        Decoded::Inductive(serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "coalesced": entity("log/coalesced", tab) } },
+            "when": [
+                premise(ping(None), "pinged"),
+                attribute_read("cmd.ping/target", "coalesced", serde_json::json!({ "?": { "name": "at" } })),
+                { "assert": "coalesce", "where": {
+                    "source": { "?": { "name": "at" } }, "fallback": "memory:", "is": layer
+                } }
+            ]
         }))?),
     ])
 }
@@ -1592,11 +1649,12 @@ async fn control_rename_scenario<S: PeerSpace>(
         assert_eq!(renamed, identities, "format 3 {format_3}: {upgraded:?}");
         // A layer a premise's term names, the one a concept premise binds
         // a variable to (`heard`), an attribute premise's `in` (`read`,
-        // `unheard`) or an equality's side (`equal`), is a term of the
-        // rule, which its identity covers: renamed, each is another rule,
-        // re-installed under its identity. The others name the layer in
-        // a descriptor, which the identity does not cover yet (#974).
-        let moved: Vec<(Entity, Entity)> = [2, 5, 6, 7]
+        // `unheard`), an equality's side (`equal`) or a `coalesce`'s
+        // (`coalesced`), is a term of the rule, which its identity
+        // covers: renamed, each is another rule, re-installed under its
+        // identity. The others name the layer in a descriptor, which the
+        // identity does not cover yet (#974).
+        let moved: Vec<(Entity, Entity)> = [2, 5, 6, 7, 8]
             .into_iter()
             .map(|at| (control[at].this(), channel[at].this()))
             .collect();
@@ -1710,6 +1768,7 @@ async fn control_rename_scenario<S: PeerSpace>(
             "log/ponged",
             "log/read",
             "log/equal",
+            "log/coalesced",
         ] {
             assert_eq!(
                 held(&tab, the, &command)?,
@@ -1725,6 +1784,102 @@ async fn control_rename_scenario<S: PeerSpace>(
             "format 3 {format_3}: unheard"
         );
     }
+    Ok(())
+}
+
+/// A rule ordering a layer variable against `bound`, by `>=`, whose head
+/// writes into `head_in`, or into the primary for `None`.
+fn bounded(head_in: Option<&str>, bound: &str) -> Result<InductiveRule> {
+    let mut head = serde_json::json!({ "the": "log/bounded", "as": "Entity" });
+    if let Some(layer) = head_in {
+        head["in"] = serde_json::json!(layer);
+    }
+    let at = serde_json::json!({ "?": { "name": "at" } });
+    Ok(serde_json::from_value(serde_json::json!({
+        "assert!": { "with": { "bounded": head } },
+        "when": [
+            attribute_read("cmd.ping/target", "bounded", at.clone()),
+            { "assert": ">=", "where": { "of": at, "with": { "entity:": bound } } }
+        ]
+    }))?)
+}
+
+/// A bound an ordering comparison orders a layer variable against is
+/// not a layer: a rule naming one under no scheme, or `control:`, there
+/// is installed. A stored rule whose bound names `control:` or a
+/// `control:<name>` is reported by [`Branch::upgrade_rules`] in
+/// `ordered_layers` with the bound, which is not renamed, every time it
+/// runs; the rest of the rule is renamed as any other.
+async fn ordered_layer_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    for bound in ["mail:box", "control:"] {
+        let rule = bounded(None, bound)?;
+        branch
+            .transaction()
+            .assert(rule.clone())
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        branch.refresh(operator).await?;
+        assert_eq!(
+            committed(&branch, operator, "dialog.rule/source", &rule.this())
+                .await?
+                .len(),
+            1,
+            "{bound}: installed"
+        );
+    }
+
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    // A bound alone naming `control:`, and one beside a head that does.
+    let alone = bounded(None, "control:")?;
+    let headed = bounded(Some("control:"), "control:mail")?;
+    let mut stored = Changes::new();
+    for rule in [&alone, &headed] {
+        associate(
+            &mut stored,
+            source_attr(),
+            &rule.this(),
+            Value::Bytes(rule.encode()),
+        );
+    }
+    arrive(&branch, operator, stored).await?;
+    branch.refresh(operator).await?;
+
+    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    branch.refresh(operator).await?;
+    let mut reported = upgraded.ordered_layers.clone();
+    reported.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let mut expected = vec![
+        (alone.this(), vec![Value::Entity("control:".parse()?)]),
+        (headed.this(), vec![Value::Entity("control:mail".parse()?)]),
+    ];
+    expected.sort_by(|(a, _), (b, _)| a.cmp(b));
+    assert_eq!(reported, expected, "{upgraded:?}");
+    assert_eq!(upgraded.renamed, vec![headed.this()], "{upgraded:?}");
+    assert!(upgraded.unknown_layers.is_empty(), "{upgraded:?}");
+    // The head is renamed, the bound left as it is.
+    let renamed = bounded(Some("channel:"), "control:mail")?;
+    for (rule, body) in [(&alone, alone.encode()), (&headed, renamed.encode())] {
+        let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", &rule.this())
+            .await?
+            .into_iter()
+            .map(|fact| fact.is)
+            .collect();
+        assert_eq!(held, vec![Value::Bytes(body)], "{}", rule.this());
+    }
+
+    let again = branch.upgrade_rules().perform(operator).await?;
+    let mut reported = again.ordered_layers.clone();
+    reported.sort_by(|(a, _), (b, _)| a.cmp(b));
+    assert_eq!(reported, expected, "still reported: {again:?}");
+    assert_eq!(again.revision, None, "and nothing committed: {again:?}");
     Ok(())
 }
 
@@ -2137,6 +2292,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 control_rename_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_reports_a_layer_bound_naming_control_on_upgrade() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                ordered_layer_scenario(&session, &peer).await
             }
         }
     };

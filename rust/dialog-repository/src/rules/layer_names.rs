@@ -22,15 +22,34 @@
 //!   side, alone or at one place of a map or a list the other side
 //!   matches place for place;
 //! - the constant `fallback` (or `source`) of a `coalesce` whose `is` is
-//!   a layer variable.
+//!   a layer variable, and the constant `is` of one whose `source` or
+//!   `fallback` is.
 //!
 //! A layer variable is one a head field's `in`, a concept premise's
 //! binding of its layer variable, or an attribute premise's `in` names,
-//! and one an equality or a `coalesce` sets from one.
+//! and one an equality or a `coalesce` ties to one: an equality ties its
+//! two sides, a `coalesce` its `is` to its `source` and to its
+//! `fallback`, either way. A constant is a layer's name where one of
+//! these ties sets it equal to a layer variable. Nothing else in a rule
+//! sets a variable equal to a constant: a formula computes its outputs,
+//! and the entities any computes are decoded from bytes (a key's parts,
+//! a revision record's fields), never a name the rule writes, and a
+//! resolver reads its outputs from a tree.
 //!
 //! A `starts-with` testing a layer variable holds no layer, only text a
 //! layer's name begins with. It is visited as a [`Naming::Prefix`], which
 //! the upgrade renames and nothing refuses.
+//!
+//! An ordering comparison (`<`, `<=`, `>`, `>=`) of a layer variable
+//! holds no layer either, only a bound a layer's name is ordered against.
+//! It is visited as a [`Naming::Bound`], which nothing renames and
+//! nothing refuses. A bound need not be a layer: `?at >= m:` bounds
+//! every name from `m:` on, `memory:` among them, so a name under no
+//! scheme there is not a rule naming a layer no one can open, and
+//! refusing it would refuse a range for where it starts. And renaming one
+//! would change what it bounds: `channel:` orders before `control:`, so
+//! the names between them leave or enter its range. The upgrade reports
+//! a bound naming `control:` instead.
 //!
 //! Any other way a layer variable is bound is a run-time one: from a
 //! claim's value, from the layer a claim was read in, or from a
@@ -42,6 +61,7 @@ use std::collections::BTreeSet;
 
 use dialog_corpus::{Composite, CompositeKind, Value};
 use dialog_query::rule::AnalyzedRule;
+use dialog_query::types::Any;
 use dialog_query::{ConceptDescriptor, Constraint, Negation, Pattern, Premise, Proposition, Term};
 use serde_json::{Map, Value as Json};
 
@@ -53,6 +73,8 @@ pub(crate) enum Naming {
     Layer,
     /// Text the name of a layer a `starts-with` tests begins with.
     Prefix,
+    /// A bound an ordering comparison orders the name of a layer against.
+    Bound,
 }
 
 /// The place in a rule a layer is named in: each kind of place
@@ -72,10 +94,13 @@ pub(crate) enum Place {
     AttributeIn,
     /// A constant an equality sets a layer variable to.
     Equality,
-    /// A constant a `coalesce` sets a layer variable to.
+    /// A constant a `coalesce` sets a layer variable to, or one it sets
+    /// equal to a layer variable.
     Coalesce,
     /// The prefix a `starts-with` tests a layer variable against.
     StartsWith,
+    /// The bound an ordering comparison orders a layer variable against.
+    Ordering,
 }
 
 impl Place {
@@ -83,10 +108,14 @@ impl Place {
     pub(crate) fn naming(self) -> Naming {
         match self {
             Place::StartsWith => Naming::Prefix,
+            Place::Ordering => Naming::Bound,
             _ => Naming::Layer,
         }
     }
 }
+
+/// The ordering comparisons, by the name a rule's spelling gives each.
+const ORDERINGS: [&str; 4] = ["<", "<=", ">", ">="];
 
 /// The heads a rule's spelling holds its conclusion under.
 const HEADS: [&str; 3] = ["deduce", "assert!", "retract!"];
@@ -121,16 +150,23 @@ pub(crate) fn each_layer_name(spelled: &mut Json, visit: &mut dyn FnMut(Place, &
 /// rewrite: an entity's name, or a prefix's text, bare or under its
 /// type's name.
 pub(crate) fn named_mut(naming: Naming, term: &mut Json) -> Option<&mut String> {
-    let tag = match naming {
-        Naming::Layer => "entity:",
-        Naming::Prefix => "text:",
+    let tags: &[&str] = match naming {
+        Naming::Layer => &["entity:"],
+        Naming::Prefix => &["text:"],
+        Naming::Bound => &["entity:", "text:"],
     };
     match term {
         Json::String(name) => Some(name),
-        Json::Object(tagged) if tagged.len() == 1 => match tagged.get_mut(tag)? {
-            Json::String(name) => Some(name),
-            _ => None,
-        },
+        Json::Object(tagged) if tagged.len() == 1 => {
+            match tagged
+                .iter_mut()
+                .next()
+                .filter(|(tag, _)| tags.contains(&tag.as_str()))?
+            {
+                (_, Json::String(name)) => Some(name),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -205,8 +241,8 @@ fn layer_variables(spelled: &mut Json) -> BTreeSet<String> {
             _ => {}
         }
     }
-    // An equality or a `coalesce` setting a variable from a layer
-    // variable makes it one, until no more are.
+    // An equality or a `coalesce` tying a variable to a layer variable
+    // makes it one, until no more are.
     loop {
         let before = variables.len();
         for premise in premises.iter_mut() {
@@ -227,17 +263,24 @@ fn layer_variables(spelled: &mut Json) -> BTreeSet<String> {
                         variables.insert(is.to_owned());
                     }
                 }),
-                "coalesce"
-                    if terms
-                        .get("is")
-                        .and_then(variable)
-                        .is_some_and(|is| variables.contains(is)) =>
-                {
-                    for from in ["source", "fallback"] {
-                        if let Some(name) = terms.get(from).and_then(variable) {
-                            variables.insert(name.to_owned());
-                        }
-                    }
+                "coalesce" => {
+                    let [is, source, fallback] =
+                        ["is", "source", "fallback"].map(|term| terms.get(term).and_then(variable));
+                    let layer =
+                        |name: Option<&str>| name.is_some_and(|name| variables.contains(name));
+                    let tied: &[Option<&str>] = if layer(is) {
+                        &[source, fallback]
+                    } else if layer(source) || layer(fallback) {
+                        &[is]
+                    } else {
+                        &[]
+                    };
+                    let tied: Vec<String> = tied
+                        .iter()
+                        .flatten()
+                        .map(|name| (*name).to_owned())
+                        .collect();
+                    variables.extend(tied);
                 }
                 _ => {}
             }
@@ -346,13 +389,21 @@ fn premise_layers(
                     }
                 }),
                 "coalesce" => {
-                    if terms.get("is").is_some_and(is_layer) {
-                        for from in ["source", "fallback"] {
-                            if let Some(term) = terms.get_mut(from)
-                                && constant(term)
-                            {
-                                visit(Place::Coalesce, term);
-                            }
+                    let tied: &[&str] = if terms.get("is").is_some_and(is_layer) {
+                        &["source", "fallback"]
+                    } else if ["source", "fallback"]
+                        .iter()
+                        .any(|from| terms.get(*from).is_some_and(is_layer))
+                    {
+                        &["is"]
+                    } else {
+                        &[]
+                    };
+                    for name in tied {
+                        if let Some(term) = terms.get_mut(*name)
+                            && constant(term)
+                        {
+                            visit(Place::Coalesce, term);
                         }
                     }
                 }
@@ -362,6 +413,20 @@ fn premise_layers(
                         && constant(prefix)
                     {
                         visit(Place::StartsWith, prefix);
+                    }
+                }
+                ordering if ORDERINGS.contains(&ordering) => {
+                    let bound = if terms.get("of").is_some_and(is_layer) {
+                        "with"
+                    } else if terms.get("with").is_some_and(is_layer) {
+                        "of"
+                    } else {
+                        return;
+                    };
+                    if let Some(term) = terms.get_mut(bound)
+                        && constant(term)
+                    {
+                        visit(Place::Ordering, term);
                     }
                 }
                 _ => {}
@@ -622,13 +687,18 @@ fn compiled_variables<'a>(
                         }
                     });
                 }
-                Proposition::Constraint(Constraint::Coalesce(coalesce))
-                    if coalesce.is.name().is_some_and(|is| variables.contains(&is)) =>
-                {
-                    for from in [&coalesce.source, &coalesce.fallback] {
-                        if let Some(name) = from.name() {
-                            add(&mut variables, name);
-                        }
+                Proposition::Constraint(Constraint::Coalesce(coalesce)) => {
+                    let layer =
+                        |term: &Term<_>| term.name().is_some_and(|name| variables.contains(&name));
+                    let tied = if layer(&coalesce.is) {
+                        [Some(&coalesce.source), Some(&coalesce.fallback)]
+                    } else if layer(&coalesce.source) || layer(&coalesce.fallback) {
+                        [Some(&coalesce.is), None]
+                    } else {
+                        [None, None]
+                    };
+                    for name in tied.into_iter().flatten().filter_map(Term::name) {
+                        add(&mut variables, name);
                     }
                 }
                 _ => {}
@@ -690,9 +760,16 @@ fn compiled_premise(
                 },
             );
         }
-        Proposition::Constraint(Constraint::Coalesce(coalesce)) if is_layer(&coalesce.is) => {
-            for from in [&coalesce.source, &coalesce.fallback] {
-                if let Term::Constant(layer) = from {
+        Proposition::Constraint(Constraint::Coalesce(coalesce)) => {
+            let tied = if is_layer(&coalesce.is) {
+                [Some(&coalesce.source), Some(&coalesce.fallback)]
+            } else if is_layer(&coalesce.source) || is_layer(&coalesce.fallback) {
+                [Some(&coalesce.is), None]
+            } else {
+                [None, None]
+            };
+            for term in tied.into_iter().flatten() {
+                if let Term::Constant(layer) = term {
                     visit(Place::Coalesce, layer);
                 }
             }
@@ -702,7 +779,33 @@ fn compiled_premise(
                 visit(Place::StartsWith, prefix);
             }
         }
+        Proposition::Constraint(constraint) => {
+            let Some((of, with)) = ordering(constraint) else {
+                return;
+            };
+            let bound = if is_layer(of) {
+                with
+            } else if is_layer(with) {
+                of
+            } else {
+                return;
+            };
+            if let Term::Constant(bound) = bound {
+                visit(Place::Ordering, bound);
+            }
+        }
         _ => {}
+    }
+}
+
+/// The two sides of `constraint`, when it is an ordering comparison.
+fn ordering(constraint: &Constraint) -> Option<(&Term<Any>, &Term<Any>)> {
+    match constraint {
+        Constraint::LessThan(compare) => Some((&compare.of, &compare.with)),
+        Constraint::AtMost(compare) => Some((&compare.of, &compare.with)),
+        Constraint::GreaterThan(compare) => Some((&compare.of, &compare.with)),
+        Constraint::AtLeast(compare) => Some((&compare.of, &compare.with)),
+        _ => None,
     }
 }
 
@@ -825,91 +928,213 @@ mod tests {
     /// refuses a rule and the upgrade that renames one cannot drift.
     #[dialog_common::test]
     fn it_walks_a_compiled_rule_as_its_spelling() -> anyhow::Result<()> {
+        use Place::*;
         let read = |the: &str, is: serde_json::Value, layer: serde_json::Value| {
             json!({
                 "assert": { "the": { "symbol:": the }, "cardinality": "many" },
                 "where": { "of": var("this"), "is": is, "in": layer }
             })
         };
+        let route = json!({
+            "assert": { "the": { "symbol:": "cmd.ping/route" }, "cardinality": "one", "optional": true },
+            "where": { "of": var("this"), "is": var("route") }
+        });
         let seen = |name: &str| json!({ "with": { name: { "the": "log/seen", "as": "Entity", "in": "head:x" } } });
-        let rules = [
+        let title = |layer: serde_json::Value| json!({ "with": { "t": { "the": "doc/title", "as": "Text", "in": layer } } });
+        // Each rule, and what it names where, in any order.
+        let rules: Vec<(serde_json::Value, Vec<(Place, &str)>)> = vec![
             // A head, a concept premise's field, and the binding of one.
-            json!({
-                "assert!": seen("seen"),
-                "when": [{
-                    "assert": { "with": {
-                        "target": { "the": "cmd.ping/target", "as": "Entity", "in": "field:x" },
-                        "origin": { "the": "cmd.ping/origin", "as": "Entity", "in": var("at") }
-                    } },
-                    "where": { "this": var("this"), "target": var("seen"), "origin": var("o"), "at": "bound:x" }
-                }],
-                "unless": [{
-                    "assert": { "with": { "cancel": { "the": "cmd.ping/cancel", "as": "Entity", "in": "negated:x" } } },
-                    "where": { "this": var("this") }
-                }]
-            }),
+            (
+                json!({
+                    "assert!": seen("seen"),
+                    "when": [{
+                        "assert": { "with": {
+                            "target": { "the": "cmd.ping/target", "as": "Entity", "in": "field:x" },
+                            "origin": { "the": "cmd.ping/origin", "as": "Entity", "in": var("at") }
+                        } },
+                        "where": { "this": var("this"), "target": var("seen"), "origin": var("o"), "at": "bound:x" }
+                    }],
+                    "unless": [{
+                        "assert": { "with": { "cancel": { "the": "cmd.ping/cancel", "as": "Entity", "in": "negated:x" } } },
+                        "where": { "this": var("this") }
+                    }]
+                }),
+                vec![
+                    (Head, "head:x"),
+                    (ConceptField, "field:x"),
+                    (ConceptBinding, "bound:x"),
+                    (ConceptField, "negated:x"),
+                ],
+            ),
             // Attribute premises under `when` and `unless`, an equality
             // on either side, through a variable a binding names, a value
             // equality left alone, and a `starts-with`.
-            json!({
-                "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity", "in": var("dest") } } },
-                "when": [
-                    read("cmd.ping/target", var("seen"), json!("attribute:x")),
-                    read("cmd.ping/origin", var("value"), var("at")),
-                    { "assert": "==", "where": { "this": var("at"), "is": "equal:x" } },
-                    { "assert": "==", "where": { "this": "flipped:x", "is": var("dest") } },
-                    { "assert": "==", "where": { "this": var("value"), "is": "value:x" } },
-                    { "assert": "starts-with", "where": { "of": var("at"), "prefix": "prefix:" } },
-                    { "assert": "starts-with", "where": { "of": var("value"), "prefix": "value:" } }
+            (
+                json!({
+                    "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity", "in": var("dest") } } },
+                    "when": [
+                        read("cmd.ping/target", var("seen"), json!("attribute:x")),
+                        read("cmd.ping/origin", var("value"), var("at")),
+                        { "assert": "==", "where": { "this": var("at"), "is": "equal:x" } },
+                        { "assert": "==", "where": { "this": "flipped:x", "is": var("dest") } },
+                        { "assert": "==", "where": { "this": var("value"), "is": "value:x" } },
+                        { "assert": "starts-with", "where": { "of": var("at"), "prefix": "prefix:" } },
+                        { "assert": "starts-with", "where": { "of": var("value"), "prefix": "value:" } }
+                    ],
+                    "unless": [read("cmd.ping/cancel", json!({ "?": {} }), json!("unless:x"))]
+                }),
+                vec![
+                    (AttributeIn, "attribute:x"),
+                    (Equality, "equal:x"),
+                    (Equality, "flipped:x"),
+                    (StartsWith, "prefix:"),
+                    (AttributeIn, "unless:x"),
                 ],
-                "unless": [read("cmd.ping/cancel", json!({ "?": {} }), json!("unless:x"))]
-            }),
+            ),
             // An equality between a list pattern and a list of constants,
             // and a variable an equality ties to a layer variable.
-            json!({
-                "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity" } } },
-                "when": [
-                    read("cmd.ping/target", var("seen"), var("at")),
-                    { "assert": "==", "where": { "this": var("at"), "is": var("alias") } },
-                    { "assert": "==", "where": { "this": var("alias"), "is": "aliased:x" } },
-                    { "assert": "==", "where": {
-                        "this": { "match": { "list": [ var("at") ] } },
-                        "is": { "match": { "list": [ { "entity:": "listed:x" } ] } }
-                    } }
-                ]
-            }),
+            (
+                json!({
+                    "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity" } } },
+                    "when": [
+                        read("cmd.ping/target", var("seen"), var("at")),
+                        { "assert": "==", "where": { "this": var("at"), "is": var("alias") } },
+                        { "assert": "==", "where": { "this": var("alias"), "is": "aliased:x" } },
+                        { "assert": "==", "where": {
+                            "this": { "match": { "list": [ var("at") ] } },
+                            "is": { "match": { "list": [ { "entity:": "listed:x" } ] } }
+                        } }
+                    ]
+                }),
+                vec![(Equality, "aliased:x"), (Equality, "listed:x")],
+            ),
+            // An equality between a map pattern and a constant map.
+            (
+                json!({
+                    "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity" } } },
+                    "when": [
+                        read("cmd.ping/target", var("seen"), var("at")),
+                        { "assert": "==", "where": {
+                            "this": { "match": { "map": [[ { "text:": "k" }, var("at") ]] } },
+                            "is": { "composite:map": { "map": [
+                                [ { "text:": "k" }, { "entity:": "mapped:x" } ],
+                                [ { "text:": "other" }, { "entity:": "unmatched:x" } ]
+                            ] } }
+                        } }
+                    ]
+                }),
+                vec![(Equality, "mapped:x")],
+            ),
             // A `coalesce` setting a layer variable.
-            json!({
-                "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity" } } },
-                "when": [
-                    {
-                        "assert": { "the": { "symbol:": "cmd.ping/route" }, "cardinality": "one", "optional": true },
-                        "where": { "of": var("this"), "is": var("route") }
-                    },
-                    { "assert": "coalesce", "where": { "source": var("route"), "fallback": "fallback:x", "is": var("at") } },
-                    read("cmd.ping/target", var("seen"), var("at"))
-                ]
-            }),
+            (
+                json!({
+                    "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity" } } },
+                    "when": [
+                        route.clone(),
+                        { "assert": "coalesce", "where": { "source": var("route"), "fallback": "fallback:x", "is": var("at") } },
+                        read("cmd.ping/target", var("seen"), var("at"))
+                    ]
+                }),
+                vec![(Coalesce, "fallback:x")],
+            ),
+            // A `coalesce` setting a constant equal to a layer variable,
+            // and one tying a variable to a layer variable, which an
+            // equality sets.
+            (
+                json!({
+                    "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity" } } },
+                    "when": [
+                        read("cmd.ping/target", var("seen"), var("at")),
+                        route.clone(),
+                        { "assert": "coalesce", "where": { "source": var("at"), "fallback": "memory:", "is": "coalesced:x" } },
+                        { "assert": "coalesce", "where": { "source": var("route"), "fallback": var("at"), "is": var("tied") } },
+                        { "assert": "==", "where": { "this": var("tied"), "is": "tied:x" } }
+                    ]
+                }),
+                vec![(Coalesce, "coalesced:x"), (Equality, "tied:x")],
+            ),
+            // A head and a concept premise whose field conforms to a
+            // concept naming a layer, by a constant and by a variable a
+            // binding names.
+            (
+                json!({
+                    "assert!": { "with": { "seen": {
+                        "the": "log/seen", "as": "Entity", "in": "head:y",
+                        "conforms": title(json!("head-conformed:x"))
+                    } } },
+                    "when": [
+                        {
+                            "assert": { "with": { "target": {
+                                "the": "cmd.ping/target", "as": "Entity",
+                                "conforms": title(json!("conformed:x"))
+                            } } },
+                            "where": { "this": var("this"), "target": var("seen") }
+                        },
+                        {
+                            "assert": { "with": { "origin": {
+                                "the": "cmd.ping/origin", "as": "Entity",
+                                "conforms": title(var("c"))
+                            } } },
+                            "where": { "this": var("this"), "origin": var("o") }
+                        },
+                        { "assert": "==", "where": { "this": var("c"), "is": "conformed-bound:x" } }
+                    ]
+                }),
+                vec![
+                    (Head, "head:y"),
+                    (Head, "head-conformed:x"),
+                    (ConceptField, "conformed:x"),
+                    (Equality, "conformed-bound:x"),
+                ],
+            ),
+            // Ordering comparisons, a layer variable on either side, and
+            // one of a value left alone.
+            (
+                json!({
+                    "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity" } } },
+                    "when": [
+                        read("cmd.ping/target", var("seen"), var("at")),
+                        { "assert": ">=", "where": { "of": var("at"), "with": "ordered:x" } },
+                        { "assert": "<", "where": { "of": { "entity:": "ordered-of:x" }, "with": var("at") } },
+                        { "assert": "<=", "where": { "of": var("at"), "with": { "entity:": "upto:x" } } },
+                        { "assert": ">", "where": { "of": var("seen"), "with": "value:x" } }
+                    ]
+                }),
+                vec![
+                    (Ordering, "ordered:x"),
+                    (Ordering, "ordered-of:x"),
+                    (Ordering, "upto:x"),
+                ],
+            ),
         ];
         let mut places = BTreeSet::new();
-        for spelled in rules {
+        for (spelled, expected) in rules {
             let rule: InductiveRule = serde_json::from_value(spelled.clone())
                 .map_err(|error| anyhow::anyhow!("{error}: {spelled}"))?;
             let spelling = named_by_place(serde_json::to_value(&rule)?);
             let compiled = compiled_by_place(&rule);
             assert_eq!(compiled, spelling, "{spelled}");
+            let mut named: Vec<(Place, &str)> = spelling
+                .iter()
+                .map(|(place, name)| (*place, name.as_str()))
+                .collect();
+            named.sort();
+            let mut expected = expected;
+            expected.sort();
+            assert_eq!(named, expected, "{spelled}");
             places.extend(spelling.into_iter().map(|(place, _)| place));
         }
         assert_eq!(
             places.into_iter().collect::<Vec<_>>(),
             vec![
-                Place::Head,
-                Place::ConceptField,
-                Place::ConceptBinding,
-                Place::AttributeIn,
-                Place::Equality,
-                Place::Coalesce,
-                Place::StartsWith,
+                Head,
+                ConceptField,
+                ConceptBinding,
+                AttributeIn,
+                Equality,
+                Coalesce,
+                StartsWith,
+                Ordering,
             ],
             "every place is walked"
         );
