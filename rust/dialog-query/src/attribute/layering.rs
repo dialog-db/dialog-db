@@ -45,10 +45,16 @@
 //! as they do in a read with no list
 //! ([#1013](https://github.com/dialog-db/dialog-db/issues/1013)).
 //!
-//! A list is read and never written through: a rule's head naming one
+//! A list is read and never written through: it names the layers a read
+//! reads, not the one layer a write lands in. A rule's head naming one
 //! is refused as the rule compiles ([`TypeError::ListedHead`]), and a
 //! concept instance giving a value to a field naming one as it is built
-//! ([`TypeError::ListedWrite`]).
+//! ([`TypeError::ListedWrite`]). A concept that reads a field through a
+//! list is read-only for that field; write and retract through a concept
+//! or statement that names the one layer. A concept whose required field
+//! is listed builds no instance, so it neither writes nor retracts one,
+//! even an instance it reads; with the listed field optional, an
+//! instance builds without it.
 //!
 //! [`TypeError::ListedHead`]: crate::TypeError::ListedHead
 //! [`TypeError::ListedWrite`]: crate::TypeError::ListedWrite

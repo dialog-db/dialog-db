@@ -48,9 +48,15 @@ rule's premise, a subscription and a fold over a read, as a concept
 field's `in` or an attribute premise's. A deduced claim lies in no
 layer: a list on a field whose attribute a rule derives reads every
 deduced claim, as a constant or variable layer does. A list is read and
-never written through: a rule whose head names one does not compile,
-and a concept instance giving a value to a field that names one is not
-built.
+never written through, since it names the layers a read reads and not
+the one layer a write lands in: a rule whose head names one does not
+compile, and a concept instance giving a value to a field that names
+one is not built. A concept that reads a field through a list is
+read-only for that field; write and retract through a concept or
+statement that names the one layer. When the listed field is required
+the concept builds no instance, so it can neither write nor retract
+one, even an instance it reads; when it is optional an instance builds
+without it.
 
 Known limit, under cardinality one: a value an earlier premise binds
 can elect apart from the same value written as a constant. A read of
@@ -77,8 +83,7 @@ What this changes for you:
 - New: `TypeError::ListedHead`, returned when a rule's head field names
   a list of layers, and `TypeError::ListedWrite`, returned by
   `Builder::build` when a concept instance gives a value to a field
-  naming one (a write through it used to land in the primary, or in the
-  layer the instance bound, even one the list does not name).
+  naming one.
 - A scope reading lists provides a new command, `SelectAmong`, whose
   input `Among` carries a `Selector`, the listed layers in precedence
   order and `apart`, whether a claim two of them hold comes out once

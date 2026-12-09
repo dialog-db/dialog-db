@@ -2003,7 +2003,7 @@ fn named_concept(layering: Option<Json>) -> Result<ConceptDescriptor> {
     )?)
 }
 
-/// The rows `concept` reads back through `stack`.
+/// The rows `concept` reads back through `stack`, every field bound.
 async fn instances<S: PeerSpace>(
     stack: &Stack,
     operator: &Peer<S, Session>,
@@ -2011,7 +2011,9 @@ async fn instances<S: PeerSpace>(
 ) -> Result<usize> {
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
-    terms.insert("name".into(), Term::var("name"));
+    for (field, _) in concept.with().iter() {
+        terms.insert(field.to_string(), Term::var(field));
+    }
     let rows: Vec<ConceptConclusion> = stack
         .query()
         .select(ConceptQuery {
@@ -2108,6 +2110,112 @@ async fn instance_write_scenario<S: PeerSpace>(
     );
     assert_eq!(instances(&stack, operator, &plain).await?, 1);
     Ok(())
+}
+
+/// A concept reading a field through a list is read-only for that field;
+/// the field's claims are written and retracted through a statement
+/// naming the one layer.
+///
+/// - A required listed field: the concept reads an instance it can
+///   neither build nor retract, since a retraction through a concept is
+///   a built instance. Left out, the field is `OmittedRequirement`;
+///   given, it is `ListedWrite`. Nothing changes, and the claim is
+///   retracted through `session:`.
+/// - An optional listed field: an instance builds without it, writes
+///   and retracts its other fields and leaves the listed claim alone,
+///   and is refused with it.
+async fn listed_field_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let listed = || json!({ "max": ["memory:", "session:"] });
+    let held = || rows(&["doc:1 hello @session:"]);
+
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    stack
+        .assert(name("doc:1", "hello", &s()))
+        .perform(operator)
+        .await?;
+    let required = named_concept(Some(listed()))?;
+    assert_eq!(instances(&stack, operator, &required).await?, 1);
+    assert!(matches!(
+        required.edit(entity("doc:1")).build(),
+        Err(TypeError::OmittedRequirement { binding }) if binding == "name"
+    ));
+    assert!(matches!(
+        required
+            .edit(entity("doc:1"))
+            .with("name", "hello".to_string())
+            .build(),
+        Err(TypeError::ListedWrite { field }) if field == "name"
+    ));
+    assert_eq!(every_name(&stack, operator).await?, held());
+    assert_eq!(instances(&stack, operator, &required).await?, 1);
+    stack
+        .transaction()
+        .retract(name("doc:1", "hello", &s()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(every_name(&stack, operator).await?, Vec::<String>::new());
+    assert_eq!(instances(&stack, operator, &required).await?, 0);
+
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    stack
+        .assert(name("doc:1", "hello", &s()))
+        .perform(operator)
+        .await?;
+    let optional: ConceptDescriptor = serde_json::from_value(json!({ "with": {
+        "title": { "the": "bookmark/title", "as": "text:", "cardinality": "one" },
+        "name": {
+            "the": "bookmark/name", "as": "text:", "cardinality": "one",
+            "in": listed(), "optional": true
+        }
+    } }))?;
+    assert!(matches!(
+        optional
+            .edit(entity("doc:1"))
+            .with("title", "a title".to_string())
+            .with("name", "hello".to_string())
+            .build(),
+        Err(TypeError::ListedWrite { field }) if field == "name"
+    ));
+    assert_eq!(instances(&stack, operator, &optional).await?, 0);
+    let titled = optional
+        .edit(entity("doc:1"))
+        .with("title", "a title".to_string())
+        .build()?;
+    stack.assert(titled.clone()).perform(operator).await?;
+    assert_eq!(instances(&stack, operator, &optional).await?, 1);
+    assert_eq!(every_name(&stack, operator).await?, held());
+    stack
+        .transaction()
+        .retract(titled)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(instances(&stack, operator, &optional).await?, 0);
+    assert_eq!(every_name(&stack, operator).await?, held());
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_listed_field_it_does_not_write() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    listed_field_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_a_listed_field_it_does_not_write` runs the scenario on the
+/// web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_listed_field_it_does_not_write_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    listed_field_scenario(&operator, &peer).await
 }
 
 #[dialog_common::test]

@@ -483,12 +483,21 @@ pub enum TypeError {
     },
 
     /// A concept instance gives a value to a field reading across a list
-    /// of layers (`max`, `min` or `among`). A list says which layers a
-    /// read reads; a claim is written into one layer, which it does not
-    /// name.
+    /// of layers (`max`, `min` or `among`). A list names the layers a read
+    /// reads, not the one layer a write lands in, and that holds whether
+    /// the instance binds the list's variable to a layer the list names
+    /// or not.
+    ///
+    /// A concept that reads a field through a list is read-only for that
+    /// field; write and retract through a concept or statement that names
+    /// the one layer. When the field is required, the concept builds no
+    /// instance at all, so it can neither write nor retract one, even an
+    /// instance it reads: leaving the field out is
+    /// [`TypeError::OmittedRequirement`], giving it is this error. When the
+    /// field is optional, an instance builds without it.
     #[error(
-        "The field \"{field}\" names a list of layers: a list is read, \
-         and a claim written through it would land in no layer it names"
+        "The field \"{field}\" names a list of layers: a list names the layers \
+         a read reads, not the one layer a write lands in"
     )]
     ListedWrite {
         /// The field naming the list.

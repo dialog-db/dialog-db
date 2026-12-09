@@ -392,8 +392,10 @@ impl ConceptDescriptor {
     ///
     /// A field whose `in` is a list of layers is refused
     /// ([`TypeError::ListedWrite`]) when the model gives it a value: a
-    /// list says which layers a read reads, and a claim is written into
-    /// one layer, which the list does not name.
+    /// list names the layers a read reads, not the one layer a write
+    /// lands in, even when the model binds the list's variable to a
+    /// layer the list names. A required listed field therefore builds no
+    /// instance, and an optional one builds without it.
     fn conform_model(&self, model: Model) -> Result<ConceptStatement, TypeError> {
         let mut relations = vec![];
         for (name, field) in self.with().iter() {
