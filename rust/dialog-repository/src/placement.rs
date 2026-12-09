@@ -741,13 +741,28 @@ impl Layers {
     /// later one for the same layer outranks an earlier, and a retraction
     /// of what was declared undeclares it.
     pub(crate) fn lay(&mut self, changes: &Changes) -> Result<(), CommitError> {
+        self.laid(changes, true)
+    }
+
+    /// Lay the declarations of `changes` as [`lay`](Self::lay) does, but
+    /// pass over one naming no type of layer: it declares nothing.
+    pub(crate) fn lay_valid(&mut self, changes: &Changes) {
+        // Not strict, so nothing is refused.
+        let _ = self.laid(changes, false);
+    }
+
+    fn laid(&mut self, changes: &Changes, strict: bool) -> Result<(), CommitError> {
         let type_attr = layer_type_attr();
         for (entity, the, change) in changes.iter() {
             if *the != type_attr {
                 continue;
             }
             let (Change::Assert(value, _) | Change::Retract(value)) = change;
-            let kind = scheme(entity, value)?;
+            let kind = match scheme(entity, value) {
+                Ok(kind) => kind,
+                Err(error) if strict => return Err(error),
+                Err(_) => continue,
+            };
             match change {
                 Change::Retract(_) => {
                     if self.declared.get(entity) == Some(&kind) {

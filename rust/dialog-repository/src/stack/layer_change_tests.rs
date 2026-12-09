@@ -1886,3 +1886,5 @@ async fn q6_a_one_read_of_two_unsucceeded_titles_elects_by_value_hash() -> Resul
     assert_eq!((elected("B", "B2"), elected("A", "A2")), ("B2", "A"));
     Ok(())
 }
+
+mod lifecycle;

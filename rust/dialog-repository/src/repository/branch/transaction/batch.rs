@@ -430,12 +430,17 @@ impl BatchPublish {
                 pinned.at = Some(tip.tree.clone());
                 state.set(pinned);
             }
-            // What the stack's layer names stand for moves to the tip with
-            // what the chain declared; a stack that resolved elsewhere
-            // meanwhile resolves at its next read.
-            match &layout {
-                Some((layout, base)) => layout.published(base.as_ref(), &tip.tree, &declared),
-                None => Ok(()),
+        };
+        // What the stack's layer names stand for moves to the tip with
+        // what the chain declared; a stack that resolved elsewhere
+        // meanwhile resolves at its next read. It runs after the memory
+        // layers took their shares, so a layer the chain undeclared is
+        // dropped with what the chain wrote into it, and it cannot fail:
+        // nothing fallible runs once the publish has won but what a
+        // commit on main ran there.
+        let laid = |tip: &Revision| {
+            if let Some((layout, base)) = &layout {
+                layout.published(base.as_ref(), &tip.tree, &declared);
             }
         };
 
@@ -456,10 +461,11 @@ impl BatchPublish {
                 .into());
             }
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
-            settle(&tip)?;
+            settle(&tip);
             retract_from_overlay(&overlay, overlay_retractions)?;
             let wrote = writes(&shares);
             apply_shares(&memories, shares)?;
+            laid(&tip);
             land(channels)?;
             if let Some(recording) = &revisions {
                 recording.schedule(false, wrote);
@@ -473,13 +479,14 @@ impl BatchPublish {
             .first()
             .and_then(|(_, record)| record.parents.first().cloned());
         head.publish(tip.clone(), env).await?;
-        settle(&tip)?;
+        settle(&tip);
         retract_from_overlay(&overlay, overlay_retractions)?;
         // The memory layers take their shares only now that the primary's
         // commit is published: a refused publish shows in no layer. Each
         // tick lands as its own instant, in the order the ticks ran.
         let wrote = writes(&shares);
         apply_shares(&memories, shares)?;
+        laid(&tip);
         if let Some(recording) = &revisions {
             recording.schedule(true, wrote);
         }

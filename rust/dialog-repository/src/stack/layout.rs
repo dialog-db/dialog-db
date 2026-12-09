@@ -87,11 +87,17 @@ impl Stores {
         self.nodes().find(|node| node.name == *name)
     }
 
-    /// Hold the store of `name`, appending an empty one if there is none.
+    /// Hold the store of `name`, empty: appended if there is none, and
+    /// emptied if it is held again after it was released. A layer
+    /// declared again is a new layer, so nothing written into the store
+    /// of the one dropped, before or after it was dropped, comes back.
     fn hold(&self, name: &Entity) {
         let _building = self.building.lock();
         if let Some(node) = self.node(name) {
-            node.held.store(true, Ordering::Release);
+            if !node.held.load(Ordering::Acquire) {
+                node.memory.clear();
+                node.held.store(true, Ordering::Release);
+            }
             return;
         }
         let mut slot = &self.first;
@@ -137,11 +143,20 @@ struct State {
 }
 
 impl State {
-    /// What the three places declare together.
+    /// What the three places declare together, a declaration naming no
+    /// type of layer refused, as a stack refuses it when it opens.
     fn resolved(&self) -> Result<Vec<(Entity, LayerType)>, CommitError> {
         let mut layers = Layers::of(self.committed.clone(), self.overlaid.clone());
         layers.lay(&self.held)?;
         Ok(layers.layers())
+    }
+
+    /// What the three places declare together, as a live stack reads
+    /// them: a declaration naming no type of layer declares nothing.
+    fn laid(&self) -> Vec<(Entity, LayerType)> {
+        let mut layers = Layers::of(self.committed.clone(), self.overlaid.clone());
+        layers.lay_valid(&self.held);
+        layers.layers()
     }
 }
 
@@ -216,7 +231,7 @@ impl Layout {
         head: Option<&Revision>,
         store: &dyn TreeEnv,
     ) -> Result<(), CommitError> {
-        let (committed, overlaid, sequence) = self.read(head, store, true, true).await?;
+        let (committed, overlaid, sequence) = self.read(head, store, true, true, true).await?;
         let mut state = self.state.write();
         state.at = head.map(|head| head.tree.clone());
         state.committed = committed.unwrap_or_default();
@@ -229,13 +244,16 @@ impl Layout {
 
     /// The declarations the primary's tree at `head` holds, when `tree`,
     /// and its session store, when `overlay`, with the sequence the store
-    /// stood at.
+    /// stood at. A declaration naming no type of layer fails the read
+    /// when `strict`, as when a stack opens, and declares nothing
+    /// otherwise.
     async fn read(
         &self,
         head: Option<&Revision>,
         store: &dyn TreeEnv,
         tree: bool,
         overlay: bool,
+        strict: bool,
     ) -> Result<
         (
             Option<HashMap<Entity, LayerType>>,
@@ -249,12 +267,21 @@ impl Layout {
         let committed = match (tree, head) {
             (false, _) => None,
             (true, None) => Some(HashMap::new()),
-            (true, Some(head)) => Some(committed(&self.durables(), &head.tree, store).await?),
+            (true, Some(head)) => {
+                Some(committed(&self.durables(), &head.tree, store, strict).await?)
+            }
         };
         let overlaid = if overlay {
-            Some(declarations(
-                session.scan(&Selector::new().the(layer_type_attr())),
-            )?)
+            let types = session.scan(&Selector::new().the(layer_type_attr()));
+            Some(if strict {
+                declarations(types)?
+            } else {
+                declarations(
+                    types
+                        .into_iter()
+                        .filter(|fact| scheme(&fact.of, &fact.is).is_ok()),
+                )?
+            })
         } else {
             None
         };
@@ -266,22 +293,40 @@ impl Layout {
     /// what changed. Answers whether what the stack holds changed. With
     /// both where they were, it costs a comparison of two trees and of
     /// two sequences.
+    ///
+    /// A resolution never moves backwards. Only a `head` that is the
+    /// primary's head as its handle now stands moves the tree it was read
+    /// at: a read pinned at a head the primary has since left (a poll or
+    /// a query that began before a dispatch published) reads the layers
+    /// the stack holds and resolves nothing, since what an older head
+    /// declares would drop the layers declared since, and a session
+    /// layer's rows with them. And a resolution read while another
+    /// resolution or a publish moved the stack's is not kept: the newer
+    /// one stands.
     pub(crate) async fn resolve(
         &self,
         head: Option<&Revision>,
         store: &dyn TreeEnv,
     ) -> Result<bool, CommitError> {
         let at = head.map(|head| head.tree.clone());
+        let current = self.primary.revision().map(|head| head.tree);
         let sequence = self.primary.overlay().revision().sequence;
-        let (tree, overlay) = {
+        let (seen, tree, overlay) = {
             let state = self.state.read();
-            (state.at != at, state.overlay != sequence)
+            (
+                (state.at.clone(), state.overlay),
+                state.at != at && at == current,
+                state.overlay != sequence,
+            )
         };
         if !tree && !overlay {
             return Ok(false);
         }
-        let (committed, overlaid, sequence) = self.read(head, store, tree, overlay).await?;
+        let (committed, overlaid, sequence) = self.read(head, store, tree, overlay, false).await?;
         let mut state = self.state.write();
+        if (state.at.clone(), state.overlay) != seen {
+            return Ok(false);
+        }
         if let Some(committed) = committed {
             state.committed = committed;
             state.at = at;
@@ -290,7 +335,7 @@ impl Layout {
             state.overlaid = overlaid;
             state.overlay = sequence;
         }
-        let resolved = state.resolved()?;
+        let resolved = state.laid();
         self.build(&mut state, resolved, false)
     }
 
@@ -299,42 +344,54 @@ impl Layout {
     /// at `base`, is carried to `tip` with those declarations laid over
     /// it, and what they change is built. One read elsewhere is left to
     /// be read again.
+    ///
+    /// It runs once the publish has won, so it cannot fail: a
+    /// declaration naming no type of layer declares nothing, as on a
+    /// live read of the primary (a stack opened on it later refuses it,
+    /// as before).
     pub(crate) fn published(
         &self,
         base: Option<&TreeReference>,
         tip: &TreeReference,
         declared: &[Declared],
-    ) -> Result<(), CommitError> {
+    ) {
         let mut state = self.state.write();
         if state.at.as_ref() != base {
-            return Ok(());
+            return;
         }
         state.at = Some(tip.clone());
         if declared.is_empty() {
-            return Ok(());
+            return;
         }
         for (layer, asserted, value) in declared {
-            let kind = scheme(layer, value)?;
+            let Ok(kind) = scheme(layer, value) else {
+                continue;
+            };
             if *asserted {
                 state.committed.insert(layer.clone(), kind);
             } else if state.committed.get(layer) == Some(&kind) {
                 state.committed.remove(layer);
             }
         }
-        let resolved = state.resolved()?;
-        self.build(&mut state, resolved, false)?;
-        Ok(())
+        let resolved = state.laid();
+        // Not strict, so nothing is refused.
+        let _ = self.build(&mut state, resolved, false);
     }
 
-    /// Hold `declaration`, the stack's own, and build what it changes.
+    /// Hold `declaration`, the stack's own, and build what it changes. A
+    /// declaration of it naming no type of layer is not held: it would
+    /// declare nothing, and fail the open of a stack holding it.
     pub(crate) fn declare(&self, declaration: impl dialog_corpus::Statement) {
-        let mut state = self.state.write();
-        declaration.assert(&mut state.held);
-        // A declaration naming no type of layer builds nothing; the open
-        // of a stack holding it fails.
-        if let Ok(resolved) = state.resolved() {
-            let _ = self.build(&mut state, resolved, false);
+        let mut declared = Changes::new();
+        declaration.assert(&mut declared);
+        if Layers::default().lay(&declared).is_err() {
+            return;
         }
+        let mut state = self.state.write();
+        state.held.merge(declared);
+        let resolved = state.laid();
+        // Not strict, so nothing is refused.
+        let _ = self.build(&mut state, resolved, false);
     }
 
     /// What the stack declares itself.
@@ -543,11 +600,14 @@ impl Layout {
 }
 
 /// The declarations the primary's tree `root` holds, by layer: of each
-/// layer's `dialog.layer/type` cell, the claim `last` elects.
+/// layer's `dialog.layer/type` cell, the claim `last` elects. One naming
+/// no type of layer fails the read when `strict`, and declares nothing
+/// otherwise.
 async fn committed(
     durables: &Durables,
     root: &TreeReference,
     store: &dyn TreeEnv,
+    strict: bool,
 ) -> Result<HashMap<Entity, LayerType>, CommitError> {
     let archive = durables.archive();
     let mut cells: HashMap<Entity, (Value, Option<_>)> = HashMap::new();
@@ -562,8 +622,13 @@ async fn committed(
     }
     let mut declared = HashMap::with_capacity(cells.len());
     for (layer, (value, _)) in cells {
-        let kind = scheme(&layer, &value)?;
-        declared.insert(layer, kind);
+        match scheme(&layer, &value) {
+            Ok(kind) => {
+                declared.insert(layer, kind);
+            }
+            Err(error) if strict => return Err(error),
+            Err(_) => {}
+        }
     }
     Ok(declared)
 }

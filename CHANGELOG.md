@@ -35,7 +35,12 @@ What this changes for you:
   lands in a layer the stack does not hold commits, where it failed with
   `CommitError::UnboundLayer` and wrote nothing. The head's cells are
   dropped, all of them, those naming held layers too. This holds off a
-  stack as well, where a line holds only `session:`.
+  stack as well, where a line holds only `session:`: a commit on a bare
+  branch that main refused with `CommitError::UnboundLayer`, writing
+  nothing, now lands without the head.
+- It is not retroactive: a fact asserted while the layer did not exist
+  is not derived into it once it does. The rule fires on the stimulus
+  that comes after.
 - A write of the dispatch's own (`.at(layer)`, the body of
   `Stack::assert` or a transaction) into a layer that does not exist is
   still refused with `CommitError::UnboundLayer`, and writes nothing.
@@ -81,6 +86,15 @@ What this changes for you:
   `CommitError::UnboundLayer`, and `Stack::layers` no longer lists it.
   Before, the stack went on holding it until it was opened again.
 - A declaration that changes a layer's type replaces the layer.
+- A session layer dropped and declared again is a new layer: it holds
+  nothing of the dropped one, including what the dispatch that dropped
+  it wrote into it.
+- A `dialog.layer/type` naming no type of layer declares nothing on a
+  live stack: a dispatch writing one commits whole, as on main, and
+  `Stack::declare` given one holds nothing. Opening a stack on a primary
+  that holds one still fails with `CommitError::InvalidPlacement`.
+- A read through a stack pinned at a head the primary has since left
+  reads the layers as they stand and never moves them back.
 - A declaration that names a channel or durable layer under a name its
   type does not take still fails `OpenStack::perform`; declared on a live
   stack it is not built, and the name stands for no layer.
