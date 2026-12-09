@@ -19,9 +19,13 @@ use dialog_corpus::{Changes, Entity, Fact, Relation as CorpusRelation, Selector,
 use dialog_corpus::{Statement as _, selector::Constrained};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::rule::InductiveRuleDescriptor;
+use dialog_query::query::Output as _;
 use dialog_query::rule::body::format_of;
-use dialog_query::{AttributeStatement, Cardinality, InductiveRule, Relation};
+use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
+use dialog_query::{
+    AttributeStatement, Cardinality, ConceptQuery, DeductiveRule, InductiveRule, Parameters,
+    Relation, Term,
+};
 use futures_util::TryStreamExt as _;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -454,6 +458,141 @@ async fn it_moves_every_body_of_a_rule_from_beside_one_that_stays_on_a_filesyste
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     two_bodies_beside_a_kept_rule_scenario(&session, &peer).await
+}
+
+/// A rule reading `ping` and `pong` of one thing in one layer, whichever
+/// it is: the two slots are bound to `?layer`, which nothing else reads.
+fn pinged_in_one_layer() -> Result<DeductiveRule> {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": {
+            "seen": { "the": "log/seen", "as": "entity:" },
+            "heard": { "the": "log/heard", "as": "entity:" }
+        } },
+        "when": [{
+            "assert": { "with": {
+                "ping": { "the": "cmd/ping", "as": "entity:", "in": { "?": { "name": "a" } } },
+                "pong": { "the": "cmd/pong", "as": "entity:", "in": { "?": { "name": "b" } } }
+            } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "ping": { "?": { "name": "seen" } },
+                "pong": { "?": { "name": "heard" } },
+                "a": { "?": { "name": "layer" } },
+                "b": { "?": { "name": "layer" } }
+            }
+        }]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// The claim that `of` has `the` as `is`, written into the primary
+/// unless placed in a layer.
+fn ping(the: &str, of: &Entity, is: &Entity) -> AttributeStatement {
+    AttributeStatement {
+        the: relation(the),
+        of: of.clone(),
+        is: Value::Entity(is.clone()),
+        cause: None,
+        cardinality: Some(Cardinality::One),
+    }
+}
+
+/// The things `rule`, laid over a read of `stack`, derives, in order.
+async fn derived<S: PeerSpace>(
+    stack: &crate::Stack,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+) -> Result<Vec<Entity>> {
+    let mut terms = Parameters::new();
+    for name in ["this", "seen", "heard"] {
+        terms.insert(name.into(), Term::var(name));
+    }
+    let rows = stack
+        .query()
+        .with(rule)
+        .select(ConceptQuery {
+            predicate: rule.conclusion().clone(),
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut things: Vec<Entity> = rows.iter().map(|row| row.entity().clone()).collect();
+    things.sort();
+    things.dedup();
+    Ok(things)
+}
+
+/// A rule whose two layer slots are bound to one variable nothing else
+/// reads pairs a `ping` and a `pong` held in one layer, and not one held
+/// in the primary with one held in `session:`. The premises the compiled
+/// rule runs, laid over the stack as a rule of their own, derive what
+/// the rule read back from its body derives: nothing runs that is not
+/// stored.
+async fn one_layer_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let stack = branch.stack().perform(session).await?;
+    let own = crate::session_layer();
+    let apart = Entity::new()?;
+    let together = Entity::new()?;
+    let primary = Entity::new()?;
+    let signal = Entity::new()?;
+    stack
+        .transaction()
+        .assert(ping("cmd/ping", &apart, &signal).at(own.clone()))
+        .assert(ping("cmd/pong", &apart, &signal))
+        .assert(ping("cmd/ping", &together, &signal).at(own.clone()))
+        .assert(ping("cmd/pong", &together, &signal).at(own.clone()))
+        .assert(ping("cmd/ping", &primary, &signal))
+        .assert(ping("cmd/pong", &primary, &signal))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+
+    let rule = pinged_in_one_layer()?;
+    let running = DeductiveRule::new(
+        rule.conclusion().clone(),
+        rule.analysis().premises().cloned().collect(),
+    )?;
+    let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+    let mut expected = vec![together, primary];
+    expected.sort();
+    assert_eq!(
+        derived(&stack, session, &stored).await?,
+        expected,
+        "the stored rule pairs fields held in one layer"
+    );
+    assert_eq!(
+        derived(&stack, session, &running).await?,
+        expected,
+        "the rule as compiled runs the stored rule: no pair across two layers"
+    );
+    assert_eq!(derived(&stack, session, &rule).await?, expected);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_runs_slots_sharing_a_variable_read_once_in_one_layer_on_a_volatile_branch() -> Result<()>
+{
+    let (session, peer) = test_session_with_peer().await;
+    one_layer_scenario(&session, &peer).await
+}
+
+/// Native only, as below; the web run of
+/// `it_runs_slots_sharing_a_variable_read_once_in_one_layer_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_runs_slots_sharing_a_variable_read_once_in_one_layer_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    one_layer_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]
