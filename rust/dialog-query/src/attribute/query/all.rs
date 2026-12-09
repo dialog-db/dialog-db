@@ -1,7 +1,8 @@
 use crate::Cardinality;
 use crate::Claim;
-use crate::attribute::Relation;
 use crate::attribute::query::pipelined;
+use crate::attribute::query::{listed, only::Windowed as _};
+use crate::attribute::{LayerList, Layering, Relation};
 use crate::corpus::{Constrained, CorpusRelation, Selector, decode_value};
 use crate::environment::Environment;
 use crate::formula::number::Numeric;
@@ -19,9 +20,11 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Cause, CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn, memory_layer,
+    Cause, CheckedRow, DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn,
+    memory_layer,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
 use std::pin::Pin;
@@ -70,12 +73,14 @@ pub struct AttributeQueryAll {
     cause: Term<Cause>,
     /// The layer the facts are read from (`in:`): a constant reads one
     /// layer, a named variable reads every layer and binds the one each
-    /// row came from, blank reads every layer. Boxed, and `None` for the
-    /// blank term every read without `in:` carries, so the common scan
-    /// stays the size it was before layers: a scan is cloned into every
-    /// plan and every evaluation's state.
+    /// row came from, blank reads every layer, and an election reads
+    /// the layers it lists and takes each cell's claims from the
+    /// highest ranked one holding it (see [`Layering`]). Boxed, and
+    /// `None` for the blank term every read without `in:` carries, so
+    /// the common scan stays the size it was before layers: a scan is
+    /// cloned into every plan and every evaluation's state.
     #[serde(with = "boxed_layer")]
-    layer: Option<Box<Term<Entity>>>,
+    layer: Option<Box<Layering>>,
     /// Internal handle for claim storage.
     source: Term<Record>,
     /// Whether a comparison of the same rule filters each row, so that the
@@ -136,36 +141,62 @@ impl AttributeQueryAll {
     }
 
     /// This scan over `layer` (`in:`). See the field.
-    pub fn with_layer(mut self, layer: Term<Entity>) -> Self {
-        self.layer = boxed_layer::boxed(layer);
+    pub fn with_layer(mut self, layer: impl Into<Layering>) -> Self {
+        self.layer = boxed_layer::boxed(layer.into());
         self
     }
 
-    /// The layer term (`in:`).
-    pub fn layer(&self) -> &Term<Entity> {
+    /// What the scan's `in:` names.
+    pub fn layer(&self) -> &Layering {
         self.layer.as_deref().unwrap_or(&boxed_layer::BLANK)
     }
 
-    /// Whether this scan binds each row's layer to a named variable: a
-    /// read that asks which layer a row came from, and so reads the same
-    /// cell on two layers as two rows.
+    /// The election across listed layers this scan reads under, when
+    /// its `in:` names a list a pick ranks.
+    pub(crate) fn election(&self) -> Option<&LayerList> {
+        self.layer.as_deref().and_then(Layering::election)
+    }
+
+    /// The list of layers, with no pick, this scan reads as a set.
+    pub(crate) fn layer_set(&self) -> Option<&LayerList> {
+        self.layer
+            .as_deref()
+            .and_then(Layering::list)
+            .filter(|list| !list.elects())
+    }
+
+    /// Whether this scan reads each row with the layer it came from, the
+    /// same cell on two layers as two rows: `in` a named variable, or a
+    /// set of layers whose variable the row leaves unbound, whether it
+    /// names one or not.
     pub(crate) fn binds_layer(&self) -> bool {
         self.bound_layer().is_some()
+            || self
+                .layer_set()
+                .is_some_and(|list| list.required().is_none())
     }
 
     /// The named layer term a scan that [binds each row's
     /// layer](Self::binds_layer) binds it to: the variable a row's `in`
     /// is read back from.
     pub(crate) fn bound_layer(&self) -> Option<&Term<Entity>> {
-        self.layer.as_deref().filter(|layer| layer.name().is_some())
+        match self.layer.as_deref() {
+            Some(Layering::Term(term)) if term.name().is_some() => Some(term),
+            Some(Layering::Listed(list)) if !list.elects() && list.bind().name().is_some() => {
+                Some(list.bind())
+            }
+            _ => None,
+        }
     }
 
     /// The one layer this scan reads, when it names one (`in:` a
-    /// constant): what a row read by it binds `in` to, the selector
-    /// having read that layer alone.
+    /// constant, or a set of layers whose variable the row binds): what
+    /// a row read by it binds `in` to, the selector having read that
+    /// layer alone. A set not listing it reads nothing.
     pub(crate) fn pinned_layer(&self) -> Option<&Entity> {
         match self.layer.as_deref() {
-            Some(Term::Constant(Value::Entity(layer))) => Some(layer),
+            Some(Layering::Term(Term::Constant(Value::Entity(layer)))) => Some(layer),
+            Some(Layering::Listed(list)) if !list.elects() => list.required(),
             _ => None,
         }
     }
@@ -285,9 +316,10 @@ impl AttributeQueryAll {
     /// The bindings a row this scan read `claim` into holds: what
     /// [`merge`](Self::merge) binds, without the claim it cites.
     /// `None` for a scan that binds each row's layer, which a claim
-    /// does not carry.
+    /// does not carry, or that elects across listed layers, whose rows a
+    /// claim alone does not decide.
     pub(crate) fn bindings(&self, claim: &Claim) -> Option<Match> {
-        if self.binds_layer() {
+        if self.binds_layer() || self.election().is_some() {
             return None;
         }
         let mut row = Match::new();
@@ -307,10 +339,10 @@ impl AttributeQueryAll {
         // A slot for each of `the`, `of`, `is` and `cause`, and one for
         // `in` only when the scan binds it: a row's bindings are reserved
         // per row, so a scan without `in:` reserves what it did before.
-        let binds = self
-            .layer
-            .as_deref()
-            .and_then(|term| term.shared_name().map(|name| (term, name)));
+        let binds = self.layer.as_deref().and_then(|layer| {
+            let term = layer.term();
+            term.shared_name().map(|name| (term, name))
+        });
         candidate.reserve(4 + usize::from(binds.is_some()));
         // The layer a row was read from lives only in this binding.
         if let Some((term, name)) = binds {
@@ -467,10 +499,10 @@ impl AttributeQueryAll {
         let standing = Standing::new(version, cause.clone());
         let row = Scanned::new(row, viewed);
         // `in` is bound as `merge` binds it: only by a scan naming it.
-        let binds = self
-            .layer
-            .as_deref()
-            .and_then(|term| term.shared_name().map(|name| (term, name)));
+        let binds = self.layer.as_deref().and_then(|layer| {
+            let term = layer.term();
+            term.shared_name().map(|name| (term, name))
+        });
         candidate.reserve(4 + usize::from(binds.is_some()));
         if let Some((term, name)) = binds {
             let layer = layer.cloned().unwrap_or_else(memory_layer);
@@ -660,7 +692,7 @@ impl AttributeQueryAll {
         params.insert("of".to_string(), Term::<Any>::from(&self.of));
         params.insert("is".to_string(), self.is.clone());
         params.insert("cause".to_string(), Term::<Any>::from(&self.cause));
-        params.insert("in".to_string(), Term::<Any>::from(self.layer()));
+        params.insert("in".to_string(), Term::<Any>::from(self.layer().term()));
         params
     }
 
@@ -720,7 +752,14 @@ impl AttributeQueryAll {
                 // and pays nothing for the layer: with `in` a constant
                 // the selector reads that layer alone, so every row is
                 // its.
-                if selection.binds_layer() {
+                if let Some(election) = selection.election() {
+                    // A read electing across listed layers, in a stream
+                    // of its own, as the layered read is.
+                    let listed = Box::pin(selector.extend_listed(env, &base, election.clone(), input));
+                    for await extension in listed {
+                        yield extension?;
+                    }
+                } else if selection.binds_layer() {
                     let layered = Box::pin(selector.extend_layered(env, &base, input));
                     for await extension in layered {
                         yield extension?;
@@ -769,6 +808,125 @@ impl AttributeQueryAll {
                 }
             }
         }
+    }
+
+    /// `base` extended by each row of `input` the highest ranked layer
+    /// `election` lists that holds the row's cell holds: the read of a
+    /// scan electing across listed layers under cardinality many. A
+    /// cell's rows on a lower ranked layer are read only to be passed
+    /// over, and every row kept binds the layer it came from where the
+    /// scan binds it.
+    ///
+    /// When `input` reads every value of a cell, its rows come grouped by
+    /// cell, and each cell is held until the next one opens: the highest
+    /// ranked layer holding it is known then. When it reads some values
+    /// alone (a constant, a range), a cell's other values are not in
+    /// it, so the cell is read once on the listed layers to find which
+    /// holds it.
+    ///
+    /// A stream of its own, boxed by the caller, as
+    /// [`extend_layered`](Self::extend_layered) is.
+    fn extend_listed<'a, 'b, Env>(
+        &'b self,
+        env: &'a Env,
+        base: &'b Match,
+        election: LayerList,
+        input: Selector<Constrained>,
+    ) -> impl Selection + 'b
+    where
+        Env: crate::Scope<'a>,
+        'a: 'b,
+    {
+        try_stream! {
+            let required = listed::required(&election).cloned();
+            let whole = input.value().is_none()
+                && input.value_prefix().is_none()
+                && input.value_lower().is_none()
+                && input.value_upper().is_none();
+            let lens = listed::holding_lens(self.is.kind());
+            let Layered { layers, rows } = Provider::<SelectIn<'_>>::execute(env, input).await?;
+            let ranks = listed::ranks(&layers, &election);
+            let mut placement: Option<Placement> = None;
+            if whole {
+                let mut cell: Vec<(FactView, LayerIndex)> = Vec::new();
+                let mut best: Option<usize> = None;
+                for await row in rows {
+                    let (view, at) = row?;
+                    let closes = match cell.first() {
+                        Some((first, _)) => !first.shares_cell(&view)?,
+                        None => false,
+                    };
+                    if closes {
+                        for extension in self.held(&mut placement, base, &mut cell, best, &ranks, &layers, required.as_ref())? {
+                            yield extension;
+                        }
+                        best = None;
+                    }
+                    let rank = ranks[usize::from(at)];
+                    if best.is_none_or(|best| rank < best) && listed::holds(lens.as_ref(), &view) {
+                        best = Some(rank);
+                    }
+                    cell.push((view, at));
+                }
+                for extension in self.held(&mut placement, base, &mut cell, best, &ranks, &layers, required.as_ref())? {
+                    yield extension;
+                }
+            } else {
+                let mut settled: HashMap<(Vec<u8>, Vec<u8>), Option<usize>> = HashMap::new();
+                for await row in rows {
+                    let (view, at) = row?;
+                    let key = (view.the_bytes()?.into_owned(), view.of_bytes()?.into_owned());
+                    let best = match settled.get(&key) {
+                        Some(best) => *best,
+                        None => {
+                            let cell = listed::cell_of(&view, &election)?;
+                            let best = listed::held_rank(env, cell, &election, lens.as_ref()).await?;
+                            settled.insert(key, best);
+                            best
+                        }
+                    };
+                    let layer = &layers[usize::from(at)];
+                    let wins = Some(ranks[usize::from(at)]) == best
+                        && required.as_ref().is_none_or(|required| required == layer);
+                    let extension = if wins {
+                        self.extend(&mut placement, base, view, Some(layer))?
+                    } else {
+                        None
+                    };
+                    if let Some(extension) = extension {
+                        yield extension;
+                    }
+                }
+            }
+        }
+    }
+
+    /// `base` extended by each row of `cell`, one cell's rows read
+    /// across listed layers, that the layer of rank `best` holds, the
+    /// highest ranked holding the cell, when it is the layer the row
+    /// requires, if it requires one. Takes the cell's rows.
+    #[allow(clippy::too_many_arguments)]
+    fn held(
+        &self,
+        placement: &mut Option<Placement>,
+        base: &Match,
+        cell: &mut Vec<(FactView, LayerIndex)>,
+        best: Option<usize>,
+        ranks: &[usize],
+        layers: &[Entity],
+        required: Option<&Entity>,
+    ) -> Result<Vec<Match>, EvaluationError> {
+        let mut held = Vec::new();
+        for (view, at) in cell.drain(..) {
+            let layer = &layers[usize::from(at)];
+            if Some(ranks[usize::from(at)]) == best
+                && required.is_none_or(|required| required == layer)
+                && let Some(extension) = self.extend(placement, base, view, Some(layer))?
+            {
+                held.push(extension);
+            }
+        }
+        Ok(held)
     }
 
     /// `base` extended by the row `fact`, read from `layer` (`None` is
@@ -1041,7 +1199,26 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
         // A constant layer constrains the scan too: with every other term
         // a variable, the scan reads the whole layer.
         match (from.layer(), selector) {
-            (Term::Constant(layer), selector) => {
+            (Layering::Listed(list), Some(selector)) if !list.elects() => {
+                // A set of layers: each row read with its layer, or, with
+                // the row binding the variable, that layer alone.
+                let selector = selector.within_layers(list.listed().to_vec());
+                Ok(match list.required() {
+                    Some(layer) => selector.in_layer(layer.clone()),
+                    None => selector,
+                })
+            }
+            // An election reads the layers it lists, in precedence order,
+            // whatever its term: a row binding the term asks which layer
+            // the winner came from (see `Layering::resolve`).
+            (Layering::Listed(election), Some(selector)) => {
+                Ok(selector.among_layers(election.precedence()))
+            }
+            (Layering::Listed(_), None) => Err(EvaluationError::EmptySelector {
+                message: "At least one field must be constrained to elect across layers"
+                    .to_string(),
+            }),
+            (Layering::Term(Term::Constant(layer)), selector) => {
                 let layer = Entity::try_from(layer.clone()).map_err(|_| {
                     EvaluationError::Store("Could not convert value to Entity".to_string())
                 })?;
@@ -1050,8 +1227,8 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
                     None => Selector::new().only_in(layer),
                 })
             }
-            (Term::Variable { .. }, Some(selector)) => Ok(selector),
-            (Term::Variable { .. }, None) => Err(EvaluationError::EmptySelector {
+            (Layering::Term(Term::Variable { .. }), Some(selector)) => Ok(selector),
+            (Layering::Term(Term::Variable { .. }), None) => Err(EvaluationError::EmptySelector {
                 message: "At least one field, or the layer, must be constrained".to_string(),
             }),
         }
@@ -1218,7 +1395,7 @@ impl Display for AttributeQueryAll {
         write!(f, "of: {},", self.of)?;
         write!(f, "is: {},", self.is)?;
         write!(f, "cause: {},", self.cause)?;
-        if !self.layer().is_blank() {
+        if !self.layer().term().is_blank() || self.election().is_some() {
             write!(f, "in: {},", self.layer())?;
         }
         write!(f, "}}")
@@ -2414,29 +2591,30 @@ mod tests {
 /// The layer term of a scan, held boxed and only when it is not blank,
 /// and read and written on the wire as the term itself, blank included.
 mod boxed_layer {
+    use crate::Term;
+    use crate::attribute::Layering;
     use crate::types::EntityType;
-    use crate::{Entity, Term};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::sync::LazyLock;
 
     /// The blank layer term a scan without `in:` reads as.
-    pub(super) static BLANK: LazyLock<Term<Entity>> = LazyLock::new(Term::blank);
+    pub(super) static BLANK: LazyLock<Layering> = LazyLock::new(Layering::default);
 
     /// `layer` as a scan holds it: `None` for the blank term.
     /// Asked each time a scan is resolved against a row, so it matches
     /// the blank term's shape rather than comparing with [`BLANK`].
-    pub(super) fn boxed(layer: Term<Entity>) -> Option<Box<Term<Entity>>> {
+    pub(super) fn boxed(layer: Layering) -> Option<Box<Layering>> {
         match &layer {
-            Term::Variable {
+            Layering::Term(Term::Variable {
                 name: None,
                 descriptor,
-            } if *descriptor == EntityType::default() => None,
+            }) if *descriptor == EntityType::default() => None,
             _ => Some(Box::new(layer)),
         }
     }
 
     pub(super) fn serialize<S: Serializer>(
-        layer: &Option<Box<Term<Entity>>>,
+        layer: &Option<Box<Layering>>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         layer.as_deref().unwrap_or(&BLANK).serialize(serializer)
@@ -2444,7 +2622,7 @@ mod boxed_layer {
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Option<Box<Term<Entity>>>, D::Error> {
-        Term::<Entity>::deserialize(deserializer).map(boxed)
+    ) -> Result<Option<Box<Layering>>, D::Error> {
+        Layering::deserialize(deserializer).map(boxed)
     }
 }

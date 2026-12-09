@@ -1,0 +1,1221 @@
+//! A premise reading an attribute across a list of layers:
+//! `in: { "max" | "min" | "among": [layers], "bind": ?layer }`.
+//!
+//! With `max` the claim comes from the highest-ranked listed layer that
+//! holds the cell, a later listed layer ranking higher; `min` is the
+//! mirror. A cardinality-one cell elects its value within that layer as
+//! an unlisted read does; a cardinality-many cell returns that layer's
+//! values and no other's. With `among`, no pick, the read is the
+//! variable-layer read restricted to the listed layers: a row per layer
+//! holding the cell, the same claim held in two listed layers coming
+//! back once per layer. An unlisted layer is not read, and a listed one
+//! the stack does not hold contributes nothing. `?layer` binds the
+//! layer each row came from.
+//!
+//! The layers: the primary `memory:`, the stack's own `session:`, the
+//! declared session layers `session:a` and `session:x`, and the durable
+//! layer `memory:d`. Each scenario runs on the volatile and the
+//! filesystem providers.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_corpus::{Entity, Statement, Value};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::attribute::statement::AttributeStatement;
+use dialog_query::attribute::{Cardinality, Relation as QueryRelation};
+use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
+use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::types::Any;
+use dialog_query::{
+    AttributeQuery, ConceptConclusion, ConceptDescriptor, ConceptQuery, InductiveRule, LayerList,
+    LayerListError, Layering, Parameters, Premise, Proposition, Term,
+};
+use serde_json::{Value as Json, json};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::test_repo;
+use crate::{Branch, LayerDeclaration, LayerType, Stack, memory_layer, session_layer};
+
+fn entity(name: &str) -> Entity {
+    name.parse().expect("an entity")
+}
+
+/// The primary, `memory:`.
+fn p() -> Entity {
+    memory_layer()
+}
+
+/// The stack's own layer, `session:`.
+fn s() -> Entity {
+    session_layer()
+}
+
+/// The declared session layer `session:a`.
+fn a() -> Entity {
+    entity("session:a")
+}
+
+/// The declared durable layer `memory:d`.
+fn d() -> Entity {
+    entity("memory:d")
+}
+
+/// The declared session layer `session:x`, never listed but in
+/// `[x]` itself.
+fn x() -> Entity {
+    entity("session:x")
+}
+
+/// The session layer `session:out` an inductive rule writes into.
+fn out() -> Entity {
+    entity("session:out")
+}
+
+/// A layer no schema declares and no stack holds.
+fn unheld() -> Entity {
+    entity("session:none")
+}
+
+/// `the` of `of` as `text` under `cardinality`.
+fn claim(the: &str, of: &str, text: &str, cardinality: Cardinality) -> AttributeStatement {
+    AttributeStatement {
+        the: QueryRelation::from(the.parse::<dialog_corpus::Relation>().expect("a relation")),
+        of: entity(of),
+        is: Value::String(text.to_string()),
+        cause: None,
+        cardinality: Some(cardinality),
+    }
+}
+
+/// `bookmark/name` of `of` as `text`, written into `at`: a cell of one
+/// value.
+fn name(of: &str, text: &str, at: &Entity) -> impl Statement + use<> {
+    claim("bookmark/name", of, text, Cardinality::One).at(at.clone())
+}
+
+/// `bookmark/tag` of `of` as `text`, written into `at`: a cell of many
+/// values.
+fn tag(of: &str, text: &str, at: &Entity) -> impl Statement + use<> {
+    claim("bookmark/tag", of, text, Cardinality::Many).at(at.clone())
+}
+
+/// A stack over a fresh branch declaring `session:a`, `session:x`,
+/// `session:out` and the durable `memory:d`, with `deductive` and
+/// `inductive` rules installed.
+async fn fixture<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    deductive: Vec<Json>,
+    inductive: Vec<Json>,
+) -> Result<(Branch, Stack)> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let mut tx = branch
+        .transaction()
+        .assert(LayerDeclaration::new(a(), LayerType::Session))
+        .assert(LayerDeclaration::new(x(), LayerType::Session))
+        .assert(LayerDeclaration::new(out(), LayerType::Session))
+        .assert(LayerDeclaration::new(d(), LayerType::Branch));
+    for rule in deductive {
+        let descriptor: DeductiveRuleDescriptor = serde_json::from_value(rule)?;
+        tx = tx.assert(descriptor.compile()?);
+    }
+    for rule in inductive {
+        let rule: InductiveRule = serde_json::from_value(rule)?;
+        tx = tx.assert(rule);
+    }
+    tx.commit().publish().perform(operator).await?;
+    branch.refresh(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    Ok((branch, stack))
+}
+
+/// Write the `bookmark/name` cells, one commit through the stack:
+///
+/// - `doc:1`: "p1" in the primary, "s1" in `session:`, "x1" in
+///   `session:x`;
+/// - `doc:2`: "p2" in the primary alone;
+/// - `doc:3`: "x3" in `session:x` alone;
+/// - `doc:4`: "d4" in `memory:d`, "a4" in `session:a`;
+/// - `doc:5`: "same" in the primary and in `session:`.
+async fn names<S: PeerSpace>(stack: &Stack, operator: &Peer<S, Session>) -> Result<()> {
+    stack
+        .assert(name("doc:1", "p1", &p()))
+        .assert(name("doc:1", "s1", &s()))
+        .assert(name("doc:1", "x1", &x()))
+        .assert(name("doc:2", "p2", &p()))
+        .assert(name("doc:3", "x3", &x()))
+        .assert(name("doc:4", "d4", &d()))
+        .assert(name("doc:4", "a4", &a()))
+        .assert(name("doc:5", "same", &p()))
+        .assert(name("doc:5", "same", &s()))
+        .perform(operator)
+        .await?;
+    Ok(())
+}
+
+/// Write the `bookmark/tag` cells, one commit through the stack:
+///
+/// - `doc:1`: "x" and "y" in the primary, "y" and "z" in `session:`,
+///   "w" in `session:x`;
+/// - `doc:2`: "q" in `session:x` alone;
+/// - `doc:3`: "k" in the primary alone.
+async fn tags<S: PeerSpace>(stack: &Stack, operator: &Peer<S, Session>) -> Result<()> {
+    stack
+        .assert(tag("doc:1", "x", &p()))
+        .assert(tag("doc:1", "y", &p()))
+        .assert(tag("doc:1", "y", &s()))
+        .assert(tag("doc:1", "z", &s()))
+        .assert(tag("doc:1", "w", &x()))
+        .assert(tag("doc:2", "q", &x()))
+        .assert(tag("doc:3", "k", &p()))
+        .perform(operator)
+        .await?;
+    Ok(())
+}
+
+/// A read of `the` of `of` as `is`, `in` `layering`, as a premise query
+/// selecting `e`, `v` and, when the layering binds it, `l`.
+fn premise(
+    the: &str,
+    cardinality: Cardinality,
+    of: Term<Entity>,
+    is: Term<Any>,
+    layering: impl Into<Layering>,
+) -> Result<PremiseQuery> {
+    let layering = layering.into();
+    let mut select = Vec::new();
+    if of.is_variable() {
+        select.push("e");
+    }
+    if is.is_variable() {
+        select.push("v");
+    }
+    if layering.name().is_some() {
+        select.push("l");
+    }
+    let query = AttributeQuery::new(
+        Term::from(QueryRelation::from(the.parse::<dialog_corpus::Relation>()?)),
+        of,
+        is,
+        Term::blank(),
+        Some(cardinality),
+    )
+    .with_layer(layering);
+    Ok(PremiseQuery::new(
+        vec![Premise::Assert(Proposition::Attribute(Box::new(query)))],
+        select,
+    )?)
+}
+
+/// A row as `of value @layer`, `@-` when the read binds no layer.
+fn shown(row: &PremiseRow) -> String {
+    let text = |key: &str| match row.get(key) {
+        Some(Value::Entity(entity)) => entity.to_string(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => format!("{other:?}"),
+        None => "-".to_string(),
+    };
+    format!("{} {} @{}", text("e"), text("v"), text("l"))
+}
+
+/// The rows `query` reads through `stack`, shown and sorted.
+async fn read<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+    query: PremiseQuery,
+) -> Result<Vec<String>> {
+    let rows: Vec<PremiseRow> = stack
+        .query()
+        .select(query)
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let mut rows: Vec<String> = rows.iter().map(shown).collect();
+    rows.sort();
+    Ok(rows)
+}
+
+/// A read of every `bookmark/name` in `list`, binding `?l`.
+fn names_in(list: LayerList) -> Result<PremiseQuery> {
+    premise(
+        "bookmark/name",
+        Cardinality::One,
+        Term::var("e"),
+        Term::var("v"),
+        list.binding(Term::var("l"))?,
+    )
+}
+
+/// A read of every `bookmark/tag` in `list`, binding `?l`.
+fn tags_in(list: LayerList) -> Result<PremiseQuery> {
+    premise(
+        "bookmark/tag",
+        Cardinality::Many,
+        Term::var("e"),
+        Term::var("v"),
+        list.binding(Term::var("l"))?,
+    )
+}
+
+fn rows(rows: &[&str]) -> Vec<String> {
+    let mut rows: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+    rows.sort();
+    rows
+}
+
+/// Cardinality one: a row per cell, its value the one the
+/// highest-ranked listed layer holding the cell elects, `?l` that layer.
+/// `max` ranks the later listed layer higher, `min` the earlier, so
+/// reversing the list swaps them. A claim held identically in two listed
+/// layers binds the higher-ranked one. A cell held only in an unlisted
+/// layer is not read; a listed layer the stack does not hold contributes
+/// nothing; a list of one reads that layer; a durable layer ranks by its
+/// place in the list like any other.
+async fn cardinality_one_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    names(&stack, operator).await?;
+
+    let highest = rows(&[
+        "doc:1 s1 @session:",
+        "doc:2 p2 @memory:",
+        "doc:5 same @session:",
+    ]);
+    assert_eq!(
+        read(&stack, operator, names_in(LayerList::max(vec![p(), s()])?)?).await?,
+        highest,
+        "max: session: outranks memory:, session:x is not read"
+    );
+    let lowest = rows(&[
+        "doc:1 p1 @memory:",
+        "doc:2 p2 @memory:",
+        "doc:5 same @memory:",
+    ]);
+    assert_eq!(
+        read(&stack, operator, names_in(LayerList::min(vec![p(), s()])?)?).await?,
+        lowest,
+        "min: the earlier listed layer outranks"
+    );
+    assert_eq!(
+        read(&stack, operator, names_in(LayerList::max(vec![s(), p()])?)?).await?,
+        lowest,
+        "max over the reversed list is min over the list"
+    );
+    assert_eq!(
+        read(&stack, operator, names_in(LayerList::min(vec![s(), p()])?)?).await?,
+        highest,
+        "and min over the reversed list is max over the list"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            names_in(LayerList::max(vec![p(), unheld(), s()])?)?
+        )
+        .await?,
+        highest,
+        "a listed layer the stack does not hold contributes nothing"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            names_in(LayerList::max(vec![p(), s(), unheld()])?)?
+        )
+        .await?,
+        highest,
+        "not even when it would outrank every other"
+    );
+    assert!(
+        read(&stack, operator, names_in(LayerList::max(vec![unheld()])?)?)
+            .await?
+            .is_empty(),
+        "a list of one unheld layer reads nothing"
+    );
+    assert_eq!(
+        read(&stack, operator, names_in(LayerList::max(vec![x()])?)?).await?,
+        rows(&["doc:1 x1 @session:x", "doc:3 x3 @session:x"]),
+        "a list of one reads that layer"
+    );
+    assert_eq!(
+        read(&stack, operator, names_in(LayerList::max(vec![d(), a()])?)?).await?,
+        rows(&["doc:4 a4 @session:a"]),
+        "a session layer listed after a durable one outranks it under max"
+    );
+    assert_eq!(
+        read(&stack, operator, names_in(LayerList::max(vec![a(), d()])?)?).await?,
+        rows(&["doc:4 d4 @memory:d"]),
+        "and the durable layer outranks it listed after"
+    );
+
+    // The layer binding left blank: the same winners, no `?l`.
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            premise(
+                "bookmark/name",
+                Cardinality::One,
+                Term::var("e"),
+                Term::var("v"),
+                LayerList::max(vec![p(), s()])?,
+            )?
+        )
+        .await?,
+        rows(&["doc:1 s1 @-", "doc:2 p2 @-", "doc:5 same @-"]),
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            premise(
+                "bookmark/name",
+                Cardinality::One,
+                Term::var("e"),
+                Term::var("v"),
+                LayerList::min(vec![p(), s()])?,
+            )?
+        )
+        .await?,
+        rows(&["doc:1 p1 @-", "doc:2 p2 @-", "doc:5 same @-"]),
+    );
+
+    // The value known: the claim must be the winner of the cell.
+    let valued = |text: &str, list: LayerList| {
+        premise(
+            "bookmark/name",
+            Cardinality::One,
+            Term::var("e"),
+            Term::Constant(Value::String(text.to_string())),
+            list.binding(Term::var("l")).expect("a binding"),
+        )
+    };
+    assert!(
+        read(
+            &stack,
+            operator,
+            valued("p1", LayerList::max(vec![p(), s()])?)?
+        )
+        .await?
+        .is_empty(),
+        "p1 is not the cell's winner under max: session: holds s1"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            valued("s1", LayerList::max(vec![p(), s()])?)?
+        )
+        .await?,
+        rows(&["doc:1 - @session:"]),
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            valued("p1", LayerList::min(vec![p(), s()])?)?
+        )
+        .await?,
+        rows(&["doc:1 - @memory:"]),
+    );
+    assert!(
+        read(
+            &stack,
+            operator,
+            valued("x1", LayerList::max(vec![p(), s()])?)?
+        )
+        .await?
+        .is_empty(),
+        "session:x holds x1, but it is not listed"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            valued("same", LayerList::max(vec![p(), s()])?)?
+        )
+        .await?,
+        rows(&["doc:5 - @session:"]),
+        "a claim held in two listed layers binds the higher-ranked"
+    );
+
+    // The entity and the value known.
+    let pinned = |of: &str, text: &str, list: LayerList| {
+        premise(
+            "bookmark/name",
+            Cardinality::One,
+            Term::from(entity(of)),
+            Term::Constant(Value::String(text.to_string())),
+            list.binding(Term::var("l")).expect("a binding"),
+        )
+    };
+    assert!(
+        read(
+            &stack,
+            operator,
+            pinned("doc:1", "p1", LayerList::max(vec![p(), s()])?)?
+        )
+        .await?
+        .is_empty()
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            pinned("doc:1", "s1", LayerList::max(vec![p(), s()])?)?
+        )
+        .await?,
+        rows(&["- - @session:"]),
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_elects_a_cardinality_one_cell_across_a_list_of_layers() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    cardinality_one_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_elects_a_cardinality_one_cell_across_a_list_of_layers` runs the
+/// scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_elects_a_cardinality_one_cell_across_a_list_of_layers_on_the_filesystem() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    cardinality_one_scenario(&operator, &peer).await
+}
+
+/// Cardinality many: the values of the highest-ranked listed layer
+/// holding any value for the cell, and no other layer's, not a union. A
+/// known value is read only when that layer holds it. A list of one
+/// reads that layer's values.
+async fn cardinality_many_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    tags(&stack, operator).await?;
+
+    let highest = rows(&["doc:1 y @session:", "doc:1 z @session:", "doc:3 k @memory:"]);
+    assert_eq!(
+        read(&stack, operator, tags_in(LayerList::max(vec![p(), s()])?)?).await?,
+        highest,
+        "max: session:'s values of doc:1, none of the primary's"
+    );
+    let lowest = rows(&["doc:1 x @memory:", "doc:1 y @memory:", "doc:3 k @memory:"]);
+    assert_eq!(
+        read(&stack, operator, tags_in(LayerList::min(vec![p(), s()])?)?).await?,
+        lowest,
+    );
+    assert_eq!(
+        read(&stack, operator, tags_in(LayerList::max(vec![s(), p()])?)?).await?,
+        lowest,
+        "the reversed list"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            tags_in(LayerList::max(vec![p(), s(), unheld()])?)?
+        )
+        .await?,
+        highest,
+        "an unheld listed layer contributes nothing"
+    );
+    assert_eq!(
+        read(&stack, operator, tags_in(LayerList::max(vec![x()])?)?).await?,
+        rows(&["doc:1 w @session:x", "doc:2 q @session:x"]),
+        "a list of one"
+    );
+
+    let valued = |text: &str, list: LayerList| {
+        premise(
+            "bookmark/tag",
+            Cardinality::Many,
+            Term::var("e"),
+            Term::Constant(Value::String(text.to_string())),
+            list.binding(Term::var("l")).expect("a binding"),
+        )
+    };
+    assert!(
+        read(
+            &stack,
+            operator,
+            valued("x", LayerList::max(vec![p(), s()])?)?
+        )
+        .await?
+        .is_empty(),
+        "the primary holds x, but session: holds the cell and not x"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            valued("x", LayerList::min(vec![p(), s()])?)?
+        )
+        .await?,
+        rows(&["doc:1 - @memory:"]),
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            valued("y", LayerList::max(vec![p(), s()])?)?
+        )
+        .await?,
+        rows(&["doc:1 - @session:"]),
+        "y held in both listed layers binds the higher-ranked, once"
+    );
+    assert!(
+        read(
+            &stack,
+            operator,
+            valued("w", LayerList::max(vec![p(), s()])?)?
+        )
+        .await?
+        .is_empty(),
+        "session:x is not listed"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_cardinality_many_cell_from_the_highest_listed_layer() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    cardinality_many_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_a_cardinality_many_cell_from_the_highest_listed_layer` runs
+/// the scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_cardinality_many_cell_from_the_highest_listed_layer_on_the_filesystem()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    cardinality_many_scenario(&operator, &peer).await
+}
+
+/// No pick: the variable-layer read restricted to the listed layers.
+/// Cardinality one elects a winner in each listed layer holding the
+/// cell, a row per layer; cardinality many returns a row per claim and
+/// layer, a claim held in two listed layers coming back twice. The
+/// order of the list carries no meaning, and an unlisted layer is not
+/// read.
+async fn among_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    names(&stack, operator).await?;
+    tags(&stack, operator).await?;
+
+    let each = rows(&[
+        "doc:1 p1 @memory:",
+        "doc:1 s1 @session:",
+        "doc:2 p2 @memory:",
+        "doc:5 same @memory:",
+        "doc:5 same @session:",
+    ]);
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            names_in(LayerList::among(vec![p(), s()])?)?
+        )
+        .await?,
+        each,
+        "a winner per listed layer holding the cell"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            names_in(LayerList::among(vec![s(), p()])?)?
+        )
+        .await?,
+        each,
+        "the order of the list carries no meaning"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            names_in(LayerList::among(vec![p(), unheld(), s()])?)?
+        )
+        .await?,
+        each,
+        "an unheld listed layer contributes nothing"
+    );
+
+    let tagged = rows(&[
+        "doc:1 x @memory:",
+        "doc:1 y @memory:",
+        "doc:1 y @session:",
+        "doc:1 z @session:",
+        "doc:3 k @memory:",
+    ]);
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            tags_in(LayerList::among(vec![p(), s()])?)?
+        )
+        .await?,
+        tagged,
+        "a row per claim and layer: y, held in both, twice"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            tags_in(LayerList::among(vec![s(), p()])?)?
+        )
+        .await?,
+        tagged,
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            premise(
+                "bookmark/tag",
+                Cardinality::Many,
+                Term::var("e"),
+                Term::Constant(Value::String("y".to_string())),
+                LayerList::among(vec![p(), s()])?.binding(Term::var("l"))?,
+            )?
+        )
+        .await?,
+        rows(&["doc:1 - @memory:", "doc:1 - @session:"]),
+        "y known, once per listed layer holding it"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            premise(
+                "bookmark/name",
+                Cardinality::One,
+                Term::var("e"),
+                Term::Constant(Value::String("p1".to_string())),
+                LayerList::among(vec![p(), s()])?.binding(Term::var("l"))?,
+            )?
+        )
+        .await?,
+        rows(&["doc:1 - @memory:"]),
+        "p1 known: the primary's winner, not session:'s"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            premise(
+                "bookmark/name",
+                Cardinality::One,
+                Term::var("e"),
+                Term::var("v"),
+                LayerList::among(vec![p(), s()])?,
+            )?
+        )
+        .await?,
+        rows(&[
+            "doc:1 p1 @-",
+            "doc:1 s1 @-",
+            "doc:2 p2 @-",
+            "doc:5 same @-",
+            "doc:5 same @-",
+        ]),
+        "the binding left blank: still a row per layer, the layer unbound"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_premise_among_a_list_of_layers() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    among_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_a_premise_among_a_list_of_layers` runs the scenario on the
+/// web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_premise_among_a_list_of_layers_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    among_scenario(&operator, &peer).await
+}
+
+/// A list of no layers, a layer listed twice, and a constant for the
+/// binding are each refused, by name.
+#[dialog_common::test]
+fn it_refuses_a_malformed_list_of_layers() {
+    assert!(matches!(LayerList::max(vec![]), Err(LayerListError::Empty)));
+    assert!(matches!(
+        LayerList::among(vec![]),
+        Err(LayerListError::Empty)
+    ));
+    assert!(matches!(
+        LayerList::min(vec![p(), s(), p()]),
+        Err(LayerListError::Repeated(layer)) if layer == p()
+    ));
+    assert!(matches!(
+        LayerList::max(vec![p(), s()])
+            .expect("a list")
+            .binding(Term::from(s())),
+        Err(LayerListError::ConstantBinding)
+    ));
+}
+
+/// A concept premise reading `bookmark/name` of `?this` as `?name`, its
+/// field descriptor's `in` the list `layering`, binding `?l`.
+fn name_premise(layering: Json) -> Json {
+    json!({
+        "assert": { "with": { "name": {
+            "the": "bookmark/name", "as": "text:", "cardinality": "one", "in": layering
+        } } },
+        "where": {
+            "this": { "?": { "name": "this" } },
+            "name": { "?": { "name": "name" } }
+        }
+    })
+}
+
+/// A concept premise reading `bookmark/tag` of `?this` as `?name`.
+fn tag_premise(layering: Json) -> Json {
+    json!({
+        "assert": { "with": { "name": {
+            "the": "bookmark/tag", "as": "text:", "cardinality": "many", "in": layering
+        } } },
+        "where": {
+            "this": { "?": { "name": "this" } },
+            "name": { "?": { "name": "name" } }
+        }
+    })
+}
+
+/// A rule deducing `out/label` of `?this` as the `?name` `premise` reads.
+fn deducing(premise: Json) -> Json {
+    json!({
+        "deduce": { "with": { "name": {
+            "the": "out/label", "as": "text:", "cardinality": "many"
+        } } },
+        "when": [premise]
+    })
+}
+
+/// The `out/label` values deduced, each as `of value`, sorted.
+async fn labels<S: PeerSpace>(stack: &Stack, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({
+        "with": { "name": { "the": "out/label", "as": "text:", "cardinality": "many" } }
+    }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("name".into(), Term::var("name"));
+    let rows: Vec<ConceptConclusion> = stack
+        .query()
+        .select(ConceptQuery { predicate, terms })
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let mut labels: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let text = |key: &str| match row.source().value_of(key) {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Entity(entity)) => entity.to_string(),
+                other => format!("{other:?}"),
+            };
+            format!("{} {}", text("this"), text("name"))
+        })
+        .collect();
+    labels.sort();
+    Ok(labels)
+}
+
+/// The list in a deductive rule's premise reads as it does in a query.
+/// The cases install rules apart only in their lists on one peer, in
+/// turn: each reads its own list, so a rule's identity tells them apart
+/// (a rule's identity is the key its body is kept under).
+async fn deductive_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let cases = [
+        (
+            "max over names",
+            name_premise(
+                json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            ),
+            rows(&["doc:1 s1", "doc:2 p2", "doc:5 same"]),
+        ),
+        (
+            "min over names",
+            name_premise(json!({ "min": ["memory:", "session:"] })),
+            rows(&["doc:1 p1", "doc:2 p2", "doc:5 same"]),
+        ),
+        (
+            "among names",
+            name_premise(
+                json!({ "among": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            ),
+            rows(&["doc:1 p1", "doc:1 s1", "doc:2 p2", "doc:5 same"]),
+        ),
+        (
+            "max over tags",
+            tag_premise(json!({ "max": ["memory:", "session:"] })),
+            rows(&["doc:1 y", "doc:1 z", "doc:3 k"]),
+        ),
+        (
+            "among tags",
+            tag_premise(json!({ "among": ["memory:", "session:"] })),
+            rows(&["doc:1 x", "doc:1 y", "doc:1 z", "doc:3 k"]),
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut wanted = Vec::new();
+    for (case, premise, expected) in cases {
+        let (_branch, stack) = fixture(operator, peer, vec![deducing(premise)], vec![]).await?;
+        names(&stack, operator).await?;
+        tags(&stack, operator).await?;
+        seen.push((case, labels(&stack, operator).await?));
+        wanted.push((case, expected));
+    }
+    assert_eq!(seen, wanted);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_list_of_layers_in_a_deductive_premise() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    deductive_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_a_list_of_layers_in_a_deductive_premise` runs the scenario
+/// on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_list_of_layers_in_a_deductive_premise_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    deductive_scenario(&operator, &peer).await
+}
+
+/// A rule writing `out/hit` of `?this` as the `?name` `premise` reads
+/// into `session:out`.
+fn inducing(premise: Json) -> Json {
+    json!({
+        "assert!": { "with": { "name": {
+            "the": "out/hit", "as": "text:", "cardinality": "many", "in": "session:out"
+        } } },
+        "when": [premise]
+    })
+}
+
+/// The `out/hit` values `session:out` holds, each as `of value @layer`.
+async fn hits<S: PeerSpace>(stack: &Stack, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+    read(
+        stack,
+        operator,
+        premise(
+            "out/hit",
+            Cardinality::Many,
+            Term::var("e"),
+            Term::var("v"),
+            Term::<Entity>::var("l"),
+        )?,
+    )
+    .await
+}
+
+/// The list in an inductive rule's premise reads as it does in a query.
+async fn inductive_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let cases = [
+        (
+            "max over names",
+            name_premise(
+                json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            ),
+            rows(&[
+                "doc:1 s1 @session:out",
+                "doc:2 p2 @session:out",
+                "doc:5 same @session:out",
+            ]),
+        ),
+        (
+            "among names",
+            name_premise(
+                json!({ "among": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            ),
+            rows(&[
+                "doc:1 p1 @session:out",
+                "doc:1 s1 @session:out",
+                "doc:2 p2 @session:out",
+                "doc:5 same @session:out",
+            ]),
+        ),
+        (
+            "max over tags",
+            tag_premise(json!({ "max": ["memory:", "session:"] })),
+            rows(&[
+                "doc:1 y @session:out",
+                "doc:1 z @session:out",
+                "doc:3 k @session:out",
+            ]),
+        ),
+        (
+            "among tags",
+            tag_premise(json!({ "among": ["memory:", "session:"] })),
+            rows(&[
+                "doc:1 x @session:out",
+                "doc:1 y @session:out",
+                "doc:1 z @session:out",
+                "doc:3 k @session:out",
+            ]),
+        ),
+    ];
+    for (case, premise, expected) in cases {
+        let (_branch, stack) = fixture(operator, peer, vec![], vec![inducing(premise)]).await?;
+        names(&stack, operator).await?;
+        tags(&stack, operator).await?;
+        assert_eq!(hits(&stack, operator).await?, expected, "{case}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_list_of_layers_in_an_inductive_premise() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    inductive_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_a_list_of_layers_in_an_inductive_premise` runs the scenario
+/// on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_list_of_layers_in_an_inductive_premise_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    inductive_scenario(&operator, &peer).await
+}
+
+/// The rows a subscription asserted and retracted on its next poll,
+/// each shown and sorted; both empty when it delivered nothing.
+async fn next<S: PeerSpace>(
+    subscription: &mut crate::Subscription<PremiseQuery>,
+    operator: &Peer<S, Session>,
+) -> Result<(Vec<String>, Vec<String>)> {
+    Ok(match subscription.poll(operator).await? {
+        None => (vec![], vec![]),
+        Some(delta) => {
+            let mut asserted: Vec<String> = delta.asserted.iter().map(shown).collect();
+            let mut retracted: Vec<String> = delta.retracted.iter().map(shown).collect();
+            asserted.sort();
+            retracted.sort();
+            (asserted, retracted)
+        }
+    })
+}
+
+/// A subscription to a `max` read delivers the change when the
+/// higher-ranked listed layer gains the cell, changes it and loses it,
+/// for both cardinalities, and nothing when an unlisted layer does.
+async fn ranked_subscription_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    names(&stack, operator).await?;
+    tags(&stack, operator).await?;
+    let mut named = stack.subscription(names_in(LayerList::max(vec![p(), s()])?)?);
+    let mut tagged = stack.subscription(tags_in(LayerList::max(vec![p(), s()])?)?);
+    let (initial, _) = next(&mut named, operator).await?;
+    assert_eq!(
+        initial,
+        rows(&[
+            "doc:1 s1 @session:",
+            "doc:2 p2 @memory:",
+            "doc:5 same @session:",
+        ])
+    );
+    let (initial, _) = next(&mut tagged, operator).await?;
+    assert_eq!(
+        initial,
+        rows(&["doc:1 y @session:", "doc:1 z @session:", "doc:3 k @memory:",])
+    );
+
+    // session: gains doc:2's name and doc:3's tags.
+    stack
+        .assert(name("doc:2", "s2", &s()))
+        .assert(tag("doc:3", "n", &s()))
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        next(&mut named, operator).await?,
+        (rows(&["doc:2 s2 @session:"]), rows(&["doc:2 p2 @memory:"])),
+        "the higher layer gains the cell"
+    );
+    assert_eq!(
+        next(&mut tagged, operator).await?,
+        (rows(&["doc:3 n @session:"]), rows(&["doc:3 k @memory:"])),
+    );
+
+    // session: changes them.
+    stack
+        .transaction()
+        .retract(name("doc:2", "s2", &s()))
+        .assert(name("doc:2", "s3", &s()))
+        .retract(tag("doc:3", "n", &s()))
+        .assert(tag("doc:3", "m", &s()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        next(&mut named, operator).await?,
+        (rows(&["doc:2 s3 @session:"]), rows(&["doc:2 s2 @session:"])),
+        "the higher layer changes the cell"
+    );
+    assert_eq!(
+        next(&mut tagged, operator).await?,
+        (rows(&["doc:3 m @session:"]), rows(&["doc:3 n @session:"])),
+    );
+
+    // An unlisted layer gains and changes cells: nothing.
+    stack
+        .assert(name("doc:2", "x2", &x()))
+        .assert(tag("doc:3", "v", &x()))
+        .perform(operator)
+        .await?;
+    assert_eq!(next(&mut named, operator).await?, (vec![], vec![]));
+    assert_eq!(next(&mut tagged, operator).await?, (vec![], vec![]));
+
+    // session: loses them: the primary's claims come back.
+    stack
+        .transaction()
+        .retract(name("doc:2", "s3", &s()))
+        .retract(tag("doc:3", "m", &s()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        next(&mut named, operator).await?,
+        (rows(&["doc:2 p2 @memory:"]), rows(&["doc:2 s3 @session:"])),
+        "the higher layer loses the cell"
+    );
+    assert_eq!(
+        next(&mut tagged, operator).await?,
+        (rows(&["doc:3 k @memory:"]), rows(&["doc:3 m @session:"])),
+    );
+
+    // The lower layer changes a cell the higher one holds: nothing.
+    stack
+        .assert(name("doc:1", "p1b", &p()))
+        .assert(tag("doc:1", "u", &p()))
+        .perform(operator)
+        .await?;
+    assert_eq!(next(&mut named, operator).await?, (vec![], vec![]));
+    assert_eq!(next(&mut tagged, operator).await?, (vec![], vec![]));
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_delivers_a_ranked_list_reads_change() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    ranked_subscription_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_delivers_a_ranked_list_reads_change` runs the scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_delivers_a_ranked_list_reads_change_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    ranked_subscription_scenario(&operator, &peer).await
+}
+
+/// A subscription to an `among` read delivers a listed layer's change
+/// and nothing when an unlisted layer changes.
+async fn among_subscription_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    names(&stack, operator).await?;
+    tags(&stack, operator).await?;
+    let mut named = stack.subscription(names_in(LayerList::among(vec![p(), s()])?)?);
+    let mut tagged = stack.subscription(tags_in(LayerList::among(vec![p(), s()])?)?);
+    next(&mut named, operator).await?;
+    next(&mut tagged, operator).await?;
+
+    stack
+        .assert(name("doc:2", "s2", &s()))
+        .assert(tag("doc:3", "k", &s()))
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        next(&mut named, operator).await?,
+        (rows(&["doc:2 s2 @session:"]), vec![]),
+        "a listed layer gains the cell; the primary's row stays"
+    );
+    assert_eq!(
+        next(&mut tagged, operator).await?,
+        (rows(&["doc:3 k @session:"]), vec![]),
+        "k, already in the primary, comes again from session:"
+    );
+
+    stack
+        .assert(name("doc:2", "x2", &x()))
+        .assert(tag("doc:3", "v", &x()))
+        .perform(operator)
+        .await?;
+    assert_eq!(next(&mut named, operator).await?, (vec![], vec![]));
+    assert_eq!(next(&mut tagged, operator).await?, (vec![], vec![]));
+
+    stack
+        .transaction()
+        .retract(tag("doc:3", "k", &s()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        next(&mut tagged, operator).await?,
+        (vec![], rows(&["doc:3 k @session:"])),
+        "the listed layer loses its copy; the primary's stays"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_delivers_an_among_reads_change() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    among_subscription_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_delivers_an_among_reads_change` runs the scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_delivers_an_among_reads_change_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    among_subscription_scenario(&operator, &peer).await
+}

@@ -125,7 +125,7 @@ fn rename_proposition(
                 change_term(query.cause(), map),
                 Some(query.cardinality()),
             )
-            .with_layer(change_term(query.layer(), map)),
+            .with_layer(query.layer().map_term(|term| change_term(term, map))),
         )),
         Proposition::OptionalAttribute(query) => {
             let inner = query.query();
@@ -137,7 +137,7 @@ fn rename_proposition(
                     change_term(inner.cause(), map),
                     Some(inner.cardinality()),
                 )
-                .with_layer(change_term(inner.layer(), map)),
+                .with_layer(inner.layer().map_term(|term| change_term(term, map))),
             ))
         }
         Proposition::Formula(_) | Proposition::Resolver(_) | Proposition::Constraint(_)

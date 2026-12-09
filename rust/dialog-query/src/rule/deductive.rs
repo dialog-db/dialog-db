@@ -9,7 +9,7 @@ pub use head::Head;
 
 use crate::Formula;
 use crate::attribute::query::AttributeQuery;
-use crate::attribute::{AttributeDescriptor, Relation, The};
+use crate::attribute::{AttributeDescriptor, Layering, Relation, The};
 pub use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::descriptor::ConceptFieldDescriptor;
 use crate::concept::query::ConceptQuery;
@@ -746,7 +746,7 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
             let mut terms = Parameters::new();
             terms.insert("this".to_string(), Term::<Any>::var("this"));
             terms.insert(ConceptDescriptor::VALUE.to_string(), value.clone());
-            if let Some(layer) = field.descriptor().layer().and_then(Term::name) {
+            if let Some(layer) = field.descriptor().layer().and_then(Layering::name) {
                 terms.insert(layer.to_string(), Term::<Any>::var(layer));
             }
             if let The::Collection { .. } = field.the() {
@@ -798,11 +798,7 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
         // claim under one, every claim under many; a field that
         // declares an aggregate, the one claim of each cell it elects.
         let scanned = Some(field.descriptor().cardinality());
-        let layer = field
-            .descriptor()
-            .layer()
-            .cloned()
-            .unwrap_or_else(Term::blank);
+        let layer = field.descriptor().layer().cloned().unwrap_or_default();
         let premise: Premise = if field.is_optional() {
             let query = OptionalAttributeQuery::new(
                 field.the().term(name),

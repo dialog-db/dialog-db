@@ -29,7 +29,7 @@ use merkle_reference::{Reference, Type};
 use serde::Serialize;
 use serde::ser::{self, SerializeMap as _};
 
-use crate::attribute::The;
+use crate::attribute::{Layering, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
@@ -255,6 +255,16 @@ fn field_reference(field: &ConceptFieldDescriptor) -> Reference {
     }
     if let Some(target) = field.conforms() {
         options.push((field::CONFORMS, target.reference()));
+    }
+    // A list of layers decides which claims the premise reads, so it is
+    // part of the rule: two rules apart only in their lists, or in their
+    // picks, are two rules. The attribute's reference leaves its layer
+    // out, and a constant or variable layer stays out here as it always
+    // has, so no rule written before lists existed changes identity.
+    if let Some(listed @ Layering::Listed(_)) = field.descriptor().layer()
+        && let Some(layers) = wire_reference(listed)
+    {
+        options.push((text("in"), layers));
     }
     Type::LIST.list([field.descriptor().reference(), Type::MAP.map(options)])
 }
@@ -676,6 +686,58 @@ mod tests {
         let descriptor: DeductiveRuleDescriptor =
             serde_json::from_value(json).expect("descriptor parses");
         descriptor.compile().expect("rule compiles")
+    }
+
+    /// A rule reading `bookmark/name` in `layer`, a concept premise whose
+    /// field descriptor names it.
+    fn named_in(layer: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "deduce": { "with": { "name": {
+                "the": "out/label", "as": "text:", "cardinality": "many"
+            } } },
+            "when": [{
+                "assert": { "with": { "name": {
+                    "the": "bookmark/name", "as": "text:", "cardinality": "one", "in": layer
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "name": { "?": { "name": "name" } }
+                }
+            }]
+        })
+    }
+
+    /// A list of layers in a concept premise's field is part of the
+    /// rule's identity: rules apart only in the list, its order or its
+    /// pick are apart. A constant layer stays out of it, as before lists
+    /// existed: the rule's identity is the one an earlier release gave it.
+    #[dialog_common::test]
+    fn it_identifies_a_rule_by_the_list_of_layers_its_premise_reads() {
+        let identity = |layer| compile(named_in(layer)).this();
+        let lists = [
+            identity(serde_json::json!({ "max": ["memory:", "session:"] })),
+            identity(serde_json::json!({ "min": ["memory:", "session:"] })),
+            identity(serde_json::json!({ "among": ["memory:", "session:"] })),
+            identity(serde_json::json!({ "max": ["session:", "memory:"] })),
+            identity(serde_json::json!({ "max": ["memory:"] })),
+            identity(serde_json::json!({
+                "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } }
+            })),
+        ];
+        let distinct: BTreeSet<String> = lists.iter().map(ToString::to_string).collect();
+        assert_eq!(distinct.len(), lists.len(), "{lists:?}");
+        assert_eq!(
+            identity(serde_json::json!({ "max": ["memory:", "session:"] })),
+            lists[0],
+            "one list, one identity"
+        );
+
+        // Pinned: the identity of the rule reading a constant layer,
+        // and the same rule reading another one, is the one main gives.
+        let pinned = "rule:BDV1YD6RRAZQCZXbqejLparV8CgWzwPz7mgHsPe1xnku";
+        assert_eq!(identity(serde_json::json!("session:")).to_string(), pinned);
+        assert_eq!(identity(serde_json::json!("memory:")).to_string(), pinned);
+        assert!(!lists.iter().any(|list| list.to_string() == pinned));
     }
 
     fn employee(person_description: &str, constant: serde_json::Value) -> serde_json::Value {

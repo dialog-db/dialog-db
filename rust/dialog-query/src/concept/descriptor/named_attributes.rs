@@ -1,9 +1,8 @@
 use crate::Cardinality;
-use crate::Term;
-use crate::attribute::AttributeDescriptor;
 use crate::attribute::{As, CardinalityName, OneOrMany, The};
+use crate::attribute::{AttributeDescriptor, Layering};
 use crate::concept::descriptor::ConceptDescriptor;
-use crate::corpus::{Entity, Type};
+use crate::corpus::Type;
 use crate::error::TypeError;
 use crate::memo::Memo;
 use crate::selective::{Ranking, Selective};
@@ -167,7 +166,7 @@ struct FieldRead {
     #[serde(default)]
     select: Option<IgnoredAny>,
     #[serde(rename = "in", default)]
-    layer: Option<Term<Entity>>,
+    layer: Option<Layering>,
     #[serde(default)]
     cardinality: Option<CardinalityName>,
     #[serde(default)]

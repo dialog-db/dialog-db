@@ -1,6 +1,6 @@
 use crate::Parameters;
-use crate::attribute::Relation;
 use crate::attribute::query::AttributeQuery;
+use crate::attribute::{Layering, Relation};
 use crate::corpus::{CorpusRelation, Entity, Value};
 use crate::error::{FieldTypeError, TypeError};
 use crate::schema::{Cardinality, estimate_cost};
@@ -311,17 +311,19 @@ struct Rare {
     /// of, which a field picking `max`, `min` or `top` ranks by.
     among: Vec<Value>,
     /// The layer the attribute's facts are read from and written to
-    /// (`in:`): a constant layer, or a variable a concept field binds. A
-    /// read with none, or with the variable unbound, reads every layer;
-    /// a write with none lands in the primary. No part of the
-    /// attribute's identity: one attribute's rows may lie on any layer.
-    layer: Option<Term<Entity>>,
+    /// (`in:`): a constant layer, or a variable a concept field binds,
+    /// or an ordered list of layers a read elects across, binding the
+    /// layer the winner came from (see [`Layering`]). A read with none,
+    /// or with the variable unbound, reads every layer; a write with
+    /// none lands in the primary. No part of the attribute's identity:
+    /// one attribute's rows may lie on any layer.
+    layer: Option<Layering>,
 }
 
 impl Rare {
     /// The parts held as a descriptor holds them: `None` when there are
     /// none.
-    fn boxed(among: Vec<Value>, layer: Option<Term<Entity>>) -> Option<Box<Self>> {
+    fn boxed(among: Vec<Value>, layer: Option<Layering>) -> Option<Box<Self>> {
         let rare = Self { among, layer };
         (rare != Self::default()).then(|| Box::new(rare))
     }
@@ -356,7 +358,7 @@ struct Wire {
     #[serde(default, skip_serializing)]
     select: Option<IgnoredAny>,
     #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
-    layer: Option<Term<Entity>>,
+    layer: Option<Layering>,
 }
 
 /// A cardinality as an attribute's wire form spells it: `one` or
@@ -519,7 +521,7 @@ impl AttributeDescriptor {
         description: String,
         content: Option<As>,
         select: Option<IgnoredAny>,
-        layer: Option<Term<Entity>>,
+        layer: Option<Layering>,
     ) -> Result<Self, String> {
         Self::try_from(Wire {
             the,
@@ -577,15 +579,16 @@ impl AttributeDescriptor {
     }
 
     /// This descriptor reading and writing `layer` (`in:`): a constant
-    /// layer, or a variable a concept field binds.
-    pub fn in_layer(mut self, layer: Term<Entity>) -> Self {
-        self.rare_mut().layer = Some(layer);
+    /// layer, or a variable a concept field binds, or an ordered list of
+    /// layers a read elects across (see [`Layering`]).
+    pub fn in_layer(mut self, layer: impl Into<Layering>) -> Self {
+        self.rare_mut().layer = Some(layer.into());
         self
     }
 
     /// The layer the attribute reads from and writes to, when the
     /// descriptor names one. See [`in_layer`](Self::in_layer).
-    pub fn layer(&self) -> Option<&Term<Entity>> {
+    pub fn layer(&self) -> Option<&Layering> {
         self.rare.as_deref().and_then(|rare| rare.layer.as_ref())
     }
 
@@ -593,25 +596,27 @@ impl AttributeDescriptor {
     /// descriptor names a constant one.
     pub fn constant_layer(&self) -> Option<Entity> {
         match self.layer() {
-            Some(Term::Constant(layer)) => Entity::try_from(layer.clone()).ok(),
+            Some(Layering::Term(Term::Constant(layer))) => Entity::try_from(layer.clone()).ok(),
             _ => None,
         }
     }
 
-    /// The layer term of a premise over this descriptor, as `parameters`
-    /// bind it: the descriptor's constant, the caller's term for the
-    /// descriptor's variable, or the variable itself.
-    fn layer_term(&self, parameters: &Parameters) -> Option<Term<Entity>> {
+    /// The layer of a premise over this descriptor, as `parameters` bind
+    /// it: the descriptor's constant, its variable replaced by the
+    /// caller's term for it, or the variable itself. An election keeps
+    /// its list, the term it binds replaced as a variable is.
+    fn layer_term(&self, parameters: &Parameters) -> Option<Layering> {
         let layer = self.layer()?;
         let name = layer.name()?;
-        Some(match parameters.get(name).cloned() {
+        let term = match parameters.get(name).cloned() {
             Some(Term::Variable {
                 name: Some(name), ..
             }) => Term::var(name.clone()),
             Some(Term::Variable { name: None, .. }) => Term::blank(),
             Some(Term::Constant(value)) => Term::Constant(value),
-            None => layer.clone(),
-        })
+            None => return Some(layer.clone()),
+        };
+        Some(layer.map_term(|_| term))
     }
 
     /// This descriptor over the listed value domain: the values the

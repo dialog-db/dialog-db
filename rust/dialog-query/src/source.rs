@@ -82,15 +82,16 @@ pub(crate) mod test {
     }
 
     /// A branch holds one layer, the primary (`memory:`): a read naming
-    /// another layer (`in:` a constant) reads that layer alone, and the
-    /// branch holds no row of it.
+    /// another layer (`in:` a constant), or listing layers the primary is
+    /// not among, reads those layers alone, and the branch holds no row
+    /// of them.
     #[dialog_capability::provider]
     impl<'a> Provider<Select<'a>> for TestEnv<'a> {
         async fn execute(
             &self,
             input: Selector<Constrained>,
         ) -> Result<FactStream<'a>, DialogCorpusError> {
-            if input.layer().is_some_and(|layer| *layer != memory_layer()) {
+            if !input.reads_layer(&memory_layer()) {
                 let empty: FactStream<'a> = Box::pin(futures_util::stream::empty());
                 return Ok(empty);
             }

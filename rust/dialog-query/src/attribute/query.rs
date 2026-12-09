@@ -2,6 +2,8 @@
 pub mod all;
 /// Type-erased attribute query dispatching between cardinality variants.
 pub mod dynamic;
+/// Reads electing across an ordered list of layers.
+mod listed;
 /// Winner-selecting attribute query (Cardinality::One).
 pub mod only;
 /// Typed attribute query wrapping a single `Attribute` type.

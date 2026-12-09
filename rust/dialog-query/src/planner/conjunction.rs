@@ -457,7 +457,7 @@ impl Conjunction {
                         let query = optional.query();
                         !row.contains(query.is())
                             && !row.contains(&Term::<Any>::from(query.cause()))
-                            && !row.contains(&Term::<Any>::from(query.layer()))
+                            && !row.contains(&Term::<Any>::from(query.layer().term()))
                     })
                 });
 
@@ -544,7 +544,7 @@ impl Conjunction {
                                 let absent = vec![
                                     query.is().clone(),
                                     Term::<Any>::from(query.cause()),
-                                    Term::<Any>::from(query.layer()),
+                                    Term::<Any>::from(query.layer().term()),
                                 ];
                                 let side: Pin<Box<dyn Selection + 'a>> = Box::pin(
                                     Application::evaluate(query.clone(), base.clone().seed(), env),

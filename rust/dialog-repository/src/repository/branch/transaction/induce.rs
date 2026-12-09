@@ -1941,7 +1941,7 @@ fn written_heads(
             // constant, or the layer the body bound its variable to, or,
             // with none named, the selected one; the primary's own name
             // is no layer apart.
-            let named = match field.descriptor().layer() {
+            let named = match field.descriptor().layer().map(dialog_query::Layering::term) {
                 Some(Term::Constant(layer)) => Entity::try_from(layer.clone()).ok(),
                 Some(Term::Variable {
                     name: Some(name), ..

@@ -14,6 +14,60 @@ says how to cut a release.
 
 ## Unreleased
 
+### A premise reads an attribute across a list of layers, with or without a pick
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+
+A read's `in` can now name a list of layers instead of one layer or a
+variable: `{ "max": [layers], "bind": ?layer }`, `{ "min": ... }`, or
+`{ "among": ... }` for no pick, `bind` left out when it is the blank.
+The read takes rows from the listed layers alone; a listed layer the
+stack does not hold contributes nothing, and is not an error. `bind`
+binds the layer each row came from.
+
+- With `max` (the last listed ranks highest) or `min` (the first does),
+  a cell is read from the highest-ranked listed layer holding it. Under
+  cardinality one that is one row, the claim that layer elects; under
+  cardinality many it is every claim that layer holds of the cell and
+  none of a lower-ranked layer's.
+- With `among` the read is the read of a variable layer (`in: ?layer`)
+  over the listed layers: a row per layer holding the cell under
+  cardinality one, a row per claim and layer under cardinality many. A
+  claim held in two listed layers comes out once from each (unlike
+  `in: ?layer`, #1007). The order of the list means nothing.
+
+It reads the same in a query, a deductive rule's premise, an inductive
+rule's premise and a subscription, as a concept field's `in` or an
+attribute premise's.
+
+What this changes for you:
+
+- `AttributeQuery::with_layer`, `AttributeQueryAll::with_layer`,
+  `AttributeQueryOnly::with_layer`, `OptionalAttributeQuery::with_layer`
+  and `AttributeDescriptor::in_layer` take `impl Into<Layering>`; a
+  `Term<Entity>` still converts. Their `layer()` returns `&Layering`
+  (`Option<&Layering>` on the descriptor); `Layering::term` gives the
+  term a list binds.
+- New: `Layering`, `LayerList`, `LayerPick` and `LayerListError`
+  (`Empty`, `Repeated`, `ConstantBinding`), refused when a list names no
+  layer, names one twice, or binds a constant.
+- A rule reading a field across a ranked list in a cycle is set aside
+  as one deciding on an election is (`Absence::Decided`).
+- A rule's identity includes a list its premise's field reads, its
+  order and its pick.
+
+Why: an application holds its own claims in layers above shared ones
+and wants the most local claim of a cell, or the claims of some layers
+and not others, without reading every layer and filtering after.
+
+#### Compatibility and migration
+
+- A read or a rule holding no list is stored, synced and identified
+  byte for byte as before: a layer that is a term spells as the term.
+  Nothing is rewritten.
+- A release before this one cannot decode a read or a rule body holding
+  a list: it refuses the `in` it does not know.
+
 ### A commit's writes on one force-split run of the tree re-shape it once
 
 [#986](https://github.com/dialog-db/dialog-db/pull/986).

@@ -26,6 +26,7 @@
 //!   suppress facts in the underlying branch view.
 
 use std::collections::HashSet;
+use std::hash::Hash;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -116,8 +117,22 @@ pub(crate) fn merge_grouped<'a>(
         return streams.into_iter().next().expect("len == 1");
     }
     match order {
-        Order::Ascending => Box::pin(merged(streams, manifest, keys, |view, _| view, before)),
-        Order::Descending => Box::pin(merged(streams, manifest, keys, |view, _| view, after)),
+        Order::Ascending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, _| view,
+            before,
+            claim,
+        )),
+        Order::Descending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, _| view,
+            after,
+            claim,
+        )),
     }
 }
 
@@ -167,6 +182,7 @@ pub(crate) fn merge_grouped_in<'a>(
             keys,
             |view, index| (view, index),
             before,
+            claim,
         )),
         Order::Descending => Box::pin(merged(
             streams,
@@ -174,8 +190,51 @@ pub(crate) fn merge_grouped_in<'a>(
             keys,
             |view, index| (view, index),
             after,
+            claim,
         )),
     }
+}
+
+/// [`merge_grouped_in`], a claim held by more than one input coming out
+/// once from each group of inputs: `groups` gives each input's group,
+/// the layer it reads. A read asking where each row came from of a set
+/// of layers reads a claim two layers hold as two rows, one per layer.
+pub(crate) fn merge_grouped_apart<'a>(
+    streams: Vec<FactStream<'a>>,
+    groups: Vec<usize>,
+    manifest: Manifest,
+    keys: MergeKeys,
+    order: Order,
+) -> IndexedStream<'a> {
+    if streams.len() < 2 {
+        return merge_grouped_in(streams, manifest, keys, order);
+    }
+    let held = move |tail, cause, index: usize| (tail, cause, groups[index]);
+    match order {
+        Order::Ascending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, index| (view, index),
+            before,
+            held,
+        )),
+        Order::Descending => Box::pin(merged(
+            streams,
+            manifest,
+            keys,
+            |view, index| (view, index),
+            after,
+            held,
+        )),
+    }
+}
+
+/// The fingerprint a merge dedupes a claim by within its `(the, of)`
+/// run: its value tail and cause, whichever input it was read from.
+#[inline(always)]
+fn claim(tail: Vec<u8>, cause: Option<Cause>, _: usize) -> (Vec<u8>, Option<Cause>) {
+    (tail, cause)
 }
 
 /// A boxed stream of rows, each with the index of the input it came
@@ -195,18 +254,24 @@ pub(crate) type IndexedStream<'a> =
 /// winning head and the index of the input it was read from, and `goes`
 /// says whether one head goes before another: [`before`] for an ascending
 /// merge, [`after`] for a descending one. Generic over it, so each order
-/// compiles to its own merge and neither pays for the other.
-fn merged<'a, Row, Emit, Goes>(
+/// compiles to its own merge and neither pays for the other. `print`
+/// makes the fingerprint a row is deduplicated by within its `(the, of)`
+/// run from its value tail, cause and input: [`claim`] for every merge
+/// but [`merge_grouped_apart`]'s.
+fn merged<'a, Row, Emit, Goes, Print, Fingerprint>(
     mut streams: Vec<FactStream<'a>>,
     manifest: Manifest,
     keys: MergeKeys,
     emit: Emit,
     goes: Goes,
+    print: Print,
 ) -> impl Stream<Item = Result<Row, DialogCorpusError>> + ConditionalSend + 'a
 where
     Row: ConditionalSend + 'a,
     Emit: Fn(FactView, usize) -> Row + ConditionalSend + 'a,
     Goes: Fn(&SortKey, &SortKey) -> bool + ConditionalSend + 'a,
+    Print: Fn(Vec<u8>, Option<Cause>, usize) -> Fingerprint + ConditionalSend + 'a,
+    Fingerprint: Eq + Hash + ConditionalSend + 'a,
 {
     async_stream::try_stream! {
         // One head slot per input: the stream's current front row paired
@@ -231,7 +296,7 @@ where
         // Fingerprints already yielded within the current (the, of) run.
         // Cleared whenever the run advances to a new group.
         let mut current_group: Option<(Vec<u8>, Vec<u8>)> = None;
-        let mut seen: HashSet<(Vec<u8>, Option<Cause>)> = HashSet::new();
+        let mut seen: HashSet<Fingerprint> = HashSet::new();
 
         loop {
             let mut min_idx: Option<usize> = None;
@@ -270,7 +335,7 @@ where
             }
             // Within the (the, of) run the value tail + cause identify the
             // claim, so the fingerprint needs only those.
-            if seen.insert((tail, view.cause().cloned())) {
+            if seen.insert(print(tail, view.cause().cloned(), idx)) {
                 yield emit(view, idx);
             }
         }

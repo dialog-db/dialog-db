@@ -43,7 +43,9 @@ use tokio::sync::OnceCell;
 
 use crate::CommitError;
 use crate::REGISTRY;
-use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
+use crate::layer::{
+    Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_apart, merge_grouped_in,
+};
 use crate::placement::{memory_layer, session_layer};
 use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::TreeEnv;
@@ -1400,6 +1402,10 @@ struct Reads<'a> {
     keys: MergeKeys,
     /// The order every stream runs in, and the merge takes.
     order: Order,
+    /// Whether a claim two layers hold comes out once from each: a read
+    /// of a set of layers ([`Selector::within_layers`]). Any other read
+    /// keeps the first stream's row of it.
+    apart: bool,
 }
 
 impl<'a> Reads<'a> {
@@ -1412,6 +1418,7 @@ impl<'a> Reads<'a> {
             manifest,
             keys,
             order,
+            apart,
         } = self;
         // Each stream's layer, as the index of its first stream: the
         // merge tells the streams apart, and a row carries the index
@@ -1430,7 +1437,12 @@ impl<'a> Reads<'a> {
             )
             .map(|at| LayerIndex::try_from(at).expect("a read has fewer layers than u16::MAX"))
             .collect();
-        let rows = merge_grouped_in(streams, manifest, keys, order);
+        let rows = if apart {
+            let groups = stamps.iter().map(|stamp| usize::from(*stamp)).collect();
+            merge_grouped_apart(streams, groups, manifest, keys, order)
+        } else {
+            merge_grouped_in(streams, manifest, keys, order)
+        };
         Layered {
             layers: named,
             rows: Box::pin(rows.map(move |row| row.map(|(view, index)| (view, stamps[index])))),
@@ -1524,7 +1536,10 @@ impl<'a> QueryEnv<'a> {
             let manifest = format.manifest.clone();
             self.record_demand(&input, &manifest);
             let wanted = input.layer().cloned();
-            let named = A::NAMED || wanted.is_some();
+            // The layers a read electing across an ordered list of them
+            // takes, in precedence order (see `Selector::among_layers`).
+            let listed = input.layers();
+            let named = A::NAMED || wanted.is_some() || listed.is_some();
             let mut sessions: Vec<FactStream<'a>> = Vec::new();
             let mut staged: Vec<FactStream<'a>> = Vec::new();
             let mut lines: Vec<FactStream<'a>> = Vec::with_capacity(self.sources.len());
@@ -1540,8 +1555,9 @@ impl<'a> QueryEnv<'a> {
                     return Some(None);
                 }
                 let layer = of();
-                match &wanted {
-                    Some(wanted) if *wanted != layer => None,
+                match (&wanted, listed) {
+                    (Some(wanted), _) if *wanted != layer => None,
+                    (_, Some(listed)) if !listed.contains(&layer) => None,
                     _ => Some(Some(layer)),
                 }
             };
@@ -1752,16 +1768,46 @@ impl<'a> QueryEnv<'a> {
             // The layers in the streams' order: the groups are gathered in
             // another order than they are merged in.
             layers.sort_by_key(|(group, _)| *group);
-            let layers = layers.into_iter().map(|(_, layer)| layer).collect();
+            let layers: Vec<Entity> = layers.into_iter().map(|(_, layer)| layer).collect();
+            // A read electing across listed layers takes a claim two of
+            // them hold from the one ranked highest: the merge keeps the
+            // first stream's row of such a claim, so the streams go in
+            // the listed order, each layer's in the order of its groups.
+            let ranked = input.ranks_layers();
+            let (streams, layers) = match listed {
+                Some(listed) if ranked => by_rank(streams, layers, listed),
+                _ => (streams, layers),
+            };
             Ok(A::layered(Reads {
                 streams,
                 layers,
                 manifest,
                 keys: format.keys,
                 order,
+                apart: listed.is_some() && !ranked,
             }))
         }
     }
+}
+
+/// `streams`, each read from the layer of the same index in `layers`,
+/// put in the order of `listed`, the first listed first: a stable sort,
+/// so a layer's streams keep the order of their groups. Every stream's
+/// layer is listed, the read having taken no other.
+fn by_rank<'a>(
+    streams: Vec<FactStream<'a>>,
+    layers: Vec<Entity>,
+    listed: &[Entity],
+) -> (Vec<FactStream<'a>>, Vec<Entity>) {
+    let rank = |layer: &Entity| {
+        listed
+            .iter()
+            .position(|known| known == layer)
+            .unwrap_or(listed.len())
+    };
+    let mut paired: Vec<(FactStream<'a>, Entity)> = streams.into_iter().zip(layers).collect();
+    paired.sort_by_key(|(_, layer)| rank(layer));
+    paired.into_iter().unzip()
 }
 
 /// The groups a read's streams go into the merge by, in that order.

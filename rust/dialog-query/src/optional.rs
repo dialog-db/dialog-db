@@ -1,5 +1,5 @@
-use crate::attribute::Relation;
 use crate::attribute::query::DynamicAttributeQuery;
+use crate::attribute::{Layering, Relation};
 use crate::environment::Environment;
 use crate::query::Application;
 use crate::selection::{Match, Selection};
@@ -78,7 +78,7 @@ impl OptionalAttributeQuery {
     }
 
     /// This left-join over `layer` (`in:`).
-    pub fn with_layer(self, layer: Term<Entity>) -> Self {
+    pub fn with_layer(self, layer: impl Into<Layering>) -> Self {
         Self {
             query: self.query.with_layer(layer),
         }
@@ -218,7 +218,7 @@ impl OptionalAttributeQuery {
                     fallback.bind_absent(&is_term)?;
                     let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
                     fallback.bind_absent(&cause_term)?;
-                    let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
+                    let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer().term());
                     fallback.bind_absent(&layer_term)?;
                     yield fallback;
                 }

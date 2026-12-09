@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::str::FromStr as _;
+use std::sync::Arc;
 
 use crate::{Entity, Name, NameShape, Relation, Symbol, Value, ValueDataType};
 
@@ -206,7 +207,21 @@ where
     /// several. A store holding one layer ignores it; a read over several
     /// takes rows from this one alone.
     layer: Option<Entity>,
+    /// The layers selected [`Fact`]s must be read from, when a read is
+    /// over several: ranked, in precedence order ([`Selector::among_layers`]),
+    /// or not ([`Selector::within_layers`]). Shared, and `None` for nearly
+    /// every selector, so a selector that lists none stays as small as it
+    /// was but for the pointer.
+    layers: Option<Arc<Listed>>,
     state_type: PhantomData<State>,
+}
+
+/// The layers a selector lists ([`Selector::layers`]), and whether they
+/// are ranked.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Listed {
+    layers: Vec<Entity>,
+    ranked: bool,
 }
 
 impl Default for Selector<Unconstrained> {
@@ -234,6 +249,7 @@ struct SelectorIdentity<'a> {
     value_lower: Option<(Vec<u8>, bool)>,
     value_upper: Option<(Vec<u8>, bool)>,
     layer: Option<&'a Entity>,
+    layers: Option<&'a Listed>,
 }
 
 impl<State> Selector<State>
@@ -260,6 +276,7 @@ where
             value_lower: bound(&self.value_lower),
             value_upper: bound(&self.value_upper),
             layer: self.layer.as_ref(),
+            layers: self.layers.as_deref(),
         }
     }
 }
@@ -305,6 +322,7 @@ impl Selector<Unconstrained> {
             value_lower: None,
             value_upper: None,
             layer: None,
+            layers: None,
             state_type: PhantomData,
         }
     }
@@ -341,6 +359,7 @@ where
             value_lower: None,
             value_upper: None,
             layer: self.layer.clone(),
+            layers: self.layers.clone(),
             state_type: PhantomData,
         })
     }
@@ -418,6 +437,63 @@ where
         self
     }
 
+    /// The layers selected [`Fact`]s are read from, when the selector
+    /// lists them: in precedence order, the first listed ranking highest,
+    /// when it [ranks them](Self::ranks_layers).
+    pub fn layers(&self) -> Option<&[Entity]> {
+        self.layers
+            .as_deref()
+            .map(|listed| listed.layers.as_slice())
+    }
+
+    /// Whether the layers the selector lists are ranked
+    /// ([`among_layers`](Self::among_layers)) rather than a set
+    /// ([`within_layers`](Self::within_layers)).
+    pub fn ranks_layers(&self) -> bool {
+        self.layers.as_deref().is_some_and(|listed| listed.ranked)
+    }
+
+    /// Read from `layers` alone, where a read is over several layers, as
+    /// a set: a read over several takes the rows of these layers alone,
+    /// and a claim two of them hold comes out once from each, as a read
+    /// asking where each row came from reads two rows. A layer listed
+    /// that the read does not hold contributes nothing. It constrains no
+    /// key range, so it leaves the selector's state as it is.
+    pub fn within_layers(mut self, layers: Vec<Entity>) -> Selector<State> {
+        self.layers = Some(Arc::new(Listed {
+            layers,
+            ranked: false,
+        }));
+        self
+    }
+
+    /// Read from `layers` alone, where a read is over several layers,
+    /// listed in precedence order: the first ranks highest. A read over
+    /// several takes the rows of these layers alone, and a claim two of
+    /// them hold comes out once, as the row of the one listed first, so
+    /// a reader electing by rank reads each claim where it ranks
+    /// highest. A layer listed that the read does not hold contributes
+    /// nothing. Like [`in_layer`](Self::in_layer) it constrains no key
+    /// range, so it leaves the selector's state as it is.
+    pub fn among_layers(mut self, layers: Vec<Entity>) -> Selector<State> {
+        self.layers = Some(Arc::new(Listed {
+            layers,
+            ranked: true,
+        }));
+        self
+    }
+
+    /// Whether a read over several layers takes rows from `layer`: the
+    /// layer the selector names, or one it lists, or any when it does
+    /// neither.
+    pub fn reads_layer(&self, layer: &Entity) -> bool {
+        self.layer.as_ref().is_none_or(|named| named == layer)
+            && self
+                .layers
+                .as_deref()
+                .is_none_or(|listed| listed.layers.contains(layer))
+    }
+
     /// Read every [`Fact`] of `layer`, and nothing of any other: like
     /// [`in_layer`](Self::in_layer), but the layer alone constrains the
     /// selector, so a selector naming nothing else is a scan of the whole
@@ -440,6 +516,7 @@ where
             attribute_range: self.attribute_range,
             value_upper: self.value_upper,
             layer: Some(layer),
+            layers: self.layers,
             state_type: PhantomData,
         }
     }
@@ -459,6 +536,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            layers: self.layers.clone(),
             state_type: PhantomData,
         }
     }
@@ -478,6 +556,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            layers: self.layers.clone(),
             state_type: PhantomData,
         }
     }
@@ -497,6 +576,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            layers: self.layers.clone(),
             state_type: PhantomData,
         }
     }
@@ -574,6 +654,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer,
+            layers: self.layers,
             state_type: PhantomData,
         }
     }
@@ -641,6 +722,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer,
+            layers: self.layers,
             state_type: PhantomData,
         }
     }
@@ -661,6 +743,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            layers: self.layers.clone(),
             state_type: PhantomData,
         }
     }
@@ -683,6 +766,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            layers: self.layers.clone(),
             state_type: PhantomData,
         }
     }
@@ -711,6 +795,7 @@ where
             value_lower: self.value_lower,
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            layers: self.layers.clone(),
             state_type: PhantomData,
         }
     }
@@ -784,6 +869,7 @@ where
             value_lower: Some(bound),
             value_upper: self.value_upper,
             layer: self.layer.clone(),
+            layers: self.layers.clone(),
             state_type: PhantomData,
         }
     }
@@ -802,6 +888,7 @@ where
             value_lower: self.value_lower,
             value_upper: Some(bound),
             layer: self.layer.clone(),
+            layers: self.layers.clone(),
             state_type: PhantomData,
         }
     }

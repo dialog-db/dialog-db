@@ -1,6 +1,9 @@
 mod descriptor;
 /// Typed attribute expressions for single-attribute operations.
 pub mod expression;
+/// What a read's `in` names: a layer, a variable, or an ordered list of
+/// layers elected across.
+pub mod layering;
 /// Typed attribute queries wrapping [`DynamicAttributeQuery`](crate::attribute::query::dynamic::DynamicAttributeQuery).
 pub mod query;
 /// Type-erased concrete attribute statement.
@@ -9,6 +12,7 @@ mod the;
 
 pub use descriptor::*;
 pub use expression::*;
+pub use layering::{LayerList, LayerListError, LayerPick, Layering};
 pub use query::{AttributeQuery, DynamicAttributeQuery, StaticAttributeQuery};
 pub use statement::*;
 pub use the::*;
