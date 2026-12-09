@@ -239,3 +239,12 @@
 **Decided.** Not decided. Agent's advice changed, as opinion: `last` and `upsert` are sugar over one explicit model: a read is every live claim with its value, layer and version, picked by stated orders, the newest being "not superseded by a live claim, then tie-break"; a write states the versions it supersedes; the engine evicts a superseded claim written to be replaced and keeps one written to be kept.
 
 **Agenda.** Hypotheses to test by reading code: a stored claim does not record whether it was added or replaced (so the rule needs a stored bit, a storage change); sync and conflict detection assume a superseded claim is absent; the notation can state an optional premise (so a write into an empty cell supersedes nothing). The size of a cause that lists every kept claim of a large cell. Which concrete application writes one attribute as one while another writes it as many.
+
+**Learned (same sitting, later).** Irakli objected to two words for cause. Read since:
+- Fact: a candidate's `Standing` holds its version (edition and the version's hash), its cause and a rewrite rank; an election orders by version, then cause, then rank, and between claims that stand equal, "two values one revision wrote under one cause", by the value's hash (`Cardinality::newer`, `rust/dialog-corpus/src/model/update.rs`). So the hash tie-break Irakli meant by `top` exists, as the last step.
+- Fact: the DAG walk (`causality`) runs at commit and at pull (`branch/commit.rs`, `branch/pull.rs`), not at read. A read elects among the claims that survived it, by standing.
+- So in a cell only ever replaced, the concurrent newest are already what is stored, and a read form that names them costs no walk. The agent's "two words" objection is withdrawn: one `:cause`, defined as the claim's place in history, which a read binds and a write is given.
+- Irakli: the head collects what the body matched, `:cause (distinct ?seen)`. Agreed: a bare variable would assert the fact once per match.
+- A read that stops at the newest, with no pick of one, returns the conflict set. `last` cannot say that.
+
+**Agenda, added.** A word for "one of these, the engine's choice" (the agent proposed `one`). Whether the notation has a set-collecting form for a head.
