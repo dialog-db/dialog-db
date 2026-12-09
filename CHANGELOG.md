@@ -359,7 +359,8 @@ What this changes for you:
   this release writes, unless the same commit installs the rule again:
   under its entity, and under each entity indexed as concluding what it
   concludes, where an earlier release stored a rule whose identity has
-  since moved. Where a body is withdrawn, so is every index fact under
+  since moved (a body stored there without its indexes is not found;
+  see below). Where a body is withdrawn, so is every index fact under
   its entity that no body left there writes, so retracting any one body
   of a rule, by a statement or by a `retract!` rule's firing, leaves
   nothing of it. A body there that reads as another rule (one the
@@ -416,9 +417,13 @@ their body is stored under, or one replaces the other and neither fires.
   both bodies and every index, so the upgrade finds nothing there and
   the rule stays retracted. So does retracting a rule whose identity
   moved before the upgrade runs: the body the earlier release stored
-  under its previous entity is withdrawn with its indexes, and the
-  upgrade does not install it again. `Branch::upgrade_rules` need not
-  run before rules are retracted. A rule retracted on the earlier release
+  under its previous entity is found through its indexes and withdrawn
+  with them, and the upgrade does not install it again. A body that
+  arrived without its indexes (a sync cut short) is indexed nowhere, so
+  a retraction made before the upgrade does not find it, and the
+  upgrade installs the retracted rule again. Run `Branch::upgrade_rules`
+  before retracting a rule whose identity moved, or retract it again
+  after the upgrade. A rule retracted on the earlier release
   left that release's body of any rule stored beside it under its
   entity, without the indexes the two shared (two rules differing only
   in a layer, say): the upgrade reinstalls that rule with its indexes,

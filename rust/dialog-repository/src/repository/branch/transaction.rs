@@ -456,23 +456,26 @@ impl TransactionCommit<&Snapshot> {
         ))
         .await?;
         let retracted = withdraw::retracted_rules(&changes);
-        if !retracted.is_empty() {
+        let withdrawn = if retracted.is_empty() {
+            Vec::new()
+        } else {
             Box::pin(withdraw::withdraw_retracted_rules(
                 &view.to_source(),
                 &retracted,
                 &mut changes,
                 env,
             ))
-            .await?;
-        }
+            .await?
+        };
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
         induce::induce(&view, &composite, &mut changes, self.transients, None, env).await?;
         // A rule body a rule's firing retracted is withdrawn as one the
-        // commit retracts itself.
+        // commit retracts itself, under each entity whose rule the commit's
+        // own writes did not withdraw.
         let mut derived = withdraw::retracted_rules(&changes);
-        derived.retain(|entity| !retracted.contains(entity));
+        derived.retain(|entity| !withdrawn.contains(entity));
         if !derived.is_empty() {
             Box::pin(withdraw::withdraw_retracted_rules(
                 &view.to_source(),
