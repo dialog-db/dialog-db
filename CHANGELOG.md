@@ -74,6 +74,37 @@ Why: a write to the primary is no news only when the primary holds it,
 and it succeeds what the primary holds. What another layer holds belongs
 to that layer, and a session layer goes away when its session does.
 
+Known limits, pinned by tests in
+`rust/dialog-repository/src/stack/primary_novelty_tests.rs`:
+
+- A commit that retracts a fact from the primary also hides that fact
+  from a rule premise that reads it in another layer (`in: session:a`),
+  for the rest of the commit. This includes a cardinality-one write
+  retracting the fact it succeeds. Main does the same
+  ([#1014](https://github.com/dialog-db/dialog-db/issues/1014)).
+  Together with this change, it makes one sync case depend on an
+  election:
+  - Two replicas both install a rule copying `session:a` into the
+    primary. One copies its `x` there, the other's primary holds `y`,
+    and they pull from each other.
+  - The rule's install rows then reach the first replica's next commit
+    from the pull, so the rule is evaluated in full in that commit.
+  - If that commit writes `w` directly and the cell elects `y`, the
+    rule's `x` succeeds `w` and the tree holds `x`.
+  - If the cell elects `x`, `w` retracts it, the rule cannot see
+    `session:a`'s `x`, and the tree holds `w` and `y`.
+
+  Main never copies `x`, so it cannot reach this state.
+- When the branch's session overlay holds one value of a cell and the
+  tree another, a write of cardinality one elects the overlay's row,
+  which is not a stored claim. The tree's value then stays beside the
+  write once the overlay is cleared. Main does the same.
+- With two rules keeping `session:a` and the primary in step, one commit
+  that writes a different value into each leaves the session's value in
+  both. Repeating the same commit leaves the primary's value in both and
+  moves the edition. On main the tree keeps two values, and the repeat
+  moves the edition too.
+
 #### Compatibility and migration
 
 - Which facts a replica stores and syncs changes, so this is a breaking
@@ -85,8 +116,11 @@ to that layer, and a session layer goes away when its session does.
 - Nothing stored is rewritten on upgrade. A primary that missed a rule's
   head keeps missing it until the rule fires again on its premises; a
   commit that touches them writes it. A cell an older release left
-  holding two values keeps both until a write of cardinality one into
-  the primary succeeds them, which leaves the one it writes.
+  holding two values keeps them both. A write of cardinality one into
+  the primary succeeds only the value the cell reads as, the one it
+  elects, and the other stays until it is written over or retracted.
+  That is how a cell that holds two values because two replicas wrote it
+  concurrently and synced behaves already, before this change and after.
 - The stored format and the wire format are unchanged: an older release
   reads every fact this one writes, and this one reads every fact an
   older one wrote. An older release on another replica still judges its

@@ -7,8 +7,9 @@
 //! settled against the primary's claims alone too, so a rule's write and
 //! a direct write to the same cell leave the same tree. A branch's
 //! session overlay counts as the primary, with a stack or without one,
-//! and the session metadata a rule restates is no news. Run on the
-//! volatile and the filesystem providers.
+//! and the session metadata a rule restates is no news. The known limits
+//! the changelog names are pinned here too, each saying so in its doc.
+//! Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -138,8 +139,17 @@ async fn title<S: PeerSpace>(
 
 /// Every `doc/title` claim of `doc:1` the primary's tree stores.
 async fn stored<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+    stored_of(branch, operator, "doc/title").await
+}
+
+/// Every claim of `doc:1` under `the` the primary's tree stores, sorted.
+async fn stored_of<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    the: &str,
+) -> Result<Vec<String>> {
     branch.refresh(operator).await?;
-    let selector: Selector<Constrained> = Selector::new().the("doc/title".parse()?).of(doc());
+    let selector: Selector<Constrained> = Selector::new().the(the.parse()?).of(doc());
     let facts: Vec<Fact> = branch
         .claims()
         .select(selector)
@@ -179,12 +189,35 @@ async fn read_in<S: PeerSpace>(
     operator: &Peer<S, Session>,
     layer: &Entity,
 ) -> Result<Vec<String>> {
+    read_as(stack, operator, layer, dialog_query::Cardinality::Many).await
+}
+
+/// The `doc/title` of `doc:1` a read through `stack` elects in the
+/// primary under cardinality one.
+async fn elected<S: PeerSpace>(stack: &Stack, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+    read_as(
+        stack,
+        operator,
+        &dialog_corpus::memory_layer(),
+        dialog_query::Cardinality::One,
+    )
+    .await
+}
+
+/// Every `doc/title` of `doc:1` a read through `stack` finds in
+/// `layer` under `cardinality`, sorted.
+async fn read_as<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+    layer: &Entity,
+    cardinality: dialog_query::Cardinality,
+) -> Result<Vec<String>> {
     let query = AttributeQuery::new(
         Term::from(QueryRelation::from("doc/title".parse::<Relation>()?)),
         Term::from(doc()),
         Term::var("v"),
         Term::blank(),
-        Some(dialog_query::Cardinality::Many),
+        Some(cardinality),
     )
     .with_layer(Term::Constant(Value::Entity(layer.clone())));
     let rows: Vec<PremiseRow> = stack
@@ -1037,4 +1070,341 @@ on_both!(
     overlay_and_tree_through_stack,
     it_succeeds_a_claim_the_session_overlay_also_holds_through_a_stack,
     it_succeeds_a_claim_the_session_overlay_also_holds_through_a_stack_on_the_filesystem
+);
+
+/// A known limit, as on main: the branch's session overlay holds
+/// `doc/title` `x` and the tree `y`. A direct write of `w` under
+/// cardinality one elects the overlay's `x`, the newest row, which is no
+/// claim of the tree and is not retracted, so the tree's `y` stays: the
+/// tree holds `w` and `y` once the overlay is cleared.
+async fn overlay_over_claim<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    through_stack: bool,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    branch
+        .transaction()
+        .assert(writes(&[("doc/title", "y", None)])?)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    branch.overlay().assert(
+        dialog_query::the!("doc/title")
+            .of(doc())
+            .is("x".to_string()),
+    )?;
+    let write = writes(&[("doc/title", "w", None)])?;
+    if through_stack {
+        let stack = branch.stack().perform(operator).await?;
+        stack
+            .transaction()
+            .assert(write)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+    } else {
+        branch
+            .transaction()
+            .assert(write)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+    }
+    branch.overlay().clear();
+    assert_eq!(
+        stored(&branch, operator).await?,
+        vec![text("w"), text("y")],
+        "the overlay's row is elected, so the tree's claim beneath it stays"
+    );
+    Ok(())
+}
+
+async fn overlay_over_claim_bare<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    overlay_over_claim(operator, peer, false).await
+}
+
+async fn overlay_over_claim_through_stack<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    overlay_over_claim(operator, peer, true).await
+}
+
+on_both!(
+    overlay_over_claim_bare,
+    it_keeps_the_trees_claim_beneath_an_overlay_row_a_write_elects,
+    it_keeps_the_trees_claim_beneath_an_overlay_row_a_write_elects_on_the_filesystem
+);
+on_both!(
+    overlay_over_claim_through_stack,
+    it_keeps_the_trees_claim_beneath_an_overlay_row_a_write_elects_through_a_stack,
+    it_keeps_the_trees_claim_beneath_an_overlay_row_a_write_elects_through_a_stack_on_the_filesystem
+);
+
+/// Two branches of one repository, `a` and `b`, each declaring
+/// `session:a` with `rules` installed, and a stack over each.
+async fn replicas<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    rules: fn() -> Result<Vec<InductiveRule>>,
+) -> Result<[(Branch, Stack); 2]> {
+    let repo = test_repo(operator, peer).await;
+    let mut open = Vec::new();
+    for name in ["a", "b"] {
+        let branch = repo.branch(name).open().perform(operator).await?;
+        let mut transaction = branch
+            .transaction()
+            .assert(LayerDeclaration::new(session_a(), LayerType::Session));
+        for rule in rules()? {
+            transaction = transaction.assert(rule);
+        }
+        transaction.commit().publish().perform(operator).await?;
+        branch.refresh(operator).await?;
+        let stack = branch.stack().perform(operator).await?;
+        open.push((branch, stack));
+    }
+    let [a, b]: [(Branch, Stack); 2] = open.try_into().map_err(|_| anyhow::anyhow!("two"))?;
+    Ok([a, b])
+}
+
+/// Pull `from` into `into`, and back when `both`, until neither moves.
+async fn pull<S: PeerSpace>(
+    into: &Branch,
+    from: &Branch,
+    operator: &Peer<S, Session>,
+    both: bool,
+) -> Result<()> {
+    for _ in 0..4 {
+        let there = into
+            .pull(crate::Download::MinimalRanges)
+            .from(from)
+            .perform(operator)
+            .await?;
+        let back = if both {
+            from.pull(crate::Download::MinimalRanges)
+                .from(into)
+                .perform(operator)
+                .await?
+        } else {
+            None
+        };
+        if there.is_none() && back.is_none() {
+            break;
+        }
+    }
+    into.refresh(operator).await?;
+    Ok(())
+}
+
+fn no_rules() -> Result<Vec<InductiveRule>> {
+    Ok(Vec::new())
+}
+
+fn copy_rule() -> Result<Vec<InductiveRule>> {
+    Ok(vec![to_primary()?])
+}
+
+/// Two replicas write `x` and `y` into the primary concurrently and
+/// sync, so the cell holds both. A direct write of `w` under
+/// cardinality one succeeds the value the cell reads as, the one it
+/// elects, and the other stays until it is written over or retracted,
+/// as on main.
+async fn concurrent_claims<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let [(a, at_a), (b, at_b)] = replicas(operator, peer, no_rules).await?;
+    title(&at_a, operator, "x", None).await?;
+    title(&at_b, operator, "y", None).await?;
+    pull(&a, &b, operator, false).await?;
+    assert_eq!(stored(&a, operator).await?, vec![text("x"), text("y")]);
+    let elected = elected(&at_a, operator).await?;
+    let other = if elected == vec![text("x")] {
+        text("y")
+    } else {
+        assert_eq!(elected, vec![text("y")], "the cell reads as one value");
+        text("x")
+    };
+    title(&at_a, operator, "w", None).await?;
+    let mut expected = vec![text("w"), other];
+    expected.sort();
+    assert_eq!(
+        stored(&a, operator).await?,
+        expected,
+        "the write succeeds the elected claim, and the other stays"
+    );
+    Ok(())
+}
+
+on_both!(
+    concurrent_claims,
+    it_succeeds_the_elected_one_of_two_concurrent_claims,
+    it_succeeds_the_elected_one_of_two_concurrent_claims_on_the_filesystem
+);
+
+/// A known limit (#1014): both replicas install the rule copying
+/// `session:a` into the primary. `a`'s `session:a` takes `x`, which the
+/// rule copies into `a`'s primary; `b`'s primary takes `y`; they pull
+/// from each other, and `a`'s primary holds both. The rule's install
+/// rows reach `a`'s next commit in the lag, so the rule is evaluated in
+/// full there. When `a` then writes `w` directly:
+///
+/// - electing `y`, `w` succeeds `y`, and the rule's head `x` succeeds `w`
+///   in turn, as it would of any write in the commit: the tree holds `x`;
+/// - electing `x`, `w` succeeds `x`, and the retraction staged for the
+///   primary hides `session:a`'s `x` from the rule, which matches
+///   nothing: the tree holds `w` and `y`.
+///
+/// Which one depends on the election between the two replicas' claims.
+/// Main cannot reach the state: its rule never copies `x`.
+async fn reinstalled_by_pull<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let [(a, at_a), (b, at_b)] = replicas(operator, peer, copy_rule).await?;
+    title(&at_a, operator, "x", Some(&session_a())).await?;
+    title(&at_b, operator, "y", None).await?;
+    pull(&a, &b, operator, true).await?;
+    assert_eq!(stored(&a, operator).await?, vec![text("x"), text("y")]);
+    let elected = elected(&at_a, operator).await?;
+    title(&at_a, operator, "w", None).await?;
+    let stored = stored(&a, operator).await?;
+    if elected == vec![text("y")] {
+        assert_eq!(
+            stored,
+            vec![text("x")],
+            "the rule's head succeeds the write"
+        );
+    } else {
+        assert_eq!(elected, vec![text("x")], "the cell reads as one value");
+        assert_eq!(
+            stored,
+            vec![text("w"), text("y")],
+            "the staged retraction hides session:a's x from the rule (#1014)"
+        );
+    }
+    assert_eq!(held_in_a(&at_a), vec![text("x")]);
+    Ok(())
+}
+
+on_both!(
+    reinstalled_by_pull,
+    it_reads_a_rule_reinstalled_by_a_pull_as_the_election_leaves_it,
+    it_reads_a_rule_reinstalled_by_a_pull_as_the_election_leaves_it_on_the_filesystem
+);
+
+/// A known limit (#1014), as on main: the primary and `session:a` hold
+/// `doc/title` `x`. A commit installing a rule that copies
+/// `session:a`'s title into `doc/copy` writes `x` there, unless the same
+/// commit retracts `x` from the primary: that retraction hides
+/// `session:a`'s `x` from the rule's read too, and nothing is copied.
+async fn hidden_by_retraction<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let mut copied = Vec::new();
+    for retract in [false, true] {
+        let (branch, stack) = fixture(operator, peer, vec![]).await?;
+        title(&stack, operator, "x", None).await?;
+        title(&stack, operator, "x", Some(&session_a())).await?;
+        let rule: InductiveRule = serde_json::from_value(json!({
+            "assert!": { "with": { "copy": {
+                "the": "doc/copy", "as": "text:", "cardinality": "one"
+            } } },
+            "when": [{
+                "assert": { "with": {
+                    "title": { "the": "doc/title", "as": "text:", "in": "session:a" }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "copy" } }
+                }
+            }]
+        }))?;
+        let changes = if retract {
+            let mut changes = Changes::new();
+            changes.dissociate("doc/title".parse()?, doc(), Value::String("x".into()));
+            changes
+        } else {
+            writes(&[("doc/other", "o", None)])?
+        };
+        stack
+            .transaction()
+            .assert(rule)
+            .assert(changes)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        copied.push(stored_of(&branch, operator, "doc/copy").await?);
+    }
+    assert_eq!(
+        copied,
+        vec![vec![text("x")], vec![]],
+        "a retraction from the primary hides session:a's row from the rule"
+    );
+    Ok(())
+}
+
+on_both!(
+    hidden_by_retraction,
+    it_hides_a_layers_row_from_a_rule_when_the_commit_retracts_it_from_the_primary,
+    it_hides_a_layers_row_from_a_rule_when_the_commit_retracts_it_from_the_primary_on_the_filesystem
+);
+
+/// A known limit: with the two rules keeping `session:a` and the primary
+/// in step, one commit writing `p` into the primary and `q` into
+/// `session:a` leaves `q` in both, and repeating the identical commit
+/// leaves `p` in both and moves the edition. On main the same commits
+/// leave the tree holding `p` and the earlier `w` both times, and the
+/// repeat moves the edition too.
+async fn two_way_conflict<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let (branch, stack) = fixture(operator, peer, vec![to_primary()?, to_session()?]).await?;
+    put(&stack, operator, &[("doc/sync", "on", None)]).await?;
+    title(&stack, operator, "x", Some(&session_a())).await?;
+    title(&stack, operator, "w", None).await?;
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        [vec![text("w")], vec![text("w")], vec![]]
+    );
+
+    let conflict = [
+        ("doc/title", "p", None),
+        ("doc/title", "q", Some(&session_a())),
+    ];
+    put(&stack, operator, &conflict).await?;
+    assert_eq!(stored(&branch, operator).await?, vec![text("q")]);
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        [vec![text("q")], vec![text("q")], vec![]]
+    );
+    let first = branch.revision().map(|revision| revision.edition);
+
+    put(&stack, operator, &conflict).await?;
+    assert_eq!(stored(&branch, operator).await?, vec![text("p")]);
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        [vec![text("p")], vec![text("p")], vec![]]
+    );
+    assert_ne!(
+        branch.revision().map(|revision| revision.edition),
+        first,
+        "the identical commit is not idempotent"
+    );
+    Ok(())
+}
+
+on_both!(
+    two_way_conflict,
+    it_settles_a_conflicting_write_of_two_rules_in_step_by_the_commit_order,
+    it_settles_a_conflicting_write_of_two_rules_in_step_by_the_commit_order_on_the_filesystem
 );
