@@ -224,3 +224,18 @@
 **Learned (same sitting, later still).** Irakli: a replacing write should supersede what its writer would have read as last, the elected claim and those concurrent with it, and leave the cell's other claims alone, so an application reading an attribute as one and another reading it as many cooperate. Fact: today `Replace` finds and supersedes every prior at the slot (`rust/dialog-corpus/src/buffered.rs`, the `scan` doc), so the hypothesis "a replacing write supersedes every claim its writer has seen" is confirmed for main, and Irakli's rule is a change to the write path. Fact: the engine can tell ordered from concurrent claims of one cell (`Causality` in `dialog-corpus/src/history/causality.rs`). In a cell only ever written by replace the two rules agree; they differ only where an add and a replace share a cell. The agent's "`upsert/max` has no job" is withdrawn: under this rule a replacing write is paired with a pick and supersedes what that pick elects.
 
 **Agenda, added.** What an ancestor check per prior costs on the commit path when a cell holds two or more live claims. What `claim/max` and `claim/min` do as heads today.
+
+## 2026-12-10 (night), Directing: what a write supersedes, and what is evicted
+
+**Asked.** Irakli: why is `(last ?x)` better than stating it, `(top ?status) :in (max ?layer) :cause (max ?at)`; let a write express what it supersedes in place of `claim/one` doing it; the behaviour wanted is that a value written as one is evicted when superseded (editing a note does not keep every iteration) while a value written as many is superseded by a one-writer but not deleted.
+
+**Learned.**
+- The goal splits two things main fuses: superseding a claim (a reader of the newest no longer sees it) and evicting it (the row is gone). Main's `Replace` does both to every prior of the slot.
+- Fact: a stored claim carries the versions it supersedes (`supersedes: Vec<Version>`, `rust/dialog-corpus/src/model/data.rs`). So "the claims of a cell no live claim supersedes" is computable from the cell's own rows.
+- In a cell only ever replaced, every live claim is concurrent with every other, so a causal-frontier filter changes nothing there; it matters only where adds and replaces share a cell.
+- `top` is a deprecated aggregator (`selective.rs`); the hash tie-break needs another word. "max" of causes is the maximal set of a partial order, not one row.
+- Two words are being used as one: a claim's own version (where it stands) and its cause (what it supersedes). A read binds the first, a write states the second.
+
+**Decided.** Not decided. Agent's advice changed, as opinion: `last` and `upsert` are sugar over one explicit model: a read is every live claim with its value, layer and version, picked by stated orders, the newest being "not superseded by a live claim, then tie-break"; a write states the versions it supersedes; the engine evicts a superseded claim written to be replaced and keeps one written to be kept.
+
+**Agenda.** Hypotheses to test by reading code: a stored claim does not record whether it was added or replaced (so the rule needs a stored bit, a storage change); sync and conflict detection assume a superseded claim is absent; the notation can state an optional premise (so a write into an empty cell supersedes nothing). The size of a cause that lists every kept claim of a large cell. Which concrete application writes one attribute as one while another writes it as many.
