@@ -409,12 +409,12 @@ async fn claims_in(
         };
         // A row an overlay holds of a fact the primary's tree also holds
         // is the tree's claim too: a read meets the overlay's row first
-        // and takes it for both, so it has no key.
+        // and takes it for both, so it has no key. Boxed, so the read's
+        // state weighs on this future only when a row needs it.
         let claim = row.key().is_some()
             || written()
             || (in_primary
-                && view
-                    .tree_holds(&fact)
+                && Box::pin(view.tree_holds(&fact))
                     .await
                     .map_err(|error| failed(&error))?);
         claims.push(Candidate {
