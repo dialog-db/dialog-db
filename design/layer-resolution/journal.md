@@ -248,3 +248,5 @@
 - A read that stops at the newest, with no pick of one, returns the conflict set. `last` cannot say that.
 
 **Agenda, added.** A word for "one of these, the engine's choice" (the agent proposed `one`). Whether the notation has a set-collecting form for a head.
+
+**Learned (same sitting, last).** Irakli: what the body binds to hand to a write is the seen fact's own reference, not the seen fact's cause. So the agent's withdrawal above was wrong and is itself withdrawn. `:cause` keeps one meaning in a read and in a write, the references a fact supersedes; a fact's own reference is a second thing a read binds, and the engine assigns. Fact: what a claim stores as superseded is versions (`supersedes: Vec<Version>`, `model/data.rs`), and a version names a revision's writes to the cell (`History::claims_at`), so the reference is the version. "Newest" orders by the fact's version, not by its cause. Agenda: the word for it (`:version`, as the code says, or shorter).
