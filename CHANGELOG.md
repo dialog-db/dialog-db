@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### A retraction a commit stages hides a row only in the layer it was staged for
 
-Fixes [#1014](https://github.com/dialog-db/dialog-db/issues/1014).
+[#1016](https://github.com/dialog-db/dialog-db/pull/1016), fixing
+[#1014](https://github.com/dialog-db/dialog-db/issues/1014).
 
 A read through a stack in the middle of a transaction, and every rule the
 commit evaluates, took each retraction the commit staged as hiding the
