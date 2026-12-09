@@ -259,3 +259,11 @@
 - Fact: an attribute query carries a `cause` term, `Term<Cause>`, and an attribute expression has a `.cause(…)` setter (`attribute/query/all.rs`, `attribute/expression/typed.rs`). So binding and stating a cause on an attribute premise exists in the engine's API, over this field.
 - Found by search, not by tracing every writer: an embedder can set it through the expression API.
 So the per-fact reference is a lineage the history model replaced and nothing of ours writes. Agenda: remove it, or make it the thing `:cause` binds and states; the rename is worth less than that decision.
+
+## 2026-12-09, Directing: the fact reference looks vestigial
+
+**Asked.** The maintainer: "I'm getting an impression that it may be vestigial from old design."
+
+**Learned.** The hash (`make_reference`) dates from the first facts crate (`85c6adf4`, 2025-04-11), before revisions, editions and `history::Cause` existed. On main today no non-test code builds one: every writer sets `Fact.cause: None`, the query layer reads an absent one as thirty-two zero bytes, and so the `cause` member of `Standing` compares equal for every claim we write. What still carries it: the `cause` column of the CSV format (`dialog-csv`, round-trips whatever a file holds), the `cause` term of an attribute query and the `.cause(…)` setters on expressions, and the fact's stored encoding. Correction to the previous entry: the CSV crate builds one only in a test, not in the importer. Found by search, not by tracing each writer.
+
+**Decided.** The rename to `FactReference` is stopped (worker stopped, nothing pushed): renaming a public type nothing writes is the wrong first move. Not decided: remove the field, or give it a job. What would decide it: whether `:cause` in the notation should bind and state versions (which the history model already has) or a per-fact hash (which nothing maintains). Removal touches the stored fact encoding, the CSV columns and the public query API, so it is a breaking change to scope on its own.
