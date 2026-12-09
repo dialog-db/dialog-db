@@ -257,6 +257,130 @@ async fn it_reinstalls_a_rule_stored_with_type_bits_under_its_named_identity_on_
     upgraded_scenario(&session, &peer).await
 }
 
+/// A rule that types a variable lands as the release before stored it:
+/// its body with the bit masks, under the entity computed from them, with
+/// its indexes. On this release, before `upgrade_rules` runs, the rule is
+/// retracted: the earlier body is found through the index of what the
+/// rule concludes and withdrawn with every index, so the upgrade finds
+/// nothing to install again and the rule stays retracted. Run for the
+/// toggle, which induces, and for the rule bounded past 64 bits, which
+/// deduces.
+async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    inductive: bool,
+) -> Result<()> {
+    let toggle = toggle(Some("control:"))?;
+    let bounded = demanding(serde_json::json!({
+        "type": { "uint": {} }, ">=": { "natural:": "1180591620717411303424" }
+    }))?;
+    let (before, bytes_before, this): (Entity, Vec<u8>, Entity) = if inductive {
+        (
+            TOGGLE_ENTITY_BEFORE.parse()?,
+            unhex(TOGGLE_BEFORE),
+            toggle.this(),
+        )
+    } else {
+        (Entity::new()?, unhex(WIDE_BOUND_BEFORE), bounded.this())
+    };
+    assert_ne!(this, before, "the rule's identity moved");
+
+    let scratch = test_repo(session, peer).await;
+    let scratch = scratch.branch("main").open().perform(session).await?;
+    let transaction = scratch.transaction();
+    let transaction = if inductive {
+        transaction.assert(&toggle)
+    } else {
+        transaction.assert(&bounded)
+    };
+    transaction.commit().publish().perform(session).await?;
+    let mut changes = Changes::new();
+    for fact in rule_facts(&scratch, session, &this).await? {
+        let is = if fact.the == source_attr() {
+            Value::Bytes(bytes_before.clone())
+        } else {
+            fact.is
+        };
+        AttributeStatement {
+            the: Relation::from(fact.the),
+            of: before.clone(),
+            is,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+
+    let transaction = branch.transaction();
+    let transaction = if inductive {
+        transaction.retract(&toggle)
+    } else {
+        transaction.retract(&bounded)
+    };
+    transaction.commit().publish().perform(session).await?;
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &before).await?,
+        Vec::<Fact>::new(),
+        "the retraction withdraws the earlier body and its indexes"
+    );
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        upgraded,
+        RulesUpgraded::default(),
+        "the upgrade finds nothing"
+    );
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &this).await?,
+        Vec::<Fact>::new(),
+        "nothing is installed under the rule's identity"
+    );
+    if inductive {
+        assert_eq!(
+            toggled(&branch, session).await?,
+            [vec![Value::Boolean(false)], vec![Value::Boolean(false)]],
+            "and no command flips the item"
+        );
+    } else {
+        assert!(
+            kept(&repo, session, &bounded).await?.is_empty(),
+            "and the rule derives nothing"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_withdraws_a_typed_rule_retracted_before_the_upgrade_on_a_volatile_branch() -> Result<()>
+{
+    for inductive in [true, false] {
+        let (session, peer) = test_session_with_peer().await;
+        retracted_before_the_upgrade_scenario(&session, &peer, inductive).await?;
+    }
+    Ok(())
+}
+
+/// Native only, as above; the web run of
+/// `it_withdraws_a_typed_rule_retracted_before_the_upgrade_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_withdraws_a_typed_rule_retracted_before_the_upgrade_on_a_filesystem_branch()
+-> Result<()> {
+    for inductive in [true, false] {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        retracted_before_the_upgrade_scenario(&session, &peer, inductive).await?;
+    }
+    Ok(())
+}
+
 /// What `value` the rule's conclusion holds for each thing, from the
 /// branch loaded afresh.
 async fn kept<S: PeerSpace>(

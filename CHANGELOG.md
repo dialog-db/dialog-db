@@ -132,7 +132,10 @@ reordered or extended, and a rule's identity must not depend on them.
   number does not change (4, or 5 for a rule holding a pattern). An
   embedder runs `Branch::upgrade_rules` on each branch after upgrading,
   and again after pulling rules a replica on the previous release
-  wrote.
+  wrote. A rule retracted on this release before the upgrade runs stays
+  retracted: the retraction withdraws the earlier body, found through
+  the index of what the rule concludes, with its indexes, so the
+  upgrade does not install it again.
 - The previous release does not read a body this one writes for a rule
   that types a variable: it refuses the named type, so the rule is
   inert there.
