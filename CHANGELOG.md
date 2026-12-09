@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A premise reads an attribute across a list of layers, with or without a pick
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#1009](https://github.com/dialog-db/dialog-db/pull/1009).
 
 A read's `in` can now name a list of layers instead of one layer or a
 variable: `{ "max": [layers], "bind": ?layer }`, `{ "min": ... }`, or
