@@ -128,7 +128,7 @@ overlay is cleared. Main does the same.
   own commits against every layer.
 - Nothing has to be run.
 
-### A retraction a commit stages hides a row only in the layer it was staged for
+### A retraction a commit stages reads, mid-transaction, as the commit applies it to its layer
 
 [#1016](https://github.com/dialog-db/dialog-db/pull/1016), fixing
 [#1014](https://github.com/dialog-db/dialog-db/issues/1014).
@@ -138,14 +138,21 @@ commit evaluates, took each retraction the commit staged as hiding the
 fact in every layer: a retraction of `x` from the primary hid
 `session:a`'s and `memory:notes`'s `x` too, and one from `session:a` hid
 the primary's and `session:b`'s. The commit removes the fact from the
-layer it names alone. A staged retraction now hides a row in that layer
-only: one from the primary in the primary's tree and the branch's
-session overlay, one from a durable layer in that layer's tree, one from
-a memory layer in that layer. A claim a write of cardinality one
-succeeds is hidden from the layer the write is bound for alone. A
+layer it names. A staged retraction now reads exactly as the commit
+applies it to that layer: one from the primary hides the row in the
+primary's tree and the branch's session overlay, one from a durable
+layer in that layer's tree, and one from a memory layer (a session
+layer included) removes the row the layer holds or, for a fact the layer
+does not hold, leaves a tombstone that hides the row beneath the layer,
+the primary tree's among them. A claim a write of cardinality one
+succeeds is hidden from the layer the write is bound for alone, and a
+write into a durable layer succeeds that layer's own claim. A
 transaction's own read through a stack reads a share of a memory layer
 the stack holds as the layer with the share applied, as a round of
-induction already did and as the publish lands it.
+induction already did and as the publish lands it. Over no stack, a
+share of `session:` is read the same way, as the branch's session
+overlay with the share applied, both in a transaction's own read and in
+a round of induction.
 
 What this changes for you:
 
@@ -154,12 +161,32 @@ What this changes for you:
   primary, and derives from it. Before, it matched nothing: a commit
   installing a rule that copies `session:a`'s `doc/title` into `doc/copy`
   and retracting the primary's `doc/title` copied nothing.
+- A rule premise that names no layer matches a fact the commit retracts
+  from the primary while another layer holds it, as a read after the
+  commit does. Before, it matched nothing.
 - `StackTransaction::query` reads each layer as the commit leaves it: a
   fact retracted from one layer is still read in every other layer that
   holds it, and a read naming no layer finds it while any layer does.
+- A write of cardinality one into a session layer through a stack reads,
+  in the middle of the transaction, as that layer's only value: `w`,
+  where it read `w` and the layer's earlier `x` before. The same holds
+  for a durable layer such as `memory:notes`, where the write succeeds
+  that layer's claim, not another layer's.
 - A retraction from a memory layer of a fact the layer does not hold
   hides the fact beneath the layer in the middle of the transaction, as
   it already did once the publish landed.
+- On a branch with no stack, `Transaction::query` and the rules a commit
+  evaluates read a retraction from `session:` as the commit leaves the
+  session overlay: a row the overlay holds is gone, and a fact it does
+  not hold is hidden beneath it, the tree's row among them. Before, with
+  the tree and the overlay both holding the fact, the tree's row was
+  hidden too, though the commit leaves it, and a rule premised on the
+  primary missed it.
+- A retraction from a session layer is not idempotent, as on `main`:
+  with the tree and the overlay both holding `x`, one commit retracting
+  `x` from `session:` leaves `memory:` reading `[x]`, and an identical
+  second commit, finding the overlay no longer holds `x`, leaves a
+  tombstone and `memory:` reading `[]`.
 - A retraction dispatched into `control:` hides only `control:`'s rows.
 
 Why: a read over a transaction reads what its commit will leave, and a
