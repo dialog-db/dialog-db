@@ -212,7 +212,7 @@ pub fn encode(kind: &Type) -> Json {
     let mut out = Map::new();
     out.insert("type".into(), encode_set(kind.primitive_part()));
     if let Some(refinement) = kind.refinement() {
-        encode_refinement(refinement, &mut out);
+        encode_refinement(kind.primitive_part(), refinement, &mut out);
     }
     Json::Object(out)
 }
@@ -231,7 +231,7 @@ fn encode_set(primitive: Primitive) -> Json {
 }
 
 /// The constraint slots, written beside `type`.
-fn encode_refinement(refinement: &Refinement, out: &mut Map<String, Json>) {
+fn encode_refinement(primitive: Primitive, refinement: &Refinement, out: &mut Map<String, Json>) {
     if let Some(prefix) = &refinement.prefix {
         // A prefix that ends at the name boundary IS a domain, and
         // saying so structurally is what keeps the trailing separator
@@ -299,11 +299,59 @@ fn encode_refinement(refinement: &Refinement, out: &mut Map<String, Json>) {
                 keys.push(if bound.inclusive { inclusive } else { strict });
             }
         }
+        one_number(primitive, &mut values);
         one_integer(&mut values);
         for (value, key) in values.iter().zip(keys) {
             if let Some(literal) = value_to_json(value) {
                 out.insert(key.into(), literal);
             }
+        }
+    }
+}
+
+/// Numeric bounds in the one kind of number `primitive` reads them as: a
+/// numeric comparison adapts its literal to each row's type, so `>=: 5`
+/// and `>=: 5.0` are one bound, as they are one number in a rule's
+/// identity, and they have one spelling. A type with an integer member
+/// has whole bounds written as integers; a type whose only number is the
+/// float has integer bounds written as floats. Bounds that are not all
+/// whole, or that the other kind does not hold exactly, are left as they
+/// are, as are bounds of a type with no number.
+fn one_number(primitive: Primitive, bounds: &mut [Value]) {
+    /// The largest integer every float of its magnitude holds exactly.
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    let integers =
+        primitive.contains(ValueType::UnsignedInt) || primitive.contains(ValueType::SignedInt);
+    if integers {
+        if !bounds.iter().all(
+            |bound| matches!(bound, Value::Float(float) if float.fract() == 0.0 && float.abs() <= EXACT),
+        ) {
+            return;
+        }
+        for bound in bounds.iter_mut() {
+            if let Value::Float(float) = *bound {
+                *bound = if float >= 0.0 {
+                    Value::UnsignedInt(float as u128)
+                } else {
+                    Value::SignedInt(float as i128)
+                };
+            }
+        }
+    } else if primitive.contains(ValueType::Float) {
+        let exact = EXACT as u128;
+        if !bounds.iter().all(|bound| match bound {
+            Value::UnsignedInt(natural) => *natural <= exact,
+            Value::SignedInt(integer) => integer.unsigned_abs() <= exact,
+            _ => false,
+        }) {
+            return;
+        }
+        for bound in bounds.iter_mut() {
+            *bound = match *bound {
+                Value::UnsignedInt(natural) => Value::Float(natural as f64),
+                Value::SignedInt(integer) => Value::Float(integer as f64),
+                ref other => other.clone(),
+            };
         }
     }
 }
@@ -372,11 +420,17 @@ fn apart(first: &Value, second: &Value) -> String {
     }
 }
 
-/// The bounds of `kind`'s interval as a phrase, when no value of `kind`
-/// lies within them: an integer lower bound past the upper one, or a type
-/// whose only numbers are naturals bounded below zero. The interval is
+/// The bounds of `kind`'s interval as a phrase, when they are bounds the
+/// check reads and no value of `kind` lies within them: a type of numbers
+/// only, admitting no absence, whose integer lower bound is past the upper
+/// one, or a type of naturals only bounded below zero. The interval is
 /// advisory, so such a type would otherwise admit every value of its
 /// members. A rule holding one is refused when it compiles.
+///
+/// This is not a complete test of whether a value lies within the bounds:
+/// bounds that leave none only for the type's step or range (a natural
+/// more than 5 and less than 6), a float bound on integers, and float or
+/// text bounds out of order are not read, and such a type is kept.
 pub(crate) fn uninhabited(kind: &Type) -> Option<String> {
     let interval = kind.refinement()?.interval.as_ref()?;
     let mut bounds = Vec::with_capacity(2);
@@ -397,9 +451,19 @@ pub(crate) fn uninhabited(kind: &Type) -> Option<String> {
 
 /// The integer bounds `bounds`, under `slots`, as a phrase, when no value
 /// of `primitive` lies between them: a lower bound past the upper one, or
-/// a type whose only numbers are naturals bounded below zero. Bounds that
-/// are not integers are left to the comparison.
+/// naturals bounded below zero. Only a type whose every member is a
+/// number is emptied so: an interval holds back no value of another
+/// member, a text or a boolean, which the type still has, and a type that
+/// admits absence still admits a missing value. Bounds that are not
+/// integers are left to the comparison.
 fn empty(primitive: Primitive, bounds: &[Value], slots: &[&str]) -> Option<String> {
+    if primitive.contains_nothing() {
+        return None;
+    }
+    let members = primitive.required();
+    if members.intersect(Primitive::NUMERIC) != Some(members) {
+        return None;
+    }
     let side = |lower: bool| {
         bounds
             .iter()
@@ -425,8 +489,7 @@ fn empty(primitive: Primitive, bounds: &[Value], slots: &[&str]) -> Option<Strin
             return Some(format!("between {} and {}", spelled(low), spelled(high)));
         }
     }
-    let naturals = primitive.required().intersect(Primitive::NUMERIC)
-        == Some(Primitive::from(ValueType::UnsignedInt));
+    let naturals = members == Primitive::from(ValueType::UnsignedInt);
     if naturals && let Some(high) = upper {
         let below = match high.0 {
             Value::SignedInt(bound) => *bound < 0,
@@ -1256,7 +1319,9 @@ mod tests {
     /// a prefix as a domain or as `starts-with`, a name shape, sized
     /// number types, conformance, and an interval over each comparable
     /// type, whose bound literal keeps its type, an integer the one
-    /// integer type its value takes.
+    /// integer type its value takes. A whole float bound on a type with an
+    /// integer member is the integer it equals (see
+    /// `it_writes_a_whole_float_bound_as_the_integer_it_equals`).
     #[dialog_common::test]
     async fn it_reads_every_refinement_back_as_it_was_stored() {
         let symbol = Value::Symbol("todo.list/name".parse().expect("a relation"));
@@ -1286,7 +1351,7 @@ mod tests {
             (Value::UnsignedInt(5), Type::from(Primitive::NUMERIC)),
             (Value::SignedInt(-3), Type::from(Primitive::NUMERIC)),
             (Value::Float(2.5), Type::from(Primitive::NUMERIC)),
-            (Value::Float(5.0), Type::from(Primitive::NUMERIC)),
+            (Value::Float(5.0), Type::from(ValueType::Float)),
             (
                 Value::String("did:key:z".into()),
                 Type::from(ValueType::String),
@@ -1323,6 +1388,31 @@ mod tests {
                 "{json} writes the same bytes"
             );
         }
+    }
+
+    /// A whole float bound on a type with an integer member is written,
+    /// and so read back, as the integer it equals, which is the bound the
+    /// rule's identity already reads it as: the type bounded `>= 5.0` and
+    /// the one bounded `>= 5` are stored alike, and read back as the
+    /// latter, whose bytes are their own spelling again.
+    #[dialog_common::test]
+    async fn it_writes_a_whole_float_bound_as_the_integer_it_equals() {
+        let bounded = |bound: Value| {
+            Type::from(Primitive::NUMERIC)
+                .with_interval(&bound, true, true)
+                .and_then(|kind| kind.with_interval(&bound, false, false))
+                .expect("comparable")
+        };
+        let float = bounded(Value::Float(5.0));
+        let whole = bounded(Value::UnsignedInt(5));
+        assert_ne!(float, whole, "two types as built");
+        assert_eq!(stored(&float), stored(&whole), "one spelling");
+        assert_eq!(
+            restored(&stored(&float)),
+            whole,
+            "read back as the whole bound"
+        );
+        assert_eq!(stored(&restored(&stored(&float))), stored(&whole));
     }
 
     /// An integer bound is written, and read, in the one integer type its
