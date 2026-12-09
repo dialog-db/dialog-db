@@ -28,6 +28,8 @@ use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
 use crate::{Branch, Repository, Stack, session_layer};
 
+mod withdrawal_oracle;
+
 /// The entity `main` at `11a13275` stored the rule under.
 const ENTITY_BEFORE: &str = "rule:8o28babUbUxfXrtPyusJ93JF35SXbJvtEaBAcWj18eBC";
 
