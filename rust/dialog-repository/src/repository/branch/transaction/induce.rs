@@ -1645,10 +1645,18 @@ fn bind_seed(
 }
 
 /// What a head writes, as `emit_matches` tells two heads apart: its
-/// subject, then each field's attribute, value, cardinality and layer.
+/// subject, then each field's attribute, value, cardinality and layer,
+/// and whether the layer is the selection's rather than one the rule
+/// names.
 type WrittenHead = (
     Entity,
-    Vec<(Relation, Value, dialog_corpus::Cardinality, Option<Entity>)>,
+    Vec<(
+        Relation,
+        Value,
+        dialog_corpus::Cardinality,
+        Option<Entity>,
+        bool,
+    )>,
 );
 
 /// Emit a rule's head for every produced match: the cells landing in
@@ -1673,16 +1681,19 @@ async fn emit_matches<'a>(
     // in `control:`, so it never follows the selection.
     let selected = selected.filter(|_| !transient_head);
     let mut heads = written_heads(rule, selected, &matches)?;
-    // A head with a cell landing in a layer the read does not hold does
-    // not fire: the layer it names stands for nothing, as a premise
-    // reading it would find nothing, so the binding has no head to
-    // write. Nothing of it lands, nothing is refused, and the rest of
-    // the dispatch commits. A write of the dispatch's own into such a
-    // layer is still refused (see `route_shares`).
+    // A head with a cell landing in a layer the rule names and the read
+    // does not hold does not fire: the layer it names stands for
+    // nothing, as a premise reading it would find nothing, so the
+    // binding has no head to write. Nothing of it lands, nothing is
+    // refused, and the rest of the dispatch commits. A cell that lands
+    // in a layer only because the session selected it is not the rule's
+    // naming but the session's, as a write of the dispatch's own into
+    // such a layer is: it is routed there, and refused (see
+    // `route_shares`).
     heads.retain(|(_, cells)| {
-        cells
-            .iter()
-            .all(|(_, _, _, layer)| layer.as_ref().is_none_or(|layer| view.holds(layer)))
+        cells.iter().all(|(_, _, _, layer, selection)| {
+            *selection || layer.as_ref().is_none_or(|layer| view.holds(layer))
+        })
     });
 
     // A seeded rule is evaluated once per stimulus row a premise names,
@@ -1713,7 +1724,7 @@ async fn emit_matches<'a>(
         // so a head landing there keeps its cardinality and succeeds no
         // claim of the line.
         let mut shared: Vec<(Entity, Instruction)> = Vec::new();
-        for (attribute, value, cardinality, layer) in cells {
+        for (attribute, value, cardinality, layer, _) in cells {
             let fact = Fact {
                 the: attribute,
                 of: this.clone(),
@@ -1962,13 +1973,14 @@ fn written_heads(
                 },
                 _ => None,
             };
+            let selection = named.is_none() && follows_selection(&attribute);
             let layer = match named {
                 Some(layer) => Some(layer),
-                None if follows_selection(&attribute) => selected.cloned(),
+                None if selection => selected.cloned(),
                 None => None,
             }
             .filter(|layer| *layer != memory_layer());
-            cells.push((attribute, value, field.cardinality(), layer));
+            cells.push((attribute, value, field.cardinality(), layer, selection));
         }
         heads.push((this, cells));
     }

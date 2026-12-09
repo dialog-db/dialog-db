@@ -14,6 +14,33 @@ says how to cut a release.
 
 ## Unreleased
 
+### Selecting a layer the stack does not hold is refused
+
+[#1004](https://github.com/dialog-db/dialog-db/pull/1004).
+
+`Stack::select(Some(layer))` wrote the selection whatever `layer` was,
+and the error came later, from the first dispatch that landed a write in
+the selected layer. Now the selecting dispatch itself is refused when the
+stack does not hold `layer` as it runs.
+
+What this changes for you:
+
+- **Behaviour change.** `Stack::select(Some(layer)).perform(..)` fails
+  with `CommitError::UnboundLayer { attribute: "dialog.session/layer",
+  layer }` when the stack holds no layer named `layer`. No selection row
+  is written and `Stack::selected` is unchanged. Selecting `MEMORY`, a
+  layer the stack holds, or clearing the selection with `None` is
+  accepted as before.
+- A selection made while the layer was held and left standing after it
+  was undeclared still routes writes there: a write naming no layer, and
+  a cell of a rule head naming none, is refused with
+  `CommitError::UnboundLayer`, as on main (see the next entry).
+- What a replica stores and syncs is unchanged.
+
+Why: a selection is made by the embedder, from Rust, so a selection of a
+layer that is not there is the embedder's mistake, and the place to say
+so is where it is made, not at some later write.
+
 ### A rule whose head names a layer that does not exist does not fire
 
 [#1004](https://github.com/dialog-db/dialog-db/pull/1004).
@@ -44,6 +71,11 @@ What this changes for you:
 - A write of the dispatch's own (`.at(layer)`, the body of
   `Stack::assert` or a transaction) into a layer that does not exist is
   still refused with `CommitError::UnboundLayer`, and writes nothing.
+- So is a cell of a rule head that names no layer and follows the
+  stack's selection into a layer the stack does not hold: the selection
+  is the embedder's, so the head is the embedder's write, refused with
+  `CommitError::UnboundLayer` as on main. Only a head whose own
+  descriptor names the missing layer does not fire.
 - What a replica stores and syncs is unchanged.
 
 Why: a rule is a standing statement over whatever the stack holds, not a
@@ -89,10 +121,24 @@ What this changes for you:
 - A session layer dropped and declared again is a new layer: it holds
   nothing of the dropped one, including what the dispatch that dropped
   it wrote into it.
-- A `dialog.layer/type` naming no type of layer declares nothing on a
-  live stack: a dispatch writing one commits whole, as on main, and
-  `Stack::declare` given one holds nothing. Opening a stack on a primary
-  that holds one still fails with `CommitError::InvalidPlacement`.
+- A `dialog.layer/type` naming no type of layer declares nothing and
+  unseats nothing on a live stack, wherever it lies (the primary's tree,
+  its session store, `Stack::declare`) and however the stack comes to
+  read it (its own dispatch, another handle, a pull): a layer it
+  redeclares keeps the type it had, and a session layer its rows. A
+  dispatch writing one commits whole, as on main. `Stack::declare` given
+  one holds the rest of what it was given and passes over the bad one;
+  `Stack::declared` shows which it held.
+- Opening a stack on a primary that holds such a declaration still fails
+  with `CommitError::InvalidPlacement`, as on main. So a stack that was
+  live when the bad declaration arrived keeps the layer, and one opened
+  afresh on the same primary is refused until the declaration is fixed.
+- On a replica whose layer declaration holds two claims (one merged from
+  another replica), retracting the one the stack holds leaves the stack
+  holding what the other declares, as a stack opened afresh would.
+- A dispatch that declares a session layer or a channel records its
+  revision in `session:` as it publishes, as a stack opened with it
+  declared does.
 - A read through a stack pinned at a head the primary has since left
   reads the layers as they stand and never moves them back.
 - A declaration that names a channel or durable layer under a name its

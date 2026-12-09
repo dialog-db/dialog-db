@@ -675,20 +675,30 @@ impl Stack {
 
     /// Select `layer`, or clear the selection with `None`: a dispatch
     /// writing the stack's own layer's `dialog.session/layer` row of
-    /// [`SESSION`](crate::SESSION), under `last`. While a layer is
+    /// [`SESSION`](crate::SESSION), under `last`. Selecting a layer the
+    /// stack does not hold as the dispatch runs is refused with
+    /// [`CommitError::UnboundLayer`] naming it, and nothing of the
+    /// dispatch is written; [`MEMORY`](crate::MEMORY) and `None` are
+    /// always accepted. While a layer is
     /// selected, a write with no layer named, and a rule head whose
     /// descriptor names none, lands in it rather than the primary,
     /// except a write under `dialog.` (rules, layer declarations,
     /// revisions), which never follows the selection. Selecting
     /// [`MEMORY`](crate::MEMORY) is selecting the primary. A selected
-    /// layer the stack does not hold refuses the commit that would
-    /// land a write in it with [`CommitError::UnboundLayer`].
+    /// layer the stack does not hold, never declared or undeclared
+    /// since, refuses the dispatch that would land a write in it with
+    /// [`CommitError::UnboundLayer`], and nothing of the dispatch is
+    /// written: a write of its own naming no layer, or a cell of a rule
+    /// head naming none. A selection is made by the embedder, so a head
+    /// it routes into a missing layer is the embedder's write and is
+    /// refused, unlike a head whose own descriptor names a layer the
+    /// stack does not hold, which does not fire.
     ///
     /// The selection takes effect from the dispatch after the one that
     /// writes it, once it has published.
     pub fn select(&self, layer: Option<Entity>) -> invoke::Invocation {
         match (layer, self.selected()) {
-            (Some(layer), _) => self.assert(Selection(layer)),
+            (Some(layer), _) => self.assert(Selection(layer.clone())).selecting(layer),
             (None, Some(current)) => self.invocation().retract(Selection(current)),
             (None, None) => self.invocation(),
         }
@@ -2244,9 +2254,11 @@ mod tests {
         Ok(())
     }
 
-    /// A selected layer the stack does not hold refuses the commit
-    /// that would land a write in it, and nothing is written: not the
-    /// tree, not a layer.
+    /// Selecting a layer the stack does not hold is refused with
+    /// `UnboundLayer` and writes no selection row. A layer selected while
+    /// held and undeclared since refuses the commit that would land a
+    /// write in it, as on main, and nothing is written: not the tree, not
+    /// a layer.
     #[dialog_common::test]
     async fn it_refuses_a_write_into_a_selected_layer_the_stack_does_not_hold() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
@@ -2254,12 +2266,25 @@ mod tests {
         let branch = repo.branch("main").open().perform(&operator).await?;
         let state = declare_state(&branch, &operator).await?;
         let stack = branch.stack().perform(&operator).await?;
-        let memory = ephemeral(&stack, &state).expect("the state layer").clone();
         let nowhere = layer("nowhere");
-        stack
-            .select(Some(nowhere.clone()))
-            .perform(&operator)
-            .await?;
+        let selecting = stack.select(Some(nowhere.clone())).perform(&operator).await;
+        assert!(
+            matches!(
+                &selecting,
+                Err(CommitError::UnboundLayer { attribute, layer })
+                    if *attribute == crate::selection_attr().to_string()
+                        && *layer == nowhere.to_string()
+            ),
+            "{:?}",
+            selecting.err()
+        );
+        assert_eq!(stack.selected(), None, "no selection row");
+
+        stack.select(Some(state.clone())).perform(&operator).await?;
+        let mut undeclared = Changes::new();
+        LayerDeclaration::new(state.clone(), LayerType::Session).retract(&mut undeclared);
+        stack.declare(undeclared);
+        assert_eq!(stack.selected(), Some(state.clone()));
 
         let doc: Entity = "doc:1".parse()?;
         let before = branch.revision();
@@ -2269,14 +2294,13 @@ mod tests {
                     .of(doc.clone())
                     .is("Notes".to_string()),
             )
-            .assert(flag(&doc, true, &state))
             .perform(&operator)
             .await;
         assert!(
             matches!(
                 &refused,
                 Err(CommitError::UnboundLayer { attribute, layer })
-                    if attribute == "doc/title" && *layer == nowhere.to_string()
+                    if attribute == "doc/title" && *layer == state.to_string()
             ),
             "{:?}",
             refused.err()
@@ -2287,10 +2311,6 @@ mod tests {
             committed::<String>(&branch, &operator, "doc/title", &doc)
                 .await?
                 .is_empty()
-        );
-        assert!(
-            held(&memory, "ui/selected", &doc)?.is_empty(),
-            "the layer stays"
         );
         assert!(held(branch.overlay(), "doc/title", &doc)?.is_empty());
         Ok(())

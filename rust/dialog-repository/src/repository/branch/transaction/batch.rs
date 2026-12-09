@@ -400,7 +400,9 @@ impl BatchPublish {
         // head re-runs no effect.
         // The stack's own layer then records the revision of every layer
         // that moved, the channels' among them, so the recording names
-        // where each stands once the dispatch is done.
+        // where each stands once the dispatch is done: the layers the
+        // stack holds once the publish laid what the chain declared, a
+        // layer the chain declared among them and one it undeclared not.
         let land = |channels: Option<Vec<Channel>>| -> Result<(), CommitError> {
             match channels {
                 Some(channels) => {
@@ -408,7 +410,18 @@ impl BatchPublish {
                     written.merge(induced);
                     land_in(&channels, written);
                     if let Some(recording) = &revisions {
-                        record_revisions(recording, &memories, &channels, &tip)?;
+                        match &layout {
+                            Some((layout, _)) => {
+                                let held: Vec<Channel> = channels
+                                    .first()
+                                    .cloned()
+                                    .into_iter()
+                                    .chain(layout.channels())
+                                    .collect();
+                                record_revisions(recording, &layout.memories(), &held, &tip)?;
+                            }
+                            None => record_revisions(recording, &memories, &channels, &tip)?,
+                        }
                     }
                     Ok(())
                 }
@@ -1167,9 +1180,10 @@ fn record_revisions(
 /// Route `shares`, the writes named for a layer, to where each lands:
 /// one named for `memory:` is the primary's and comes back as the second
 /// value; one named for a layer among `held` goes to it; one named for
-/// any other layer is refused. Only a link's own writes can be refused:
-/// a rule head naming a layer not held does not fire (see
-/// `induce::emit_matches`), so no round carries one.
+/// any other layer is refused: a link's own write, or a rule head's cell
+/// that names no layer and follows the session's selection into one not
+/// held. A rule head whose own descriptor names a layer not held does
+/// not fire (see `induce::emit_matches`), so no round carries one.
 fn route_shares(
     shares: Vec<(Entity, Changes)>,
     held: &[Entity],
