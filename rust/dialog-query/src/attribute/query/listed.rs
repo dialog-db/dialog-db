@@ -5,10 +5,15 @@
 //! settles which layer holds it.
 //!
 //! A read over listed layers reads them alone, in precedence order (an
-//! [`Among`] ranked, see [`ranked`]), so a claim two of them hold comes
-//! out once, as the row of the higher ranked. Its rows carry the index of
-//! their layer among those the read names ([`Layered::layers`]), and a
-//! table read once per read gives each index its rank.
+//! [`Among`] not read apart, see [`ranked`]), so a claim two of them hold
+//! comes out once, as the row of the higher ranked. Its rows carry the
+//! index of their layer among those the read names ([`Layered::layers`]),
+//! and a table read once per read gives each index its rank.
+//!
+//! It also holds the read of a set of layers, a list with no pick: with
+//! its variable named, a row per layer holding the claim ([`layered`]);
+//! with it blank, the set of the claims the listed layers hold, each once
+//! ([`distinct_each`] for cardinality one).
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -22,7 +27,8 @@ use dialog_corpus::{
 
 use super::all::{AttributeQueryAll, Placement};
 use super::only::{
-    Windowed, admitted, challenged, contend, elect, materialize_winner, reads, slide, unread,
+    AttributeQueryOnly, Windowed, admitted, challenged, contend, elect, materialize_winner, reads,
+    slide, unread,
 };
 use super::pipelined;
 use crate::attribute::{LayerList, Relation};
@@ -31,7 +37,7 @@ use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
-use crate::{Entity, EvaluationError, Term, Value, try_stream};
+use crate::{Claim, Entity, EvaluationError, Term, Value, try_stream};
 
 /// The rows of `selector`, each with its layer, read on the layers
 /// `election` lists alone, in precedence order: a claim two of them hold
@@ -49,15 +55,18 @@ where
         Among {
             selector,
             layers: election.precedence(),
-            ranked: true,
+            apart: false,
         },
     )
     .await
 }
 
 /// The rows of `selector`, each with its layer: read on the layers `set`
-/// lists alone when the read lists a set of them, a claim two of them
-/// hold coming out once from each, and on every layer otherwise.
+/// lists alone when the read lists a set of them, and on every layer
+/// otherwise. A claim two listed layers hold comes out once from each
+/// when the set names its variable, a read asking where each row came
+/// from; with the variable blank the read is of the set of the layers'
+/// claims, and it comes out once, as a read naming no layer reads it.
 pub(super) async fn layered<'a, Env>(
     env: &'a Env,
     set: Option<&LayerList>,
@@ -73,7 +82,7 @@ where
                 Among {
                     selector,
                     layers: set.listed().to_vec(),
-                    ranked: false,
+                    apart: !set.bind().is_blank(),
                 },
             )
             .await
@@ -239,6 +248,37 @@ where
             let rows = Box::pin(elect_across(env, &selector, &base, resolved, ranking.as_ref()));
             for await extension in rows {
                 yield extension?;
+            }
+        }
+    })
+}
+
+/// Each row of `selection` extended by each winner `each` reads from it,
+/// once: the read of a cardinality-one premise over a set of layers whose
+/// variable is the blank. `each` names that variable, so every listed
+/// layer holding a cell elects its own winner; two layers electing the
+/// same claim give one row, as a read naming no layer gives one row of a
+/// claim two layers hold. A row whose winners are all dropped but one
+/// stays as long as any listed layer elects it.
+pub(super) fn distinct_each<'a, Env, M: Selection + 'a>(
+    env: &'a Env,
+    each: AttributeQueryOnly,
+    selection: M,
+) -> Pin<Box<dyn Selection + 'a>>
+where
+    Env: crate::Scope<'a>,
+{
+    Box::pin(try_stream! {
+        for await row in selection {
+            let base = row?;
+            let source = each.source().clone();
+            let winners = each.clone().evaluate(env, base.seed());
+            let mut seen: HashSet<Claim> = HashSet::new();
+            for await extension in winners {
+                let extension = extension?;
+                if seen.insert(extension.prove(&source)?) {
+                    yield extension;
+                }
             }
         }
     })

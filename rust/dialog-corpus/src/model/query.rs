@@ -100,15 +100,15 @@ impl<'a> Command for SelectIn<'a> {
 pub struct Among {
     /// What the read selects.
     pub selector: Selector<Constrained>,
-    /// The layers rows are read from. When [`ranked`](Self::ranked), in
-    /// precedence order, the first ranking highest.
+    /// The layers rows are read from, in precedence order: the first
+    /// listed ranks highest.
     pub layers: Vec<Entity>,
-    /// Whether the layers are ranked. Ranked, a claim two of them hold
-    /// comes out once, as the row of the one listed first, so a reader
-    /// electing by rank reads each claim where it ranks highest. Not
-    /// ranked, the list is a set, and such a claim comes out once from
-    /// each, as a read asking where each row came from reads two rows.
-    pub ranked: bool,
+    /// Whether a claim two of the layers hold comes out once from each,
+    /// as a read asking where each row came from reads two rows. When
+    /// not, it comes out once, as the row of the layer listed first: a
+    /// reader electing by rank reads each claim where it ranks highest,
+    /// and a reader of the set of the layers' claims reads it once.
+    pub apart: bool,
 }
 
 /// Command for selecting facts from the layers a read lists alone, with

@@ -191,11 +191,27 @@ pub trait Compile: Sized + Into<Rule> {
 /// claims instead (see [`compile_selective`]). The check depends on the
 /// rule alone, never on the rest of the program, so no merge of rule
 /// sets is ever rejected.
+///
+/// Nor does a rule an author writes conclude a field across a list of
+/// layers ([`TypeError::ListedHead`]): a list says which layers a read
+/// reads, and a conclusion is no read. An inductive rule writes each
+/// claim into one layer, and a deduced claim lies in none. The rule
+/// the engine writes for a concept a premise reads concludes the
+/// premise's fields, lists and all, and is compiled apart from this.
 pub(crate) fn compile_rule<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<T, TypeError> {
+    if let Some((field, _)) = conclusion
+        .with()
+        .iter()
+        .find(|(_, field)| matches!(field.descriptor().layer(), Some(crate::Layering::Listed(_))))
+    {
+        return Err(TypeError::ListedHead {
+            field: field.to_string(),
+        });
+    }
     if matches!(T::KIND, RuleKind::Deductive) && !reduce.is_empty() {
         let rule = Box::new(T::in_progress(conclusion, premises).into());
         return Err(TypeError::ReduceInOpenRule { rule });

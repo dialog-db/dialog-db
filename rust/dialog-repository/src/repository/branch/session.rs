@@ -1352,9 +1352,9 @@ impl<'a> Provider<SelectAmong<'a>> for QueryEnv<'a> {
         let Among {
             selector,
             layers,
-            ranked,
+            apart,
         } = input;
-        let listing = Listed { layers, ranked };
+        let listing = Listed { layers, apart };
         if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
             let count = Arc::clone(count);
             return Resume::later(
@@ -1431,7 +1431,8 @@ struct Reads<'a> {
     /// The order every stream runs in, and the merge takes.
     order: Order,
     /// Whether a claim two layers hold comes out once from each: a read
-    /// of a set of layers (an [`Among`] not ranked). Any other read
+    /// of a set of layers asking where each row came from
+    /// ([`Among::apart`]). Any other read
     /// keeps the first stream's row of it.
     apart: bool,
 }
@@ -1799,14 +1800,15 @@ impl<'a> QueryEnv<'a> {
             // another order than they are merged in.
             layers.sort_by_key(|(group, _)| *group);
             let layers: Vec<Entity> = layers.into_iter().map(|(_, layer)| layer).collect();
-            // A read electing across listed layers takes a claim two of
-            // them hold from the one ranked highest: the merge keeps the
-            // first stream's row of such a claim, so the streams go in
-            // the listed order, each layer's in the order of its groups.
-            let ranked = taken.listing.ranked();
+            // A read of listed layers not reading a claim two of them
+            // hold apart takes it from the one listed first: the merge
+            // keeps the first stream's row of such a claim, so the
+            // streams go in the listed order, each layer's in the order
+            // of its groups.
+            let apart = taken.listing.apart();
             let listed = taken.listing.listed();
             let (streams, layers) = match listed {
-                Some(listed) if ranked => by_rank(streams, layers, listed),
+                Some(listed) if !apart => by_rank(streams, layers, listed),
                 _ => (streams, layers),
             };
             Ok(A::layered(Reads {
@@ -1815,7 +1817,7 @@ impl<'a> QueryEnv<'a> {
                 manifest,
                 keys: format.keys,
                 order,
-                apart: listed.is_some() && !ranked,
+                apart,
             }))
         }
     }
@@ -1856,11 +1858,11 @@ impl<L: Listing> Taken<L> {
 /// ([`SelectAmong`]). A type, as [`Answer`] is, so a read that lists no
 /// layer holds nothing for a list and tests no stream against one.
 trait Listing: ConditionalSend + 'static {
-    /// The layers listed, in precedence order when they are ranked.
+    /// The layers listed, in precedence order.
     fn listed(&self) -> Option<&[Entity]>;
-    /// Whether a claim two listed layers hold is read from the one
-    /// listed first alone.
-    fn ranked(&self) -> bool;
+    /// Whether a claim two listed layers hold comes out once from each
+    /// (see [`Among::apart`]).
+    fn apart(&self) -> bool;
 }
 
 /// A read listing no layer: a [`Select`] or a [`SelectIn`].
@@ -1871,7 +1873,7 @@ impl Listing for Unlisted {
         None
     }
 
-    fn ranked(&self) -> bool {
+    fn apart(&self) -> bool {
         false
     }
 }
@@ -1879,7 +1881,7 @@ impl Listing for Unlisted {
 /// A read of the layers an [`Among`] lists.
 struct Listed {
     layers: Vec<Entity>,
-    ranked: bool,
+    apart: bool,
 }
 
 impl Listing for Listed {
@@ -1887,8 +1889,8 @@ impl Listing for Listed {
         Some(&self.layers)
     }
 
-    fn ranked(&self) -> bool {
-        self.ranked
+    fn apart(&self) -> bool {
+        self.apart
     }
 }
 

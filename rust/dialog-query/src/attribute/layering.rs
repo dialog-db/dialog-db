@@ -10,11 +10,14 @@
 //! stack does not hold contributes nothing: a layer is a property facts
 //! are filtered by.
 //!
-//! With no pick the list is a set, and the read is the read of a
-//! variable layer over the listed layers alone: each layer elects its
-//! own claim of a cell under cardinality one, one row per layer holding
-//! it, and under cardinality many every claim comes out once from each
-//! layer holding it. The order of the list means nothing.
+//! With no pick the list is a set, and the read binding a variable to
+//! the layer is the read of that variable layer over the listed layers
+//! alone: each layer elects its own claim of a cell under cardinality
+//! one, one row per layer holding it, and under cardinality many every
+//! claim comes out once from each layer holding it. With the binding
+//! left blank the read is a set of claims, as a read with no `in` is
+//! across every layer: a claim two listed layers hold, or elect, comes
+//! out once. The order of the list means nothing.
 //!
 //! With a pick the list is ranked: `max`, the last listed ranking
 //! highest (as `max` over a listed `as` reads the last listed value
@@ -29,7 +32,12 @@
 //!
 //! A layer holds a cell when it holds a claim of it the read's type
 //! reads: a claim of another type is one of another attribute, and a
-//! claim no reader can read takes no part, as in any election.
+//! claim no reader can read takes no part, as in any election. Under
+//! cardinality many the type is the value term's as the row resolves
+//! it, so a value an earlier premise binds reads as the same value
+//! written as a constant does. Under cardinality one it is the type the
+//! term declares, as every election of a cell's claim takes it, so a
+//! constant of one type and a variable declaring none can elect apart.
 //!
 //! Spelled where a term stands in `in`, as a map from the pick, or from
 //! `among` for none, to the layers, beside the term it binds when that
@@ -329,6 +337,15 @@ impl Layering {
 
     /// The layering `raw` spells, read as [`Deserialize`] reads one,
     /// from a value already read.
+    ///
+    /// A list is a map holding its pick (`max`, `min` or `among`) and,
+    /// when it binds a term, `bind`, and nothing else: a map holding any
+    /// other key beside a pick is refused, not read with the key dropped.
+    /// A key this release does not know is one a later release may give
+    /// a meaning (an option of the list, a second pick), and dropping it
+    /// would read the list as one that means something else, reading
+    /// other rows than its writer asked for and giving a rule holding it
+    /// another identity. Refused, an older reader fails on it instead.
     pub(crate) fn from_json(raw: serde_json::Value) -> Result<Self, serde_json::Error> {
         let serde_json::Value::Object(mut map) = raw else {
             return Term::from_json(raw).map(Layering::Term);
@@ -410,6 +427,7 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+    use serde_json::error::Category;
     use serde_json::json;
 
     fn layer(name: &str) -> Entity {
@@ -517,5 +535,48 @@ mod tests {
         );
         assert!(refused(json!({ "among": [{ "?": { "name": "l" } }] })).contains("no layer"));
         assert!(refused(json!({ "among": "memory:" })).contains("lists the layers"));
+    }
+
+    /// A key beside a pick that a list does not know is refused, in JSON
+    /// and in dag-cbor, for every pick, whatever its value: it is not
+    /// dropped to read the list without it (see [`Layering::from_json`]).
+    #[dialog_common::test]
+    fn it_refuses_a_key_beside_a_list_it_does_not_know() {
+        for pick in ["max", "min", "among"] {
+            for (key, value) in [
+                ("extra", json!(true)),
+                ("order", json!("asc")),
+                ("bind2", json!({ "?": { "name": "l" } })),
+            ] {
+                let mut spelled = serde_json::Map::new();
+                spelled.insert(pick.to_string(), json!(["memory:", "session:"]));
+                spelled.insert(key.to_string(), value);
+                let spelled = serde_json::Value::Object(spelled);
+
+                let refused = serde_json::from_value::<Layering>(spelled.clone())
+                    .err()
+                    .unwrap_or_else(|| panic!("{spelled} is refused"));
+                assert!(
+                    matches!(refused.classify(), Category::Data),
+                    "{spelled}: {refused}"
+                );
+                assert!(
+                    refused
+                        .to_string()
+                        .contains(&format!("unknown field `{key}`")),
+                    "{spelled}: {refused}"
+                );
+
+                let bytes = serde_ipld_dagcbor::to_vec(&spelled).expect("spells");
+                assert!(
+                    matches!(
+                        serde_ipld_dagcbor::from_slice::<Layering>(&bytes),
+                        Err(serde_ipld_dagcbor::DecodeError::Msg(message))
+                            if message.contains(&format!("unknown field `{key}`"))
+                    ),
+                    "{spelled}"
+                );
+            }
+        }
     }
 }

@@ -470,6 +470,18 @@ pub enum TypeError {
         field: String,
     },
 
+    /// A rule's head concludes a field across a list of layers
+    /// (`max`, `min` or `among`). A list says which layers a read reads;
+    /// a conclusion writes into one layer, or into none when deduced.
+    #[error(
+        "The rule's head field \"{field}\" names a list of layers: a list is read, \
+         and a conclusion is not"
+    )]
+    ListedHead {
+        /// The head field naming the list.
+        field: String,
+    },
+
     /// A fold's projection binds a field the fold already binds, a
     /// grouping field or an aggregate's.
     #[error("A fold's projection binds \"{field}\", which the fold already binds")]

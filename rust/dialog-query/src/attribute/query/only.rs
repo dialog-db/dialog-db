@@ -698,17 +698,6 @@ impl AttributeQueryOnly {
         Env: crate::Scope<'a>,
     {
         let selector = self.query;
-        // A set of layers whose variable is the blank still elects within
-        // each layer, and a challenge reads the cell on the candidate's
-        // layer: the read names the variable it reads that layer back
-        // from.
-        let selector = match selector.layer_set() {
-            Some(list) if list.bind().is_blank() => {
-                let named = selector.layer().map_term(|_| Term::unique());
-                selector.with_layer(named)
-            }
-            _ => selector,
-        };
         let ranking = self.ranking;
         // A read electing across listed layers elects so for every row,
         // a row binding only the term the election binds: it is read by
@@ -716,6 +705,23 @@ impl AttributeQueryOnly {
         // state holds nothing for it.
         if selector.election().is_some() {
             return super::listed::elect_each(env, selector, ranking, selection);
+        }
+        // A set of layers whose variable is the blank reads the set of the
+        // winners the listed layers elect, each once. Each layer still
+        // elects its own, and a challenge reads the cell on the
+        // candidate's layer, so the read names the variable it reads that
+        // layer back from, and drops a winner two layers elect (see
+        // `listed::distinct_each`).
+        if selector
+            .layer_set()
+            .is_some_and(|list| list.bind().is_blank())
+        {
+            let named = selector.layer().map_term(|_| Term::unique());
+            let each = Self {
+                query: selector.with_layer(named),
+                ranking,
+            };
+            return super::listed::distinct_each(env, each, selection);
         }
         // Pipeline the probes: while this loop awaits one row's scan, the
         // scans the next rows will issue are offered as preload hints, so

@@ -799,7 +799,14 @@ impl AttributeQueryAll {
         'a: 'b,
     {
         match selection.election() {
-            Some(election) => Box::pin(self.extend_listed(env, base, election.clone(), input)),
+            Some(election) => {
+                // A layer holds the cell if it holds a value of the type
+                // the read's value term reads, as `base` resolves it: a
+                // value the row binds reads as the same value written as
+                // a constant does.
+                let lens = listed::holding_lens(selection.is().kind());
+                Box::pin(self.extend_listed(env, base, election.clone(), lens, input))
+            }
             None => Box::pin(self.extend_layered(env, base, input)),
         }
     }
@@ -859,6 +866,7 @@ impl AttributeQueryAll {
         env: &'a Env,
         base: &'b Match,
         election: LayerList,
+        lens: Option<Kind>,
         input: Selector<Constrained>,
     ) -> impl Selection + 'b
     where
@@ -871,7 +879,6 @@ impl AttributeQueryAll {
                 && input.value_prefix().is_none()
                 && input.value_lower().is_none()
                 && input.value_upper().is_none();
-            let lens = listed::holding_lens(self.is.kind());
             let Layered { layers, rows } = listed::ranked(env, &election, input).await?;
             let ranks = listed::ranks(&layers, &election);
             let mut placement: Option<Placement> = None;

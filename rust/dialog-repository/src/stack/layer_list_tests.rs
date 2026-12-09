@@ -8,9 +8,15 @@
 //! values and no other's. With `among`, no pick, the read is the
 //! variable-layer read restricted to the listed layers: a row per layer
 //! holding the cell, the same claim held in two listed layers coming
-//! back once per layer. An unlisted layer is not read, and a listed one
+//! back once per layer, or once when the layer is left unbound, the read
+//! then a set as a read with no `in` is. An unlisted layer is not read, and a listed one
 //! the stack does not hold contributes nothing. `?layer` binds the
 //! layer each row came from.
+//!
+//! A deduced claim lies in no layer: a list on a field whose attribute a
+//! rule derives reads every deduced claim, as a constant or variable
+//! layer does. A list is read, never concluded: a rule's head naming one
+//! is refused.
 //!
 //! The layers: the primary `memory:`, the stack's own `session:`, the
 //! declared session layers `session:a` and `session:x`, and the durable
@@ -27,11 +33,12 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::statement::AttributeStatement;
 use dialog_query::attribute::{Cardinality, Relation as QueryRelation};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
-use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
 use dialog_query::types::Any;
 use dialog_query::{
-    AttributeQuery, ConceptConclusion, ConceptDescriptor, ConceptQuery, InductiveRule, LayerList,
-    LayerListError, Layering, Parameters, Premise, Proposition, Term,
+    Aggregator, AttributeQuery, ConceptConclusion, ConceptDescriptor, ConceptQuery, Fold,
+    FoldConclusion, InductiveRule, LayerList, LayerListError, Layering, Parameters, Premise,
+    Proposition, Reduce, ReduceEntry, Term, TypeError,
 };
 use serde_json::{Value as Json, json};
 
@@ -645,11 +652,13 @@ async fn it_reads_a_cardinality_many_cell_from_the_highest_listed_layer_on_the_f
 }
 
 /// No pick: the variable-layer read restricted to the listed layers.
-/// Cardinality one elects a winner in each listed layer holding the
-/// cell, a row per layer; cardinality many returns a row per claim and
-/// layer, a claim held in two listed layers coming back twice. The
-/// order of the list carries no meaning, and an unlisted layer is not
-/// read.
+/// Bound to a variable, cardinality one elects a winner in each listed
+/// layer holding the cell, a row per layer; cardinality many returns a
+/// row per claim and layer, a claim held in two listed layers coming
+/// back twice. With the binding left blank, the read is a set, as a read
+/// with no `in` is across every layer: a claim two listed layers hold
+/// comes back once. The order of the list carries no meaning, and an
+/// unlisted layer is not read.
 async fn among_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
     names(&stack, operator).await?;
@@ -764,14 +773,24 @@ async fn among_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S
             )?
         )
         .await?,
-        rows(&[
-            "doc:1 p1 @-",
-            "doc:1 s1 @-",
-            "doc:2 p2 @-",
-            "doc:5 same @-",
-            "doc:5 same @-",
-        ]),
-        "the binding left blank: still a row per layer, the layer unbound"
+        rows(&["doc:1 p1 @-", "doc:1 s1 @-", "doc:2 p2 @-", "doc:5 same @-"]),
+        "the binding left blank: the set of the layers' winners, same held in both once"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            premise(
+                "bookmark/tag",
+                Cardinality::Many,
+                Term::var("e"),
+                Term::var("v"),
+                LayerList::among(vec![s(), p()])?,
+            )?
+        )
+        .await?,
+        rows(&["doc:1 x @-", "doc:1 y @-", "doc:1 z @-", "doc:3 k @-"]),
+        "the binding left blank: the set of the listed layers' tags, y held in both once"
     );
 
     // A row that binds the list's variable reads that layer, when the
@@ -920,8 +939,18 @@ fn deducing(premise: Json) -> Json {
 
 /// The `out/label` values deduced, each as `of value`, sorted.
 async fn labels<S: PeerSpace>(stack: &Stack, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+    concluded(stack, operator, "out/label").await
+}
+
+/// The values of `the` a concept reads, deduced or stored, each as `of
+/// value`, sorted.
+async fn concluded<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+    the: &str,
+) -> Result<Vec<String>> {
     let predicate: ConceptDescriptor = serde_json::from_value(json!({
-        "with": { "name": { "the": "out/label", "as": "text:", "cardinality": "many" } }
+        "with": { "name": { "the": the, "as": "text:", "cardinality": "many" } }
     }))?;
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
@@ -1445,4 +1474,514 @@ async fn it_reads_the_override_if_there_is_one_else_the_default_on_the_filesyste
     let root = tempfile::tempdir()?;
     let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
     override_scenario(&operator, &peer).await
+}
+
+/// With the binding left blank, a subscription to an `among` read
+/// follows the set the read is: a claim two listed layers hold stays
+/// while either holds it, so one of them retracting it delivers nothing,
+/// and the last retracting it delivers its retraction, under both
+/// cardinalities. A listed layer gaining a claim another listed layer
+/// holds delivers nothing either. The read agrees with the subscription
+/// after each change.
+async fn among_set_subscription_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    names(&stack, operator).await?;
+    tags(&stack, operator).await?;
+    let named_read = || {
+        premise(
+            "bookmark/name",
+            Cardinality::One,
+            Term::var("e"),
+            Term::var("v"),
+            LayerList::among(vec![p(), s()])?,
+        )
+    };
+    let tagged_read = || {
+        premise(
+            "bookmark/tag",
+            Cardinality::Many,
+            Term::var("e"),
+            Term::var("v"),
+            LayerList::among(vec![p(), s()])?,
+        )
+    };
+    let mut named = stack.subscription(named_read()?);
+    let mut tagged = stack.subscription(tagged_read()?);
+    let all_names = rows(&["doc:1 p1 @-", "doc:1 s1 @-", "doc:2 p2 @-", "doc:5 same @-"]);
+    let all_tags = rows(&["doc:1 x @-", "doc:1 y @-", "doc:1 z @-", "doc:3 k @-"]);
+    assert_eq!(
+        next(&mut named, operator).await?,
+        (all_names.clone(), vec![])
+    );
+    assert_eq!(
+        next(&mut tagged, operator).await?,
+        (all_tags.clone(), vec![])
+    );
+
+    // session: retracts `same` and `y`; the primary still holds both.
+    stack
+        .transaction()
+        .retract(name("doc:5", "same", &s()))
+        .retract(tag("doc:1", "y", &s()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        next(&mut named, operator).await?,
+        (vec![], vec![]),
+        "one of two holders retracts: nothing"
+    );
+    assert_eq!(next(&mut tagged, operator).await?, (vec![], vec![]));
+    assert_eq!(read(&stack, operator, named_read()?).await?, all_names);
+    assert_eq!(read(&stack, operator, tagged_read()?).await?, all_tags);
+
+    // The primary retracts them too: the last holder.
+    stack
+        .transaction()
+        .retract(name("doc:5", "same", &p()))
+        .retract(tag("doc:1", "y", &p()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        next(&mut named, operator).await?,
+        (vec![], rows(&["doc:5 same @-"])),
+        "the last holder retracts: the claim's retraction"
+    );
+    assert_eq!(
+        next(&mut tagged, operator).await?,
+        (vec![], rows(&["doc:1 y @-"]))
+    );
+    let fewer_names = rows(&["doc:1 p1 @-", "doc:1 s1 @-", "doc:2 p2 @-"]);
+    let fewer_tags = rows(&["doc:1 x @-", "doc:1 z @-", "doc:3 k @-"]);
+    assert_eq!(read(&stack, operator, named_read()?).await?, fewer_names);
+    assert_eq!(read(&stack, operator, tagged_read()?).await?, fewer_tags);
+
+    // session: gains claims the primary holds, and an unlisted layer
+    // gains others: nothing.
+    stack
+        .assert(name("doc:2", "p2", &s()))
+        .assert(tag("doc:3", "k", &s()))
+        .assert(name("doc:2", "x2", &x()))
+        .assert(tag("doc:3", "v", &x()))
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        next(&mut named, operator).await?,
+        (vec![], vec![]),
+        "a second holder asserts: nothing"
+    );
+    assert_eq!(next(&mut tagged, operator).await?, (vec![], vec![]));
+    assert_eq!(read(&stack, operator, named_read()?).await?, fewer_names);
+    assert_eq!(read(&stack, operator, tagged_read()?).await?, fewer_tags);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_delivers_the_set_an_among_read_with_no_binding_is() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    among_set_subscription_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_delivers_the_set_an_among_read_with_no_binding_is` runs the
+/// scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_delivers_the_set_an_among_read_with_no_binding_is_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    among_set_subscription_scenario(&operator, &peer).await
+}
+
+/// `the` of `of` as `is`, a value of any type, written into `at`.
+fn typed(
+    the: &str,
+    of: &str,
+    is: Value,
+    cardinality: Cardinality,
+    at: &Entity,
+) -> impl Statement + use<> {
+    AttributeStatement {
+        is,
+        ..claim(the, of, "", cardinality)
+    }
+    .at(at.clone())
+}
+
+/// Cardinality many: a value an earlier premise binds reads as the same
+/// value written as a constant does. `doc:1` holds the tag "x" in the
+/// primary and the integer 42 in `session:`; a read of "x" over
+/// `max [memory:, session:]` finds the primary the highest listed layer
+/// holding a text tag, whether "x" is the constant or the value `doc:9`'s
+/// tag (in the unlisted `session:x`) binds.
+async fn bound_value_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    stack
+        .assert(tag("doc:1", "x", &p()))
+        .assert(typed(
+            "bookmark/tag",
+            "doc:1",
+            Value::SignedInt(42),
+            Cardinality::Many,
+            &s(),
+        ))
+        .assert(tag("doc:9", "x", &x()))
+        .perform(operator)
+        .await?;
+    let listed = || LayerList::max(vec![p(), s()])?.binding(Term::var("l"));
+    let literal = premise(
+        "bookmark/tag",
+        Cardinality::Many,
+        Term::var("e"),
+        Term::Constant(Value::String("x".to_string())),
+        listed()?,
+    )?;
+    assert_eq!(
+        read(&stack, operator, literal).await?,
+        rows(&["doc:1 - @memory:"]),
+        "the constant"
+    );
+    let relation = || -> Result<Term<QueryRelation>> {
+        Ok(Term::from(QueryRelation::from(
+            "bookmark/tag".parse::<dialog_corpus::Relation>()?,
+        )))
+    };
+    let binding = AttributeQuery::new(
+        relation()?,
+        Term::from(entity("doc:9")),
+        Term::var("v"),
+        Term::blank(),
+        Some(Cardinality::Many),
+    );
+    let reading = AttributeQuery::new(
+        relation()?,
+        Term::var("e"),
+        Term::var("v"),
+        Term::blank(),
+        Some(Cardinality::Many),
+    )
+    .with_layer(listed()?);
+    let bound = PremiseQuery::new(
+        vec![
+            Premise::Assert(Proposition::Attribute(Box::new(binding))),
+            Premise::Assert(Proposition::Attribute(Box::new(reading))),
+        ],
+        vec!["e", "v", "l"],
+    )?;
+    assert_eq!(
+        read(&stack, operator, bound).await?,
+        rows(&["doc:1 x @memory:"]),
+        "the value an earlier premise binds: the same cell, layer and value"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_bound_value_as_the_constant_it_is() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    bound_value_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_a_bound_value_as_the_constant_it_is` runs the scenario on
+/// the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_bound_value_as_the_constant_it_is_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    bound_value_scenario(&operator, &peer).await
+}
+
+/// A concept premise reading `out/label`, derived, of `?this` as
+/// `?name`, its field's `in` `layering` (none when it is `None`).
+fn label_premise(layering: Option<Json>) -> Json {
+    let mut field = json!({ "the": "out/label", "as": "text:", "cardinality": "many" });
+    if let Some(layering) = layering {
+        field["in"] = layering;
+    }
+    json!({
+        "assert": { "with": { "name": field } },
+        "where": {
+            "this": { "?": { "name": "this" } },
+            "name": { "?": { "name": "name" } }
+        }
+    })
+}
+
+/// A rule deducing `out/best` of `?this` as the `?name` `premise` reads.
+fn best_of(premise: Json) -> Json {
+    json!({
+        "deduce": { "with": { "name": {
+            "the": "out/best", "as": "text:", "cardinality": "many"
+        } } },
+        "when": [premise]
+    })
+}
+
+/// The `out/best` values deduced, each as `of value`, sorted.
+async fn bests<S: PeerSpace>(stack: &Stack, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+    concluded(stack, operator, "out/best").await
+}
+
+/// A list on a field whose attribute a rule derives: a deduced claim
+/// lies in no layer, and the read reads every deduced claim whatever the
+/// list names, as it reads them whatever a constant or variable layer
+/// names, and as with no `in` at all. The rule reading through the list
+/// is stratified after the rule deriving what it reads: both stand, and
+/// the one reads all the other derives. `out/label` is derived from
+/// every `bookmark/name` winner, read with no `in`.
+async fn derived_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let label = deducing(json!({
+        "assert": { "with": { "name": {
+            "the": "bookmark/name", "as": "text:", "cardinality": "one"
+        } } },
+        "where": {
+            "this": { "?": { "name": "this" } },
+            "name": { "?": { "name": "name" } }
+        }
+    }));
+    let derived = rows(&["doc:1 x1", "doc:2 p2", "doc:3 x3", "doc:4 a4", "doc:5 same"]);
+    let cases = [
+        ("no in", None),
+        ("in memory:", Some(json!("memory:"))),
+        ("in ?l", Some(json!({ "?": { "name": "l" } }))),
+        ("max", Some(json!({ "max": ["memory:", "session:"] }))),
+        (
+            "max, binding ?l",
+            Some(json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } })),
+        ),
+        ("min", Some(json!({ "min": ["session:"] }))),
+        ("among", Some(json!({ "among": ["memory:", "session:"] }))),
+    ];
+    let mut seen = Vec::new();
+    let mut wanted = Vec::new();
+    for (case, layering) in cases {
+        let best = best_of(label_premise(layering));
+        let (_branch, stack) = fixture(operator, peer, vec![label.clone(), best], vec![]).await?;
+        names(&stack, operator).await?;
+        assert_eq!(labels(&stack, operator).await?, derived, "{case}");
+        seen.push((case, bests(&stack, operator).await?));
+        wanted.push((case, derived.clone()));
+    }
+    assert_eq!(seen, wanted);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_every_derived_claim_whatever_the_list() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    derived_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_every_derived_claim_whatever_the_list` runs the scenario on
+/// the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_every_derived_claim_whatever_the_list_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    derived_scenario(&operator, &peer).await
+}
+
+/// The rows a fold subscription asserted and retracted on its next
+/// poll, each as `of count`, sorted.
+async fn folded<S: PeerSpace>(
+    subscription: &mut crate::Subscription<Fold<AttributeQuery, PremiseQuery>>,
+    operator: &Peer<S, Session>,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let shown = |row: &FoldConclusion| {
+        let of = match row.get("e") {
+            Some(Value::Entity(entity)) => entity.to_string(),
+            other => format!("{other:?}"),
+        };
+        let count = match row.get("n") {
+            Some(Value::UnsignedInt(count)) => count.to_string(),
+            other => format!("{other:?}"),
+        };
+        format!("{of} {count}")
+    };
+    Ok(match subscription.poll(operator).await? {
+        None => (vec![], vec![]),
+        Some(delta) => {
+            let mut asserted: Vec<String> = delta.asserted.iter().map(shown).collect();
+            let mut retracted: Vec<String> = delta.retracted.iter().map(shown).collect();
+            asserted.sort();
+            retracted.sort();
+            (asserted, retracted)
+        }
+    })
+}
+
+/// A fold over a list read: each named document with how many tags
+/// `max [memory:, session:]` reads of it, none counted 0. A subscription
+/// to it delivers a count when the highest listed layer holding the cell
+/// changes what it holds, or the cell falls through to a lower one, and
+/// nothing when an unlisted layer changes, or a listed one changes a
+/// cell's tags and not their number.
+async fn fold_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    names(&stack, operator).await?;
+    tags(&stack, operator).await?;
+    let documents = AttributeQuery::new(
+        Term::from(QueryRelation::from(
+            "bookmark/name".parse::<dialog_corpus::Relation>()?,
+        )),
+        Term::var("e"),
+        Term::blank(),
+        Term::blank(),
+        Some(Cardinality::One),
+    );
+    let counted = Fold::new(
+        documents,
+        tags_in(LayerList::max(vec![p(), s()])?)?,
+        Reduce::new(
+            vec!["e".into()],
+            vec![ReduceEntry::new("n", Aggregator::Count, Term::var("v"))],
+        ),
+    );
+    let mut subscription = stack.subscription(counted);
+    assert_eq!(
+        folded(&mut subscription, operator).await?,
+        (
+            rows(&["doc:1 2", "doc:2 0", "doc:3 1", "doc:4 0", "doc:5 0"]),
+            vec![]
+        ),
+        "doc:1 counts session:'s y and z, doc:3 the primary's k"
+    );
+
+    stack
+        .assert(tag("doc:3", "n", &s()))
+        .assert(tag("doc:3", "m", &s()))
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        folded(&mut subscription, operator).await?,
+        (rows(&["doc:3 2"]), rows(&["doc:3 1"])),
+        "session: gains doc:3's cell: its two tags, the primary's passed over"
+    );
+
+    stack
+        .transaction()
+        .retract(tag("doc:1", "z", &s()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        folded(&mut subscription, operator).await?,
+        (rows(&["doc:1 1"]), rows(&["doc:1 2"])),
+        "session: holds doc:1's y alone"
+    );
+
+    stack
+        .transaction()
+        .retract(tag("doc:1", "y", &s()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        folded(&mut subscription, operator).await?,
+        (rows(&["doc:1 2"]), rows(&["doc:1 1"])),
+        "session: loses doc:1's cell: the primary's x and y"
+    );
+
+    stack
+        .assert(tag("doc:1", "v", &x()))
+        .assert(tag("doc:2", "v", &x()))
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        folded(&mut subscription, operator).await?,
+        (vec![], vec![]),
+        "an unlisted layer gains tags: nothing"
+    );
+
+    stack
+        .transaction()
+        .retract(tag("doc:3", "n", &s()))
+        .assert(tag("doc:3", "o", &s()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        folded(&mut subscription, operator).await?,
+        (vec![], vec![]),
+        "session: changes doc:3's tags, not their number: nothing"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_delivers_a_fold_over_a_list_read() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    fold_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_delivers_a_fold_over_a_list_read` runs the scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_delivers_a_fold_over_a_list_read_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    fold_scenario(&operator, &peer).await
+}
+
+/// A list in a rule's head is refused as the rule compiles, in a
+/// deductive rule and in an inductive one of either polarity, by the
+/// head field naming it: a list is read, and a conclusion is no read.
+/// Refused as it compiles, the rule is never installed, so nothing is
+/// written for it. The same rule with no `in` in its head compiles.
+#[dialog_common::test]
+fn it_refuses_a_list_of_layers_in_a_rule_head() -> Result<()> {
+    let head = |layering: Option<Json>| {
+        let mut field = json!({ "the": "out/label", "as": "text:", "cardinality": "many" });
+        if let Some(layering) = layering {
+            field["in"] = layering;
+        }
+        json!({ "with": { "name": field } })
+    };
+    let listed = || Some(json!({ "max": ["memory:", "session:"] }));
+    let body = || name_premise(json!("memory:"));
+
+    let deductive: DeductiveRuleDescriptor =
+        serde_json::from_value(json!({ "deduce": head(listed()), "when": [body()] }))?;
+    assert!(matches!(
+        deductive.compile(),
+        Err(TypeError::ListedHead { field }) if field == "name"
+    ));
+    for polarity in ["assert!", "retract!"] {
+        let mut rule = json!({ "when": [body()] });
+        rule[polarity] = head(listed());
+        let inductive: InductiveRuleDescriptor = serde_json::from_value(rule.clone())?;
+        assert!(
+            matches!(
+                inductive.compile(),
+                Err(TypeError::ListedHead { field }) if field == "name"
+            ),
+            "{polarity}"
+        );
+        assert!(
+            serde_json::from_value::<InductiveRule>(rule).is_err(),
+            "{polarity}"
+        );
+    }
+
+    let plain: DeductiveRuleDescriptor =
+        serde_json::from_value(json!({ "deduce": head(None), "when": [body()] }))?;
+    plain.compile()?;
+    Ok(())
 }

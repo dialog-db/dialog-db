@@ -1383,6 +1383,32 @@ mod tests {
         assert!(registry.is_recursive(&same.this()).unwrap());
     }
 
+    /// A rule reading across a ranked list of layers a relation another
+    /// rule derives is stratified after that rule, as a negation on no
+    /// common cycle is: neither rule is set aside, and the reader's
+    /// closure is acyclic.
+    #[dialog_common::test]
+    fn it_stratifies_a_ranked_list_over_a_derived_relation() {
+        let layers = || vec!["memory:".parse().unwrap(), "session:".parse().unwrap()];
+        let base = collection("base");
+        let derived = collection("derived");
+        for list in [
+            crate::LayerList::max(layers()).unwrap(),
+            crate::LayerList::min(layers()).unwrap(),
+        ] {
+            let reader = collection("reader");
+            let mut registry = RuleRegistry::new();
+            registry.register(rule(&derived, &[&base], &[])).unwrap();
+            registry
+                .register(rule(&reader, &[&listed("derived", list.clone())], &[]))
+                .unwrap();
+            let analysis = registry.analysis().unwrap();
+            assert!(analysis.quarantined().is_empty(), "{list}");
+            assert_eq!(analysis.check(&reader).unwrap(), Closure::Acyclic, "{list}");
+            assert!(!registry.is_recursive(&reader.this()).unwrap(), "{list}");
+        }
+    }
+
     /// A negation between concepts on no common cycle is stratified
     /// and reported as nothing.
     #[dialog_common::test]

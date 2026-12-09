@@ -30,15 +30,21 @@ binds the layer each row came from.
   cardinality one that is one row, the claim that layer elects; under
   cardinality many it is every claim that layer holds of the cell and
   none of a lower-ranked layer's.
-- With `among` the read is the read of a variable layer (`in: ?layer`)
-  over the listed layers: a row per layer holding the cell under
-  cardinality one, a row per claim and layer under cardinality many. A
-  claim held in two listed layers comes out once from each (unlike
-  `in: ?layer`, #1007). The order of the list means nothing.
+- With `among` and `bind` a variable, the read is the read of that
+  variable layer (`in: ?layer`) over the listed layers: a row per layer
+  holding the cell under cardinality one, a row per claim and layer
+  under cardinality many. A claim held in two listed layers comes out
+  once from each (unlike `in: ?layer`, #1007). With `bind` left out, the
+  read is a set, as a read with no `in` is: a claim two listed layers
+  hold comes out once, and a subscription retracts it when the last of
+  them does. The order of the list means nothing.
 
 It reads the same in a query, a deductive rule's premise, an inductive
-rule's premise and a subscription, as a concept field's `in` or an
-attribute premise's.
+rule's premise, a subscription and a fold over a read, as a concept
+field's `in` or an attribute premise's. A deduced claim lies in no
+layer: a list on a field whose attribute a rule derives reads every
+deduced claim, as a constant or variable layer does. A list is read and
+never concluded: a rule whose head names one does not compile.
 
 What this changes for you:
 
@@ -50,10 +56,15 @@ What this changes for you:
   term a list binds.
 - New: `Layering`, `LayerList`, `LayerPick` and `LayerListError`
   (`Empty`, `Repeated`, `ConstantBinding`), refused when a list names no
-  layer, names one twice, or binds a constant.
+  layer, names one twice, or binds a constant. A list's wire form holds
+  its pick and `bind` and nothing else: a key beside them is refused,
+  not dropped.
+- New: `TypeError::ListedHead`, returned when a rule's head field names
+  a list of layers.
 - A scope reading lists provides a new command, `SelectAmong`, whose
-  input `Among` carries a `Selector`, the listed layers and whether
-  they are ranked; it answers as `SelectIn` does, from the listed
+  input `Among` carries a `Selector`, the listed layers in precedence
+  order and `apart`, whether a claim two of them hold comes out once
+  from each or once; it answers as `SelectIn` does, from the listed
   layers alone. `Scope` now requires `Provider<SelectAmong>`, so an
   environment implementing the scope's effects itself implements it
   too. `Selector` does not change.

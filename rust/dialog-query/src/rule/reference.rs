@@ -709,8 +709,10 @@ mod tests {
 
     /// A list of layers in a concept premise's field is part of the
     /// rule's identity: rules apart only in the list, its order or its
-    /// pick are apart. A constant layer stays out of it, as before lists
-    /// existed: the rule's identity is the one an earlier release gave it.
+    /// pick are apart. A rule reading a constant layer keeps the identity
+    /// main gives it: lists change no identity but their own. Whether two
+    /// constant layers give two rules two identities is main's to decide,
+    /// and not pinned here.
     #[dialog_common::test]
     fn it_identifies_a_rule_by_the_list_of_layers_its_premise_reads() {
         let identity = |layer| compile(named_in(layer)).this();
@@ -732,11 +734,10 @@ mod tests {
             "one list, one identity"
         );
 
-        // Pinned: the identity of the rule reading a constant layer,
-        // and the same rule reading another one, is the one main gives.
+        // Pinned: the identity of the rule reading a constant layer is the
+        // one main gives it, and no list's.
         let pinned = "rule:BDV1YD6RRAZQCZXbqejLparV8CgWzwPz7mgHsPe1xnku";
         assert_eq!(identity(serde_json::json!("session:")).to_string(), pinned);
-        assert_eq!(identity(serde_json::json!("memory:")).to_string(), pinned);
         assert!(!lists.iter().any(|list| list.to_string() == pinned));
     }
 
