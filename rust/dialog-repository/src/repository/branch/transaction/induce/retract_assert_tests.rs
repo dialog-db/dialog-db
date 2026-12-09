@@ -1325,6 +1325,114 @@ async fn title_in_a_layer_nothing_names<S: PeerSpace>(
     Ok(())
 }
 
+/// A rule titling the task in the layer `at` the command names, `at`
+/// read as `kind` (`text:`, say), or as any value with none.
+fn title_where_typed(domain: &str, kind: Option<&str>) -> Json {
+    let mut at = json!({ "the": format!("{domain}/at") });
+    if let Some(kind) = kind {
+        at["as"] = kind.into();
+    }
+    json!({
+        "assert!": { "with": { "title": {
+            "the": "task/title", "as": "text:", "in": var("at")
+        } } },
+        "when": [{
+            "assert": { "with": {
+                "task": { "the": format!("{domain}/task"), "as": "entity:" },
+                "title": { "the": format!("{domain}/title"), "as": "text:" },
+                "at": at
+            } },
+            "where": { "this": var("this"), "title": var("title"), "at": var("at") }
+        }]
+    })
+}
+
+/// A layer is an entity. A head written in a variable its body binds
+/// only to text, or in a blank, is refused as it compiles. A head
+/// written in a variable the body may bind to anything compiles, and a
+/// command binding it to text naming the state layer, or to a number,
+/// is refused as it is dispatched, with nothing written: the state
+/// layer and the primary hold no title.
+async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let domain = "cmd.text";
+    let descriptor: InductiveRuleDescriptor =
+        serde_json::from_value(title_where_typed(domain, Some("text:")))?;
+    let compiled = descriptor.compile();
+    assert!(
+        matches!(
+            &compiled,
+            Err(TypeError::HeadLayer { field, layer, .. }) if field == "title" && layer == "?at"
+        ),
+        "{:?}",
+        compiled.map(|rule| rule.this())
+    );
+    let mut blank = title_where_typed(domain, Some("entity:"));
+    blank["assert!"]["with"]["title"]["in"] = json!({ "?": {} });
+    let descriptor: InductiveRuleDescriptor = serde_json::from_value(blank)?;
+    let compiled = descriptor.compile();
+    assert!(
+        matches!(
+            &compiled,
+            Err(TypeError::HeadLayer { field, layer, .. }) if field == "title" && layer == "_"
+        ),
+        "{:?}",
+        compiled.map(|rule| rule.this())
+    );
+
+    let domain = "cmd.any";
+    let rule: InductiveRule =
+        serde_json::from_value::<InductiveRuleDescriptor>(title_where_typed(domain, None))?
+            .compile()?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(state(), LayerType::Session))
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    let stack = branch.stack().perform(session).await?;
+    for at in [text("session:state"), Value::UnsignedInt(7)] {
+        let refused = stack
+            .invoke(command(
+                domain,
+                &[
+                    ("task", Value::Entity(task())),
+                    ("title", text("Buy milk")),
+                    ("at", at.clone()),
+                ],
+            ))
+            .perform(session)
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(crate::CommitError::HeadLayerNotEntity { attribute, .. })
+                    if attribute == "task/title"
+            ),
+            "{at:?}: {:?}",
+            refused.map(|_| ())
+        );
+        assert_eq!(
+            in_state(&stack, "task/title")?,
+            Vec::<Value>::new(),
+            "{at:?}: no title in the state layer"
+        );
+        assert_eq!(
+            values(&branch, session, "task/title", &task()).await?,
+            Vec::<Value>::new(),
+            "{at:?}: no title in the primary"
+        );
+    }
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr) => {
@@ -1436,6 +1544,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 title_in_a_layer_nothing_names(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_refuses_a_head_written_in_a_layer_that_is_no_entity() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                title_in_a_layer_no_entity_names(&session, &peer).await
             }
         }
     };

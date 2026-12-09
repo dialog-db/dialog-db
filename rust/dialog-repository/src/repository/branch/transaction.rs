@@ -16,6 +16,7 @@ pub(crate) use induce::induction_ignores;
 mod query;
 mod succession;
 mod transact;
+mod withdraw;
 pub use batch::*;
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub(crate) use succession::ReadSettlement;
@@ -451,6 +452,12 @@ impl TransactionCommit<&Snapshot> {
             composite.clone(),
             shared_metadata(from_ref(&view), &operator),
             &self.changes,
+            env,
+        ))
+        .await?;
+        Box::pin(withdraw::withdraw_retracted_rules(
+            &view.to_source(),
+            &mut changes,
             env,
         ))
         .await?;

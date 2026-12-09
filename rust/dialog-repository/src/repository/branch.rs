@@ -90,7 +90,7 @@ pub use replicate::*;
 mod reset;
 pub use reset::*;
 
-mod upgrade;
+pub(crate) mod upgrade;
 pub use upgrade::*;
 
 mod select;

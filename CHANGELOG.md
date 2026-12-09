@@ -204,16 +204,19 @@ What this changes for you:
   collection field's key, is a slot the premise leaves unbound: what the
   premise binds under the field's name is the field's value, so the
   field read in that slot reads in any layer, whatever the field is
-  bound to (nothing, a blank, a variable, a constant). The release
-  before runs a slot named like a field so. Only a slot bound to the field's variable reads in the
-  layer that is its value (`in: ?s` with `s: ?w` and the field bound to
-  `?w`). The premise is read as reading in a slot of its own left
-  unbound, and two slots bound to one variable or constant as one slot,
-  so every way of writing one rule has one identity and one body,
-  however its fields and slots are named, and what a rule matches is
-  what it matched before. So is a slot named `this`: the premise binds
-  `this` to its thing, not to a layer, so a field read `in: ?this` reads
-  in any layer, as the release before reads it.
+  bound to (nothing, a blank, a variable, a constant). Only a slot
+  bound to the field's variable reads in the layer that is its value
+  (`in: ?s` with `s: ?w` and the field bound to `?w`). The premise is
+  read as reading in a slot of its own left unbound, and two slots bound
+  to one variable or constant as one slot, so every way of writing one
+  rule has one identity and one body, however its fields and slots are
+  named. This changes results: the release before found such a field's
+  claims in the primary but not one held only in another layer (in
+  `session:`, say), so a rule reading a field in a slot named like a
+  field now derives more, the things whose field is held only in a
+  layer too. A slot named `this` reads in any layer too: the premise
+  binds `this` to its thing, not to a layer, so a field read
+  `in: ?this` reads in any layer, as the release before reads it.
 - A concept premise's field read in a constant layer (`in: "session:"`,
   `in: "control:"`) reads that layer alone. This changes results: the
   release before read such a field in any layer, so a rule laid over a
@@ -233,7 +236,11 @@ What this changes for you:
   it the binding of a layer slot no other field reads in. A variable is
   read nowhere else once a premise written twice is read once, so a
   premise repeated beside an optional field drops the field too, and the
-  rule is stored and installs. Before, such a
+  rule is stored and installs. So does an absence test (`unless`)
+  written twice beside an optional field bound to a variable each copy
+  uses once, which the release before refused as it compiled
+  (`TypeError::RequiredBindings`, the variable counted as a join) while
+  it compiled the test written once. Before, such a
   rule compiled, but the body it stored kept the binding, and reading
   the body back failed with "unknown field", so the commit installing it
   was refused with `InvalidRule`. Every rule that compiles now has a
@@ -275,9 +282,11 @@ What this changes for you:
   layer slots, or in their descriptions, has the identity and the stored
   body of the rule with it once. So `p(x, ?y1), p(x, ?y2)`, with `y1` and
   `y2` read nowhere else, is the rule `p(x, _)`, where before it was
-  stored with that premise twice. Before, a repeated premise that linked
-  two head fields of one attribute could change the rule's identity, and
-  a repeat written with its fields named otherwise was a different rule.
+  stored with that premise twice. An attribute premise (`the`, `of`,
+  `is`) written twice is the premise once too, under `when` or `unless`.
+  Before, a repeated premise that linked two head fields of one
+  attribute could change the rule's identity, and a repeat written with
+  its fields named otherwise was a different rule.
 - An inductive head field writing into a variable layer (`in: ?at`)
   writes into the layer its body binds `at` to, whichever premise binds
   it, and a head field naming its own value as its layer (`at in: ?at`)
@@ -291,6 +300,28 @@ What this changes for you:
   deduction is stored nowhere, so its head's layer places nothing: a
   read of the field in any layer sees what the rule derives, as the
   release before reads every deductive head, a constant layer too.
+- A layer is an entity. An inductive head field written in a blank
+  layer (`in: {"?": {}}`), or in a variable its body binds only to
+  values none of which is an entity (a `text:` field, say), is refused
+  as the rule compiles with the new `TypeError::HeadLayer`. One written
+  in a variable its body may bind to anything compiles, and a firing
+  that binds it to something other than an entity (text naming a
+  layer, a number) is refused with the new
+  `CommitError::HeadLayerNotEntity`, before anything is written. The
+  release before wrote such a head into the primary layer. A firing
+  that binds it to an entity the stack holds no layer for fails with
+  `CommitError::UnboundLayer`, where the release before wrote the
+  primary too; one binding it to `memory:`, the primary's own name,
+  writes the primary. A deductive head's layer places nothing, and is
+  not checked.
+- A deductive head with two fields of one attribute (`x` and `u`, both
+  `log/x`) is refused when a read reaches the concept it concludes,
+  with the error the release before gives (`covering rule: … does not
+  bind variable`), whatever layer its fields name. A head field naming
+  a layer had let the read fall back to the rule's heads, which read
+  the two fields as one and answered rows with `x` and `u` equal. In a
+  review's random corpus one such rule, whose body matches nothing,
+  answered no rows on the release before and is refused here.
 - A head field writing into a variable layer the body binds nowhere, or
   binds only under `unless`, is refused as the rule compiles with
   `TypeError::RequiredBindings` naming the variable. Before, such a rule
@@ -299,8 +330,9 @@ What this changes for you:
   a review's random corpus the release before compiles, 317 are such rules and
   are refused here; at run time on the release before, 103 of them
   derived rows, 85 derived none and 129 failed in the query with errors
-  of that release's own. No rule the release before refused compiles
-  here.
+  of that release's own. The only rules the release before refused that
+  compile here are those with an absence test written twice beside an
+  optional field (above).
 - An attribute premise's `in` was already part of its rule's identity;
   nothing changes for it.
 - An attribute's and a concept's identities do not change.
@@ -309,10 +341,16 @@ What this changes for you:
   body stored under the same entity. It withdraws every rule fact it
   moves before it installs anything, so a rule moved onto an entity the
   upgrade empties keeps its indexes whichever entity it reaches first.
-  A body stored under its identity, in other bytes, under an entity
-  holding none of the rule's indexes is the body a retraction left: the
-  upgrade withdraws it and lists the entity under the new
-  `RulesUpgraded::withdrawn`, rather than installing it again.
+  A body stored under its identity, in other bytes, is rewritten with
+  the rule's indexes, whatever else the entity holds: the upgrade never
+  deletes a body that reads as the rule belonging under its entity.
+- Retracting a rule withdraws every body stored under its entity that
+  reads as that rule, in an earlier format or spelling as well as in the
+  bytes this release writes, unless the same commit installs the rule
+  again. A body there that reads as another rule (one the release before
+  stored under that entity, which `Branch::upgrade_rules` moves) is left,
+  with the index facts it writes, which rules that conclude alike
+  share.
 
 Why: two rules that fire on different facts must not share the entity
 their body is stored under, or one replaces the other and neither fires.
@@ -338,9 +376,10 @@ their body is stored under, or one replaces the other and neither fires.
   identity property test compiles, 90 are. A rule naming a variable layer
   is stored in its new canonical spelling, its slots renamed. Every rule
   the earlier release compiled compiles here but one whose head writes
-  into a variable layer its body binds nowhere (above), and none it
-  refused does (the same 1789 of the property test's 2000 random rules,
-  whose heads name no layer).
+  into a variable layer its body binds nowhere, or an inductive one
+  whose head writes into a blank or a variable bound to no entity
+  (above), and none it refused does (the same 1789 of the property
+  test's 2000 random rules, whose heads name no layer).
 - A rule can keep its entity and still be stored in another body: of
   those 1789 rules, 64 keep the entity the earlier release gave them
   with a body it did not write (58 naming no layer, 2 naming constant
@@ -353,12 +392,14 @@ their body is stored under, or one replaces the other and neither fires.
   `rewritten`, withdraws the earlier body and leaves the one this
   release writes, with its indexes; a second run finds nothing.
   Installing the rule again before the upgrade adds this release's body
-  beside the earlier one, and the rule fires. Retracting the rule, with
-  or without installing it again first, withdraws this release's body,
-  if any, and every index, and leaves the earlier body with none, so the
-  rule derives nothing. `Branch::upgrade_rules` then withdraws the
-  earlier body too and lists the entity under `withdrawn`: the rule
-  stays retracted.
+  beside the earlier one, and the rule fires. Retracting the rule on
+  this release, with or without installing it again first, withdraws
+  both bodies and every index, so the upgrade finds nothing there and
+  the rule stays retracted. A rule retracted on the earlier release
+  left that release's body of any rule stored beside it under its
+  entity, without the indexes the two shared (two rules differing only
+  in a layer, say): the upgrade reinstalls that rule with its indexes,
+  as it did before.
 - A rule naming no layer whose premise reads two fields of one
   attribute, or whose labelling the earlier release cut off, may be
   under an entity that is not its identity now: it is inert in the same
@@ -372,7 +413,9 @@ their body is stored under, or one replaces the other and neither fires.
   the entities and body bytes of rules naming no layer, or only
   constant ones.
 - A stored rule whose head writes into a variable layer its body binds
-  nowhere no longer compiles: `Branch::upgrade_rules` lists it under
+  nowhere no longer compiles, nor does a stored inductive rule whose
+  head writes into a blank layer or a variable its body binds to no
+  entity (39 of a review's corpus of 3000 rules): `Branch::upgrade_rules` lists it under
   `undecodable` and leaves it in place, where it stays inert. So does a
   stored rule too symmetric to name within the labelling's bound
   (`TypeError::Unlabellable`), such as one of four or more alike parts

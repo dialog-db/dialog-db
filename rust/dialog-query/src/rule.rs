@@ -296,6 +296,15 @@ fn compile_rule_as<T: Compile>(
             .any(|(_, field)| field.is_optional()),
         _ => false,
     });
+    // A premise written twice is the premise once, as the identity
+    // reads it: counted twice, a variable each copy uses once would be
+    // read as a join, and an optional field bound to it kept, which
+    // under `unless` leaves the variable unbound.
+    let premises = if reads_optional {
+        canonical::distinct(premises)?
+    } else {
+        premises
+    };
     let once = if reads_optional {
         canonical::once_used(
             &conclusion,
@@ -371,6 +380,16 @@ fn compile_rule_as<T: Compile>(
                     inferred,
                     reason,
                     bound_by,
+                },
+                AnalysisError::HeadLayer {
+                    field,
+                    layer,
+                    reason,
+                } => TypeError::HeadLayer {
+                    rule: Box::new(rule.into()),
+                    field,
+                    layer,
+                    reason,
                 },
                 // Entry-scoped reduce errors pass through unchanged.
                 AnalysisError::Reduce(error) => *error,
