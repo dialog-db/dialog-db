@@ -202,3 +202,19 @@
 - `command` keeps filling the layer in: `channel:` (today `:control`), unless `:in` is written.
 
 **Agenda.** Whether two claims may declare one attribute (`:the`) with different layers and cardinalities, which a one-layer claim to write through and a many-layer claim to read through need. Whether a premise's `:in` may name a layer its claim does not list. The reader does not accept `:in` in relation position yet, and the fixtures spell layers `:memory`, `:session`, `:control`.
+
+## 2026-12-10 (evening), Directing: is cardinality a declaration or a pick
+
+**Asked.** Irakli: drop `:cardinality` from `claim`; state the pick (`last`, `max`, `min`) where a relation is applied and write with `upsert`. Further: should `claim/one` and `claim/many` exist at all, or should the query engine express both, with `cause` surfaced so "last" is not hidden. How do Bloom and Dedalus do it.
+
+**Learned.**
+- Fact: read picks already exist in the query engine as selective aggregators, `last`, `max`, `min` (`rust/dialog-query/src/selective.rs`), and that file states the split: the attribute's cardinality says what a write does, the aggregator which claim a read returns.
+- Fact: a read that binds the row's layer elects within the layer; any other read elects across layers as one cell (`attribute/query/only.rs`, `challenged`).
+- Fact: `last` orders by standing, an `Edition` (Lamport count of the revision chain) with a hash tie-break; a claim's `Cause` is the set of versions it supersedes (`dialog-corpus/src/history.rs`). Standing is a total order consistent with causality; it does not tell concurrent from ordered.
+- Fact: an inductive head emits `Replace` under one and `Assert` under many (`transaction/induce.rs` module doc).
+- Fact: a fact's subject is an entity (`dialog-corpus/src/model/fact.rs`), so a symbol-subject lookup fact is not storable.
+- Irakli's precedence reading (filter to the highest layer present, then the newest within it) and the agent's (newest per layer, then the highest layer) are the same order, lexicographic on (layer, standing).
+
+**Decided.** Not decided. A head into a multi-layer claim must state `:in` (compile error otherwise), by Irakli. Agent's advice, as opinion: one read primitive with picks as orders over a row's (layer, value, standing); keep replace as a write primitive, not a read-and-retract in the body; a claim may still declare the intent so the compiler checks applications against it.
+
+**Agenda.** Whether `Replace` supersedes every claim of the cell the writer has seen or only the elected one (read the code). What standing a derived or session-layer row has. What `claim/max` does as a head. Whether an inductive rule that reads a pick and writes durably can leave two replicas with different derived facts after merge.

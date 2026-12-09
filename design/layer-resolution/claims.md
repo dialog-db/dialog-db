@@ -132,3 +132,6 @@ owner.
 | a claim over more than one layer is `:cardinality :many`; a choice among its layers is written at the application with `max` or `min` | opinion | Irakli, 2026-12-10 | decided |
 | a list of layers without `max` reads the variants and elects nothing; there is no set form | opinion | Irakli, 2026-12-10 | decided |
 | requiring `:in` in the notation alone, with `:in _` compiled to no `in`, moves no stored rule and no rule identity | hypothesis | confirmed if a document rewritten with `:in _` on every premise stores the same `dialog.rule/*` facts as before; refuted if any entity differs | open |
+| read picks `last`, `max`, `min` are selective aggregators of the query engine; cardinality says what a write does, the aggregator which claim a read returns | fact | `rust/dialog-query/src/selective.rs` | holds |
+| a pick stated where a relation is applied can replace `:cardinality` on the claim without an engine change on the read side | hypothesis | confirmed if every read the notation fixtures make compiles to an existing selector; refuted if a read needs a selector the engine lacks | open |
+| a replacing write supersedes every claim of the cell its writer has seen, not only the elected one | hypothesis | read `Replace` in dialog-corpus and the commit path; a test with two concurrent claims then one replace | open |
