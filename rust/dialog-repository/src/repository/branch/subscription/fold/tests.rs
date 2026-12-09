@@ -7,8 +7,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::NestedFoldSubscription;
+use crate::Branch;
 use crate::helpers::test_repo;
-use crate::{Branch, LayerDeclaration, LayerType};
 use dialog_corpus::{Changes, Composite, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::attribute::Relation;
@@ -362,7 +362,7 @@ fn notebook_with(notebook: &Entity, todo: &Entity, tag: &str) -> Changes {
 
 /// A standing fold over a stack reads every layer of the stack: a tag
 /// written into the implied `session:` layer and one written into a
-/// memory layer the schema declares are counted with the primary's. The
+/// session layer named by the write are counted with the primary's. The
 /// same fold standing over the branch reads the primary alone, and a
 /// write into the stack's layers moves nothing it reads. So do both
 /// forms of a nested fold, whose inner fold reads as its outer one does.
@@ -376,7 +376,6 @@ async fn it_folds_through_the_layers_of_a_stack_and_not_of_a_branch() -> anyhow:
     let layered: Entity = "id:layered".parse()?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(declared.clone(), LayerType::Session))
         .assert(the!("todo/title").of(todo.clone()).is("Todo".to_string()))
         .assert(the!("todo/tag").of(todo.clone()).is("primary".to_string()))
         .assert(notebook_with(&primary, &todo, "primary"))

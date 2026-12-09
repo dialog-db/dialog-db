@@ -1,38 +1,37 @@
-//! The layers a primary declares beside itself, and the names of the
-//! layers every stack has.
+//! What a layer of a stack is, by its name, and the names of the layers
+//! every stack has.
 //!
 //! A stack reads several layers as one (see [`Stack`](crate::Stack)):
-//! the **primary**, a branch whose schema defines the others, and the
-//! layers that schema declares beside it. A layer is declared on the
-//! primary and replicated with it, by its **type**, a bare-scheme entity
-//! ([`LayerType`]):
+//! the **primary**, a branch, and the layers beside it. A layer's name
+//! says what it is, by its scheme, and nothing has to declare it:
 //!
-//! ```text
-//! session:state   dialog.layer/type     session:
-//! mail:box        dialog.layer/type     channel:
-//! memory:notes    dialog.layer/type     branch:
-//! ```
+//! - [`MEMORY`] is the primary, the branch itself, and `memory:<name>` a
+//!   durable layer, a tree the primary points at;
+//! - [`SESSION`] is the stack's own layer, in memory, and
+//!   `session:<name>` a session layer, in memory too;
+//! - [`CHANNEL`] is the loopback, the channel a command lands in, and
+//!   `channel:<name>` a channel, whose rows live one tick.
 //!
 //! Where a row lies is a dimension of the row (`in:`), said by the
 //! descriptor that reads or writes it (see
 //! [`AttributeDescriptor::in_layer`](dialog_query::AttributeDescriptor::in_layer)):
 //! a write with no layer named lands in the primary, a read with none
-//! reads every layer. A layer's name says its store, and the bare name
-//! is that store's default: [`MEMORY`] is the primary, [`SESSION`] the
-//! in-memory layer every stack has, [`CONTROL`] the loopback a command
-//! lands in. Every stack has those three, and writes their facts into
-//! [`SESSION`] when it opens:
+//! reads every layer. A session layer and a channel exist by name: the
+//! first write into one creates it, and before that it reads as empty,
+//! so a name can never dangle. A name with any other scheme is no
+//! layer: a rule naming one is refused when it is installed
+//! ([`CommitError::UnknownLayer`]), and one bound at run time, a layer a
+//! rule's body binds, reads nothing and takes no write.
+//!
+//! A **durable** layer, `memory:<name>` ([`LayerType::Branch`]), is the
+//! one layer still declared, on the primary, and replicated with it:
 //!
 //! ```text
-//! control:   dialog.layer/type     channel:
-//! session:   dialog.layer/type     session:
-//! memory:    dialog.layer/type     branch:
-//! memory:    dialog.layer/branch   <the primary's branch entity>
+//! memory:notes   dialog.layer/type     branch:
 //! ```
 //!
-//! A **durable** layer, `memory:<name>` ([`LayerType::Branch`]), has no
-//! head of its own: it is the tree the primary points at. The primary
-//! holds, keyed by the layer's entity, the meta branch's
+//! It has no head of its own: it is the tree the primary points at. The
+//! primary holds, keyed by the layer's entity, the meta branch's
 //! `dialog.branch/revision`, naming the entity of the revision the layer
 //! stands at ([`Revision::entity`]), and beside it `dialog.branch/tree`,
 //! that revision's tree hash in base58, as the meta branch renders a
@@ -46,30 +45,30 @@
 //! memory:notes   dialog.branch/tree       "<its tree, base58>"
 //! ```
 //!
-//! A **channel** ([`LayerType::Channel`], [`Channel`](crate::Channel))
-//! holds a row for one tick: what a dispatch writes into it (`.at(..)`,
-//! a rule head whose descriptor names it, or, for [`CONTROL`], a
-//! command, whose concept carries the `dialog.concept/transient`
-//! marker) is the next tick's stimulus, read as a row of the channel,
-//! and is gone after that tick; once the dispatch has published, it
-//! lands on the channel's outside end. [`CONTROL`] is the built-in one,
-//! the loopback. A channel is named by any entity but one under
-//! [`MEMORY`] or [`SESSION`].
+//! The durable declarations in force are resolved from two places, the
+//! second outranking the first: the primary's tree and the primary's
+//! session store. A `dialog.layer/type` fact naming `session:` or
+//! `channel:`, which earlier releases wrote to declare those layers, is
+//! read as nothing: the name says what such a layer is. The
+//! `dialog.layer/store` declarations of earlier builds are not read
+//! either.
 //!
-//! The declarations in force are resolved from three places, each
-//! outranking the one before: the primary's tree, the primary's session
-//! store, and what the stack itself holds
-//! ([`Stack::declare`](crate::Stack::declare)). The
-//! `dialog.layer/store` declarations of earlier builds are not read: a
-//! schema holding only those declares no layer.
+//! A **channel** ([`Channel`](crate::Channel)) holds a row for one tick:
+//! what a dispatch writes into it (`.at(..)`, a rule head whose
+//! descriptor names it, or, for [`CHANNEL`], a command, whose concept
+//! carries the `dialog.concept/transient` marker) is the next tick's
+//! stimulus, read as a row of the channel, and is gone after that tick;
+//! once the dispatch has published, it lands on the channel's outside
+//! end. A channel never contributes rules: a rule body written into one
+//! is a row for one tick, and no read derives through it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, FactView, Relation, Selector,
-    Statement, Update, Value,
+    Cardinality, Changes, DialogCorpusError, Entity, Fact, FactView, Relation, Selector, Statement,
+    Update, Value,
 };
 use dialog_effects::branch::invalid_name;
 use dialog_query::the;
@@ -87,24 +86,21 @@ use base58::ToBase58 as _;
 // for them.
 static TYPE_ATTR: LazyLock<Relation> = LazyLock::new(|| the!("dialog.layer/type").into());
 static BRANCH_ATTR: LazyLock<Relation> = LazyLock::new(|| the!("dialog.layer/branch").into());
-// The revision and selection attributes are read on every dispatch
-// through a stack.
+// The revision attributes are read on every dispatch through a stack.
 static REVISION_ATTR: LazyLock<Relation> = LazyLock::new(|| the!("dialog.layer/revision").into());
 static BRANCH_REVISION_ATTR: LazyLock<Relation> =
     LazyLock::new(|| the!("dialog.branch/revision").into());
 static BRANCH_TREE_ATTR: LazyLock<Relation> = LazyLock::new(|| the!("dialog.branch/tree").into());
-static SELECTION_ATTR: LazyLock<Relation> = LazyLock::new(|| the!("dialog.session/layer").into());
 
 pub use dialog_corpus::{MEMORY, memory_layer};
 
 /// The name of the layer every stack mints: in memory, the stack's
-/// own, gone when the stack is.
+/// own, gone when the stack is. `session:<name>` names a session layer.
 pub const SESSION: &str = "session:";
 /// The name of the loopback: where a command lands, for one tick.
-pub const CONTROL: &str = "control:";
+/// `channel:<name>` names a channel.
+pub const CHANNEL: &str = "channel:";
 
-/// The type entity of a channel layer, [`LayerType::Channel`].
-const CHANNEL_TYPE: &str = "channel:";
 /// The type entity of a durable layer, [`LayerType::Branch`].
 const BRANCH_TYPE: &str = "branch:";
 
@@ -112,10 +108,8 @@ const BRANCH_TYPE: &str = "branch:";
 // reads, a commit per head it writes.
 static SESSION_LAYER: LazyLock<Entity> =
     LazyLock::new(|| SESSION.parse().expect("a bare scheme is an entity"));
-static CONTROL_LAYER: LazyLock<Entity> =
-    LazyLock::new(|| CONTROL.parse().expect("a bare scheme is an entity"));
-static CHANNEL_TYPE_ENTITY: LazyLock<Entity> =
-    LazyLock::new(|| CHANNEL_TYPE.parse().expect("a bare scheme is an entity"));
+static CHANNEL_LAYER: LazyLock<Entity> =
+    LazyLock::new(|| CHANNEL.parse().expect("a bare scheme is an entity"));
 static BRANCH_TYPE_ENTITY: LazyLock<Entity> =
     LazyLock::new(|| BRANCH_TYPE.parse().expect("a bare scheme is an entity"));
 
@@ -124,13 +118,59 @@ pub fn session_layer() -> Entity {
     SESSION_LAYER.clone()
 }
 
-/// The entity of the loopback, [`CONTROL`].
-pub fn control_layer() -> Entity {
-    CONTROL_LAYER.clone()
+/// The entity of the loopback, [`CHANNEL`].
+pub fn channel_layer() -> Entity {
+    CHANNEL_LAYER.clone()
 }
 
-/// The `dialog.layer/type` declaration attribute: of a layer's entity,
-/// its [`LayerType`], as the bare-scheme entity naming it.
+/// What a layer is, by the scheme of its name (see the
+/// [module docs](self)). A name of any other scheme is no layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scheme {
+    /// [`MEMORY`], the primary, or `memory:<name>`, a durable layer.
+    Memory,
+    /// [`SESSION`], the stack's own layer, or `session:<name>`.
+    Session,
+    /// [`CHANNEL`], the loopback, or `channel:<name>`.
+    Channel,
+}
+
+impl Scheme {
+    /// The scheme `layer` is named under, or `None` for a name that is no
+    /// layer.
+    pub(crate) fn of(layer: &Entity) -> Option<Self> {
+        let text = layer.as_str();
+        if text.starts_with(MEMORY) {
+            Some(Scheme::Memory)
+        } else if text.starts_with(SESSION) {
+            Some(Scheme::Session)
+        } else if text.starts_with(CHANNEL) {
+            Some(Scheme::Channel)
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether `layer` names a layer at all: one under [`MEMORY`],
+/// [`SESSION`] or [`CHANNEL`].
+pub(crate) fn is_layer(layer: &Entity) -> bool {
+    Scheme::of(layer).is_some()
+}
+
+/// Whether `layer` names a channel: [`CHANNEL`] or `channel:<name>`.
+pub(crate) fn is_channel(layer: &Entity) -> bool {
+    Scheme::of(layer) == Some(Scheme::Channel)
+}
+
+/// Whether `layer` names a session layer: [`SESSION`] or
+/// `session:<name>`.
+pub(crate) fn is_session(layer: &Entity) -> bool {
+    Scheme::of(layer) == Some(Scheme::Session)
+}
+
+/// The `dialog.layer/type` declaration attribute: of a durable layer's
+/// entity, its [`LayerType`], as the bare-scheme entity naming it.
 pub fn layer_type_attr() -> Relation {
     TYPE_ATTR.clone()
 }
@@ -145,8 +185,8 @@ pub fn layer_branch_attr() -> Relation {
 }
 
 /// The `dialog.layer/revision` attribute: of a memory layer's entity
-/// ([`SESSION`] or a declared session layer) or a channel's ([`CONTROL`]
-/// or another), the revision the layer stands at, as text: the base58
+/// ([`SESSION`] or a session layer) or a channel's ([`CHANNEL`] or
+/// another), the revision the layer stands at, as text: the base58
 /// hash of a memory layer's instant chain, or of the sequence of the
 /// last tick that landed in a channel ([`Channel::revision`](crate::Channel::revision)).
 /// A stack holds one row of it per memory layer and channel in
@@ -177,58 +217,6 @@ pub(crate) fn branch_tree_attr() -> Relation {
     BRANCH_TREE_ATTR.clone()
 }
 
-/// The `dialog.session/layer` attribute: of [`SESSION`], the layer a
-/// write with no layer named lands in while it is set (see
-/// [`Stack::select`](crate::Stack::select)).
-pub fn selection_attr() -> Relation {
-    SELECTION_ATTR.clone()
-}
-
-/// Whether a write of `the` with no layer named follows the stack's
-/// selected layer: every attribute does but the machinery under
-/// `dialog.` (rules, layer declarations, revisions, the selection
-/// itself), which lands in the primary or where it names.
-pub(crate) fn follows_selection(the: &Relation) -> bool {
-    !the.as_str().starts_with("dialog.")
-}
-
-/// The layer `own`, a stack's own layer, holds as selected, if any:
-/// its `dialog.session/layer` row of [`SESSION`].
-pub(crate) fn selected(own: &Ephemeral) -> Option<Entity> {
-    own.scan(&Selector::new().the(selection_attr()).of(session_layer()))
-        .into_iter()
-        .find_map(|fact| match fact.is {
-            Value::Entity(layer) => Some(layer),
-            _ => None,
-        })
-}
-
-/// [`Statement`] selecting `layer` in a stack's own layer: its
-/// `dialog.session/layer` row of [`SESSION`], under `last`, written into
-/// [`SESSION`]. See [`Stack::select`](crate::Stack::select).
-pub(crate) struct Selection(pub(crate) Entity);
-
-impl Statement for Selection {
-    fn assert(self, update: &mut impl Update) {
-        update.associate_in(
-            session_layer(),
-            selection_attr(),
-            session_layer(),
-            Value::Entity(self.0),
-            Cardinality::One,
-        );
-    }
-
-    fn retract(self, update: &mut impl Update) {
-        update.dissociate_in(
-            session_layer(),
-            selection_attr(),
-            session_layer(),
-            Value::Entity(self.0),
-        );
-    }
-}
-
 /// The revision a branch stands at, as its `dialog.branch/revision` row
 /// and a durable layer's pointer fact carry it: the revision's entity.
 pub(crate) fn revision_entity(revision: &Revision) -> Value {
@@ -250,7 +238,7 @@ type Row = (Entity, Relation, Value);
 /// stack keeps as its [`Observed`] mark and the metadata carries as the
 /// row; of each
 /// of `memories` the `dialog.layer/revision` hash of its instant chain;
-/// of each of `channels`, [`CONTROL`] among them, the
+/// of each of `channels`, [`CHANNEL`] among them, the
 /// `dialog.layer/revision` hash of the sequence of its last tick; and of
 /// [`SESSION`], `own`, the hash of its chain as it stood before the
 /// records that followed its last change ([`Ephemeral::settled`]), so
@@ -335,9 +323,9 @@ pub(crate) struct Recorded<'a> {
     pub(crate) primary: Option<&'a Revision>,
     /// Where the stack last recorded the primary (see [`Observed`]).
     pub(crate) observed: &'a Observed,
-    /// The memory layers the schema declares, by name.
+    /// The memory layers the stack holds, by name.
     pub(crate) memories: &'a [(Entity, Ephemeral)],
-    /// The channels, the loopback, [`CONTROL`], among them.
+    /// The channels, the loopback, [`CHANNEL`], among them.
     pub(crate) channels: &'a [Channel],
     /// The stack's own layer, [`SESSION`].
     pub(crate) own: &'a Ephemeral,
@@ -447,51 +435,30 @@ impl Recorded<'_> {
         rows
     }
 
-    /// The facts of the three layers every stack has, as the stack
-    /// writes them into its own layer when it opens: of [`CONTROL`] its
-    /// type, `channel:`; of [`SESSION`] its type, `session:`; of
-    /// [`MEMORY`] its type, `branch:`, and its branch, `branch`. Those
-    /// the own layer already holds are left out, so a stack restored
-    /// from a backup ([`OpenStack::restore`](crate::OpenStack::restore))
-    /// writes none of them again.
+    /// What the stack writes into its own layer about the primary when
+    /// it opens: [`MEMORY`]'s branch, `branch`. Left out when the own
+    /// layer already holds it, so a stack restored from a backup
+    /// ([`OpenStack::restore`](crate::OpenStack::restore)) writes it not
+    /// again. No layer is declared: a layer's name says what it is.
     pub(crate) fn implied(&self) -> Changes {
-        let rows: [Row; 4] = [
-            (
-                control_layer(),
-                layer_type_attr(),
-                LayerType::Channel.value(),
-            ),
-            (
-                session_layer(),
-                layer_type_attr(),
-                LayerType::Session.value(),
-            ),
-            (
-                memory_layer(),
-                layer_type_attr(),
-                Value::Entity(BRANCH_TYPE_ENTITY.clone()),
-            ),
-            (
-                memory_layer(),
-                layer_branch_attr(),
-                Value::Entity(self.branch.clone()),
-            ),
-        ];
+        let (of, the, is) = (
+            memory_layer(),
+            layer_branch_attr(),
+            Value::Entity(self.branch.clone()),
+        );
         let mut implied = Changes::new();
-        for (of, the, is) in rows {
-            let selector = Selector::new()
-                .the(the.clone())
-                .of(of.clone())
-                .is(is.clone());
-            if self.own.scan(&selector).is_empty() {
-                implied.associate(the, of, is, Cardinality::One);
-            }
+        let selector = Selector::new()
+            .the(the.clone())
+            .of(of.clone())
+            .is(is.clone());
+        if self.own.scan(&selector).is_empty() {
+            implied.associate(the, of, is, Cardinality::One);
         }
         implied
     }
 }
 
-/// Take the writes into [`CONTROL`] out of `changes`, as a batch bound
+/// Take the writes into [`CHANNEL`] out of `changes`, as a batch bound
 /// for no layer: what a dispatch carries as the next tick's stimulus
 /// rather than writing anywhere. The writes into every other layer stay.
 pub(crate) fn take_dispatched(changes: &mut Changes) -> Changes {
@@ -499,9 +466,9 @@ pub(crate) fn take_dispatched(changes: &mut Changes) -> Changes {
     if !changes.has_shares() {
         return dispatched;
     }
-    let control = control_layer();
+    let loopback = channel_layer();
     for (layer, share) in changes.take_shares() {
-        if layer == control {
+        if layer == loopback {
             dispatched.merge(share);
         } else {
             changes.merge(share.into_layer(layer));
@@ -510,25 +477,12 @@ pub(crate) fn take_dispatched(changes: &mut Changes) -> Changes {
     dispatched
 }
 
-/// What a layer a stack builds from the primary's schema is: its
-/// `dialog.layer/type`, a bare-scheme entity.
+/// What a declared layer a stack builds from the primary's schema is:
+/// its `dialog.layer/type`, a bare-scheme entity. A durable layer is the
+/// only one declared: a session layer and a channel are what their name
+/// says, and need no declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LayerType {
-    /// `session:`, an in-memory layer: the stack mints it when it opens,
-    /// and it is gone when the stack is.
-    Session,
-    /// `channel:`, a channel ([`Channel`]): a layer
-    /// whose rows live one tick, with two ends. What the outside end
-    /// sends is read by the next dispatch's first tick as rows of the
-    /// channel; what a dispatch writes into it lands on the outside end
-    /// as one tick of its log once the dispatch has published, read with
-    /// [`Stack::arrivals`](crate::Stack::arrivals). Named by any entity
-    /// but one under [`MEMORY`] or [`SESSION`]: a channel named so fails
-    /// the open with [`CommitError::InvalidPlacement`]. Bare
-    /// [`CONTROL`], the loopback, is every stack's, and declaring it
-    /// builds nothing; [`Stack::channel`](crate::Stack::channel) creates
-    /// one at run time.
-    Channel,
     /// `branch:`, a durable layer, `memory:<name>`: a tree the primary
     /// points at. It has no head and no branch of its own: the layer is
     /// at the tree the primary's `dialog.branch/revision` and
@@ -546,11 +500,9 @@ pub enum LayerType {
 
 impl LayerType {
     /// The bare-scheme entity a `dialog.layer/type` fact carries for
-    /// this type: `session:`, `channel:` or `branch:`.
+    /// this type: `branch:`.
     pub fn entity(&self) -> Entity {
         match self {
-            LayerType::Session => session_layer(),
-            LayerType::Channel => CHANNEL_TYPE_ENTITY.clone(),
             LayerType::Branch => BRANCH_TYPE_ENTITY.clone(),
         }
     }
@@ -560,33 +512,33 @@ impl LayerType {
     }
 }
 
-/// Read a `dialog.layer/type` value as a layer type, or fail the open.
-fn scheme(layer: &Entity, value: &Value) -> Result<LayerType, CommitError> {
-    let scheme = match value {
-        Value::Entity(kind) if *kind == *SESSION_LAYER => Some(LayerType::Session),
-        Value::Entity(kind) if *kind == *CHANNEL_TYPE_ENTITY => Some(LayerType::Channel),
-        Value::Entity(kind) if *kind == *BRANCH_TYPE_ENTITY => Some(LayerType::Branch),
-        _ => None,
-    };
-    scheme.ok_or_else(|| CommitError::InvalidPlacement {
-        attribute: format!("dialog.layer/type of {layer}"),
-        value: format!("{value:?}"),
-    })
+/// Read a `dialog.layer/type` value as a layer type: `None` for the
+/// `session:` and `channel:` an earlier release declared those layers
+/// with, which declare nothing now, and any other value fails the open.
+fn scheme(layer: &Entity, value: &Value) -> Result<Option<LayerType>, CommitError> {
+    match value {
+        Value::Entity(kind) if *kind == *BRANCH_TYPE_ENTITY => Ok(Some(LayerType::Branch)),
+        Value::Entity(kind) if *kind == *SESSION_LAYER || *kind == *CHANNEL_LAYER => Ok(None),
+        _ => Err(CommitError::InvalidPlacement {
+            attribute: format!("dialog.layer/type of {layer}"),
+            value: format!("{value:?}"),
+        }),
+    }
 }
 
-/// [`Statement`] declaring a layer beside the primary: `layer` is the
-/// entity a descriptor's `in:` names, and `kind` what it is. A stack
-/// opened on the primary builds the layer from this. Asserting it
-/// writes the layer's `dialog.layer/type`, under `last`.
+/// [`Statement`] declaring a durable layer beside the primary: `layer`
+/// is the entity a descriptor's `in:` names, `memory:<name>`, and `kind`
+/// what it is. A stack opened on the primary builds the layer from this.
+/// Asserting it writes the layer's `dialog.layer/type`, under `last`.
 ///
 /// ```no_run
 /// # use dialog_repository::{Branch, LayerDeclaration, LayerType};
 /// # fn main() -> anyhow::Result<()> {
 /// # let branch: Branch = todo!();
-/// let state: dialog_corpus::Entity = "session:state".parse()?;
+/// let notes: dialog_corpus::Entity = "memory:notes".parse()?;
 /// let tx = branch
 ///     .transaction()
-///     .assert(LayerDeclaration::new(state, LayerType::Session));
+///     .assert(LayerDeclaration::new(notes, LayerType::Branch));
 /// # let _ = tx;
 /// # Ok(())
 /// # }
@@ -625,10 +577,10 @@ impl Statement for LayerDeclaration {
 /// stands: its pointer facts, the `dialog.branch/revision` of the
 /// layer's entity, naming the revision entity, and beside it its
 /// `dialog.branch/tree`, the revision's tree in base58, both under
-/// `last`, bound for no layer, so they land in the primary and never
-/// follow a selection. A dispatch that moves a durable layer writes
-/// them; so does [`Stack::sync`](crate::Stack::sync) when it merges what
-/// a pull brought.
+/// `last`, bound for no layer, so they land in the primary. A dispatch
+/// that moves a durable layer writes them; so does
+/// [`Stack::sync`](crate::Stack::sync) when it merges what a pull
+/// brought.
 pub(crate) struct Pointer<'a> {
     /// The layer's entity.
     pub(crate) layer: &'a Entity,
@@ -682,106 +634,52 @@ pub(crate) fn durable_name(layer: &Entity) -> Result<(), CommitError> {
     Ok(())
 }
 
-/// Check that `layer`, a channel, is not named under [`MEMORY`] or
-/// [`SESSION`], which name the other types of layer: a channel named so
-/// is refused with [`CommitError::InvalidPlacement`].
-pub(crate) fn channel_name(layer: &Entity) -> Result<(), CommitError> {
-    let text = layer.to_string();
-    if text.starts_with(MEMORY) || text.starts_with(SESSION) {
-        return Err(CommitError::InvalidPlacement {
-            attribute: format!("dialog.layer/type of {layer}"),
-            value: "channel: names a layer outside memory: and session:".into(),
-        });
-    }
-    Ok(())
-}
-
-/// The declarations among `types`, the `dialog.layer/type` facts one
-/// place holds, by layer.
-fn declarations(
-    types: impl IntoIterator<Item = Fact>,
-) -> Result<HashMap<Entity, LayerType>, CommitError> {
-    let mut declared = HashMap::new();
+/// The durable layers among `types`, the `dialog.layer/type` facts one
+/// place holds.
+fn declarations(types: impl IntoIterator<Item = Fact>) -> Result<Vec<Entity>, CommitError> {
+    let mut declared = Vec::new();
     for fact in types {
-        let kind = scheme(&fact.of, &fact.is)?;
-        declared.insert(fact.of, kind);
+        if scheme(&fact.of, &fact.is)?.is_some() {
+            declared.push(fact.of);
+        }
     }
     Ok(declared)
 }
 
-/// The layers declared for a stack: the primary's committed
-/// declarations, with the ones its session store and the stack hold
-/// laid over, in that order.
+/// The durable layers declared for a stack: the primary's committed
+/// declarations, with the ones its session store holds laid over.
 #[derive(Debug, Default)]
 pub(crate) struct Layers {
-    committed: HashMap<Entity, LayerType>,
-    declared: HashMap<Entity, LayerType>,
-    retracted: HashMap<Entity, LayerType>,
+    committed: Vec<Entity>,
+    declared: Vec<Entity>,
 }
 
 impl Layers {
-    /// Resolve the layers declared over `primary`, pinned: its committed
-    /// declarations, then those its session store holds, then `held`
-    /// (what the stack declares), a later one for the same layer
-    /// outranking an earlier.
-    pub(crate) async fn resolve(
-        primary: &Source,
-        held: &Changes,
-        env: &Erased,
-    ) -> Result<Self, CommitError> {
+    /// Resolve the durable layers declared over `primary`, pinned: its
+    /// committed declarations, then those its session store holds.
+    pub(crate) async fn resolve(primary: &Source, env: &Erased) -> Result<Self, CommitError> {
         let mut layers = Layers::default();
         if primary.revision().is_some() {
             let types = committed(primary, Selector::new().the(layer_type_attr()), env).await?;
             layers.committed = declarations(types)?;
         }
         // A declaration held in the primary's session store is this
-        // process's own: it never reaches the tree or a peer, outranks
-        // the committed one, and yields to what the stack holds.
+        // process's own: it never reaches the tree or a peer.
         let overlay = primary.overlay();
         layers.declared = declarations(overlay.scan(&Selector::new().the(layer_type_attr())))?;
-        layers.lay(held)?;
         Ok(layers)
     }
 
-    /// Lay the declarations of `changes` over what is resolved so far: a
-    /// later one for the same layer outranks an earlier, and a retraction
-    /// of what was declared undeclares it.
-    fn lay(&mut self, changes: &Changes) -> Result<(), CommitError> {
-        let type_attr = layer_type_attr();
-        for (entity, the, change) in changes.iter() {
-            if *the != type_attr {
-                continue;
-            }
-            let (Change::Assert(value, _) | Change::Retract(value)) = change;
-            let kind = scheme(entity, value)?;
-            match change {
-                Change::Retract(_) => {
-                    if self.declared.get(entity) == Some(&kind) {
-                        self.declared.remove(entity);
-                    }
-                    self.retracted.insert(entity.clone(), kind);
-                }
-                _ => {
-                    self.declared.insert(entity.clone(), kind);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Every layer declared, with what it is, by name.
-    pub(crate) fn layers(&self) -> Vec<(Entity, LayerType)> {
-        let mut layers: HashMap<Entity, LayerType> = self
+    /// Every durable layer declared, by name, sorted.
+    pub(crate) fn layers(&self) -> Vec<Entity> {
+        let mut layers: Vec<Entity> = self
             .committed
             .iter()
-            .filter(|(layer, kind)| self.retracted.get(*layer) != Some(kind))
-            .map(|(layer, kind)| (layer.clone(), *kind))
+            .chain(&self.declared)
+            .cloned()
             .collect();
-        for (layer, kind) in &self.declared {
-            layers.insert(layer.clone(), *kind);
-        }
-        let mut layers: Vec<(Entity, LayerType)> = layers.into_iter().collect();
-        layers.sort_by_key(|a| a.0.to_string());
+        layers.sort_by_key(ToString::to_string);
+        layers.dedup();
         layers
     }
 }
@@ -836,29 +734,55 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+    use dialog_corpus::Change;
 
     /// The bare names parse as entities and render unchanged.
     #[dialog_common::test]
     fn it_names_the_layers_every_stack_has() {
         assert_eq!(memory_layer().to_string(), MEMORY);
         assert_eq!(session_layer().to_string(), SESSION);
-        assert_eq!(control_layer().to_string(), CONTROL);
+        assert_eq!(channel_layer().to_string(), CHANNEL);
     }
 
-    /// A layer type names itself as the bare-scheme entity its
+    /// A layer's name says what it is by its scheme, bare or named; any
+    /// other scheme, `control:` among them, names no layer.
+    #[dialog_common::test]
+    fn it_reads_what_a_layer_is_from_its_name() -> anyhow::Result<()> {
+        for (name, scheme) in [
+            ("memory:", Scheme::Memory),
+            ("memory:notes", Scheme::Memory),
+            ("session:", Scheme::Session),
+            ("session:state", Scheme::Session),
+            ("channel:", Scheme::Channel),
+            ("channel:mail", Scheme::Channel),
+        ] {
+            let layer: Entity = name.parse()?;
+            assert_eq!(Scheme::of(&layer), Some(scheme), "{name}");
+            assert!(is_layer(&layer), "{name}");
+        }
+        for name in ["control:", "mail:box", "did:key:z6Mk", "sessions:x"] {
+            let layer: Entity = name.parse()?;
+            assert_eq!(Scheme::of(&layer), None, "{name}");
+            assert!(!is_layer(&layer), "{name}");
+        }
+        Ok(())
+    }
+
+    /// The durable layer type names itself as the bare-scheme entity its
     /// `dialog.layer/type` fact carries, and that entity names it back;
-    /// any other value, the text a `dialog.layer/store` fact carried
-    /// among them, is refused with `InvalidPlacement`.
+    /// the `session:` and `channel:` an earlier release declared with
+    /// declare nothing; any other value, the text a `dialog.layer/store`
+    /// fact carried among them, is refused with `InvalidPlacement`.
     #[dialog_common::test]
     fn it_reads_back_every_layer_type_it_names() -> anyhow::Result<()> {
         let layer: Entity = "memory:notes".parse()?;
-        for (kind, named) in [
-            (LayerType::Session, "session:"),
-            (LayerType::Channel, "channel:"),
-            (LayerType::Branch, "branch:"),
-        ] {
-            assert_eq!(kind.entity().to_string(), named);
-            assert_eq!(scheme(&layer, &kind.value())?, kind);
+        assert_eq!(LayerType::Branch.entity().to_string(), "branch:");
+        assert_eq!(
+            scheme(&layer, &LayerType::Branch.value())?,
+            Some(LayerType::Branch)
+        );
+        for legacy in ["session:", "channel:"] {
+            assert_eq!(scheme(&layer, &Value::Entity(legacy.parse()?))?, None);
         }
         for refused in [
             Value::String("memory".into()),
@@ -877,53 +801,40 @@ mod tests {
     }
 
     /// A declaration writes the layer's type and nothing else, under
-    /// `last`, a durable layer's as any other's; laid over nothing it
-    /// resolves to the type it declared, and its retraction undeclares
-    /// it.
+    /// `last`; read back it declares the durable layer, and a fact an
+    /// earlier release declared a session layer with declares nothing.
     #[dialog_common::test]
     fn it_resolves_what_a_declaration_writes() -> anyhow::Result<()> {
         let notes: Entity = "memory:notes".parse()?;
         let state: Entity = "session:state".parse()?;
         let mut changes = Changes::new();
         LayerDeclaration::new(notes.clone(), LayerType::Branch).assert(&mut changes);
-        LayerDeclaration::new(state.clone(), LayerType::Session).assert(&mut changes);
-        let facts: Vec<(Entity, Relation, Value)> = changes
+        let facts: Vec<Fact> = changes
             .iter()
             .filter_map(|(of, the, change)| match change {
-                Change::Assert(is, cardinality) if *cardinality == Cardinality::One => {
-                    Some((of.clone(), the.clone(), is.clone()))
-                }
+                Change::Assert(is, cardinality) if *cardinality == Cardinality::One => Some(Fact {
+                    the: the.clone(),
+                    of: of.clone(),
+                    is: is.clone(),
+                    cause: None,
+                }),
                 _ => None,
             })
             .collect();
-        assert_eq!(facts.len(), 2, "{facts:?}");
-        for fact in [
-            (
-                notes.clone(),
-                layer_type_attr(),
-                Value::Entity("branch:".parse()?),
-            ),
-            (
-                state.clone(),
-                layer_type_attr(),
-                Value::Entity("session:".parse()?),
-            ),
-        ] {
-            assert!(facts.contains(&fact), "{fact:?} among {facts:?}");
-        }
-        let mut layers = Layers::default();
-        layers.lay(&changes)?;
+        assert_eq!(facts.len(), 1, "{facts:?}");
+        assert_eq!(facts[0].the, layer_type_attr());
+        assert_eq!(facts[0].of, notes);
+        assert_eq!(facts[0].is, Value::Entity("branch:".parse()?));
+        let legacy = Fact {
+            the: layer_type_attr(),
+            of: state,
+            is: Value::Entity("session:".parse()?),
+            cause: None,
+        };
         assert_eq!(
-            layers.layers(),
-            vec![
-                (notes.clone(), LayerType::Branch),
-                (state.clone(), LayerType::Session),
-            ]
+            declarations(facts.into_iter().chain([legacy]))?,
+            vec![notes]
         );
-        let mut retraction = Changes::new();
-        LayerDeclaration::new(state, LayerType::Session).retract(&mut retraction);
-        layers.lay(&retraction)?;
-        assert_eq!(layers.layers(), vec![(notes, LayerType::Branch)]);
         Ok(())
     }
 
@@ -933,7 +844,7 @@ mod tests {
     #[dialog_common::test]
     fn it_names_a_durable_layer_under_memory() -> anyhow::Result<()> {
         durable_name(&"memory:notes".parse()?)?;
-        for refused in ["session:notes", "memory:", "control:notes"] {
+        for refused in ["session:notes", "memory:", "channel:notes"] {
             let refused: Entity = refused.parse()?;
             assert!(
                 matches!(
@@ -946,13 +857,15 @@ mod tests {
         Ok(())
     }
 
-    /// Taking the writes into `control:` out of a batch leaves the
-    /// writes into the primary and into every other layer in it.
+    /// Taking the writes into `channel:` out of a batch leaves the
+    /// writes into the primary and into every other layer in it, a named
+    /// channel's among them.
     #[dialog_common::test]
-    fn it_takes_the_writes_into_control_out_of_a_batch() -> anyhow::Result<()> {
+    fn it_takes_the_writes_into_the_loopback_out_of_a_batch() -> anyhow::Result<()> {
         let the: Relation = "cmd.ping/target".parse()?;
         let of: Entity = "cmd:1".parse()?;
         let state: Entity = "session:state".parse()?;
+        let mail: Entity = "channel:mail".parse()?;
         let mut changes = Changes::new();
         changes.associate(
             the.clone(),
@@ -961,7 +874,7 @@ mod tests {
             Cardinality::Many,
         );
         changes.associate_in(
-            control_layer(),
+            channel_layer(),
             the.clone(),
             of.clone(),
             Value::Boolean(false),
@@ -974,12 +887,27 @@ mod tests {
             Value::UnsignedInt(1u32.into()),
             Cardinality::Many,
         );
+        changes.associate_in(
+            mail.clone(),
+            the.clone(),
+            of.clone(),
+            Value::UnsignedInt(2u32.into()),
+            Cardinality::Many,
+        );
         let dispatched = take_dispatched(&mut changes);
         assert_eq!(dispatched.iter().count(), 1);
         assert!(!dispatched.has_shares());
         assert_eq!(changes.iter().count(), 1, "the primary's write stays");
-        let layers: Vec<&Entity> = changes.iter_in().map(|(layer, ..)| layer).collect();
-        assert_eq!(layers, vec![&state], "the other layer's write stays");
+        let mut layers: Vec<String> = changes
+            .iter_in()
+            .map(|(layer, ..)| layer.to_string())
+            .collect();
+        layers.sort();
+        assert_eq!(
+            layers,
+            vec![mail.to_string(), state.to_string()],
+            "the other layers' writes stay"
+        );
         Ok(())
     }
 }

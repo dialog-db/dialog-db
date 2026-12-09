@@ -18,10 +18,10 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use crate::Branch;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, LayerDeclaration, LayerType};
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Selector, Update, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -981,9 +981,7 @@ async fn rename_in_a_layer<S: PeerSpace>(
         retract_layered_title,
         assert_layered_title,
     )?;
-    let mut transaction = branch
-        .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session));
+    let mut transaction = branch.transaction();
     for rule in pair.rules() {
         transaction = transaction.assert(rule);
     }

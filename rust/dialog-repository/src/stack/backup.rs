@@ -2,8 +2,8 @@
 //! opened afresh, in this process or another.
 //!
 //! A stack's [`SESSION`](crate::SESSION) layer and the session layers
-//! its schema declares ([`LayerType::Session`])
-//! live in memory and are gone with the process. [`Stack::backup`] takes
+//! it created, `session:<name>`, live in memory and are gone with the
+//! process. [`Stack::backup`] takes
 //! them as a [`Backup`], which serializes; [`OpenStack::restore`] opens a
 //! stack on the same branch holding them again:
 //!
@@ -20,8 +20,8 @@
 //!
 //! What a backup holds and what it leaves out:
 //!
-//! - every row of `session:` and of each declared session layer,
-//!   tombstones among them ([`Ephemeral::export`]), with the revision
+//! - every row of `session:` and of each session layer the stack
+//!   created, tombstones among them ([`Ephemeral::export`]), with the revision
 //!   the layer stood at as its `dialog.layer/revision` row renders it;
 //! - the primary's branch entity, and the revision the stack last
 //!   recorded the primary at, as its `dialog.branch/revision` row names
@@ -32,14 +32,15 @@
 //!   overlay ([`Branch::overlay`](crate::Branch::overlay)), which is the
 //!   embedder's and which the stack never writes.
 //!
-//! Restoring replays each layer's rows into the new stack's layer of
-//! the same name, then recomputes the rows that describe the process
-//! that took the backup rather than the session: a channel created at
-//! run time ([`Stack::channel`]) and a provider's discovery row
+//! Restoring creates each backed-up session layer on the new stack, by
+//! its name, and replays its rows into it, then recomputes the rows that
+//! describe the process that took the backup rather than the session:
+//! the revision row of a channel other than the loopback
+//! ([`Stack::channel`]) and a provider's discovery row
 //! ([`Stack::provide`]) are not restored, and are written again when
-//! the embedder creates the channel and registers the provider again. A
-//! layer the backup names that the schema no longer declares is dropped
-//! with its rows, and the restore goes on. The revision rows are diffed
+//! a dispatch writes into the channel and the embedder registers the
+//! provider again. A backed-up layer whose name is no session layer is
+//! dropped with its rows, and the restore goes on. The revision rows are diffed
 //! as at any open: a layer that stood where its row said when the backup
 //! was taken is recorded where its replayed rows leave it, and one that
 //! had moved unrecorded, like the primary when it moved while the backup
@@ -56,8 +57,9 @@ use dialog_corpus::{Change, Changes, Entity, Update as _, Value};
 use serde::{Deserialize, Serialize};
 
 use super::{OpenStack, Stack};
-use crate::placement::{LayerType, control_layer, layer_type_attr, revision_attr, session_layer};
-use crate::{CommitError, Ephemeral, provided_attr};
+use crate::placement::{is_channel, is_session, revision_attr, session_layer};
+use crate::stack::registry::Registry;
+use crate::{CommitError, Ephemeral, channel_layer, provided_attr};
 
 /// A stack's session layers, as [`Stack::backup`] takes them: restore
 /// it with [`OpenStack::restore`]. Serializes with any serde format.
@@ -78,8 +80,8 @@ pub struct LayerBackup {
 }
 
 impl LayerBackup {
-    /// The layer's name: [`session_layer`] or a
-    /// declared `session:<name>`.
+    /// The layer's name: [`session_layer`] or a `session:<name>` the
+    /// stack created.
     pub fn layer(&self) -> &Entity {
         &self.layer
     }
@@ -136,7 +138,7 @@ impl Backup {
     }
 
     /// The session layers backed up: `session:` first, then those the
-    /// schema declared, in its order.
+    /// stack created, in the order it did.
     pub fn layers(&self) -> &[LayerBackup] {
         &self.layers
     }
@@ -153,35 +155,29 @@ impl Backup {
         })
     }
 
-    /// Replay the backed-up rows into `own`, the new stack's
-    /// `session:`, and each of `memories`, its declared session layers,
-    /// by name; a backed-up layer none of them is named for is dropped,
-    /// and so are its rows in `session:`. Of `session:`'s rows, those
-    /// describing the process that took the backup are left out: the
-    /// discovery rows of its providers, and every row of a channel it
-    /// created. Returns the layers that had moved since `session:` last
-    /// recorded them when the backup was taken: their rows are left as
-    /// the backup holds them, to be the first dispatch's stimulus.
-    pub(crate) fn replay(
-        &self,
-        own: &Ephemeral,
-        memories: &[(Entity, Ephemeral)],
-    ) -> Result<HashSet<Entity>, CommitError> {
+    /// Replay the backed-up rows into the new stack's layers,
+    /// `registry`: `session:`'s into its own, and each other session
+    /// layer's into the layer of its name, created now; a backed-up layer
+    /// whose name is no session layer is dropped, and so are its rows in
+    /// `session:`. Of `session:`'s rows, those describing the process
+    /// that took the backup are left out: the discovery rows of its
+    /// providers, and every row of a channel other than the loopback.
+    /// Returns the layers that had moved since `session:` last recorded
+    /// them when the backup was taken: their rows are left as the backup
+    /// holds them, to be the first dispatch's stimulus.
+    pub(crate) fn replay(&self, registry: &Registry) -> Result<HashSet<Entity>, CommitError> {
         let session = session_layer();
         let own_backup = self.layers.iter().find(|layer| layer.layer == session);
-        let target = |layer: &Entity| -> Option<&Ephemeral> {
+        let target = |layer: &Entity| -> Option<Ephemeral> {
             if *layer == session {
-                return Some(own);
+                return Some(registry.own().clone());
             }
-            memories
-                .iter()
-                .find(|(held, _)| held == layer)
-                .map(|(_, memory)| memory)
+            is_session(layer).then(|| registry.bind_session(layer))
         };
         let dropped: HashSet<Entity> = self
             .layers
             .iter()
-            .filter(|layer| target(&layer.layer).is_none())
+            .filter(|layer| !is_session(&layer.layer))
             .map(|layer| layer.layer.clone())
             .collect();
         let mut stale = HashSet::new();
@@ -205,25 +201,15 @@ impl Backup {
 
 /// The rows of a backed-up `session:` a restore replays: all but the
 /// discovery rows of the providers registered on the stack that took
-/// the backup, every row of a channel it created at run time (one whose
-/// `dialog.layer/type channel:` row it held, the loopback aside), and
-/// every row of a layer in `dropped`.
+/// the backup, every row of a channel it held other than the loopback,
+/// and every row of a layer in `dropped`.
 fn own_rows(rows: &Changes, dropped: &HashSet<Entity>) -> Changes {
-    let channel = Value::Entity(LayerType::Channel.entity());
-    let control = control_layer();
-    let created: HashSet<&Entity> = rows
-        .iter()
-        .filter(|(of, the, change)| {
-            **of != control
-                && **the == layer_type_attr()
-                && matches!(change, Change::Assert(is, _) if *is == channel)
-        })
-        .map(|(of, _, _)| of)
-        .collect();
+    let loopback = channel_layer();
+    let created = |of: &Entity| *of != loopback && is_channel(of);
     let provided = provided_attr();
     let mut kept = Changes::new();
     for (of, the, change) in rows.iter() {
-        if created.contains(of) || dropped.contains(of) || *the == provided {
+        if created(of) || dropped.contains(of) || *the == provided {
             continue;
         }
         match change {
@@ -238,8 +224,8 @@ fn own_rows(rows: &Changes, dropped: &HashSet<Entity>) -> Changes {
 
 impl Stack {
     /// Back up the stack's session layers: every row of
-    /// [`SESSION`](crate::SESSION) and of each session layer the schema
-    /// declares, with the revision each stood at, and where the stack
+    /// [`SESSION`](crate::SESSION) and of each session layer the stack
+    /// created, with the revision each stood at, and where the stack
     /// last recorded the primary. Channels, durable layers and the
     /// primary's session overlay are not backed up (see the
     /// [module docs](self)). Restore it with [`OpenStack::restore`].
@@ -250,7 +236,7 @@ impl Stack {
             own,
             own.settled().as_bytes(),
         )];
-        for (layer, memory) in &self.inner.layers {
+        for (layer, memory) in self.sessions() {
             layers.push(LayerBackup::of(
                 layer.clone(),
                 memory,
@@ -267,10 +253,8 @@ impl Stack {
 
 impl OpenStack {
     /// Open the stack holding what `backup` holds (see the
-    /// [module docs](self)): each backed-up session layer the schema
-    /// still declares, and `session:`, start with the rows it held; a
-    /// layer the schema no longer declares is dropped and the rest are
-    /// restored. A backup taken of a stack on another branch fails the
+    /// [module docs](self)): `session:` and each backed-up session layer,
+    /// created by its name, start with the rows it held. A backup taken of a stack on another branch fails the
     /// open with [`CommitError::ForeignBackup`] before any layer is read
     /// or built.
     pub fn restore(mut self, backup: Backup) -> Self {
@@ -279,7 +263,7 @@ impl OpenStack {
     }
 }
 
-// `session:` and the declared session layers live in memory, so nothing
+// `session:` and the session layers live in memory, so nothing
 // here is storage-shaped: the tests run on the volatile provider alone,
 // and no filesystem run applies.
 #[cfg(test)]
@@ -289,7 +273,7 @@ mod tests {
 
     use super::*;
     use crate::helpers::test_repo;
-    use crate::{Branch, LayerDeclaration, Revision, memory_layer};
+    use crate::{Branch, Revision, memory_layer};
     use anyhow::Result;
     use dialog_corpus::{Selector, Statement};
     use dialog_peer::Peer;
@@ -332,19 +316,6 @@ mod tests {
 
     fn entity_text(revision: &Revision) -> String {
         format!("{:?}", Value::Entity(revision.entity()))
-    }
-
-    /// Declare the session layer `session:state` on `branch`.
-    async fn declare(branch: &Branch, env: &Operator, layer: &Entity) -> Result<()> {
-        branch
-            .transaction()
-            .assert(LayerDeclaration::new(layer.clone(), LayerType::Session))
-            .commit()
-            .publish()
-            .perform(env)
-            .await?;
-        branch.refresh(env).await?;
-        Ok(())
     }
 
     /// A commit of a title through `branch`, moving its head.
@@ -402,7 +373,6 @@ mod tests {
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         let state: Entity = "session:state".parse()?;
-        declare(&branch, &operator, &state).await?;
         let stack = branch.stack().perform(&operator).await?;
         stack
             .assert(flag("doc:1", &state)?)
@@ -417,7 +387,7 @@ mod tests {
                 .map(|layer| layer.layer().clone())
                 .collect::<Vec<_>>(),
             vec![session_layer(), state.clone()],
-            "session: first, then the declared layers"
+            "session: first, then the session layers a write created"
         );
         assert_eq!(
             Some(backup.branch()),
@@ -438,24 +408,22 @@ mod tests {
     /// Tonk's `export_overlays` / `import_overlays` is `backup` /
     /// `restore` across two stacks on two `Branch` handles of one
     /// repository: the restored stack reads every backed-up row of
-    /// `session:` and of the declared session layer, and the selection,
-    /// through its layers and through a query. What described the
-    /// process that took the backup is not restored: its providers'
-    /// discovery rows and the channel it created.
+    /// `session:` and of the session layer a write created, through its
+    /// layers and through a query. What described the process that took
+    /// the backup is not restored: its providers' discovery rows and the
+    /// channel it created.
     #[dialog_common::test]
     async fn it_restores_every_session_row_on_a_fresh_stack() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         let state: Entity = "session:state".parse()?;
-        declare(&branch, &operator, &state).await?;
         let stack = branch.stack().perform(&operator).await?;
         stack
             .assert(flag("doc:1", &state)?)
             .assert(flag("doc:2", &session_layer())?)
             .perform(&operator)
             .await?;
-        stack.select(Some(state.clone())).perform(&operator).await?;
         let concept = dialog_query::ConceptDescriptor::try_from([(
             "node",
             dialog_query::AttributeDescriptor::new(
@@ -468,7 +436,7 @@ mod tests {
         stack.provide(crate::Provider::new(&concept, |_| async {
             Ok(Changes::new())
         }))?;
-        let mailbox: Entity = "mail:box".parse()?;
+        let mailbox: Entity = "channel:box".parse()?;
         stack.channel(&mailbox)?;
         let bytes = serde_json::to_vec(&stack.backup())?;
 
@@ -491,9 +459,8 @@ mod tests {
                 &"doc:1".parse()?
             )?,
             vec!["Boolean(true)".to_string()],
-            "the declared layer's row"
+            "the session layer's row"
         );
-        assert_eq!(restored.selected(), Some(state.clone()), "the selection");
         let query = restored.query();
         let read = query
             .select(dialog_query::AttributeQuery::from(
@@ -516,13 +483,16 @@ mod tests {
             "no provider is registered on the restored stack"
         );
         assert!(
-            held(own, "dialog.layer/type", &mailbox)?.is_empty(),
+            restored.layer(&mailbox).is_none(),
             "nor the channel the other created"
         );
-        assert_eq!(
-            restored.layers(),
-            handle.stack().perform(&operator).await?.layers()
+        assert!(
+            held(own, "dialog.layer/revision", &mailbox)?.is_empty(),
+            "nor its revision row"
         );
+        let mut expected = handle.stack().perform(&operator).await?.layers();
+        expected.push(state.clone());
+        assert_eq!(restored.layers(), expected);
         assert!(
             handle.overlay().is_empty(),
             "nothing restored into the overlay"
@@ -534,7 +504,7 @@ mod tests {
     /// stack's first dispatch's stimulus, once: the primary, committed
     /// through another handle between the backup and the restore, fires
     /// a rule premised on its `dialog.branch/revision` at the first
-    /// dispatch and not at the second. The declared layer, which stood
+    /// dispatch and not at the second. The session layer, which stood
     /// where its row said, is recorded again at open where its replayed
     /// rows left it, so it is no stimulus.
     #[dialog_common::test]
@@ -543,8 +513,11 @@ mod tests {
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         let state: Entity = "session:state".parse()?;
-        declare(&branch, &operator, &state).await?;
         let stack = branch.stack().perform(&operator).await?;
+        stack
+            .assert(flag("doc:1", &state)?)
+            .perform(&operator)
+            .await?;
         stack.assert(watch_primary()?).perform(&operator).await?;
         let primary = stack
             .branch_of(&memory_layer())
@@ -568,7 +541,7 @@ mod tests {
         assert_eq!(
             held(&own, "dialog.layer/revision", &state)?,
             vec![chain],
-            "the declared layer is recorded where its replayed rows left it"
+            "the session layer is recorded where its replayed rows left it"
         );
         let seen = || held(&memory, "seen/branch-revision", &primary);
         assert_ne!(
@@ -624,18 +597,17 @@ mod tests {
         Ok(())
     }
 
-    /// A backup naming a session layer the schema no longer declares
-    /// restores the rest: `session:` and the layers that exist hold their
-    /// rows, the undeclared layer is not built, and its revision row in
-    /// `session:` is dropped with it.
+    /// A backup restores every session layer it names, by name, with no
+    /// declaration in the schema; a backed-up layer whose name is no
+    /// session layer (here `control:tab`, an earlier build's scheme) is
+    /// dropped with its revision row in `session:`, and the rest is
+    /// restored.
     #[dialog_common::test]
-    async fn it_restores_the_rest_of_a_backup_naming_an_undeclared_layer() -> Result<()> {
+    async fn it_restores_the_rest_of_a_backup_naming_no_session_layer() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
         let repo = test_repo(&operator, &peer).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         let (state, tab): (Entity, Entity) = ("session:state".parse()?, "session:tab".parse()?);
-        declare(&branch, &operator, &state).await?;
-        declare(&branch, &operator, &tab).await?;
         let stack = branch.stack().perform(&operator).await?;
         stack
             .assert(flag("doc:1", &state)?)
@@ -646,20 +618,34 @@ mod tests {
         let backup = stack.backup();
         assert_eq!(backup.layers().len(), 3);
 
-        branch
-            .transaction()
-            .retract(LayerDeclaration::new(tab.clone(), LayerType::Session))
-            .commit()
-            .publish()
+        let handle = repo.branch("main").open().perform(&operator).await?;
+        let restored = handle
+            .stack()
+            .restore(backup.clone())
             .perform(&operator)
             .await?;
+        assert_eq!(
+            held(layer_of(&restored, &tab), "ui/selected", &"doc:2".parse()?)?,
+            vec!["Boolean(true)".to_string()],
+            "a session layer no schema declares is restored by its name"
+        );
+
+        let foreign: Entity = "control:tab".parse()?;
+        let renamed = serde_json::to_string(&backup)?.replace("session:tab", "control:tab");
+        let backup: Backup = serde_json::from_str(&renamed)?;
+        assert!(
+            backup
+                .layers()
+                .iter()
+                .any(|layer| *layer.layer() == foreign)
+        );
         let handle = repo.branch("main").open().perform(&operator).await?;
         let restored = handle.stack().restore(backup).perform(&operator).await?;
         assert!(
-            restored.layer(&tab).is_none(),
-            "the undeclared layer is not built"
+            restored.layer(&foreign).is_none(),
+            "the layer of no session name is not built"
         );
-        assert!(!restored.layers().contains(&tab));
+        assert!(!restored.layers().contains(&foreign));
         let own = layer_of(&restored, &session_layer());
         assert_eq!(
             held(own, "ui/selected", &"doc:3".parse()?)?,
@@ -674,8 +660,8 @@ mod tests {
             vec!["Boolean(true)".to_string()]
         );
         assert!(
-            held(own, "dialog.layer/revision", &tab)?.is_empty(),
-            "the undeclared layer's row is dropped"
+            held(own, "dialog.layer/revision", &foreign)?.is_empty(),
+            "its row is dropped"
         );
         Ok(())
     }

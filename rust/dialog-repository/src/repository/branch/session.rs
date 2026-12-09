@@ -44,7 +44,7 @@ use tokio::sync::OnceCell;
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
-use crate::placement::{memory_layer, session_layer};
+use crate::placement::{is_channel, memory_layer, session_layer};
 use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::select::line_manifest;
@@ -148,7 +148,7 @@ pub(crate) struct Composite {
     pub(crate) names: Vec<Option<Entity>>,
     /// The channels of the stack the composite is read through, by name,
     /// the loopback among them: a rule head landing in one is stimulus
-    /// of the next round, as one landing in [`control:`](crate::CONTROL)
+    /// of the next round, as one landing in [`channel:`](crate::CHANNEL)
     /// is, and is never written into a layer.
     pub(crate) channels: Vec<Entity>,
 }
@@ -866,10 +866,20 @@ impl<'a> QueryEnv<'a> {
             .map_or(&[], |layered| &layered.channels)
     }
 
-    /// Whether `layer` is a channel of the stack read through, the
-    /// loopback, [`control:`](crate::CONTROL), always among them.
+    /// Whether `layer` is a channel: the loopback,
+    /// [`channel:`](crate::CHANNEL), or `channel:<name>`. A channel is
+    /// one by its name, whether or not the stack read through holds it
+    /// yet.
     pub(crate) fn is_channel(&self, layer: &Entity) -> bool {
-        *layer == crate::control_layer() || self.channels().contains(layer)
+        is_channel(layer)
+    }
+
+    /// The staged layers rules are read from: every one but a channel's,
+    /// whose rows live one tick and never contribute a rule.
+    fn rule_layers(&self) -> impl Iterator<Item = &Staged> {
+        self.layers
+            .iter()
+            .filter(|layer| !layer.layer().is_some_and(is_channel))
     }
 
     /// Whether a stack's own layer is read here, as a memory layer named
@@ -2407,8 +2417,7 @@ impl<'a> QueryEnv<'a> {
                 .filter_map(held)
                 .collect(),
             staged: self
-                .layers
-                .iter()
+                .rule_layers()
                 .map(Staged::rules)
                 .enumerate()
                 .filter_map(held)
@@ -2651,7 +2660,7 @@ impl<'a> QueryEnv<'a> {
             self.read_rules(&selector, manifest);
             take(source.overlay().scan(&selector));
         }
-        for layer in &self.layers {
+        for layer in self.rule_layers() {
             take(layer.scan(&selector));
         }
         take(self.overlay.scan(&selector));
@@ -2703,7 +2712,7 @@ impl<'a> QueryEnv<'a> {
             rules.extend(self.overlay_rules(memory, index, key, manifest)?);
         }
         rules.extend(self.overlay_rules(&self.overlay, index, key, manifest)?);
-        for layer in &self.layers {
+        for layer in self.rule_layers() {
             rules.extend(self.staged_rules(layer, index, key, manifest));
         }
         let mut resolved = Vec::with_capacity(rules.len());
@@ -2786,8 +2795,7 @@ impl<'a> QueryEnv<'a> {
             return Ok(true);
         }
         Ok(self
-            .layers
-            .iter()
+            .rule_layers()
             .any(|layer| !layer.scan(&selector).is_empty()))
     }
 

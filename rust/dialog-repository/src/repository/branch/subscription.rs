@@ -943,6 +943,13 @@ where
         let sequence = self.branch.overlay().revision().sequence;
         let sequences = self.memory_sequences_now();
         let durables = self.durable_heads_now();
+        // A session layer the stack created since the last poll, by the
+        // first write into it, stood empty at sequence 0 when it was
+        // pinned: the stack lists its layers in the order it created
+        // them, so the new ones are the last.
+        if self.memory_sequences.len() < sequences.len() {
+            self.memory_sequences.resize(sequences.len(), 0);
+        }
         if self.initialized && !self.relaid {
             let head_moved = current != self.revision;
             let overlay_moved = sequence != self.overlay_sequence;

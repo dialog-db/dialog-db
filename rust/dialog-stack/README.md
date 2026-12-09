@@ -1,7 +1,7 @@
 # dialog-stack
 
-A **stack** is a branch and the layers its schema declares beside it,
-read and written as one. This crate is where an embedder imports the
+A **stack** is a branch and the layers beside it, read and written as
+one. This crate is where an embedder imports the
 stack from. The code still lives in `dialog-repository`, and every name
 here is a re-export of it: `dialog_stack::Stack` and
 `dialog_repository::Stack` are the same type. When the code moves into
@@ -17,36 +17,35 @@ test of this crate.
 
 A stack reads several layers as one composite, the way an image editor
 shows every layer of a picture at once. One layer is the **primary**, the
-branch the stack was opened on, whose schema declares the others. Every
-stack also has three layers whatever its schema says: `memory:` is the
-primary itself, `session:` is the stack's own in-memory store, gone when
-the process is, and `control:` is the channel the stack invokes commands
-through. A layer is declared by its **type**, a bare-scheme entity:
-`session:` for a layer held in memory, `channel:` for a layer whose rows
-live one tick, and `branch:` for a durable layer, a tree the primary
-points at, named `memory:<name>`.
-
-Where a row lies is a dimension of the row, `in`, next to `the`, `of`
-and `is`. A write with no layer named lands in the primary, or in the
-layer the stack has selected (`Stack::select`), except a write under
-`dialog.`, which never follows the selection. A read with `in` left
-unbound reads every layer and binds each row's layer. A read with `in`
-bound reads that one layer.
-
-A stack describes itself with facts. It writes the facts of its three
-implied layers into `session:` when it opens. The declared layers are
-facts in the primary's tree:
+branch the stack was opened on. A layer's name says what it is, by its
+scheme, and nothing has to declare it:
 
 ```text
-; implied, written into session: when the stack opens
-control:        dialog.layer/type        channel:
-session:        dialog.layer/type        session:
-memory:         dialog.layer/type        branch:
-memory:         dialog.layer/branch      <the primary's branch entity>
+memory:          the primary, the branch itself
+memory:<name>    a durable layer, a tree the primary points at
+session:         the stack's own layer, in memory, gone with the process
+session:<name>   a session layer, in memory too
+channel:         the loopback, the channel commands are invoked through
+channel:<name>   a channel, whose rows live one tick
+```
 
+A session layer and a channel exist by name: the first write into one
+creates it, and before that it reads as empty, so a name never dangles.
+A name with any other scheme is no layer. A rule that names one is
+refused when it is installed (`CommitError::UnknownLayer`), and a layer
+a rule binds at run time to such a name reads nothing and takes no
+write.
+
+Where a row lies is a dimension of the row, `in`, next to `the`, `of`
+and `is`. A write with no layer named lands in the primary. A read with
+`in` left unbound reads every layer and binds each row's layer. A read
+with `in` bound reads that one layer.
+
+A durable layer is the one layer still declared, with a fact in the
+primary's tree, and the primary says where it stands:
+
+```text
 ; declared, stored in the primary's tree
-session:tab     dialog.layer/type        session:
-mail:box        dialog.layer/type        channel:
 memory:notes    dialog.layer/type        branch:
 
 ; where a durable layer stands, in the primary, keyed by the layer
@@ -57,56 +56,50 @@ memory:notes    dialog.branch/tree       "<its tree, base58>"
 ## Opening a stack
 
 `branch.stack()` builds an [`OpenStack`], and `perform(&env)` opens it.
-Opening reads the primary's schema at its head, builds every layer it
-declares (a session layer empty, a durable layer at the tree the primary
-points it at) and mints `session:`. Opening commits nothing,
-so the environment only needs what a read needs: [`OpenStackEnv`] is
-storage reads, archive and tree node loads, memory `Resolve`, `Identify`
-(the stack derives the primary's branch entity from the operator's
-profile) and the remote resolve a read may take. Invoking through the
-stack needs [`StackEnv`], which adds what a commit and its publish need.
+Opening reads the primary's schema at its head, builds every durable
+layer it declares, at the tree the primary points it at, and mints
+`session:` and `channel:`. Opening commits nothing, so the environment
+only needs what a read needs: [`OpenStackEnv`] is storage reads, archive
+and tree node loads, memory `Resolve`, `Identify` (the stack derives the
+primary's branch entity from the operator's profile) and the remote
+resolve a read may take. Invoking through the stack needs [`StackEnv`],
+which adds what a commit and its publish need.
 
-A layer is declared in the schema with [`LayerDeclaration`], committed
-to the primary like any fact, so every replica of the branch opens the
-same layers. A layer this process alone wants is declared on the stack
-with [`OpenStack::declare`]: such a declaration reaches no layer and no
-peer, and it outranks what the primary declares. Declarations are read
-from the primary's tree, then the primary's session store, then the
-stack's own, each one outranking the one before. A layer declared with
-[`Stack::declare`] after the stack opened is not built.
+A durable layer is declared with [`LayerDeclaration`], committed to the
+primary like any fact, so every replica of the branch opens the same
+durable layers. Declarations are read from the primary's tree, then the
+primary's session store, the second outranking the first.
 
-[`Stack::layers`] lists the three implied layers first, then the session
-layers and channels the schema declares, then its durable layers, then
-the channels created at run time.
+[`Stack::layers`] lists the three layers every stack has first, then the
+durable layers, then the session layers and the channels the stack
+created, each in the order it created them.
 
 ```rust,no_run
-# use dialog_corpus::Entity;
+# use dialog_corpus::{Entity, Statement as _};
 # use dialog_repository::Branch;
 # use dialog_stack::{LayerDeclaration, LayerType, StackEnv};
-# use dialog_stack::{control_layer, memory_layer, session_layer};
+# use dialog_stack::{channel_layer, memory_layer, session_layer};
 # async fn example(branch: Branch, env: impl StackEnv) -> anyhow::Result<()> {
-let tab: Entity = "session:tab".parse()?;
 let notes: Entity = "memory:notes".parse()?;
 branch
     .transaction()
-    .assert(LayerDeclaration::new(tab.clone(), LayerType::Session))
     .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
     .commit()
     .publish()
     .perform(&env)
     .await?;
 
-// A layer this process alone holds, declared on the stack.
-let scratch: Entity = "session:scratch".parse()?;
-let stack = branch
-    .stack()
-    .declare(LayerDeclaration::new(scratch.clone(), LayerType::Session))
+let stack = branch.stack().perform(&env).await?;
+// A session layer is created by the first write into it.
+let tab: Entity = "session:tab".parse()?;
+stack
+    .assert(dialog_query::the!("ui/selected").of("doc:1".parse::<Entity>()?).is(true).at(tab.clone()))
     .perform(&env)
     .await?;
 
 let layers = stack.layers();
-assert_eq!(layers[..3], [memory_layer(), session_layer(), control_layer()]);
-assert!(layers.contains(&tab) && layers.contains(&notes) && layers.contains(&scratch));
+assert_eq!(layers[..3], [memory_layer(), session_layer(), channel_layer()]);
+assert!(layers.contains(&tab) && layers.contains(&notes));
 # Ok(())
 # }
 ```
@@ -168,7 +161,7 @@ let in_tab: Vec<Claim> = stack
 ```
 
 A rule names a layer the same way, with `in` in its descriptors. This
-rule reads a command's `cmd.fetched/node` from `control:` and keeps the
+rule reads a command's `cmd.fetched/node` from `channel:` and keeps the
 fact in `session:tab`, which a channel's row would not outlive:
 
 ```rust,no_run
@@ -183,7 +176,7 @@ let keep: InductiveRule = serde_json::from_value(serde_json::json!({
     },
     "when": [{
         "assert": {
-            "with": { "node": { "the": "cmd.fetched/node", "as": "Entity", "in": "control:" } }
+            "with": { "node": { "the": "cmd.fetched/node", "as": "Entity", "in": "channel:" } }
         },
         "where": {
             "this": { "?": { "name": "fetched" } },
@@ -191,17 +184,18 @@ let keep: InductiveRule = serde_json::from_value(serde_json::json!({
         }
     }]
 }))?;
-// A rule lives under `dialog.`, so it lands in the primary.
+// A rule names no layer, so it lands in the primary.
 stack.assert(keep).perform(&env).await?;
 # Ok(())
 # }
 ```
 
 [`Stack::layer`] hands out one layer by its type, as a [`Layer`]:
-[`Layer::Ephemeral`] for `session:` and the declared session layers,
-[`Layer::Durable`] for `memory:` and the declared durable layers (its
-name and the revision it stands at), and [`Layer::Channel`] for
-`control:` and every other channel.
+[`Layer::Ephemeral`] for `session:` and the session layers the stack
+created, [`Layer::Durable`] for `memory:` and the declared durable
+layers (its name and the revision it stands at), and [`Layer::Channel`]
+for `channel:` and every other channel the stack created. A session
+layer or channel not created yet is `None`.
 
 ```rust,no_run
 # use dialog_corpus::Entity;
@@ -239,13 +233,13 @@ There are three ways to build one:
   lost compare-and-swap runs the closure again from the new head on a
   fresh [`Attempt`], and drops what the lost attempt staged. A write
   computed from a read is only ever published against the head it read.
-- [`Stack::invoke`]: a command, sent into `control:` (see the next
+- [`Stack::invoke`]: a command, sent into `channel:` (see the next
   section).
 
 Performing an invocation returns an [`InvocationReport`]: the revision
 it left the primary at (the unchanged head when nothing durable was
 written), how many ticks it ran, and the commands it landed on
-`control:`.
+`channel:`.
 
 [`Stack::transaction`] is the same commit without the re-run, for a
 caller that handles a lost head itself: its publish fails with
@@ -277,11 +271,11 @@ stack
     .perform(&env)
     .await?;
 
-// A transaction built by hand, with a command written into `control:`.
+// A transaction built by hand, with a command written into `channel:`.
 let report = stack
     .transaction()
     .assert(dialog_query::the!("doc/title").of(doc.clone()).is("Final".to_string()))
-    .assert(dialog_query::the!("doc/index").of(doc).is(true).at(dialog_stack::control_layer()))
+    .assert(dialog_query::the!("doc/index").of(doc).is(true).at(dialog_stack::channel_layer()))
     .commit()
     .publish()
     .perform(&env)
@@ -333,21 +327,21 @@ let report = stack
 
 ## Commands, providers and effects
 
-A **command** is a row of `control:` that lives for one tick: the tick
-it is the stimulus of. [`Stack::invoke`] sends one into `control:` and
+A **command** is a row of `channel:` that lives for one tick: the tick
+it is the stimulus of. [`Stack::invoke`] sends one into `channel:` and
 runs a dispatch, whose first tick reads it. A command can also be
-written `.at(control_layer())`, or be the head of a rule whose
-descriptor names `in: control:` (or whose concept carries the
+written `.at(channel_layer())`, or be the head of a rule whose
+descriptor names `in: channel:` (or whose concept carries the
 `dialog.concept/transient` marker); such a command is the stimulus of
 the tick after the one that wrote it. After its tick it is in no layer.
 A rule premised on it copies what it wants into a layer that keeps it.
 Once the dispatch has published, and only then, its commands land on the
-outside end of `control:` as one tick, and the report names them
+outside end of `channel:` as one tick, and the report names them
 ([`InvocationReport::commands`]). A dispatch re-run from a moved head
 therefore runs no effect twice.
 
 Every change in a command's life is a row of the command's entity in
-`control:` for one tick:
+`channel:` for one tick:
 
 ```text
 <cmd>  dialog.command/invoked    <tick>          ; the tick of its dispatch it is stimulus of, from 1
@@ -380,10 +374,10 @@ claims a command that satisfies any of them, runs once for it however
 many it satisfies, and its `answered` row names the first in its own
 order.
 
-The rows of the `control:` entity itself are no command: they are the
+The rows of the `channel:` entity itself are no command: they are the
 **tick**'s own facts, who asked and whatever else an embedder stamps on
-the loopback beside the commands, such as `control: tonk.session/client
-client:<id>` written `.at(control_layer())`. The report holds them apart
+the loopback beside the commands, such as `channel: tonk.session/client
+client:<id>` written `.at(channel_layer())`. The report holds them apart
 ([`InvocationReport::tick`]), no provider claims them, no effect marks
 them `unhandled`, and every command of the tick carries them
 ([`Command::tick`]).
@@ -396,7 +390,7 @@ another, then writes every answer, with each command's lifecycle row, in
 one more dispatch. The [`EffectReport`] says which commands were
 answered, which failed and why, which no provider claimed, and whether
 the answer dispatch landed commands of its own
-([`EffectReport::remaining`]). An answer placed `.at(control_layer())` is
+([`EffectReport::remaining`]). An answer placed `.at(channel_layer())` is
 such a command, and the next effect runs it. The embedder drives that
 chain and decides when to stop. A provider that fails answers with the
 [`Failure`] and does not stop the others. A command no provider claims
@@ -468,7 +462,7 @@ assert_eq!(effect.unhandled(), ["cmd:2".parse::<Entity>()?]);
 
 A provider that wants to say how far it got calls
 [`Command::progress`], an invocation that writes the command's
-`dialog.command/progress` row into `control:` for one tick.
+`dialog.command/progress` row into `channel:` for one tick.
 
 ## Channels
 
@@ -483,25 +477,24 @@ outside end as one tick of the channel's log, which an [`Arrivals`]
 reader reads from its own position, each tick once, oldest first. A
 publish that loses its compare-and-swap lands nothing.
 
-[`Stack::channel`] returns the channel of a name, creating it if the
-stack holds none, and records `<name> dialog.layer/type channel:` in
-`session:`. Any entity outside `memory:` and `session:` names a channel.
-A channel can also be declared in the schema with [`LayerType::Channel`].
+[`Stack::channel`] returns the channel of a name, `channel:<name>`,
+creating it if the stack holds none; so do [`Stack::arrivals`] and the
+first dispatch that writes into it. Creating a channel writes nothing.
 
-`control:` is the built-in channel, the loopback: [`Stack::invoke`]
+`channel:` is the built-in channel, the loopback: [`Stack::invoke`]
 sends into it, and what lands on its outside end is what providers
 answer. It is the only channel that hands back what it was sent: a row
 sent into any other channel is read inside alone.
 
 ```rust,no_run
 # use dialog_corpus::{Changes, Entity, Statement as _};
-# use dialog_stack::{Stack, StackEnv, control_layer};
+# use dialog_stack::{Stack, StackEnv, channel_layer};
 # async fn example(stack: Stack, env: impl StackEnv) -> anyhow::Result<()> {
-let mailbox: Entity = "mail:box".parse()?;
+let mailbox: Entity = "channel:mail".parse()?;
 let channel = stack.channel(&mailbox)?;
-let mut outbox = stack.arrivals_rows(&mailbox).expect("the stack holds the channel");
+let mut outbox = stack.arrivals_rows(&mailbox).expect("a channel is one by its name");
 
-// Outside to inside: the next dispatch reads the message as a row of `mail:box`.
+// Outside to inside: the next dispatch reads the message as a row of `channel:mail`.
 channel.send(
     dialog_query::the!("mail.message/subject")
         .of("message:1".parse::<Entity>()?)
@@ -525,7 +518,7 @@ for row in outbox.rows() {
 
 // The loopback reads the same way: this waits for the next dispatch
 // through the stack to land commands.
-let mut commands = stack.arrivals_rows(&control_layer()).expect("every stack has control:");
+let mut commands = stack.arrivals_rows(&channel_layer()).expect("every stack has channel:");
 let landed = commands.next_rows().await;
 # let _ = landed;
 # Ok(())
@@ -658,8 +651,8 @@ stack.sync(Download::QueriedRanges).perform(&env).await?;
 
 ## Backup and restore
 
-`session:` and the declared session layers live in memory and are gone
-with the process. [`Stack::backup`] takes them as a [`Backup`], which
+`session:` and the session layers the stack created live in memory and
+are gone with the process. [`Stack::backup`] takes them as a [`Backup`], which
 serializes with any serde format. `branch.stack().restore(backup)`
 ([`OpenStack::restore`]) opens a stack on the same branch holding them
 again, in this process or in another one. A backup taken of a stack on
@@ -668,8 +661,8 @@ layer is built.
 
 A backup holds:
 
-- every row of `session:` and of each declared session layer, tombstones
-  among them, with the revision each layer stood at;
+- every row of `session:` and of each session layer the stack created,
+  tombstones among them, with the revision each layer stood at;
 - the primary's branch entity, and the revision the stack last recorded
   the primary at.
 
@@ -679,11 +672,10 @@ It does not hold the primary's session overlay (`Branch::overlay`)
 either: the overlay belongs to the embedder, and the stack never writes
 into it.
 
-Restoring replays each layer's rows, then recomputes the rows that
-describe the process rather than the session. A channel created at run
-time and a provider's discovery row are not restored: create the channel
-and register the provider again. A layer the schema no longer declares
-is dropped with its rows. A layer that stood where its revision row said
+Restoring creates each backed-up session layer by its name and replays
+its rows, then recomputes the rows that describe the process rather than
+the session. A channel's revision row and a provider's discovery row are
+not restored: register the provider again. A layer that stood where its revision row said
 when the backup was taken is recorded where its replayed rows leave it.
 One that had moved without being recorded is the first dispatch's
 stimulus, and so is the primary when it moved while the backup was away
@@ -707,26 +699,22 @@ let stack = branch.stack().restore(backup).perform(&env).await?;
 
 | Attribute | Of | Lives in | Written by | When |
 |---|---|---|---|---|
-| `dialog.layer/type` | `memory:`, `session:`, `control:` | `session:` | the stack | when it opens |
-| `dialog.layer/type` | a declared layer | `memory:` (the primary's tree) | the embedder, with [`LayerDeclaration`] | when it commits the declaration |
-| `dialog.layer/type` | a channel created at run time | `session:` | [`Stack::channel`] | when it creates the channel |
+| `dialog.layer/type` | a durable layer, `memory:<name>` | `memory:` (the primary's tree) | the embedder, with [`LayerDeclaration`] | when it commits the declaration |
 | `dialog.layer/branch` | `memory:` | `session:` | the stack | when it opens; names the primary's branch entity |
-| `dialog.layer/revision` | `session:`, `control:`, each declared session layer and channel | `session:` | the stack | when it opens, then after a dispatch or a sync after which the layer stands somewhere else |
+| `dialog.layer/revision` | `session:`, `channel:`, each session layer and channel the stack created | `session:` | the stack | when it opens, then after a dispatch or a sync after which the layer stands somewhere else |
 | `dialog.branch/revision` | the primary's branch entity | `session:` | nobody: it is the branch metadata, read as a row of `session:` | always current |
 | `dialog.branch/revision` | `memory:<name>` | `memory:` | the dispatch that writes into the layer, or the sync that merges it | in the primary commit that moves the layer |
 | `dialog.branch/tree` | `memory:<name>` | `memory:` | beside `dialog.branch/revision` | in the same commit |
-| `dialog.session/layer` | `session:` | `session:` | [`Stack::select`] | the dispatch it runs; it takes effect from the next one |
-| `dialog.command/invoked` | a command | `control:`, one tick | the dispatch's own commit | in the tick the command is stimulus of |
-| `dialog.command/answered` | a command | `control:`, one tick | the effect's answer dispatch | a provider answered |
-| `dialog.command/failed` | a command | `control:`, one tick | the effect's answer dispatch | the provider failed |
-| `dialog.command/unhandled` | a command | `control:`, one tick | the effect's answer dispatch | no provider claims it |
-| `dialog.command/progress` | a command | `control:`, one tick | [`Command::progress`] | when the provider reports |
+| `dialog.command/invoked` | a command | `channel:`, one tick | the dispatch's own commit | in the tick the command is stimulus of |
+| `dialog.command/answered` | a command | `channel:`, one tick | the effect's answer dispatch | a provider answered |
+| `dialog.command/failed` | a command | `channel:`, one tick | the effect's answer dispatch | the provider failed |
+| `dialog.command/unhandled` | a command | `channel:`, one tick | the effect's answer dispatch | no provider claims it |
+| `dialog.command/progress` | a command | `channel:`, one tick | [`Command::progress`] | when the provider reports |
 | `dialog.provider/command` | `session:` | `session:` | [`Stack::provide`] | the first registration of each concept |
 
 The attributes are exported as functions, so a query or a rule names
 them without spelling them out: [`layer_type_attr`],
-[`layer_branch_attr`], [`revision_attr`], [`selection_attr`],
-[`invoked_attr`], [`answered_attr`], [`failed_attr`],
+[`layer_branch_attr`], [`revision_attr`], [`invoked_attr`], [`answered_attr`], [`failed_attr`],
 [`unhandled_attr`], [`progress_attr`] and [`provided_attr`]. Rows in
-`session:` and `control:` are process-local: none of them is stored or
+`session:` and `channel:` are process-local: none of them is stored or
 synced.

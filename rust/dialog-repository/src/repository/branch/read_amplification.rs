@@ -661,7 +661,7 @@ async fn measure_origins(origins: usize) -> Result<()> {
     // heads share most of it.
     let memo_bytes = memo * (size_of::<Origin>() + size_of::<Watermark>());
 
-    // The control: a history as deep, written by one origin, so the
+    // The channel: a history as deep, written by one origin, so the
     // difference between the two commit times is the context's alone.
     let control = repo.branch("control").open().perform(&env).await?;
     for i in 0..=origins {

@@ -2756,7 +2756,7 @@ mod selector_range_tests {
     #[dialog_common::test]
     async fn it_reads_the_whole_entity_index_for_a_selector_naming_only_a_layer() {
         let manifest = dialog_search_tree::Manifest::default();
-        let layer = Entity::from_str("control:").expect("valid entity");
+        let layer = Entity::from_str("channel:").expect("valid entity");
         let range = selector_range(&Selector::new().only_in(layer), &manifest);
         let start = <EntityKey<Key> as KeyViewConstruct>::min().into_key();
         let end = <EntityKey<Key> as KeyViewConstruct>::max().into_key();

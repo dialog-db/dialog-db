@@ -14,6 +14,92 @@ says how to cut a release.
 
 ## Unreleased
 
+### A layer is what its name says, and session layers and channels need no declaration
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+
+A stack reads what a layer is from the scheme of its name. `memory:` is
+the primary, the branch itself. `session:` is the stack's own session
+store, and `session:<name>` a named session layer. `channel:` is the
+loopback every stack has, which was `control:`, and `channel:<name>` a
+named channel. A session layer or a channel exists by its name: the
+first write into it makes it, and before that it reads as empty, so a
+name can never dangle. A durable layer, `memory:<name>`, is declared and
+pointed at in the primary as before. A name under any other scheme is no
+layer: a rule naming one is refused when it is installed, and named at
+run time it reads nothing and takes no write. A write that names no
+layer lands in the primary, since there is no selection any more, and
+the rules a stack runs come from the primary, its durable layers and its
+session layers, never from a channel.
+
+What this changes for you:
+
+- `control:` is now `channel:`, with no alias: `CONTROL` is `CHANNEL`,
+  and `control_layer()` is `channel_layer()`. Rename `in: "control:"` in
+  rule descriptors and `.at(control_layer())` in writes.
+- A channel is named `channel:<name>`. `Stack::channel` refuses any other
+  name with `CommitError::InvalidPlacement`, and `Stack::arrivals` and
+  `Stack::arrivals_rows` return `None` for one. Both create a channel of
+  a `channel:<name>` name the stack does not hold yet.
+- `Stack::declare`, `Stack::declared` and `OpenStack::declare` are gone.
+  A session layer or a channel needs no declaration. A durable layer is
+  declared in the primary, committed or in the branch's overlay, with
+  `LayerDeclaration::new(name, LayerType::Branch)`.
+- `LayerType::Session` and `LayerType::Channel` are gone; `LayerType`
+  has `Branch` alone. A stack no longer writes `dialog.layer/type` rows
+  for `memory:`, `session:`, `channel:` or a channel it creates into
+  `session:`.
+- `Stack::select`, `Stack::selected` and `selection_attr()`
+  (`dialog.session/layer`) are gone. A write or rule head that names no
+  layer always lands in the primary. To write into a session layer, name
+  it: `.at("session:<name>")`, or `in:` in the head's descriptor.
+- `Stack::layers()` lists `memory:`, `session:` and `channel:`, then the
+  durable layers, then the session layers and channels the stack has
+  made, in the order it made them. A fresh stack lists the first three
+  and its durable layers alone.
+- New `CommitError::UnknownLayer { rule, layer }`: a rule whose head or
+  premise names a constant layer under no scheme of `memory:`,
+  `session:` or `channel:` is refused when it is committed, through a
+  branch or a stack, and nothing is stored.
+- A layer under no scheme, bound at run time, reads nothing, and a write
+  into it, a `.at(..)` or a rule head whose layer a command binds, is
+  dropped. Before, such a write was refused with
+  `CommitError::UnboundLayer`, and so was a write into a `session:<name>`
+  no schema declared, which now makes the layer. A `memory:<name>` the
+  schema does not declare is still refused with `UnboundLayer`, as is a
+  write naming a session layer through a branch rather than a stack.
+- A rule body written into a channel is not loaded: it derives nothing
+  for the stack's queries and fires nothing.
+- `Stack::backup` takes every session layer the stack made, and
+  `OpenStack::restore` makes each again by name. A backed-up layer whose
+  name is no session layer is dropped with its rows.
+
+Why: a declaration for a layer that lives in memory added a place for
+the name to go missing and nothing else: the name already said what the
+layer is. Selecting a layer to take the writes that name none made the
+destination of a write depend on state outside it; the embedder can name
+the layer itself.
+
+#### Compatibility and migration
+
+- A replica that declared session layers or channels holds
+  `dialog.layer/type` facts of `session:` or `channel:` in its primary.
+  They are left as they are and read as no declaration: nothing is
+  rewritten, and the layers they named are made by name on the first
+  write. A `dialog.layer/type branch:` declaration of `memory:<name>`,
+  and the pointer facts of a durable layer, are read as before.
+- A stored rule naming `in: "control:"` is now refused when it is next
+  committed, with `CommitError::UnknownLayer`; one already stored stays
+  stored, reads nothing from `control:` and writes nothing into it. Write
+  it again naming `channel:`. The 0.7 migration rewrites rules and
+  concepts, so this release does not.
+- The selection, `dialog.session/layer`, and the stack's type rows lived
+  in `session:`, which is in memory and never stored or synced. A backup
+  taken by an older release restores: those rows are replayed as rows
+  with no meaning, and a backed-up layer of `control:` is dropped.
+- An older release reads what this one writes: nothing stored or synced
+  changes shape.
+
 ### A commit's writes on one force-split run of the tree re-shape it once
 
 [#986](https://github.com/dialog-db/dialog-db/pull/986).
@@ -1852,7 +1938,7 @@ among them by the hash of the value: the count stalled where that
 election happened to repeat a value, at 4 for any bound above it, with
 no error. Now the commit's own writes bound for the primary are claims
 a later write succeeds, as a transaction's later write already succeeds
-its earlier one. A layer's share and a transient (`control:`) are still
+its earlier one. A layer's share and a transient (`channel:`) are still
 not.
 
 What this changes for you:

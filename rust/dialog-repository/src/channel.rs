@@ -25,28 +25,29 @@
 //! dropped. While no reader exists, the channel keeps at most its latest
 //! tick, which a reader built then reads first.
 //!
-//! [`CONTROL`](crate::CONTROL) is the built-in channel, the loopback:
+//! [`CHANNEL`](crate::CHANNEL) is the built-in channel, the loopback:
 //! every stack has it, [`Stack::invoke`](crate::Stack::invoke) sends its
 //! command into it and runs a dispatch, and what a dispatch sends or
 //! writes into it lands on its outside end, where the stack's providers
-//! read their commands. Any other channel is any entity but a
-//! [`MEMORY`](crate::MEMORY) or [`SESSION`](crate::SESSION) one: one the
-//! primary's schema declares ([`LayerType::Channel`](crate::LayerType::Channel)),
-//! or one [`Stack::channel`](crate::Stack::channel) creates. Its inbound
-//! rows are read inside alone: only `control:` hands back what is sent
-//! into it.
+//! read their commands. Any other channel is named `channel:<name>`, and
+//! exists by that name: the stack creates it when a dispatch first writes
+//! into it, or when it is asked for ([`Stack::channel`](crate::Stack::channel),
+//! [`Stack::arrivals`](crate::Stack::arrivals)). Its inbound rows are read
+//! inside alone: only `channel:` hands back what is sent into it. A
+//! channel never contributes rules: a rule body written into one is a
+//! row for one tick, and no read derives through it.
 //!
 //! ```no_run
 //! # use dialog_repository::{Stack, StackEnv};
 //! # async fn example(stack: Stack, env: impl StackEnv) -> anyhow::Result<()> {
-//! let mailbox: dialog_corpus::Entity = "mail:box".parse()?;
+//! let mailbox: dialog_corpus::Entity = "channel:mail".parse()?;
 //! let channel = stack.channel(&mailbox)?;
 //! channel.send(
 //!     dialog_query::the!("mail.message/subject")
 //!         .of("message:1".parse::<dialog_corpus::Entity>()?)
 //!         .is("Hello".to_string()),
 //! );
-//! // The next dispatch reads the message as a row of `mail:box`.
+//! // The next dispatch reads the message as a row of `channel:mail`.
 //! stack.assert(dialog_corpus::Changes::new()).perform(&env).await?;
 //! # Ok(())
 //! # }
@@ -310,7 +311,7 @@ mod tests {
     }
 
     fn mailbox() -> Channel {
-        Channel::new("mail:box".parse().expect("entity"))
+        Channel::new("channel:box".parse().expect("entity"))
     }
 
     /// A reader built before the ticks landed reads each once, oldest

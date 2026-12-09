@@ -152,8 +152,8 @@ What has to be built in dialog:
    `dialog.node.probe/node` and `dialog.node.fetch/node`, answered by
    two providers registered with `Stack::provide`
    (`rust/dialog-repository/src/stack/holdings.rs`). An answer is
-   written into `control:`, where a space's rule captures it on a layer
-   of the session. A command that names no node, or whose read fails,
+   written into `control:` (now `channel:`), where a space's rule
+   captures it on a layer of the session. A command that names no node, or whose read fails,
    gets the stack's `dialog.command/failed` row.
 
 Still open in what is built

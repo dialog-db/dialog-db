@@ -8,8 +8,8 @@ pub use dialog_repository::{
     StackBatch, StackBatchPublish, StackCommit, StackEnv, StackPublish, StackTransaction,
     Subscriber, Subscription, SyncEnv, SyncError, SyncStack,
 };
-pub use dialog_repository::{CONTROL, MEMORY, SESSION, control_layer, memory_layer, session_layer};
+pub use dialog_repository::{CHANNEL, MEMORY, SESSION, channel_layer, memory_layer, session_layer};
 pub use dialog_repository::{
     answered_attr, failed_attr, invoked_attr, layer_branch_attr, layer_type_attr, progress_attr,
-    provided_attr, revision_attr, selection_attr, unhandled_attr,
+    provided_attr, revision_attr, unhandled_attr,
 };

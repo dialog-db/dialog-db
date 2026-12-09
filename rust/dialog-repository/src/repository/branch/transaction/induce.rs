@@ -17,9 +17,9 @@
 //!    rules in a round read identical state.
 //! 3. Bound heads emit facts by cardinality (`Replace` for one,
 //!    `Assert` for many). A head cell landing in
-//!    [`control:`](crate::CONTROL), the loopback, routes to the next
+//!    [`channel:`](crate::CHANNEL), the loopback, routes to the next
 //!    round's stimulus and is never committed: one whose descriptor
-//!    names `in: control:`, and every cell naming no layer of a head
+//!    names `in: channel:`, and every cell naming no layer of a head
 //!    concept carrying the `dialog.concept/transient` marker (a
 //!    command). A durable head passes a novelty check (an instruction
 //!    that leaves the view unchanged contributes nothing) and folds into
@@ -91,9 +91,7 @@ use dialog_query::{
 use futures_util::{StreamExt as _, TryStreamExt};
 
 use crate::Ephemeral;
-use crate::placement::{
-    control_layer, follows_selection, memory_layer, session_layer, take_dispatched,
-};
+use crate::placement::{channel_layer, is_layer, memory_layer, session_layer, take_dispatched};
 use crate::repository::archive::erased;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
@@ -113,8 +111,8 @@ pub(crate) const MAX_ROUNDS: u32 = 16;
 /// Run commit-time induction over `changes` + `transients`, folding
 /// durable novelty into `changes`. Transients never enter `changes`;
 /// they are visible to rule bodies for exactly one round, as rows of
-/// [`control:`](crate::CONTROL). A write of `changes` or of `transients`
-/// into `control:` is a transient too.
+/// [`channel:`](crate::CHANNEL). A write of `changes` or of `transients`
+/// into `channel:` is a transient too.
 ///
 /// Returns every transient a rule head emitted, across all rounds, the
 /// writes each round's heads landed in a layer, one entry per round
@@ -126,20 +124,15 @@ pub(crate) const MAX_ROUNDS: u32 = 16;
 /// which is how each round's view reads every earlier round's.
 ///
 /// Through a stack (a composite holding the loopback), each command
-/// entity a round's stimulus carries in `control:` is marked as
+/// entity a round's stimulus carries in `channel:` is marked as
 /// invoked in that round: its `dialog.command/invoked` row, naming the
-/// round, is a row of `control:` beside the command's own for that one
+/// round, is a row of `channel:` beside the command's own for that one
 /// round (see [`invoked`]), and is no emitted transient.
-///
-/// `selected` is the layer a session selects: a durable head cell whose
-/// descriptor names no layer lands there, unless its attribute is
-/// machinery under `dialog.`.
 pub(crate) async fn induce<Env>(
     view: &View<'_>,
     composite: &Composite,
     changes: &mut Changes,
     mut transients: Changes,
-    selected: Option<&Entity>,
     env: &Env,
 ) -> Result<(Changes, Vec<Vec<(Entity, Changes)>>, u32), CommitError>
 where
@@ -165,7 +158,7 @@ where
     // The line's rule cache, which judges what the rounds derive.
     let rule_cache = view.rule_cache();
     // A write into the loopback is a dispatch: it is this tick's
-    // stimulus, read as a row of `control:`, and lands nowhere.
+    // stimulus, read as a row of `channel:`, and lands nowhere.
     let dispatched = take_dispatched(&mut transients);
     transients.merge(dispatched);
     let dispatched = take_dispatched(changes);
@@ -178,7 +171,7 @@ where
     }
     // Through a stack, every command is marked in the round it is
     // stimulus of: the first, for the ones dispatched.
-    let marks = composite.channels.contains(&control_layer());
+    let marks = composite.channels.contains(&channel_layer());
     if marks {
         let marked = invoked(&transients, 1);
         transients.merge(marked);
@@ -212,7 +205,7 @@ where
     // overlay of the round view, which does not change across rounds.
     let operator = Identify.perform(env).await?;
 
-    // This round's transient facts, the rows of `control:`. Round 1
+    // This round's transient facts, the rows of `channel:`. Round 1
     // sees the dispatched commands; round N+1 sees only the transients
     // round N emitted — a transient lives for exactly one round. Their
     // writes into other layers (a session's revision rows) are read as
@@ -331,7 +324,7 @@ where
         let transient_shares = control.take_shares();
         let view = QueryEnv::over(layered, shared_metadata(from_ref(view), &operator), env)
             .with_layers(
-                [written, Staged::from(control).in_layer(control_layer())]
+                [written, Staged::from(control).in_layer(channel_layer())]
                     .into_iter()
                     .chain(shares)
                     .chain(
@@ -419,7 +412,6 @@ where
                 fire(
                     &rule,
                     transient_head,
-                    selected,
                     &view,
                     &mut novelty,
                     &mut held_claims,
@@ -430,7 +422,6 @@ where
                 fire_seeded(
                     &rule,
                     transient_head,
-                    selected,
                     &assert_rows,
                     &view,
                     &mut novelty,
@@ -1227,7 +1218,6 @@ async fn select<'a>(
 async fn fire<'a>(
     rule: &InductiveRule,
     transient_head: bool,
-    selected: Option<&Entity>,
     view: &QueryEnv<'a>,
     novelty: &mut Changes,
     held_claims: &mut Changes,
@@ -1247,7 +1237,6 @@ async fn fire<'a>(
     emit_matches(
         rule,
         transient_head,
-        selected,
         matches,
         view,
         novelty,
@@ -1295,7 +1284,6 @@ fn premise_reach(rule: &InductiveRule) -> (BTreeSet<Reach>, BTreeSet<Reach>) {
 async fn fire_seeded<'a>(
     rule: &InductiveRule,
     transient_head: bool,
-    selected: Option<&Entity>,
     rows: &[Fact],
     view: &QueryEnv<'a>,
     novelty: &mut Changes,
@@ -1309,7 +1297,6 @@ async fn fire_seeded<'a>(
         emit_matches(
             rule,
             transient_head,
-            selected,
             matches,
             view,
             novelty,
@@ -1325,7 +1312,6 @@ async fn fire_seeded<'a>(
     oracle::agrees(
         rule,
         transient_head,
-        selected,
         rows,
         view,
         before,
@@ -1652,27 +1638,23 @@ type WrittenHead = (
 );
 
 /// Emit a rule's head for every produced match: the cells landing in
-/// `control:` into `transients`, the rest (novelty-checked against the
+/// `channel:` into `transients`, the rest (novelty-checked against the
 /// frozen view) into `novelty`, and what they say of claims the view
 /// holds into `held_claims` (see [`note_held_claim`]). A cell lands in
-/// `control:` when its descriptor names it (`in: control:`), or names no
+/// `channel:` when its descriptor names it (`in: channel:`), or names no
 /// layer and the head is a command (`transient_head`); a command's cell
 /// naming another layer, a channel say, lands there as any head does.
 #[allow(clippy::too_many_arguments)]
 async fn emit_matches<'a>(
     rule: &InductiveRule,
     transient_head: bool,
-    selected: Option<&Entity>,
     matches: Vec<Match>,
     view: &QueryEnv<'a>,
     novelty: &mut Changes,
     held_claims: &mut Changes,
     transients: &mut Changes,
 ) -> Result<(), CommitError> {
-    // A transient head is a command: a cell of it naming no layer lands
-    // in `control:`, so it never follows the selection.
-    let selected = selected.filter(|_| !transient_head);
-    let heads = written_heads(rule, selected, &matches)?;
+    let heads = written_heads(rule, &matches)?;
 
     // A seeded rule is evaluated once per stimulus row a premise names,
     // so an event that carries several of a premise's fields finds the
@@ -1688,7 +1670,7 @@ async fn emit_matches<'a>(
         }
     }
 
-    let control = control_layer();
+    let control = channel_layer();
     for ((this, cells), first) in heads.into_iter().zip(first) {
         if !first {
             continue;
@@ -1897,13 +1879,9 @@ fn note_held_claim(
 /// The head each of `matches` writes, in order: its subject and the
 /// cells of the fields it binds. A match that leaves `this` unbound
 /// writes nothing and is left out. A cell whose descriptor names no
-/// layer lands in `selected`, the layer a session selects, unless its
-/// attribute is machinery under `dialog.`.
-fn written_heads(
-    rule: &InductiveRule,
-    selected: Option<&Entity>,
-    matches: &[Match],
-) -> Result<Vec<WrittenHead>, CommitError> {
+/// layer lands in the primary, and one naming a layer whose name is no
+/// layer is left out.
+fn written_heads(rule: &InductiveRule, matches: &[Match]) -> Result<Vec<WrittenHead>, CommitError> {
     let conclusion = rule.conclusion();
     let mut heads: Vec<WrittenHead> = Vec::with_capacity(matches.len());
     for matched in matches {
@@ -1938,9 +1916,8 @@ fn written_heads(
                 }
             };
             // The layer the cell lands in (`in:`): the descriptor's
-            // constant, or the layer the body bound its variable to, or,
-            // with none named, the selected one; the primary's own name
-            // is no layer apart.
+            // constant, or the layer the body bound its variable to; with
+            // none named, the primary, whose own name is no layer apart.
             let named = match field.descriptor().layer() {
                 Some(Term::Constant(layer)) => Entity::try_from(layer.clone()).ok(),
                 Some(Term::Variable {
@@ -1951,12 +1928,12 @@ fn written_heads(
                 },
                 _ => None,
             };
-            let layer = match named {
-                Some(layer) => Some(layer),
-                None if follows_selection(&attribute) => selected.cloned(),
-                None => None,
+            // A layer whose name is no layer takes no write: the cell is
+            // left out.
+            if named.as_ref().is_some_and(|layer| !is_layer(layer)) {
+                continue;
             }
-            .filter(|layer| *layer != memory_layer());
+            let layer = named.filter(|layer| *layer != memory_layer());
             cells.push((attribute, value, field.cardinality(), layer));
         }
         heads.push((this, cells));
@@ -2060,7 +2037,7 @@ async fn is_novel_in<'a>(
 mod oracle {
     use super::{InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches};
     use crate::CommitError;
-    use dialog_corpus::{Changes, Entity, Fact};
+    use dialog_corpus::{Changes, Fact};
     use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2124,7 +2101,6 @@ mod oracle {
     pub(super) async fn agrees(
         rule: &InductiveRule,
         transient_head: bool,
-        selected: Option<&Entity>,
         rows: &[Fact],
         view: &QueryEnv<'_>,
         before: (Changes, Changes, Changes),
@@ -2138,7 +2114,6 @@ mod oracle {
             emit_matches(
                 rule,
                 transient_head,
-                selected,
                 per_row,
                 view,
                 &mut expected_novelty,
@@ -4483,7 +4458,6 @@ mod tests {
             &Composite::of(view.to_source()),
             &mut changes,
             transients,
-            None,
             &operator,
         )
         .await?;

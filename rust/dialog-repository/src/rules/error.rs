@@ -19,8 +19,9 @@ use std::sync::LazyLock;
 use dialog_corpus::{Change, Changes, Entity, Relation, Selector, Value};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
-use dialog_query::{DeductiveRule, InductiveRule};
+use dialog_query::{DeductiveRule, InductiveRule, Term};
 
+use crate::placement::is_layer;
 use crate::rules::source_attr;
 use crate::{CommitError, RuleCache, Staged};
 
@@ -241,18 +242,63 @@ fn source() -> &'static Relation {
     &SOURCE
 }
 
-/// Refuse `body` written under `rule` unless it is a rule there.
+/// Refuse `body` written under `rule` unless it is a rule there, and one
+/// naming no layer whose name is no layer (see [`unknown_layer`]).
 fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
     let judged = match body {
-        Value::Bytes(bytes) => cache.judged(&rule, bytes).err(),
-        other => Some(RuleError::Undecodable {
+        Value::Bytes(bytes) => cache.judged(&rule, bytes),
+        other => Err(RuleError::Undecodable {
             reason: format!("the body is {other:?}, not bytes"),
         }),
     };
     match judged {
-        Some(reason) => Err(CommitError::InvalidRule { rule, reason }),
-        None => Ok(()),
+        Err(reason) => Err(CommitError::InvalidRule { rule, reason }),
+        Ok(hydrated) => match unknown_layer(&hydrated) {
+            Some(layer) => Err(CommitError::UnknownLayer { rule, layer }),
+            None => Ok(()),
+        },
     }
+}
+
+/// The first layer `rule` names, in its conclusion or a premise, whose
+/// name is no layer: its scheme is none of `memory:`, `session:` and
+/// `channel:`. A layer is named by a descriptor's constant `in:`, or by
+/// a premise binding the descriptor's `in:` variable to a constant. A
+/// layer a premise binds at run time is not seen here: such a layer
+/// reads nothing and takes no write.
+pub(crate) fn unknown_layer(rule: &Hydrated) -> Option<Entity> {
+    use dialog_query::{Negation, Premise, Proposition};
+    let (conclusion, analysis) = match rule {
+        Hydrated::Deductive(rule) => (rule.conclusion(), rule.analysis()),
+        Hydrated::Inductive(rule) => (rule.conclusion(), rule.analysis()),
+    };
+    let named = |layer: Option<Entity>| layer.filter(|layer| !is_layer(layer));
+    for (_, field) in conclusion.with().iter() {
+        if let Some(layer) = named(field.descriptor().constant_layer()) {
+            return Some(layer);
+        }
+    }
+    for premise in analysis.premises() {
+        let query = match premise {
+            Premise::Assert(Proposition::Concept(query))
+            | Premise::Unless(Negation(Proposition::Concept(query))) => query,
+            _ => continue,
+        };
+        for (_, field) in query.predicate.with().iter() {
+            let descriptor = field.descriptor();
+            let bound = descriptor
+                .layer()
+                .and_then(|layer| layer.name())
+                .and_then(|name| match query.terms.get(name) {
+                    Some(Term::Constant(Value::Entity(layer))) => Some(layer.clone()),
+                    _ => None,
+                });
+            if let Some(layer) = named(descriptor.constant_layer().or(bound)) {
+                return Some(layer);
+            }
+        }
+    }
+    None
 }
 
 /// The deductive rule `bytes` hold, in the `hydrate_rule` span: one per
