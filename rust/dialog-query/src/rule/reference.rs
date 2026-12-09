@@ -1243,6 +1243,17 @@ mod tests {
             variable_layers("b", "a", ["seen", "heard"]).encode(),
             "the slots renamed, one body"
         );
+        for (first, second) in [("x", "y"), ("c", "d")] {
+            let named = variable_layers(first, second, ["seen", "heard"]);
+            let swapped = variable_layers(second, first, ["seen", "heard"]);
+            assert_eq!(named.this(), rule.this(), "{first}, {second}: renamed");
+            assert_eq!(named.this(), swapped.this(), "{first}, {second}: swapped");
+            assert_eq!(
+                named.encode(),
+                swapped.encode(),
+                "{first}, {second}: one body"
+            );
+        }
     }
 
     /// A rule whose one premise reads `ping` in the layer slot `first`

@@ -56,7 +56,10 @@ What this changes for you:
   one rule with one body, written `>=: 5`, and so are a wide bound's
   digits tagged `natural:` and `integer:`. A `>=: -3` beside
   `<=: {"natural:": 5}`, refused before as bounds of two types, now
-  reads.
+  reads. A known fault remains: a type of integers alone with a lower
+  bound that is not negative (`{"int": {}}` at least 0 or at least 5)
+  admits no value, the integer 7 included
+  ([#1005](https://github.com/dialog-db/dialog-db/issues/1005)).
 - A bound that does not read is refused naming the bound and what is
   wrong with it, with the new `WireError::Bound { slot, reason }`; a
   `type` premise that does not read reports the constraint's error, not
@@ -89,10 +92,14 @@ What this changes for you:
   an integer bound as a float. Before, the two spellings were one
   identity with two bodies, so installing both stored two bodies under
   one entity. A constant in a premise
-  (`"other": 5` and `"other": 5.0`) still has one identity and two
-  bodies: the body writes the constant as given, and that is a change to
-  how a term's constant is encoded, not to a type's, left for a later
-  change.
+  (`"other": 5` and `"other": 5.0`, or a `>=` premise `with` either)
+  still has one identity and two bodies: the body writes the constant as
+  given, and that is a change to how a term's constant is encoded, not
+  to a type's, left for a later change
+  ([#1006](https://github.com/dialog-db/dialog-db/issues/1006)).
+  Installing both stores two bodies under the entity, and the rule
+  derives; retracting either leaves the other with no index, and the
+  rule derives nothing. `Branch::upgrade_rules` does not repair that.
 - Bounds of two types say what is wrong with them: a float beside an
   integer (write both as floats), or integers no one integer type holds
   (`>= -3` beside a natural past the greatest integer). Before, both
@@ -128,11 +135,17 @@ reordered or extended, and a rule's identity must not depend on them.
   lists its entity under `undecodable` and leaves the body in place,
   where it stays inert, as it was under the previous release once this
   one's identity differs. Its author rewrites it with a finite bound.
-- A body the previous release stored with an integer bound tagged by
-  another integer type than its value takes reads as the same rule and
-  is rewritten by `Branch::upgrade_rules` in the one spelling. So is a
-  whole bound stored as a float on a type with an integer member, or an
-  integer bound on a type whose only number is the float.
+- A body the previous release stored with a bounded type is reinstalled
+  by `Branch::upgrade_rules` as every other body it stored is, in the
+  one spelling of its bounds this release writes, whatever integer type
+  the previous release recorded for a bound. No release stored a named
+  bound in another spelling: only a build of this change before its
+  bounds had one spelling did, writing an integer bound tagged by
+  another integer type than its value takes, a whole bound as a float
+  on a type with an integer member, or an integer bound on a type whose
+  only number is the float. Such a body is under the rule's identity
+  already, and `Branch::upgrade_rules` rewrites it in place, listing its
+  entity under `rewritten`.
 - A body the previous release stored whose type is refused as above
   (integer bounds out of order, or naturals bounded below zero, with no
   member but numbers and no absence) decodes, but the rule it holds is
@@ -289,11 +302,13 @@ their body is stored under, or one replaces the other and neither fires.
   the earlier release compiled compiles here, and none it refused does
   (the same 1776 of the property test's 2000 random rules).
 - A rule can keep its entity and still be stored in another body: of
-  those 1776 rules, 58 keep the entity the earlier release gave them
-  with a body it did not write (57 naming no layer, most reading two
+  those 1776 rules, 53 keep the entity the earlier release gave them
+  with a body it did not write, all naming no layer, most reading two
   fields of one attribute, whose fields the canonical spelling now
-  orders by what they bind, and one reading an attribute premise in a
-  variable layer). An older replica holds the earlier body under that
+  orders by what they bind. (Before rules named their types, above, it
+  was 58: five more, one of them reading an attribute premise in a
+  variable layer, now have another entity, which the names of their
+  types give them, and `Branch::upgrade_rules` reinstalls them there.) An older replica holds the earlier body under that
   entity, and this release reads it as the rule, which fires. Installing
   the rule again before `Branch::upgrade_rules` runs adds this release's
   body beside it: the entity holds two `dialog.rule/source` facts, and

@@ -289,10 +289,10 @@ async fn kept<S: PeerSpace>(
 }
 
 /// Each numeric member, the whole bound its rule is written with, and a
-/// value above it. The integer's bound is below zero: a bound proving an
-/// integer is not negative reads it as a natural, as every number that is
-/// not negative is read, so a type of integers alone bounded `>= 5` reads
-/// naturals, not an integer `7` written as one.
+/// value above it. The integer's bound is below zero: a type of integers
+/// alone with a lower bound that is not negative admits nothing (a known
+/// fault, pinned by
+/// `it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number`).
 const BOUND_SPELLINGS: [(&str, i64, Value); 3] = [
     ("int", -5, Value::SignedInt(-3)),
     ("float", 5, Value::Float(7.5)),
@@ -570,6 +570,8 @@ async fn refused_bound_scenario<S: PeerSpace>(
         let branch = repo.branch("main").open().perform(session).await?;
         arrive(&branch, session, changes).await?;
         branch.refresh(session).await?;
+        let before = branch.revision();
+        assert!(before.is_some(), "{value:?}: the body was committed");
 
         let upgraded = branch.upgrade_rules().perform(session).await?;
         assert_eq!(
@@ -586,8 +588,19 @@ async fn refused_bound_scenario<S: PeerSpace>(
             "{value:?}: the body left where it is"
         );
         let branch = repo.branch("main").load().perform(session).await?;
+        assert_eq!(
+            branch.revision(),
+            before,
+            "{value:?}: the branch stands where it stood"
+        );
         let again = branch.upgrade_rules().perform(session).await?;
         assert_eq!(again, upgraded, "{value:?}: the same again");
+        let branch = repo.branch("main").load().perform(session).await?;
+        assert_eq!(
+            branch.revision(),
+            before,
+            "{value:?}: the branch stands where it stood after the second upgrade"
+        );
     }
     Ok(())
 }
@@ -608,4 +621,93 @@ async fn it_lists_a_body_with_a_refused_bound_as_undecodable_on_a_filesystem_bra
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     refused_bound_scenario(&session, &peer).await
+}
+
+/// What a rule demanding its value be an integer at least `bound`
+/// derives from the values 7, -1 and -7 as integers and 7 as a natural,
+/// each of its own thing, in the order of their spelling.
+async fn kept_by_an_integer_bound<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    bound: i64,
+) -> Result<Vec<Value>> {
+    let rule = demanding(serde_json::json!({ "type": { "int": {} }, ">=": bound }))?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let mut transaction = branch.transaction().assert(&rule);
+    for value in [
+        Value::SignedInt(7),
+        Value::SignedInt(-1),
+        Value::SignedInt(-7),
+        Value::UnsignedInt(7),
+    ] {
+        transaction = transaction.assert(AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: Entity::new()?,
+            is: value,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        });
+    }
+    transaction.commit().publish().perform(session).await?;
+    let mut kept: Vec<Value> = kept(&repo, session, &rule)
+        .await?
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect();
+    kept.sort_by_key(|value| format!("{value:?}"));
+    Ok(kept)
+}
+
+/// A known fault, pinned as it is: a type of integers alone whose lower
+/// bound is not negative admits nothing. The bound is written and read
+/// as a natural, as every bound that is not negative is, while the type's
+/// one member is the integer, so no value is both and the rule derives
+/// nothing, from an integer 7 or a natural 7. A negative bound reads as
+/// an integer, and that rule derives every value, the bound being
+/// advisory. `it_reads_an_integer_above_a_lower_bound_that_is_not_negative`
+/// is what should hold instead (dialog-db/dialog-db#1005).
+#[dialog_common::test]
+async fn it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    for bound in [0, 5] {
+        assert_eq!(
+            kept_by_an_integer_bound(&session, &peer, bound).await?,
+            Vec::<Value>::new(),
+            "at least {bound}: nothing"
+        );
+    }
+    assert_eq!(
+        kept_by_an_integer_bound(&session, &peer, -5).await?,
+        vec![
+            Value::SignedInt(-1),
+            Value::SignedInt(-7),
+            Value::SignedInt(7),
+            Value::SignedInt(7),
+        ],
+        "at least -5: every value, the natural read as the integer"
+    );
+    Ok(())
+}
+
+/// An integer above an integer type's lower bound is admitted, whether
+/// the bound is negative or not. It does not hold yet for a bound that is
+/// not negative: see
+/// `it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number`.
+#[dialog_common::test]
+#[ignore = "an integer type with a lower bound that is not negative admits nothing; the bound reads as a natural"]
+async fn it_reads_an_integer_above_a_lower_bound_that_is_not_negative() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    for bound in [-5, 0, 5] {
+        let kept = kept_by_an_integer_bound(&session, &peer, bound).await?;
+        assert_eq!(
+            kept.iter()
+                .filter(|value| **value == Value::SignedInt(7))
+                .count(),
+            2,
+            "at least {bound}: the integer 7 and the natural 7 are read: {kept:?}"
+        );
+    }
+    Ok(())
 }
