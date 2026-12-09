@@ -4,18 +4,21 @@
 //! cardinality-one window elects among, and the read of one cell that
 //! settles which layer holds it.
 //!
-//! A read over listed layers reads them alone, in precedence order (see
-//! [`Selector::among_layers`]), so a claim two of them hold comes out
-//! once, as the row of the higher ranked. Its rows carry the index of
+//! A read over listed layers reads them alone, in precedence order (an
+//! [`Among`] ranked, see [`ranked`]), so a claim two of them hold comes
+//! out once, as the row of the higher ranked. Its rows carry the index of
 //! their layer among those the read names ([`Layered::layers`]), and a
 //! table read once per read gives each index its rank.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::pin::Pin;
 use std::str::from_utf8;
 
 use dialog_capability::Provider;
-use dialog_corpus::{Cause, DialogCorpusError, FactView, LayerIndex, Layered, SelectIn};
+use dialog_corpus::{
+    Among, Cause, DialogCorpusError, FactView, LayerIndex, Layered, SelectAmong, SelectIn,
+};
 
 use super::all::{AttributeQueryAll, Placement};
 use super::only::{
@@ -29,6 +32,55 @@ use crate::selective::Ranking;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Entity, EvaluationError, Term, Value, try_stream};
+
+/// The rows of `selector`, each with its layer, read on the layers
+/// `election` lists alone, in precedence order: a claim two of them hold
+/// comes out once, as the row of the one ranked higher.
+pub(super) async fn ranked<'a, Env>(
+    env: &'a Env,
+    election: &LayerList,
+    selector: Selector<Constrained>,
+) -> Result<Layered<'a>, DialogCorpusError>
+where
+    Env: crate::Scope<'a>,
+{
+    Provider::<SelectAmong<'_>>::execute(
+        env,
+        Among {
+            selector,
+            layers: election.precedence(),
+            ranked: true,
+        },
+    )
+    .await
+}
+
+/// The rows of `selector`, each with its layer: read on the layers `set`
+/// lists alone when the read lists a set of them, a claim two of them
+/// hold coming out once from each, and on every layer otherwise.
+pub(super) async fn layered<'a, Env>(
+    env: &'a Env,
+    set: Option<&LayerList>,
+    selector: Selector<Constrained>,
+) -> Result<Layered<'a>, DialogCorpusError>
+where
+    Env: crate::Scope<'a>,
+{
+    match set {
+        Some(set) => {
+            Provider::<SelectAmong<'_>>::execute(
+                env,
+                Among {
+                    selector,
+                    layers: set.listed().to_vec(),
+                    ranked: false,
+                },
+            )
+            .await
+        }
+        None => Provider::<SelectIn<'_>>::execute(env, selector).await,
+    }
+}
 
 /// The rank of each layer a read names, by the index its rows carry: `0`
 /// the highest ranked. A layer the election does not list ranks below
@@ -109,12 +161,9 @@ pub(super) fn holds(lens: Option<&Kind>, row: &FactView) -> bool {
     !unread(row) && reads(lens, row)
 }
 
-/// The cell `row` lies in, read on the layers `election` lists: every
-/// claim of the row's relation on its entity.
-pub(super) fn cell_of(
-    row: &FactView,
-    election: &LayerList,
-) -> Result<Selector<Constrained>, EvaluationError> {
+/// The cell `row` lies in: every claim of the row's relation on its
+/// entity.
+pub(super) fn cell_of(row: &FactView) -> Result<Selector<Constrained>, EvaluationError> {
     let text = |bytes: &[u8]| {
         from_utf8(bytes)
             .map(str::to_owned)
@@ -126,10 +175,7 @@ pub(super) fn cell_of(
     let of = text(&row.of_bytes()?)?
         .parse()
         .map_err(|error| EvaluationError::Store(format!("{error}")))?;
-    Ok(Selector::new()
-        .the(the)
-        .of(of)
-        .among_layers(election.precedence()))
+    Ok(Selector::new().the(the).of(of))
 }
 
 /// The rank of the highest ranked listed layer holding `cell`, a read of
@@ -144,7 +190,7 @@ where
     Env: crate::Scope<'a>,
 {
     use futures_util::StreamExt as _;
-    let Layered { layers, mut rows } = Provider::<SelectIn<'_>>::execute(env, cell).await?;
+    let Layered { layers, mut rows } = ranked(env, election, cell).await?;
     let ranks = ranks(&layers, election);
     let mut best: Option<usize> = None;
     while let Some(row) = rows.next().await {
@@ -165,6 +211,37 @@ pub(super) fn required(election: &LayerList) -> Option<&Entity> {
         Term::Constant(Value::Entity(layer)) => Some(layer),
         _ => None,
     }
+}
+
+/// Each row of `selection` extended by the winner of each cell
+/// `selector` reads from it (see [`elect_across`]): the read of a
+/// cardinality-one premise electing across listed layers.
+pub(super) fn elect_each<'a, Env, M: Selection + 'a>(
+    env: &'a Env,
+    selector: AttributeQueryAll,
+    ranking: Option<Ranking>,
+    selection: M,
+) -> Pin<Box<dyn Selection + 'a>>
+where
+    Env: crate::Scope<'a>,
+{
+    Box::pin(try_stream! {
+        for await each in selection {
+            let mut base = each?;
+            // Every row this one extends into shares its bindings.
+            base.share();
+            // An Absent-bound parameter matches nothing: filter the row
+            // without reading.
+            if selector.absent_blocked(&base) {
+                continue;
+            }
+            let resolved = selector.resolve(&base);
+            let rows = Box::pin(elect_across(env, &selector, &base, resolved, ranking.as_ref()));
+            for await extension in rows {
+                yield extension?;
+            }
+        }
+    })
 }
 
 /// `base` extended by the winner of each cell `scan` reads, under
@@ -205,7 +282,7 @@ where
             )
             .with_layer(scan.layer().clone());
             let input: Selector<Constrained> = (&cells).try_into()?;
-            let Layered { layers, rows } = Provider::<SelectIn<'_>>::execute(env, input).await?;
+            let Layered { layers, rows } = ranked(env, &election, input).await?;
             let ranks = ranks(&layers, &election);
             let required = required(&election);
             let mut window: Option<Ranked> = None;
@@ -235,11 +312,8 @@ where
             // winner is among them wherever else it is held.
             let candidates = Box::pin(scan.clone().with_layer(Term::blank()).evaluate(env, base.clone().seed()));
             let source = selector.source().clone();
-            let hinted = election.clone();
             let candidates = Box::pin(pipelined(candidates, env, move |candidate| {
-                challenged(&source, candidate, None)
-                    .ok()
-                    .map(|cell| cell.among_layers(hinted.precedence()))
+                challenged(&source, candidate, None).ok()
             }));
             // Each cell gives one row, and more than one candidate can
             // find it.
@@ -314,8 +388,8 @@ where
         if !ranged && selector.is().kind().is_some_and(|kind| !kind.reads(&value)) {
             return;
         }
-        let cell = challenged(selector.source(), &candidate, None)?.among_layers(election.precedence());
-        let Layered { layers, rows } = Provider::<SelectIn<'_>>::execute(env, cell).await?;
+        let cell = challenged(selector.source(), &candidate, None)?;
+        let Layered { layers, rows } = ranked(env, election, cell).await?;
         let ranks = ranks(&layers, election);
         let mut winner: Option<Ranked> = None;
         for await row in rows {

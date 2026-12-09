@@ -17,8 +17,8 @@ pub use estimate::Estimate;
 
 mod query;
 pub use query::{
-    FactStream, FetchBudget, LayerIndex, Layered, LayeredStream, Likelihood, Preload, PreloadQueue,
-    PreloadRequest, Select, SelectIn, Speculation,
+    Among, FactStream, FetchBudget, LayerIndex, Layered, LayeredStream, Likelihood, Preload,
+    PreloadQueue, PreloadRequest, Select, SelectAmong, SelectIn, Speculation,
 };
 
 mod asset;

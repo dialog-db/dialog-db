@@ -51,6 +51,12 @@ What this changes for you:
 - New: `Layering`, `LayerList`, `LayerPick` and `LayerListError`
   (`Empty`, `Repeated`, `ConstantBinding`), refused when a list names no
   layer, names one twice, or binds a constant.
+- A scope reading lists provides a new command, `SelectAmong`, whose
+  input `Among` carries a `Selector`, the listed layers and whether
+  they are ranked; it answers as `SelectIn` does, from the listed
+  layers alone. `Scope` now requires `Provider<SelectAmong>`, so an
+  environment implementing the scope's effects itself implements it
+  too. `Selector` does not change.
 - A rule reading a field across a ranked list in a cycle is set aside
   as one deciding on an election is (`Absence::Decided`).
 - A rule's identity includes a list its premise's field reads, its

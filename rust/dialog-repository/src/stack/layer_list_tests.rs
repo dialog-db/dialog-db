@@ -75,6 +75,12 @@ fn out() -> Entity {
     entity("session:out")
 }
 
+/// `session:drafts`, the layer an override names: a value, never read or
+/// written as a layer.
+fn drafts() -> Entity {
+    entity("session:drafts")
+}
+
 /// A layer no schema declares and no stack holds.
 fn unheld() -> Entity {
     entity("session:none")
@@ -260,6 +266,37 @@ fn tags_in(list: LayerList) -> Result<PremiseQuery> {
         Term::var("v"),
         list.binding(Term::var("l"))?,
     )
+}
+
+/// A read of every `the` in `list`, binding `?l` to the layer an earlier
+/// premise binds it to: the layer `doc:of`'s `bookmark/name` is read
+/// from, `in ?l`.
+fn joined(the: &str, cardinality: Cardinality, of: &str, list: LayerList) -> Result<PremiseQuery> {
+    let layered = AttributeQuery::new(
+        Term::from(QueryRelation::from(
+            "bookmark/name".parse::<dialog_corpus::Relation>()?,
+        )),
+        Term::from(entity(of)),
+        Term::blank(),
+        Term::blank(),
+        Some(Cardinality::One),
+    )
+    .with_layer(Term::<Entity>::var("l"));
+    let listed = AttributeQuery::new(
+        Term::from(QueryRelation::from(the.parse::<dialog_corpus::Relation>()?)),
+        Term::var("e"),
+        Term::var("v"),
+        Term::blank(),
+        Some(cardinality),
+    )
+    .with_layer(list.binding(Term::var("l"))?);
+    Ok(PremiseQuery::new(
+        vec![
+            Premise::Assert(Proposition::Attribute(Box::new(layered))),
+            Premise::Assert(Proposition::Attribute(Box::new(listed))),
+        ],
+        vec!["e", "v", "l"],
+    )?)
 }
 
 fn rows(rows: &[&str]) -> Vec<String> {
@@ -735,6 +772,73 @@ async fn among_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S
             "doc:5 same @-",
         ]),
         "the binding left blank: still a row per layer, the layer unbound"
+    );
+
+    // A row that binds the list's variable reads that layer, when the
+    // list lists it, and nothing when it does not.
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            joined(
+                "bookmark/name",
+                Cardinality::One,
+                "doc:2",
+                LayerList::among(vec![p(), s()])?
+            )?
+        )
+        .await?,
+        rows(&[
+            "doc:1 p1 @memory:",
+            "doc:2 p2 @memory:",
+            "doc:5 same @memory:",
+        ]),
+        "?l bound to memory:, listed: memory:'s winners"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            joined(
+                "bookmark/name",
+                Cardinality::One,
+                "doc:3",
+                LayerList::among(vec![p(), s()])?
+            )?
+        )
+        .await?,
+        Vec::<String>::new(),
+        "?l bound to session:x, not listed: nothing, though session:x holds names"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            joined(
+                "bookmark/tag",
+                Cardinality::Many,
+                "doc:2",
+                LayerList::among(vec![p(), s()])?
+            )?
+        )
+        .await?,
+        rows(&["doc:1 x @memory:", "doc:1 y @memory:", "doc:3 k @memory:"]),
+        "?l bound to memory:, listed: memory:'s tags"
+    );
+    assert_eq!(
+        read(
+            &stack,
+            operator,
+            joined(
+                "bookmark/tag",
+                Cardinality::Many,
+                "doc:3",
+                LayerList::among(vec![p(), s()])?
+            )?
+        )
+        .await?,
+        Vec::<String>::new(),
+        "?l bound to session:x, not listed: nothing, though session:x holds tags"
     );
     Ok(())
 }
@@ -1218,4 +1322,127 @@ async fn it_delivers_an_among_reads_change_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
     among_subscription_scenario(&operator, &peer).await
+}
+
+/// `app/active` of `app:` as the layer `layer`, written into `at`.
+fn active(layer: &Entity, at: &Entity) -> impl Statement + use<> {
+    AttributeStatement {
+        the: QueryRelation::from(
+            "app/active"
+                .parse::<dialog_corpus::Relation>()
+                .expect("a relation"),
+        ),
+        of: entity("app:"),
+        is: Value::Entity(layer.clone()),
+        cause: None,
+        cardinality: Some(Cardinality::One),
+    }
+    .at(at.clone())
+}
+
+/// The read of `app:`'s `app/active` over `[memory:, session:]` with
+/// `max`: the override `session:` holds if it holds one, else the
+/// default the primary holds.
+fn active_read() -> Result<PremiseQuery> {
+    premise(
+        "app/active",
+        Cardinality::One,
+        Term::from(entity("app:")),
+        Term::var("v"),
+        LayerList::max(vec![p(), s()])?.binding(Term::var("l"))?,
+    )
+}
+
+/// `max` reads "the override if there is one, else the default": the
+/// primary holds `app/active` as `memory:` (the default), `session:` may
+/// hold it as `session:drafts` (the override). The read returns
+/// `session:drafts` with the override and `memory:` without, and a
+/// subscription to the read flips to the override when it is asserted
+/// and back when it is retracted.
+///
+/// Not pinned here: an inductive rule whose head's `in` is the variable
+/// this read binds writing into the layer the read returns. A head whose
+/// layer is a variable the body binds writes into the primary on main
+/// whatever the body reads, a list or not (#1008, fixed on #974); the
+/// read is what this change adds.
+async fn override_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    // The default alone.
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    stack.assert(active(&p(), &p())).perform(operator).await?;
+    assert_eq!(
+        read(&stack, operator, active_read()?).await?,
+        rows(&["- memory: @memory:"]),
+        "no override: the default"
+    );
+
+    // The override beside the default.
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    stack
+        .assert(active(&p(), &p()))
+        .assert(active(&drafts(), &s()))
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        read(&stack, operator, active_read()?).await?,
+        rows(&["- session:drafts @session:"]),
+        "the override"
+    );
+
+    // A subscription to the read flips with the override.
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    stack.assert(active(&p(), &p())).perform(operator).await?;
+    let mut subscription = stack.subscription(active_read()?);
+    assert_eq!(
+        next(&mut subscription, operator).await?,
+        (rows(&["- memory: @memory:"]), vec![]),
+        "the default, first"
+    );
+    stack
+        .assert(active(&drafts(), &s()))
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        next(&mut subscription, operator).await?,
+        (
+            rows(&["- session:drafts @session:"]),
+            rows(&["- memory: @memory:"])
+        ),
+        "the override asserted: the read flips to it"
+    );
+    stack
+        .transaction()
+        .retract(active(&drafts(), &s()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        next(&mut subscription, operator).await?,
+        (
+            rows(&["- memory: @memory:"]),
+            rows(&["- session:drafts @session:"])
+        ),
+        "the override retracted: the read flips back to the default"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_the_override_if_there_is_one_else_the_default() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    override_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_the_override_if_there_is_one_else_the_default` runs the
+/// scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_the_override_if_there_is_one_else_the_default_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    override_scenario(&operator, &peer).await
 }

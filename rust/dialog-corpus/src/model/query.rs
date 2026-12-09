@@ -90,6 +90,39 @@ impl<'a> Command for SelectIn<'a> {
     type Output = Result<Layered<'a>, DialogCorpusError>;
 }
 
+/// A read over layers that takes rows from the layers it lists alone
+/// ([`SelectAmong`]): the selector's rows, of the listed layers a read
+/// holds. A listed layer the read does not hold contributes nothing.
+///
+/// Apart from the selector, so a read naming no list (nearly every
+/// read) carries a selector no larger than before lists.
+#[derive(Debug, Clone)]
+pub struct Among {
+    /// What the read selects.
+    pub selector: Selector<Constrained>,
+    /// The layers rows are read from. When [`ranked`](Self::ranked), in
+    /// precedence order, the first ranking highest.
+    pub layers: Vec<Entity>,
+    /// Whether the layers are ranked. Ranked, a claim two of them hold
+    /// comes out once, as the row of the one listed first, so a reader
+    /// electing by rank reads each claim where it ranks highest. Not
+    /// ranked, the list is a set, and such a claim comes out once from
+    /// each, as a read asking where each row came from reads two rows.
+    pub ranked: bool,
+}
+
+/// Command for selecting facts from the layers a read lists alone, with
+/// the layer each row was read from: a [`SelectIn`] narrowed to
+/// [`Among::layers`].
+pub struct SelectAmong<'a> {
+    _borrow: PhantomData<&'a ()>,
+}
+
+impl<'a> Command for SelectAmong<'a> {
+    type Input = Among;
+    type Output = Result<Layered<'a>, DialogCorpusError>;
+}
+
 /// How confident the requester is that a preloaded range will be read.
 ///
 /// The distinction is scheduling, not semantics: `Likely` work (a range

@@ -33,8 +33,8 @@ use dialog_common::{ConditionalSync, Held, Holdings, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    DialogCorpusError, Fact, FactStream, Instruction, Layered, Relation as CorpusRelation, Select,
-    SelectIn, Selector, Value,
+    Among, DialogCorpusError, Fact, FactStream, Instruction, Layered, Relation as CorpusRelation,
+    Select, SelectAmong, SelectIn, Selector, Value, memory_layer,
 };
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -548,6 +548,35 @@ where
     ) -> Result<Layered<'a>, DialogCorpusError> {
         Ok(Layered::primary(
             Provider::<Select<'a>>::execute(self, input).await?,
+        ))
+    }
+}
+
+/// A branch holds one layer, the primary: a read listing it reads every
+/// row from it, and a read listing other layers alone reads nothing.
+#[dialog_capability::provider]
+impl<'a, Env> Provider<SelectAmong<'a>> for JoinEnv<'a, Env>
+where
+    Env: Provider<BlobRead>
+        + Provider<Get>
+        + Provider<Put>
+        + Provider<Resolve>
+        + Provider<Import>
+        + Provider<ArchiveLoad>
+        + Provider<BlobLoad>
+        + Provider<dialog_corpus::Preload>
+        + Provider<dialog_corpus::Speculation>
+        + Provider<Fork<RemoteSite, Resolve>>
+        + ConditionalSync
+        + 'static,
+{
+    async fn execute(&self, input: Among) -> Result<Layered<'a>, DialogCorpusError> {
+        if !input.layers.contains(&memory_layer()) {
+            let empty: FactStream<'a> = Box::pin(futures_util::stream::empty());
+            return Ok(Layered::primary(empty));
+        }
+        Ok(Layered::primary(
+            Provider::<Select<'a>>::execute(self, input.selector).await?,
         ))
     }
 }

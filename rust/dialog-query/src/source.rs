@@ -25,7 +25,8 @@ pub(crate) mod test {
     use dialog_corpus::selector::Constrained;
     use dialog_corpus::tree::CorpusNode;
     use dialog_corpus::{
-        DialogCorpusError, FactStream, Layered, Select, SelectIn, Selector, memory_layer,
+        Among, DialogCorpusError, FactStream, Layered, Select, SelectAmong, SelectIn, Selector,
+        memory_layer,
     };
     use dialog_effects::archive::{self, ArchiveError};
     use dialog_effects::blob;
@@ -82,16 +83,15 @@ pub(crate) mod test {
     }
 
     /// A branch holds one layer, the primary (`memory:`): a read naming
-    /// another layer (`in:` a constant), or listing layers the primary is
-    /// not among, reads those layers alone, and the branch holds no row
-    /// of them.
+    /// another layer (`in:` a constant) reads that layer alone, and the
+    /// branch holds no row of it.
     #[dialog_capability::provider]
     impl<'a> Provider<Select<'a>> for TestEnv<'a> {
         async fn execute(
             &self,
             input: Selector<Constrained>,
         ) -> Result<FactStream<'a>, DialogCorpusError> {
-            if !input.reads_layer(&memory_layer()) {
+            if input.layer().is_some_and(|layer| *layer != memory_layer()) {
                 let empty: FactStream<'a> = Box::pin(futures_util::stream::empty());
                 return Ok(empty);
             }
@@ -114,6 +114,22 @@ pub(crate) mod test {
         ) -> Result<Layered<'a>, DialogCorpusError> {
             Ok(Layered::primary(
                 Provider::<Select<'a>>::execute(self, input).await?,
+            ))
+        }
+    }
+
+    /// A branch holds one layer, the primary: a read listing it reads
+    /// every row from it, and a read listing other layers alone reads
+    /// nothing.
+    #[dialog_capability::provider]
+    impl<'a> Provider<SelectAmong<'a>> for TestEnv<'a> {
+        async fn execute(&self, input: Among) -> Result<Layered<'a>, DialogCorpusError> {
+            if !input.layers.contains(&memory_layer()) {
+                let empty: FactStream<'a> = Box::pin(futures_util::stream::empty());
+                return Ok(Layered::primary(empty));
+            }
+            Ok(Layered::primary(
+                Provider::<Select<'a>>::execute(self, input.selector).await?,
             ))
         }
     }

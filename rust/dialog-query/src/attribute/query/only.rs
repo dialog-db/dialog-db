@@ -17,9 +17,7 @@ use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Schema, Term, try_stream};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
-use dialog_corpus::{
-    Cause, DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn,
-};
+use dialog_corpus::{Cause, DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -380,7 +378,7 @@ where
 {
     let is = selector.is();
     try_stream! {
-        let Layered { layers, rows } = Provider::<SelectIn<'_>>::execute(env, input).await?;
+        let Layered { layers, rows } = super::listed::layered(env, selector.layer_set(), input).await?;
         let mut window: Option<(FactView, LayerIndex)> = None;
         let mut placement: Option<Placement> = None;
         for await row in rows {
@@ -712,6 +710,13 @@ impl AttributeQueryOnly {
             _ => selector,
         };
         let ranking = self.ranking;
+        // A read electing across listed layers elects so for every row,
+        // a row binding only the term the election binds: it is read by
+        // a stream of its own (see `listed::elect_each`), and this one's
+        // state holds nothing for it.
+        if selector.election().is_some() {
+            return super::listed::elect_each(env, selector, ranking, selection);
+        }
         // Pipeline the probes: while this loop awaits one row's scan, the
         // scans the next rows will issue are offered as preload hints, so
         // a cold replica replicates them concurrently instead of paying
@@ -765,22 +770,6 @@ impl AttributeQueryOnly {
                 // from earlier premises are visible to the strategy decision.
                 let resolved = selector.resolve(&base);
 
-                // A read electing across listed layers, in a stream of
-                // its own (see `listed::elect_across`).
-                if resolved.election().is_some() {
-                    let listed = Box::pin(super::listed::elect_across(
-                        env,
-                        &selector,
-                        &base,
-                        resolved,
-                        ranking.as_ref(),
-                    ));
-                    for await extension in listed {
-                        yield extension?;
-                    }
-                    continue;
-                }
-
                 let entity_known = resolved.of().is_constant();
                 let attribute_known = resolved.the().is_constant();
                 let value_known = resolved.is().is_constant();
@@ -809,7 +798,7 @@ impl AttributeQueryOnly {
                     // the layers as one cell, and reads its rows bare:
                     // with `in` a constant the selector reads that
                     // layer alone.
-                    if scan.binds_layer() {
+                    if scan.reads_layers() {
                         let layered = Box::pin(elect_layered(
                             env,
                             &selector,
