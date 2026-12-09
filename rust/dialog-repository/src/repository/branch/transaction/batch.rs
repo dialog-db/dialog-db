@@ -1315,15 +1315,17 @@ where
     ))
     .await?;
     let retracted = withdraw::retracted_rules(&changes);
-    if !retracted.is_empty() {
+    let withdrawn = if retracted.is_empty() {
+        Vec::new()
+    } else {
         Box::pin(withdraw::withdraw_retracted_rules(
             &view.to_source(),
             &retracted,
             &mut changes,
             env,
         ))
-        .await?;
-    }
+        .await?
+    };
     // The link's own writes into layers are its first tick: the rounds
     // read each layer as that tick leaves it, and they are stimulus of
     // the first round, as the link's writes into the primary are.
@@ -1364,10 +1366,11 @@ where
             ticks.push(derived);
         }
     }
-    // A rule body a rule's firing retracted is withdrawn as one the link
-    // retracts itself.
+    // A rule body a rule's firing retracted is withdrawn as one the
+    // link retracts itself, under each entity whose rule the link's
+    // own writes did not withdraw.
     let mut derived = withdraw::retracted_rules(&changes);
-    derived.retain(|entity| !retracted.contains(entity));
+    derived.retain(|entity| !withdrawn.contains(entity));
     if !derived.is_empty() {
         Box::pin(withdraw::withdraw_retracted_rules(
             &view.to_source(),

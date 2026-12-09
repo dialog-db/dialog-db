@@ -17,7 +17,11 @@
 //! under the rule's entity and under every entity indexed as concluding
 //! what the rule concludes (`dialog.rule/conclusion`, or
 //! `dialog.rule/induces` for an inductive rule), which is where an earlier
-//! release stored it with its indexes. Where a body is withdrawn, so is
+//! release stored it with its indexes. A body that arrived without them
+//! (a sync cut short) is indexed nowhere and is not found: it stays, and
+//! `upgrade_rules` installs the retracted rule again from it. That is a
+//! known limit; finding such a body would mean reading every body stored
+//! on each commit that retracts a rule. Where a body is withdrawn, so is
 //! every index fact under its entity that no body left there writes. A
 //! body that reads as another rule is left, with the index facts it
 //! writes: an earlier release stored rules that differ only in a layer
@@ -26,7 +30,10 @@
 //! read, no index fact is withdrawn but those the commit retracts itself.
 //!
 //! A body a rule's firing retracts is withdrawn the same way, once the
-//! rules have run. Only writes to the primary are read: a rule a layer
+//! rules have run, under every entity whose rule the commit's own writes
+//! did not withdraw: one where they retracted only bytes that read as no
+//! rule belonging there, or installed the rule again, is read again with
+//! the firing's writes. Only writes to the primary are read: a rule a layer
 //! holds is retracted with its indexes there, and a body left beside it
 //! is inert, as nothing upgrades a layer.
 //!
@@ -117,12 +124,18 @@ async fn stored(
 /// `source`, under its entity or under the entity an earlier release
 /// stored it under, and the index facts no body left there writes. Only
 /// the writes bound for the primary, where rules are stored, are read.
+///
+/// Answers the entities whose rule was withdrawn. An entity whose
+/// retracted bodies read as no rule belonging there, or whose rule the
+/// commit installs again, is not among them: a later write of the commit
+/// (a rule's firing) may still retract its rule.
 pub(crate) async fn withdraw_retracted_rules(
     source: &Source,
     entities: &[Entity],
     changes: &mut Changes,
     env: &Erased,
-) -> Result<(), CommitError> {
+) -> Result<Vec<Entity>, CommitError> {
+    let mut withdrawn = Vec::new();
     for entity in entities {
         let (retracted, asserted) = written_bodies(changes, entity);
         let belongs = |bytes: &[u8]| match Decoded::read(bytes) {
@@ -159,8 +172,9 @@ pub(crate) async fn withdraw_retracted_rules(
         for place in places {
             withdraw_at(source, env, changes, &place, entity).await?;
         }
+        withdrawn.push(entity.clone());
     }
-    Ok(())
+    Ok(withdrawn)
 }
 
 /// Withdraw every body stored under `place` that reads as the rule whose
@@ -239,25 +253,41 @@ async fn withdraw_at(
     if opaque {
         return Ok(());
     }
-    // Every other index fact under the entity, which no body left there
-    // writes, is withdrawn.
-    let mut already: HashSet<(Relation, Value)> = HashSet::new();
+    // Every other index fact under the entity, stored or written by the
+    // commit, which no body left there writes, is withdrawn, unless the
+    // commit's last write of it retracts it already. The last write of a
+    // fact is the one that holds: a commit retracting a rule and
+    // installing it again asserts its indexes after it retracts them.
+    let mut written: Vec<((Relation, Value), bool)> = Vec::new();
     for (of, the, change) in changes.iter() {
-        if of == place
-            && let Change::Retract(is) = change
-        {
-            already.insert((the.clone(), is.clone()));
+        if of != place || the == body || !the.as_str().starts_with(RULE) {
+            continue;
+        }
+        let fact = (the.clone(), change.value().clone());
+        let retracts = matches!(change, Change::Retract(_));
+        match written.iter_mut().find(|(held, _)| *held == fact) {
+            Some((_, last)) => *last = retracts,
+            None => written.push((fact, retracts)),
         }
     }
+    let mut facts: Vec<(Relation, Value)> = written
+        .iter()
+        .filter(|(_, retracts)| !retracts)
+        .map(|(fact, _)| fact.clone())
+        .collect();
     for (the, _, is) in stored(source, env, Selector::new().of(place.clone())).await? {
         if the == *body || !the.as_str().starts_with(RULE) {
             continue;
         }
         let fact = (the, is);
-        if kept.contains(&fact) || already.contains(&fact) {
+        if !written.iter().any(|(held, _)| *held == fact) && !facts.contains(&fact) {
+            facts.push(fact);
+        }
+    }
+    for (the, is) in facts {
+        if kept.contains(&(the.clone(), is.clone())) {
             continue;
         }
-        let (the, is) = fact;
         changes.put_cell(the, place.clone(), vec![Change::Retract(is)]);
     }
     Ok(())
