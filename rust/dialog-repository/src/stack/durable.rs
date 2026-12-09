@@ -111,18 +111,36 @@ async fn cell(
     of: &Entity,
     store: &dyn TreeEnv,
 ) -> Result<Vec<(Value, Vec<Version>)>, DialogCorpusError> {
+    Ok(claims(archive, root, the, Some(of), store)
+        .await?
+        .into_iter()
+        .map(|(_, value, versions)| (value, versions))
+        .collect())
+}
+
+/// The claims of `the` that `root` holds, of `of` alone or, with none,
+/// of every entity, each with its entity and the versions of the commits
+/// that wrote it: one range of the attribute index, read through `store`.
+pub(crate) async fn claims(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    the: &Relation,
+    of: Option<&Entity>,
+    store: &dyn TreeEnv,
+) -> Result<Vec<(Entity, Value, Vec<Version>)>, DialogCorpusError> {
     let tree = Index::at(
         Subject::from(archive.subject().clone()),
         NodeHash::from(*root.hash()),
     );
-    let start = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::min()
-        .set_attribute(AttributeKeyPart::from(the))
-        .set_entity(EntityKeyPart::from(of))
-        .into_key();
-    let end = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::max()
-        .set_attribute(AttributeKeyPart::from(the))
-        .set_entity(EntityKeyPart::from(of))
-        .into_key();
+    let mut start = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::min()
+        .set_attribute(AttributeKeyPart::from(the));
+    let mut end = <AttributeKey<Key> as dialog_corpus::KeyViewConstruct>::max()
+        .set_attribute(AttributeKeyPart::from(the));
+    if let Some(of) = of {
+        start = start.set_entity(EntityKeyPart::from(of));
+        end = end.set_entity(EntityKeyPart::from(of));
+    }
+    let (start, end) = (start.into_key(), end.into_key());
     let storage = store;
     let entries = tree.stream_range(start..=end, &storage);
     futures_util::pin_mut!(entries);
@@ -142,7 +160,7 @@ async fn cell(
                 }
                 Err(error) => return Err(error),
             };
-            claims.push((fact.is, datum.versions().copied().collect()));
+            claims.push((fact.of, fact.is, datum.versions().copied().collect()));
         }
     }
     Ok(claims)
@@ -150,7 +168,7 @@ async fn cell(
 
 /// The standing `versions` bring to the cardinality-one election, as
 /// [`FactView::standing`](dialog_corpus::FactView::standing) computes it.
-fn standing(versions: &[Version]) -> Option<(Edition, [u8; 32])> {
+pub(crate) fn standing(versions: &[Version]) -> Option<(Edition, [u8; 32])> {
     versions
         .iter()
         .map(|version| (version.edition, make_reference(version.key_bytes())))

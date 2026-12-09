@@ -148,7 +148,7 @@ impl SyncStack<'_> {
                     .await
                     .map_err(CommitError::from)?;
                 let ours = before.revisions.get(at).cloned().flatten();
-                merged.merge(Box::pin(merge(durables, layer, &claims, ours.as_ref(), env)).await?);
+                merged.merge(Box::pin(merge(&durables, layer, &claims, ours.as_ref(), env)).await?);
             }
         }
         stack.repoint(env).await?;

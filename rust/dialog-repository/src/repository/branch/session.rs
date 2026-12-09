@@ -65,6 +65,7 @@ use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
 };
 use crate::stack::durable::{Durables, Pinned};
+use crate::stack::layout::Layout;
 use crate::{Branch, Ephemeral, RemoteSite, Snapshot, Staged};
 
 /// A composable query over one or more lines (branches, snapshots)
@@ -129,10 +130,11 @@ struct StackLayers<'a> {
     /// Memory layers read beside the lines, live, each by the name a
     /// row's `in` binds to.
     memories: Vec<(Entity, &'a Ephemeral)>,
-    /// The durable layers of a stack, read after `lines`, each by the
-    /// name a row's `in` binds to, at the tree the primary, as the query
-    /// pins it, points it at (see [`QueryLayer::resolve`]).
-    durables: Option<&'a Durables>,
+    /// The layers of a stack: its memory layers, read after `memories`,
+    /// and its durable layers, read after `lines`, each by the name a
+    /// row's `in` binds to, as the stack resolves them where the primary,
+    /// as the query pins it, stands (see [`QueryLayer::resolve`]).
+    layout: Option<&'a Layout>,
 }
 
 /// The lines a query env reads, owned: every tree line, pinned, plus
@@ -195,7 +197,7 @@ impl<'a> QueryLayer<'a> {
         if let Some(theirs) = other.layers {
             let ours = self.layers.get_or_insert_with(Box::default);
             ours.memories.extend(theirs.memories);
-            ours.durables = ours.durables.or(theirs.durables);
+            ours.layout = ours.layout.or(theirs.layout);
         }
         other.changes.assert(&mut self.changes);
         self
@@ -211,33 +213,40 @@ impl<'a> QueryLayer<'a> {
         self
     }
 
-    /// Read the durable layers of a stack after the lines, each as the
-    /// layer it is named: where the primary, the first line, points them
-    /// at the head a query pins it at (see [`resolve`](Self::resolve)).
-    pub(crate) fn with_durables(mut self, durables: &'a Durables) -> Self {
-        self.layers.get_or_insert_with(Box::default).durables = Some(durables);
+    /// Read the layers of a stack beside the lines, each as the layer it
+    /// is named: its memory layers, and its durable layers after the
+    /// lines, as the stack resolves them where the primary, the first
+    /// line, stands at the head a query pins it at (see
+    /// [`resolve`](Self::resolve)).
+    pub(crate) fn with_layout(mut self, layout: &'a Layout) -> Self {
+        self.layers.get_or_insert_with(Box::default).layout = Some(layout);
         self
     }
 
     /// The lines pinned as `views` (see [`pin`](Self::pin)), with the
     /// memory layers and the durable layers, owned: what one query
-    /// reads. Each durable layer is read where the primary, as `views`
-    /// pin it, points it: where the stack last read it when it read it
-    /// at that head, which costs a comparison of two trees; read again
-    /// otherwise, once a head moved outside the stack (another stack or
-    /// another handle wrote), so a read never reads a pointer older than
-    /// the primary it reads.
+    /// reads. Through a stack, what each layer name stands for is what
+    /// the primary, as `views` pin it, declares (see
+    /// [`layout`](crate::stack::layout)), and each durable layer is read
+    /// where that primary points it: where the stack last read them when
+    /// it read them at that head, which costs comparisons of two trees;
+    /// read again otherwise, once a head moved outside the stack (another
+    /// stack or another handle wrote), so a read never reads a
+    /// declaration or a pointer older than the primary it reads.
     pub(crate) async fn resolve(
         &self,
         views: Vec<View<'a>>,
         store: &dyn TreeEnv,
     ) -> Result<Composite, DialogCorpusError> {
-        let pinned = match self.layers.as_deref().and_then(|layers| layers.durables) {
-            Some(durables) => {
+        let pinned = match self.layers.as_deref().and_then(|layers| layers.layout) {
+            Some(layout) => {
                 let primary = views.first().and_then(View::revision);
-                let (pinned, _) = durables.at(primary, store).await.map_err(|error| {
-                    DialogCorpusError::Storage(format!("durable layer pointer: {error}"))
-                })?;
+                let unread = |error: crate::CommitError| {
+                    DialogCorpusError::Storage(format!("layer resolution: {error}"))
+                };
+                layout.resolve(primary, store).await.map_err(unread)?;
+                let durables = layout.durables();
+                let (pinned, _) = durables.at(primary, store).await.map_err(unread)?;
                 Some((durables, pinned))
             }
             None => None,
@@ -247,7 +256,11 @@ impl<'a> QueryLayer<'a> {
 
     /// The lines pinned as `views`, with the memory layers and, at
     /// `pinned`, the durable layers.
-    fn composite(&self, views: Vec<View<'a>>, pinned: Option<(&Durables, Pinned)>) -> Composite {
+    fn composite(
+        &self,
+        views: Vec<View<'a>>,
+        pinned: Option<(Arc<Durables>, Pinned)>,
+    ) -> Composite {
         // Collected from the views alone, then extended: collecting the
         // pinned views can reuse their buffer, which a chained iterator does
         // not, so a read with no durable layer allocates nothing for it.
@@ -273,13 +286,17 @@ impl<'a> QueryLayer<'a> {
             }
             _ => Vec::new(),
         };
+        let mut memories: Vec<(Entity, Ephemeral)> = layers
+            .memories
+            .iter()
+            .map(|(layer, memory)| (layer.clone(), (*memory).clone()))
+            .collect();
+        if let Some(layout) = layers.layout {
+            memories.extend(layout.memories());
+        }
         Composite {
             sources,
-            memories: layers
-                .memories
-                .iter()
-                .map(|(layer, memory)| (layer.clone(), (*memory).clone()))
-                .collect(),
+            memories,
             names,
             channels: Vec::new(),
         }
@@ -476,7 +493,7 @@ impl<'a> From<&'a Ephemeral> for QueryLayer<'a> {
         Self {
             layers: Some(Box::new(StackLayers {
                 memories: vec![(session_layer(), memory)],
-                durables: None,
+                layout: None,
             })),
             ..Self::default()
         }
@@ -1553,6 +1570,15 @@ impl<'a> QueryEnv<'a> {
             let manifest = format.manifest.clone();
             self.record_demand(&input, &manifest);
             let wanted = input.layer().cloned();
+            // Through a stack, what the layer the read names stands for,
+            // or with none every layer, decided what it reads: a
+            // recording read holds it, a name that stands for no layer
+            // among them.
+            if let Some(demand) = &self.demand
+                && self.holds_own_layer()
+            {
+                demand.record_layer(wanted.as_ref(), &manifest);
+            }
             let named = A::NAMED || wanted.is_some();
             let mut sessions: Vec<FactStream<'a>> = Vec::new();
             let mut staged: Vec<FactStream<'a>> = Vec::new();

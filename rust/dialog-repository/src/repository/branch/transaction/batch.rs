@@ -21,9 +21,7 @@
 
 use super::induce::{induce, succession_in_own};
 use super::succession;
-use super::{
-    Line, Transaction, TransactionCommit, carry_footprint, touches_rule_facts, touches_rules,
-};
+use super::{Line, Machinery, Transaction, TransactionCommit, carry_footprint, machinery};
 use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
@@ -37,6 +35,7 @@ use crate::repository::branch::transaction::{DurableLayer, StackContext};
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::refuse_invalid_rules;
 use crate::stack::durable::{Durables, Pinned};
+use crate::stack::layout::{Declared, Layout, declared_in};
 use crate::{
     Branch, Cell, Checkpoint, CommitError, PublishError, QueryLayer, RemoteSite, Revision,
     SelectQuery, Snapshot, SnapshotClaims, Staged, TransactionQuery, origin_of,
@@ -163,6 +162,16 @@ pub struct TransactionBatch {
     /// How many ticks the chain's links ran, every link's induction
     /// rounds summed.
     ticks: u32,
+    /// What the layer names of the stack the chain was committed through
+    /// stand for, and the tree of the head the chain was built on: once
+    /// the publish has won, the stack's resolution is carried from there
+    /// to the tip, with `declared` laid over it (see
+    /// [`layout`](crate::stack::layout)). `None` for a chain committed on
+    /// the branch alone.
+    layout: Option<(Arc<Layout>, Option<crate::TreeReference>)>,
+    /// The layer declarations the chain's commits wrote into the primary,
+    /// in the order they wrote them.
+    declared: Vec<Declared>,
 }
 
 /// The facts `changes` retracts that `overlay` holds. A transaction's
@@ -379,6 +388,8 @@ impl BatchPublish {
             dispatched,
             channels,
             ticks: _,
+            layout,
+            declared,
         } = self.batch;
         let tip = snapshot.revision();
         // Through a stack, what the chain wrote into its channels, the
@@ -419,6 +430,13 @@ impl BatchPublish {
                 pinned.at = Some(tip.tree.clone());
                 state.set(pinned);
             }
+            // What the stack's layer names stand for moves to the tip with
+            // what the chain declared; a stack that resolved elsewhere
+            // meanwhile resolves at its next read.
+            match &layout {
+                Some((layout, base)) => layout.published(base.as_ref(), &tip.tree, &declared),
+                None => Ok(()),
+            }
         };
 
         if chain.is_empty() {
@@ -438,7 +456,7 @@ impl BatchPublish {
                 .into());
             }
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
-            settle(&tip);
+            settle(&tip)?;
             retract_from_overlay(&overlay, overlay_retractions)?;
             let wrote = writes(&shares);
             apply_shares(&memories, shares)?;
@@ -455,7 +473,7 @@ impl BatchPublish {
             .first()
             .and_then(|(_, record)| record.parents.first().cloned());
         head.publish(tip.clone(), env).await?;
-        settle(&tip);
+        settle(&tip)?;
         retract_from_overlay(&overlay, overlay_retractions)?;
         // The memory layers take their shares only now that the primary's
         // commit is published: a refused publish shows in no layer. Each
@@ -812,19 +830,26 @@ impl TransactionCommit<&Branch> {
             .stack
             .as_ref()
             .map(|stack| (stack.state.clone(), stack.pinned.clone()));
-        let (outcome, induced, shares, durables, dispatched, ticks) = Box::pin(mint_link(
-            View::at(Live::Branch(branch), base.as_ref()),
-            |profile, issuer| branch.commit_identity(profile, issuer),
-            self.changes,
-            self.transients,
-            self.allow_empty,
-            self.canonicalize,
-            None,
-            self.stack,
-            Vec::new(),
-            env,
-        ))
-        .await?;
+        let layout = self.stack.as_ref().map(|stack| {
+            (
+                stack.layout.clone(),
+                base.as_ref().map(|head| head.tree.clone()),
+            )
+        });
+        let (outcome, induced, shares, durables, dispatched, ticks, declared) =
+            Box::pin(mint_link(
+                View::at(Live::Branch(branch), base.as_ref()),
+                |profile, issuer| branch.commit_identity(profile, issuer),
+                self.changes,
+                self.transients,
+                self.allow_empty,
+                self.canonicalize,
+                None,
+                self.stack,
+                Vec::new(),
+                env,
+            ))
+            .await?;
 
         // Version-keyed memos are batch-local (see the field docs on
         // `TransactionBatch::snapshot`); content-keyed caches stay
@@ -860,6 +885,8 @@ impl TransactionCommit<&Branch> {
                 dispatched,
                 channels,
                 ticks,
+                layout,
+                declared,
             },
             Outcome::Minted(minted) => {
                 let Minted {
@@ -894,6 +921,8 @@ impl TransactionCommit<&Branch> {
                     dispatched,
                     channels,
                     ticks,
+                    layout,
+                    declared,
                 }
             }
         })
@@ -959,25 +988,33 @@ impl TransactionCommit<TransactionBatch> {
                 .as_ref()
                 .map(|stack| (stack.state.clone(), stack.pinned.clone()));
         }
+        if batch.layout.is_none() {
+            batch.layout = self
+                .stack
+                .as_ref()
+                .map(|stack| (stack.layout.clone(), Some(base.tree.clone())));
+        }
         let staged = take(&mut batch.durables);
 
-        let (outcome, induced, shares, durables, dispatched, ticks) = Box::pin(mint_link(
-            View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
-            |_, issuer| (line.clone(), origin_of(&line, issuer)),
-            self.changes,
-            self.transients,
-            self.allow_empty,
-            self.canonicalize,
-            amend,
-            self.stack,
-            staged,
-            env,
-        ))
-        .await?;
+        let (outcome, induced, shares, durables, dispatched, ticks, declared) =
+            Box::pin(mint_link(
+                View::at(Live::Snapshot(&batch.snapshot), Some(&base)),
+                |_, issuer| (line.clone(), origin_of(&line, issuer)),
+                self.changes,
+                self.transients,
+                self.allow_empty,
+                self.canonicalize,
+                amend,
+                self.stack,
+                staged,
+                env,
+            ))
+            .await?;
         batch.durables = durables;
         induced.assert(&mut batch.induced);
         batch.dispatched.merge(dispatched);
         batch.ticks += ticks;
+        batch.declared.extend(declared);
         batch.shares.extend(shares);
         batch.overlay_retractions.extend(retractions);
 
@@ -1381,8 +1418,18 @@ where
         }
         None => staged,
     };
-    let touches = touches_rules(&changes);
-    let touches_rule_facts = touches_rule_facts(&changes);
+    let Machinery {
+        triggers: touches,
+        rules: touches_rule_facts,
+        declarations,
+    } = machinery(&changes);
+    // The layers the link declares in the primary, looked for only in a
+    // link through a stack that writes a declaration at all.
+    let declared = if declarations && stack.is_some() {
+        declared_in(&changes)
+    } else {
+        Vec::new()
+    };
     let previous = view.revision().cloned();
     let machinery = store_assets(&view, changes.take_assets(), env).await?;
     let rule_cache = view.rule_cache();
@@ -1415,13 +1462,14 @@ where
             );
         }
     }
-    Ok((outcome, induced, ticks, durables, dispatched, ran))
+    Ok((outcome, induced, ticks, durables, dispatched, ran, declared))
 }
 
 /// What [`mint_link`] mints: the link's outcome on the primary, the
 /// transients its rules emitted, its writes into memory layers tick by
 /// tick, the trees it minted for durable layers, by layer, the
-/// commands it dispatched itself, and how many ticks its induction ran.
+/// commands it dispatched itself, how many ticks its induction ran, and
+/// the layer declarations it wrote into the primary.
 type Link = (
     Outcome,
     Changes,
@@ -1429,6 +1477,7 @@ type Link = (
     Vec<(Entity, Option<Revision>)>,
     Changes,
     u32,
+    Vec<Declared>,
 );
 
 /// Take the writes into `durables` out of `ticks` and mint each
