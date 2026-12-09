@@ -27,20 +27,16 @@ use futures_util::TryStreamExt as _;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-/// Withdraw, beside each rule `changes` retracts, every other body
-/// stored for that rule under its entity in `source`, and keep the
-/// index facts a body left under the entity writes. Only the writes
-/// bound for the primary, where rules are stored, are read.
-pub(crate) async fn withdraw_retracted_rules(
-    source: &Source,
-    changes: &mut Changes,
-    env: &Erased,
-) -> Result<(), CommitError> {
-    // Built once: every commit looks.
-    static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
+/// The relation a rule's body is stored under, built once: every commit
+/// looks for it.
+static SOURCE: LazyLock<Relation> = LazyLock::new(source_attr);
+
+/// Each entity `changes` retracts a rule body from, in the order first
+/// retracted. A commit retracting no body pays for one pass over its
+/// writes and allocates nothing, so a caller awaits
+/// [`withdraw_retracted_rules`] only when this is not empty.
+pub(crate) fn retracted_rules(changes: &Changes) -> Vec<Entity> {
     let body: &Relation = &SOURCE;
-    // Each entity a body is retracted from. A commit retracting no body
-    // pays for one pass over its writes.
     let mut entities: Vec<Entity> = Vec::new();
     for (of, the, change) in changes.iter() {
         if matches!(change, Change::Retract(Value::Bytes(_)))
@@ -50,6 +46,21 @@ pub(crate) async fn withdraw_retracted_rules(
             entities.push(of.clone());
         }
     }
+    entities
+}
+
+/// Withdraw, beside the rule `changes` retracts from each of `entities`
+/// (see [`retracted_rules`]), every other body stored for that rule
+/// under its entity in `source`, and keep the index facts a body left
+/// under the entity writes. Only the writes bound for the primary, where
+/// rules are stored, are read.
+pub(crate) async fn withdraw_retracted_rules(
+    source: &Source,
+    entities: Vec<Entity>,
+    changes: &mut Changes,
+    env: &Erased,
+) -> Result<(), CommitError> {
+    let body: &Relation = &SOURCE;
     for entity in entities {
         let written = changes.take_cell(body, &entity);
         let mut retracted: Vec<Vec<u8>> = Vec::new();

@@ -1314,12 +1314,16 @@ where
         env,
     ))
     .await?;
-    Box::pin(withdraw::withdraw_retracted_rules(
-        &view.to_source(),
-        &mut changes,
-        env,
-    ))
-    .await?;
+    let retracted = withdraw::retracted_rules(&changes);
+    if !retracted.is_empty() {
+        Box::pin(withdraw::withdraw_retracted_rules(
+            &view.to_source(),
+            retracted,
+            &mut changes,
+            env,
+        ))
+        .await?;
+    }
     // The link's own writes into layers are its first tick: the rounds
     // read each layer as that tick leaves it, and they are stimulus of
     // the first round, as the link's writes into the primary are.

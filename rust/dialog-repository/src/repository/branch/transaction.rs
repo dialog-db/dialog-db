@@ -455,12 +455,16 @@ impl TransactionCommit<&Snapshot> {
             env,
         ))
         .await?;
-        Box::pin(withdraw::withdraw_retracted_rules(
-            &view.to_source(),
-            &mut changes,
-            env,
-        ))
-        .await?;
+        let retracted = withdraw::retracted_rules(&changes);
+        if !retracted.is_empty() {
+            Box::pin(withdraw::withdraw_retracted_rules(
+                &view.to_source(),
+                retracted,
+                &mut changes,
+                env,
+            ))
+            .await?;
+        }
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
