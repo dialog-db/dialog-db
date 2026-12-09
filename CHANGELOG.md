@@ -14,6 +14,54 @@ says how to cut a release.
 
 ## Unreleased
 
+### A layer declared on a live stack is built, and what a layer name stands for is in a subscription's demand cover
+
+[#1004](https://github.com/dialog-db/dialog-db/pull/1004).
+
+A stack built its layers once, when it opened. A layer declared after
+that, by `Stack::declare`, by a dispatch, in the primary's session store,
+through another handle or by a pull, was not built: a write naming it was
+refused with `CommitError::UnboundLayer` until the stack was opened
+again, and a subscription naming it never saw it. A declaration retracted
+or replaced left the old layer standing. Now the stack resolves what each
+layer name stands for again whenever one of the three places that declare
+layers moved (the primary's tree, its session store, the stack's own
+declarations), and builds what changed: a layer declared is built empty,
+one undeclared is no longer held, and one whose type changed is both.
+Each evaluation of a subscription through a stack records what decided
+the names it read: the `dialog.layer/type` cell and pointer cells of a
+layer it names, or the `dialog.layer/type` cell of every layer when it
+names none, in the class of facts that invalidate the whole result. A
+name that stands for no layer still reads empty, and is recorded all the
+same, so its declaration arriving re-evaluates the read.
+
+What this changes for you:
+
+- A write into a layer declared after the stack opened succeeds where it
+  was `CommitError::UnboundLayer`, from the next dispatch on (at once for
+  `Stack::declare`). A write naming a layer nothing declares is still
+  refused with `CommitError::UnboundLayer`, and writes nothing.
+- A subscription naming a layer, naming none, or reading one through a
+  variable picks up a layer declared after it was created.
+- Retracting a layer's declaration drops the layer: its rows are
+  retracted from subscriptions, a write into it is refused with
+  `CommitError::UnboundLayer`, and `Stack::layers` no longer lists it.
+  Before, the stack went on holding it until it was opened again.
+- A declaration that changes a layer's type replaces the layer.
+- A declaration that names a channel or durable layer under a name its
+  type does not take still fails `OpenStack::perform`; declared on a live
+  stack it is not built, and the name stands for no layer.
+- What a replica stores and syncs is unchanged.
+
+Why: a write into a layer that does not exist has nowhere to go, so it
+is refused, and resolving the name is what tells the stack so. Reading a
+name through the resolution makes the resolution a dependency of every
+evaluation that names it, so a change to it re-evaluates the reads it
+decided. A dispatch that declares nothing carries the resolution to the
+head it publishes with no read; only a move of the primary by something
+other than the stack's own dispatch reads the declarations again, one
+range of the attribute index.
+
 ### A durable layer moved by another stack or another handle is observed
 
 [#1004](https://github.com/dialog-db/dialog-db/pull/1004).

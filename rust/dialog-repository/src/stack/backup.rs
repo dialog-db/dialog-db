@@ -250,7 +250,7 @@ impl Stack {
             own,
             own.settled().as_bytes(),
         )];
-        for (layer, memory) in &self.inner.layers {
+        for (layer, memory) in &self.inner.layout.sessions() {
             layers.push(LayerBackup::of(
                 layer.clone(),
                 memory,

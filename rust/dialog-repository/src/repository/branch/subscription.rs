@@ -80,6 +80,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::placement::{branch_revision_attr, branch_tree_attr, layer_type_attr};
 use crate::repository::fetch::Driven;
 use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
@@ -138,11 +139,13 @@ pub struct Demand {
     /// Ranges of the facts that decided what the evaluation read, rather
     /// than being read as rows of its answer, again on their own because
     /// a change of one can change any row: it invalidates the whole
-    /// result, not one entity's slice. Two kinds are recorded here: the
+    /// result, not one entity's slice. Three kinds are recorded here: the
     /// rule-discovery scans (`dialog.rule/*`), since a change there can
     /// install a rule, and, through a stack, the pointer facts of each
     /// durable layer the evaluation read ([`record_pointer`](Self::record_pointer)),
-    /// since a change there moves the tree the layer is read at. A change
+    /// since a change there moves the tree the layer is read at, and what
+    /// decides what each layer name the evaluation read stands for
+    /// ([`record_layer`](Self::record_layer)). A change
     /// is checked against these first; one that misses them and lands in
     /// [`all`](Self::all) is a fact change.
     decided: Arc<Mutex<Arc<Ranges>>>,
@@ -150,6 +153,13 @@ pub struct Demand {
     /// the line the evaluation read each at, as bits: a read of a layer
     /// already recorded checks one bit and records nothing.
     pointers: Arc<AtomicU64>,
+    /// Whether this cover holds what every layer name of a stack stands
+    /// for ([`record_layer`](Self::record_layer)): what a read through a
+    /// stack naming no layer depends on.
+    layers: Arc<AtomicBool>,
+    /// The layer names whose resolution this cover holds, each recorded
+    /// once: what a read through a stack naming one layer depends on.
+    named: Arc<Mutex<Vec<Entity>>>,
     /// The format the recorded ranges are keyed under: the manifest of
     /// the tree the evaluation read. `None` until something is recorded.
     /// Keys checked against the cover are built under it.
@@ -385,6 +395,57 @@ impl Demand {
         self.pointers.fetch_or(bit, Ordering::Relaxed);
     }
 
+    /// Record that the evaluation, reading through a stack, resolved
+    /// `layer`, the layer its read names, or with none every layer name
+    /// (see [`layout`](crate::stack::layout)): what decides what a name
+    /// stands for joins the facts that decided what was read, so a
+    /// change to it re-evaluates. For one name, its `dialog.layer/type`
+    /// cell and its pointer cells (`dialog.branch/revision` and
+    /// `dialog.branch/tree`), wherever they lie: the primary's tree, its
+    /// session store, the stack's own layer. For none, the
+    /// `dialog.layer/type` cell of every name. A name that resolves to no
+    /// layer reads empty and is recorded all the same, so its declaration
+    /// arriving re-evaluates the read. A stack's own declarations lie in
+    /// no store: a change to them moves the stack's generation, which a
+    /// poll compares instead. Recorded once per name per cover, at the
+    /// first read naming it, never per row: a later read checks a flag or
+    /// a short list.
+    pub(crate) fn record_layer(
+        &self,
+        layer: Option<&Entity>,
+        manifest: &dialog_search_tree::Manifest,
+    ) {
+        let selectors = match layer {
+            None => {
+                if self.layers.swap(true, Ordering::Relaxed) {
+                    return;
+                }
+                vec![Selector::new().the(layer_type_attr())]
+            }
+            Some(layer) => {
+                let mut named = self.named.lock().expect("demand lock");
+                if named.contains(layer) {
+                    return;
+                }
+                named.push(layer.clone());
+                [
+                    layer_type_attr(),
+                    branch_revision_attr(),
+                    branch_tree_attr(),
+                ]
+                .into_iter()
+                .map(|the| Selector::new().the(the).of(layer.clone()))
+                .collect()
+            }
+        };
+        self.keyed_under(manifest);
+        for selector in selectors {
+            let range = selector_range(&selector, manifest);
+            record_range(&self.all, range.clone());
+            record_range(&self.decided, range);
+        }
+    }
+
     /// Note the format a range is recorded under. One evaluation reads
     /// one branch, so every range shares it.
     fn keyed_under(&self, manifest: &dialog_search_tree::Manifest) {
@@ -481,12 +542,19 @@ pub struct Subscription<Q: Application> {
     stack: Option<Stack>,
     /// The sequence each of the stack's memory layers stood at when
     /// the retained results were evaluated, parallel to the stack's
-    /// layers: what a maintained poll rewinds each layer to. A layer the
-    /// stack added since, past its end, stood at none: empty, at its
-    /// first sequence. A durable layer has no entry: its pointer facts
+    /// layers: what a maintained poll rewinds each layer to. The stack
+    /// holds the same layers while its generation stands, and a poll at
+    /// another generation evaluates afresh, so the two stay parallel. A
+    /// durable layer has no entry: its pointer facts
     /// in the primary are in the demand cover, so the primary's diff
     /// says when it moved (see [`Demand::record_pointer`]).
     memory_sequences: Vec<u64>,
+    /// The generation of the stack's layers the retained results were
+    /// evaluated at (see [`layout`](crate::stack::layout)): what each
+    /// layer name the evaluation read stood for. A poll that finds
+    /// another evaluates afresh, as for a change among what decided the
+    /// read. None without a stack.
+    generation: u64,
     /// The demand cover recorded during the last evaluation.
     demand: Demand,
     /// The last evaluation's full result, retained to compute the
@@ -561,6 +629,7 @@ impl<Q: Application> Subscription<Q> {
             // The first poll evaluates, and pins the layers the stack
             // holds then.
             memory_sequences: Vec::new(),
+            generation: 0,
             demand: Demand::new(),
             results: Kept::default(),
             fixpoint: Arc::new(Mutex::new(None)),
@@ -977,11 +1046,13 @@ where
             + 'static,
     {
         let current = self.branch.revision();
+        // What each layer name stands for, resolved where `current` and
+        // the primary's session store stand: a resolution that changed
+        // re-evaluates, whatever else moved.
+        let generation = self.resolve(env, current.as_ref()).await?;
         let sequence = self.branch.overlay().revision().sequence;
-        // A layer added since the last evaluation lengthens these, so
-        // they differ, and the layer is read from its first instant.
         let sequences = self.memory_sequences_now();
-        if self.initialized && !self.relaid {
+        if self.initialized && !self.relaid && generation == self.generation {
             let head_moved = current != self.revision;
             let overlay_moved = sequence != self.overlay_sequence;
             let memories_moved = sequences != self.memory_sequences;
@@ -1057,6 +1128,7 @@ where
         self.revision = current;
         self.overlay_sequence = sequence;
         self.memory_sequences = sequences;
+        self.generation = generation;
         self.initialized = true;
         self.relaid = false;
         Ok(Some(delta))
@@ -1094,11 +1166,31 @@ where
 
     /// The sequence the memory layer at `at`, in the stack's order,
     /// stood at when the retained results were evaluated: none, the
-    /// sequence of an empty layer, for one the stack added since, which
-    /// is past the end of what was pinned (the stack only ever appends a
-    /// layer).
+    /// sequence of an empty layer, for one past the end of what was
+    /// pinned.
     fn pinned_sequence(&self, at: usize) -> u64 {
         self.memory_sequences.get(at).copied().unwrap_or(0)
+    }
+
+    /// Resolve the stack's layer names again where `head`, the primary's
+    /// head this poll reads, and the primary's session store stand, when
+    /// the stack last resolved them elsewhere, and answer the generation
+    /// of its layers (see [`layout`](crate::stack::layout)). A comparison
+    /// of two trees and of two sequences when nothing moved; nothing
+    /// without a stack.
+    async fn resolve<Env: crate::OpenStackEnv>(
+        &self,
+        env: &Env,
+        head: Option<&Revision>,
+    ) -> Result<u64, EvaluationError> {
+        let Some(stack) = &self.stack else {
+            return Ok(0);
+        };
+        stack
+            .resolve_at(head, env)
+            .await
+            .map_err(|error| EvaluationError::Store(format!("layer resolution: {error}")))?;
+        Ok(stack.generation())
     }
 
     /// Read the stack's durable layers again where `head`, the primary's

@@ -4,6 +4,11 @@
 //! The primary's schema says which layers exist ([`LayerDeclaration`]).
 //! Opening a stack on the primary builds every layer the schema
 //! declares in memory and reads them with the primary as one composite.
+//! A layer declared later, by the stack, by a dispatch, in the
+//! primary's session store, or by a move of the primary the stack did
+//! not make, is built then, and one undeclared is no longer held (see
+//! [`layout`]): a write naming a layer the stack does not hold is
+//! refused with [`CommitError::UnboundLayer`], and a read of it is empty.
 //! Where a row lies is a dimension of the row, `in`: a read with `in`
 //! unbound reads every layer and binds each row's, one with `in` bound
 //! reads that layer alone, and a write lands in the layer its
@@ -176,6 +181,7 @@ pub(crate) mod durable;
 pub mod effect;
 pub mod holdings;
 pub mod invoke;
+pub mod layout;
 pub mod subscribe;
 pub mod sync;
 pub mod transaction;
@@ -204,8 +210,8 @@ use dialog_search_tree::nodes;
 use parking_lot::RwLock;
 
 use crate::placement::{
-    LayerDeclaration, LayerType, Layers, Observed, Recorded, Selection, alias_name, channel_name,
-    control_layer, durable_name, memory_layer, selected, session_layer,
+    Observed, Recorded, Selection, channel_name, control_layer, memory_layer, selected,
+    session_layer,
 };
 use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -214,6 +220,7 @@ use crate::schema::Replica;
 use crate::{Branch, Channel, CommitError, Ephemeral, QueryLayer, RemoteSite, Transaction};
 pub use durable::Durable;
 use durable::Durables;
+use layout::Layout;
 use subscribe::Subscriptions;
 
 /// What opening a stack and reading through it need of the
@@ -324,53 +331,29 @@ impl OpenStack {
             backup.check(&branch)?;
         }
         let primary = Source::from(self.primary.clone());
-        let resolved = Layers::resolve(&primary, &self.declared, env).await?;
-        let layers = resolved.layers();
-        // The primary, the stack's own layer and the loopback are
-        // every stack's, whatever the schema says of them: a
-        // declaration naming one builds nothing apart.
-        let (memory, own_name, control) = (memory_layer(), session_layer(), control_layer());
-        let mut memories = Vec::new();
-        let mut channels = Vec::new();
-        let mut order = Vec::new();
-        let mut durables = Vec::new();
-        // Every declared layer's name is checked before anything is read
-        // or written, so a refused declaration writes nothing.
-        for (entity, kind) in layers {
-            // `active:` is the stack's alias for its selected layer, and
-            // an alias is the stack's alone: neither is declared.
-            alias_name(&entity, kind)?;
-            if entity == memory || entity == own_name || entity == control {
-                continue;
-            }
-            match kind {
-                LayerType::Session => {
-                    order.push(entity.clone());
-                    memories.push((entity, Ephemeral::new()));
-                }
-                LayerType::Channel => {
-                    channel_name(&entity)?;
-                    order.push(entity.clone());
-                    channels.push(Channel::new(entity));
-                }
-                LayerType::Branch => {
-                    durable_name(&entity)?;
-                    durables.push(entity);
-                }
-                // Refused by `alias_name` above.
-                LayerType::Alias => {}
-            }
-        }
-        // A durable layer is where the primary, as the stack read it,
-        // points it.
-        let durables = Arc::new(Durables::new(&self.primary, durables, operator.profile()));
-        durables.refresh(primary.revision(), env).await?;
-        let control = Channel::new(control);
+        let head = primary.revision().cloned();
         // The stack's own layer is its own store, never the primary's
         // session overlay ([`Branch::overlay`]), which is the
         // embedder's: what the stack records lands here alone.
         let own = Ephemeral::new();
-        let head = self.primary.revision();
+        let subscriptions = Subscriptions::default();
+        // Every declared layer's name is checked before anything is
+        // built or written, so a refused declaration writes nothing.
+        let layout = Layout::new(
+            &self.primary,
+            operator.profile(),
+            own.clone(),
+            self.declared,
+            subscriptions.scheduled(),
+        );
+        layout.open(head.as_ref(), crate::erased(env)).await?;
+        // A durable layer is where the primary, as the stack read it,
+        // points it.
+        layout.durables().refresh(primary.revision(), env).await?;
+        let memories = layout.sessions();
+        let channels = layout.channels();
+        let control = control_layer();
+        let control = Channel::new(control);
         let every: Vec<Channel> = once(control.clone()).chain(channels.clone()).collect();
         // A restored stack starts from the rows the backup holds, and
         // from where the backup saw the primary; a fresh one from
@@ -412,14 +395,10 @@ impl OpenStack {
                 branch,
                 own,
                 observed,
-                layers: memories,
-                order,
-                durables,
-                declared: RwLock::new(self.declared),
+                layout: Arc::new(layout),
                 control,
-                channels: RwLock::new(channels),
                 providers: RwLock::new(Vec::new()),
-                subscriptions: Subscriptions::default(),
+                subscriptions,
             }),
         })
     }
@@ -437,23 +416,13 @@ struct Inner {
     own: Ephemeral,
     /// Where the stack last recorded the primary (see [`Observed`]).
     observed: Observed,
-    /// The session layers the schema declares, each with the entity that
-    /// names it, in the order the schema lists them. The stack's own
-    /// layer, [`SESSION`](crate::SESSION), is not among them.
-    layers: Vec<(Entity, Ephemeral)>,
-    /// The session layers and channels the schema declares, by name, in
-    /// the order the schema lists them.
-    order: Vec<Entity>,
-    /// The durable layers the schema declares, `memory:<name>`, in the
-    /// order the schema lists them, and where the primary points them.
-    durables: Arc<Durables>,
-    declared: RwLock<Changes>,
+    /// What each layer name stands for, and the layers built for it:
+    /// the session layers, the durable layers and the channels but the
+    /// loopback, and the stack's own declarations (see [`layout`]).
+    layout: Arc<Layout>,
     /// The loopback, [`CONTROL`](crate::CONTROL): the channel every
     /// stack has.
     control: Channel,
-    /// The other channels: those the schema declares, in its order, then
-    /// those [`Stack::channel`] created, in the order it did.
-    channels: RwLock<Vec<Channel>>,
     /// The providers [`Stack::provide`] registered, in the order it did.
     providers: RwLock<Vec<effect::Provider>>,
     /// The subscriptions [`Stack::subscribe`] registered, held while a
@@ -552,10 +521,10 @@ impl Stack {
         if let Some(channel) = self.channel_of(name) {
             return Some(Layer::Channel(channel));
         }
-        if let Some((_, memory)) = self.inner.layers.iter().find(|(layer, _)| layer == name) {
+        if let Some(memory) = self.inner.layout.session(name) {
             return Some(Layer::Ephemeral(memory));
         }
-        let durables = &self.inner.durables;
+        let durables = self.inner.layout.durables();
         let at = durables.layers().iter().position(|layer| layer == name)?;
         let revision = durables.pinned().revisions.get(at).cloned().flatten();
         Some(Layer::Durable(Durable::new(name.clone(), revision)))
@@ -579,19 +548,12 @@ impl Stack {
             return Ok(channel);
         }
         channel_name(name)?;
-        let mut channels = self.inner.channels.write();
-        if let Some(channel) = channels.iter().find(|channel| channel.entity() == name) {
-            return Ok(channel.clone());
+        let (channel, created) = self.inner.layout.create(name)?;
+        if created {
+            // The layer fact is a row of `session:`, which a subscription
+            // may read.
+            self.schedule_poll();
         }
-        let mut changes = Changes::new();
-        LayerDeclaration::new(name.clone(), LayerType::Channel).assert(&mut changes);
-        self.inner.own.apply(changes)?;
-        let channel = Channel::new(name.clone());
-        channels.push(channel.clone());
-        drop(channels);
-        // The layer fact is a row of `session:`, which a subscription
-        // may read.
-        self.schedule_poll();
         Ok(channel)
     }
 
@@ -601,18 +563,13 @@ impl Stack {
         if name == self.inner.control.entity() {
             return Some(self.inner.control.clone());
         }
-        self.inner
-            .channels
-            .read()
-            .iter()
-            .find(|channel| channel.entity() == name)
-            .cloned()
+        self.inner.layout.channel(name)
     }
 
     /// Every channel the stack holds, the loopback first.
     pub(crate) fn channels(&self) -> Vec<Channel> {
         once(self.inner.control.clone())
-            .chain(self.inner.channels.read().iter().cloned())
+            .chain(self.inner.layout.channels())
             .collect()
     }
 
@@ -620,23 +577,14 @@ impl Stack {
     /// [`MEMORY`](crate::MEMORY), the primary, first, then its own,
     /// [`SESSION`](crate::SESSION), then the loopback,
     /// [`CONTROL`](crate::CONTROL); then the session layers and channels
-    /// the schema declares, in the schema's order, then its durable
-    /// layers, in the schema's order, then the channels
+    /// declared, those declared when the stack opened in name order and
+    /// those declared since in the order they were, then its durable
+    /// layers, in the same order, then the channels
     /// [`channel`](Self::channel) created, in the order it did.
     pub fn layers(&self) -> Vec<Entity> {
-        let created: Vec<Entity> = self
-            .inner
-            .channels
-            .read()
-            .iter()
-            .map(|channel| channel.entity().clone())
-            .filter(|channel| !self.inner.order.contains(channel))
-            .collect();
         [memory_layer(), session_layer(), control_layer()]
             .into_iter()
-            .chain(self.inner.order.iter().cloned())
-            .chain(self.inner.durables.layers().iter().cloned())
-            .chain(created)
+            .chain(self.inner.layout.names())
             .collect()
     }
 
@@ -662,8 +610,15 @@ impl Stack {
     }
 
     /// The stack's durable layers and where the primary points them.
-    pub(crate) fn durables(&self) -> &Arc<Durables> {
-        &self.inner.durables
+    pub(crate) fn durables(&self) -> Arc<Durables> {
+        self.inner.layout.durables()
+    }
+
+    /// How many times what the stack's layer names stand for changed
+    /// since it opened (see [`layout`]): a subscription evaluated at
+    /// another generation evaluates afresh.
+    pub(crate) fn generation(&self) -> u64 {
+        self.inner.layout.generation()
     }
 
     /// The revision the primary points the durable layer `name` at, as
@@ -671,17 +626,19 @@ impl Stack {
     /// nowhere, or one the stack does not hold.
     #[cfg(test)]
     pub(crate) fn pointed(&self, name: &Entity) -> Option<crate::Revision> {
-        let durables = &self.inner.durables;
+        let durables = self.inner.layout.durables();
         let at = durables.layers().iter().position(|layer| layer == name)?;
         durables.pinned().revisions.get(at).cloned().flatten()
     }
 
-    /// Read again where the primary, at its head, points the durable
-    /// layers, when the stack last read them at another head: what a
-    /// dispatch and a sync do before they read the layers. A pointer
-    /// that moved is a move of what a subscription may read, which the
-    /// stack had not seen: it schedules a poll. With the layers read at
-    /// the head already, it costs a comparison of two trees.
+    /// Read again what the primary, at its head, and its session store
+    /// declare, and where the primary points the durable layers, when the
+    /// stack last read them elsewhere: what a dispatch and a sync do
+    /// before they read the layers. A layer built or dropped, or a
+    /// pointer that moved, is a move of what a subscription may read,
+    /// which the stack had not seen: it schedules a poll. With both read
+    /// where they stand already, it costs two comparisons of two trees
+    /// and one of two sequences.
     pub(crate) async fn repoint<Env: OpenStackEnv>(&self, env: &Env) -> Result<(), CommitError> {
         let head = self.inner.primary.revision();
         if self.repoint_at(head.as_ref(), env).await? {
@@ -690,21 +647,36 @@ impl Stack {
         Ok(())
     }
 
-    /// Read again where `head`, a head of the primary, points the
-    /// durable layers, when the stack last read them at another one.
-    /// Answers whether a layer moved. Schedules nothing: a poll that
-    /// reads the layers again is already polling.
+    /// Read again what `head`, a head of the primary, and the primary's
+    /// session store declare (see [`layout`]), and where `head` points
+    /// the durable layers, when the stack last read either elsewhere.
+    /// Answers whether a pointer moved. Schedules nothing for a pointer:
+    /// a poll that reads the layers again is already polling.
     pub(crate) async fn repoint_at<Env: OpenStackEnv>(
         &self,
         head: Option<&crate::Revision>,
         env: &Env,
     ) -> Result<bool, CommitError> {
-        let durables = &self.inner.durables;
+        self.resolve_at(head, env).await?;
+        let durables = self.inner.layout.durables();
         if !durables.stale(head) {
             return Ok(false);
         }
         let (_, moved) = durables.at(head, crate::erased(env)).await?;
         Ok(moved)
+    }
+
+    /// Read again what `head`, a head of the primary, and the primary's
+    /// session store declare, when the stack last read either elsewhere,
+    /// and build what changed (see [`layout`]). A change schedules a
+    /// poll.
+    pub(crate) async fn resolve_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<(), CommitError> {
+        self.inner.layout.resolve(head, crate::erased(env)).await?;
+        Ok(())
     }
 
     /// Point [`ACTIVE`](crate::ACTIVE) at `layer`, or back at the
@@ -746,18 +718,18 @@ impl Stack {
     /// them, whose retractions undo what an earlier call declared or what
     /// the primary declares. It is this process's own: it outranks a
     /// declaration the primary's session store or tree holds and reaches
-    /// no layer and no peer. A layer declared here after the stack
-    /// opened is not built: declare it on [`Branch::stack`] instead.
-    /// Chainable.
+    /// no layer and no peer. What it changes is built at once: a layer it
+    /// declares is held, empty, from this call on, and one it undeclares
+    /// is no longer held (see [`layout`]). Chainable.
     pub fn declare<S: Statement>(&self, declaration: S) -> &Self {
-        declaration.assert(&mut *self.inner.declared.write());
+        self.inner.layout.declare(declaration);
         self
     }
 
     /// The declarations this stack holds, as [`declare`](Self::declare)
     /// accumulated them.
     pub fn declared(&self) -> Changes {
-        self.inner.declared.read().clone()
+        self.inner.layout.declared()
     }
 
     /// Whether a layer of the stack stands somewhere other than the
@@ -766,7 +738,9 @@ impl Stack {
     pub(crate) fn unrecorded(&self) -> bool {
         let revision = self.inner.primary.revision();
         let channels = self.channels();
-        self.recorded(revision.as_ref(), &channels).any_moved()
+        let sessions = self.inner.layout.sessions();
+        self.recorded(revision.as_ref(), &sessions, &channels)
+            .any_moved()
     }
 
     /// What the stack records of its layers' revisions, with the
@@ -774,25 +748,24 @@ impl Stack {
     fn recorded<'a>(
         &'a self,
         primary: Option<&'a crate::Revision>,
+        sessions: &'a [(Entity, Ephemeral)],
         channels: &'a [Channel],
     ) -> Recorded<'a> {
         Recorded {
             branch: &self.inner.branch,
             primary,
             observed: &self.inner.observed,
-            memories: &self.inner.layers,
+            memories: sessions,
             channels,
             own: &self.inner.own,
         }
     }
 
     /// The memory layers of the stack, by name: its own,
-    /// [`SESSION`](crate::SESSION), first, then those the schema
-    /// declares, in the schema's order.
+    /// [`SESSION`](crate::SESSION), first, then the session layers held,
+    /// in the order [`layers`](Self::layers) lists them.
     pub(crate) fn memories(&self) -> Vec<(Entity, Ephemeral)> {
-        once((session_layer(), self.inner.own.clone()))
-            .chain(self.inner.layers.iter().cloned())
-            .collect()
+        self.inner.layout.memories()
     }
 
     /// The stack's own layer, [`SESSION`](crate::SESSION).
@@ -838,15 +811,7 @@ impl Stack {
         // The stack's own layer is read as `session:` beside the branch
         // metadata; the primary's session overlay, read with it, is then
         // a part of the primary, `memory:`.
-        let mut layer =
-            QueryLayer::from(&self.inner.primary).with_memory(session_layer(), &self.inner.own);
-        for (name, memory) in &self.inner.layers {
-            layer = layer.with_memory(name.clone(), memory);
-        }
-        if !self.inner.durables.layers().is_empty() {
-            layer = layer.with_durables(&self.inner.durables);
-        }
-        layer
+        QueryLayer::from(&self.inner.primary).with_layout(&self.inner.layout)
     }
 
     /// A transaction through the stack, as [`transaction`](Self::transaction)
@@ -858,8 +823,9 @@ impl Stack {
     pub(crate) fn receiving(&self, received: Changes) -> Transaction<&Branch> {
         let transaction = self.inner.primary.transaction();
         let primary = transaction.view().to_source();
-        let pinned = self.inner.durables.pinned();
-        let durables = self.inner.durables.lines(&pinned);
+        let state = self.inner.layout.durables();
+        let pinned = state.pinned();
+        let durables = state.lines(&pinned);
         let channels = self.channels();
         transaction.with_stack(StackContext {
             branch: self.inner.branch.clone(),
@@ -869,7 +835,8 @@ impl Stack {
             memories: self.memories(),
             durables,
             pinned,
-            state: self.inner.durables.clone(),
+            state,
+            layout: self.inner.layout.clone(),
             channels,
             received,
             scheduled: self.inner.subscriptions.scheduled(),
@@ -900,7 +867,7 @@ mod tests {
     use super::*;
     use crate::helpers::test_repo;
     use crate::placement::{revision_entity, tree_value};
-    use crate::{LayerDeclaration, PublishError};
+    use crate::{LayerDeclaration, LayerType, PublishError};
     use anyhow::Result;
     use dialog_common::ConditionalSend;
     use dialog_corpus::Selector;
