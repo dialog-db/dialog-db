@@ -14,7 +14,7 @@ says how to cut a release.
 
 ## Unreleased
 
-### A retraction a commit stages hides a row only in the layer it was staged for
+### A retraction a commit stages reads, mid-transaction, as the commit applies it to its layer
 
 [#1016](https://github.com/dialog-db/dialog-db/pull/1016), fixing
 [#1014](https://github.com/dialog-db/dialog-db/issues/1014).
@@ -24,10 +24,13 @@ commit evaluates, took each retraction the commit staged as hiding the
 fact in every layer: a retraction of `x` from the primary hid
 `session:a`'s and `memory:notes`'s `x` too, and one from `session:a` hid
 the primary's and `session:b`'s. The commit removes the fact from the
-layer it names alone. A staged retraction now hides a row in that layer
-only: one from the primary in the primary's tree and the branch's
-session overlay, one from a durable layer in that layer's tree, one from
-a memory layer in that layer. A claim a write of cardinality one
+layer it names. A staged retraction now reads exactly as the commit
+applies it to that layer: one from the primary hides the row in the
+primary's tree and the branch's session overlay, one from a durable
+layer in that layer's tree, and one from a memory layer (a session
+layer included) removes the row the layer holds or, for a fact the layer
+does not hold, leaves a tombstone that hides the row beneath the layer,
+the primary tree's among them. A claim a write of cardinality one
 succeeds is hidden from the layer the write is bound for alone, and a
 write into a durable layer succeeds that layer's own claim. A
 transaction's own read through a stack reads a share of a memory layer
@@ -65,6 +68,11 @@ What this changes for you:
   the tree and the overlay both holding the fact, the tree's row was
   hidden too, though the commit leaves it, and a rule premised on the
   primary missed it.
+- A retraction from a session layer is not idempotent, as on `main`:
+  with the tree and the overlay both holding `x`, one commit retracting
+  `x` from `session:` leaves `memory:` reading `[x]`, and an identical
+  second commit, finding the overlay no longer holds `x`, leaves a
+  tombstone and `memory:` reading `[]`.
 - A retraction dispatched into `control:` hides only `control:`'s rows.
 
 Why: a read over a transaction reads what its commit will leave, and a
