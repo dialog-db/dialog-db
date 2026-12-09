@@ -128,3 +128,6 @@ owner.
 | a block the reader does not hold is read only while a route to the peer is lent or registered; with none the read fails with `DialogSearchTreeError::Node`; routes are registered only by open branches today | fact | same probe; `archive/routes.rs:115-130`, `hydrate.rs:114-131` | holds |
 | a rule cannot find a fetched remote branch by name: `Branch`/`Replica` rows for a remote are written only by `set_upstream` | fact | same probe (registry asserted empty after fetch); `set_upstream.rs:146-150`, `rules.rs:325-375` | holds |
 | external layers should not be spelled with an `external:` scheme | opinion | Irakli, 2026-12-09 | - |
+| a claim declaration states `:in`; there is no default layer for a read or a write | opinion | Irakli, 2026-12-10 | decided |
+| a list of layers without `max` reads the variants and elects nothing; there is no set form | opinion | Irakli, 2026-12-10 | decided |
+| requiring `:in` in the notation alone, with `:in _` compiled to no `in`, moves no stored rule and no rule identity | hypothesis | confirmed if a document rewritten with `:in _` on every premise stores the same `dialog.rule/*` facts as before; refuted if any entity differs | open |

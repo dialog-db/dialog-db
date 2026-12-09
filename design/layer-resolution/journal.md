@@ -174,3 +174,18 @@
 **Decided.** Not decided by Irakli. Working assumptions taken overnight on his instruction, to be gone over: internal means held on this replica (`memory:*`, `session:*`); external means a branch at a peer, named by its branch entity, read-only, rules not run, not in layer-less reads; a layer becomes internal by being pulled into a local branch; the fact that makes an upstream a layer lives in the primary's tree. Nothing of external layers is built.
 
 **Agenda.** The relation that makes a remote branch a layer of a stack, and whether its blocks are held under the reader's subject or the remote's.
+
+## 2026-12-10, Directing: a claim names its layers
+
+**Asked.** What a write with no layer should land in, after the overnight work defaulted it to `memory:`. Whether a claim should be required to say where it reads and writes.
+
+**Learned.** A premise with no `in` reads across every internal layer, so a rule with a layer-less premise and a layer-less head can restate a session-only value durably in the primary without its author having said so. The tonk notation names one layer outside the scheme, `control:`.
+
+**Decided.** By Irakli:
+- `:in` is required in a claim declaration. Reading several layers is explicit and reading any layer is explicit: `:in memory:` is one layer, `:in ?l` each layer with the layer bound, `:in [memory: session:]` the variants (a value from any listed layer), `:in (max [memory: session:])` precedence, `:in _` any layer. No set form. A list without `max` does not elect.
+- A command expands to `channel:` unless `:in` is given.
+- `control:` is renamed `channel:` by the migration: `Branch::upgrade_rules` rewrites stored rules that name it.
+- `OpenStack::declare` stays for `memory:<name>`.
+- The perf baseline is re-recorded from main (pull request #1015).
+
+**Agenda.** Open, not decided: whether the requirement lives in the notation alone, compiling `:in _` to no `in` so stored rules and identities do not move (the agent's recommendation); what `:in _` returns for a cardinality-one cell held in several layers; whether a rule or a document may state one `:in` its premises inherit; whether a head written with `memory:` and the same head written with no `in` through the Rust API are one rule.
