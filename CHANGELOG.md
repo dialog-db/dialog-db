@@ -14,6 +14,39 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule whose head names a layer that does not exist does not fire
+
+[#1004](https://github.com/dialog-db/dialog-db/pull/1004).
+
+A layer name in a rule stands for the layer the stack holds under it, as
+if a premise resolving the name against the layers held stood before the
+rule. A rule reading a layer that does not exist already found nothing.
+A rule whose head named one failed the whole dispatch with
+`CommitError::UnboundLayer`, which a write unrelated to the rule also
+lost. Now such a head does not fire: nothing of it lands, nothing is
+refused, and the rest of the dispatch commits. Once the layer exists
+(declared on the live stack, or a channel opened), the same rule fires on
+its next stimulus, and a subscription over what it writes delivers it
+without being created again.
+
+What this changes for you:
+
+- **Behaviour change.** A dispatch in which an inductive rule's head
+  lands in a layer the stack does not hold commits, where it failed with
+  `CommitError::UnboundLayer` and wrote nothing. The head's cells are
+  dropped, all of them, those naming held layers too. This holds off a
+  stack as well, where a line holds only `session:`.
+- A write of the dispatch's own (`.at(layer)`, the body of
+  `Stack::assert` or a transaction) into a layer that does not exist is
+  still refused with `CommitError::UnboundLayer`, and writes nothing.
+- What a replica stores and syncs is unchanged.
+
+Why: a rule is a standing statement over whatever the stack holds, not a
+request its author makes at the moment of the dispatch. A layer it names
+that is not there makes its conclusion say nothing, as a premise over
+that layer would, rather than make every write that happens to stimulate
+it fail.
+
 ### A layer declared on a live stack is built, and what a layer name stands for is in a subscription's demand cover
 
 [#1004](https://github.com/dialog-db/dialog-db/pull/1004).

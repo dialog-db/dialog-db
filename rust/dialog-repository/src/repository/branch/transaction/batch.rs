@@ -1160,7 +1160,9 @@ fn record_revisions(
 /// Route `shares`, the writes named for a layer, to where each lands:
 /// one named for `memory:` is the primary's and comes back as the second
 /// value; one named for a layer among `held` goes to it; one named for
-/// any other layer is refused.
+/// any other layer is refused. Only a link's own writes can be refused:
+/// a rule head naming a layer not held does not fire (see
+/// `induce::emit_matches`), so no round carries one.
 fn route_shares(
     shares: Vec<(Entity, Changes)>,
     held: &[Entity],

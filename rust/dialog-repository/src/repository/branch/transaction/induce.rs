@@ -1672,7 +1672,18 @@ async fn emit_matches<'a>(
     // A transient head is a command: a cell of it naming no layer lands
     // in `control:`, so it never follows the selection.
     let selected = selected.filter(|_| !transient_head);
-    let heads = written_heads(rule, selected, &matches)?;
+    let mut heads = written_heads(rule, selected, &matches)?;
+    // A head with a cell landing in a layer the read does not hold does
+    // not fire: the layer it names stands for nothing, as a premise
+    // reading it would find nothing, so the binding has no head to
+    // write. Nothing of it lands, nothing is refused, and the rest of
+    // the dispatch commits. A write of the dispatch's own into such a
+    // layer is still refused (see `route_shares`).
+    heads.retain(|(_, cells)| {
+        cells
+            .iter()
+            .all(|(_, _, _, layer)| layer.as_ref().is_none_or(|layer| view.holds(layer)))
+    });
 
     // A seeded rule is evaluated once per stimulus row a premise names,
     // so an event that carries several of a premise's fields finds the

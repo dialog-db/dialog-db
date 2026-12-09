@@ -929,6 +929,18 @@ impl<'a> QueryEnv<'a> {
         *layer == crate::control_layer() || self.channels().contains(layer)
     }
 
+    /// Whether a write named for `layer` has somewhere to land through
+    /// this read: the primary, [`memory:`](crate::MEMORY), and
+    /// [`session:`](crate::SESSION), always, and through a stack each of
+    /// its memory layers, durable layers and channels.
+    pub(crate) fn holds(&self, layer: &Entity) -> bool {
+        *layer == memory_layer()
+            || *layer == session_layer()
+            || self.is_channel(layer)
+            || self.memories().iter().any(|(held, _)| held == layer)
+            || self.names().iter().flatten().any(|held| held == layer)
+    }
+
     /// Whether a stack's own layer is read here, as a memory layer named
     /// [`session:`](crate::SESSION): then that is what `session:` is, and
     /// the primary's session overlay is read as a part of the primary.

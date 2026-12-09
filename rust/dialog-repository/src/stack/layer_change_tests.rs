@@ -1242,6 +1242,239 @@ async fn q5_a_channel_created_after_a_subscription() -> Result<()> {
     Ok(())
 }
 
+/// `doc/copy(e) in <to> := t :- doc/title(e) = t`: an inductive rule
+/// copying every title written, wherever, into `to`.
+fn copy_into(to: &Entity) -> Result<dialog_query::InductiveRule> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "assert!": {
+            "with": { "copy": { "the": "doc/copy", "as": "Text", "in": to.to_string() } }
+        },
+        "when": [{
+            "assert": { "with": { "title": { "the": "doc/title", "as": "Text" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "title": { "?": { "name": "copy" } }
+            }
+        }]
+    }))?)
+}
+
+/// `doc/seen(e) := t :- doc/copy(e) = t in <from>`: an inductive rule
+/// marking, in the primary, every copy written into `from`.
+fn seen_in(from: &Entity) -> Result<dialog_query::InductiveRule> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "assert!": { "with": { "seen": { "the": "doc/seen", "as": "Text" } } },
+        "when": [{
+            "assert": { "with": { "copy": {
+                "the": "doc/copy", "as": "Text", "in": from.to_string()
+            } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "copy": { "?": { "name": "seen" } }
+            }
+        }]
+    }))?)
+}
+
+/// `view/shown(e) := t :- doc/copy(e) = t in <from>`: a deductive rule
+/// reading the copies in `from`.
+fn copied_rule(from: &Entity) -> Result<DeductiveRule> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "shown": { "the": "view/shown", "as": "text:" } } },
+        "when": [{
+            "assert": { "with": { "copy": {
+                "the": "doc/copy", "as": "text:", "in": from.to_string()
+            } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "copy": { "?": { "name": "shown" } }
+            }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// `the` of every entity, read in `layer` (none: no layer named).
+fn rows_of(the: &str, layer: Option<&Entity>) -> AttributeQuery {
+    let query = AttributeQuery::from(
+        Term::<QueryRelation>::from(QueryRelation::from(
+            the.parse::<dialog_corpus::Relation>().unwrap(),
+        ))
+        .of(Term::<Entity>::var("e"))
+        .is(Term::<String>::var("t")),
+    );
+    match layer {
+        Some(layer) => {
+            query.with_layer(Term::Constant(dialog_corpus::Value::Entity(layer.clone())))
+        }
+        None => query,
+    }
+}
+
+/// Case 8: rules over a layer `late`, of `kind`, that does not exist
+/// when they run. An inductive rule whose head names it does not fire:
+/// a dispatch whose write it would have copied there commits the write,
+/// and is neither refused nor writes the copy anywhere. An inductive
+/// rule and a deductive rule reading it find nothing. Once it is
+/// declared on the live stack, the same rules fire on the next write
+/// and the same subscriptions deliver, none of them subscribed again.
+async fn rules_over_a_missing_layer(late: Entity, kind: LayerType) -> Result<()> {
+    let (operator, _repo, branch) = primary(&[], &[copied_rule(&late)?]).await?;
+    branch
+        .transaction()
+        .assert(copy_into(&late)?)
+        .assert(seen_in(&late)?)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let mut copies = stack.subscribe(rows_of("doc/copy", Some(&late)));
+    let mut seen = stack.subscribe(rows_of("doc/seen", None));
+    let mut shown = stack.subscribe(shown_query());
+    stack.settle(&operator).await?;
+    assert_eq!(spell(&copies.poll(), claims), asserting(&[]));
+    assert_eq!(spell(&seen.poll(), claims), asserting(&[]));
+    assert_eq!(spell(&shown.poll(), concepts), asserting(&[]));
+
+    // The rule copying the title names a layer that does not exist: the
+    // title commits, and the copy lands nowhere.
+    let early = entity("doc:1");
+    let head = stack.primary().revision();
+    stack
+        .assert(title(&early, "early"))
+        .perform(&operator)
+        .await?;
+    assert_ne!(stack.primary().revision(), head, "the write committed");
+    assert!(!stack.layers().contains(&late), "{kind:?}: not held");
+    assert_eq!(
+        fresh_claims(&stack, &operator, titles(None)).await?,
+        vec![row(&early, "early")],
+        "{kind:?}: the unrelated write landed"
+    );
+    assert!(
+        fresh_claims(&stack, &operator, rows_of("doc/copy", None))
+            .await?
+            .is_empty(),
+        "{kind:?}: no copy anywhere"
+    );
+    assert!(
+        fresh_claims(&stack, &operator, rows_of("doc/seen", None))
+            .await?
+            .is_empty(),
+        "{kind:?}: the rule reading the layer did not fire"
+    );
+    assert!(fresh_shown(&stack, &operator).await?.is_empty());
+    stack.settle(&operator).await?;
+    assert!(copies.poll().is_empty(), "{kind:?}: no copy delivered");
+    assert!(seen.poll().is_empty(), "{kind:?}: nothing seen delivered");
+    assert!(shown.poll().is_empty(), "{kind:?}: nothing shown delivered");
+
+    stack.declare(LayerDeclaration::new(late.clone(), kind));
+    stack.settle(&operator).await?;
+    assert!(stack.layers().contains(&late), "{kind:?}: held");
+    for (name, reader) in [("copies", &mut copies), ("seen", &mut seen)] {
+        reader.poll();
+        assert!(
+            reader.results().is_empty(),
+            "{kind:?}: {name} reads nothing yet"
+        );
+    }
+    shown.poll();
+    assert!(shown.results().is_empty(), "{kind:?}: nothing shown yet");
+
+    let late_doc = entity("doc:2");
+    stack
+        .assert(title(&late_doc, "late"))
+        .perform(&operator)
+        .await?;
+    stack.settle(&operator).await?;
+    let copied = asserting(&[row(&late_doc, "late")]);
+    assert_eq!(
+        spell(&copies.poll(), claims),
+        copied,
+        "{kind:?}: the copy delivered"
+    );
+    assert_eq!(
+        spell(&seen.poll(), claims),
+        copied,
+        "{kind:?}: the rule reading the layer fired"
+    );
+    assert_eq!(
+        spell(&shown.poll(), concepts),
+        copied,
+        "{kind:?}: the deductive rule reads it"
+    );
+    assert_eq!(
+        fresh_claims(&stack, &operator, rows_of("doc/copy", Some(&late))).await?,
+        vec![row(&late_doc, "late")],
+        "{kind:?}: a read naming it"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn q8_rules_over_a_session_layer_that_does_not_exist() -> Result<()> {
+    rules_over_a_missing_layer(late_session(), LayerType::Session).await
+}
+
+#[dialog_common::test]
+async fn q8_rules_over_a_durable_layer_that_does_not_exist() -> Result<()> {
+    rules_over_a_missing_layer(entity("memory:late"), LayerType::Branch).await
+}
+
+/// Case 8, a channel: an inductive rule whose head names a channel the
+/// stack has not opened does not fire, and the dispatch commits; once
+/// the channel is opened, the same rule's head lands on its outside end.
+#[dialog_common::test]
+async fn q8_a_rule_into_a_channel_not_yet_opened() -> Result<()> {
+    let mailbox = entity("mail:late");
+    let (operator, _repo, branch) = primary(&[], &[]).await?;
+    branch
+        .transaction()
+        .assert(copy_into(&mailbox)?)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
+    let stack = branch.stack().perform(&operator).await?;
+
+    let early = entity("doc:1");
+    let head = stack.primary().revision();
+    stack
+        .assert(title(&early, "early"))
+        .perform(&operator)
+        .await?;
+    assert_ne!(stack.primary().revision(), head, "the write committed");
+    assert!(
+        fresh_claims(&stack, &operator, rows_of("doc/copy", None))
+            .await?
+            .is_empty(),
+        "no copy anywhere"
+    );
+
+    stack.channel(&mailbox)?;
+    let mut arrivals = stack.arrivals_rows(&mailbox).expect("its outside end");
+    let late = entity("doc:2");
+    stack
+        .assert(title(&late, "late"))
+        .perform(&operator)
+        .await?;
+    let landed: Vec<String> = arrivals
+        .rows()
+        .into_iter()
+        .map(|fact| format!("{} {:?}", fact.of, fact.is))
+        .collect();
+    assert_eq!(
+        landed,
+        vec![row(&late, "late")],
+        "landed on its outside end"
+    );
+    Ok(())
+}
+
 /// Where the `cfg/layer` row lives in a case 6 run.
 #[derive(Clone, Copy)]
 enum Binding {
