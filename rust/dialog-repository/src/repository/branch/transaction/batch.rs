@@ -1316,7 +1316,7 @@ where
     .await?;
     let retracted = withdraw::retracted_rules(&changes);
     let withdrawn = if retracted.is_empty() {
-        Vec::new()
+        withdraw::Withdrawn::default()
     } else {
         Box::pin(withdraw::withdraw_retracted_rules(
             &view.to_source(),
@@ -1368,9 +1368,10 @@ where
     }
     // A rule body a rule's firing retracted is withdrawn as one the
     // link retracts itself, under each entity whose rule the link's
-    // own writes did not withdraw.
+    // own writes did not withdraw, or where the firing retracted a body
+    // they did not.
     let mut derived = withdraw::retracted_rules(&changes);
-    derived.retain(|entity| !withdrawn.contains(entity));
+    derived.retain(|entity| !withdrawn.settles(&changes, entity));
     if !derived.is_empty() {
         Box::pin(withdraw::withdraw_retracted_rules(
             &view.to_source(),

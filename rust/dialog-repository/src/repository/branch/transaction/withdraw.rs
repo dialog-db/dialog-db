@@ -33,7 +33,10 @@
 //! rules have run, under every entity whose rule the commit's own writes
 //! did not withdraw: one where they retracted only bytes that read as no
 //! rule belonging there, or installed the rule again, is read again with
-//! the firing's writes. Only writes to the primary are read: a rule a layer
+//! the firing's writes. So is one whose rule they withdrew where the firing
+//! retracts a body they did not, such as another rule's body the
+//! withdrawal left with the index facts it writes: those facts go with
+//! it. Only writes to the primary are read: a rule a layer
 //! holds is retracted with its indexes there, and a body left beside it
 //! is inert, as nothing upgrades a layer.
 //!
@@ -119,6 +122,29 @@ async fn stored(
         .collect())
 }
 
+/// The entities whose rule [`withdraw_retracted_rules`] withdrew, each
+/// with the bodies the commit retracted from it once the withdrawal was
+/// written. Empty, it holds no allocation.
+#[derive(Debug, Default)]
+pub(crate) struct Withdrawn(Vec<(Entity, Vec<Vec<u8>>)>);
+
+impl Withdrawn {
+    /// Whether the rule under `entity` was withdrawn and `changes`
+    /// retract no body from it since. A body a later write (a rule's
+    /// firing) retracts there, such as another rule's body the withdrawal
+    /// left with the index facts it writes, has the entity read again:
+    /// the index facts only that body wrote go with it.
+    pub(crate) fn settles(&self, changes: &Changes, entity: &Entity) -> bool {
+        let Some((_, then)) = self.0.iter().find(|(of, _)| of == entity) else {
+            return false;
+        };
+        written_bodies(changes, entity)
+            .0
+            .iter()
+            .all(|bytes| then.contains(bytes))
+    }
+}
+
 /// Withdraw, beside the rule `changes` retracts from each of `entities`
 /// (see [`retracted_rules`]), every other body stored for that rule in
 /// `source`, under its entity or under the entity an earlier release
@@ -128,13 +154,14 @@ async fn stored(
 /// Answers the entities whose rule was withdrawn. An entity whose
 /// retracted bodies read as no rule belonging there, or whose rule the
 /// commit installs again, is not among them: a later write of the commit
-/// (a rule's firing) may still retract its rule.
+/// (a rule's firing) may still retract its rule. Nor is one a later write
+/// retracts another body from (see [`Withdrawn::settles`]).
 pub(crate) async fn withdraw_retracted_rules(
     source: &Source,
     entities: &[Entity],
     changes: &mut Changes,
     env: &Erased,
-) -> Result<Vec<Entity>, CommitError> {
+) -> Result<Withdrawn, CommitError> {
     let mut withdrawn = Vec::new();
     for entity in entities {
         let (retracted, asserted) = written_bodies(changes, entity);
@@ -172,9 +199,9 @@ pub(crate) async fn withdraw_retracted_rules(
         for place in places {
             withdraw_at(source, env, changes, &place, entity).await?;
         }
-        withdrawn.push(entity.clone());
+        withdrawn.push((entity.clone(), written_bodies(changes, entity).0));
     }
-    Ok(withdrawn)
+    Ok(Withdrawn(withdrawn))
 }
 
 /// Withdraw every body stored under `place` that reads as the rule whose

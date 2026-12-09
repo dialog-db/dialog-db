@@ -457,7 +457,7 @@ impl TransactionCommit<&Snapshot> {
         .await?;
         let retracted = withdraw::retracted_rules(&changes);
         let withdrawn = if retracted.is_empty() {
-            Vec::new()
+            withdraw::Withdrawn::default()
         } else {
             Box::pin(withdraw::withdraw_retracted_rules(
                 &view.to_source(),
@@ -473,9 +473,10 @@ impl TransactionCommit<&Snapshot> {
         induce::induce(&view, &composite, &mut changes, self.transients, None, env).await?;
         // A rule body a rule's firing retracted is withdrawn as one the
         // commit retracts itself, under each entity whose rule the commit's
-        // own writes did not withdraw.
+        // own writes did not withdraw, or where the firing retracted a body
+        // they did not.
         let mut derived = withdraw::retracted_rules(&changes);
-        derived.retain(|entity| !withdrawn.contains(entity));
+        derived.retain(|entity| !withdrawn.settles(&changes, entity));
         if !derived.is_empty() {
             Box::pin(withdraw::withdraw_retracted_rules(
                 &view.to_source(),
