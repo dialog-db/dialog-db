@@ -164,3 +164,13 @@
 - Not decided: how an external layer is named and encoded. Irakli (opinion, 2026-12-09): not an `external:` scheme; a DID alone does not work, since it can be the repository's own; an external layer is an upstream used as a layer with no local branch in the path; possibly every layer starts external and some are made internal.
 
 **Agenda.** The layer concept: its facts, what asserting and retracting it does, where an external layer's fetched revision is kept, and what makes a layer internal. The build does not start before this.
+
+## 2026-12-09 (night), Directing: the external-layer probe
+
+**Asked.** Whether a branch at a peer can be read as a layer with no local branch tracking it.
+
+**Learned.** It can. The fetched revision is cached per remote branch entity under the host, not per local branch, and `Snapshot::new(subject, revision)` joined with `QueryLayer::join` reads it. Two things are missing for a layer: a route to the peer for blocks not yet held (only an open branch registers one today), and registry rows that let a rule find the branch by name (only `set_upstream` writes them). The hypothesis in the ledger is now a fact.
+
+**Decided.** Not decided by Irakli. Working assumptions taken overnight on his instruction, to be gone over: internal means held on this replica (`memory:*`, `session:*`); external means a branch at a peer, named by its branch entity, read-only, rules not run, not in layer-less reads; a layer becomes internal by being pulled into a local branch; the fact that makes an upstream a layer lives in the primary's tree. Nothing of external layers is built.
+
+**Agenda.** The relation that makes a remote branch a layer of a stack, and whether its blocks are held under the reader's subject or the remote's.
