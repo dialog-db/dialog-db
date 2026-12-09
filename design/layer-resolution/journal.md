@@ -142,3 +142,25 @@
 
 **Agenda.** The survey of what #1004 keeps and what the parked branch offers; then a build plan for Irakli before any building.
 
+
+## 2026-12-09, Directing: names without bare keywords, and internal against external layers
+
+**Asked.** What `:drafts` means, how a branch layer comes to exist, what an unknown scheme does, and (raised by Irakli) whether a layer added from someone else may run its rules on my data.
+
+**Learned.**
+
+- Rules are unioned across every layer today (`rust/dialog-repository/src/rules.rs`), and a query that names no layer reads every layer. So adding a layer someone else writes lets their rules run over, and write into, my memory.
+- What a branch pulls from is already recorded: `dialog.branch/pull` and `dialog.branch/push` facts in the registry, valued by the tracked branch's entity, resolved by built-in rules into `PullUpstream { upstream, name, subject, peer }` (`schema.rs`) and cached per branch as `Route::Local { branch }` or `Route::Remote { peer, addresses, subject, branch }` (`repository/branch/upstream.rs`).
+- A branch entity is the hash of `(replica, name)` and a replica the hash of `(subject, peer)`. It tells apart a branch of the same repository held at another peer, which a subject DID alone does not.
+- Every upstream record hangs off a local branch (`this` of `PullUpstream` is the pulling branch) and the sync base lives in that branch's `tracking` cell. An upstream with no local branch has no place to record what was last fetched; hypothesis, not verified: the remote edition cached under the host (`RemoteBranchReference`, `RemoteEdition`) is enough.
+
+**Decided.**
+
+- `control:` is renamed `channel:`; bare `channel:` is the built-in loopback.
+- Bare layer keywords (`:drafts`) are not allowed in the notation.
+- An unknown scheme is refused at compile time. At run time it never matches a selection and an assertion into it goes nowhere.
+- A branch is created by asserting a layer concept, from dialog as well as from Rust. The concept's shape is not decided.
+- Internal layers are `memory:*` and `session:*`: they take part in layer-less queries and contribute rules, as today. External layers are read and written only when targeted, and their rules do not run, at first.
+- Not decided: how an external layer is named and encoded. Irakli (opinion, 2026-12-09): not an `external:` scheme; a DID alone does not work, since it can be the repository's own; an external layer is an upstream used as a layer with no local branch in the path; possibly every layer starts external and some are made internal.
+
+**Agenda.** The layer concept: its facts, what asserting and retracting it does, where an external layer's fetched revision is kept, and what makes a layer internal. The build does not start before this.
