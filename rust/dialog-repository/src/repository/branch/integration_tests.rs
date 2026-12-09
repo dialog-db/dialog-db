@@ -2979,13 +2979,16 @@ async fn layered<S: PeerSpace>(
         .set_upstream(origin.branch("main").open().perform(&env).await?)
         .perform(&env)
         .await?;
-    // The schema's declaration has not been pulled yet: the
-    // replica's overlay declares the layer for the stack to open.
-    replica.overlay().assert(crate::LayerDeclaration::new(
-        notes.clone(),
-        crate::LayerType::Branch,
-    ))?;
-    let follower = replica.stack().perform(&env).await?;
+    // The schema's declaration has not been pulled yet: the stack opens
+    // declaring the layer.
+    let follower = replica
+        .stack()
+        .declare(crate::LayerDeclaration::new(
+            notes.clone(),
+            crate::LayerType::Branch,
+        ))
+        .perform(&env)
+        .await?;
     follower
         .sync(crate::Download::QueriedRanges)
         .perform(&env)
@@ -3100,13 +3103,16 @@ async fn it_writes_a_durable_layer_after_a_restart_from_its_own_blocks(
     env.reset();
     let repository = restarted.space(follower).open().perform(&env).await?;
     let replica = repository.branch("main").open().perform(&env).await?;
-    // The schema's declaration has not been pulled yet: the
-    // replica's overlay declares the layer for the stack to open.
-    replica.overlay().assert(crate::LayerDeclaration::new(
-        notes.clone(),
-        crate::LayerType::Branch,
-    ))?;
-    let stack = replica.stack().perform(&env).await?;
+    // The schema's declaration has not been pulled yet: the stack opens
+    // declaring the layer.
+    let stack = replica
+        .stack()
+        .declare(crate::LayerDeclaration::new(
+            notes.clone(),
+            crate::LayerType::Branch,
+        ))
+        .perform(&env)
+        .await?;
     assert_eq!(
         named_layer(stack.pointed(&notes)),
         named_layer(Some(layer)),

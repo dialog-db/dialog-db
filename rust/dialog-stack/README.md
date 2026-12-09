@@ -68,7 +68,15 @@ which adds what a commit and its publish need.
 A durable layer is declared with [`LayerDeclaration`], committed to the
 primary like any fact, so every replica of the branch opens the same
 durable layers. Declarations are read from the primary's tree, then the
-primary's session store, the second outranking the first.
+primary's session store, then the ones the stack is opened with,
+[`OpenStack::declare`], each outranking the one before. A stack builds
+its durable layers when it opens and never after: a replica whose primary
+has not pulled the commit declaring a layer opens with
+`branch.stack().declare(LayerDeclaration::new(notes, LayerType::Branch))`
+to have it, since a stack opened without it refuses a write naming the
+layer, with `CommitError::UnboundLayer`, even after a sync pulls the
+declaration. Only a `memory:<name>` is declared; a session
+layer or a channel is made by name.
 
 [`Stack::layers`] lists the three layers every stack has first, then the
 durable layers, then the session layers and the channels the stack
@@ -662,7 +670,11 @@ layer is built.
 A backup holds:
 
 - every row of `session:` and of each session layer the stack created,
-  tombstones among them, with the revision each layer stood at;
+  tombstones among them, with the revision each layer stood at. A
+  session layer that holds nothing, no fact and no tombstone (a name
+  written and emptied again), is left out, with its revision row in
+  `session:`. The stack still holds it for its life; a restored stack
+  creates it again only when a write names it;
 - the primary's branch entity, and the revision the stack last recorded
   the primary at.
 
@@ -681,6 +693,16 @@ One that had moved without being recorded is the first dispatch's
 stimulus, and so is the primary when it moved while the backup was away
 (a commit or a pull through another handle). A rule premised on such a
 layer's revision fires once.
+
+A backup an earlier release took restores too, and the open does not
+fail on it. What that release held under a name whose scheme does not
+say its type is dropped, and [`Stack::dropped_layers`] lists each, as a
+[`LegacyLayer`] with the [`LegacyType`] it was held as. That covers a
+backed-up session layer not named `session:<name>`, with its rows, and
+the type and revision rows in `session:` of a channel not named
+`channel:<name>`, such as the earlier loopback `control:`. The rest is
+restored. [`Stack::legacy_layers`] lists the same for the primary's
+schema: a session layer or channel declared under such a name.
 
 ```rust,no_run
 # use dialog_repository::Branch;

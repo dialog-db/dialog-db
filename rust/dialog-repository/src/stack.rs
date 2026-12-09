@@ -168,8 +168,8 @@ use std::sync::Arc;
 
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
-use dialog_corpus::Entity;
 use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::{Changes, Entity, Statement};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
@@ -268,10 +268,36 @@ impl<T> StackEnv for T where
 /// [`Branch::stack`]; run with [`perform`](Self::perform).
 pub struct OpenStack {
     primary: Branch,
+    declared: Changes,
     backup: Option<Backup>,
 }
 
 impl OpenStack {
+    /// Open the stack declaring the durable layer `declaration` declares,
+    /// a [`LayerDeclaration`](crate::LayerDeclaration) of a
+    /// `memory:<name>`, or a [`Changes`] of them: the layer is built with
+    /// the ones the primary declares, and a retraction undeclares one the
+    /// primary declares. The declaration is this stack's alone: it is
+    /// written nowhere, and reaches no peer.
+    ///
+    /// A stack builds its durable layers when it opens, and only those:
+    /// one the primary's schema declares neither at its head nor in its
+    /// overlay is not built, and stays unbuilt for the stack's life,
+    /// even once the primary holds its declaration, committed or pulled
+    /// by a [`Stack::sync`], so a write naming it is refused with
+    /// [`CommitError::UnboundLayer`]. A
+    /// replica whose primary has not pulled the commit declaring the
+    /// layer yet declares it here to open with it.
+    ///
+    /// A session layer or a channel needs no declaration: declaring a
+    /// `session:<name>` or a `channel:<name>` durable is refused when the
+    /// stack opens, with [`CommitError::InvalidPlacement`], as any
+    /// durable layer not named `memory:<name>` is.
+    pub fn declare<S: Statement>(mut self, declaration: S) -> Self {
+        declaration.assert(&mut self.declared);
+        self
+    }
+
     /// Read the primary's schema at its head and build every durable
     /// layer it declares, each at the tree the primary points it at, and
     /// mint the stack's own layer, [`SESSION`](crate::SESSION), empty but
@@ -294,7 +320,7 @@ impl OpenStack {
             backup.check(&branch)?;
         }
         let primary = Source::from(self.primary.clone());
-        let resolved = Layers::resolve(&primary, env).await?;
+        let resolved = Layers::resolve(&primary, &self.declared, env).await?;
         // The primary is every stack's, whatever the schema says of it:
         // a declaration naming it builds nothing apart. Every declared
         // layer's name is checked before anything is read or written, so
@@ -322,7 +348,7 @@ impl OpenStack {
         // nothing, and from the primary's head.
         let (observed, restored, dropped) = match &self.backup {
             Some(backup) => {
-                let replayed = backup.replay(&registry)?;
+                let replayed = backup.replay(&registry, resolved.legacy())?;
                 (
                     Observed::new(backup.primary().cloned()),
                     Some(replayed.stale),
@@ -457,6 +483,7 @@ impl Branch {
     pub fn stack(&self) -> OpenStack {
         OpenStack {
             primary: self.clone(),
+            declared: Changes::new(),
             backup: None,
         }
     }
@@ -482,9 +509,13 @@ impl Stack {
     /// The layers the [`restore`](OpenStack::restore) this stack opened
     /// with dropped from its backup, with what the backup's stack held
     /// them as: a backed-up session layer whose name is not
-    /// `session:<name>`, and a channel an earlier release declared under
-    /// a name other than `channel:<name>`, whose type and revision rows
-    /// in `session:` were not replayed. Empty for a stack opened afresh.
+    /// `session:<name>`, and a channel an earlier release declared, or
+    /// recorded the revision of, under a name other than
+    /// `channel:<name>`, whose type and revision rows in `session:` were
+    /// not replayed. A layer `session:` recorded the revision of with no
+    /// type row is reported with the type the primary's schema declares
+    /// it, and as a channel where the schema says nothing. Empty for a
+    /// stack opened afresh.
     pub fn dropped_layers(&self) -> &[LegacyLayer] {
         &self.inner.dropped
     }
@@ -4673,6 +4704,109 @@ mod tests {
         Ok(())
     }
 
+    /// A stack opened declaring `memory:notes` builds the layer though
+    /// the primary declares it nowhere, and writes the declaration
+    /// nowhere; a stack opened without it is refused a write into it with
+    /// `UnboundLayer`, even once the primary declares the layer, which a
+    /// stack opened after builds. A retraction held on the open undeclares a layer
+    /// the primary declares. A `session:<name>` or `channel:<name>`
+    /// declared durable on the open is refused with `InvalidPlacement`,
+    /// and the refused open writes nothing.
+    #[dialog_common::test]
+    async fn it_opens_a_stack_declaring_a_durable_layer() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let notes: Entity = "memory:notes".parse()?;
+        let doc: Entity = "doc:1".parse()?;
+        let declaration = || LayerDeclaration::new(notes.clone(), LayerType::Branch);
+
+        let bare = branch.stack().perform(&operator).await?;
+        assert!(!bare.layers().contains(&notes), "declared nowhere");
+        let refused = bare
+            .assert(flag(&doc, true, &notes))
+            .perform(&operator)
+            .await;
+        assert!(
+            matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == "memory:notes"),
+            "{:?}",
+            refused.err()
+        );
+
+        let declared = branch
+            .stack()
+            .declare(declaration())
+            .perform(&operator)
+            .await?;
+        assert!(declared.layers().contains(&notes), "built on the open");
+        declared
+            .assert(flag(&doc, true, &notes))
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        assert!(branch.overlay().is_empty(), "the overlay declares nothing");
+        let types: Vec<dialog_corpus::FactView> = futures_util::TryStreamExt::try_collect(
+            branch
+                .claims()
+                .select(Selector::new().the(crate::layer_type_attr()))
+                .perform(&operator)
+                .await?,
+        )
+        .await?;
+        assert!(types.is_empty(), "the tree declares nothing");
+
+        branch
+            .transaction()
+            .assert(declaration())
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+        let refused = bare
+            .assert(flag(&doc, true, &notes))
+            .perform(&operator)
+            .await;
+        assert!(
+            matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == "memory:notes"),
+            "a stack opened before the primary declared the layer never builds it: {:?}",
+            refused.err()
+        );
+        assert!(
+            branch
+                .stack()
+                .perform(&operator)
+                .await?
+                .layers()
+                .contains(&notes),
+            "a stack opened after builds it"
+        );
+        let mut undeclare = Changes::new();
+        declaration().retract(&mut undeclare);
+        let undeclared = branch.stack().declare(undeclare).perform(&operator).await?;
+        assert!(
+            !undeclared.layers().contains(&notes),
+            "a retraction on the open undeclares what the primary declares"
+        );
+
+        for name in ["session:tab", "channel:mail"] {
+            let head = branch.revision();
+            let refused = branch
+                .stack()
+                .declare(LayerDeclaration::new(name.parse()?, LayerType::Branch))
+                .perform(&operator)
+                .await;
+            assert!(
+                matches!(refused, Err(CommitError::InvalidPlacement { .. })),
+                "{name}: the open is refused"
+            );
+            assert!(branch.overlay().is_empty(), "{name}: nothing written");
+            branch.refresh(&operator).await?;
+            assert_eq!(branch.revision(), head, "{name}: the primary did not move");
+        }
+        Ok(())
+    }
+
     /// `stack.sync()` pushes the primary to the upstream it pushes to,
     /// carrying the tree it points the durable layer at, and a second
     /// replica tracking that upstream reads the layer once it pulls: the
@@ -4717,13 +4851,20 @@ mod tests {
 
         let replica = repo.branch("replica").open().perform(&operator).await?;
         replica.set_upstream(&upstream).perform(&operator).await?;
-        // The schema's declaration has not been pulled yet: the
-        // replica's overlay declares the layer for the stack to open.
-        replica.overlay().assert(crate::LayerDeclaration::new(
-            notes.clone(),
-            crate::LayerType::Branch,
-        ))?;
-        let mirrored = replica.stack().perform(&operator).await?;
+        // The schema's declaration has not been pulled yet: the stack
+        // opens declaring the layer.
+        let mirrored = replica
+            .stack()
+            .declare(crate::LayerDeclaration::new(
+                notes.clone(),
+                crate::LayerType::Branch,
+            ))
+            .perform(&operator)
+            .await?;
+        assert!(
+            replica.overlay().is_empty(),
+            "the declaration is written nowhere"
+        );
         mirrored
             .sync(crate::Download::QueriedRanges)
             .perform(&operator)
@@ -4810,13 +4951,16 @@ mod tests {
             .await?;
         let replica = repo.branch("replica").open().perform(&operator).await?;
         replica.set_upstream(&upstream).perform(&operator).await?;
-        // The schema's declaration has not been pulled yet: the
-        // replica's overlay declares the layer for the stack to open.
-        replica.overlay().assert(crate::LayerDeclaration::new(
-            notes.clone(),
-            crate::LayerType::Branch,
-        ))?;
-        let mirrored = replica.stack().perform(&operator).await?;
+        // The schema's declaration has not been pulled yet: the stack
+        // opens declaring the layer.
+        let mirrored = replica
+            .stack()
+            .declare(crate::LayerDeclaration::new(
+                notes.clone(),
+                crate::LayerType::Branch,
+            ))
+            .perform(&operator)
+            .await?;
         mirrored
             .sync(crate::Download::QueriedRanges)
             .perform(&operator)
@@ -5162,13 +5306,16 @@ mod tests {
             .set_upstream(origin.branch("main").open().perform(&operator).await?)
             .perform(&operator)
             .await?;
-        // The schema's declaration has not been pulled yet: the
-        // replica's overlay declares the layer for the stack to open.
-        replica.overlay().assert(crate::LayerDeclaration::new(
-            notes.clone(),
-            crate::LayerType::Branch,
-        ))?;
-        let mirrored = replica.stack().perform(&operator).await?;
+        // The schema's declaration has not been pulled yet: the stack
+        // opens declaring the layer.
+        let mirrored = replica
+            .stack()
+            .declare(crate::LayerDeclaration::new(
+                notes.clone(),
+                crate::LayerType::Branch,
+            ))
+            .perform(&operator)
+            .await?;
         mirrored
             .sync(crate::Download::Everything)
             .perform(&operator)

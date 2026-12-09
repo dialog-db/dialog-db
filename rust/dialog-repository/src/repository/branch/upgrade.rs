@@ -46,19 +46,40 @@
 //! writes. Such a rule is left as it is, inert, and reported in
 //! [`RulesUpgraded::unmapped`] with why.
 //!
-//! A rule naming a layer under no layer scheme, as an earlier release's
-//! rule naming its loopback, `control:`, or a layer it declared under
-//! another name, such as `mail:box`, is refused by any commit that
-//! installs it. The upgrade leaves such a rule as it is, rewriting
-//! neither its body nor its identity, and reports it in
-//! [`RulesUpgraded::unknown_layers`] with the layer it names; the rest
-//! of the upgrade goes on. It does not rename `control:` to `channel:`:
-//! the rule reads and writes nothing in that layer until its author
-//! writes it again naming a layer by its scheme.
+//! The earlier releases named their loopback `control:`, which this
+//! release names `channel:`, and a commit refuses a rule naming
+//! `control:`. A rule naming `control:` or a `control:<name>` as a layer,
+//! in a descriptor's `in` or in the term a premise binds a descriptor's
+//! layer variable to, is rewritten naming `channel:` or
+//! `channel:<name>` in its place: the old body is retracted and the
+//! renamed rule asserted, and the rule is listed in
+//! [`RulesUpgraded::renamed`]. A `control:` entity a rule reads or writes
+//! as a value is left as it is. A rule's identity does not include the
+//! layers it names yet, so the renamed rule is stored under the entity
+//! of the old body, which the upgrade retracts: a reader takes one body
+//! per rule entity, the first in the tree's order, and beside the old
+//! body the renamed one would not fire. A replica that already holds the
+//! renamed body beside the old one, written again by its author, ends
+//! with the renamed body alone.
 //!
-//! The upgrade is idempotent and convergent: a second run finds
+//! A rule naming any other layer under no layer scheme, a layer an
+//! earlier release declared under another name, such as `mail:box`, is
+//! refused by any commit that installs it. The upgrade leaves such a
+//! rule as it is, rewriting neither its body nor its identity, nor a
+//! `control:` it also names, and reports it in
+//! [`RulesUpgraded::unknown_layers`] with the layer it names; the rest
+//! of the upgrade goes on. The rule reads and writes nothing in that
+//! layer until its author retracts it and asserts it again naming a
+//! layer by its scheme.
+//!
+//! The upgrade is idempotent and convergent: a second run commits
 //! nothing, and two replicas that upgrade concurrently write the same
-//! facts, since every identity is a function of what it identifies.
+//! facts, since every identity is a function of what it identifies. A
+//! second run reports again what it leaves as it is,
+//! [`RulesUpgraded::unknown_layers`], [`RulesUpgraded::unmapped`] and
+//! [`RulesUpgraded::undecodable`], every time it runs, so a caller that
+//! upgrades until nothing is left stops on
+//! [`RulesUpgraded::revision`] being `None`, not on an empty report.
 //!
 //! A replica still on the earlier release can write such rules again,
 //! and sync brings them in. They stay inert until the upgrade runs
@@ -90,6 +111,14 @@ use dialog_query::rule::{DeductiveRule, InductiveRule};
 use dialog_query::{AttributeStatement, Cardinality, ConceptDescriptor};
 use dialog_search_tree::nodes;
 use futures_util::TryStreamExt as _;
+use serde_json::Value as Json;
+
+use crate::CHANNEL;
+
+/// The loopback of the releases before layers were named by scheme, and
+/// the scheme of the channels they named after it, which this release
+/// names [`CHANNEL`].
+const LEGACY_LOOPBACK: &str = "control:";
 
 /// What [`Branch::upgrade_rules`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -110,15 +139,25 @@ pub struct RulesUpgraded {
     /// inert, with what keeps it from being rewritten. A ranked read is
     /// now a rule folding with that aggregator, for the author to write.
     pub unmapped: Vec<(Entity, Vec<Unmapped>)>,
+    /// Rule entities whose body named an earlier release's loopback,
+    /// `control:`, or a `control:<name>`, as a layer, in a head or a
+    /// premise, and is now asserted naming `channel:` or
+    /// `channel:<name>` in its place, by the entity the body was stored
+    /// under. The old body is retracted. Each is also listed in
+    /// [`rewritten`](Self::rewritten), when it was stored under its
+    /// identity, or in [`reinstalled`](Self::reinstalled), when it was
+    /// not.
+    pub renamed: Vec<Entity>,
     /// Rule entities whose body names, in a head or a premise, a layer
-    /// under no layer scheme (`memory:`, `session:`, `channel:`), with
-    /// the first such layer: a rule an earlier release stored naming its
-    /// loopback, `control:`, or a layer it declared under another name,
-    /// such as `mail:box`. A commit refuses such a rule
-    /// ([`CommitError::UnknownLayer`]), so the upgrade does not install
-    /// it again: it is left as it is, and reads and writes nothing in
-    /// that layer, until its author writes it naming a layer by its
-    /// scheme. The upgrade does not rename the layer.
+    /// under no layer scheme (`memory:`, `session:`, `channel:`) other
+    /// than `control:`, which is renamed ([`renamed`](Self::renamed)),
+    /// with the first such layer: a rule an earlier release stored naming
+    /// a layer it declared under another name, such as `mail:box`. A
+    /// commit refuses such a rule ([`CommitError::UnknownLayer`]), so the
+    /// upgrade does not install it again: it is left as it is, and reads
+    /// and writes nothing in that layer, until its author writes it
+    /// naming a layer by its scheme. A rule naming both is left as it is
+    /// too, `control:` unrenamed.
     pub unknown_layers: Vec<(Entity, Entity)>,
     /// Each transient marker moved: the concept identity the earlier
     /// release keyed it by, and the concept's identity now.
@@ -132,7 +171,8 @@ impl Branch {
     /// Re-install every rule this branch stores under an entity that is
     /// not its identity, as an earlier release stored rules, and rewrite
     /// every body stored in an earlier format, the bodies spelling picks
-    /// among them. See the
+    /// among them, and every body naming the earlier loopback,
+    /// `control:`, as a layer, renamed `channel:`. See the
     /// [module documentation](self) for when to run it.
     pub fn upgrade_rules(&self) -> UpgradeRules<'_> {
         UpgradeRules { branch: self }
@@ -222,6 +262,96 @@ impl Decoded {
             Decoded::Inductive(rule) => rule.conclusion(),
         }
     }
+
+    /// This rule naming `channel:` wherever it names an earlier release's
+    /// loopback, `control:`, as a layer, and `channel:<name>` wherever it
+    /// names `control:<name>`: in an attribute descriptor's `in`, and in
+    /// the term a premise binds a descriptor's layer variable to. `None`
+    /// when it names neither, or when the rule renamed does not compile.
+    /// A `control:` entity the rule reads or writes as a value, not as a
+    /// layer, is left as it is.
+    fn renamed(&self) -> Option<Self> {
+        let mut spelled = match self {
+            Decoded::Deductive(rule) => serde_json::to_value(rule),
+            Decoded::Inductive(rule) => serde_json::to_value(rule),
+        }
+        .ok()?;
+        if !rename_layers(&mut spelled) {
+            return None;
+        }
+        match self {
+            Decoded::Deductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Deductive),
+            Decoded::Inductive(_) => serde_json::from_value(spelled).ok().map(Decoded::Inductive),
+        }
+    }
+}
+
+/// The layer an earlier release named `control:` or `control:<name>`, by
+/// the name this release gives it: `channel:` or `channel:<name>`.
+fn renamed_layer(layer: &str) -> Option<String> {
+    layer
+        .strip_prefix(LEGACY_LOOPBACK)
+        .map(|name| format!("{CHANNEL}{name}"))
+}
+
+/// Rename, in place, `term` naming `control:` or `control:<name>` to
+/// name its channel. Whether it did.
+fn rename_layer(term: &mut Json) -> bool {
+    let Some(renamed) = term.as_str().and_then(renamed_layer) else {
+        return false;
+    };
+    *term = Json::String(renamed);
+    true
+}
+
+/// Rename every layer `spelled`, a rule's descriptor as JSON, names
+/// `control:` or `control:<name>`: an attribute descriptor's constant
+/// `in` (an object holding `the` beside it), and a premise's `where`
+/// term bound to the variable a field of its concept names as its `in`.
+/// Whether it renamed any.
+fn rename_layers(spelled: &mut Json) -> bool {
+    let mut renamed = false;
+    match spelled {
+        Json::Array(items) => {
+            for item in items {
+                renamed |= rename_layers(item);
+            }
+        }
+        Json::Object(map) => {
+            // The layer variables of the concept a premise reads, which
+            // its `where` binds.
+            let variables: Vec<String> = map
+                .values()
+                .filter_map(|value| value.get("with")?.as_object())
+                .flat_map(|with| with.values())
+                .filter_map(|field| {
+                    let name = field.get("in")?.get("?")?.get("name")?.as_str()?;
+                    Some(name.to_owned())
+                })
+                .collect();
+            if let Some(Json::Object(terms)) = map.get_mut("where") {
+                for variable in variables {
+                    if let Some(term) = terms.get_mut(&variable) {
+                        renamed |= rename_layer(term);
+                    }
+                }
+            }
+            if map.contains_key("the")
+                && let Some(layer) = map.get_mut("in")
+            {
+                renamed |= rename_layer(layer);
+            }
+            for (key, value) in map.iter_mut() {
+                // A premise's terms are values, renamed above where one
+                // is a layer and left as they are elsewhere.
+                if key != "where" {
+                    renamed |= rename_layers(value);
+                }
+            }
+        }
+        _ => {}
+    }
+    renamed
 }
 
 impl UpgradeRules<'_> {
@@ -273,7 +403,7 @@ impl UpgradeRules<'_> {
             let Value::Bytes(bytes) = &stored.is else {
                 continue;
             };
-            let rule = match Decoded::read(bytes) {
+            let read = match Decoded::read(bytes) {
                 Read::Rule(rule) => rule,
                 Read::Unmapped(unmapped) => {
                     if !upgraded.unmapped.iter().any(|(of, _)| *of == stored.of) {
@@ -285,6 +415,12 @@ impl UpgradeRules<'_> {
                     upgraded.undecodable.push(stored.of.clone());
                     continue;
                 }
+            };
+            // A rule naming the earlier loopback, `control:`, or a
+            // `control:<name>`, names the channel it is now.
+            let (rule, renamed) = match read.renamed() {
+                Some(rule) => (rule, true),
+                None => (read, false),
             };
             // A rule naming a layer under no layer scheme is refused by
             // the commit that would install it again, and with it the
@@ -298,6 +434,9 @@ impl UpgradeRules<'_> {
                     upgraded.unknown_layers.push((stored.of.clone(), layer));
                 }
                 continue;
+            }
+            if renamed && !upgraded.renamed.contains(&stored.of) {
+                upgraded.renamed.push(stored.of.clone());
             }
             let identity = rule.identity();
             if !conclusions
@@ -402,5 +541,57 @@ fn statement(the: CorpusRelation, of: Entity, is: Value) -> AttributeStatement {
         is,
         cause: None,
         cardinality: Some(Cardinality::Many),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::Decoded;
+    use dialog_query::rule::InductiveRule;
+
+    /// A rule's `in` naming `control:` or `control:<name>` is renamed
+    /// `channel:` or `channel:<name>`; a `control:` entity the rule reads
+    /// as a value is left as it is; a rule naming no `control:` layer is
+    /// not renamed.
+    #[dialog_common::test]
+    fn it_renames_control_as_a_layer_alone() -> anyhow::Result<()> {
+        let rule = |head: &str, premise: &str| -> anyhow::Result<Decoded> {
+            Ok(Decoded::Inductive(serde_json::from_value(
+                serde_json::json!({
+                    "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity", "in": head } } },
+                    "when": [{
+                        "assert": { "with": {
+                            "target": { "the": "cmd.ping/target", "as": "Entity", "in": premise },
+                            "origin": { "the": "cmd.ping/origin", "as": "Entity" }
+                        } },
+                        "where": {
+                            "this": { "?": { "name": "this" } },
+                            "target": "control:",
+                            "origin": { "?": { "name": "seen" } }
+                        }
+                    }]
+                }),
+            )?))
+        };
+        let renamed = rule("control:mail", "control:")?
+            .renamed()
+            .expect("it names control: as a layer");
+        let expected = rule("channel:mail", "channel:")?;
+        assert_eq!(renamed.encode(), expected.encode());
+        let Decoded::Inductive(renamed) = renamed else {
+            unreachable!("renamed as it was read");
+        };
+        let spelled = serde_json::to_value(&renamed)?;
+        assert_eq!(
+            spelled["when"][0]["where"]["target"],
+            serde_json::json!("control:"),
+            "the value is left as it is: {spelled}"
+        );
+        assert!(rule("channel:", "session:tab")?.renamed().is_none());
+        let _: InductiveRule = serde_json::from_value(spelled)?;
+        Ok(())
     }
 }

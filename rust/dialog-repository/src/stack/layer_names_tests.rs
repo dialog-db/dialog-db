@@ -12,6 +12,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::result;
+
 use anyhow::Result;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
@@ -33,7 +35,9 @@ use futures_util::TryStreamExt as _;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
-use crate::{Branch, CommitError, Ephemeral, LegacyType, QueryLayer, Stack, session_layer};
+use crate::{
+    Branch, CommitError, Ephemeral, LegacyType, QueryLayer, Revision, Stack, session_layer,
+};
 
 /// `ui/selected` of every entity, read from `layer`.
 fn flags_in(layer: Term<Entity>) -> AttributeQuery {
@@ -705,6 +709,7 @@ async fn legacy_declarations_scenario<S: PeerSpace>(
     let mut declared = Changes::new();
     for (layer, kind) in [
         ("mail:box", "channel:"),
+        ("control:mail", "channel:"),
         ("tab:1", "session:"),
         ("session:tab", "session:"),
         ("channel:mail", "channel:"),
@@ -738,12 +743,20 @@ async fn legacy_declarations_scenario<S: PeerSpace>(
     assert_eq!(
         legacy,
         vec![
+            ("control:mail".to_string(), LegacyType::Channel),
             ("inbox:".to_string(), LegacyType::Channel),
             ("mail:box".to_string(), LegacyType::Channel),
             ("tab:1".to_string(), LegacyType::Session),
         ]
     );
-    for name in ["mail:box", "tab:1", "inbox:", "session:tab", "channel:mail"] {
+    for name in [
+        "mail:box",
+        "control:mail",
+        "tab:1",
+        "inbox:",
+        "session:tab",
+        "channel:mail",
+    ] {
         assert!(
             stack.layer(&name.parse()?).is_none(),
             "{name}: nothing is built for a declaration"
@@ -1212,12 +1225,14 @@ async fn refused_commit_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A rule an earlier release stored in an earlier format, naming that
-/// release's loopback, `control:`, or a layer it declared `mail:box`, is
-/// left as it is by [`Branch::upgrade_rules`](crate::Branch::upgrade_rules)
-/// and reported with the layer it names, and the rest of the upgrade
-/// goes on: a rule beside them in the same earlier format is rewritten
-/// and committed. A second run reports them again and commits nothing.
+/// A rule an earlier release stored in an earlier format naming a layer
+/// it declared `mail:box` is left as it is by
+/// [`Branch::upgrade_rules`](crate::Branch::upgrade_rules) and reported
+/// with the layer it names, and the rest of the upgrade goes on: a rule
+/// beside it naming that release's loopback, `control:`, is renamed, and
+/// a rule beside them in the same earlier format is rewritten, and both
+/// are committed. A second run reports `mail:box` again and commits
+/// nothing.
 async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
@@ -1270,32 +1285,592 @@ async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
 
     let upgraded = branch.upgrade_rules().perform(operator).await?;
     branch.refresh(operator).await?;
-    let mut reported = upgraded.unknown_layers.clone();
-    reported.sort();
-    let mut expected = vec![
-        (control.this(), "control:".parse::<Entity>()?),
-        (mail.this(), "mail:box".parse::<Entity>()?),
-    ];
+    assert_eq!(
+        upgraded.unknown_layers,
+        vec![(mail.this(), "mail:box".parse::<Entity>()?)],
+        "{upgraded:?}"
+    );
+    assert_eq!(upgraded.renamed, vec![control.this()], "{upgraded:?}");
+    let mut rewritten = upgraded.rewritten.clone();
+    rewritten.sort();
+    let mut expected = vec![control.this(), plain.this()];
     expected.sort();
-    assert_eq!(reported, expected, "{upgraded:?}");
-    assert_eq!(upgraded.rewritten, vec![plain.this()], "{upgraded:?}");
+    assert_eq!(rewritten, expected, "{upgraded:?}");
     assert!(upgraded.revision.is_some(), "the rest is committed");
-    for (rule, body) in &bodies[..2] {
-        let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", rule)
-            .await?
-            .into_iter()
-            .map(|fact| fact.is)
-            .collect();
-        assert_eq!(
-            held,
-            vec![Value::Bytes(body.clone())],
-            "{rule}: left as it was stored"
-        );
-    }
+    let (rule, body) = &bodies[1];
+    let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", rule)
+        .await?
+        .into_iter()
+        .map(|fact| fact.is)
+        .collect();
+    assert_eq!(
+        held,
+        vec![Value::Bytes(body.clone())],
+        "{rule}: left as it was stored"
+    );
 
     let again = branch.upgrade_rules().perform(operator).await?;
-    assert_eq!(again.unknown_layers.len(), 2, "still reported: {again:?}");
+    assert_eq!(again.unknown_layers.len(), 1, "still reported: {again:?}");
+    assert!(again.renamed.is_empty(), "renamed once: {again:?}");
     assert_eq!(again.revision, None, "and nothing committed");
+    Ok(())
+}
+
+/// A rule an earlier release's replica stored naming `control:` where
+/// `layer` names its loopback, and the same rule naming `channel:`: an
+/// inductive rule writing a pong into the loopback (`pong`), one reading
+/// a ping from it (`seen`), one reading a ping from wherever a variable
+/// its premise binds to the loopback names (`heard`), a deductive rule
+/// reading a ping from it (`pinged`), and one whose head names it
+/// (`marked`).
+fn loopback_rules(layer: &str) -> Result<Vec<Decoded>> {
+    let entity = |the: &str, layer: Option<&str>| {
+        let mut field = serde_json::json!({ "the": the, "as": "Entity" });
+        if let Some(layer) = layer {
+            field["in"] = serde_json::json!(layer);
+        }
+        field
+    };
+    let premise = |field: serde_json::Value, value: &str| {
+        serde_json::json!({
+            "assert": { "with": { "target": field } },
+            "where": { "this": { "?": { "name": "this" } }, "target": { "?": { "name": value } } }
+        })
+    };
+    let ping = |layer: Option<&str>| entity("cmd.ping/target", layer);
+    let tab = Some("session:tab");
+    let bound = serde_json::json!({
+        "assert": {
+            "with": {
+                "target": { "the": "cmd.ping/target", "as": "Entity", "in": { "?": { "name": "at" } } }
+            }
+        },
+        "where": {
+            "this": { "?": { "name": "this" } },
+            "target": { "?": { "name": "heard" } },
+            "at": layer
+        }
+    });
+    Ok(vec![
+        Decoded::Inductive(serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "pong": entity("cmd.pong/target", Some(layer)) } },
+            "when": [premise(ping(None), "pong")]
+        }))?),
+        Decoded::Inductive(serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "seen": entity("log/seen", tab) } },
+            "when": [premise(ping(Some(layer)), "seen")]
+        }))?),
+        Decoded::Inductive(serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "heard": entity("log/heard", tab) } },
+            "when": [bound]
+        }))?),
+        Decoded::Deductive(serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "pinged": entity("log/pinged", None) } },
+            "when": [premise(ping(Some(layer)), "pinged")]
+        }))?),
+        Decoded::Deductive(serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "marked": entity("log/marked", Some(layer)) } },
+            "when": [premise(ping(None), "marked")]
+        }))?),
+    ])
+}
+
+/// A rule of either kind, as the tests store it.
+#[derive(Clone)]
+enum Decoded {
+    Deductive(DeductiveRule),
+    Inductive(InductiveRule),
+}
+
+impl Decoded {
+    fn this(&self) -> Entity {
+        match self {
+            Decoded::Deductive(rule) => rule.this(),
+            Decoded::Inductive(rule) => rule.this(),
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        match self {
+            Decoded::Deductive(rule) => rule.encode(),
+            Decoded::Inductive(rule) => rule.encode(),
+        }
+    }
+}
+
+/// `bytes`, a body in the current format, stamped with format 3, which
+/// wrote the same spelling: what a release before format 4 stored.
+fn in_format_3(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    let mut body: serde_json::Value = serde_ipld_dagcbor::from_slice(&bytes)?;
+    body["format"] = serde_json::json!(3);
+    Ok(serde_ipld_dagcbor::to_vec(&body)?)
+}
+
+/// Rules an earlier release's replica synced here naming its loopback,
+/// `control:`, in a head, a premise, or a term a premise binds a layer
+/// variable to, deductive and inductive, stored in format 3 or in the
+/// current format, are renamed `channel:` by
+/// [`Branch::upgrade_rules`](crate::Branch::upgrade_rules): the old body
+/// is retracted and the renamed rule is all its entity holds. A replica
+/// that already held the rule naming `channel:` beside the old body ends
+/// with that body alone. The renamed rules read and write the loopback:
+/// a ping invoked through a stack fires each, and a transaction's query
+/// derives from it. A second run commits nothing.
+async fn control_rename_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for format_3 in [true, false] {
+        let repo = test_repo(operator, peer).await;
+        let branch = repo.branch("main").open().perform(operator).await?;
+        let control = loopback_rules("control:")?;
+        let channel = loopback_rules("channel:")?;
+        let mut stored = Changes::new();
+        for rule in &control {
+            let body = match format_3 {
+                true => in_format_3(rule.encode())?,
+                false => rule.encode(),
+            };
+            associate(&mut stored, source_attr(), &rule.this(), Value::Bytes(body));
+        }
+        // The `seen` rule written again naming `channel:`, as its author
+        // would, beside the old body.
+        associate(
+            &mut stored,
+            source_attr(),
+            &channel[1].this(),
+            Value::Bytes(channel[1].encode()),
+        );
+        // What else an earlier release wrote naming `control:`: a channel
+        // it declared `control:mail`, and a fact whose value is the
+        // loopback, as a rule binding a ping's layer recorded it.
+        let (mail, origin): (Entity, Entity) = ("control:mail".parse()?, "cmd:0".parse()?);
+        let loopback = Value::Entity("control:".parse()?);
+        let declared = Value::Entity("channel:".parse()?);
+        associate(
+            &mut stored,
+            crate::layer_type_attr(),
+            &mail,
+            declared.clone(),
+        );
+        associate(
+            &mut stored,
+            "log/origin".parse()?,
+            &origin,
+            loopback.clone(),
+        );
+        arrive(&branch, operator, stored).await?;
+        // What reads the pong a renamed rule writes into the loopback.
+        let ponged: InductiveRule = serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "ponged": { "the": "log/ponged", "as": "Entity", "in": "session:tab" } } },
+            "when": [{
+                "assert": { "with": { "target": { "the": "cmd.pong/target", "as": "Entity", "in": "channel:" } } },
+                "where": { "this": { "?": { "name": "this" } }, "target": { "?": { "name": "ponged" } } }
+            }]
+        }))?;
+        branch
+            .transaction()
+            .assert(ponged)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        branch.refresh(operator).await?;
+
+        let upgraded = branch.upgrade_rules().perform(operator).await?;
+        branch.refresh(operator).await?;
+        let mut identities: Vec<Entity> = control.iter().map(Decoded::this).collect();
+        identities.sort();
+        let mut renamed = upgraded.renamed.clone();
+        renamed.sort();
+        assert_eq!(renamed, identities, "format 3 {format_3}: {upgraded:?}");
+        // The layer a premise binds a variable to is a term of the rule,
+        // which its identity covers: renamed, `heard` is another rule,
+        // re-installed under its identity. The others name the layer in
+        // a descriptor, which the identity does not cover yet (#974).
+        let (heard, heard_renamed) = (control[2].this(), channel[2].this());
+        assert_ne!(heard, heard_renamed);
+        assert_eq!(
+            upgraded.reinstalled,
+            vec![(heard.clone(), heard_renamed.clone())],
+            "format 3 {format_3}: {upgraded:?}"
+        );
+        let mut rewritten = upgraded.rewritten.clone();
+        rewritten.sort();
+        identities.retain(|identity| *identity != heard);
+        assert_eq!(rewritten, identities, "format 3 {format_3}: {upgraded:?}");
+        assert!(upgraded.unknown_layers.is_empty(), "{upgraded:?}");
+        assert!(
+            upgraded.revision.is_some(),
+            "format 3 {format_3}: committed"
+        );
+        let sources = |entity: Entity| {
+            let branch = &branch;
+            async move {
+                Ok::<_, anyhow::Error>(
+                    committed(branch, operator, "dialog.rule/source", &entity)
+                        .await?
+                        .into_iter()
+                        .map(|fact| fact.is)
+                        .collect::<Vec<Value>>(),
+                )
+            }
+        };
+        for (old, new) in control.iter().zip(&channel) {
+            if old.this() != new.this() {
+                assert!(
+                    sources(old.this()).await?.is_empty(),
+                    "format 3 {format_3}: the old body of {} is retracted",
+                    old.this()
+                );
+            }
+            assert_eq!(
+                sources(new.this()).await?,
+                vec![Value::Bytes(new.encode())],
+                "format 3 {format_3}: {} holds the renamed body alone",
+                new.this()
+            );
+        }
+
+        let again = branch.upgrade_rules().perform(operator).await?;
+        assert_eq!(again.revision, None, "format 3 {format_3}: {again:?}");
+        assert!(again.renamed.is_empty(), "format 3 {format_3}: {again:?}");
+        // The upgrade renames rules alone.
+        for (the, of, is) in [
+            ("dialog.layer/type", &mail, declared.clone()),
+            ("log/origin", &origin, loopback.clone()),
+        ] {
+            let values: Vec<Value> = committed(&branch, operator, the, of)
+                .await?
+                .into_iter()
+                .map(|fact| fact.is)
+                .collect();
+            assert_eq!(values, vec![is], "format 3 {format_3}: {the} of {of}");
+        }
+
+        let stack = branch.stack().perform(operator).await?;
+        let (command, target): (Entity, Entity) = ("cmd:1".parse()?, "doc:t".parse()?);
+        let Decoded::Deductive(reader) = &channel[3] else {
+            unreachable!("pinged is deductive");
+        };
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("pinged".into(), Term::var("pinged"));
+        let pinged: Vec<ConceptConclusion> = stack
+            .transaction()
+            .dispatch(
+                the!("cmd.ping/target")
+                    .of(command.clone())
+                    .is(target.clone()),
+            )
+            .query()
+            .select(ConceptQuery {
+                predicate: reader.conclusion().clone(),
+                terms,
+            })
+            .perform(operator)
+            .try_vec()
+            .await?;
+        assert_eq!(
+            pinged
+                .iter()
+                .map(|row| row.entity().clone())
+                .collect::<Vec<_>>(),
+            vec![command.clone()],
+            "format 3 {format_3}: the deductive rule reads the ping from channel:"
+        );
+        stack
+            .invoke(
+                the!("cmd.ping/target")
+                    .of(command.clone())
+                    .is(target.clone()),
+            )
+            .perform(operator)
+            .await?;
+        let tab = stack
+            .layer(&"session:tab".parse()?)
+            .and_then(|layer| layer.ephemeral().cloned())
+            .expect("the rules wrote into session:tab");
+        for the in ["log/seen", "log/heard", "log/ponged"] {
+            assert_eq!(
+                held(&tab, the, &command)?,
+                vec![Value::Entity(target.clone())],
+                "format 3 {format_3}: {the}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An inductive rule over `cmd.ping/target` whose head writes
+/// `log/seen` into `head_in`, or into the primary for `None`.
+fn ping(head_in: Option<&str>) -> Result<InductiveRule> {
+    let mut head = serde_json::json!({ "the": "log/seen", "as": "Entity" });
+    if let Some(layer) = head_in {
+        head["in"] = serde_json::json!(layer);
+    }
+    Ok(serde_json::from_value(serde_json::json!({
+        "assert!": { "with": { "seen": head } },
+        "when": [{
+            "assert": { "with": { "target": { "the": "cmd.ping/target", "as": "Entity" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "target": { "?": { "name": "seen" } }
+            }
+        }]
+    }))?)
+}
+
+/// A ping of `doc:t` and a title beside it, committed through `branch`.
+async fn ping_through<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+) -> result::Result<Revision, CommitError> {
+    let (command, target): (Entity, Entity) = (
+        "cmd:1".parse().expect("an entity"),
+        "doc:t".parse().expect("an entity"),
+    );
+    branch
+        .transaction()
+        .assert(the!("cmd.ping/target").of(command).is(target.clone()))
+        .assert(the!("doc/title").of(target).is("T".to_string()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await
+}
+
+/// A rule firing through a branch with no stack is held to what a write
+/// through it is: a head writing into `channel:<name>` or
+/// `session:<name>` refuses the commit with [`CommitError::UnboundLayer`],
+/// and nothing of it is written, the commit's own writes into the
+/// primary included. A head writing into the loopback, `channel:`, or
+/// into `session:`, the branch's overlay, does not refuse it.
+async fn no_stack_rule_head_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let target: Entity = "doc:t".parse()?;
+    for name in ["channel:x", "session:x"] {
+        let repo = test_repo(operator, peer).await;
+        let branch = repo.branch("main").open().perform(operator).await?;
+        branch
+            .transaction()
+            .assert(ping(Some(name))?)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        branch.refresh(operator).await?;
+        let head = branch.revision();
+        let refused = ping_through(&branch, operator).await;
+        assert!(
+            matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == name),
+            "{name}: {:?}",
+            refused.err()
+        );
+        branch.refresh(operator).await?;
+        assert_eq!(branch.revision(), head, "{name}: the primary did not move");
+        assert!(branch.overlay().is_empty(), "{name}: nor its overlay");
+        for the in ["doc/title", "cmd.ping/target", "log/seen"] {
+            let of: Entity = if the == "cmd.ping/target" {
+                "cmd:1".parse()?
+            } else {
+                target.clone()
+            };
+            assert!(
+                committed(&branch, operator, the, &of).await?.is_empty(),
+                "{name}: {the} is not committed"
+            );
+        }
+    }
+    for name in ["channel:", "session:"] {
+        let repo = test_repo(operator, peer).await;
+        let branch = repo.branch("main").open().perform(operator).await?;
+        branch
+            .transaction()
+            .assert(ping(Some(name))?)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+        branch.refresh(operator).await?;
+        ping_through(&branch, operator).await?;
+        branch.refresh(operator).await?;
+        assert_eq!(
+            committed(&branch, operator, "doc/title", &target)
+                .await?
+                .len(),
+            1,
+            "{name}: the commit lands"
+        );
+    }
+    Ok(())
+}
+
+/// What a ping of `doc:t` through `stack` wrote into `session:tab`.
+async fn pinged_into_tab<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+    command: &str,
+) -> Result<Vec<Value>> {
+    stack
+        .assert(
+            the!("cmd.ping/target")
+                .of(command.parse::<Entity>()?)
+                .is("doc:t".parse::<Entity>()?),
+        )
+        .perform(operator)
+        .await?;
+    match stack
+        .layer(&"session:tab".parse()?)
+        .and_then(|layer| layer.ephemeral().cloned())
+    {
+        Some(tab) => held(&tab, "log/seen", &command.parse()?),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The `control:` body an earlier release's replica stored and synced
+/// here, under the entity the rule's identity names.
+async fn synced_control_rule<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+) -> Result<InductiveRule> {
+    let control = ping(Some("control:"))?;
+    let mut stored = Changes::new();
+    associate(
+        &mut stored,
+        source_attr(),
+        &control.this(),
+        Value::Bytes(control.encode()),
+    );
+    arrive(branch, operator, stored).await?;
+    branch.refresh(operator).await?;
+    Ok(control)
+}
+
+/// Today a rule's identity does not include the layers it names, so the
+/// rule an author writes again into `session:tab`, in place of one an
+/// earlier release synced naming `control:`, is stored under the same
+/// entity as the old body, and beside it does not fire. A reader takes
+/// one body per rule entity, the first `dialog.rule/source` of it in
+/// the tree's order, which is the old body (its layer's name sorts
+/// first), and its head names a layer of no scheme, so it writes
+/// nothing. [`Branch::upgrade_rules`](crate::Branch::upgrade_rules)
+/// renames the old body to name `channel:`, which is not the layer the
+/// author wrote again, so both bodies stay under the one entity.
+///
+/// #974 makes the layer part of a rule's identity: the rule written
+/// again then has an entity of its own, and fires beside the old body.
+/// Revisit this test when #1012 is brought up after #974 lands.
+async fn shadowed_rewrite_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let control = synced_control_rule(&branch, operator).await?;
+    let rewritten = ping(Some("session:tab"))?;
+    assert_eq!(
+        rewritten.this(),
+        control.this(),
+        "one identity, whatever layer the head names"
+    );
+    branch
+        .transaction()
+        .assert(rewritten)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    let bodies = committed(&branch, operator, "dialog.rule/source", &control.this()).await?;
+    assert_eq!(bodies.len(), 2, "both bodies stand under the one entity");
+    let stack = branch.stack().perform(operator).await?;
+    assert!(
+        pinged_into_tab(&stack, operator, "cmd:1").await?.is_empty(),
+        "the rewritten rule does not fire beside the old body"
+    );
+
+    // The upgrade renames the old body `channel:`, which is not the body
+    // written again: both stay, under the one entity, for the author to
+    // retract the one not wanted.
+    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    branch.refresh(operator).await?;
+    assert_eq!(upgraded.renamed, vec![control.this()], "{upgraded:?}");
+    let mut held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", &control.this())
+        .await?
+        .into_iter()
+        .map(|fact| fact.is)
+        .collect();
+    held.sort_by_key(|value| format!("{value:?}"));
+    let mut expected = vec![
+        Value::Bytes(ping(Some("channel:"))?.encode()),
+        Value::Bytes(ping(Some("session:tab"))?.encode()),
+    ];
+    expected.sort_by_key(|value| format!("{value:?}"));
+    assert_eq!(
+        held, expected,
+        "the renamed body beside the one written again"
+    );
+    Ok(())
+}
+
+/// An author replacing a rule an earlier release synced naming
+/// `control:` retracts it and asserts the rule naming a layer by its
+/// scheme: in one commit, or in two, the old body goes, and the new rule
+/// fires.
+async fn retract_then_rewrite_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for together in [true, false] {
+        let repo = test_repo(operator, peer).await;
+        let branch = repo.branch("main").open().perform(operator).await?;
+        let control = synced_control_rule(&branch, operator).await?;
+        let rewritten = ping(Some("session:tab"))?;
+        if together {
+            branch
+                .transaction()
+                .retract(control.clone())
+                .assert(rewritten)
+                .commit()
+                .publish()
+                .perform(operator)
+                .await?;
+        } else {
+            branch
+                .transaction()
+                .retract(control.clone())
+                .commit()
+                .publish()
+                .perform(operator)
+                .await?;
+            branch.refresh(operator).await?;
+            branch
+                .transaction()
+                .assert(rewritten)
+                .commit()
+                .publish()
+                .perform(operator)
+                .await?;
+        }
+        branch.refresh(operator).await?;
+        assert_eq!(
+            committed(&branch, operator, "dialog.rule/source", &control.this())
+                .await?
+                .len(),
+            1,
+            "together {together}: the new body alone"
+        );
+        let stack = branch.stack().perform(operator).await?;
+        assert_eq!(
+            pinged_into_tab(&stack, operator, "cmd:1").await?,
+            vec![Value::Entity("doc:t".parse()?)],
+            "together {together}: the rule written again fires"
+        );
+    }
     Ok(())
 }
 
@@ -1408,6 +1983,34 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 upgrade_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_refuses_a_rule_head_into_a_named_layer_without_a_stack() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                no_stack_rule_head_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_shadows_a_rule_written_again_beside_its_control_body() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                shadowed_rewrite_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_fires_a_rule_written_again_once_its_control_body_is_retracted() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                retract_then_rewrite_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_renames_a_rule_naming_control_on_upgrade() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                control_rename_scenario(&session, &peer).await
             }
         }
     };

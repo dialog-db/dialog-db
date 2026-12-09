@@ -172,10 +172,22 @@ impl Backup {
     /// not say its type is dropped and reported: a backed-up session
     /// layer whose name is not `session:<name>`, with its rows, and a
     /// layer `session:` declares a session layer or a channel under such
-    /// a name (`mail:box` declared `channel:`). Of either, `session:`'s
+    /// a name (`mail:box` declared `channel:`). So is a layer `session:`
+    /// records a `dialog.layer/revision` row of under a name of neither
+    /// `session:` nor `channel:`, the only layers such a row describes: a
+    /// channel an earlier release's schema declared under another name
+    /// (`inbox:`), whose row is all `session:` holds of it. It is reported
+    /// with the type `schema`, the legacy layers the primary's schema
+    /// declares, gives it, and as a channel when the schema gives none:
+    /// a backup took every session layer of the stack, so a layer it
+    /// recorded and did not take was a channel. Of each, `session:`'s
     /// `dialog.layer/type` and `dialog.layer/revision` rows are not
     /// replayed; any other row of its entity is.
-    pub(crate) fn replay(&self, registry: &Registry) -> Result<Replayed, CommitError> {
+    pub(crate) fn replay(
+        &self,
+        registry: &Registry,
+        schema: &[LegacyLayer],
+    ) -> Result<Replayed, CommitError> {
         let session = session_layer();
         let own_backup = self.layers.iter().find(|layer| layer.layer == session);
         let target = |layer: &Entity| -> Option<Ephemeral> {
@@ -194,8 +206,12 @@ impl Backup {
             })
             .collect();
         if let Some(own) = own_backup {
-            let declared = layer_type_attr();
+            let (declared, revision) = (layer_type_attr(), revision_attr());
+            let mut recorded = Vec::new();
             for (of, the, change) in own.rows.iter() {
+                if *the == revision && !is_session(of) && !is_channel(of) {
+                    recorded.push(of.clone());
+                }
                 if *the != declared {
                     continue;
                 }
@@ -205,6 +221,16 @@ impl Backup {
                 {
                     dropped.push(legacy);
                 }
+            }
+            for layer in recorded {
+                if dropped.iter().any(|known| known.layer == layer) {
+                    continue;
+                }
+                let declared = schema
+                    .iter()
+                    .find(|legacy| legacy.layer == layer)
+                    .map_or(LegacyType::Channel, |legacy| legacy.declared);
+                dropped.push(LegacyLayer { layer, declared });
             }
         }
         dropped.sort_by_key(|legacy| legacy.layer.to_string());
@@ -846,6 +872,137 @@ mod tests {
             "the tombstone is restored"
         );
         assert!(restored.dropped_layers().is_empty());
+        Ok(())
+    }
+
+    /// A backup as an earlier release wrote it restores, and what it held
+    /// under names whose scheme does not say their type is dropped and
+    /// reported once. The earlier release recorded a revision row in
+    /// `session:` for each channel its schema declared, and wrote no type
+    /// row there for one declared in the schema rather than through the
+    /// stack: such a row (`inbox:`, `outbox:`, `tray:`) is not replayed,
+    /// and its layer is reported with the type the schema declares it, or
+    /// as a channel where the schema says nothing. The selection row is
+    /// replayed and means nothing. The restored stack takes a dispatch,
+    /// and a second backup and restore of it hold none of those rows and
+    /// drop nothing more.
+    #[dialog_common::test]
+    async fn it_restores_a_backup_an_earlier_release_took() -> Result<()> {
+        let (operator, peer) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &peer).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let stack = branch.stack().perform(&operator).await?;
+        let tab: Entity = "session:tab".parse()?;
+        stack
+            .assert(flag("doc:1", &tab)?)
+            .assert(flag("doc:2", &session_layer())?)
+            .perform(&operator)
+            .await?;
+        let json = serde_json::to_string(&stack.backup())?.replace("session:tab", "tab:1");
+        let mut backup: Backup = serde_json::from_str(&json)?;
+        let rows = &mut backup.layers[0].rows;
+        for of in ["control:", "mail:box"] {
+            let of: Entity = of.parse()?;
+            rows.associate(
+                layer_type_attr(),
+                of.clone(),
+                Value::Entity("channel:".parse()?),
+                dialog_corpus::Cardinality::One,
+            );
+            rows.associate(
+                revision_attr(),
+                of,
+                Value::String("3".into()),
+                dialog_corpus::Cardinality::One,
+            );
+        }
+        for of in ["inbox:", "outbox:", "tray:"] {
+            rows.associate(
+                revision_attr(),
+                of.parse()?,
+                Value::String("9".into()),
+                dialog_corpus::Cardinality::One,
+            );
+        }
+        rows.associate(
+            "dialog.session/layer".parse()?,
+            session_layer(),
+            Value::Entity("tab:1".parse()?),
+            dialog_corpus::Cardinality::One,
+        );
+        // The earlier release's schema declares `inbox:` a channel and
+        // `tray:` a session layer; it says nothing of `outbox:`.
+        let mut schema = Changes::new();
+        for (of, kind) in [("inbox:", "channel:"), ("tray:", "session:")] {
+            schema.associate(
+                layer_type_attr(),
+                of.parse()?,
+                Value::Entity(kind.parse()?),
+                dialog_corpus::Cardinality::One,
+            );
+        }
+        let handle = repo.branch("main").open().perform(&operator).await?;
+        handle.overlay().apply(schema)?;
+
+        let restored = handle.stack().restore(backup).perform(&operator).await?;
+        let dropped: Vec<(String, LegacyType)> = restored
+            .dropped_layers()
+            .iter()
+            .map(|legacy| (legacy.layer.to_string(), legacy.declared))
+            .collect();
+        assert_eq!(
+            dropped,
+            vec![
+                ("control:".to_string(), LegacyType::Channel),
+                ("inbox:".to_string(), LegacyType::Channel),
+                ("mail:box".to_string(), LegacyType::Channel),
+                ("outbox:".to_string(), LegacyType::Channel),
+                ("tab:1".to_string(), LegacyType::Session),
+                ("tray:".to_string(), LegacyType::Session),
+            ],
+            "each reported once"
+        );
+        let names = [
+            "control:", "inbox:", "mail:box", "outbox:", "tab:1", "tray:",
+        ];
+        let unrecorded = |stack: &Stack| -> Result<()> {
+            let own = layer_of(stack, &session_layer());
+            for name in names {
+                let of: Entity = name.parse()?;
+                assert!(
+                    held(own, "dialog.layer/revision", &of)?.is_empty(),
+                    "{name}: no revision row"
+                );
+                assert!(
+                    held(own, "dialog.layer/type", &of)?.is_empty(),
+                    "{name}: no type row"
+                );
+            }
+            Ok(())
+        };
+        unrecorded(&restored)?;
+        assert_eq!(
+            held(
+                layer_of(&restored, &session_layer()),
+                "ui/selected",
+                &"doc:2".parse()?
+            )?,
+            vec!["Boolean(true)".to_string()]
+        );
+        restored
+            .assert(flag("doc:9", &"session:x".parse()?)?)
+            .perform(&operator)
+            .await?;
+
+        let again = restored.backup();
+        let handle = repo.branch("main").open().perform(&operator).await?;
+        let twice = handle.stack().restore(again).perform(&operator).await?;
+        assert!(
+            twice.dropped_layers().is_empty(),
+            "nothing is left to drop: {:?}",
+            twice.dropped_layers()
+        );
+        unrecorded(&twice)?;
         Ok(())
     }
 }

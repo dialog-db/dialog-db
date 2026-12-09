@@ -67,8 +67,8 @@ use std::sync::{Arc, LazyLock};
 
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Cardinality, Changes, DialogCorpusError, Entity, Fact, FactView, Relation, Selector, Statement,
-    Update, Value,
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, FactView, Relation, Selector,
+    Statement, Update, Value,
 };
 use dialog_effects::branch::invalid_name;
 use dialog_query::the;
@@ -715,19 +715,27 @@ fn declarations(
 }
 
 /// The durable layers declared for a stack: the primary's committed
-/// declarations, with the ones its session store holds laid over, and
-/// the legacy layers either declares.
+/// declarations, with the ones its session store holds and the ones the
+/// stack was opened with laid over, and the legacy layers any declares.
 #[derive(Debug, Default)]
 pub(crate) struct Layers {
     committed: Vec<Entity>,
     declared: Vec<Entity>,
+    retracted: Vec<Entity>,
     legacy: Vec<LegacyLayer>,
 }
 
 impl Layers {
     /// Resolve the durable layers declared over `primary`, pinned: its
-    /// committed declarations, then those its session store holds.
-    pub(crate) async fn resolve(primary: &Source, env: &Erased) -> Result<Self, CommitError> {
+    /// committed declarations, then those its session store holds, then
+    /// `held`, what the stack was opened declaring
+    /// ([`OpenStack::declare`](crate::OpenStack::declare)), whose
+    /// retraction of a durable layer's declaration undeclares it.
+    pub(crate) async fn resolve(
+        primary: &Source,
+        held: &Changes,
+        env: &Erased,
+    ) -> Result<Self, CommitError> {
         let mut layers = Layers::default();
         if primary.revision().is_some() {
             let types = committed(primary, Selector::new().the(layer_type_attr()), env).await?;
@@ -740,8 +748,43 @@ impl Layers {
             overlay.scan(&Selector::new().the(layer_type_attr())),
             &mut layers.legacy,
         )?;
+        layers.lay(held)?;
         layers.legacy.sort_by_key(|legacy| legacy.layer.to_string());
         Ok(layers)
+    }
+
+    /// Lay the declarations of `changes` over what is resolved so far:
+    /// an assertion declares its durable layer, and a retraction of one
+    /// undeclares the layer wherever it was declared. A declaration of
+    /// the `session:` or `channel:` type an earlier release wrote
+    /// declares nothing, as it does in the primary.
+    fn lay(&mut self, changes: &Changes) -> Result<(), CommitError> {
+        let type_attr = layer_type_attr();
+        for (entity, the, change) in changes.iter() {
+            if *the != type_attr {
+                continue;
+            }
+            let (Change::Assert(value, _) | Change::Retract(value)) = change;
+            if scheme(entity, value)?.is_none() {
+                if let Some(layer) = LegacyLayer::declared(entity, value)
+                    && !self.legacy.contains(&layer)
+                {
+                    self.legacy.push(layer);
+                }
+                continue;
+            }
+            match change {
+                Change::Retract(_) => {
+                    self.declared.retain(|layer| layer != entity);
+                    self.retracted.push(entity.clone());
+                }
+                Change::Assert(..) => {
+                    self.retracted.retain(|layer| layer != entity);
+                    self.declared.push(entity.clone());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The legacy layers declared, sorted by name.
@@ -755,6 +798,7 @@ impl Layers {
             .committed
             .iter()
             .chain(&self.declared)
+            .filter(|layer| !self.retracted.contains(layer))
             .cloned()
             .collect();
         layers.sort_by_key(ToString::to_string);
@@ -813,7 +857,6 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use dialog_corpus::Change;
 
     /// The bare names parse as entities and render unchanged.
     #[dialog_common::test]

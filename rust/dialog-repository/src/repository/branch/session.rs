@@ -866,12 +866,14 @@ impl<'a> QueryEnv<'a> {
             .map_or(&[], |layered| &layered.channels)
     }
 
-    /// Whether `layer` is a channel: the loopback,
-    /// [`channel:`](crate::CHANNEL), or `channel:<name>`. A channel is
-    /// one by its name, whether or not the stack read through holds it
-    /// yet.
+    /// Whether `layer` is a channel here: the loopback,
+    /// [`channel:`](crate::CHANNEL), or `channel:<name>`, read through a
+    /// stack. A channel is one by its name, whether or not the stack read
+    /// through holds it yet. A line read alone holds no channel but the
+    /// loopback, so a write into `channel:<name>` there is a write into a
+    /// layer it does not hold, and is refused as one.
     pub(crate) fn is_channel(&self, layer: &Entity) -> bool {
-        is_channel(layer)
+        self.layered.is_some() && is_channel(layer)
     }
 
     /// The staged layers rules are read from: every one but a channel's,
