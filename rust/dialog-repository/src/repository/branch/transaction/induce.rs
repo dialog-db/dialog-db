@@ -317,14 +317,15 @@ where
         // memory layer the composite holds reads them as a copy of
         // itself with them applied, as the ticks will land at publish,
         // so a head under `last` succeeds the layer's own row of the
-        // cell; a layer it does not hold reads them as a staged layer.
+        // cell; over no stack, `session:` is the branch's session
+        // overlay, read the same way (see [`Composite::absorb`]); a layer
+        // it does not hold reads them as a staged layer.
         let written = Staged::from(changes.clone());
         let mut layered = composite.clone();
         let mut shares: Vec<Staged> = Vec::new();
         for (layer, share) in written.shares() {
-            match layered.memories.iter_mut().find(|(held, _)| held == layer) {
-                Some((_, memory)) => *memory = memory.extending(share.clone()),
-                None => shares.push(Staged::from(share.clone()).in_layer(layer.clone())),
+            if !layered.absorb(layer, share) {
+                shares.push(Staged::from(share.clone()).in_layer(layer.clone()));
             }
         }
         let mut control = transient_overlay.clone();

@@ -784,6 +784,7 @@ impl Stack {
                 .iter()
                 .map(|channel| channel.entity().clone())
                 .collect(),
+            session: None,
         }
     }
 

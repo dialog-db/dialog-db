@@ -25,7 +25,7 @@ pub use transact::Transact;
 
 use crate::Channel;
 use crate::Commit;
-use crate::placement::{Observed, control_layer};
+use crate::placement::{Observed, control_layer, session_layer};
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::session::{Composite, shared_metadata};
 use crate::repository::source::{Live, View};
@@ -280,15 +280,14 @@ impl<L: Line> Transaction<L> {
     /// the durable writes, then the transients, read as rows of
     /// [`control:`](crate::CONTROL). Shared, not copied.
     fn layers(&self) -> Vec<Staged> {
-        self.layers_over(&mut Vec::new())
+        self.layers_over(&mut Composite::default())
     }
 
-    /// [`layers`](Self::layers), read beside `memories`: a share of one
-    /// of them is read as the layer with the share applied instead, as
-    /// the publish lands it and as a round of induction reads it. A
-    /// retraction of a row the layer holds removes that row alone, and
-    /// one of a fact it does not hold hides the fact beneath it.
-    fn layers_over(&self, memories: &mut [(Entity, Ephemeral)]) -> Vec<Staged> {
+    /// [`layers`](Self::layers), read over `composite`: a share of a
+    /// layer it holds is read as the layer with the share applied
+    /// instead (see [`Composite::absorb`]), as the publish lands it and
+    /// as a round of induction reads it.
+    fn layers_over(&self, composite: &mut Composite) -> Vec<Staged> {
         let mut layers: Vec<Staged> = Vec::with_capacity(2);
         if !self.changes.is_empty() {
             layers.push(self.changes.clone());
@@ -298,9 +297,8 @@ impl<L: Line> Transaction<L> {
         }
         // Each other share is read as the layer it is written into.
         for (layer, share) in self.changes.shares() {
-            match memories.iter_mut().find(|(held, _)| held == layer) {
-                Some((_, memory)) => *memory = memory.extending(share.clone()),
-                None => layers.push(Staged::from(share.clone()).in_layer(layer.clone())),
+            if !composite.absorb(layer, share) {
+                layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
             }
         }
         layers
@@ -317,11 +315,23 @@ impl Transaction<&Branch> {
     /// stream before the merge. Dispatched transients are part of the
     /// view too. The transaction itself stays open and committable.
     pub fn query(&self) -> TransactionQuery<'_> {
-        let Some(stack) = &self.stack else {
-            return TransactionQuery::new(self.view(), self.layers());
+        let mut composite = match &self.stack {
+            Some(stack) => stack.composite.clone(),
+            // Over no stack, a share of `session:` is read as the
+            // branch's session overlay with it applied, as the publish
+            // lands it there. A transaction with none reads the line as
+            // it always did.
+            None if self
+                .changes
+                .shares()
+                .iter()
+                .any(|(layer, _)| *layer == session_layer()) =>
+            {
+                Composite::of(self.view().to_source())
+            }
+            None => return TransactionQuery::new(self.view(), self.layers()),
         };
-        let mut composite = stack.composite.clone();
-        let layers = self.layers_over(&mut composite.memories);
+        let layers = self.layers_over(&mut composite);
         TransactionQuery::new(self.view(), layers).over(composite)
     }
 

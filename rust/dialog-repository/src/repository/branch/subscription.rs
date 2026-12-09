@@ -1082,6 +1082,7 @@ where
             memories: self.memories(),
             names,
             channels: Vec::new(),
+            session: None,
         }
     }
 
@@ -1108,6 +1109,7 @@ where
             memories,
             names,
             channels: Vec::new(),
+            session: None,
         })
     }
 

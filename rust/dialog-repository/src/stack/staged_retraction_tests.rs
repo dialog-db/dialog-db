@@ -473,6 +473,47 @@ async fn succeeded_beside_durable<S: PeerSpace>(
     Ok(())
 }
 
+/// The primary, `session:a` and `memory:notes` hold `x`, and one commit
+/// writes `w` into `memory:notes` under cardinality one, which succeeds
+/// that layer's `x`: a read in the middle of the transaction finds `w`
+/// alone in `memory:notes`, as a read after the commit does, and every
+/// other layer keeps its `x`.
+async fn succeeded_in_durable<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (_, stack) = fixture(operator, peer).await?;
+    hold(
+        &stack,
+        operator,
+        "x",
+        &[None, Some(&session_a()), Some(&notes())],
+    )
+    .await?;
+    let mut write = Changes::new();
+    write.associate_in(
+        notes(),
+        "doc/title".parse()?,
+        doc(),
+        Value::String("w".into()),
+        Cardinality::One,
+    );
+    let transaction = stack.transaction().assert(write);
+    let expected = [vec![text("x")], vec![text("x")], vec![], vec![text("w")]];
+    assert_eq!(
+        by_layer_staged(&transaction, operator).await?,
+        expected,
+        "read in the middle of the transaction"
+    );
+    transaction.commit().publish().perform(operator).await?;
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        expected,
+        "read after the commit"
+    );
+    Ok(())
+}
+
 /// The branch's session overlay, read through the stack as a part of the
 /// primary, and `session:a` hold `x`, and one commit retracts `x` from
 /// `session:a`: the overlay keeps its row, which the publish retracts
@@ -670,6 +711,11 @@ on_both!(
     succeeded_beside_durable,
     it_keeps_a_durable_layers_row_a_write_succeeds_in_the_primary,
     it_keeps_a_durable_layers_row_a_write_succeeds_in_the_primary_on_the_filesystem
+);
+on_both!(
+    succeeded_in_durable,
+    it_reads_a_durable_layers_write_as_succeeding_that_layers_claim,
+    it_reads_a_durable_layers_write_as_succeeding_that_layers_claim_on_the_filesystem
 );
 on_both!(
     overlay_beside_session,

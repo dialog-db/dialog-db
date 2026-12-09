@@ -151,6 +151,12 @@ pub(crate) struct Composite {
     /// of the next round, as one landing in [`control:`](crate::CONTROL)
     /// is, and is never written into a layer.
     pub(crate) channels: Vec<Entity>,
+    /// The first line's session overlay as the writes read with it leave
+    /// it, read in its place: set when a read over no stack, where the
+    /// overlay is what [`session:`](crate::SESSION) names, meets a share
+    /// of `session:` (see [`absorb`](Self::absorb)). `None` reads the
+    /// overlay live.
+    pub(crate) session: Option<Ephemeral>,
 }
 
 impl Composite {
@@ -160,6 +166,31 @@ impl Composite {
             sources: vec![source],
             ..Self::default()
         }
+    }
+
+    /// Read `share`, written into `layer`, as that layer with the share
+    /// applied, as the publish lands it: a memory layer the composite
+    /// holds, or, where none is named [`session:`](crate::SESSION), the
+    /// first line's session overlay for a share of `session:`. A
+    /// retraction of a row the layer holds removes that row alone, and
+    /// one of a fact it does not hold hides the fact beneath it. `false`
+    /// when the composite holds no such layer, and the share is to be
+    /// read as a staged layer.
+    pub(crate) fn absorb(&mut self, layer: &Entity, share: &Changes) -> bool {
+        if let Some((_, memory)) = self.memories.iter_mut().find(|(held, _)| held == layer) {
+            *memory = memory.extending(share.clone());
+            return true;
+        }
+        if *layer != session_layer() {
+            return false;
+        }
+        let extended = match (&self.session, self.sources.first()) {
+            (Some(session), _) => session.extending(share.clone()),
+            (None, Some(source)) => source.overlay().extending(share.clone()),
+            (None, None) => return false,
+        };
+        self.session = Some(extended);
+        true
     }
 }
 
@@ -253,6 +284,7 @@ impl<'a> QueryLayer<'a> {
                 .collect(),
             names,
             channels: Vec::new(),
+            session: None,
         }
     }
 
@@ -702,6 +734,8 @@ struct SessionLayers {
     memories: Vec<(Entity, Ephemeral)>,
     names: Vec<Option<Entity>>,
     channels: Vec<Entity>,
+    /// See [`Composite::session`].
+    session: Option<Ephemeral>,
 }
 
 /// The format [`Manifest`]s of the trees a [`QueryEnv`] reads, and the
@@ -837,15 +871,20 @@ impl<'a> QueryEnv<'a> {
             memories,
             names,
             channels,
+            session,
         } = composite;
-        let layered =
-            (!(memories.is_empty() && names.is_empty() && channels.is_empty())).then(|| {
-                Arc::new(SessionLayers {
-                    memories,
-                    names,
-                    channels,
-                })
-            });
+        let layered = (!(memories.is_empty()
+            && names.is_empty()
+            && channels.is_empty()
+            && session.is_none()))
+        .then(|| {
+            Arc::new(SessionLayers {
+                memories,
+                names,
+                channels,
+                session,
+            })
+        });
         Self::layered(sources, layered, overlay, env, shared, reporting)
     }
 
@@ -897,7 +936,21 @@ impl<'a> QueryEnv<'a> {
         if self.holds_own_layer() {
             return None;
         }
-        self.sources.first().map(Source::overlay)
+        self.sources.first().map(|_| self.line_overlay(0))
+    }
+
+    /// The session overlay of the line at `index`: the first line's as
+    /// the writes read with it leave it, when they share it (see
+    /// [`Composite::session`]), else the line's own, live.
+    fn line_overlay(&self, index: usize) -> &Ephemeral {
+        let session = self
+            .layered
+            .as_deref()
+            .and_then(|layered| layered.session.as_ref());
+        match session {
+            Some(session) if index == 0 => session,
+            _ => self.sources[index].overlay(),
+        }
     }
 
     /// The name a row of the line at `index` binds its `in` to: the
@@ -982,9 +1035,8 @@ impl<'a> QueryEnv<'a> {
     /// them by its revision, so none can be read without keying the
     /// caches built from it.
     fn overlays(&self) -> impl Iterator<Item = &Ephemeral> {
-        self.sources
-            .iter()
-            .map(Source::overlay)
+        (0..self.sources.len())
+            .map(|index| self.line_overlay(index))
             .chain(self.memories().iter().map(|(_, memory)| memory))
             .chain(once(&self.overlay))
     }
@@ -1022,6 +1074,10 @@ impl<'a> QueryEnv<'a> {
                 memories: self.memories().to_vec(),
                 names: self.names().to_vec(),
                 channels: self.channels().to_vec(),
+                session: self
+                    .layered
+                    .as_deref()
+                    .and_then(|layered| layered.session.clone()),
             };
             Box::pin(settlement.advance(&composite, &self.overlay, layer, self.env))
                 .await
@@ -1145,7 +1201,7 @@ impl QueryEnv<'_> {
                     .iter()
                     .zip(lines)
                     .enumerate()
-                    .map(|(index, (source, line))| {
+                    .map(|(index, (_, line))| {
                         let changes = self.overlay.tombstones(&line);
                         // Every set is shared, never merged, so this costs
                         // nothing per query however much the layers or the
@@ -1156,8 +1212,9 @@ impl QueryEnv<'_> {
                                 staged = staged.facts(layer.tombstones(&line));
                             }
                         }
-                        let mut tombstones =
-                            staged.clone().facts(source.overlay().tombstones(&line));
+                        let mut tombstones = staged
+                            .clone()
+                            .facts(self.line_overlay(index).tombstones(&line));
                         for (_, memory) in self.memories() {
                             tombstones = tombstones.facts(memory.tombstones(&line));
                         }
@@ -1677,11 +1734,13 @@ impl<'a> QueryEnv<'a> {
                     .fold(pending(), |newest, edition| newest.max(edition))
                     .successor()
             };
-            for (index, (source, line)) in self.sources.iter().zip(&format.lines).enumerate() {
+            for (index, line) in format.lines.iter().enumerate() {
                 let Some(layer) = layer(&|| self.overlay_layer(index)) else {
                     continue;
                 };
-                let rows = source.overlay().select_within(&window, &line.manifest);
+                let rows = self
+                    .line_overlay(index)
+                    .select_within(&window, &line.manifest);
                 if rows.is_empty() {
                     continue;
                 }
@@ -2700,14 +2759,14 @@ impl<'a> QueryEnv<'a> {
                 }
             }
         };
-        for source in &self.sources {
+        for (index, source) in self.sources.iter().enumerate() {
             take(
                 self.select_tree(source, selector.clone())
                     .await
                     .map_err(|e| EvaluationError::Store(format!("rule source scan: {e:?}")))?,
             );
             self.read_rules(&selector, manifest);
-            take(source.overlay().scan(&selector));
+            take(self.line_overlay(index).scan(&selector));
         }
         for layer in &self.layers {
             take(layer.scan(&selector));
@@ -2753,9 +2812,9 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
         let mut rules: Vec<Resolved> = Vec::new();
         let manifest = &self.format().await?.manifest;
-        for source in &self.sources {
+        for (line, source) in self.sources.iter().enumerate() {
             rules.extend(self.durable_rules(source, index, key).await?);
-            rules.extend(self.overlay_rules(source.overlay(), index, key, manifest)?);
+            rules.extend(self.overlay_rules(self.line_overlay(line), index, key, manifest)?);
         }
         for (_, memory) in self.memories() {
             rules.extend(self.overlay_rules(memory, index, key, manifest)?);
@@ -2818,7 +2877,7 @@ impl<'a> QueryEnv<'a> {
         }
         let selector = Index::Deriving.selector(&on);
         let manifest = &self.format().await?.manifest;
-        for source in &self.sources {
+        for (index, source) in self.sources.iter().enumerate() {
             if !self
                 .durable_rule_entities(source, Index::Deriving, &on)
                 .await?
@@ -2827,7 +2886,7 @@ impl<'a> QueryEnv<'a> {
                 return Ok(true);
             }
             self.read_rules(&selector, manifest);
-            if !source.overlay().scan(&selector).is_empty() {
+            if !self.line_overlay(index).scan(&selector).is_empty() {
                 return Ok(true);
             }
         }
