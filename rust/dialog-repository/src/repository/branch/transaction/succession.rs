@@ -182,7 +182,14 @@ impl ReadSettlement {
         if self.upto >= log.len() {
             return Ok(());
         }
-        let line = QueryEnv::over(composite.clone(), overlay.clone(), env);
+        // The writes land in the layer `layer` is read as, the primary
+        // when it names none, and that layer elects among its own rows
+        // of a cell: a row another layer holds is no claim they succeed,
+        // nor one they read as. The primary's own session overlay is a
+        // part of the primary, with a stack or without one.
+        let line =
+            QueryEnv::over(composite.clone(), overlay.clone(), env).with_overlay_in_primary();
+        let within = layer.layer().cloned().unwrap_or_else(memory_layer);
         for index in self.upto..log.len() {
             let (the, of, change) = &log[index];
             let key = (the.clone(), of.clone());
@@ -194,10 +201,10 @@ impl ReadSettlement {
                     self.prefix.apply_change(the, of, change);
                     continue;
                 }
-                // The cell's claims as the line holds them, with the
-                // cell's earlier writes, all settling to themselves,
-                // replayed over them.
-                let mut cell = Cell::over(claims_of(&line, the, of).await?);
+                // The cell's claims as the line holds them in `within`,
+                // with the cell's earlier writes, all settling to
+                // themselves, replayed over them.
+                let mut cell = Cell::over(claims_in(&line, the, of, Some(&within)).await?);
                 for (earlier_the, earlier_of, earlier) in &log[..index] {
                     if earlier_the == the && earlier_of == of {
                         let written = cell.stage(earlier, &[], self.edition)?;
@@ -351,11 +358,9 @@ fn overlay_holds(composite: &Composite, the: &CorpusRelation, of: &Entity) -> bo
             .any(|(_, memory)| !memory.scan(&selector).is_empty())
 }
 
-/// The claims a cell holds as `view` reads them: the stored claims a
-/// write can succeed, the commit's own writes bound for the primary
-/// among them (an earlier round of induction's included), and the rows
-/// it cannot: the session overlay's, a layer's share's and the
-/// loopback's.
+/// The claims a cell holds as `view` reads them in every layer (see
+/// [`claims_in`]): what the tests read a round view's rows with.
+#[cfg(test)]
 async fn claims_of(
     view: &QueryEnv<'_>,
     the: &CorpusRelation,
@@ -364,7 +369,12 @@ async fn claims_of(
     claims_in(view, the, of, None).await
 }
 
-/// [`claims_of`], read in `layer` alone when one is named.
+/// The claims a cell holds as `view` reads them in `layer`, or in every
+/// layer when none is named: the stored claims a write can succeed, the
+/// commit's own writes bound for the primary among them (an earlier
+/// round of induction's included), and the rows it cannot: a session
+/// overlay's, a layer's share's and the loopback's. A write is settled
+/// against the layer it lands in alone.
 async fn claims_in(
     view: &QueryEnv<'_>,
     the: &CorpusRelation,
@@ -376,6 +386,7 @@ async fn claims_in(
     if let Some(layer) = layer {
         selector = selector.in_layer(layer.clone());
     }
+    let in_primary = layer.is_some_and(|layer| *layer == memory_layer());
     let rows = Provider::<Select<'_>>::execute(view, selector)
         .await
         .map_err(|error| failed(&error))?
@@ -396,7 +407,16 @@ async fn claims_in(
             view.primary_writes()
                 .any(|layer| !layer.scan(&selector).is_empty())
         };
-        let claim = row.key().is_some() || written();
+        // A row an overlay holds of a fact the primary's tree also holds
+        // is the tree's claim too: a read meets the overlay's row first
+        // and takes it for both, so it has no key.
+        let claim = row.key().is_some()
+            || written()
+            || (in_primary
+                && view
+                    .tree_holds(&fact)
+                    .await
+                    .map_err(|error| failed(&error))?);
         claims.push(Candidate {
             standing: Some(Standing::new(
                 row.standing(),

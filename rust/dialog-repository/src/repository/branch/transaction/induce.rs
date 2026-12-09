@@ -1689,6 +1689,10 @@ async fn emit_matches<'a>(
     }
 
     let control = control_layer();
+    // What a head landing in the primary is judged against: the round
+    // view, with the overlays read as a part of the primary (see
+    // `QueryEnv::primary`), made when a head first lands there.
+    let mut primary = None;
     for ((this, cells), first) in heads.into_iter().zip(first) {
         if !first {
             continue;
@@ -1828,16 +1832,20 @@ async fn emit_matches<'a>(
         }
         // A head written by succession elects the claim it succeeds
         // among the primary's rows of the round view, as a transaction's
-        // own writes do against the line at commit, and is novel unless
-        // the primary holds it.
+        // own writes do among the primary's rows at commit, and is novel
+        // unless the primary holds it.
+        if head.is_empty() {
+            continue;
+        }
+        let primary: &QueryEnv<'a> = primary.get_or_insert_with(|| view.primary());
         Box::pin(super::succession::resolve_against(
-            view,
+            primary,
             &mut head,
             held_claims,
         ))
         .await?;
         for instruction in head.into_instructions() {
-            let novel = is_novel(view, &instruction).await?;
+            let novel = is_novel(primary, &instruction).await?;
             note_held_claim(held_claims, None, &instruction, novel, rule.polarity());
             if novel {
                 match instruction {
@@ -2013,7 +2021,9 @@ fn layered_instructions(changes: &Changes) -> Vec<Instruction> {
 
 /// [`is_novel_in`] the primary, where a head naming no layer lands: it
 /// is novel unless the primary holds it, whatever another layer of the
-/// view holds of it.
+/// view holds of it. `view` is the round view as
+/// [`QueryEnv::primary`] gives it, so the primary's own session overlay
+/// is a part of the primary, with a stack or without one.
 async fn is_novel<'a>(view: &QueryEnv<'a>, instruction: &Instruction) -> Result<bool, CommitError> {
     is_novel_in(view, instruction, &memory_layer()).await
 }

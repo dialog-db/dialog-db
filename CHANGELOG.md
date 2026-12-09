@@ -14,47 +14,84 @@ says how to cut a release.
 
 ## Unreleased
 
-### A rule head written to the primary is novel unless the primary holds it
+### A write to the primary is judged against the primary alone
 
 [#1010](https://github.com/dialog-db/dialog-db/pull/1010).
 
-An inductive rule's head naming no layer (and followed by no selection)
-lands in the primary. Before it is applied, the head is checked for
-novelty, and a head of cardinality one elects the claim it succeeds.
-A head landing in a named layer was already judged within that layer.
-A head landing in the primary was judged against the whole view, every
-layer of a stack included, so a value another layer held stood in for
-the primary's own. Both checks now read the primary alone, as a named
-layer reads itself.
+A write landing in the primary, `memory:`, is checked against what the
+cell already holds before it is applied: a rule's head is checked for
+novelty, and a write under cardinality one, a rule's head or a
+transaction's own, elects the claim it succeeds. A write landing in a
+named layer was already judged within that layer. A write landing in
+the primary was judged against every layer of the view, so a row
+another layer held stood in for the primary's own, or was elected in
+its place. Both checks now read the primary alone, as a named layer
+reads itself. The primary is its tree, the writes staged for it, and
+what stands for it without being stored: the branch's session overlay
+(`Branch::overlay`), with a stack or without one, and the metadata a
+query derives of the branch.
 
 What this changes for you:
 
 - A rule that writes `(e, a, v)` into the primary writes it when only
-  another layer holds it: a session layer such as `session:a`, a durable
-  layer such as `memory:notes`, or, on a branch with no stack, the
-  branch's session overlay (`Branch::overlay`). Before, it wrote nothing,
-  and the primary never held the fact.
+  another layer holds it: a session layer such as `session:a`, or a
+  durable layer such as `memory:notes`. Before, it wrote nothing, and
+  the primary never held the fact.
+- This holds for a rule whose premise names no layer too. Such a
+  premise reads every layer, so a value held only in a session layer
+  satisfies it, and the rule's head, landing in the primary, now writes
+  that value into the primary's tree, where it is stored and synced and
+  outlives the session. Before, the session layer's row stood in for
+  the primary's, and nothing was written. Name the layer a premise reads
+  (`in:`) to keep a session's values out of the primary.
+- A write of cardinality one into the primary, a rule's head or a
+  transaction's own, succeeds the primary's claim of the cell. Before, a
+  newer row of the cell in another layer could be elected instead: the
+  primary's claim then stayed and the write landed beside it, so the
+  tree held two values of the cell (with a session layer holding a newer
+  value, or after a rule copied a session layer's value into the
+  primary), or, with a durable layer holding the written value, nothing
+  was written.
 - A `retract!` head retracts from the primary only what the primary
   holds. A fact only another layer holds is not retracted from the
   primary, and that layer keeps its row.
-- A head of cardinality one landing in the primary succeeds the primary's
-  claim of the cell. Before, a newer row of the cell in another layer was
-  elected instead: when it was a session layer's, the primary's claim
-  stayed and the head landed beside it; when it was a durable layer's
-  holding the head's value, nothing was written.
-- A rule head landing in a named layer, by `in:` or by the selection, is
-  judged as before. A rule over a branch with nothing in any other layer
-  writes what it wrote before.
+- A row of the branch's session overlay is a part of the primary, with a
+  stack or without one: a rule writing into the primary a value the
+  overlay holds writes nothing, and the tree does not hold it once the
+  overlay is cleared, as through a stack before. A write of cardinality
+  one succeeds the tree's claim of the cell when the overlay holds the
+  same value; before, the overlay's row hid the claim and the tree kept
+  both values.
+- A rule restating the session metadata a query derives of the branch
+  (`dialog.session/...` of `db:session`) writes nothing, as before.
+- A head landing in a named layer, by `in:` or by the selection, is
+  judged as before. A transaction's own write of cardinality one into a
+  named layer is now settled within that layer too, as its heads are,
+  rather than against every layer. A rule over a branch with nothing in
+  any other layer writes what it wrote before.
 
-Why: a write to the primary is no news only when the primary holds it.
-What another layer holds belongs to that layer, and a session layer goes
-away when its session does.
+Why: a write to the primary is no news only when the primary holds it,
+and it succeeds what the primary holds. What another layer holds belongs
+to that layer, and a session layer goes away when its session does.
 
 #### Compatibility and migration
 
-- Nothing stored is rewritten. A primary that missed such a head keeps
-  missing it until the rule fires again on its premises; a commit that
-  touches them writes it.
+- Which facts a replica stores and syncs changes, so this is a breaking
+  change: a commit through a stack can write into the primary's tree
+  facts an older release left out (a rule's head whose value another
+  layer held), and leaves out of it claims an older release kept (the
+  second value of a cardinality-one cell that a newer row in another
+  layer shadowed). Those facts sync to every replica of the branch.
+- Nothing stored is rewritten on upgrade. A primary that missed a rule's
+  head keeps missing it until the rule fires again on its premises; a
+  commit that touches them writes it. A cell an older release left
+  holding two values keeps both until a write of cardinality one into
+  the primary succeeds them, which leaves the one it writes.
+- The stored format and the wire format are unchanged: an older release
+  reads every fact this one writes, and this one reads every fact an
+  older one wrote. An older release on another replica still judges its
+  own commits against every layer.
+- Nothing has to be run.
 
 ### A commit's writes on one force-split run of the tree re-shape it once
 

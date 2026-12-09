@@ -3,15 +3,19 @@
 //! holds it. What another layer holds of the cell, a session layer or a
 //! durable one, neither stops an assertion into the primary nor makes a
 //! retraction from it, and a head of cardinality one succeeds the
-//! primary's own claim of the cell. Run on the volatile and the
-//! filesystem providers.
+//! primary's own claim of the cell. A direct write of cardinality one is
+//! settled against the primary's claims alone too, so a rule's write and
+//! a direct write to the same cell leave the same tree. A branch's
+//! session overlay counts as the primary, with a stack or without one,
+//! and the session metadata a rule restates is no news. Run on the
+//! volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Entity, Fact, Selector, Statement as _};
+use dialog_corpus::{Cardinality, Changes, Entity, Fact, Relation, Selector, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
@@ -66,53 +70,70 @@ fn title_rule(polarity: &str, when: Json) -> Result<InductiveRule> {
     }))?)
 }
 
-/// A branch declaring `session:a` and `memory:notes`, with `rule`
+/// A branch declaring `session:a` and `memory:notes`, with `rules`
 /// installed, and a stack over it.
 async fn fixture<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
-    rule: InductiveRule,
+    rules: Vec<InductiveRule>,
 ) -> Result<(Branch, Stack)> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
-    branch
+    let mut transaction = branch
         .transaction()
         .assert(LayerDeclaration::new(session_a(), LayerType::Session))
-        .assert(LayerDeclaration::new(notes(), LayerType::Branch))
-        .assert(rule)
-        .commit()
-        .publish()
-        .perform(operator)
-        .await?;
+        .assert(LayerDeclaration::new(notes(), LayerType::Branch));
+    for rule in rules {
+        transaction = transaction.assert(rule);
+    }
+    transaction.commit().publish().perform(operator).await?;
     branch.refresh(operator).await?;
     let stack = branch.stack().perform(operator).await?;
     Ok((branch, stack))
 }
 
-/// Write `doc:1 doc/title` as `text` through `stack`, into `at` when
-/// one is named, else into the primary, in one commit.
+/// The writes of `doc:1`, each `(attribute, text, layer)`, under
+/// cardinality one, each into its layer when one is named, else into
+/// the primary.
+fn writes(rows: &[(&str, &str, Option<&Entity>)]) -> Result<Changes> {
+    let mut changes = Changes::new();
+    for (the, text, at) in rows {
+        let the: Relation = the.parse()?;
+        let is = Value::String((*text).into());
+        match at {
+            Some(at) => changes.associate_in((*at).clone(), the, doc(), is, Cardinality::One),
+            None => changes.associate(the, doc(), is, Cardinality::One),
+        }
+    }
+    Ok(changes)
+}
+
+/// Commit `rows` (see [`writes`]) through `stack`, in one commit.
+async fn put<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+    rows: &[(&str, &str, Option<&Entity>)],
+) -> Result<()> {
+    stack
+        .transaction()
+        .assert(writes(rows)?)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    Ok(())
+}
+
+/// Write `doc:1 doc/title` as `text` through `stack`, under cardinality
+/// one, into `at` when one is named, else into the primary, in one
+/// commit.
 async fn title<S: PeerSpace>(
     stack: &Stack,
     operator: &Peer<S, Session>,
     text: &str,
     at: Option<&Entity>,
 ) -> Result<()> {
-    let mut changes = dialog_corpus::Changes::new();
-    let title = dialog_query::the!("doc/title")
-        .of(doc())
-        .is(text.to_string());
-    match at {
-        Some(at) => title.at(at.clone()).assert(&mut changes),
-        None => title.assert(&mut changes),
-    }
-    stack
-        .transaction()
-        .assert(changes)
-        .commit()
-        .publish()
-        .perform(operator)
-        .await?;
-    Ok(())
+    put(stack, operator, &[("doc/title", text, at)]).await
 }
 
 /// Every `doc/title` claim of `doc:1` the primary's tree stores.
@@ -159,15 +180,13 @@ async fn read_in<S: PeerSpace>(
     layer: &Entity,
 ) -> Result<Vec<String>> {
     let query = AttributeQuery::new(
-        Term::from(QueryRelation::from(
-            "doc/title".parse::<dialog_corpus::Relation>()?,
-        )),
+        Term::from(QueryRelation::from("doc/title".parse::<Relation>()?)),
         Term::from(doc()),
         Term::var("v"),
         Term::blank(),
         Some(dialog_query::Cardinality::Many),
     )
-    .with_layer(Term::Constant(dialog_corpus::Value::Entity(layer.clone())));
+    .with_layer(Term::Constant(Value::Entity(layer.clone())));
     let rows: Vec<PremiseRow> = stack
         .query()
         .select(PremiseQuery::new(
@@ -199,7 +218,7 @@ async fn by_layer<S: PeerSpace>(
 }
 
 fn text(value: &str) -> String {
-    format!("{:?}", dialog_corpus::Value::String(value.into()))
+    format!("{:?}", Value::String(value.into()))
 }
 
 /// A rule writing into the primary the `doc/title` it reads in
@@ -211,7 +230,7 @@ fn text(value: &str) -> String {
 /// and writes nothing into the primary, whose head stays.
 async fn session_held<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let rule = title_rule("assert!", premise("doc/title", Some(&session_a())))?;
-    let (branch, stack) = fixture(operator, peer, rule).await?;
+    let (branch, stack) = fixture(operator, peer, vec![rule]).await?;
     let before = branch.revision();
 
     title(&stack, operator, "x", Some(&session_a())).await?;
@@ -249,7 +268,7 @@ async fn session_held<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>)
 /// holds it, and the layer keeps its own.
 async fn durable_held<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let rule = title_rule("assert!", premise("doc/title", Some(&notes())))?;
-    let (branch, stack) = fixture(operator, peer, rule).await?;
+    let (branch, stack) = fixture(operator, peer, vec![rule]).await?;
 
     title(&stack, operator, "x", Some(&notes())).await?;
     assert_eq!(
@@ -347,7 +366,7 @@ async fn succeeds_primary<S: PeerSpace>(
     at: Entity,
 ) -> Result<()> {
     let rule = title_rule("assert!", premise("doc/title", Some(&at)))?;
-    let (branch, stack) = fixture(operator, peer, rule).await?;
+    let (branch, stack) = fixture(operator, peer, vec![rule]).await?;
     title(&stack, operator, "y", None).await?;
     assert_eq!(stored(&branch, operator).await?, vec![text("y")]);
 
@@ -383,7 +402,7 @@ async fn succeeds_primary_beside_durable<S: PeerSpace>(
 /// written either time.
 async fn selected<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let rule = title_rule("assert!", premise("doc/draft", None))?;
-    let (branch, stack) = fixture(operator, peer, rule).await?;
+    let (branch, stack) = fixture(operator, peer, vec![rule]).await?;
     title(&stack, operator, "x", None).await?;
     assert_eq!(stored(&branch, operator).await?, vec![text("x")]);
     stack.select(Some(session_a())).perform(operator).await?;
@@ -419,7 +438,7 @@ async fn selected<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> 
 /// written, and `session:a` keeps its row, read through the stack.
 async fn retract_absent<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let rule = title_rule("retract!", premise("doc/title", Some(&session_a())))?;
-    let (branch, stack) = fixture(operator, peer, rule).await?;
+    let (branch, stack) = fixture(operator, peer, vec![rule]).await?;
     let before = branch.revision();
 
     title(&stack, operator, "x", Some(&session_a())).await?;
@@ -446,7 +465,7 @@ async fn retract_absent<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S
 /// `session:a` keeps its own.
 async fn retract_held<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let rule = title_rule("retract!", premise("doc/title", Some(&session_a())))?;
-    let (branch, stack) = fixture(operator, peer, rule).await?;
+    let (branch, stack) = fixture(operator, peer, vec![rule]).await?;
     title(&stack, operator, "x", None).await?;
     assert_eq!(stored(&branch, operator).await?, vec![text("x")]);
     let before = branch.revision();
@@ -513,11 +532,17 @@ async fn no_stack<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> 
     Ok(())
 }
 
-/// With no stack, the branch's session overlay is the layer `session:`
-/// beside the primary, which no commit persists: a rule writing into the
-/// primary a `doc/title` the overlay holds writes it there, so it stays
-/// once the overlay is cleared.
-async fn no_stack_overlay<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+/// The branch's session overlay ([`Branch::overlay`]) holds `doc/title`
+/// `x`, and a rule writes `x` into the primary from a commit made on the
+/// branch itself, or through `branch.stack()`. Either way the overlay is
+/// a part of the primary, which holds the head already: nothing is
+/// written, and once the overlay is cleared the primary's tree holds no
+/// title, as `Branch::overlay` promises of its rows.
+async fn overlay_held<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    through_stack: bool,
+) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
     let rule = title_rule("assert!", premise("doc/draft", None))?;
@@ -534,23 +559,294 @@ async fn no_stack_overlay<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
             .of(doc())
             .is("x".to_string()),
     )?;
+    let before = branch.revision();
 
+    let draft = writes(&[("doc/draft", "x", None)])?;
+    if through_stack {
+        let stack = branch.stack().perform(operator).await?;
+        stack
+            .transaction()
+            .assert(draft)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+    } else {
+        branch
+            .transaction()
+            .assert(draft)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+    }
+    branch.refresh(operator).await?;
+    assert_ne!(branch.revision(), before, "the draft committed");
+    branch.overlay().clear();
+    assert!(
+        stored(&branch, operator).await?.is_empty(),
+        "the head the overlay held was not written into the primary"
+    );
+    Ok(())
+}
+
+async fn overlay_held_bare<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    overlay_held(operator, peer, false).await
+}
+
+async fn overlay_held_through_stack<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    overlay_held(operator, peer, true).await
+}
+
+/// The rule copying `session:a`'s title into the primary.
+fn to_primary() -> Result<InductiveRule> {
+    title_rule("assert!", premise("doc/title", Some(&session_a())))
+}
+
+/// A rule copying the primary's title into `session:a` while `doc/sync`
+/// is set. Its premises differ from [`to_primary`]'s, so the two are
+/// distinct rules: a rule's identity does not take the `in:` of its
+/// fields.
+fn to_session() -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "copy": {
+            "the": "doc/title", "as": "text:", "cardinality": "one", "in": "session:a"
+        } } },
+        "when": [{
+            "assert": { "with": {
+                "source": { "the": "doc/title", "as": "text:", "in": "memory:" },
+                "sync": { "the": "doc/sync", "as": "text:" }
+            } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "source": { "?": { "name": "copy" } },
+                "sync": { "?": { "name": "sync" } }
+            }
+        }]
+    }))?)
+}
+
+/// After a rule copies `session:a`'s `x` into the primary, a direct
+/// write of `w` into the primary under cardinality one succeeds the
+/// copy: the primary's tree holds `w` alone, as it does when `x` was
+/// written into the primary directly, and `session:a` keeps `x`.
+async fn direct_after_copy<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (branch, stack) = fixture(operator, peer, vec![to_primary()?]).await?;
+    title(&stack, operator, "x", Some(&session_a())).await?;
+    assert_eq!(stored(&branch, operator).await?, vec![text("x")]);
+    title(&stack, operator, "w", None).await?;
+    assert_eq!(
+        stored(&branch, operator).await?,
+        vec![text("w")],
+        "the direct write succeeds the rule's copy"
+    );
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        [vec![text("w")], vec![text("x")], vec![]]
+    );
+
+    // The same cell written directly both times leaves the same tree.
+    let (direct, stack) = fixture(operator, peer, vec![]).await?;
+    title(&stack, operator, "x", Some(&session_a())).await?;
+    title(&stack, operator, "x", None).await?;
+    title(&stack, operator, "w", None).await?;
+    assert_eq!(
+        stored(&direct, operator).await?,
+        stored(&branch, operator).await?,
+        "a rule's write and a direct write of the cell leave the same tree"
+    );
+    Ok(())
+}
+
+/// A direct write of `x` into the primary under cardinality one
+/// succeeds the primary's `y`, though `at` holds a newer `z`: the
+/// primary's tree holds `x` alone, and `at` keeps `z`.
+async fn direct_beside<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    at: Entity,
+) -> Result<()> {
+    let (branch, stack) = fixture(operator, peer, vec![]).await?;
+    title(&stack, operator, "y", None).await?;
+    title(&stack, operator, "z", Some(&at)).await?;
+    title(&stack, operator, "x", None).await?;
+    assert_eq!(
+        stored(&branch, operator).await?,
+        vec![text("x")],
+        "the write succeeds the primary's claim"
+    );
+    let mut expected: [Vec<String>; 3] = [vec![text("x")], vec![], vec![]];
+    expected[if at == session_a() { 1 } else { 2 }] = vec![text("z")];
+    assert_eq!(by_layer(&stack, operator).await?, expected);
+    Ok(())
+}
+
+async fn direct_newer_session<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    direct_beside(operator, peer, session_a()).await
+}
+
+async fn direct_newer_durable<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    direct_beside(operator, peer, notes()).await
+}
+
+/// Two rules keep `session:a`'s title and the primary's in step: one
+/// copies `session:a` into the primary, the other, while `doc/sync` is
+/// set, the primary into `session:a`. A title written into `session:a`
+/// lands in both and a repeat writes nothing more; a direct write into
+/// the primary succeeds the copy there and is copied into `session:a`,
+/// each holding the one title.
+async fn two_way<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let (branch, stack) = fixture(operator, peer, vec![to_primary()?, to_session()?]).await?;
+    put(&stack, operator, &[("doc/sync", "on", None)]).await?;
+
+    title(&stack, operator, "x", Some(&session_a())).await?;
+    assert_eq!(stored(&branch, operator).await?, vec![text("x")]);
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        [vec![text("x")], vec![text("x")], vec![]]
+    );
+    let after = branch.revision();
+
+    title(&stack, operator, "x", Some(&session_a())).await?;
+    assert_eq!(branch.revision(), after, "a repeat writes nothing");
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        [vec![text("x")], vec![text("x")], vec![]]
+    );
+
+    title(&stack, operator, "w", None).await?;
+    assert_eq!(
+        stored(&branch, operator).await?,
+        vec![text("w")],
+        "the direct write succeeds the copy in the primary"
+    );
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        [vec![text("w")], vec![text("w")], vec![]],
+        "and is copied into session:a"
+    );
+    Ok(())
+}
+
+/// A rule whose premise names no layer reads every layer, so a value
+/// held only in `session:a` satisfies it; its head, landing in the
+/// primary, which does not hold the value, writes it there durably.
+/// That is the rule this change decides: a write is not dropped because
+/// another layer holds its value.
+async fn join_promotes<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "title": {
+            "the": "doc/title", "as": "text:", "cardinality": "one"
+        } } },
+        "when": [{
+            "assert": { "with": {
+                "title": { "the": "doc/title", "as": "text:" },
+                "flag": { "the": "doc/flag", "as": "text:" }
+            } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "title": { "?": { "name": "title" } },
+                "flag": { "?": { "name": "flag" } }
+            }
+        }]
+    }))?;
+    let (branch, stack) = fixture(operator, peer, vec![rule]).await?;
+    title(&stack, operator, "x", Some(&session_a())).await?;
+    assert!(stored(&branch, operator).await?.is_empty());
+
+    put(&stack, operator, &[("doc/flag", "on", None)]).await?;
+    assert_eq!(
+        stored(&branch, operator).await?,
+        vec![text("x")],
+        "the value session:a holds is written into the primary"
+    );
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        [vec![text("x")], vec![text("x")], vec![]]
+    );
+    Ok(())
+}
+
+/// The metadata a query reads beside the lines, such as the session's
+/// `dialog.session/operator`, stands for the primary without being
+/// stored in it: a rule restating it into the primary writes nothing,
+/// and the commit, which may not write the reserved `dialog.` namespace,
+/// goes through with the tree holding none of it.
+async fn metadata_restated<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "operator": {
+            "the": "dialog.session/operator", "as": "Entity", "cardinality": "one"
+        } } },
+        "when": [{
+            "assert": { "with": {
+                "operator": { "the": "dialog.session/operator", "as": "Entity" },
+                "draft": { "the": "doc/draft", "as": "text:" }
+            } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "operator": { "?": { "name": "operator" } },
+                "draft": { "?": { "name": "draft" } }
+            }
+        }]
+    }))?;
     branch
         .transaction()
-        .assert(
-            dialog_query::the!("doc/draft")
-                .of(doc())
-                .is("x".to_string()),
-        )
+        .assert(rule)
         .commit()
         .publish()
         .perform(operator)
         .await?;
-    branch.overlay().clear();
-    assert_eq!(
-        stored(&branch, operator).await?,
-        vec![text("x")],
-        "the head is in the primary, the overlay cleared"
+    branch.refresh(operator).await?;
+    let session: Entity = "db:session".parse()?;
+    let mut changes = Changes::new();
+    changes.associate(
+        "doc/draft".parse()?,
+        session.clone(),
+        Value::String("x".into()),
+        Cardinality::One,
+    );
+    branch
+        .transaction()
+        .assert(changes)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    let selector: Selector<Constrained> = Selector::new()
+        .the("dialog.session/operator".parse()?)
+        .of(session);
+    let facts: Vec<Fact> = branch
+        .claims()
+        .select(selector)
+        .to_owned()
+        .perform(operator)
+        .await?
+        .try_collect()
+        .await?;
+    assert!(
+        facts.is_empty(),
+        "the operator is not written into the tree"
     );
     Ok(())
 }
@@ -626,7 +922,119 @@ on_both!(
     it_writes_a_head_into_a_branch_with_no_stack_once_on_the_filesystem
 );
 on_both!(
-    no_stack_overlay,
-    it_writes_into_the_primary_what_the_session_overlay_of_a_branch_holds,
-    it_writes_into_the_primary_what_the_session_overlay_of_a_branch_holds_on_the_filesystem
+    overlay_held_bare,
+    it_writes_nothing_the_session_overlay_of_a_branch_holds,
+    it_writes_nothing_the_session_overlay_of_a_branch_holds_on_the_filesystem
+);
+on_both!(
+    overlay_held_through_stack,
+    it_writes_nothing_the_session_overlay_of_a_branch_holds_through_a_stack,
+    it_writes_nothing_the_session_overlay_of_a_branch_holds_through_a_stack_on_the_filesystem
+);
+on_both!(
+    direct_after_copy,
+    it_succeeds_a_rules_copy_in_the_primary_with_a_direct_write,
+    it_succeeds_a_rules_copy_in_the_primary_with_a_direct_write_on_the_filesystem
+);
+on_both!(
+    direct_newer_session,
+    it_succeeds_the_primarys_claim_with_a_direct_write_beside_a_session_layer,
+    it_succeeds_the_primarys_claim_with_a_direct_write_beside_a_session_layer_on_the_filesystem
+);
+on_both!(
+    direct_newer_durable,
+    it_succeeds_the_primarys_claim_with_a_direct_write_beside_a_durable_layer,
+    it_succeeds_the_primarys_claim_with_a_direct_write_beside_a_durable_layer_on_the_filesystem
+);
+on_both!(
+    two_way,
+    it_keeps_a_session_layer_and_the_primary_in_step_through_two_rules,
+    it_keeps_a_session_layer_and_the_primary_in_step_through_two_rules_on_the_filesystem
+);
+on_both!(
+    join_promotes,
+    it_writes_into_the_primary_what_a_premise_naming_no_layer_reads_in_a_session_layer,
+    it_writes_into_the_primary_what_a_premise_naming_no_layer_reads_in_a_session_layer_on_the_filesystem
+);
+on_both!(
+    metadata_restated,
+    it_writes_nothing_of_the_session_metadata_a_rule_restates,
+    it_writes_nothing_of_the_session_metadata_a_rule_restates_on_the_filesystem
+);
+
+/// The primary's tree and the branch's session overlay both hold
+/// `doc/title` `x`, and a direct write of `w` under cardinality one,
+/// on the branch or through a stack, succeeds the tree's claim: the
+/// tree holds `w` alone once the overlay is cleared.
+async fn overlay_and_tree<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    through_stack: bool,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    branch
+        .transaction()
+        .assert(writes(&[("doc/title", "x", None)])?)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    branch.overlay().assert(
+        dialog_query::the!("doc/title")
+            .of(doc())
+            .is("x".to_string()),
+    )?;
+    let write = writes(&[("doc/title", "w", None)])?;
+    if through_stack {
+        let stack = branch.stack().perform(operator).await?;
+        stack
+            .transaction()
+            .assert(write)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+    } else {
+        branch
+            .transaction()
+            .assert(write)
+            .commit()
+            .publish()
+            .perform(operator)
+            .await?;
+    }
+    branch.overlay().clear();
+    assert_eq!(
+        stored(&branch, operator).await?,
+        vec![text("w")],
+        "the write succeeds the tree's claim the overlay also holds"
+    );
+    Ok(())
+}
+
+async fn overlay_and_tree_bare<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    overlay_and_tree(operator, peer, false).await
+}
+
+async fn overlay_and_tree_through_stack<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    overlay_and_tree(operator, peer, true).await
+}
+
+on_both!(
+    overlay_and_tree_bare,
+    it_succeeds_a_claim_the_session_overlay_also_holds,
+    it_succeeds_a_claim_the_session_overlay_also_holds_on_the_filesystem
+);
+on_both!(
+    overlay_and_tree_through_stack,
+    it_succeeds_a_claim_the_session_overlay_also_holds_through_a_stack,
+    it_succeeds_a_claim_the_session_overlay_also_holds_through_a_stack_on_the_filesystem
 );

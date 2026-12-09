@@ -2,6 +2,7 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::iter::once;
@@ -656,6 +657,11 @@ pub(crate) struct QueryEnv<'a> {
     /// reported into [`shared`](Self::shared) as it is found: a rule its
     /// derivation reaches that did not compile (see [`crate::report`]).
     reporting: bool,
+    /// Whether the overlays are read as a part of the primary,
+    /// [`memory:`](crate::MEMORY): the first line's session overlay, when
+    /// no stack names it apart, and the query's own overlay. How a commit
+    /// judges what the primary holds (see [`primary`](Self::primary)).
+    overlay_in_primary: bool,
     /// The cell this environment shares with its clones, one per query:
     /// every rule-discovery read it made, in order, which a rule set
     /// assembled here is recorded with, so a subscription reusing the
@@ -791,6 +797,7 @@ impl<'a> QueryEnv<'a> {
             format: Arc::new(OnceCell::new()),
             demand: None,
             reporting,
+            overlay_in_primary: false,
             shared,
             fixpoint: None,
             fetches: Arc::default(),
@@ -913,13 +920,51 @@ impl<'a> QueryEnv<'a> {
     /// the primary, [`memory:`](crate::MEMORY); another line's is read as
     /// the line's own.
     fn overlay_layer(&self, index: usize) -> Entity {
-        if index == 0 && !self.holds_own_layer() {
+        if index == 0 && !self.holds_own_layer() && !self.overlay_in_primary {
             session_layer()
         } else if index == 0 {
             memory_layer()
         } else {
             self.line_layer(index)
         }
+    }
+
+    /// This environment as a commit judges what the primary holds, so a
+    /// read in [`memory:`](crate::MEMORY) takes, beside the tree's rows
+    /// and the writes staged for the primary, the rows of what stands for
+    /// the primary without being stored in it: the first line's session
+    /// overlay ([`Branch::overlay`](crate::Branch::overlay)), which a read
+    /// through a stack names `memory:` already and a read of the branch
+    /// alone names `session:`, and the query's own overlay, the metadata
+    /// derived of the lines. The other layers stay apart.
+    pub(crate) fn primary(&self) -> Cow<'_, Self> {
+        if self.overlay_in_primary {
+            Cow::Borrowed(self)
+        } else {
+            Cow::Owned(self.clone().with_overlay_in_primary())
+        }
+    }
+
+    /// Whether the first line's tree holds `fact`, read past every overlay
+    /// and staged write: a stored claim, though a read of the cell meets
+    /// an overlay row of the same fact first and takes that row for it.
+    pub(crate) async fn tree_holds(&self, fact: &Fact) -> Result<bool, DialogCorpusError> {
+        let Some(source) = self.sources.first() else {
+            return Ok(false);
+        };
+        let selector = Selector::new()
+            .the(fact.the.clone())
+            .of(fact.of.clone())
+            .is(fact.is.clone());
+        let mut rows = select_from_source(source, self.env, selector).await?;
+        Ok(rows.try_next().await?.is_some())
+    }
+
+    /// Read the overlays as a part of the primary (see
+    /// [`primary`](Self::primary)).
+    pub(crate) fn with_overlay_in_primary(mut self) -> Self {
+        self.overlay_in_primary = true;
+        self
     }
 
     /// Read `layers` above the lines too: a transaction's writes, held
@@ -1168,6 +1213,7 @@ impl Clone for QueryEnv<'_> {
             format: self.format.clone(),
             demand: self.demand.clone(),
             reporting: self.reporting,
+            overlay_in_primary: self.overlay_in_primary,
             shared: self.shared.clone(),
             fixpoint: self.fixpoint.clone(),
             fetches: self.fetches.clone(),
@@ -1678,7 +1724,14 @@ impl<'a> QueryEnv<'a> {
             // every one of those probes. Push the overlay's materialized
             // result only when it has rows, so the single-source common case
             // flows through `merge_grouped`'s passthrough arm.
-            if let Some(layer) = layer(&session_layer) {
+            let overlay_layer = || {
+                if self.overlay_in_primary {
+                    memory_layer()
+                } else {
+                    session_layer()
+                }
+            };
+            if let Some(layer) = layer(&overlay_layer) {
                 let overlay = self.overlay.select_within(&window, &manifest);
                 if !overlay.is_empty() {
                     changes.push(Box::pin(stream::iter(
