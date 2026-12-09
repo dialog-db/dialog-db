@@ -459,7 +459,7 @@ impl TransactionCommit<&Snapshot> {
         if !retracted.is_empty() {
             Box::pin(withdraw::withdraw_retracted_rules(
                 &view.to_source(),
-                retracted,
+                &retracted,
                 &mut changes,
                 env,
             ))
@@ -469,6 +469,19 @@ impl TransactionCommit<&Snapshot> {
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
         induce::induce(&view, &composite, &mut changes, self.transients, None, env).await?;
+        // A rule body a rule's firing retracted is withdrawn as one the
+        // commit retracts itself.
+        let mut derived = withdraw::retracted_rules(&changes);
+        derived.retain(|entity| !retracted.contains(entity));
+        if !derived.is_empty() {
+            Box::pin(withdraw::withdraw_retracted_rules(
+                &view.to_source(),
+                &derived,
+                &mut changes,
+                env,
+            ))
+            .await?;
+        }
 
         let touches_rules = touches_rules(&changes);
         let touches_rule_facts = touches_rule_facts(&changes);

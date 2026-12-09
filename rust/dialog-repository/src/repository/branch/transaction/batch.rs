@@ -1318,7 +1318,7 @@ where
     if !retracted.is_empty() {
         Box::pin(withdraw::withdraw_retracted_rules(
             &view.to_source(),
-            retracted,
+            &retracted,
             &mut changes,
             env,
         ))
@@ -1363,6 +1363,19 @@ where
         if !derived.is_empty() {
             ticks.push(derived);
         }
+    }
+    // A rule body a rule's firing retracted is withdrawn as one the link
+    // retracts itself.
+    let mut derived = withdraw::retracted_rules(&changes);
+    derived.retain(|entity| !retracted.contains(entity));
+    if !derived.is_empty() {
+        Box::pin(withdraw::withdraw_retracted_rules(
+            &view.to_source(),
+            &derived,
+            &mut changes,
+            env,
+        ))
+        .await?;
     }
     let durables = match &stack {
         Some(stack) => {
