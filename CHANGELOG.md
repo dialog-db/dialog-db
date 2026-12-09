@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A layer is what its name says, and session layers and channels need no declaration
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+[#1012](https://github.com/dialog-db/dialog-db/pull/1012).
 
 A stack reads what a layer is from the scheme of its name. `memory:` is
 the primary, the branch itself. `session:` is the stack's own session
