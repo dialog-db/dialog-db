@@ -66,21 +66,17 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, FactView, Relation, Selector,
-    Statement, Update, Value,
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Statement,
+    Update, Value,
 };
 use dialog_effects::branch::invalid_name;
 use dialog_query::the;
-use futures_util::TryStreamExt as _;
 use parking_lot::RwLock;
 
 #[cfg(test)]
 use crate::repository::branch::legacy;
-use crate::repository::source::Source;
 use crate::{Channel, CommitError, Ephemeral, Revision};
-use crate::{Erased, select_from_source};
 use base58::ToBase58 as _;
 
 // The declaration attributes are parsed once: every stack open asks
@@ -561,7 +557,7 @@ impl LayerType {
 }
 
 /// Read a `dialog.layer/type` value as a layer type, or fail the open.
-fn scheme(layer: &Entity, value: &Value) -> Result<LayerType, CommitError> {
+pub(crate) fn scheme(layer: &Entity, value: &Value) -> Result<LayerType, CommitError> {
     let scheme = match value {
         Value::Entity(kind) if *kind == *SESSION_LAYER => Some(LayerType::Session),
         Value::Entity(kind) if *kind == *CHANNEL_TYPE_ENTITY => Some(LayerType::Channel),
@@ -660,6 +656,13 @@ impl Statement for Pointer<'_> {
     }
 }
 
+/// Whether `changes` write a cell of `layer`'s pointer bound for the
+/// primary (see [`Pointer`]): a probe of the two cells, nothing walked.
+pub(crate) fn writes_pointer(changes: &Changes, layer: &Entity) -> bool {
+    changes.writes_cell(&BRANCH_REVISION_ATTR, layer)
+        || changes.writes_cell(&BRANCH_TREE_ATTR, layer)
+}
+
 /// A tree as a durable layer's `dialog.branch/tree` fact carries it:
 /// its hash in base58, as the meta branch renders a branch's tree.
 pub(crate) fn tree_value(tree: &crate::TreeReference) -> Value {
@@ -698,7 +701,7 @@ pub(crate) fn channel_name(layer: &Entity) -> Result<(), CommitError> {
 
 /// The declarations among `types`, the `dialog.layer/type` facts one
 /// place holds, by layer.
-fn declarations(
+pub(crate) fn declarations(
     types: impl IntoIterator<Item = Fact>,
 ) -> Result<HashMap<Entity, LayerType>, CommitError> {
     let mut declared = HashMap::new();
@@ -720,40 +723,46 @@ pub(crate) struct Layers {
 }
 
 impl Layers {
-    /// Resolve the layers declared over `primary`, pinned: its committed
-    /// declarations, then those its session store holds, then `held`
-    /// (what the stack declares), a later one for the same layer
-    /// outranking an earlier.
-    pub(crate) async fn resolve(
-        primary: &Source,
-        held: &Changes,
-        env: &Erased,
-    ) -> Result<Self, CommitError> {
-        let mut layers = Layers::default();
-        if primary.revision().is_some() {
-            let types = committed(primary, Selector::new().the(layer_type_attr()), env).await?;
-            layers.committed = declarations(types)?;
+    /// The layers `committed`, the primary's tree, and `overlaid`, its
+    /// session store, declare, the second outranking the first: what
+    /// [`lay`](Self::lay) lays a stack's own declarations over.
+    pub(crate) fn of(
+        committed: HashMap<Entity, LayerType>,
+        overlaid: HashMap<Entity, LayerType>,
+    ) -> Self {
+        Self {
+            committed,
+            declared: overlaid,
+            retracted: HashMap::new(),
         }
-        // A declaration held in the primary's session store is this
-        // process's own: it never reaches the tree or a peer, outranks
-        // the committed one, and yields to what the stack holds.
-        let overlay = primary.overlay();
-        layers.declared = declarations(overlay.scan(&Selector::new().the(layer_type_attr())))?;
-        layers.lay(held)?;
-        Ok(layers)
     }
 
     /// Lay the declarations of `changes` over what is resolved so far: a
     /// later one for the same layer outranks an earlier, and a retraction
     /// of what was declared undeclares it.
-    fn lay(&mut self, changes: &Changes) -> Result<(), CommitError> {
+    pub(crate) fn lay(&mut self, changes: &Changes) -> Result<(), CommitError> {
+        self.laid(changes, true)
+    }
+
+    /// Lay the declarations of `changes` as [`lay`](Self::lay) does, but
+    /// pass over one naming no type of layer: it declares nothing.
+    pub(crate) fn lay_valid(&mut self, changes: &Changes) {
+        // Not strict, so nothing is refused.
+        let _ = self.laid(changes, false);
+    }
+
+    fn laid(&mut self, changes: &Changes, strict: bool) -> Result<(), CommitError> {
         let type_attr = layer_type_attr();
         for (entity, the, change) in changes.iter() {
             if *the != type_attr {
                 continue;
             }
             let (Change::Assert(value, _) | Change::Retract(value)) = change;
-            let kind = scheme(entity, value)?;
+            let kind = match scheme(entity, value) {
+                Ok(kind) => kind,
+                Err(error) if strict => return Err(error),
+                Err(_) => continue,
+            };
             match change {
                 Change::Retract(_) => {
                     if self.declared.get(entity) == Some(&kind) {
@@ -784,50 +793,6 @@ impl Layers {
         layers.sort_by_key(|a| a.0.to_string());
         layers
     }
-}
-
-/// Collect the facts a selector matches on the primary's committed tree,
-/// one for each cell: the claim that `last` elects, which every
-/// declaration is written under.
-async fn committed(
-    primary: &Source,
-    selector: Selector<Constrained>,
-    env: &Erased,
-) -> Result<Vec<Fact>, CommitError> {
-    let views: Vec<FactView> = select_from_source(primary, env, selector)
-        .await
-        .map_err(|error| CommitError::Induction(format!("layer scan: {error}")))?
-        .try_collect()
-        .await
-        .map_err(|error| CommitError::Induction(format!("layer scan: {error}")))?;
-    elected(views).map_err(|error| CommitError::Induction(format!("layer scan: {error}")))
-}
-
-/// Of the claims of each cell among `views`, the one that `last` elects:
-/// the one a read of the cell returns. A declaration is written under
-/// `last`, but two replicas can each declare one, and a merge keeps both
-/// claims in the cell. Every replica elects the same one. The cells keep
-/// the order they are first met in.
-pub(crate) fn elected(views: Vec<FactView>) -> Result<Vec<Fact>, DialogCorpusError> {
-    let mut cells: Vec<FactView> = Vec::new();
-    let mut index: HashMap<(Vec<u8>, Vec<u8>), usize> = HashMap::new();
-    for view in views {
-        let cell = (
-            view.the_bytes()?.into_owned(),
-            view.of_bytes()?.into_owned(),
-        );
-        match index.get(&cell) {
-            Some(&at) => {
-                let incumbent = cells[at].clone();
-                cells[at] = incumbent.elect(view)?;
-            }
-            None => {
-                index.insert(cell, cells.len());
-                cells.push(view);
-            }
-        }
-    }
-    cells.iter().map(FactView::to_owned).collect()
 }
 
 #[cfg(test)]

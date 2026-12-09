@@ -346,6 +346,65 @@ async fn it_reads_the_keys_of_a_stacks_layers_in_order_on_the_filesystem() -> Re
     two_layers_scenario(&operator, &peer).await
 }
 
+/// Over a stack, the read resolves the stack's layers as a select does: a
+/// durable layer declared after the stack opened is read once declared,
+/// and read where the primary points it after another handle's stack
+/// moved it, with no new stack.
+#[dialog_common::test]
+async fn it_reads_the_keys_of_a_durable_layer_declared_and_moved_while_live() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let keys = positions(6)?;
+    hold(&branch, &operator, &keys[..2]).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let of = list()?;
+    let late: Entity = "memory:late".parse()?;
+
+    stack
+        .assert(crate::LayerDeclaration::new(
+            late.clone(),
+            crate::LayerType::Branch,
+        ))
+        .perform(&operator)
+        .await?;
+    let mut declared = Changes::new();
+    for key in &keys[2..4] {
+        entry(&of, key, &format!("item:late-{key}"))?.assert(&mut declared);
+    }
+    stack
+        .assert(declared.at(late.clone()))
+        .perform(&operator)
+        .await?;
+    let read_now = read(stack.query(), &operator, Keyed::Sequence, None, 100).await?;
+    assert_eq!(
+        read_now.keys,
+        greatest_first(&keys[..4]),
+        "the primary's keys and the declared layer's"
+    );
+
+    // Another handle of the primary, through a stack of its own, moves
+    // the layer; the first stack reads it where the primary now points.
+    let handle = repo.branch("main").open().perform(&operator).await?;
+    let other = handle.stack().perform(&operator).await?;
+    let mut moved = Changes::new();
+    for key in &keys[4..] {
+        entry(&of, key, &format!("item:moved-{key}"))?.assert(&mut moved);
+    }
+    other
+        .assert(moved.at(late.clone()))
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
+    let read_after = read(stack.query(), &operator, Keyed::Sequence, None, 100).await?;
+    assert_eq!(
+        read_after.keys,
+        greatest_first(&keys),
+        "the layer where the primary points it"
+    );
+    Ok(())
+}
+
 /// The read takes what a query of the layer reads beside the line: the
 /// branch's session overlay, and the query's own changes, whose retraction
 /// hides an entry of the line. A dictionary entry of the query stays out of

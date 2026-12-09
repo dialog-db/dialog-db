@@ -19,11 +19,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
-use dialog_corpus::{Changes, Fact, Statement};
+use dialog_corpus::{Changes, Entity, Fact, Statement};
 use parking_lot::Mutex;
 
 use super::effect::{Effect, is_tick};
-use crate::placement::take_dispatched;
+use crate::placement::{memory_layer, selection_attr, take_dispatched};
 use crate::{Channel, CommitError, PublishError, QueryLayer, Revision, Stack, StackEnv};
 
 /// How many times a dispatch is re-run from a moved head before the
@@ -85,6 +85,9 @@ pub struct Invocation {
     changes: Changes,
     sent: Changes,
     body: Option<Body>,
+    /// The layer [`Stack::select`] selects: the dispatch is refused when
+    /// the stack does not hold it.
+    selects: Option<Entity>,
 }
 
 /// One run of a [`Stack::transact`] body: what it reads the stack
@@ -204,6 +207,7 @@ impl Stack {
             changes: Changes::new(),
             sent: Changes::new(),
             body: None,
+            selects: None,
         }
     }
 
@@ -266,6 +270,14 @@ impl Attempt {
 }
 
 impl Invocation {
+    /// Refuse the dispatch, with [`CommitError::UnboundLayer`], when the
+    /// stack does not hold `layer` as it runs: what [`Stack::select`]
+    /// selects.
+    pub(crate) fn selecting(mut self, layer: Entity) -> Self {
+        self.selects = Some(layer);
+        self
+    }
+
     /// Assert `claim` beside the command.
     pub fn assert<C: Statement>(mut self, claim: C) -> Self {
         claim.assert(&mut self.changes);
@@ -306,6 +318,7 @@ impl Invocation {
             changes,
             sent,
             body,
+            selects,
         } = self;
         let channels = stack.channels();
         let taken: Vec<(Channel, Changes)> = channels
@@ -325,6 +338,7 @@ impl Invocation {
         let outcome = Box::pin(publish(
             &stack,
             body.as_ref(),
+            selects.as_ref(),
             &changes,
             &transients,
             &received,
@@ -447,6 +461,7 @@ impl Debug for InvocationReport {
 async fn publish<Env: StackEnv>(
     stack: &Stack,
     body: Option<&Body>,
+    selects: Option<&Entity>,
     changes: &Changes,
     transients: &Changes,
     received: &Changes,
@@ -458,6 +473,17 @@ async fn publish<Env: StackEnv>(
     // last read them.
     stack.repoint(env).await?;
     loop {
+        // A selection of a layer the stack does not hold, at the head the
+        // attempt runs on, is refused before anything is read or written.
+        if let Some(layer) = selects
+            && *layer != memory_layer()
+            && !stack.layers().contains(layer)
+        {
+            return Err(CommitError::UnboundLayer {
+                attribute: selection_attr().to_string(),
+                layer: layer.to_string(),
+            });
+        }
         // The transaction pins the head before the body reads: a body
         // reads that head or a later one, and either way the publish
         // compares against the pinned one, so a write computed from a

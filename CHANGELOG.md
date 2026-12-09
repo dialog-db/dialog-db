@@ -14,6 +14,207 @@ says how to cut a release.
 
 ## Unreleased
 
+### Selecting a layer the stack does not hold is refused
+
+[#1004](https://github.com/dialog-db/dialog-db/pull/1004).
+
+`Stack::select(Some(layer))` wrote the selection whatever `layer` was,
+and the error came later, from the first dispatch that landed a write in
+the selected layer. Now the selecting dispatch itself is refused when the
+stack does not hold `layer` as it runs.
+
+What this changes for you:
+
+- **Behaviour change.** `Stack::select(Some(layer)).perform(..)` fails
+  with `CommitError::UnboundLayer { attribute: "dialog.session/layer",
+  layer }` when the stack holds no layer named `layer`. No selection row
+  is written and `Stack::selected` is unchanged. Selecting `MEMORY`, a
+  layer the stack holds, or clearing the selection with `None` is
+  accepted as before.
+- A selection made while the layer was held and left standing after it
+  was undeclared still routes writes there: a write naming no layer, and
+  a cell of a rule head naming none, is refused with
+  `CommitError::UnboundLayer`, as on main (see the next entry).
+- What a replica stores and syncs is unchanged.
+
+Why: a selection is made by the embedder, from Rust, so a selection of a
+layer that is not there is the embedder's mistake, and the place to say
+so is where it is made, not at some later write.
+
+### A rule whose head names a layer that does not exist does not fire
+
+[#1004](https://github.com/dialog-db/dialog-db/pull/1004).
+
+A layer name in a rule stands for the layer the stack holds under it, as
+if a premise resolving the name against the layers held stood before the
+rule. A rule reading a layer that does not exist already found nothing.
+A rule whose head named one failed the whole dispatch with
+`CommitError::UnboundLayer`, which a write unrelated to the rule also
+lost. Now such a head does not fire: nothing of it lands, nothing is
+refused, and the rest of the dispatch commits. Once the layer exists
+(declared on the live stack, or a channel opened), the same rule fires on
+its next stimulus, and a subscription over what it writes delivers it
+without being created again.
+
+What this changes for you:
+
+- **Behaviour change.** A dispatch in which an inductive rule's head
+  lands in a layer the stack does not hold commits, where it failed with
+  `CommitError::UnboundLayer` and wrote nothing. The head's cells are
+  dropped, all of them, those naming held layers too. This holds off a
+  stack as well, where a line holds only `session:`: a commit on a bare
+  branch that main refused with `CommitError::UnboundLayer`, writing
+  nothing, now lands without the head.
+- It is not retroactive: a fact asserted while the layer did not exist
+  is not derived into it once it does. The rule fires on the stimulus
+  that comes after.
+- A write of the dispatch's own (`.at(layer)`, the body of
+  `Stack::assert` or a transaction) into a layer that does not exist is
+  still refused with `CommitError::UnboundLayer`, and writes nothing.
+- So is a cell of a rule head that names no layer and follows the
+  stack's selection into a layer the stack does not hold: the selection
+  is the embedder's, so the head is the embedder's write, refused with
+  `CommitError::UnboundLayer` as on main. Only a head whose own
+  descriptor names the missing layer does not fire.
+- What a replica stores and syncs is unchanged.
+
+Why: a rule is a standing statement over whatever the stack holds, not a
+request its author makes at the moment of the dispatch. A layer it names
+that is not there makes its conclusion say nothing, as a premise over
+that layer would, rather than make every write that happens to stimulate
+it fail.
+
+### A layer declared on a live stack is built, and what a layer name stands for is in a subscription's demand cover
+
+[#1004](https://github.com/dialog-db/dialog-db/pull/1004).
+
+A stack built its layers once, when it opened. A layer declared after
+that, by `Stack::declare`, by a dispatch, in the primary's session store,
+through another handle or by a pull, was not built: a write naming it was
+refused with `CommitError::UnboundLayer` until the stack was opened
+again, and a subscription naming it never saw it. A declaration retracted
+or replaced left the old layer standing. Now the stack resolves what each
+layer name stands for again whenever one of the three places that declare
+layers moved (the primary's tree, its session store, the stack's own
+declarations), and builds what changed: a layer declared is built empty,
+one undeclared is no longer held, and one whose type changed is both.
+Each evaluation of a subscription through a stack records what decided
+the names it read: the `dialog.layer/type` cell and pointer cells of a
+layer it names, or the `dialog.layer/type` cell of every layer when it
+names none, in the class of facts that invalidate the whole result. A
+name that stands for no layer still reads empty, and is recorded all the
+same, so its declaration arriving re-evaluates the read.
+
+What this changes for you:
+
+- A write into a layer declared after the stack opened succeeds where it
+  was `CommitError::UnboundLayer`, from the next dispatch on (at once for
+  `Stack::declare`). A write naming a layer nothing declares is still
+  refused with `CommitError::UnboundLayer`, and writes nothing.
+- A subscription naming a layer, naming none, or reading one through a
+  variable picks up a layer declared after it was created.
+- Retracting a layer's declaration drops the layer: its rows are
+  retracted from subscriptions, a write into it is refused with
+  `CommitError::UnboundLayer`, and `Stack::layers` no longer lists it.
+  Before, the stack went on holding it until it was opened again.
+- A declaration that changes a layer's type replaces the layer.
+- A session layer dropped and declared again is a new layer: it holds
+  nothing of the dropped one, including what the dispatch that dropped
+  it wrote into it.
+- A `dialog.layer/type` naming no type of layer declares nothing and
+  unseats nothing on a live stack, wherever it lies (the primary's tree,
+  its session store, `Stack::declare`) and however the stack comes to
+  read it (its own dispatch, another handle, a pull): a layer it
+  redeclares keeps the type it had, and a session layer its rows. A
+  dispatch writing one commits whole, as on main. `Stack::declare` given
+  one holds the rest of what it was given and passes over the bad one;
+  `Stack::declared` shows which it held.
+- Opening a stack on a primary that holds such a declaration still fails
+  with `CommitError::InvalidPlacement`, as on main. So a stack that was
+  live when the bad declaration arrived keeps the layer, and one opened
+  afresh on the same primary is refused until the declaration is fixed.
+- On a replica whose layer declaration holds two claims (one merged from
+  another replica), retracting the one the stack holds leaves the stack
+  holding what the other declares, as a stack opened afresh would.
+- A dispatch that declares a session layer or a channel records its
+  revision in `session:` as it publishes, as a stack opened with it
+  declared does.
+- A read through a stack pinned at a head the primary has since left
+  reads the layers as they stand and never moves them back.
+- A declaration that names a channel or durable layer under a name its
+  type does not take still fails `OpenStack::perform`; declared on a live
+  stack it is not built, and the name stands for no layer.
+- What a replica stores and syncs is unchanged.
+
+Why: a write into a layer that does not exist has nowhere to go, so it
+is refused, and resolving the name is what tells the stack so. Reading a
+name through the resolution makes the resolution a dependency of every
+evaluation that names it, so a change to it re-evaluates the reads it
+decided. A dispatch that declares nothing carries the resolution to the
+head it publishes with no read; only a move of the primary by something
+other than the stack's own dispatch reads the declarations again, one
+range of the attribute index.
+
+### A durable layer moved by another stack or another handle is observed
+
+[#1004](https://github.com/dialog-db/dialog-db/pull/1004).
+
+A stack used to re-read where the primary points a durable layer only
+when it dispatched. A layer moved by another stack on the same branch
+handle, or through another handle that the embedder then refreshed,
+stayed unseen by the stack's polls and reads until its next dispatch.
+That dispatch then scheduled no poll. Now a subscription records each
+durable layer's pointer facts it read in its demand cover. They sit in
+the cover's class for facts that decide what was read, the class rule
+facts were already in. When a poll sees the head moved and the diff
+touches a pointer, it re-reads the pointers and evaluates again. A
+one-shot read through the stack reads the pointers at the primary head
+it reads.
+
+What this changes for you:
+
+- The first poll after another writer moved a durable layer delivers its
+  rows, and a direct read finds them before any dispatch.
+- A dispatch that finds a pointer moved under it schedules a poll.
+- A read through the stack never pairs a primary head with pointers
+  read at an older head.
+- What a replica stores and syncs is unchanged.
+
+Why: the pointer decided what the evaluation read, so its change has to
+invalidate the result, as a rule's does. A poll whose diff touches no
+pointer pays nothing more than before. A read at the head the pointers
+were read at pays a comparison of two trees.
+
+### A dispatch that rewrites a durable layer's pointer leaves the stack reading the layer where it points
+
+[#1001](https://github.com/dialog-db/dialog-db/pull/1001).
+
+A durable layer, `memory:<name>`, stands where the primary's pointer facts
+of it name. A dispatch through a stack that wrote those facts without
+writing into the layer, as a sync's merge does, left the stack holding the
+layer at its old revision while it recorded that it had read the new head:
+reads and subscriptions through the stack went on seeing the old layer,
+and the stack's next dispatch built on it, until something forced a fresh
+read. A dispatch now reads back, from the tree it commits, where the
+pointers it wrote leave each layer, and the stack holds the layer there.
+
+What this changes for you:
+
+- A read or a subscription through the stack after such a dispatch sees
+  the layer where the primary now points it, and the stack's next write
+  into the layer builds on that revision.
+- `Stack::sync` no longer re-reads every durable layer after its merge
+  dispatch: the dispatch reads back the layers it repointed.
+- `dialog_corpus::Changes::writes_cell` tells whether a batch writes a
+  given cell bound for the primary.
+- Nothing in what a replica stores or syncs.
+
+Why: the stack's record of the head it read the layers at was moved
+forward for every layer, but the layers' revisions only for those the
+dispatch wrote into, so the stack had no way to see it was stale. A
+dispatch that writes no pointer fact pays one lookup of two cells per
+durable layer and reads nothing; polls pay nothing.
+
 ### A commit's writes on one force-split run of the tree re-shape it once
 
 [#986](https://github.com/dialog-db/dialog-db/pull/986).
