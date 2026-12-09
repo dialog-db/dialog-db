@@ -7,8 +7,10 @@
 //! settled against the primary's claims alone too, so a rule's write and
 //! a direct write to the same cell leave the same tree. A branch's
 //! session overlay counts as the primary, with a stack or without one,
-//! and the session metadata a rule restates is no news. The known limits
-//! the changelog names are pinned here too, each saying so in its doc.
+//! and the session metadata a rule restates is no news. A rule a commit
+//! evaluates in full has its head succeed the commit's direct write of
+//! the cell. The consequences and known limits the changelog names are
+//! pinned here too, each doc giving main's outcome beside the change's.
 //! Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
@@ -28,7 +30,7 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, LayerDeclaration, LayerType, Stack};
+use crate::{Branch, CommitError, LayerDeclaration, LayerType, Stack};
 
 /// The session layer the tests write into.
 fn session_a() -> Entity {
@@ -1251,160 +1253,183 @@ on_both!(
     it_succeeds_the_elected_one_of_two_concurrent_claims_on_the_filesystem
 );
 
-/// A known limit (#1014): both replicas install the rule copying
-/// `session:a` into the primary. `a`'s `session:a` takes `x`, which the
-/// rule copies into `a`'s primary; `b`'s primary takes `y`; they pull
-/// from each other, and `a`'s primary holds both. The rule's install
-/// rows reach `a`'s next commit in the lag, so the rule is evaluated in
-/// full there. When `a` then writes `w` directly:
+/// Commit `count` unrelated writes through `stack`, each its own commit,
+/// so the replica's next claim carries a deeper edition than that of a
+/// replica that did not.
+async fn advance<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+    count: usize,
+) -> Result<()> {
+    for index in 0..count {
+        put(stack, operator, &[("doc/other", &index.to_string(), None)]).await?;
+    }
+    Ok(())
+}
+
+/// Both replicas install the rule copying `session:a` into the primary.
+/// `a`'s `session:a` takes `x`, which the rule copies into `a`'s
+/// primary; `b`'s primary takes `y`; they pull from each other, and
+/// `a`'s primary holds both. The replica `x_leads` names commits a few
+/// times more first, so its claim carries the deeper edition and the
+/// cell elects it. The rule's install rows reach `a`'s next commit in
+/// the lag, so the rule is evaluated in full there, and its head `x`
+/// succeeds that commit's direct write of `w`, as it succeeds any write
+/// of a commit that evaluates it in full:
 ///
-/// - electing `y`, `w` succeeds `y`, and the rule's head `x` succeeds `w`
-///   in turn, as it would of any write in the commit: the tree holds `x`;
-/// - electing `x`, `w` succeeds `x`, and the retraction staged for the
-///   primary hides `session:a`'s `x` from the rule, which matches
-///   nothing: the tree holds `w` and `y`.
+/// - electing `x`, `w` succeeds `x` and the head `x` succeeds `w`: the
+///   tree holds `x` and `y`, and a later write of `v` succeeds `x`;
+/// - electing `y`, `w` succeeds `y` and the head `x` succeeds `w`: the
+///   tree holds `x`, and a later write of `v` succeeds it.
 ///
-/// Which one depends on the election between the two replicas' claims.
-/// Main cannot reach the state: its rule never copies `x`.
+/// On main the rule never copies `x` into the primary, which holds `y`
+/// alone after the pulls; the write of `w` leaves `w` and `y`, and the
+/// write of `v` leaves `v`, `w` and `y`.
 async fn reinstalled_by_pull<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
+    x_leads: bool,
 ) -> Result<()> {
     let [(a, at_a), (b, at_b)] = replicas(operator, peer, copy_rule).await?;
+    advance(if x_leads { &at_a } else { &at_b }, operator, 3).await?;
     title(&at_a, operator, "x", Some(&session_a())).await?;
     title(&at_b, operator, "y", None).await?;
     pull(&a, &b, operator, true).await?;
     assert_eq!(stored(&a, operator).await?, vec![text("x"), text("y")]);
-    let elected = elected(&at_a, operator).await?;
-    title(&at_a, operator, "w", None).await?;
-    let stored = stored(&a, operator).await?;
-    if elected == vec![text("y")] {
-        assert_eq!(
-            stored,
-            vec![text("x")],
-            "the rule's head succeeds the write"
-        );
+    let (elects, after_w, after_v) = if x_leads {
+        ("x", vec![text("x"), text("y")], vec![text("v"), text("y")])
     } else {
-        assert_eq!(elected, vec![text("x")], "the cell reads as one value");
-        assert_eq!(
-            stored,
-            vec![text("w"), text("y")],
-            "the staged retraction hides session:a's x from the rule (#1014)"
-        );
-    }
+        ("y", vec![text("x")], vec![text("v")])
+    };
+    assert_eq!(
+        elected(&at_a, operator).await?,
+        vec![text(elects)],
+        "the claim of the deeper edition is elected"
+    );
+    title(&at_a, operator, "w", None).await?;
+    assert_eq!(
+        stored(&a, operator).await?,
+        after_w,
+        "the rule's head succeeds the write"
+    );
+    title(&at_a, operator, "v", None).await?;
+    assert_eq!(
+        stored(&a, operator).await?,
+        after_v,
+        "a later write succeeds the elected claim"
+    );
     assert_eq!(held_in_a(&at_a), vec![text("x")]);
     Ok(())
 }
 
-on_both!(
-    reinstalled_by_pull,
-    it_reads_a_rule_reinstalled_by_a_pull_as_the_election_leaves_it,
-    it_reads_a_rule_reinstalled_by_a_pull_as_the_election_leaves_it_on_the_filesystem
-);
-
-/// A known limit (#1014), as on main: the primary and `session:a` hold
-/// `doc/title` `x`. A commit installing a rule that copies
-/// `session:a`'s title into `doc/copy` writes `x` there, unless the same
-/// commit retracts `x` from the primary: that retraction hides
-/// `session:a`'s `x` from the rule's read too, and nothing is copied.
-async fn hidden_by_retraction<S: PeerSpace>(
+async fn reinstalled_electing_copy<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let mut copied = Vec::new();
-    for retract in [false, true] {
-        let (branch, stack) = fixture(operator, peer, vec![]).await?;
-        title(&stack, operator, "x", None).await?;
-        title(&stack, operator, "x", Some(&session_a())).await?;
-        let rule: InductiveRule = serde_json::from_value(json!({
-            "assert!": { "with": { "copy": {
-                "the": "doc/copy", "as": "text:", "cardinality": "one"
-            } } },
-            "when": [{
-                "assert": { "with": {
-                    "title": { "the": "doc/title", "as": "text:", "in": "session:a" }
-                } },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "title": { "?": { "name": "copy" } }
-                }
-            }]
-        }))?;
-        let changes = if retract {
-            let mut changes = Changes::new();
-            changes.dissociate("doc/title".parse()?, doc(), Value::String("x".into()));
-            changes
-        } else {
-            writes(&[("doc/other", "o", None)])?
-        };
-        stack
-            .transaction()
-            .assert(rule)
-            .assert(changes)
-            .commit()
-            .publish()
-            .perform(operator)
-            .await?;
-        copied.push(stored_of(&branch, operator, "doc/copy").await?);
-    }
+    reinstalled_by_pull(operator, peer, true).await
+}
+
+async fn reinstalled_electing_other<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    reinstalled_by_pull(operator, peer, false).await
+}
+
+on_both!(
+    reinstalled_electing_copy,
+    it_succeeds_a_write_by_a_rule_a_pull_reinstalls_electing_its_copy,
+    it_succeeds_a_write_by_a_rule_a_pull_reinstalls_electing_its_copy_on_the_filesystem
+);
+on_both!(
+    reinstalled_electing_other,
+    it_succeeds_a_write_by_a_rule_a_pull_reinstalls_electing_the_other_claim,
+    it_succeeds_a_write_by_a_rule_a_pull_reinstalls_electing_the_other_claim_on_the_filesystem
+);
+
+/// A commit installing the rule copying `session:a` into the primary
+/// evaluates it in full, so its head succeeds the same commit's direct
+/// write: with `session:a` holding `x`, a commit installing the rule and
+/// writing `w` into the primary leaves the tree holding `x`, and
+/// `session:a` keeps `x`. On main the head `x` is no news, `session:a`
+/// holding it, and the tree holds `w`.
+async fn install_with_write<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (branch, stack) = fixture(operator, peer, vec![]).await?;
+    title(&stack, operator, "x", Some(&session_a())).await?;
+    stack
+        .transaction()
+        .assert(to_primary()?)
+        .assert(writes(&[("doc/title", "w", None)])?)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
     assert_eq!(
-        copied,
-        vec![vec![text("x")], vec![]],
-        "a retraction from the primary hides session:a's row from the rule"
+        stored(&branch, operator).await?,
+        vec![text("x")],
+        "the rule's head succeeds the write"
+    );
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        [vec![text("x")], vec![text("x")], vec![]]
     );
     Ok(())
 }
 
 on_both!(
-    hidden_by_retraction,
-    it_hides_a_layers_row_from_a_rule_when_the_commit_retracts_it_from_the_primary,
-    it_hides_a_layers_row_from_a_rule_when_the_commit_retracts_it_from_the_primary_on_the_filesystem
+    install_with_write,
+    it_succeeds_a_write_by_the_head_of_a_rule_the_commit_installs,
+    it_succeeds_a_write_by_the_head_of_a_rule_the_commit_installs_on_the_filesystem
 );
 
 /// A known limit: with the two rules keeping `session:a` and the primary
 /// in step, one commit writing `p` into the primary and `q` into
-/// `session:a` leaves `q` in both, and repeating the identical commit
-/// leaves `p` in both and moves the edition. On main the same commits
-/// leave the tree holding `p` and the earlier `w` both times, and the
-/// repeat moves the edition too.
+/// `session:a` never settles. Each round copies the primary's value into
+/// `session:a` and `session:a`'s into the primary, each copy succeeding
+/// the value it lands on, so the two values swap places every round
+/// until the round bound refuses the commit with
+/// [`CommitError::InductionDivergence`], writing nothing. On main the
+/// copy into the primary is no news, `session:a` holding it, and the
+/// commit leaves the tree holding `p` and the earlier `w`.
 async fn two_way_conflict<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let (branch, stack) = fixture(operator, peer, vec![to_primary()?, to_session()?]).await?;
     put(&stack, operator, &[("doc/sync", "on", None)]).await?;
     title(&stack, operator, "x", Some(&session_a())).await?;
     title(&stack, operator, "w", None).await?;
-    assert_eq!(
-        by_layer(&stack, operator).await?,
-        [vec![text("w")], vec![text("w")], vec![]]
-    );
+    let settled = [vec![text("w")], vec![text("w")], vec![]];
+    assert_eq!(by_layer(&stack, operator).await?, settled);
+    let before = branch.revision();
 
-    let conflict = [
-        ("doc/title", "p", None),
-        ("doc/title", "q", Some(&session_a())),
-    ];
-    put(&stack, operator, &conflict).await?;
-    assert_eq!(stored(&branch, operator).await?, vec![text("q")]);
+    let committed = stack
+        .transaction()
+        .assert(writes(&[
+            ("doc/title", "p", None),
+            ("doc/title", "q", Some(&session_a())),
+        ])?)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(
+        matches!(committed, Err(CommitError::InductionDivergence(_))),
+        "the two rules swap the values every round: {committed:?}"
+    );
+    branch.refresh(operator).await?;
     assert_eq!(
-        by_layer(&stack, operator).await?,
-        [vec![text("q")], vec![text("q")], vec![]]
+        branch.revision(),
+        before,
+        "the refused commit writes nothing"
     );
-    let first = branch.revision().map(|revision| revision.edition);
-
-    put(&stack, operator, &conflict).await?;
-    assert_eq!(stored(&branch, operator).await?, vec![text("p")]);
-    assert_eq!(
-        by_layer(&stack, operator).await?,
-        [vec![text("p")], vec![text("p")], vec![]]
-    );
-    assert_ne!(
-        branch.revision().map(|revision| revision.edition),
-        first,
-        "the identical commit is not idempotent"
-    );
+    assert_eq!(stored(&branch, operator).await?, vec![text("w")]);
+    assert_eq!(by_layer(&stack, operator).await?, settled);
     Ok(())
 }
 
 on_both!(
     two_way_conflict,
-    it_settles_a_conflicting_write_of_two_rules_in_step_by_the_commit_order,
-    it_settles_a_conflicting_write_of_two_rules_in_step_by_the_commit_order_on_the_filesystem
+    it_refuses_a_conflicting_write_of_two_rules_in_step_as_divergent,
+    it_refuses_a_conflicting_write_of_two_rules_in_step_as_divergent_on_the_filesystem
 );

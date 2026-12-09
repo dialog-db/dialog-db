@@ -69,41 +69,42 @@ What this changes for you:
   named layer is now settled within that layer too, as its heads are,
   rather than against every layer. A rule over a branch with nothing in
   any other layer writes what it wrote before.
+- A rule a commit evaluates in full, because the commit installs it or
+  because its install rows arrive through a pull, has its head succeed
+  the commit's own direct write of the cell, as a derived successor
+  does. With `session:a` holding `x`, one commit installing a rule that
+  copies `session:a`'s `doc/title` into the primary and writing
+  `doc/title` `w` into the primary leaves the tree holding `x`. On main
+  the head `x` was no news, `session:a` holding it, and the tree held
+  `w`.
+- In sync, this follows the election between two replicas' claims. Two
+  replicas install that rule; one copies its `session:a`'s `x` into its
+  primary, the other's primary holds `y`, and they pull from each other.
+  The rule's install rows reach the first replica's next commit from the
+  pull, and that commit writes `w` directly. Electing `x`, the tree
+  holds `x` and `y`; electing `y`, it holds `x`. A later write of `v`
+  succeeds the elected claim: `v` and `y`, or `v`. On main the rule
+  never copied `x`; the tree held `w` and `y`, then `v`, `w` and `y`.
+- Two rules that keep a layer and the primary in step (one copying
+  `session:a`'s value into the primary, the other the primary's into
+  `session:a`) never settle a commit writing one value into each: every
+  round each copy succeeds the value it lands on, so the two values swap
+  places until the round bound refuses the commit with
+  `CommitError::InductionDivergence`, writing nothing. On main the copy
+  into the primary was no news, `session:a` holding it; such a commit
+  left the tree holding the primary's value beside the one before, and
+  repeating it moved the edition each time.
 
 Why: a write to the primary is no news only when the primary holds it,
 and it succeeds what the primary holds. What another layer holds belongs
 to that layer, and a session layer goes away when its session does.
 
-Known limits, pinned by tests in
-`rust/dialog-repository/src/stack/primary_novelty_tests.rs`:
-
-- A commit that retracts a fact from the primary also hides that fact
-  from a rule premise that reads it in another layer (`in: session:a`),
-  for the rest of the commit. This includes a cardinality-one write
-  retracting the fact it succeeds. Main does the same
-  ([#1014](https://github.com/dialog-db/dialog-db/issues/1014)).
-  Together with this change, it makes one sync case depend on an
-  election:
-  - Two replicas both install a rule copying `session:a` into the
-    primary. One copies its `x` there, the other's primary holds `y`,
-    and they pull from each other.
-  - The rule's install rows then reach the first replica's next commit
-    from the pull, so the rule is evaluated in full in that commit.
-  - If that commit writes `w` directly and the cell elects `y`, the
-    rule's `x` succeeds `w` and the tree holds `x`.
-  - If the cell elects `x`, `w` retracts it, the rule cannot see
-    `session:a`'s `x`, and the tree holds `w` and `y`.
-
-  Main never copies `x`, so it cannot reach this state.
-- When the branch's session overlay holds one value of a cell and the
-  tree another, a write of cardinality one elects the overlay's row,
-  which is not a stored claim. The tree's value then stays beside the
-  write once the overlay is cleared. Main does the same.
-- With two rules keeping `session:a` and the primary in step, one commit
-  that writes a different value into each leaves the session's value in
-  both. Repeating the same commit leaves the primary's value in both and
-  moves the edition. On main the tree keeps two values, and the repeat
-  moves the edition too.
+A known limit, pinned by a test in
+`rust/dialog-repository/src/stack/primary_novelty_tests.rs`: when the
+branch's session overlay holds one value of a cell and the tree another,
+a write of cardinality one elects the overlay's row, which is not a
+stored claim. The tree's value then stays beside the write once the
+overlay is cleared. Main does the same.
 
 #### Compatibility and migration
 
@@ -126,6 +127,51 @@ Known limits, pinned by tests in
   older one wrote. An older release on another replica still judges its
   own commits against every layer.
 - Nothing has to be run.
+
+### A retraction a commit stages hides a row only in the layer it was staged for
+
+[#1016](https://github.com/dialog-db/dialog-db/pull/1016), fixing
+[#1014](https://github.com/dialog-db/dialog-db/issues/1014).
+
+A read through a stack in the middle of a transaction, and every rule the
+commit evaluates, took each retraction the commit staged as hiding the
+fact in every layer: a retraction of `x` from the primary hid
+`session:a`'s and `memory:notes`'s `x` too, and one from `session:a` hid
+the primary's and `session:b`'s. The commit removes the fact from the
+layer it names alone. A staged retraction now hides a row in that layer
+only: one from the primary in the primary's tree and the branch's
+session overlay, one from a durable layer in that layer's tree, one from
+a memory layer in that layer. A claim a write of cardinality one
+succeeds is hidden from the layer the write is bound for alone. A
+transaction's own read through a stack reads a share of a memory layer
+the stack holds as the layer with the share applied, as a round of
+induction already did and as the publish lands it.
+
+What this changes for you:
+
+- A rule premised on a layer (`in: session:a`) that a commit evaluates
+  reads that layer's row of a fact the same commit retracts from the
+  primary, and derives from it. Before, it matched nothing: a commit
+  installing a rule that copies `session:a`'s `doc/title` into `doc/copy`
+  and retracting the primary's `doc/title` copied nothing.
+- `StackTransaction::query` reads each layer as the commit leaves it: a
+  fact retracted from one layer is still read in every other layer that
+  holds it, and a read naming no layer finds it while any layer does.
+- A retraction from a memory layer of a fact the layer does not hold
+  hides the fact beneath the layer in the middle of the transaction, as
+  it already did once the publish landed.
+- A retraction dispatched into `control:` hides only `control:`'s rows.
+
+Why: a read over a transaction reads what its commit will leave, and a
+rule the commit evaluates reads the same, so that what it derives is
+what a read after the commit derives.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes form, and nothing is rewritten. A
+  commit whose rules read a layer's row of a fact the commit retracts
+  from another layer now writes what those rules derive from it, where
+  it wrote nothing before. Older releases read what this one writes.
 
 ### A commit's writes on one force-split run of the tree re-shape it once
 
