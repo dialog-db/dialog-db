@@ -1802,7 +1802,7 @@ async fn emit_matches<'a>(
             continue;
         }
         for (layer, instruction) in shared {
-            let novel = is_novel_in(view, &instruction, Some(&layer)).await?;
+            let novel = is_novel_in(view, &instruction, &layer).await?;
             note_held_claim(
                 held_claims,
                 Some(&layer),
@@ -1827,8 +1827,9 @@ async fn emit_matches<'a>(
             }
         }
         // A head written by succession elects the claim it succeeds
-        // against the round view, as a transaction's own writes do
-        // against the line at commit.
+        // among the primary's rows of the round view, as a transaction's
+        // own writes do against the line at commit, and is novel unless
+        // the primary holds it.
         Box::pin(super::succession::resolve_against(
             view,
             &mut head,
@@ -2010,36 +2011,38 @@ fn layered_instructions(changes: &Changes) -> Vec<Instruction> {
         .collect()
 }
 
-/// Whether applying `instruction` would change the view: asserting a
-/// triple already present (or replacing with the value already held)
-/// contributes nothing, and neither does retracting an absent triple.
-/// This is the fixpoint's convergence test — a rule whose head
-/// re-derives existing state terminates for free. The view is the
-/// frozen round view, so siblings within a round judge novelty against
-/// identical state, and what one sibling's write means beside
-/// another's is settled at the end of the round (see
-/// [`note_held_claim`]).
+/// [`is_novel_in`] the primary, where a head naming no layer lands: it
+/// is novel unless the primary holds it, whatever another layer of the
+/// view holds of it.
 async fn is_novel<'a>(view: &QueryEnv<'a>, instruction: &Instruction) -> Result<bool, CommitError> {
-    is_novel_in(view, instruction, None).await
+    is_novel_in(view, instruction, &memory_layer()).await
 }
 
-/// [`is_novel`], judged within `layer` when one is named: a head landing
-/// in a layer is novel unless that layer holds it.
+/// Whether applying `instruction` to `layer` would change it: asserting
+/// a triple the layer already holds (or replacing with the value it
+/// already holds) contributes nothing, and neither does retracting a
+/// triple it does not hold. A head landing in a layer is judged within
+/// that layer alone, the primary ([`memory:`](crate::MEMORY)) among
+/// them: what another layer holds is that layer's, and neither stands
+/// for the write nor is undone by it. This is the fixpoint's
+/// convergence test — a rule whose head re-derives what its layer holds
+/// terminates for free. The view is the frozen round view, so siblings
+/// within a round judge novelty against identical state, and what one
+/// sibling's write means beside another's is settled at the end of the
+/// round (see [`note_held_claim`]).
 async fn is_novel_in<'a>(
     view: &QueryEnv<'a>,
     instruction: &Instruction,
-    layer: Option<&Entity>,
+    layer: &Entity,
 ) -> Result<bool, CommitError> {
     let fact = match instruction {
         Instruction::Assert(a, _) | Instruction::Retract(a) => a,
     };
-    let mut selector = Selector::new()
+    let selector = Selector::new()
         .the(fact.the.clone())
         .of(fact.of.clone())
-        .is(fact.is.clone());
-    if let Some(layer) = layer {
-        selector = selector.in_layer(layer.clone());
-    }
+        .is(fact.is.clone())
+        .in_layer(layer.clone());
     let present = !select(view, selector).await?.is_empty();
     Ok(match instruction {
         Instruction::Assert(_, _) => !present,

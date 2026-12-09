@@ -35,7 +35,7 @@ use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
 use crate::repository::staged::squash;
 use crate::rules::derives_attr;
-use crate::{CommitError, Ephemeral, Staged};
+use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
@@ -286,10 +286,14 @@ impl ReadSettlement {
 
 /// Settle every succession `head` holds against `view`, the round view
 /// an inductive rule fired on, which is what its head observed: the
-/// claims the view holds, the writes before it in the round included,
-/// and the candidates rules derive through it. A write the cell already
-/// reads as settles to nothing, and the claim it reads is noted as
-/// asserted in `held_claims`: the round asserted a claim that holds.
+/// claims the primary holds in it, the writes before it in the round
+/// included, and the candidates rules derive through it. `head` holds
+/// the writes landing in the primary, and the primary elects among its
+/// own rows of a cell, as a layer does among its own: a row another
+/// layer holds is neither a claim the write succeeds nor one it already
+/// reads as. A write the cell already reads as settles to nothing, and
+/// the claim it reads is noted as asserted in `held_claims`: the round
+/// asserted a claim that holds.
 pub(crate) async fn resolve_against(
     view: &QueryEnv<'_>,
     head: &mut Changes,
@@ -302,7 +306,7 @@ pub(crate) async fn resolve_against(
     let edition = view.pending_edition();
     for (the, of) in cells {
         let list = head.take_cell(&the, &of);
-        let mut cell = Cell::over(claims_of(view, &the, &of).await?);
+        let mut cell = Cell::over(claims_in(view, &the, &of, Some(&memory_layer())).await?);
         let derived = derived_candidates(view, &the, &of).await?;
         for change in &list {
             let written = cell.write(change, &derived, edition)?;
@@ -357,8 +361,21 @@ async fn claims_of(
     the: &CorpusRelation,
     of: &Entity,
 ) -> Result<Vec<Candidate>, CommitError> {
+    claims_in(view, the, of, None).await
+}
+
+/// [`claims_of`], read in `layer` alone when one is named.
+async fn claims_in(
+    view: &QueryEnv<'_>,
+    the: &CorpusRelation,
+    of: &Entity,
+    layer: Option<&Entity>,
+) -> Result<Vec<Candidate>, CommitError> {
     let failed = |error: &dyn Display| CommitError::Succession(error.to_string());
-    let selector = Selector::new().the(the.clone()).of(of.clone());
+    let mut selector = Selector::new().the(the.clone()).of(of.clone());
+    if let Some(layer) = layer {
+        selector = selector.in_layer(layer.clone());
+    }
     let rows = Provider::<Select<'_>>::execute(view, selector)
         .await
         .map_err(|error| failed(&error))?

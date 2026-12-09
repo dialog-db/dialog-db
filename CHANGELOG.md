@@ -14,6 +14,48 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule head written to the primary is novel unless the primary holds it
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+
+An inductive rule's head naming no layer (and followed by no selection)
+lands in the primary. Before it is applied, the head is checked for
+novelty, and a head of cardinality one elects the claim it succeeds.
+A head landing in a named layer was already judged within that layer.
+A head landing in the primary was judged against the whole view, every
+layer of a stack included, so a value another layer held stood in for
+the primary's own. Both checks now read the primary alone, as a named
+layer reads itself.
+
+What this changes for you:
+
+- A rule that writes `(e, a, v)` into the primary writes it when only
+  another layer holds it: a session layer such as `session:a`, a durable
+  layer such as `memory:notes`, or, on a branch with no stack, the
+  branch's session overlay (`Branch::overlay`). Before, it wrote nothing,
+  and the primary never held the fact.
+- A `retract!` head retracts from the primary only what the primary
+  holds. A fact only another layer holds is not retracted from the
+  primary, and that layer keeps its row.
+- A head of cardinality one landing in the primary succeeds the primary's
+  claim of the cell. Before, a newer row of the cell in another layer was
+  elected instead: when it was a session layer's, the primary's claim
+  stayed and the head landed beside it; when it was a durable layer's
+  holding the head's value, nothing was written.
+- A rule head landing in a named layer, by `in:` or by the selection, is
+  judged as before. A rule over a branch with nothing in any other layer
+  writes what it wrote before.
+
+Why: a write to the primary is no news only when the primary holds it.
+What another layer holds belongs to that layer, and a session layer goes
+away when its session does.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A primary that missed such a head keeps
+  missing it until the rule fires again on its premises; a commit that
+  touches them writes it.
+
 ### A commit's writes on one force-split run of the tree re-shape it once
 
 [#986](https://github.com/dialog-db/dialog-db/pull/986).
