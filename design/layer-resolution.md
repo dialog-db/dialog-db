@@ -57,3 +57,5 @@ fact too; channels need no declaration, so a layer nothing declares is a channel
 (open if the Rust side opened it; otherwise writes go nowhere and reads
 are empty); and a fact that decided what an evaluation read is recorded in that
 evaluation's demand cover.
+
+**2026-12-08.** Naming a layer behaves as if a premise resolving it against the layers the stack holds stood before the read or write. A layer that does not exist resolves to nothing: a query returns nothing, a rule does not fire, and the resolution is a dependency a subscription observes. Authors do not write the premise. A direct write from Rust into a layer that does not exist is refused. Main's layer kinds, declarations and naming checks are unchanged.
