@@ -725,10 +725,13 @@ struct Format {
     /// Per line, in line order: its manifest and the tombstone sets its
     /// streams are filtered with.
     lines: Vec<LineFormat>,
-    /// Every fact the per-query changes and the staged layers retract,
-    /// keyed under `manifest`: what a memory layer's stream is filtered
-    /// with.
-    staged: Hidden,
+    /// Per memory layer, in the order [`QueryEnv::memories`] gives them:
+    /// every fact the per-query changes retract, and the staged layers
+    /// bound for that memory layer, keyed under `manifest`. What the
+    /// layer's stream is filtered with. Empty when nothing is hidden in
+    /// any memory layer, so a read that hides nothing there allocates
+    /// nothing for it.
+    memories: Vec<Hidden>,
 }
 
 /// One line's manifest and the tombstone sets its streams are filtered
@@ -736,9 +739,13 @@ struct Format {
 struct LineFormat {
     /// The manifest of the line's tree.
     manifest: Manifest,
-    /// Every fact the per-query changes and the staged layers retract.
-    /// The line's session overlay stream is filtered against these so a
-    /// staged retract suppresses a session fact.
+    /// Every fact the per-query changes retract, and the staged layers
+    /// bound for this line retract: a staged retraction hides a row only
+    /// in the layer it was staged for, as its commit removes it from
+    /// that layer alone. The line's session overlay stream is filtered
+    /// against these so a staged retract suppresses a session fact: the
+    /// publish retracts what the primary's writes retract from the
+    /// primary's overlay too.
     staged: Hidden,
     /// `staged` and the line's session tombstones. The line's tree
     /// stream is filtered against these, so a read sees the tree as the
@@ -904,6 +911,26 @@ impl<'a> QueryEnv<'a> {
         match self.names().get(index) {
             Some(Some(layer)) => layer.clone(),
             _ => self.sources[index].as_view().subject().did().this(),
+        }
+    }
+
+    /// Whether `layer`'s writes are bound for the line at `index`: the
+    /// primary's writes, which name no layer, for the first line, and a
+    /// share for the line its layer names. A staged retraction hides a
+    /// row only in the layer it was staged for, since its commit
+    /// removes the fact from that layer alone: the primary's from the
+    /// primary's tree, a durable layer's from that layer's.
+    fn binds_line(&self, layer: &Staged, index: usize) -> bool {
+        match layer.layer() {
+            None => index == 0,
+            Some(layer) if *layer == memory_layer() => index == 0,
+            Some(layer) => {
+                index > 0
+                    && match self.names().get(index) {
+                        Some(Some(name)) => name == layer,
+                        _ => self.sources[index].as_view().subject().did().this() == *layer,
+                    }
+            }
         }
     }
 
@@ -1117,14 +1144,17 @@ impl QueryEnv<'_> {
                     .sources
                     .iter()
                     .zip(lines)
-                    .map(|(source, line)| {
+                    .enumerate()
+                    .map(|(index, (source, line))| {
                         let changes = self.overlay.tombstones(&line);
                         // Every set is shared, never merged, so this costs
                         // nothing per query however much the layers or the
                         // session hold.
                         let mut staged = Hidden::default().facts(changes);
                         for layer in layers {
-                            staged = staged.facts(layer.tombstones(&line));
+                            if self.binds_line(layer, index) {
+                                staged = staged.facts(layer.tombstones(&line));
+                            }
                         }
                         let mut tombstones =
                             staged.clone().facts(source.overlay().tombstones(&line));
@@ -1139,19 +1169,32 @@ impl QueryEnv<'_> {
                     })
                     .collect();
                 // Only a memory layer's stream is filtered with these, so a
-                // read with none skips them.
-                let mut staged = Hidden::default();
+                // read with none skips them, and one that hides nothing in
+                // any keeps none.
+                let mut memories: Vec<Hidden> = Vec::new();
                 if !self.memories().is_empty() {
-                    staged = staged.facts(self.overlay.tombstones(&manifest));
-                    for layer in &self.layers {
-                        staged = staged.facts(layer.tombstones(&manifest));
+                    let changes = self.overlay.tombstones(&manifest);
+                    for (index, (name, _)) in self.memories().iter().enumerate() {
+                        let mut hidden = Hidden::default().facts(changes.clone());
+                        for layer in layers {
+                            if layer.layer() == Some(name) {
+                                hidden = hidden.facts(layer.tombstones(&manifest));
+                            }
+                        }
+                        if hidden.is_empty() {
+                            continue;
+                        }
+                        if memories.is_empty() {
+                            memories.resize_with(self.memories().len(), Hidden::default);
+                        }
+                        memories[index] = hidden;
                     }
                 }
                 Ok(Format {
                     manifest,
                     keys,
                     lines,
-                    staged,
+                    memories,
                 })
             })
             .await
@@ -1548,9 +1591,9 @@ impl<'a> QueryEnv<'a> {
 
             // The choosing writes this read meets, settled cell by cell:
             // the line's claims they succeed, or succeed and write back, are
-            // hidden from every line, and the values the cells already held
-            // are hidden from the layers' own rows, as the commit would
-            // write nothing for them.
+            // hidden from the line the writes are bound for, and the values
+            // the cells already held are hidden from the layers' own rows,
+            // as the commit would write nothing for them.
             // Settled only when a staged layer has a choosing write: a read
             // that meets none takes nothing from the settlement, and does
             // not enter it.
@@ -1559,39 +1602,47 @@ impl<'a> QueryEnv<'a> {
             } else {
                 Vec::new()
             };
-            let succeeded: Vec<&Fact> = settled
-                .iter()
-                .flat_map(|(_, cells)| {
-                    cells
+            let succeeds = settled.iter().any(|(_, cells)| {
+                cells
+                    .iter()
+                    .any(|cell| !cell.succeeded.is_empty() || !cell.replaced.is_empty())
+            });
+            // What the writes bound for the line at `index` succeed: the
+            // commit retracts a succeeded claim from that line alone.
+            let hidden_in = |index: usize, line: &Manifest| -> Arc<HashSet<SortKey>> {
+                Arc::new(
+                    settled
                         .iter()
+                        .filter(|(layer, _)| self.binds_line(&self.layers()[*layer], index))
+                        .flat_map(|(_, cells)| cells.iter())
                         .flat_map(|cell| cell.succeeded.iter().chain(cell.replaced.iter()))
-                })
-                .collect();
-            let hidden_in = |line: &Manifest| -> Arc<HashSet<SortKey>> {
-                Arc::new(succeeded.iter().map(|fact| sort_key(fact, line)).collect())
+                        .map(|fact| sort_key(fact, line))
+                        .collect(),
+                )
             };
 
             // Line streams — each filtered by tombstones from the
             // overlay's retracts so a `tx.retract(x)` (or any user-asserted
-            // retract in `with(..)`) suppresses matching source facts, and
-            // by the line's session tombstones. Each line's stream is
-            // filtered with the tombstones keyed under its own manifest, and
-            // borrows only `self.env`.
+            // retract in `with(..)`) suppresses matching source facts, by
+            // the retractions staged for the line, and by the line's
+            // session tombstones. Each line's stream is filtered with the
+            // tombstones keyed under its own manifest, and borrows only
+            // `self.env`.
             for (index, (source, line)) in self.sources.iter().zip(&format.lines).enumerate() {
                 let Some(layer) = layer(&|| self.line_layer(index)) else {
                     continue;
                 };
                 let raw = W::line(source, self.env, input.clone()).await?;
                 let mut hidden = line.tombstones.within(&input);
-                if !succeeded.is_empty() {
-                    hidden = hidden.facts(hidden_in(&line.manifest));
+                if succeeds {
+                    hidden = hidden.facts(hidden_in(index, &line.manifest));
                 }
                 lines.push(filter_hidden(raw, hidden, line.manifest.clone()));
                 layers.extend(layer.map(|layer| (Group::Lines, layer)));
             }
 
             // Each line's session overlay, read live. Filtered by the
-            // staged retracts only: the overlay's own tombstones hide facts
+            // retracts staged for its line only: the overlay's own tombstones hide facts
             // *beneath* it, never its own. Pushed only when it has rows,
             // for the same reason the per-query stream is below. An
             // overlay row is the newest fact of its cell: it stands past
@@ -1651,7 +1702,7 @@ impl<'a> QueryEnv<'a> {
             // Each memory layer, read live and filtered the same way: a
             // layer's own tombstones hide facts beneath it, never its own. Its
             // rows stand where a session overlay's do.
-            for (name, memory) in self.memories() {
+            for (index, (name, memory)) in self.memories().iter().enumerate() {
                 let Some(layer) = layer(&|| name.clone()) else {
                     continue;
                 };
@@ -1665,7 +1716,14 @@ impl<'a> QueryEnv<'a> {
                         .into_iter()
                         .map(move |fact| Ok(FactView::pending(fact, session))),
                 ));
-                sessions.push(filter_hidden(rows, format.staged.clone(), manifest.clone()));
+                // Filtered with what is staged for this layer alone: a
+                // retraction staged for the primary, or for another layer,
+                // leaves this layer's row, as its commit does.
+                let rows = match format.memories.get(index) {
+                    Some(hidden) => filter_hidden(rows, hidden.clone(), manifest.clone()),
+                    None => rows,
+                };
+                sessions.push(rows);
                 layers.extend(layer.map(|layer| (Group::Sessions, layer)));
             }
 

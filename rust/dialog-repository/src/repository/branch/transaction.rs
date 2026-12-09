@@ -280,6 +280,15 @@ impl<L: Line> Transaction<L> {
     /// the durable writes, then the transients, read as rows of
     /// [`control:`](crate::CONTROL). Shared, not copied.
     fn layers(&self) -> Vec<Staged> {
+        self.layers_over(&mut Vec::new())
+    }
+
+    /// [`layers`](Self::layers), read beside `memories`: a share of one
+    /// of them is read as the layer with the share applied instead, as
+    /// the publish lands it and as a round of induction reads it. A
+    /// retraction of a row the layer holds removes that row alone, and
+    /// one of a fact it does not hold hides the fact beneath it.
+    fn layers_over(&self, memories: &mut [(Entity, Ephemeral)]) -> Vec<Staged> {
         let mut layers: Vec<Staged> = Vec::with_capacity(2);
         if !self.changes.is_empty() {
             layers.push(self.changes.clone());
@@ -287,9 +296,12 @@ impl<L: Line> Transaction<L> {
         if !self.transients.is_empty() {
             layers.push(self.transients.clone().in_layer(control_layer()));
         }
-        // Each share is read as the layer it is written into.
+        // Each other share is read as the layer it is written into.
         for (layer, share) in self.changes.shares() {
-            layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
+            match memories.iter_mut().find(|(held, _)| held == layer) {
+                Some((_, memory)) => *memory = memory.extending(share.clone()),
+                None => layers.push(Staged::from(share.clone()).in_layer(layer.clone())),
+            }
         }
         layers
     }
@@ -305,11 +317,12 @@ impl Transaction<&Branch> {
     /// stream before the merge. Dispatched transients are part of the
     /// view too. The transaction itself stays open and committable.
     pub fn query(&self) -> TransactionQuery<'_> {
-        let query = TransactionQuery::new(self.view(), self.layers());
-        match &self.stack {
-            Some(stack) => query.over(stack.composite.clone()),
-            None => query,
-        }
+        let Some(stack) = &self.stack else {
+            return TransactionQuery::new(self.view(), self.layers());
+        };
+        let mut composite = stack.composite.clone();
+        let layers = self.layers_over(&mut composite.memories);
+        TransactionQuery::new(self.view(), layers).over(composite)
     }
 
     /// The branch at the revision this transaction pinned.

@@ -14,6 +14,50 @@ says how to cut a release.
 
 ## Unreleased
 
+### A retraction a commit stages hides a row only in the layer it was staged for
+
+Fixes [#1014](https://github.com/dialog-db/dialog-db/issues/1014).
+
+A read through a stack in the middle of a transaction, and every rule the
+commit evaluates, took each retraction the commit staged as hiding the
+fact in every layer: a retraction of `x` from the primary hid
+`session:a`'s and `memory:notes`'s `x` too, and one from `session:a` hid
+the primary's and `session:b`'s. The commit removes the fact from the
+layer it names alone. A staged retraction now hides a row in that layer
+only: one from the primary in the primary's tree and the branch's
+session overlay, one from a durable layer in that layer's tree, one from
+a memory layer in that layer. A claim a write of cardinality one
+succeeds is hidden from the layer the write is bound for alone. A
+transaction's own read through a stack reads a share of a memory layer
+the stack holds as the layer with the share applied, as a round of
+induction already did and as the publish lands it.
+
+What this changes for you:
+
+- A rule premised on a layer (`in: session:a`) that a commit evaluates
+  reads that layer's row of a fact the same commit retracts from the
+  primary, and derives from it. Before, it matched nothing: a commit
+  installing a rule that copies `session:a`'s `doc/title` into `doc/copy`
+  and retracting the primary's `doc/title` copied nothing.
+- `StackTransaction::query` reads each layer as the commit leaves it: a
+  fact retracted from one layer is still read in every other layer that
+  holds it, and a read naming no layer finds it while any layer does.
+- A retraction from a memory layer of a fact the layer does not hold
+  hides the fact beneath the layer in the middle of the transaction, as
+  it already did once the publish landed.
+- A retraction dispatched into `control:` hides only `control:`'s rows.
+
+Why: a read over a transaction reads what its commit will leave, and a
+rule the commit evaluates reads the same, so that what it derives is
+what a read after the commit derives.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes form, and nothing is rewritten. A
+  commit whose rules read a layer's row of a fact the commit retracts
+  from another layer now writes what those rules derive from it, where
+  it wrote nothing before. Older releases read what this one writes.
+
 ### A commit's writes on one force-split run of the tree re-shape it once
 
 [#986](https://github.com/dialog-db/dialog-db/pull/986).
