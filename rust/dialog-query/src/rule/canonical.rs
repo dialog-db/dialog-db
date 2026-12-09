@@ -62,6 +62,7 @@ use crate::rule::deductive::rename::{
 use crate::rule::reference;
 use crate::term::Term;
 use crate::types::Any;
+use crate::{Entity, Value};
 
 /// The most spellings the tie-breaking search tells apart among its
 /// leaves. A rule whose leaves spell more ways has no canonical
@@ -161,6 +162,11 @@ pub(crate) fn canonicalize(
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling.
     let unjoined = self::unjoined(premises)?;
+    let unjoined = match unjoined {
+        Some(premises) => Some(narrowed(premises)),
+        None if premises.iter().any(blank_in_layer) => Some(narrowed(premises.to_vec())),
+        None => None,
+    };
     let read = unjoined.as_deref().unwrap_or(premises);
     // A body variable used once matches what a blank matches and binds
     // nothing anything else reads, so it is spelled as one. A premise
@@ -181,14 +187,20 @@ pub(crate) fn canonicalize(
         if once.is_empty() && !repeats(current)? {
             break named;
         }
-        let next = distinct(blank_premises(current, &once)?)?;
+        // An optional field a blank now stands for reads present or
+        // absent, so it is dropped, as compiling drops one (see
+        // `ConceptQuery::narrowed_by`): a body that kept it would read
+        // back as another rule.
+        let next = distinct(narrowed(blank_premises(current, &once)?))?;
         // Past the first pass, one that drops no premise and no variable
         // changes nothing: a variable used once that no blank stands for
         // (one a layer is read in, say) stays as it is.
-        if respelled.is_some() && next.len() == current.len() && variables(&next) == named {
+        let settled =
+            respelled.is_some() && next.len() == current.len() && variables(&next) == named;
+        respelled = Some(next);
+        if settled {
             break named;
         }
-        respelled = Some(next);
     };
     // The rule runs these premises, the ones its identity reads and its
     // body stores, so what runs cannot differ from what is stored.
@@ -1291,6 +1303,62 @@ fn digested_repeats(premises: &[Premise]) -> Result<bool, TypeError> {
     Ok(false)
 }
 
+/// `premises` with each concept premise narrowed to the fields it binds
+/// ([`ConceptQuery::narrowed`]): an optional field bound to a blank, or
+/// left out, is dropped. A required field read in a layer and bound to a
+/// blank is left out too: it reads what the field left out reads, and
+/// the identity reads the two alike, so the body writes them alike.
+fn narrowed(premises: Vec<Premise>) -> Vec<Premise> {
+    fn settled(query: ConceptQuery) -> ConceptQuery {
+        let mut query = query.narrowed();
+        let blanks: Vec<String> = query
+            .predicate
+            .with()
+            .iter()
+            .filter(|(name, field)| blank_layered(&query, name, field))
+            .map(|(name, _)| name.to_string())
+            .collect();
+        for name in blanks {
+            query.terms.remove(&name);
+        }
+        query
+    }
+    premises
+        .into_iter()
+        .map(|premise| match premise {
+            Premise::Assert(Proposition::Concept(query)) => {
+                Premise::Assert(Proposition::Concept(settled(query)))
+            }
+            Premise::Unless(Negation(Proposition::Concept(query))) => {
+                Premise::Unless(Negation(Proposition::Concept(settled(query))))
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// Whether `query` binds its required field `name`, read in a layer, to
+/// a blank.
+fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescriptor) -> bool {
+    !field.is_optional()
+        && field.descriptor().layer().is_some()
+        && query.terms.get(name).is_some_and(Term::is_blank)
+}
+
+/// Whether `premise` is a concept premise binding a required field read
+/// in a layer to a blank (see [`narrowed`]).
+fn blank_in_layer(premise: &Premise) -> bool {
+    match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query
+            .predicate
+            .with()
+            .iter()
+            .any(|(name, field)| blank_layered(query, name, field)),
+        _ => false,
+    }
+}
+
 /// `premises` with each written once (see [`same_premise`]), at its first
 /// place. In a rule of [`DIGESTED`] premises or more, only premises of one
 /// [`digest`] are compared.
@@ -1325,8 +1393,8 @@ fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError> {
 /// leaves unbound. None when no premise has a slot to read otherwise,
 /// which most rules do not, and nothing is built.
 ///
-/// A field reading in `?at`, where `at` is a field of the premise (or a
-/// collection field's key), reads in a slot the premise leaves unbound,
+/// A field reading in `?at`, where `at` is a field of the premise, a
+/// collection field's key or `this`, reads in a slot the premise leaves unbound,
 /// whatever it binds `at` to: what the premise binds under `at` is the
 /// field's value, and a rule runs the slot as one nothing binds, so the
 /// field read in it reads in any layer, as the release before ran it
@@ -1345,12 +1413,15 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
             _ => None,
         }
     }
+    /// Whether `name` is a parameter of the premise's concept: its
+    /// entity `this`, a field or a collection field's key.
     fn parameter(query: &ConceptQuery, name: &str) -> bool {
-        query.predicate.with().iter().any(|(field, descriptor)| {
-            field == name
-                || (matches!(descriptor.the(), The::Collection { .. })
-                    && The::is_key_operand(name, field))
-        })
+        name == "this"
+            || query.predicate.with().iter().any(|(field, descriptor)| {
+                field == name
+                    || (matches!(descriptor.the(), The::Collection { .. })
+                        && The::is_key_operand(name, field))
+            })
     }
     /// What the premise binds `name` to, unless nothing or a blank.
     fn bound(query: &ConceptQuery, name: &str) -> Option<Pattern> {
@@ -1370,6 +1441,10 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
             };
             if parameter(query, slot)
                 || (query.terms.contains(slot) && bound(query, slot).is_none())
+                || bound(query, slot)
+                    .as_ref()
+                    .and_then(constant_layer)
+                    .is_some()
             {
                 return true;
             }
@@ -1419,6 +1494,12 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
                 terms.remove(slot);
                 bound(query, slot)
             };
+            // A slot bound to a layer's entity reads in that layer, as
+            // the field naming the layer itself does.
+            if let Some(constant) = layer.as_ref().and_then(constant_layer) {
+                fields.push((name.to_string(), field.in_layer(constant)));
+                continue;
+            }
             let renamed = match layer {
                 Some(pattern) => match layers.iter().find(|(known, _)| *known == pattern) {
                     Some((_, renamed)) => renamed.clone(),
@@ -1452,6 +1533,18 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
         });
     }
     Ok(Some(unjoined))
+}
+
+/// The layer a slot bound to `pattern` reads in, when the pattern is a
+/// layer's entity: the term a field naming that layer itself holds.
+fn constant_layer(pattern: &Pattern) -> Option<Term<Entity>> {
+    match pattern {
+        Pattern::Term(term) => match term.as_constant() {
+            Some(value @ Value::Entity(_)) => Some(Term::Constant(value.clone())),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// [`rekey`] over the concept `premise` applies, if it applies one.
@@ -1918,6 +2011,51 @@ mod tests {
                 "knows": { "?": {} }
             }
         })
+    }
+
+    /// A rule concluding `friend` of who `this` knows, from a premise
+    /// reading `knows` and `seen` as `with` and `bound` spell them.
+    fn knows_and_seen(with: Value, bound: Value) -> DeductiveRule {
+        let mut fields = json!({
+            "knows": { "the": "social/knows", "as": "entity:" }
+        });
+        let mut terms = json!({
+            "this": { "?": { "name": "this" } },
+            "knows": { "?": { "name": "friend" } }
+        });
+        for (name, field) in with.as_object().expect("fields") {
+            fields[name] = field.clone();
+        }
+        for (name, term) in bound.as_object().expect("terms") {
+            terms[name] = term.clone();
+        }
+        rule(vec![
+            json!({ "assert": { "with": fields }, "where": terms }),
+        ])
+    }
+
+    /// One rule, one identity and one body: a field read in a named layer,
+    /// or in a slot the premise binds to that layer, is read in that
+    /// layer; and a layered field bound to a blank reads what it reads
+    /// left unbound.
+    #[dialog_common::test]
+    fn it_stores_one_body_for_a_layer_named_in_a_field_or_in_its_slot() {
+        let seen = |layer: Value| json!({ "seen": { "the": "social/seen", "as": "entity:", "in": layer } });
+        let named = knows_and_seen(seen(json!("session:")), json!({}));
+        let slot = knows_and_seen(
+            seen(json!({ "?": { "name": "c" } })),
+            json!({ "c": "session:" }),
+        );
+        assert_eq!(named.this(), slot.this(), "one identity");
+        assert_eq!(named.encode(), slot.encode(), "one body");
+
+        let blank = knows_and_seen(
+            seen(json!({ "?": { "name": "s" } })),
+            json!({ "seen": { "?": {} } }),
+        );
+        let unbound = knows_and_seen(seen(json!({ "?": { "name": "s" } })), json!({}));
+        assert_eq!(blank.this(), unbound.this(), "one identity");
+        assert_eq!(blank.encode(), unbound.encode(), "one body");
     }
 
     /// A body variable used once matches what a blank matches, and binds
