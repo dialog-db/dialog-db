@@ -1156,18 +1156,25 @@ fn route_shares(
         } else if through_stack && is_session(&layer) {
             routed.push((layer, share));
         } else {
-            let attribute = share
-                .iter()
-                .next()
-                .map(|(_, the, _)| the.to_string())
-                .unwrap_or_default();
-            return Err(CommitError::UnboundLayer {
-                attribute,
-                layer: layer.to_string(),
-            });
+            return Err(unbound(&layer, &share));
         }
     }
     Ok((routed, primary))
+}
+
+/// The refusal of `share`, a write named for `layer`, which the writes
+/// cannot land in: [`CommitError::UnboundLayer`], naming the first
+/// attribute it writes.
+fn unbound(layer: &Entity, share: &Changes) -> CommitError {
+    let attribute = share
+        .iter()
+        .next()
+        .map(|(_, the, _)| the.to_string())
+        .unwrap_or_default();
+    CommitError::UnboundLayer {
+        attribute,
+        layer: layer.to_string(),
+    }
 }
 
 /// NaN is not a value: a commit that would write one is refused before
@@ -1272,23 +1279,24 @@ where
     // read as a row of the channel, landing in no layer. One into the
     // loopback, `channel:`, is bound for no layer, as a dispatched
     // command is. A channel is one by its name: the publish creates one
-    // the stack does not hold yet.
+    // the stack does not hold yet. A line alone has the loopback and no
+    // other channel: a write into one is refused, as one into a session
+    // layer it does not hold is.
     let loopback = channel_layer();
-    let shares: Vec<(Entity, Changes)> = shares
-        .into_iter()
-        .filter_map(|(layer, share)| {
-            if layer == loopback {
-                transients.merge(share);
-                None
-            } else if is_channel(&layer) {
-                transients.merge(share.into_layer(layer));
-                None
-            } else {
-                Some((layer, share))
-            }
-        })
-        .collect();
     let through_stack = stack.is_some();
+    let mut routed = Vec::with_capacity(shares.len());
+    for (layer, share) in shares {
+        if layer == loopback {
+            transients.merge(share);
+        } else if is_channel(&layer) && through_stack {
+            transients.merge(share.into_layer(layer));
+        } else if is_channel(&layer) {
+            return Err(unbound(&layer, &share));
+        } else {
+            routed.push((layer, share));
+        }
+    }
+    let shares = routed;
     let (shares, primary) = route_shares(shares, &held, through_stack)?;
     changes.apply(primary);
     // The link's commands and its writes into channels, before the rows

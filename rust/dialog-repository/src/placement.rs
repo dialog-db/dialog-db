@@ -512,13 +512,74 @@ impl LayerType {
     }
 }
 
+/// What an earlier release declared a layer as, with a
+/// `dialog.layer/type` of `session:` or `channel:`. Those declarations
+/// declare nothing now: a session layer and a channel are what their
+/// name says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LegacyType {
+    /// Declared `session:`, a session layer.
+    Session,
+    /// Declared `channel:`, a channel.
+    Channel,
+}
+
+impl LegacyType {
+    /// The legacy type a `dialog.layer/type` value names, if it names one.
+    pub(crate) fn of(value: &Value) -> Option<Self> {
+        match value {
+            Value::Entity(kind) if *kind == *SESSION_LAYER => Some(LegacyType::Session),
+            Value::Entity(kind) if *kind == *CHANNEL_LAYER => Some(LegacyType::Channel),
+            _ => None,
+        }
+    }
+
+    /// The scheme a layer of this type is named under now.
+    fn scheme(self) -> Scheme {
+        match self {
+            LegacyType::Session => Scheme::Session,
+            LegacyType::Channel => Scheme::Channel,
+        }
+    }
+}
+
+/// A layer an earlier release declared a session layer or a channel
+/// under a name whose scheme does not say that type, such as `mail:box`
+/// declared `channel:`. Nothing opens it as what it was declared: its
+/// name alone says what it is now, a durable layer under `memory:`, a
+/// session layer under `session:`, a channel under `channel:`, and no
+/// layer under any other scheme. [`Stack::legacy_layers`](crate::Stack::legacy_layers)
+/// lists those a stack's schema declares, and
+/// [`Stack::dropped_layers`](crate::Stack::dropped_layers) those a
+/// restore dropped from a backup.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LegacyLayer {
+    /// The layer's name.
+    pub layer: Entity,
+    /// What the earlier release declared it as.
+    pub declared: LegacyType,
+}
+
+impl LegacyLayer {
+    /// The legacy layer a `dialog.layer/type` row of `layer` with `value`
+    /// declares, if it declares one whose name is outside its type's
+    /// scheme.
+    pub(crate) fn declared(layer: &Entity, value: &Value) -> Option<Self> {
+        let declared = LegacyType::of(value)?;
+        (Scheme::of(layer) != Some(declared.scheme())).then(|| LegacyLayer {
+            layer: layer.clone(),
+            declared,
+        })
+    }
+}
+
 /// Read a `dialog.layer/type` value as a layer type: `None` for the
 /// `session:` and `channel:` an earlier release declared those layers
 /// with, which declare nothing now, and any other value fails the open.
 fn scheme(layer: &Entity, value: &Value) -> Result<Option<LayerType>, CommitError> {
     match value {
         Value::Entity(kind) if *kind == *BRANCH_TYPE_ENTITY => Ok(Some(LayerType::Branch)),
-        Value::Entity(kind) if *kind == *SESSION_LAYER || *kind == *CHANNEL_LAYER => Ok(None),
+        _ if LegacyType::of(value).is_some() => Ok(None),
         _ => Err(CommitError::InvalidPlacement {
             attribute: format!("dialog.layer/type of {layer}"),
             value: format!("{value:?}"),
@@ -635,23 +696,32 @@ pub(crate) fn durable_name(layer: &Entity) -> Result<(), CommitError> {
 }
 
 /// The durable layers among `types`, the `dialog.layer/type` facts one
-/// place holds.
-fn declarations(types: impl IntoIterator<Item = Fact>) -> Result<Vec<Entity>, CommitError> {
+/// place holds, with each legacy layer among them added to `legacy`.
+fn declarations(
+    types: impl IntoIterator<Item = Fact>,
+    legacy: &mut Vec<LegacyLayer>,
+) -> Result<Vec<Entity>, CommitError> {
     let mut declared = Vec::new();
     for fact in types {
         if scheme(&fact.of, &fact.is)?.is_some() {
             declared.push(fact.of);
+        } else if let Some(layer) = LegacyLayer::declared(&fact.of, &fact.is)
+            && !legacy.contains(&layer)
+        {
+            legacy.push(layer);
         }
     }
     Ok(declared)
 }
 
 /// The durable layers declared for a stack: the primary's committed
-/// declarations, with the ones its session store holds laid over.
+/// declarations, with the ones its session store holds laid over, and
+/// the legacy layers either declares.
 #[derive(Debug, Default)]
 pub(crate) struct Layers {
     committed: Vec<Entity>,
     declared: Vec<Entity>,
+    legacy: Vec<LegacyLayer>,
 }
 
 impl Layers {
@@ -661,13 +731,22 @@ impl Layers {
         let mut layers = Layers::default();
         if primary.revision().is_some() {
             let types = committed(primary, Selector::new().the(layer_type_attr()), env).await?;
-            layers.committed = declarations(types)?;
+            layers.committed = declarations(types, &mut layers.legacy)?;
         }
         // A declaration held in the primary's session store is this
         // process's own: it never reaches the tree or a peer.
         let overlay = primary.overlay();
-        layers.declared = declarations(overlay.scan(&Selector::new().the(layer_type_attr())))?;
+        layers.declared = declarations(
+            overlay.scan(&Selector::new().the(layer_type_attr())),
+            &mut layers.legacy,
+        )?;
+        layers.legacy.sort_by_key(|legacy| legacy.layer.to_string());
         Ok(layers)
+    }
+
+    /// The legacy layers declared, sorted by name.
+    pub(crate) fn legacy(&self) -> &[LegacyLayer] {
+        &self.legacy
     }
 
     /// Every durable layer declared, by name, sorted.
@@ -825,15 +904,42 @@ mod tests {
         assert_eq!(facts[0].the, layer_type_attr());
         assert_eq!(facts[0].of, notes);
         assert_eq!(facts[0].is, Value::Entity("branch:".parse()?));
-        let legacy = Fact {
-            the: layer_type_attr(),
-            of: state,
-            is: Value::Entity("session:".parse()?),
-            cause: None,
+        let typed = |of: &str, is: &str| -> anyhow::Result<Fact> {
+            Ok(Fact {
+                the: layer_type_attr(),
+                of: of.parse()?,
+                is: Value::Entity(is.parse()?),
+                cause: None,
+            })
         };
+        // A session layer and a channel declared under their own scheme
+        // are what their name says; one declared under another name is a
+        // legacy layer, reported with what it was declared.
+        let legacy_facts = [
+            typed(state.as_str(), "session:")?,
+            typed("channel:x", "channel:")?,
+            typed("tab:1", "session:")?,
+            typed("mail:box", "channel:")?,
+            typed("control:", "channel:")?,
+            typed("channel:y", "session:")?,
+        ];
+        let mut legacy = Vec::new();
         assert_eq!(
-            declarations(facts.into_iter().chain([legacy]))?,
+            declarations(facts.into_iter().chain(legacy_facts), &mut legacy)?,
             vec![notes]
+        );
+        let reported: Vec<(String, LegacyType)> = legacy
+            .iter()
+            .map(|legacy| (legacy.layer.to_string(), legacy.declared))
+            .collect();
+        assert_eq!(
+            reported,
+            vec![
+                ("tab:1".to_string(), LegacyType::Session),
+                ("mail:box".to_string(), LegacyType::Channel),
+                ("control:".to_string(), LegacyType::Channel),
+                ("channel:y".to_string(), LegacyType::Session),
+            ]
         );
         Ok(())
     }

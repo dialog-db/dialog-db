@@ -6239,7 +6239,7 @@ async fn it_downloads_one_block_at_a_time_over_ucan(ucan: UcanS3Address) -> Resu
 /// flight; GET (pull) 20 requests at peak 1, in exact lockstep with their
 /// `/ucan` redeems. Both directions share the app, the browser, the link,
 /// the remote, the block `Flight` and the worker, so the push is the
-/// channel: whatever serialized the pull was in the pull's own read shape.
+/// control: whatever serialized the pull was in the pull's own read shape.
 /// (It was the merge's integrate, resolving one change at a time; see
 /// `it_joins_an_account_from_a_seeded_device`.)
 ///
@@ -6300,7 +6300,7 @@ async fn it_downloads_serially_while_pushing_concurrently(ucan: UcanS3Address) -
             .await?;
     }
 
-    // The push, measured. This is the channel: the same tree, the same
+    // The push, measured. This is the control: the same tree, the same
     // remote, the same authorization, going the other way.
     let push_env = Counting::new(operator.clone());
     assert!(source.push().perform(&push_env).await?.is_some());
@@ -7009,7 +7009,7 @@ async fn it_joins_an_account_from_a_seeded_device(ucan: UcanS3Address) -> Result
     println!("IMPORTED {imported:?}");
     let delegations = fill_account_branch(&account, 2, &operator).await?;
 
-    // The push is the channel: same tree, same remote, other direction.
+    // The push is the control: same tree, same remote, other direction.
     let push_env = Counting::new(operator.clone());
     let pushed = account.push().perform(&push_env).await?;
     let uploads = push_env.count("fork::Fork");

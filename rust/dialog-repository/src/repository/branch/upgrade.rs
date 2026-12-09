@@ -46,6 +46,16 @@
 //! writes. Such a rule is left as it is, inert, and reported in
 //! [`RulesUpgraded::unmapped`] with why.
 //!
+//! A rule naming a layer under no layer scheme, as an earlier release's
+//! rule naming its loopback, `control:`, or a layer it declared under
+//! another name, such as `mail:box`, is refused by any commit that
+//! installs it. The upgrade leaves such a rule as it is, rewriting
+//! neither its body nor its identity, and reports it in
+//! [`RulesUpgraded::unknown_layers`] with the layer it names; the rest
+//! of the upgrade goes on. It does not rename `control:` to `channel:`:
+//! the rule reads and writes nothing in that layer until its author
+//! writes it again naming a layer by its scheme.
+//!
 //! The upgrade is idempotent and convergent: a second run finds
 //! nothing, and two replicas that upgrade concurrently write the same
 //! facts, since every identity is a function of what it identifies.
@@ -57,6 +67,7 @@
 //!
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
+use crate::rules::error::{Hydrated, unknown_layer};
 use crate::rules::transient_attr;
 use crate::{Branch, CommitError, RemoteSite, Revision, Transient};
 use dialog_capability::{Fork, Provider};
@@ -99,6 +110,16 @@ pub struct RulesUpgraded {
     /// inert, with what keeps it from being rewritten. A ranked read is
     /// now a rule folding with that aggregator, for the author to write.
     pub unmapped: Vec<(Entity, Vec<Unmapped>)>,
+    /// Rule entities whose body names, in a head or a premise, a layer
+    /// under no layer scheme (`memory:`, `session:`, `channel:`), with
+    /// the first such layer: a rule an earlier release stored naming its
+    /// loopback, `control:`, or a layer it declared under another name,
+    /// such as `mail:box`. A commit refuses such a rule
+    /// ([`CommitError::UnknownLayer`]), so the upgrade does not install
+    /// it again: it is left as it is, and reads and writes nothing in
+    /// that layer, until its author writes it naming a layer by its
+    /// scheme. The upgrade does not rename the layer.
+    pub unknown_layers: Vec<(Entity, Entity)>,
     /// Each transient marker moved: the concept identity the earlier
     /// release keyed it by, and the concept's identity now.
     pub remarked: Vec<(Entity, Entity)>,
@@ -187,6 +208,14 @@ impl Decoded {
         }
     }
 
+    /// The rule, as a commit judges it.
+    fn hydrated(&self) -> Hydrated {
+        match self {
+            Decoded::Deductive(rule) => Hydrated::Deductive(rule.clone()),
+            Decoded::Inductive(rule) => Hydrated::Inductive(rule.clone()),
+        }
+    }
+
     fn conclusion(&self) -> &ConceptDescriptor {
         match self {
             Decoded::Deductive(rule) => rule.conclusion(),
@@ -257,6 +286,19 @@ impl UpgradeRules<'_> {
                     continue;
                 }
             };
+            // A rule naming a layer under no layer scheme is refused by
+            // the commit that would install it again, and with it the
+            // whole upgrade: it is left as it is, and reported.
+            if let Some(layer) = unknown_layer(&rule.hydrated()) {
+                if !upgraded
+                    .unknown_layers
+                    .iter()
+                    .any(|(of, _)| *of == stored.of)
+                {
+                    upgraded.unknown_layers.push((stored.of.clone(), layer));
+                }
+                continue;
+            }
             let identity = rule.identity();
             if !conclusions
                 .iter()

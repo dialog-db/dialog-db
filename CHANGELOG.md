@@ -28,9 +28,18 @@ name can never dangle. A durable layer, `memory:<name>`, is declared and
 pointed at in the primary as before. A name under any other scheme is no
 layer: a rule naming one is refused when it is installed, and named at
 run time it reads nothing and takes no write. A write that names no
-layer lands in the primary, since there is no selection any more, and
-the rules a stack runs come from the primary, its durable layers and its
-session layers, never from a channel.
+layer lands in the primary, since there is no selection any more. A
+channel never contributes a rule.
+
+Where a stack reads its rules from:
+
+- Deductive rules: the primary's tree, the durable layers' trees, the
+  primary's overlay, `session:` and every `session:<name>`, the
+  per-query overlay, and what a transaction stages into any layer but a
+  channel.
+- Inductive rules: the primary alone, its committed triggers and the
+  commit's own writes into the primary, as before. An inductive rule
+  written into a session layer is held there and never fires.
 
 What this changes for you:
 
@@ -65,14 +74,42 @@ What this changes for you:
   into it, a `.at(..)` or a rule head whose layer a command binds, is
   dropped. Before, such a write was refused with
   `CommitError::UnboundLayer`, and so was a write into a `session:<name>`
-  no schema declared, which now makes the layer. A `memory:<name>` the
-  schema does not declare is still refused with `UnboundLayer`, as is a
-  write naming a session layer through a branch rather than a stack.
+  no schema declared, which now makes the layer when it goes through a
+  stack.
+- Still refused with `UnboundLayer`, and nothing of the commit written:
+  a `memory:<name>` the schema does not declare, and, through a branch
+  with no stack, a write into `session:<name>` or `channel:<name>`. A
+  branch alone holds `session:`, its overlay, and the loopback
+  `channel:`, and no other session layer or channel.
+- A rule body written into a session layer or a channel is now judged as
+  one written into the primary is: a body that is no rule is refused
+  with `CommitError::InvalidRule`, and one naming a layer under no scheme
+  with `CommitError::UnknownLayer`. Before, a body written into a layer
+  was not judged at all, and an invalid one was stored.
 - A rule body written into a channel is not loaded: it derives nothing
-  for the stack's queries and fires nothing.
-- `Stack::backup` takes every session layer the stack made, and
-  `OpenStack::restore` makes each again by name. A backed-up layer whose
-  name is no session layer is dropped with its rows.
+  for the stack's queries or a transaction's own query, and fires
+  nothing.
+- A session layer or channel once created is held for the stack's life.
+  There is no way to drop one yet, so every name a stack ever writes, a
+  mistyped one included, stays in `Stack::layers()`. A channel is also
+  created by `Stack::channel`, `Stack::arrivals` and
+  `Stack::arrivals_rows`.
+- `Stack::backup` takes every session layer the stack made but those
+  holding nothing (no fact and no tombstone), which it leaves out with
+  their revision rows in `session:`, and `OpenStack::restore` makes each
+  backed-up layer again by name.
+- New `Stack::legacy_layers()` lists each layer an earlier release's
+  schema declares a session layer or a channel under a name whose scheme
+  does not say that type (`mail:box` declared `channel:`), as a
+  `LegacyLayer { layer, declared: LegacyType }`. Opening does not fail
+  on them and builds nothing for them.
+- New `Stack::dropped_layers()` lists what a restore dropped from its
+  backup, the same way: a backed-up session layer not named
+  `session:<name>`, and a channel `session:` declares under a name other
+  than `channel:<name>`, the earlier loopback `control:` among them.
+- New `RulesUpgraded::unknown_layers`: `Branch::upgrade_rules` leaves a
+  rule naming a layer under no scheme as it is, and lists it with the
+  layer it names, rather than failing the whole upgrade.
 
 Why: a declaration for a layer that lives in memory added a place for
 the name to go missing and nothing else: the name already said what the
@@ -83,22 +120,46 @@ the layer itself.
 #### Compatibility and migration
 
 - A replica that declared session layers or channels holds
-  `dialog.layer/type` facts of `session:` or `channel:` in its primary.
-  They are left as they are and read as no declaration: nothing is
-  rewritten, and the layers they named are made by name on the first
-  write. A `dialog.layer/type branch:` declaration of `memory:<name>`,
-  and the pointer facts of a durable layer, are read as before.
-- A stored rule naming `in: "control:"` is now refused when it is next
-  committed, with `CommitError::UnknownLayer`; one already stored stays
-  stored, reads nothing from `control:` and writes nothing into it. Write
-  it again naming `channel:`. The 0.7 migration rewrites rules and
-  concepts, so this release does not.
+  `dialog.layer/type` facts of `session:` or `channel:` in its primary,
+  committed or in its overlay. Nothing is rewritten, and opening a stack
+  does not fail on them. One whose name says the type it declares
+  (`session:tab` declared `session:`, `channel:mail` declared
+  `channel:`) declares nothing now: the layer is made by name on its
+  first write. One whose name does not (`mail:box` declared `channel:`,
+  `tab:1` declared `session:`) names no layer now: nothing is made for
+  it, a write naming it lands nowhere, and a rule naming it is refused
+  when installed. The stack reports each of these in
+  `Stack::legacy_layers()`, with the type it was declared. To keep such
+  a layer, write to it under a name of its scheme. A `dialog.layer/type
+  branch:` declaration of `memory:<name>`, and the pointer facts of a
+  durable layer, are read as before.
+- A stored rule naming `control:`, or a layer an earlier release
+  declared under another name, stays stored. It reads nothing from that
+  layer and writes nothing into it until its author writes it again
+  naming a layer by its scheme (`channel:` for the loopback). Nothing
+  rewrites it: committing it again is refused with
+  `CommitError::UnknownLayer`, and `Branch::upgrade_rules` leaves it as
+  it is and lists it in `RulesUpgraded::unknown_layers`, without
+  renaming `control:` to `channel:`, and upgrades every other rule.
 - The selection, `dialog.session/layer`, and the stack's type rows lived
   in `session:`, which is in memory and never stored or synced. A backup
-  taken by an older release restores: those rows are replayed as rows
-  with no meaning, and a backed-up layer of `control:` is dropped.
+  taken by an older release restores and the open does not fail. The
+  selection rows are replayed as rows with no meaning. What the backup
+  held under a name whose scheme does not say its type is dropped and
+  reported in `Stack::dropped_layers()`: a backed-up session layer not
+  named `session:<name>` with its rows, and the type and revision rows in
+  `session:` of a channel not named `channel:<name>` (`mail:box`, and the
+  older loopback `control:`). Any other row of their entities in
+  `session:` is replayed.
 - An older release reads what this one writes: nothing stored or synced
-  changes shape.
+  changes shape. But a rule this release accepts can fail there. On an
+  older release a session layer or channel is a layer only once
+  declared, and `channel:` is no loopback. So a synced rule whose head
+  writes into an undeclared `session:<name>`, into `channel:`, or into an
+  undeclared `channel:<name>` makes that replica's dispatch fail with
+  `CommitError::UnboundLayer` when the rule fires. A rule shared with
+  replicas still on an older release should write only into layers they
+  declare.
 
 ### A commit's writes on one force-split run of the tree re-shape it once
 

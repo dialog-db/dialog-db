@@ -14,7 +14,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{Changes, Entity, Fact, Selector, Statement as _};
+use dialog_corpus::{
+    Cardinality, Changes, Entity, Fact, Relation, Selector, Statement as _, Update as _, Value,
+};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
@@ -29,9 +31,9 @@ use futures_util::TryStreamExt as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::test_repo;
+use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
-use crate::{Branch, CommitError, Ephemeral, QueryLayer, Stack, session_layer};
+use crate::{Branch, CommitError, Ephemeral, LegacyType, QueryLayer, Stack, session_layer};
 
 /// `ui/selected` of every entity, read from `layer`.
 fn flags_in(layer: Term<Entity>) -> AttributeQuery {
@@ -673,6 +675,630 @@ async fn layerless_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// `the` of `of`, `is`, as `changes` hold it, under cardinality many.
+fn associate(changes: &mut Changes, the: Relation, of: &Entity, is: Value) {
+    changes.associate(the, of.clone(), is, Cardinality::Many);
+}
+
+/// What an earlier release's schema declares, read by a stack opened on
+/// it: a session layer and a channel declared under names whose scheme
+/// does not say that type are listed with what they were declared as,
+/// and the stack opens, building nothing for them. A session layer and
+/// a channel declared under their own scheme are what their name says,
+/// and are not listed. A stack on a schema declaring none lists none.
+async fn legacy_declarations_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    assert!(
+        branch
+            .stack()
+            .perform(operator)
+            .await?
+            .legacy_layers()
+            .is_empty(),
+        "a schema declaring none lists none"
+    );
+    let typed = |kind: &str| -> Result<Value> { Ok(Value::Entity(kind.parse()?)) };
+    let mut declared = Changes::new();
+    for (layer, kind) in [
+        ("mail:box", "channel:"),
+        ("tab:1", "session:"),
+        ("session:tab", "session:"),
+        ("channel:mail", "channel:"),
+    ] {
+        associate(
+            &mut declared,
+            crate::layer_type_attr(),
+            &layer.parse()?,
+            typed(kind)?,
+        );
+    }
+    // Committed by a replica on the earlier release, and synced here.
+    arrive(&branch, operator, declared).await?;
+    branch.refresh(operator).await?;
+    // And one held in the primary's overlay, this process's own.
+    let mut overlaid = Changes::new();
+    associate(
+        &mut overlaid,
+        crate::layer_type_attr(),
+        &"inbox:".parse()?,
+        typed("channel:")?,
+    );
+    branch.overlay().apply(overlaid)?;
+
+    let stack = branch.stack().perform(operator).await?;
+    let legacy: Vec<(String, LegacyType)> = stack
+        .legacy_layers()
+        .iter()
+        .map(|legacy| (legacy.layer.to_string(), legacy.declared))
+        .collect();
+    assert_eq!(
+        legacy,
+        vec![
+            ("inbox:".to_string(), LegacyType::Channel),
+            ("mail:box".to_string(), LegacyType::Channel),
+            ("tab:1".to_string(), LegacyType::Session),
+        ]
+    );
+    for name in ["mail:box", "tab:1", "inbox:", "session:tab", "channel:mail"] {
+        assert!(
+            stack.layer(&name.parse()?).is_none(),
+            "{name}: nothing is built for a declaration"
+        );
+    }
+    Ok(())
+}
+
+/// An inductive rule is read from the primary alone: one written into a
+/// session layer is held there and never fires, while the same rule
+/// written into the primary fires on the same dispatch. A deductive
+/// rule in a session layer does run (see [`channel_rules_scenario`]).
+async fn inductive_in_session_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let (tab, out): (Entity, Entity) = ("session:tab".parse()?, "session:out".parse()?);
+    let seen_into = |the: &str| -> Result<InductiveRule> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "assert!": {
+                "with": { "seen": { "the": the, "as": "Entity", "in": "session:out" } }
+            },
+            "when": [{
+                "assert": { "with": { "target": { "the": "cmd.ping/target", "as": "Entity" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "target": { "?": { "name": "seen" } }
+                }
+            }]
+        }))?)
+    };
+    let in_session = seen_into("log/in-session")?;
+    let identity = in_session.this();
+    stack
+        .transaction()
+        .assert(in_session.at(tab.clone()))
+        .assert(seen_into("log/in-primary")?)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    let tab_memory = stack
+        .layer(&tab)
+        .and_then(|layer| layer.ephemeral().cloned())
+        .expect("the rule's write made the session layer");
+    assert!(
+        !tab_memory
+            .scan(&Selector::new().of(identity).the(source_attr()))
+            .is_empty(),
+        "the session layer holds the rule's body"
+    );
+
+    let target: Entity = "doc:t".parse()?;
+    stack
+        .assert(
+            the!("cmd.ping/target")
+                .of("cmd:1".parse::<Entity>()?)
+                .is(target.clone()),
+        )
+        .perform(operator)
+        .await?;
+    let out = stack
+        .layer(&out)
+        .and_then(|layer| layer.ephemeral().cloned())
+        .expect("the rule in the primary wrote into session:out");
+    let fired = |the: &str| -> Result<Vec<Value>> {
+        Ok(out
+            .scan(&Selector::new().the(the.parse::<dialog_corpus::Relation>()?))
+            .into_iter()
+            .map(|fact| fact.is)
+            .collect())
+    };
+    assert_eq!(
+        fired("log/in-primary")?,
+        vec![Value::Entity(target)],
+        "the rule in the primary fired"
+    );
+    assert!(
+        fired("log/in-session")?.is_empty(),
+        "the rule in the session layer did not"
+    );
+    Ok(())
+}
+
+/// The labels concept, as a query.
+fn label_query() -> ConceptQuery {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("label".into(), Term::var("label"));
+    ConceptQuery {
+        predicate: labelled(),
+        terms,
+    }
+}
+
+/// A stack transaction's own query, before it commits, reads its staged
+/// writes, and a deductive rule staged into a channel is not among the
+/// rules it runs: the title staged beside it is labelled by nothing.
+/// The same rule staged into a session layer is run.
+async fn staged_channel_rule_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let doc: Entity = "doc:1".parse()?;
+    let title = || the!("doc/title").of(doc.clone()).is("T".to_string());
+    let read = |rows: Vec<ConceptConclusion>| -> Vec<String> {
+        let mut labels: Vec<String> = rows
+            .iter()
+            .filter_map(|row| {
+                let label = row.source().value_of("label")?;
+                Some(format!("{} {label:?}", row.entity()))
+            })
+            .collect();
+        labels.sort();
+        labels
+    };
+
+    let mailed = stack
+        .transaction()
+        .assert(label_rule()?.at("channel:mail".parse::<Entity>()?))
+        .assert(title());
+    let rows = mailed
+        .query()
+        .select(label_query())
+        .perform(operator)
+        .try_vec()
+        .await?;
+    assert!(read(rows).is_empty(), "no rule staged into a channel runs");
+
+    let sessioned = stack
+        .transaction()
+        .assert(label_rule()?.at("session:tab".parse::<Entity>()?))
+        .assert(title());
+    let rows = sessioned
+        .query()
+        .select(label_query())
+        .perform(operator)
+        .try_vec()
+        .await?;
+    assert_eq!(
+        read(rows),
+        vec![format!("{doc} String(\"T\")")],
+        "one staged into a session layer runs"
+    );
+    Ok(())
+}
+
+/// A rule body written into a session layer or a channel is judged as
+/// one written into the primary is: bytes that are no rule are refused
+/// with [`CommitError::InvalidRule`], and nothing is written: no layer
+/// is created, `session:` takes no instant, the primary does not move.
+async fn invalid_body_in_layers_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let junk: Entity = "rule:junk".parse()?;
+    for name in ["session:tab", "channel:mail", "session:"] {
+        let layer: Entity = name.parse()?;
+        let mut changes = Changes::new();
+        changes.associate_in(
+            layer.clone(),
+            source_attr(),
+            junk.clone(),
+            Value::Bytes(vec![1, 2, 3]),
+            Cardinality::One,
+        );
+        let (head, layers, own) = (branch.revision(), stack.layers(), own(&stack));
+        let (rows, sequence) = (own.export(), own.revision().sequence);
+        let refused = stack.invocation().assert(changes).perform(operator).await;
+        assert!(
+            matches!(&refused, Err(CommitError::InvalidRule { rule, .. }) if *rule == junk),
+            "{name}: {:?}",
+            refused.err()
+        );
+        branch.refresh(operator).await?;
+        assert_eq!(branch.revision(), head, "{name}: the primary did not move");
+        assert_eq!(stack.layers(), layers, "{name}: no layer created");
+        assert_eq!(own.export(), rows, "{name}: session: holds nothing new");
+        assert_eq!(
+            own.revision().sequence,
+            sequence,
+            "{name}: nor took an instant"
+        );
+    }
+    Ok(())
+}
+
+/// A branch with no stack holds the loopback and `session:`, its
+/// overlay, and no other session layer or channel: a write into
+/// `channel:<name>` or `session:<name>` through it is refused with
+/// [`CommitError::UnboundLayer`], and nothing is written. One into the
+/// loopback is not refused.
+async fn no_stack_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let doc: Entity = "doc:1".parse()?;
+    for name in ["channel:x", "session:x"] {
+        let head = branch.revision();
+        let refused = branch
+            .transaction()
+            .assert(the!("doc/title").of(doc.clone()).is("T".to_string()))
+            .assert(flag(&doc).at(name.parse::<Entity>()?))
+            .commit()
+            .publish()
+            .perform(operator)
+            .await;
+        assert!(
+            matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == name),
+            "{name}: {:?}",
+            refused.err()
+        );
+        branch.refresh(operator).await?;
+        assert_eq!(branch.revision(), head, "{name}: the primary did not move");
+        assert!(branch.overlay().is_empty(), "{name}: nor its overlay");
+        assert!(
+            committed(&branch, operator, "doc/title", &doc)
+                .await?
+                .is_empty(),
+            "{name}: the write beside it is not committed"
+        );
+    }
+    let looped = branch
+        .transaction()
+        .assert(the!("doc/title").of(doc.clone()).is("T".to_string()))
+        .assert(flag(&doc).at(crate::channel_layer()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(
+        !matches!(looped, Err(CommitError::UnboundLayer { .. })),
+        "the loopback: {:?}",
+        looped.err()
+    );
+    Ok(())
+}
+
+/// A subscription over every layer, and one bound to a session layer
+/// nothing wrote yet, take the write that creates the layer once, and
+/// so a later dispatch creating a second layer beside a write into the
+/// first. Subscribing and polling create no layer, and creating one is
+/// maintained, never recomputed.
+async fn first_write_subscription_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let (fresh, other): (Entity, Entity) = ("session:fresh".parse()?, "session:other".parse()?);
+    let mut every = stack.subscription(flags_in(Term::var("where")));
+    let mut bound = stack.subscription(flags_in(Term::from(fresh.clone())));
+    every.poll(operator).await?;
+    bound.poll(operator).await?;
+    assert!(every.results().is_empty() && bound.results().is_empty());
+    assert!(stack.layer(&fresh).is_none(), "subscribing made no layer");
+    let recomputes = (every.recomputes(), bound.recomputes());
+
+    let docs: Vec<Entity> = ["doc:1", "doc:2", "doc:3"]
+        .iter()
+        .map(|doc| doc.parse())
+        .collect::<Result<_, _>>()?;
+    stack
+        .assert(flag(&docs[0]).at(fresh.clone()))
+        .perform(operator)
+        .await?;
+    every.poll(operator).await?;
+    bound.poll(operator).await?;
+    assert_eq!(every.results().len(), 1, "every: {:?}", every.results());
+    assert_eq!(bound.results().len(), 1, "bound: {:?}", bound.results());
+
+    stack
+        .assert(flag(&docs[1]).at(other.clone()))
+        .assert(flag(&docs[2]).at(fresh.clone()))
+        .perform(operator)
+        .await?;
+    every.poll(operator).await?;
+    bound.poll(operator).await?;
+    assert_eq!(every.results().len(), 3, "every: {:?}", every.results());
+    assert_eq!(bound.results().len(), 2, "bound: {:?}", bound.results());
+    assert!(every.poll(operator).await?.is_none(), "nothing more moved");
+    assert_eq!(
+        (every.recomputes(), bound.recomputes()),
+        recomputes,
+        "a created layer is maintained"
+    );
+    Ok(())
+}
+
+/// A subscription derived by a deductive rule in the primary takes a
+/// title first written into a session layer the write creates.
+async fn rule_derived_subscription_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    branch
+        .transaction()
+        .assert(label_rule()?)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let mut subscription = stack.subscription(label_query());
+    subscription.poll(operator).await?;
+    assert!(subscription.results().is_empty());
+    let doc: Entity = "doc:1".parse()?;
+    stack
+        .assert(
+            the!("doc/title")
+                .of(doc.clone())
+                .is("Fresh".to_string())
+                .at("session:fresh".parse::<Entity>()?),
+        )
+        .perform(operator)
+        .await?;
+    subscription.poll(operator).await?;
+    let labels: Vec<String> = subscription
+        .results()
+        .iter()
+        .filter_map(|row| {
+            let label = row.source().value_of("label")?;
+            Some(format!("{} {label:?}", row.entity()))
+        })
+        .collect();
+    assert_eq!(labels, vec![format!("{doc} String(\"Fresh\")")]);
+    Ok(())
+}
+
+/// Two dispatches at once, through clones of one stack, each writing a
+/// session layer nothing wrote before, create it once, and both writes
+/// land in it.
+async fn concurrent_creation_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let race: Entity = "session:race".parse()?;
+    let (a, b): (Entity, Entity) = ("doc:a".parse()?, "doc:b".parse()?);
+    let (one, two) = (stack.clone(), stack.clone());
+    let (first, second) = futures_util::join!(
+        one.assert(flag(&a).at(race.clone())).perform(operator),
+        two.assert(flag(&b).at(race.clone())).perform(operator),
+    );
+    first?;
+    second?;
+    assert_eq!(
+        stack
+            .layers()
+            .iter()
+            .filter(|layer| **layer == race)
+            .count(),
+        1,
+        "{:?}",
+        stack.layers()
+    );
+    let memory = stack
+        .layer(&race)
+        .and_then(|layer| layer.ephemeral().cloned())
+        .expect("created");
+    assert_eq!(
+        memory
+            .scan(&Selector::new().the("ui/selected".parse()?))
+            .len(),
+        2
+    );
+    Ok(())
+}
+
+/// A commit refused for one of its writes writes none of them: a write
+/// into the primary, one creating a session layer and one into a channel
+/// beside a rule naming a layer of no scheme, or beside a write into a
+/// durable layer the primary does not declare. No layer is created,
+/// `session:` takes no instant, and the primary does not move.
+async fn refused_commit_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let unknown: InductiveRule = serde_json::from_value(serde_json::json!({
+        "assert!": {
+            "with": { "seen": { "the": "log/seen", "as": "Entity", "in": "mail:box" } }
+        },
+        "when": [{
+            "assert": { "with": { "target": { "the": "cmd.ping/target", "as": "Entity" } } },
+            "where": { "this": { "?": { "name": "this" } }, "target": { "?": { "name": "seen" } } }
+        }]
+    }))?;
+    let (fresh, other, mail): (Entity, Entity, Entity) = (
+        "session:fresh".parse()?,
+        "session:other".parse()?,
+        "channel:mail".parse()?,
+    );
+    let doc: Entity = "doc:1".parse()?;
+    let mut arrived = stack.arrivals_rows(&mail).expect("a channel");
+    let own = own(&stack);
+    let unchanged = |stack: &Stack, label: &str, head, layers: &[Entity], rows, sequence| {
+        assert_eq!(branch.revision(), head, "{label}: the primary did not move");
+        assert_eq!(stack.layers(), layers, "{label}: no layer created");
+        assert!(stack.layer(&fresh).is_none(), "{label}");
+        assert_eq!(own.export(), rows, "{label}: session: holds nothing new");
+        assert_eq!(own.revision().sequence, sequence, "{label}: no instant");
+    };
+
+    let (head, layers) = (branch.revision(), stack.layers());
+    let (rows, sequence) = (own.export(), own.revision().sequence);
+    let refused = stack
+        .transaction()
+        .assert(the!("doc/title").of(doc.clone()).is("T".to_string()))
+        .assert(flag(&doc).at(fresh.clone()))
+        .assert(flag(&doc).at(mail.clone()))
+        .assert(unknown.at(other.clone()))
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(
+        matches!(refused, Err(CommitError::UnknownLayer { .. })),
+        "{:?}",
+        refused.err()
+    );
+    branch.refresh(operator).await?;
+    unchanged(&stack, "unknown layer", head, &layers, rows, sequence);
+
+    let (head, layers) = (branch.revision(), stack.layers());
+    let (rows, sequence) = (own.export(), own.revision().sequence);
+    let refused = stack
+        .assert(the!("doc/title").of(doc.clone()).is("T".to_string()))
+        .assert(flag(&doc).at(fresh.clone()))
+        .assert(flag(&doc).at(mail.clone()))
+        .assert(flag(&doc).at("memory:notes".parse::<Entity>()?))
+        .perform(operator)
+        .await;
+    assert!(
+        matches!(&refused, Err(CommitError::UnboundLayer { layer, .. }) if layer == "memory:notes"),
+        "{:?}",
+        refused.err()
+    );
+    branch.refresh(operator).await?;
+    unchanged(&stack, "undeclared durable", head, &layers, rows, sequence);
+    assert!(
+        committed(&branch, operator, "doc/title", &doc)
+            .await?
+            .is_empty()
+    );
+    assert!(arrived.rows().is_empty(), "the channel took nothing");
+    Ok(())
+}
+
+/// A rule an earlier release stored in an earlier format, naming that
+/// release's loopback, `control:`, or a layer it declared `mail:box`, is
+/// left as it is by [`Branch::upgrade_rules`](crate::Branch::upgrade_rules)
+/// and reported with the layer it names, and the rest of the upgrade
+/// goes on: a rule beside them in the same earlier format is rewritten
+/// and committed. A second run reports them again and commits nothing.
+async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let branch = repo.branch("main").open().perform(operator).await?;
+    let ping = |head: serde_json::Value, premise: serde_json::Value| -> Result<InductiveRule> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "seen": head } },
+            "when": [{
+                "assert": { "with": { "target": premise } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "target": { "?": { "name": "seen" } }
+                }
+            }]
+        }))?)
+    };
+    let target = serde_json::json!({ "the": "cmd.ping/target", "as": "Entity" });
+    let control = ping(
+        serde_json::json!({ "the": "log/seen", "as": "Entity", "in": "control:" }),
+        target.clone(),
+    )?;
+    let mail = ping(
+        serde_json::json!({ "the": "log/mailed", "as": "Entity" }),
+        serde_json::json!({ "the": "cmd.ping/target", "as": "Entity", "in": "mail:box" }),
+    )?;
+    let plain = ping(
+        serde_json::json!({ "the": "log/plain", "as": "Entity" }),
+        target,
+    )?;
+    // The body each rule's current encoding holds, stamped with format
+    // 3, which wrote the same spelling: what the earlier release stored.
+    let earlier = |bytes: Vec<u8>| -> Result<Vec<u8>> {
+        let mut body: serde_json::Value = serde_ipld_dagcbor::from_slice(&bytes)?;
+        body["format"] = serde_json::json!(3);
+        Ok(serde_ipld_dagcbor::to_vec(&body)?)
+    };
+    let mut stored = Changes::new();
+    let mut bodies = Vec::new();
+    for rule in [&control, &mail, &plain] {
+        let body = earlier(rule.encode())?;
+        associate(
+            &mut stored,
+            source_attr(),
+            &rule.this(),
+            Value::Bytes(body.clone()),
+        );
+        bodies.push((rule.this(), body));
+    }
+    arrive(&branch, operator, stored).await?;
+    branch.refresh(operator).await?;
+
+    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    branch.refresh(operator).await?;
+    let mut reported = upgraded.unknown_layers.clone();
+    reported.sort();
+    let mut expected = vec![
+        (control.this(), "control:".parse::<Entity>()?),
+        (mail.this(), "mail:box".parse::<Entity>()?),
+    ];
+    expected.sort();
+    assert_eq!(reported, expected, "{upgraded:?}");
+    assert_eq!(upgraded.rewritten, vec![plain.this()], "{upgraded:?}");
+    assert!(upgraded.revision.is_some(), "the rest is committed");
+    for (rule, body) in &bodies[..2] {
+        let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", rule)
+            .await?
+            .into_iter()
+            .map(|fact| fact.is)
+            .collect();
+        assert_eq!(
+            held,
+            vec![Value::Bytes(body.clone())],
+            "{rule}: left as it was stored"
+        );
+    }
+
+    let again = branch.upgrade_rules().perform(operator).await?;
+    assert_eq!(again.unknown_layers.len(), 2, "still reported: {again:?}");
+    assert_eq!(again.revision, None, "and nothing committed");
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr) => {
@@ -712,6 +1338,76 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 layerless_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_lists_what_an_earlier_release_declared_under_another_name() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                legacy_declarations_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_fires_no_inductive_rule_written_into_a_session_layer() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                inductive_in_session_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_runs_no_rule_staged_into_a_channel() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                staged_channel_rule_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_refuses_an_invalid_rule_body_written_into_a_layer() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                invalid_body_in_layers_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_refuses_a_named_layer_on_a_branch_without_a_stack() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                no_stack_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_delivers_the_write_creating_a_layer_once() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                first_write_subscription_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_derives_from_a_write_creating_a_layer() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                rule_derived_subscription_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_creates_a_layer_written_at_once_through_two_clones_once() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                concurrent_creation_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_writes_nothing_of_a_refused_commit() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                refused_commit_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_upgrades_around_a_rule_naming_a_layer_of_no_scheme() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                upgrade_scenario(&session, &peer).await
             }
         }
     };

@@ -181,8 +181,8 @@ use dialog_search_tree::nodes;
 use parking_lot::RwLock;
 
 use crate::placement::{
-    Layers, Observed, Recorded, Scheme, channel_layer, durable_name, is_channel, memory_layer,
-    session_layer,
+    Layers, LegacyLayer, Observed, Recorded, Scheme, channel_layer, durable_name, is_channel,
+    memory_layer, session_layer,
 };
 use crate::repository::branch::session::Composite;
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -320,14 +320,19 @@ impl OpenStack {
         // A restored stack starts from the rows the backup holds, and
         // from where the backup saw the primary; a fresh one from
         // nothing, and from the primary's head.
-        let (observed, restored) = match &self.backup {
-            Some(backup) => (
-                Observed::new(backup.primary().cloned()),
-                Some(backup.replay(&registry)?),
-            ),
+        let (observed, restored, dropped) = match &self.backup {
+            Some(backup) => {
+                let replayed = backup.replay(&registry)?;
+                (
+                    Observed::new(backup.primary().cloned()),
+                    Some(replayed.stale),
+                    replayed.dropped,
+                )
+            }
             None => (
                 Observed::new(head.as_ref().map(crate::Revision::entity)),
                 None,
+                Vec::new(),
             ),
         };
         // The revision rows of every layer exist from the moment the
@@ -359,6 +364,8 @@ impl OpenStack {
                 registry,
                 observed,
                 durables,
+                legacy: resolved.legacy().to_vec(),
+                dropped,
                 providers: RwLock::new(Vec::new()),
                 subscriptions: Subscriptions::default(),
             }),
@@ -383,6 +390,12 @@ struct Inner {
     /// The durable layers the schema declares, `memory:<name>`, in the
     /// order the schema lists them, and where the primary points them.
     durables: Arc<Durables>,
+    /// The legacy layers the primary's schema declares, which the stack
+    /// opened nothing for (see [`Stack::legacy_layers`]).
+    legacy: Vec<LegacyLayer>,
+    /// The layers the restore dropped from its backup (see
+    /// [`Stack::dropped_layers`]).
+    dropped: Vec<LegacyLayer>,
     /// The providers [`Stack::provide`] registered, in the order it did.
     providers: RwLock<Vec<effect::Provider>>,
     /// The subscriptions [`Stack::subscribe`] registered, held while a
@@ -453,6 +466,27 @@ impl Stack {
     /// The branch this stack reads and writes as its primary.
     pub fn primary(&self) -> &Branch {
         &self.inner.primary
+    }
+
+    /// The layers an earlier release declared, in the primary's schema,
+    /// a session layer or a channel under a name whose scheme does not
+    /// say that type (`mail:box` declared `channel:`), sorted by name.
+    /// Opening does not fail on them, and opens nothing for them: each
+    /// is what its name says now, and a name of no layer scheme is no
+    /// layer, so a write naming it lands nowhere and a rule naming it is
+    /// refused at install. Empty for a schema with none.
+    pub fn legacy_layers(&self) -> &[LegacyLayer] {
+        &self.inner.legacy
+    }
+
+    /// The layers the [`restore`](OpenStack::restore) this stack opened
+    /// with dropped from its backup, with what the backup's stack held
+    /// them as: a backed-up session layer whose name is not
+    /// `session:<name>`, and a channel an earlier release declared under
+    /// a name other than `channel:<name>`, whose type and revision rows
+    /// in `session:` were not replayed. Empty for a stack opened afresh.
+    pub fn dropped_layers(&self) -> &[LegacyLayer] {
+        &self.inner.dropped
     }
 
     /// The layer named `name`, if the stack holds one, by its type:
@@ -3608,8 +3642,8 @@ mod tests {
     /// A channel named under any scheme but `channel:` is refused with
     /// `InvalidPlacement`, and nothing is written into `session:`. A
     /// `dialog.layer/type channel:` fact an earlier build stored in the
-    /// schema declares nothing: the stack opens and holds no channel by
-    /// it.
+    /// schema declares nothing: the stack opens, holds no channel by it,
+    /// and reports it in `legacy_layers`.
     #[dialog_common::test]
     async fn it_refuses_a_channel_named_for_another_type_of_layer() -> Result<()> {
         let (operator, peer) = test_session_with_peer().await;
@@ -3653,6 +3687,14 @@ mod tests {
             let opened = branch.stack().perform(&operator).await?;
             assert_eq!(opened.layers(), implied_and([]), "{name}: nothing held");
             assert!(opened.layer(&declared).is_none(), "{name}: no channel");
+            assert_eq!(
+                opened.legacy_layers(),
+                [crate::LegacyLayer {
+                    layer: declared.clone(),
+                    declared: crate::LegacyType::Channel,
+                }],
+                "{name}: reported"
+            );
         }
         Ok(())
     }

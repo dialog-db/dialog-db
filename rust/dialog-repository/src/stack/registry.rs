@@ -217,4 +217,47 @@ mod tests {
         assert_eq!(channels, vec![channel_layer(), mail]);
         Ok(())
     }
+
+    /// Threads creating the same session layers at once create one store
+    /// per name: every write any thread made into a name is in the one
+    /// store the registry holds for it, and it holds each name once.
+    /// Native only: the browser runs a test on one thread, and
+    /// `it_creates_each_layer_once_by_name` pins creation by name there.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn it_creates_one_store_per_name_across_threads() -> anyhow::Result<()> {
+        const THREADS: usize = 16;
+        const ROUNDS: usize = 200;
+        let registry = Registry::new(Ephemeral::new());
+        let names: Vec<Entity> = (0..8)
+            .map(|i| format!("session:n{i}").parse())
+            .collect::<Result<_, _>>()?;
+        use std::thread::scope;
+        scope(|scope| {
+            for thread in 0..THREADS {
+                let (registry, names) = (registry.clone(), names.clone());
+                scope.spawn(move || {
+                    for round in 0..ROUNDS {
+                        let name = &names[(thread + round) % names.len()];
+                        let doc: Entity =
+                            format!("doc:{thread}-{round}").parse().expect("an entity");
+                        registry
+                            .bind_session(name)
+                            .assert(dialog_query::the!("ui/seen").of(doc).is(true))
+                            .expect("a write");
+                        let _ = registry.memories();
+                    }
+                });
+            }
+        });
+        let memories = registry.memories();
+        assert_eq!(
+            memories.len(),
+            1 + names.len(),
+            "session: and each name once"
+        );
+        let held: usize = memories.iter().map(|(_, memory)| memory.len()).sum();
+        assert_eq!(held, THREADS * ROUNDS, "no write went to a lost store");
+        Ok(())
+    }
 }
