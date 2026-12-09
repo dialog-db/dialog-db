@@ -194,7 +194,7 @@ their body is stored under, or one replaces the other and neither fires.
   more than once (with its fields named otherwise, say): such a rule is
   stored in its new canonical spelling, as a rule naming no layer is
   (below). Of the 148 random rules reading constant layers alone that the
-  identity property test compiles, 71 are. A rule naming a variable layer
+  identity property test compiles, 77 are. A rule naming a variable layer
   is stored in its new canonical spelling, its slots renamed. Every rule
   the earlier release compiled compiles here but one whose head writes
   into a variable layer its body binds nowhere (above), and none it
