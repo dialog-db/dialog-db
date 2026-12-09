@@ -158,6 +158,13 @@ pub(crate) struct Composite {
     /// of `session:` (see [`absorb`](Self::absorb)). `None` reads the
     /// overlay live.
     pub(crate) session: Option<Ephemeral>,
+    /// Each memory layer a share was absorbed into, as it was before the
+    /// first share (see [`absorb`](Self::absorb)). A write is settled
+    /// against the layers as they were before the transaction's shares,
+    /// as its commit settles it, so a settlement reads these in place of
+    /// the layers [`memories`](Self::memories) holds, and the first line's
+    /// session overlay live.
+    pub(crate) unshared: Vec<(Entity, Ephemeral)>,
 }
 
 impl Composite {
@@ -179,6 +186,9 @@ impl Composite {
     /// read as a staged layer.
     pub(crate) fn absorb(&mut self, layer: &Entity, share: &Changes) -> bool {
         if let Some((_, memory)) = self.memories.iter_mut().find(|(held, _)| held == layer) {
+            if !self.unshared.iter().any(|(held, _)| held == layer) {
+                self.unshared.push((layer.clone(), memory.clone()));
+            }
             *memory = memory.extending(share.clone());
             return true;
         }
@@ -286,6 +296,7 @@ impl<'a> QueryLayer<'a> {
             names,
             channels: Vec::new(),
             session: None,
+            unshared: Vec::new(),
         }
     }
 
@@ -742,6 +753,8 @@ struct SessionLayers {
     channels: Vec<Entity>,
     /// See [`Composite::session`].
     session: Option<Ephemeral>,
+    /// See [`Composite::unshared`].
+    unshared: Vec<(Entity, Ephemeral)>,
 }
 
 /// The format [`Manifest`]s of the trees a [`QueryEnv`] reads, and the
@@ -879,6 +892,7 @@ impl<'a> QueryEnv<'a> {
             names,
             channels,
             session,
+            unshared,
         } = composite;
         let layered = (!(memories.is_empty()
             && names.is_empty()
@@ -890,6 +904,7 @@ impl<'a> QueryEnv<'a> {
                 names,
                 channels,
                 session,
+                unshared,
             })
         });
         Self::layered(sources, layered, overlay, env, shared, reporting)
@@ -1113,16 +1128,31 @@ impl<'a> QueryEnv<'a> {
                 .take_settlement(observed)
                 .unwrap_or_else(|| super::transaction::ReadSettlement::new(self.pending_edition()));
             // A settlement that failed partway is not kept: the next
-            // read starts it again.
+            // read starts it again. It reads the layers as the commit
+            // settles the writes against them, before the transaction's
+            // shares land: each memory layer as it was before its share,
+            // and the first line's session overlay live.
+            let unshared = self
+                .layered
+                .as_deref()
+                .map_or(&[][..], |layered| &layered.unshared);
             let composite = Composite {
                 sources: self.sources.clone(),
-                memories: self.memories().to_vec(),
+                memories: self
+                    .memories()
+                    .iter()
+                    .map(|(layer, memory)| {
+                        let before = unshared.iter().find(|(held, _)| held == layer);
+                        (
+                            layer.clone(),
+                            before.map_or(memory, |(_, before)| before).clone(),
+                        )
+                    })
+                    .collect(),
                 names: self.names().to_vec(),
                 channels: self.channels().to_vec(),
-                session: self
-                    .layered
-                    .as_deref()
-                    .and_then(|layered| layered.session.clone()),
+                session: None,
+                unshared: Vec::new(),
             };
             Box::pin(settlement.advance(&composite, &self.overlay, layer, self.env))
                 .await

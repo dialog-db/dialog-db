@@ -785,6 +785,7 @@ impl Stack {
                 .map(|channel| channel.entity().clone())
                 .collect(),
             session: None,
+            unshared: Vec::new(),
         }
     }
 
@@ -845,6 +846,9 @@ mod session_rules_tests;
 
 #[cfg(test)]
 mod staged_retraction_tests;
+
+#[cfg(test)]
+mod write_pair_tests;
 
 #[cfg(test)]
 mod tests {

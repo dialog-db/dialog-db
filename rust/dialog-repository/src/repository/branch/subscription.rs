@@ -1083,6 +1083,7 @@ where
             names,
             channels: Vec::new(),
             session: None,
+            unshared: Vec::new(),
         }
     }
 
@@ -1110,6 +1111,7 @@ where
             names,
             channels: Vec::new(),
             session: None,
+            unshared: Vec::new(),
         })
     }
 
