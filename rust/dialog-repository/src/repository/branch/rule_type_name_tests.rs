@@ -377,6 +377,127 @@ async fn it_stores_a_bound_written_whole_or_as_a_float_as_one_body_on_a_filesyst
     bound_spelling_scenario(&session, &peer).await
 }
 
+/// A rule keeping each value of a thing whose `demo.t/other` is
+/// `other`, a constant in a premise.
+fn keeping_where_other_is(other: serde_json::Value) -> Result<DeductiveRule> {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+        "when": [
+            {
+                "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            },
+            {
+                "assert": { "with": { "other": { "the": "demo.t/other" } } },
+                "where": { "this": { "?": { "name": "this" } }, "other": other }
+            }
+        ]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// A constant in a premise written as a whole number and as its float
+/// (#1006) is one rule with two bodies, so installing both stores two
+/// bodies under one entity. Retracting either withdraws both, with every
+/// index, so the rule derives nothing and `upgrade_rules` finds nothing
+/// to reinstall.
+async fn two_constant_spellings_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let whole = keeping_where_other_is(serde_json::json!(5))?;
+    let float = keeping_where_other_is(serde_json::json!(5.0))?;
+    assert_eq!(whole.this(), float.this(), "one identity");
+    assert_ne!(whole.encode(), float.encode(), "two bodies");
+
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let this = Entity::new()?;
+    branch
+        .transaction()
+        .assert(&whole)
+        .assert(AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: this.clone(),
+            is: Value::UnsignedInt(7),
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        })
+        .assert(AttributeStatement {
+            the: Relation::from("demo.t/other".parse::<CorpusRelation>()?),
+            of: this.clone(),
+            is: Value::UnsignedInt(5),
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        })
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch
+        .transaction()
+        .assert(&float)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        sources(&repo, session, &whole.this()).await?.len(),
+        2,
+        "two bodies under one entity"
+    );
+    assert_eq!(
+        kept(&repo, session, &whole).await?,
+        vec![(this.clone(), Value::UnsignedInt(7))],
+        "the rule fires"
+    );
+
+    let branch = repo.branch("main").load().perform(session).await?;
+    branch
+        .transaction()
+        .retract(&float)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &whole.this()).await?,
+        Vec::<Fact>::new(),
+        "both bodies and every index withdrawn"
+    );
+    assert_eq!(
+        kept(&repo, session, &whole).await?,
+        Vec::new(),
+        "the rule derives nothing"
+    );
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(upgraded, RulesUpgraded::default(), "nothing to upgrade");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    two_constant_spellings_scenario(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    two_constant_spellings_scenario(&session, &peer).await
+}
+
 /// `body` with every `>=` bound written as the other kind of number: a
 /// whole float as the integer, an integer as the float. A build of this
 /// branch before bounds had one spelling stored one of the two for one

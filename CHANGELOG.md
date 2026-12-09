@@ -40,6 +40,13 @@ What this changes for you:
   named form exactly as written and still reads the derived one.
   `Primitive`, `Refinement`, `Interval` and `IntervalBound` no longer
   implement `Serialize`: nothing writes the bits.
+- The new `type_system::wire::read` reads a type in the named form
+  exactly as written, each slot as the refinement it spells with
+  nothing narrowed, so a type read and written again keeps its
+  spelling; it is what `Type`'s `Deserialize` reads for that form, and
+  it refuses a slot it does not know. `wire::decode` still reads
+  a `/query` request's type in either form, each constraint narrowing
+  the set.
 - An interval bound is written as the literal it came from, tagged by
   its type where bare JSON would read back as another
   (`{"symbol:": "todo.list/name"}`, `{"integer:": 3}`); a `/query`
@@ -98,8 +105,8 @@ What this changes for you:
   to a type's, left for a later change
   ([#1006](https://github.com/dialog-db/dialog-db/issues/1006)).
   Installing both stores two bodies under the entity, and the rule
-  derives; retracting either leaves the other with no index, and the
-  rule derives nothing. `Branch::upgrade_rules` does not repair that.
+  derives; retracting either withdraws both, with every index, as a
+  retraction withdraws every body stored for its rule.
 - Bounds of two types say what is wrong with them: a float beside an
   integer (write both as floats), or integers no one integer type holds
   (`>= -3` beside a natural past the greatest integer). Before, both
