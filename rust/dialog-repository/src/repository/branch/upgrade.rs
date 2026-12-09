@@ -313,8 +313,8 @@ fn rename_layer(naming: Naming, term: &mut Json) -> bool {
 /// variable that begins with one. Whether it renamed any.
 fn rename_layers(spelled: &mut Json) -> bool {
     let mut renamed = false;
-    each_layer_name(spelled, &mut |naming, term| {
-        renamed |= rename_layer(naming, term);
+    each_layer_name(spelled, &mut |place, term| {
+        renamed |= rename_layer(place.naming(), term);
     });
     renamed
 }

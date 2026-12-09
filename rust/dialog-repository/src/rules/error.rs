@@ -22,7 +22,7 @@ use dialog_query::session::Quarantine;
 use dialog_query::{DeductiveRule, InductiveRule};
 
 use crate::placement::is_layer;
-use crate::rules::layer_names::{Naming, each_layer_name, layer_named};
+use crate::rules::layer_names::{Naming, each_layer_named};
 use crate::rules::source_attr;
 use crate::{CommitError, RuleCache, Staged};
 
@@ -263,25 +263,24 @@ fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), Comm
 
 /// The first layer `rule` names whose name is no layer: its scheme is
 /// none of `memory:`, `session:` and `channel:`. A rule names a layer in
-/// each place [`each_layer_name`] visits: its head, a concept or
+/// each place [`each_layer_named`] visits: its head, a concept or
 /// attribute premise under `when` or `unless`, a premise binding a layer
 /// variable, an equality or a `coalesce` setting one. A layer a premise
 /// binds at run time is not seen here: such a layer reads nothing and
 /// takes no write.
 pub(crate) fn unknown_layer(rule: &Hydrated) -> Option<Entity> {
-    let mut spelled = match rule {
-        Hydrated::Deductive(rule) => serde_json::to_value(rule),
-        Hydrated::Inductive(rule) => serde_json::to_value(rule),
-    }
-    .ok()?;
+    let (conclusion, analysis) = match rule {
+        Hydrated::Deductive(rule) => (rule.conclusion(), rule.analysis()),
+        Hydrated::Inductive(rule) => (rule.conclusion(), rule.analysis()),
+    };
     let mut unknown = None;
-    each_layer_name(&mut spelled, &mut |naming, term| {
+    each_layer_named(conclusion, analysis, &mut |place, value| {
         if unknown.is_none()
-            && naming == Naming::Layer
-            && let Some(layer) = layer_named(term)
-            && !is_layer(&layer)
+            && place.naming() == Naming::Layer
+            && let Value::Entity(layer) = value
+            && !is_layer(layer)
         {
-            unknown = Some(layer);
+            unknown = Some(layer.clone());
         }
     });
     unknown
