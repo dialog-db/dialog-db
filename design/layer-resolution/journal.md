@@ -130,3 +130,15 @@
 
 **Probe back, 2026-12-08.** The layer-slot probe reported; its facts are in the ledger. The hypothesis that the spelling is the existing pick with nothing specific to layers is refuted for the engine: picks rank values, and the slot holds one entity or one variable, so an ordered list is a third form of the slot. The notation refuses the spelling at the reader (the `:in` pair is split off as a second fact). Building started as a draft, engine first (`feat/layer-list-election`). Found on the way: the decided example, as an inductive rule, writes nothing today, because a primary write is not novel when another layer holds the value. Agenda, first: is the example a `rule` or an `assert`, and if an `assert`, what novelty should be measured against.
 
+## 2026-12-08, Directing (backtracked a third time): layers without declarations
+
+**Asked.** How to keep invariants between layer facts (a selection naming an undeclared layer, an invalid type, a retracted declaration). The supervisor proposed deriving what is in force by joining facts. Irakli proposed removing what can dangle instead.
+
+**Learned.** Every invalid state in the table came from a declaration being a separate fact from the thing it declares. The second review of #1004 found data loss in exactly that machinery. The supervisor's four objections (typos, no way to drop a layer, channel rename, a branch as a record) were answered: a typo is no worse than today, a clear command can be added, the rename is free inside the 0.7 migration, and a branch is a concept resolved by a premise.
+
+**Decided.** No declarations. The scheme of a layer's name says its kind (`memory:`, `session:`, `session:<name>`, `channel:<name>`); a layer exists by being named, is created on first write, reads empty before. A name of any other scheme is refused when a rule compiles. A durable layer is a branch concept and the only reference that has to resolve. Selection moves to user space. Rests on Irakli's opinions above and on one open hypothesis: that the precedence read expresses "no selection, use the default".
+
+**Backtracked.** From "main's layer model stays, with resolution in the cover" to a model close to the parked one (`park/stack-layers-channels`). What was learned: repairing declarations kept producing new invalid states; removing them removes the class.
+
+**Agenda.** The survey of what #1004 keeps and what the parked branch offers; then a build plan for Irakli before any building.
+
