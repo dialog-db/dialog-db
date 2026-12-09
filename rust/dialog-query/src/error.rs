@@ -250,6 +250,25 @@ pub enum TypeError {
         bound_by: Option<String>,
     },
 
+    /// An inductive rule writes a head field into a layer (`in:`) that
+    /// is no entity: a blank, which names no layer, or a variable its
+    /// body binds to values of which none is an entity, such as text
+    /// naming a layer. A layer is an entity; bind the variable from an
+    /// entity-typed field, or write the field in a constant layer.
+    #[error(
+        "Rule {rule}: head field \"{field}\" is written in {layer}, which {reason}; a layer is an entity"
+    )]
+    HeadLayer {
+        /// The offending rule.
+        rule: Box<Rule>,
+        /// The head field.
+        field: String,
+        /// The layer term, as written: `?name`, or `_` for a blank.
+        layer: String,
+        /// Why that names no layer.
+        reason: String,
+    },
+
     /// A `Coalesce` constraint in this rule violates its type
     /// contract: its source must be set-widened (`Optional<α>`)
     /// and its `fallback` and `is` must each unify with `α`.
@@ -1163,6 +1182,18 @@ pub enum AnalysisError {
         /// The premise that gave the variable the shape the field
         /// does not read, when inference recorded one.
         bound_by: Option<String>,
+    },
+    /// An inductive head field is written into a layer that is no
+    /// entity: a blank, or a variable the body binds to values of
+    /// which none is an entity. See [`TypeError::HeadLayer`].
+    #[error("head field {field} is written in {layer}, which {reason}")]
+    HeadLayer {
+        /// The head field.
+        field: String,
+        /// The layer term, as written: `?name`, or `_` for a blank.
+        layer: String,
+        /// Why that names no layer.
+        reason: String,
     },
     /// A reduce entry failed its type check: the carried
     /// [`TypeError`] is one of the entry-scoped variants

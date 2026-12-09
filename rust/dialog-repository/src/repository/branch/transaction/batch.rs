@@ -21,6 +21,7 @@
 
 use super::induce::{induce, succession_in_own};
 use super::succession;
+use super::withdraw;
 use super::{
     Line, Transaction, TransactionCommit, carry_footprint, touches_rule_facts, touches_rules,
 };
@@ -1310,6 +1311,12 @@ where
         composite.clone(),
         shared_metadata(from_ref(&view), &operator),
         &changes,
+        env,
+    ))
+    .await?;
+    Box::pin(withdraw::withdraw_retracted_rules(
+        &view.to_source(),
+        &mut changes,
         env,
     ))
     .await?;

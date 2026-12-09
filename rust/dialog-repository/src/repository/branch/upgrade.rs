@@ -53,11 +53,12 @@
 //! body that belongs under the entity stays, with its indexes.
 //!
 //! A rule may keep its entity and be stored in another body than an
-//! earlier release wrote for it. Retracting it on this release withdraws
-//! this release's body and the rule's indexes, and leaves the earlier
-//! body, which no read finds without them. The upgrade withdraws such a
-//! body rather than rewriting it ([`RulesUpgraded::withdrawn`]), so a
-//! retracted rule is not installed again.
+//! earlier release wrote for it. The upgrade never deletes a body that
+//! reads as the rule belonging under its entity: it rewrites it, with
+//! the rule's indexes, whatever else the entity holds. Retracting such a
+//! rule on this release withdraws every body stored for it under its
+//! entity, the earlier one too, so a retracted rule leaves nothing for
+//! the upgrade to install again.
 //!
 //! The upgrade is idempotent and convergent: a second run finds
 //! nothing, and two replicas that upgrade concurrently write the same
@@ -75,7 +76,7 @@ use crate::{Branch, CommitError, RemoteSite, Revision, Transient};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{Entity, Relation as CorpusRelation, Selector, Value};
+use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify};
@@ -87,7 +88,7 @@ use dialog_query::migration::{
     Rewritten, Unmapped, concept_identity_v0, concept_identity_v1, rewrite_body,
 };
 use dialog_query::rule::body::{TERMS_FORMAT, format_of};
-use dialog_query::rule::statement::{conclusion_attr, induces_attr, source_attr};
+use dialog_query::rule::statement::source_attr;
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 use dialog_query::{AttributeStatement, Cardinality, ConceptDescriptor};
 use dialog_search_tree::nodes;
@@ -102,12 +103,6 @@ pub struct RulesUpgraded {
     /// Each rule already under its identity whose body was in an
     /// earlier format and is now rewritten in the current one.
     pub rewritten: Vec<Entity>,
-    /// Each entity under its rule's identity that held only a body an
-    /// earlier release wrote, without the conclusion index an installed
-    /// rule has: what a retraction on this release leaves of a rule the
-    /// earlier release stored in another body. The body is withdrawn,
-    /// not rewritten, so a retracted rule stays retracted.
-    pub withdrawn: Vec<Entity>,
     /// Rule entities whose stored body this release cannot decode as
     /// either kind of rule, in its own format or rewritten from an
     /// earlier one. They are left as they are.
@@ -143,13 +138,13 @@ pub struct UpgradeRules<'a> {
 }
 
 /// A rule body decoded from what a branch stores.
-enum Decoded {
+pub(crate) enum Decoded {
     Deductive(DeductiveRule),
     Inductive(InductiveRule),
 }
 
 /// What reading a stored rule body came to.
-enum Read {
+pub(crate) enum Read {
     /// The rule, decoded as stored or rewritten from an earlier format.
     Rule(Decoded),
     /// A body an earlier release stored that no rewriting reads with
@@ -173,7 +168,7 @@ impl Decoded {
     /// read under `top` and this one reads as an enumerated type, so such
     /// a body is never decoded as it stands. A body in format 4 or 5,
     /// the two this release writes, is decoded as it is.
-    fn read(bytes: &[u8]) -> Read {
+    pub(crate) fn read(bytes: &[u8]) -> Read {
         if !format_of(bytes).is_some_and(|format| format >= TERMS_FORMAT) {
             match rewrite_body(bytes) {
                 Ok(Rewritten::Rewritten(rewritten)) => {
@@ -192,10 +187,19 @@ impl Decoded {
         }
     }
 
-    fn identity(&self) -> Entity {
+    pub(crate) fn identity(&self) -> Entity {
         match self {
             Decoded::Deductive(rule) => rule.this(),
             Decoded::Inductive(rule) => rule.this(),
+        }
+    }
+
+    /// Write the facts installing the rule into `changes`: its body
+    /// and its indexes, under its identity.
+    pub(crate) fn assert_into(&self, changes: &mut Changes) {
+        match self {
+            Decoded::Deductive(rule) => rule.assert(changes),
+            Decoded::Inductive(rule) => rule.assert(changes),
         }
     }
 
@@ -316,31 +320,6 @@ impl UpgradeRules<'_> {
                     stored.of.clone(),
                     stored.is.clone(),
                 ));
-                // A body whose entity holds no conclusion index is a rule
-                // retracted here: retracting a rule withdraws the body
-                // this release writes and the indexes, and leaves one an
-                // earlier release wrote otherwise. Rewriting it would
-                // install the rule again, so it is withdrawn instead.
-                let mut installed = false;
-                for index in [conclusion_attr(), induces_attr()] {
-                    let held: Vec<_> = branch
-                        .claims()
-                        .select(Selector::new().the(index).of(stored.of.clone()))
-                        .perform(env)
-                        .await?
-                        .try_collect::<Vec<_>>()
-                        .await?;
-                    if !held.is_empty() {
-                        installed = true;
-                        break;
-                    }
-                }
-                if !installed {
-                    if !upgraded.withdrawn.contains(&stored.of) {
-                        upgraded.withdrawn.push(stored.of.clone());
-                    }
-                    continue;
-                }
                 installs.push(rule);
                 if !upgraded.rewritten.contains(&stored.of) {
                     upgraded.rewritten.push(stored.of.clone());
@@ -426,7 +405,6 @@ impl UpgradeRules<'_> {
         }
         if upgraded.reinstalled.is_empty()
             && upgraded.rewritten.is_empty()
-            && upgraded.withdrawn.is_empty()
             && upgraded.remarked.is_empty()
         {
             return Ok(upgraded);

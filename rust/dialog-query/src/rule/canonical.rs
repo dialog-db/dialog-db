@@ -1184,6 +1184,8 @@ fn unnamed(premise: &Premise, holes: &Rename) -> Result<(Premise, Rename), TypeE
 /// Whether two premises are one premise: written alike, or alike but for
 /// the names they give their concept's fields and layer slots and the
 /// descriptions they carry, none of which is part of what they match.
+/// Two attribute premises are one when written alike, which their
+/// queries are but for the handle each mints for its claim.
 ///
 /// Two premises that bind other terms, or apply concepts of other
 /// attributes, are told apart without building anything, so only a
@@ -1201,6 +1203,16 @@ fn same_premise(one: &Premise, other: &Premise) -> Result<bool, TypeError> {
             Premise::Unless(Negation(Proposition::Concept(first))),
             Premise::Unless(Negation(Proposition::Concept(second))),
         ) => (first, second),
+        // An attribute premise written twice: the two differ only in
+        // the handle each query stores its claim under.
+        (
+            Premise::Assert(Proposition::Attribute(first)),
+            Premise::Assert(Proposition::Attribute(second)),
+        )
+        | (
+            Premise::Unless(Negation(Proposition::Attribute(first))),
+            Premise::Unless(Negation(Proposition::Attribute(second))),
+        ) => return Ok(first.reads_as(second)),
         _ => return Ok(false),
     };
     let (fields, others) = (first.predicate.with(), second.predicate.with());
@@ -1362,7 +1374,7 @@ fn blank_in_layer(premise: &Premise) -> bool {
 /// `premises` with each written once (see [`same_premise`]), at its first
 /// place. In a rule of [`DIGESTED`] premises or more, only premises of one
 /// [`digest`] are compared.
-fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError> {
+pub(crate) fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError> {
     if premises.len() < DIGESTED {
         let mut once: Vec<Premise> = Vec::with_capacity(premises.len());
         'premises: for premise in premises {
@@ -2056,6 +2068,74 @@ mod tests {
         let unbound = knows_and_seen(seen(json!({ "?": { "name": "s" } })), json!({}));
         assert_eq!(blank.this(), unbound.this(), "one identity");
         assert_eq!(blank.encode(), unbound.encode(), "one body");
+    }
+
+    /// An attribute premise written twice, under `when` or under
+    /// `unless`, is the premise once: one identity and one body, as for a
+    /// concept premise written twice.
+    #[dialog_common::test]
+    fn it_stores_one_body_for_an_attribute_premise_written_twice() {
+        let read = |of: &str, is: Value| {
+            json!({
+                "assert": { "the": "social/seen", "cardinality": "many" },
+                "where": { "of": { "?": { "name": of } }, "is": is }
+            })
+        };
+        let seen = read("friend", json!({ "?": { "name": "this" } }));
+        let once = rule(vec![knows("this", "friend"), seen.clone()]);
+        let twice = rule(vec![knows("this", "friend"), seen.clone(), seen]);
+        assert_eq!(once.this(), twice.this(), "one identity");
+        assert_eq!(once.encode(), twice.encode(), "one body");
+
+        let blank = read("friend", json!({ "?": {} }));
+        let once = rule(vec![knows("this", "friend"), blank.clone()]);
+        let twice = rule(vec![knows("this", "friend"), blank.clone(), blank]);
+        assert_eq!(once.this(), twice.this(), "one identity, a blank read");
+        assert_eq!(once.encode(), twice.encode(), "one body, a blank read");
+
+        let absent = read("friend", json!({ "?": { "name": "this" } }));
+        let descriptor = |unless: Vec<Value>| -> DeductiveRule {
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": head("friend", "social/friend"),
+                "when": [knows("this", "friend")],
+                "unless": unless,
+            }))
+            .expect("descriptor");
+            descriptor.compile().expect("compiles")
+        };
+        let once = descriptor(vec![absent.clone()]);
+        let twice = descriptor(vec![absent.clone(), absent]);
+        assert_eq!(once.this(), twice.this(), "one identity, under unless");
+        assert_eq!(once.encode(), twice.encode(), "one body, under unless");
+    }
+
+    /// An absence test written twice, its optional field bound to a
+    /// variable each copy uses once, is the test once: it compiles, as
+    /// the single copy does, to one identity and one body. Counted
+    /// twice, the variable would read as a join, and the field it binds
+    /// under `unless` as one nothing binds.
+    #[dialog_common::test]
+    fn it_compiles_an_absence_test_written_twice_beside_an_optional_field() {
+        let absent = json!({
+            "assert": { "with": {
+                "knows": { "the": "social/knows", "as": "entity:" },
+                "seen": { "the": "social/seen", "as": "entity:", "optional": true }
+            } },
+            "where": { "this": { "?": { "name": "friend" } }, "seen": { "?": { "name": "w" } } }
+        });
+        let compile = |unless: Vec<Value>| {
+            serde_json::from_value::<DeductiveRuleDescriptor>(json!({
+                "deduce": head("friend", "social/friend"),
+                "when": [knows("this", "friend")],
+                "unless": unless,
+            }))
+            .expect("descriptor parses")
+            .compile()
+        };
+        let once = compile(vec![absent.clone()]).expect("the test once compiles");
+        let twice = compile(vec![absent.clone(), absent]).expect("the test twice compiles");
+        assert_eq!(once.this(), twice.this(), "one identity");
+        assert_eq!(once.encode(), twice.encode(), "one body");
     }
 
     /// A body variable used once matches what a blank matches, and binds

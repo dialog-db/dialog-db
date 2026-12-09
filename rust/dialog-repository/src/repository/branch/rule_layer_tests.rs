@@ -22,8 +22,8 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
 use dialog_query::{
-    AttributeStatement, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule,
-    Parameters, Relation, Term,
+    AttributeStatement, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule,
+    EvaluationError, InductiveRule, Parameters, Relation, Term,
 };
 use futures_util::TryStreamExt as _;
 use ipld_core::ipld::Ipld;
@@ -1173,6 +1173,123 @@ async fn it_derives_a_head_in_a_layer_its_body_binds_on_a_filesystem_branch() ->
         hinted_scenario(&session, &peer, hint).await?;
     }
     Ok(())
+}
+
+/// A rule concluding `x` and `u`, two fields of `log/x`, from `p/c` and
+/// `p/b` of `this`, each field read in the layer `layers` gives it, in
+/// any layer with none, and its head fields named `names`.
+fn twice_headed(layers: [Option<&str>; 2], names: [&str; 2]) -> Result<DeductiveRule> {
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let field = |layer: Option<&str>| {
+        let mut field = serde_json::json!({ "the": "log/x", "as": "entity:" });
+        if let Some(layer) = layer {
+            field["in"] = layer.into();
+        }
+        field
+    };
+    let [x, u] = names;
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { x: field(layers[0]), u: field(layers[1]) } },
+        "when": [{
+            "assert": { "with": {
+                "a": { "the": "p/c", "as": "entity:" },
+                "b": { "the": "p/b", "as": "entity:" }
+            } },
+            "where": { "this": var("this"), "a": var(x), "b": var(u) }
+        }]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// What a read of `rule`'s conclusion answers on `stack`, laid over it.
+async fn concluded<S: PeerSpace>(
+    stack: &crate::Stack,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+) -> Result<usize, EvaluationError> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    for (name, _) in rule.conclusion().with().iter() {
+        terms.insert(name.into(), Term::var(name));
+    }
+    stack
+        .query()
+        .with(rule)
+        .select(ConceptQuery {
+            predicate: rule.conclusion().clone(),
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await
+        .map(|rows| rows.len())
+}
+
+/// A head of two fields of one attribute derives both from one of them,
+/// which leaves the other unbound: the read of its conclusion is refused,
+/// as `main` refuses it, in every spelling, a field read in a layer or
+/// none, and from the body it is stored in. Read as one field, the two
+/// would come back equal, which is no row the rule derives.
+async fn twice_headed_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let (this, c, b) = (Entity::new()?, Entity::new()?, Entity::new()?);
+    branch
+        .transaction()
+        .assert(ping("p/c", &this, &c))
+        .assert(ping("p/b", &this, &b))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let stack = branch.stack().perform(session).await?;
+    for layers in [
+        [None, None],
+        [Some("session:"), None],
+        [None, Some("session:")],
+        [Some("session:"), Some("session:")],
+        [Some("control:"), None],
+    ] {
+        for names in [["x", "u"], ["q", "a"]] {
+            let rule = twice_headed(layers, names)?;
+            let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+            for (read, rule) in [("written", &rule), ("stored", &stored)] {
+                let refused = concluded(&stack, session, rule).await;
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(EvaluationError::Store(reason))
+                            if reason.starts_with("covering rule:")
+                                && reason.contains("does not bind variable")
+                    ),
+                    "{layers:?} {names:?} {read}: {refused:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_head_of_two_fields_of_one_attribute_as_main_does_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    twice_headed_scenario(&session, &peer).await
+}
+
+/// Native only, as below; the web run of
+/// `it_refuses_a_head_of_two_fields_of_one_attribute_as_main_does_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_a_head_of_two_fields_of_one_attribute_as_main_does_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    twice_headed_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]

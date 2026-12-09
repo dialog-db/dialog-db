@@ -1046,6 +1046,20 @@ impl DeductiveRule {
         let mut kept: BTreeSet<String> = BTreeSet::from(["this".to_string()]);
         // The concept's layer variables its fields are read in.
         let mut layers: BTreeSet<String> = BTreeSet::new();
+        // A head with two fields of one attribute derives both from the
+        // first, which binds one of the concept's variables and leaves
+        // the other unbound: compiling the covering rule refuses it, as
+        // the release before refused it, whatever layer a field names.
+        // Declining it here would leave the concept to the rule's
+        // heads, which read the two fields as one.
+        let repeated = concept.with().iter().any(|(_, field)| {
+            self.conclusion()
+                .with()
+                .iter()
+                .filter(|(_, head)| same_attribute(head, field))
+                .nth(1)
+                .is_some()
+        });
         for (name, field) in concept.with().iter() {
             let Some((mine, head)) = self
                 .conclusion()
@@ -1078,7 +1092,7 @@ impl DeductiveRule {
             // names (a constant one, or a variable the head writes no
             // layer into, or one the head's value is) is not a renaming,
             // so the rule is not the concept's exact evaluation.
-            if let Some(layer) = field.descriptor().layer() {
+            if let Some(layer) = field.descriptor().layer().filter(|_| !repeated) {
                 let (Some(theirs), Some(mine)) =
                     (layer.name(), head.descriptor().layer().and_then(Term::name))
                 else {

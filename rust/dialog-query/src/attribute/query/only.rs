@@ -556,6 +556,12 @@ pub struct AttributeQueryOnly {
 }
 
 impl AttributeQueryOnly {
+    /// Whether `other` reads what this query reads, bound as it binds
+    /// and choosing alike (see [`AttributeQueryAll::reads_as`]).
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        self.query.reads_as(&other.query) && self.ranking == other.ranking
+    }
+
     /// Create a new winner-selecting attribute query. Scalar like
     /// every associative-layer lookup: zero rows on miss.
     pub fn new(the: Term<Relation>, of: Term<Entity>, is: Term<Any>, cause: Term<Cause>) -> Self {
