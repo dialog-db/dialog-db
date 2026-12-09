@@ -3,7 +3,8 @@
 //! fields of one attribute, alike branches, slots, fields and variables
 //! named alike or like the canonical names, two head fields of one
 //! attribute, premises under `unless`, attribute premises (a relation
-//! that is a variable, a layer that is one) and premises written twice.
+//! that is a variable, a layer that is one), optional fields and premises
+//! written twice.
 //!
 //! Every rule is written several ways, its variables, fields and slots
 //! renamed and its premises reordered, and every way gives one identity
@@ -90,6 +91,8 @@ struct Field {
     attribute: usize,
     value: Term,
     layer: Layer,
+    /// Read as `optional`: a premise's first field never is.
+    optional: bool,
 }
 
 /// An attribute premise: its relation, one of the attributes or a
@@ -161,11 +164,12 @@ fn concept(random: &mut Random, variables: usize) -> Premise {
         })
         .collect();
     let mut fields: Vec<Field> = (0..fields)
-        .map(|_| Field {
+        .map(|at| Field {
             // Mostly one attribute, so fields tie.
             attribute: if random.chance(2) { 2 } else { random.below(3) },
             value: term(random, variables),
             layer: Layer::Any,
+            optional: at > 0 && random.chance(3),
         })
         .collect();
     let width = fields.len();
@@ -238,6 +242,7 @@ fn generate(random: &mut Random) -> Rule {
             attribute: random.below(3),
             value: Term::Variable(2),
             layer: Layer::Any,
+            optional: false,
         });
     }
     for premise in premises.iter_mut().skip(1) {
@@ -350,6 +355,9 @@ fn spell(rule: &Rule, random: &mut Random) -> Value {
                 for (field, name) in premise.fields.iter().zip(fields) {
                     let mut descriptor =
                         json!({ "the": ATTRIBUTES[field.attribute], "as": "entity:" });
+                    if field.optional {
+                        descriptor["optional"] = true.into();
+                    }
                     match field.layer {
                         Layer::Any => {}
                         Layer::Control => descriptor["in"] = "control:".into(),
@@ -444,6 +452,10 @@ fn assert_stored(case: usize, spelled: &Value) {
     );
 }
 
+/// The attribute the oracle reads an optional field of `attribute` as:
+/// one apart from the required field of it.
+const OPTIONAL: usize = 10;
+
 /// What a term or layer stands for once the rule is read: a variable,
 /// numbered past the rule's own for one only a blank or an unbound slot
 /// names, the `control:` layer, or any layer.
@@ -459,8 +471,8 @@ enum Meant {
     Any,
 }
 
-/// A field as read: its attribute, what its value is and the layer it
-/// is read in.
+/// A field as read: its attribute (past [`OPTIONAL`] for an optional
+/// field), what its value is and the layer it is read in.
 type Read = (usize, Meant, Meant);
 
 /// A premise as read: whether it is under `unless`, its `this`, and its
@@ -540,16 +552,23 @@ fn oracle(rule: &Rule) -> String {
                     Layer::Slot(at) => slots[at],
                     Layer::Field(at) => parameters[at],
                 };
-                (field.attribute, *value, layer)
+                let attribute = match field.optional {
+                    true => OPTIONAL + field.attribute,
+                    false => field.attribute,
+                };
+                (attribute, *value, layer)
             })
             .collect();
         premises.push((premise.negated, this, None, local(fields, rule.variables)));
     }
-    // A variable read once is a blank, and a premise twice is the premise
-    // once; dropping a repeat can leave a variable read once, so the two
-    // go on until neither changes anything.
+    // A variable read once is a blank, a premise twice is the premise
+    // once, and an optional field whose value is a blank reads nothing,
+    // so it is not read; dropping a repeat or a field can leave a
+    // variable read once, so the three go on until none changes anything.
     let uses = loop {
         for (_, _, _, fields) in &mut premises {
+            fields.retain(|(attribute, value, _)| *attribute < OPTIONAL || *value != Meant::Blank);
+            relocal(fields);
             fields.sort();
         }
         premises.sort();
@@ -692,6 +711,43 @@ fn local(fields: Vec<Read>, variables: usize) -> Vec<Read> {
             (*attribute, *value, layer)
         })
         .collect()
+}
+
+/// `fields`, some dropped, with a [`Meant::Local`] layer only one of them
+/// still reads a blank, and the others numbered afresh as [`local`] does.
+fn relocal(fields: &mut [Read]) {
+    let read = |at: usize, fields: &[Read]| {
+        fields
+            .iter()
+            .filter(|(_, _, layer)| *layer == Meant::Local(at))
+            .count()
+    };
+    let snapshot = fields.to_vec();
+    for (_, _, layer) in fields.iter_mut() {
+        if let Meant::Local(at) = layer
+            && read(*at, &snapshot) < 2
+        {
+            *layer = Meant::Blank;
+        }
+    }
+    let masked = |layer: &Meant| match layer {
+        Meant::Local(_) => Meant::Local(0),
+        layer => *layer,
+    };
+    fields.sort_by_key(|(attribute, value, layer)| (*attribute, *value, masked(layer)));
+    let mut places: Vec<Meant> = Vec::new();
+    for (_, _, layer) in fields.iter_mut() {
+        if let Meant::Local(_) = layer {
+            let place = match places.iter().position(|known| known == layer) {
+                Some(place) => place,
+                None => {
+                    places.push(*layer);
+                    places.len() - 1
+                }
+            };
+            *layer = Meant::Local(place);
+        }
+    }
 }
 
 /// The next permutation in lexicographic order, false past the last.

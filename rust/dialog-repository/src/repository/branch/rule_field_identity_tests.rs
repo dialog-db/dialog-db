@@ -529,18 +529,24 @@ impl Alike {
 }
 
 /// A replica on `main` installed [`alike`] under the entity this release
-/// gives it too, but with the body `main` wrote. This release installs
-/// it again before `upgrade_rules` runs, and the entity holds two bodies,
-/// with which the rule fires. When `retract`, the rule is then retracted,
-/// which withdraws only this release's body and the indexes the two
-/// share, so `main`'s body stays, inert. `upgrade_rules` reads `main`'s
-/// body as an earlier spelling of the rule stored under its identity and
-/// rewrites it: one body is left, and the rule fires, the retracted one
-/// included.
+/// gives it too, but with the body `main` wrote, with which the rule
+/// fires. When `reinstall`, this release installs it again before
+/// `upgrade_rules` runs, and the entity holds two bodies, with which the
+/// rule fires. When `retract`, the rule is then retracted, which
+/// withdraws only this release's body and every index, so `main`'s body
+/// stays, inert.
+///
+/// `upgrade_rules` reads `main`'s body as an earlier spelling of the rule
+/// stored under its identity. Where the entity still holds the rule's
+/// indexes, the rule is installed, and the upgrade rewrites the body: one
+/// body is left, and the rule fires. Where it holds none, the rule was
+/// retracted, and the upgrade withdraws the body it left: nothing is left
+/// and the rule does not fire, as it did not before the upgrade.
 async fn two_bodies_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     inductive: bool,
+    reinstall: bool,
     retract: bool,
 ) -> Result<()> {
     let rule = Alike::new(inductive)?;
@@ -584,16 +590,18 @@ async fn two_bodies_scenario<S: PeerSpace>(
         "the body main wrote is the rule this release reads"
     );
 
-    rule.write(&branch, session, false).await?;
-    let mut held = sources(&repo, session, &entity).await?;
-    held.sort_by_key(|value| format!("{value:?}"));
-    let mut both = vec![Value::Bytes(before.clone()), Value::Bytes(rule.encode())];
-    both.sort_by_key(|value| format!("{value:?}"));
-    assert_eq!(held, both, "installed again, the entity holds both bodies");
-    assert!(
-        rule.fires(&repo, &branch, session).await?,
-        "beside each other, the rule fires"
-    );
+    if reinstall {
+        rule.write(&branch, session, false).await?;
+        let mut held = sources(&repo, session, &entity).await?;
+        held.sort_by_key(|value| format!("{value:?}"));
+        let mut both = vec![Value::Bytes(before.clone()), Value::Bytes(rule.encode())];
+        both.sort_by_key(|value| format!("{value:?}"));
+        assert_eq!(held, both, "installed again, the entity holds both bodies");
+        assert!(
+            rule.fires(&repo, &branch, session).await?,
+            "beside each other, the rule fires"
+        );
+    }
     if retract {
         rule.write(&branch, session, true).await?;
         assert_eq!(
@@ -608,22 +616,38 @@ async fn two_bodies_scenario<S: PeerSpace>(
     }
     let branch = repo.branch("main").load().perform(session).await?;
     let upgraded = branch.upgrade_rules().perform(session).await?;
-    assert_eq!(upgraded.rewritten, vec![entity.clone()]);
     assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
     assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
-    assert_eq!(
-        sources(&repo, session, &entity).await?,
-        vec![Value::Bytes(rule.encode())],
-        "the upgrade leaves the one body this release writes"
-    );
-    assert!(
-        rule.fires(&repo, &branch, session).await?,
-        "and the rule fires, retracted before the upgrade or not"
-    );
+    if retract {
+        assert_eq!(upgraded.withdrawn, vec![entity.clone()], "{upgraded:?}");
+        assert!(upgraded.rewritten.is_empty(), "{upgraded:?}");
+        assert_eq!(
+            sources(&repo, session, &entity).await?,
+            Vec::<Value>::new(),
+            "the upgrade withdraws the body a retraction left"
+        );
+        assert!(
+            !rule.fires(&repo, &branch, session).await?,
+            "and the retracted rule stays retracted"
+        );
+    } else {
+        assert_eq!(upgraded.rewritten, vec![entity.clone()], "{upgraded:?}");
+        assert!(upgraded.withdrawn.is_empty(), "{upgraded:?}");
+        assert_eq!(
+            sources(&repo, session, &entity).await?,
+            vec![Value::Bytes(rule.encode())],
+            "the upgrade leaves the one body this release writes"
+        );
+        assert!(
+            rule.fires(&repo, &branch, session).await?,
+            "and the rule fires"
+        );
+    }
     let branch = repo.branch("main").load().perform(session).await?;
     let again = branch.upgrade_rules().perform(session).await?;
     assert!(again.rewritten.is_empty(), "{again:?}");
     assert!(again.reinstalled.is_empty(), "{again:?}");
+    assert!(again.withdrawn.is_empty(), "{again:?}");
     assert_eq!(again.revision, None, "a second upgrade finds nothing");
     Ok(())
 }
@@ -631,9 +655,9 @@ async fn two_bodies_scenario<S: PeerSpace>(
 #[dialog_common::test]
 async fn it_keeps_one_body_of_a_rule_main_stored_otherwise_on_a_volatile_branch() -> Result<()> {
     for inductive in [false, true] {
-        for retract in [false, true] {
+        for (reinstall, retract) in [(true, false), (true, true), (false, false), (false, true)] {
             let (session, peer) = test_session_with_peer().await;
-            two_bodies_scenario(&session, &peer, inductive, retract).await?;
+            two_bodies_scenario(&session, &peer, inductive, reinstall, retract).await?;
         }
     }
     Ok(())
@@ -646,10 +670,10 @@ async fn it_keeps_one_body_of_a_rule_main_stored_otherwise_on_a_volatile_branch(
 #[dialog_common::test]
 async fn it_keeps_one_body_of_a_rule_main_stored_otherwise_on_a_filesystem_branch() -> Result<()> {
     for inductive in [false, true] {
-        for retract in [false, true] {
+        for (reinstall, retract) in [(true, false), (true, true), (false, false), (false, true)] {
             let root = tempfile::tempdir()?;
             let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-            two_bodies_scenario(&session, &peer, inductive, retract).await?;
+            two_bodies_scenario(&session, &peer, inductive, reinstall, retract).await?;
         }
     }
     Ok(())

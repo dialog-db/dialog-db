@@ -61,6 +61,13 @@
 //! hold several bodies. Each is reinstalled under its own identity; a
 //! body that belongs under the entity stays, with its indexes.
 //!
+//! A rule may keep its entity and be stored in another body than an
+//! earlier release wrote for it. Retracting it on this release withdraws
+//! this release's body and the rule's indexes, and leaves the earlier
+//! body, which no read finds without them. The upgrade withdraws such a
+//! body rather than rewriting it ([`RulesUpgraded::withdrawn`]), so a
+//! retracted rule is not installed again.
+//!
 //! The upgrade is idempotent and convergent: a second run finds
 //! nothing, and two replicas that upgrade concurrently write the same
 //! facts, since every identity is a function of what it identifies.
@@ -89,7 +96,7 @@ use dialog_query::migration::{
     Rewritten, Unmapped, concept_identity_v0, concept_identity_v1, rewrite_body,
 };
 use dialog_query::rule::body::{TERMS_FORMAT, format_of};
-use dialog_query::rule::statement::source_attr;
+use dialog_query::rule::statement::{conclusion_attr, induces_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
 use dialog_query::{AttributeStatement, Cardinality, ConceptDescriptor};
 use dialog_search_tree::nodes;
@@ -104,6 +111,12 @@ pub struct RulesUpgraded {
     /// Each rule already under its identity whose body was in an
     /// earlier format and is now rewritten in the current one.
     pub rewritten: Vec<Entity>,
+    /// Each entity under its rule's identity that held only a body an
+    /// earlier release wrote, without the conclusion index an installed
+    /// rule has: what a retraction on this release leaves of a rule the
+    /// earlier release stored in another body. The body is withdrawn,
+    /// not rewritten, so a retracted rule stays retracted.
+    pub withdrawn: Vec<Entity>,
     /// Rule entities whose stored body this release cannot decode as
     /// either kind of rule, in its own format or rewritten from an
     /// earlier one. They are left as they are.
@@ -312,6 +325,31 @@ impl UpgradeRules<'_> {
                     stored.of.clone(),
                     stored.is.clone(),
                 ));
+                // A body whose entity holds no conclusion index is a rule
+                // retracted here: retracting a rule withdraws the body
+                // this release writes and the indexes, and leaves one an
+                // earlier release wrote otherwise. Rewriting it would
+                // install the rule again, so it is withdrawn instead.
+                let mut installed = false;
+                for index in [conclusion_attr(), induces_attr()] {
+                    let held: Vec<_> = branch
+                        .claims()
+                        .select(Selector::new().the(index).of(stored.of.clone()))
+                        .perform(env)
+                        .await?
+                        .try_collect::<Vec<_>>()
+                        .await?;
+                    if !held.is_empty() {
+                        installed = true;
+                        break;
+                    }
+                }
+                if !installed {
+                    if !upgraded.withdrawn.contains(&stored.of) {
+                        upgraded.withdrawn.push(stored.of.clone());
+                    }
+                    continue;
+                }
                 installs.push(rule);
                 if !upgraded.rewritten.contains(&stored.of) {
                     upgraded.rewritten.push(stored.of.clone());
@@ -397,6 +435,7 @@ impl UpgradeRules<'_> {
         }
         if upgraded.reinstalled.is_empty()
             && upgraded.rewritten.is_empty()
+            && upgraded.withdrawn.is_empty()
             && upgraded.remarked.is_empty()
         {
             return Ok(upgraded);
