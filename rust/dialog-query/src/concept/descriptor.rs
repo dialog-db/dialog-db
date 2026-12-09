@@ -389,10 +389,20 @@ impl ConceptDescriptor {
     }
 
     /// Validates a model against this descriptor's schema and creates an instance.
+    ///
+    /// A field whose `in` is a list of layers is refused
+    /// ([`TypeError::ListedWrite`]) when the model gives it a value: a
+    /// list says which layers a read reads, and a claim is written into
+    /// one layer, which the list does not name.
     fn conform_model(&self, model: Model) -> Result<ConceptStatement, TypeError> {
         let mut relations = vec![];
         for (name, field) in self.with().iter() {
             if let Some(value) = model.attributes.get(name) {
+                if matches!(field.descriptor().layer(), Some(Layering::Listed(_))) {
+                    return Err(TypeError::ListedWrite {
+                        field: name.to_string(),
+                    });
+                }
                 let mut relation = field
                     .descriptor()
                     .resolve(value.clone())

@@ -15,9 +15,13 @@
 //! alone: each layer elects its own claim of a cell under cardinality
 //! one, one row per layer holding it, and under cardinality many every
 //! claim comes out once from each layer holding it. With the binding
-//! left blank the read is a set of claims, as a read with no `in` is
-//! across every layer: a claim two listed layers hold, or elect, comes
-//! out once. The order of the list means nothing.
+//! left blank a claim two listed layers hold, or elect, comes out once:
+//! under cardinality many the read is the set of the claims the listed
+//! layers hold; under cardinality one it is the winner each listed
+//! layer elects, one row per distinct winner, so a cell whose layers
+//! elect different claims gives a row for each, where a read with no
+//! `in` gives the cell's one winner. The order of the list means
+//! nothing.
 //!
 //! With a pick the list is ranked: `max`, the last listed ranking
 //! highest (as `max` over a listed `as` reads the last listed value
@@ -37,7 +41,17 @@
 //! it, so a value an earlier premise binds reads as the same value
 //! written as a constant does. Under cardinality one it is the type the
 //! term declares, as every election of a cell's claim takes it, so a
-//! constant of one type and a variable declaring none can elect apart.
+//! constant of one type and a variable declaring none can elect apart,
+//! as they do in a read with no list
+//! ([#1013](https://github.com/dialog-db/dialog-db/issues/1013)).
+//!
+//! A list is read and never written through: a rule's head naming one
+//! is refused as the rule compiles ([`TypeError::ListedHead`]), and a
+//! concept instance giving a value to a field naming one as it is built
+//! ([`TypeError::ListedWrite`]).
+//!
+//! [`TypeError::ListedHead`]: crate::TypeError::ListedHead
+//! [`TypeError::ListedWrite`]: crate::TypeError::ListedWrite
 //!
 //! Spelled where a term stands in `in`, as a map from the pick, or from
 //! `among` for none, to the layers, beside the term it binds when that

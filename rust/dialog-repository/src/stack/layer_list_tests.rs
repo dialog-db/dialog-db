@@ -8,15 +8,18 @@
 //! values and no other's. With `among`, no pick, the read is the
 //! variable-layer read restricted to the listed layers: a row per layer
 //! holding the cell, the same claim held in two listed layers coming
-//! back once per layer, or once when the layer is left unbound, the read
-//! then a set as a read with no `in` is. An unlisted layer is not read, and a listed one
+//! back once per layer, or once when the layer is left unbound (under
+//! cardinality one, one row per distinct winner of the listed layers,
+//! not the cell's one winner a read with no `in` gives). An unlisted
+//! layer is not read, and a listed one
 //! the stack does not hold contributes nothing. `?layer` binds the
 //! layer each row came from.
 //!
 //! A deduced claim lies in no layer: a list on a field whose attribute a
 //! rule derives reads every deduced claim, as a constant or variable
-//! layer does. A list is read, never concluded: a rule's head naming one
-//! is refused.
+//! layer does. A list is read, never written through: a rule's head
+//! naming one is refused, and so is a concept instance giving a value to
+//! a field naming one.
 //!
 //! The layers: the primary `memory:`, the stack's own `session:`, the
 //! declared session layers `session:a` and `session:x`, and the durable
@@ -655,10 +658,12 @@ async fn it_reads_a_cardinality_many_cell_from_the_highest_listed_layer_on_the_f
 /// Bound to a variable, cardinality one elects a winner in each listed
 /// layer holding the cell, a row per layer; cardinality many returns a
 /// row per claim and layer, a claim held in two listed layers coming
-/// back twice. With the binding left blank, the read is a set, as a read
-/// with no `in` is across every layer: a claim two listed layers hold
-/// comes back once. The order of the list carries no meaning, and an
-/// unlisted layer is not read.
+/// back twice. With the binding left blank, a claim two listed layers
+/// hold, or elect, comes back once: cardinality many returns the set of
+/// the listed layers' claims, cardinality one a row per distinct winner
+/// of the listed layers (`doc:1 p1` and `doc:1 s1`, where a read with no
+/// `in` gives the cell's one winner). The order of the list carries no
+/// meaning, and an unlisted layer is not read.
 async fn among_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
     names(&stack, operator).await?;
@@ -1984,4 +1989,140 @@ fn it_refuses_a_list_of_layers_in_a_rule_head() -> Result<()> {
         serde_json::from_value(json!({ "deduce": head(None), "when": [body()] }))?;
     plain.compile()?;
     Ok(())
+}
+
+/// A concept naming `bookmark/name` as its field `name`, the field's `in`
+/// `layering` (none when it is `None`).
+fn named_concept(layering: Option<Json>) -> Result<ConceptDescriptor> {
+    let mut field = json!({ "the": "bookmark/name", "as": "text:", "cardinality": "one" });
+    if let Some(layering) = layering {
+        field["in"] = layering;
+    }
+    Ok(serde_json::from_value(
+        json!({ "with": { "name": field } }),
+    )?)
+}
+
+/// The rows `concept` reads back through `stack`.
+async fn instances<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+    concept: &ConceptDescriptor,
+) -> Result<usize> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("name".into(), Term::var("name"));
+    let rows: Vec<ConceptConclusion> = stack
+        .query()
+        .select(ConceptQuery {
+            predicate: concept.clone(),
+            terms,
+        })
+        .perform(operator)
+        .try_vec()
+        .await?;
+    Ok(rows.len())
+}
+
+/// Every `bookmark/name` the stack holds, in any layer, as `of value
+/// @layer`.
+async fn every_name<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<String>> {
+    read(
+        stack,
+        operator,
+        premise(
+            "bookmark/name",
+            Cardinality::One,
+            Term::var("e"),
+            Term::var("v"),
+            Term::<Entity>::var("l"),
+        )?,
+    )
+    .await
+}
+
+/// A list is read, never written through: a concept instance giving a
+/// value to a field whose `in` is a list is refused as it is built
+/// (`TypeError::ListedWrite`), whether the list binds a layer or not
+/// and whatever layer the instance binds it to, so nothing is written
+/// to any layer. The same concept with no `in` writes, and reads its
+/// instance back.
+async fn instance_write_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let cases = [
+        ("max, no binding", json!({ "max": ["session:"] }), None),
+        (
+            "among, bound to an unlisted layer",
+            json!({ "among": ["session:"], "bind": { "?": { "name": "l" } } }),
+            Some(x()),
+        ),
+        (
+            "among, bound to a listed layer",
+            json!({ "among": ["session:"], "bind": { "?": { "name": "l" } } }),
+            Some(s()),
+        ),
+    ];
+    for (case, layering, bound) in cases {
+        let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+        let concept = named_concept(Some(layering))?;
+        let mut builder = concept
+            .edit(entity("doc:1"))
+            .with("name", "hello".to_string());
+        if let Some(layer) = bound {
+            builder = builder.with("l", layer);
+        }
+        assert!(
+            matches!(
+                builder.build(),
+                Err(TypeError::ListedWrite { field }) if field == "name"
+            ),
+            "{case}"
+        );
+        assert_eq!(
+            every_name(&stack, operator).await?,
+            Vec::<String>::new(),
+            "{case}"
+        );
+        assert_eq!(instances(&stack, operator, &concept).await?, 0, "{case}");
+    }
+
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![]).await?;
+    let plain = named_concept(None)?;
+    stack
+        .assert(
+            plain
+                .edit(entity("doc:1"))
+                .with("name", "hello".to_string())
+                .build()?,
+        )
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        every_name(&stack, operator).await?,
+        rows(&["doc:1 hello @memory:"])
+    );
+    assert_eq!(instances(&stack, operator, &plain).await?, 1);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_to_write_through_a_list_of_layers() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    instance_write_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_refuses_to_write_through_a_list_of_layers` runs the scenario on
+/// the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_to_write_through_a_list_of_layers_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    instance_write_scenario(&operator, &peer).await
 }

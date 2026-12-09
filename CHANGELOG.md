@@ -34,17 +34,32 @@ binds the layer each row came from.
   variable layer (`in: ?layer`) over the listed layers: a row per layer
   holding the cell under cardinality one, a row per claim and layer
   under cardinality many. A claim held in two listed layers comes out
-  once from each (unlike `in: ?layer`, #1007). With `bind` left out, the
-  read is a set, as a read with no `in` is: a claim two listed layers
-  hold comes out once, and a subscription retracts it when the last of
-  them does. The order of the list means nothing.
+  once from each (unlike `in: ?layer`, #1007). With `bind` left out, a
+  claim two listed layers hold comes out once, and a subscription
+  retracts it only when the last of them does. Under cardinality many
+  that is the set of the claims the listed layers hold. Under
+  cardinality one it is the winner each listed layer elects, one row
+  per distinct winner: a cell whose layers elect different claims gives
+  a row for each (`doc:1 p1` and `doc:1 s1`), where a read with no `in`
+  gives the cell's one winner. The order of the list means nothing.
 
 It reads the same in a query, a deductive rule's premise, an inductive
 rule's premise, a subscription and a fold over a read, as a concept
 field's `in` or an attribute premise's. A deduced claim lies in no
 layer: a list on a field whose attribute a rule derives reads every
 deduced claim, as a constant or variable layer does. A list is read and
-never concluded: a rule whose head names one does not compile.
+never written through: a rule whose head names one does not compile,
+and a concept instance giving a value to a field that names one is not
+built.
+
+Known limit, under cardinality one: a value an earlier premise binds
+can elect apart from the same value written as a constant. A read of
+`"x"` over `max [memory:, session:]` finds the cell in `memory:` when
+`session:` holds it as an integer, but the same read with `?v` bound to
+"x" finds nothing: the election takes its type from the term as
+written, which for `?v` is none. This is main's election, in every
+cardinality-one read (#1013); a read under cardinality many judges by
+the bound value and agrees.
 
 What this changes for you:
 
@@ -60,7 +75,10 @@ What this changes for you:
   its pick and `bind` and nothing else: a key beside them is refused,
   not dropped.
 - New: `TypeError::ListedHead`, returned when a rule's head field names
-  a list of layers.
+  a list of layers, and `TypeError::ListedWrite`, returned by
+  `Builder::build` when a concept instance gives a value to a field
+  naming one (a write through it used to land in the primary, or in the
+  layer the instance bound, even one the list does not name).
 - A scope reading lists provides a new command, `SelectAmong`, whose
   input `Among` carries a `Selector`, the listed layers in precedence
   order and `apart`, whether a claim two of them hold comes out once

@@ -482,6 +482,19 @@ pub enum TypeError {
         field: String,
     },
 
+    /// A concept instance gives a value to a field reading across a list
+    /// of layers (`max`, `min` or `among`). A list says which layers a
+    /// read reads; a claim is written into one layer, which it does not
+    /// name.
+    #[error(
+        "The field \"{field}\" names a list of layers: a list is read, \
+         and a claim written through it would land in no layer it names"
+    )]
+    ListedWrite {
+        /// The field naming the list.
+        field: String,
+    },
+
     /// A fold's projection binds a field the fold already binds, a
     /// grouping field or an aggregate's.
     #[error("A fold's projection binds \"{field}\", which the fold already binds")]

@@ -268,15 +268,25 @@ pub(super) fn distinct_each<'a, Env, M: Selection + 'a>(
 where
     Env: crate::Scope<'a>,
 {
+    // Two layers electing one value give one row: the claims are the
+    // same claim unless the read binds the cause, which tells them apart.
+    let binds_cause = !each.cause().is_blank();
     Box::pin(try_stream! {
         for await row in selection {
             let base = row?;
             let source = each.source().clone();
             let winners = each.clone().evaluate(env, base.seed());
-            let mut seen: HashSet<Claim> = HashSet::new();
+            let mut seen: HashSet<(Relation, Entity, Value, Option<Cause>)> = HashSet::new();
             for await extension in winners {
                 let extension = extension?;
-                if seen.insert(extension.prove(&source)?) {
+                let claim: Claim = extension.prove(&source)?;
+                let key = (
+                    claim.the().clone(),
+                    claim.of().clone(),
+                    claim.is().clone(),
+                    binds_cause.then(|| claim.cause().clone()),
+                );
+                if seen.insert(key) {
                     yield extension;
                 }
             }
