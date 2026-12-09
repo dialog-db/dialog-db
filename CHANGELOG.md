@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule head written to the primary is novel unless the primary holds it
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#1010](https://github.com/dialog-db/dialog-db/pull/1010).
 
 An inductive rule's head naming no layer (and followed by no selection)
 lands in the primary. Before it is applied, the head is checked for
