@@ -10,6 +10,8 @@
 //!   other holds one. `:cardinality` need not be said, and said against
 //!   the name it is refused. The star is the short name's: the attribute
 //!   is kept without it.
+//! - An `assert` of an unstarred relation supersedes the value before
+//!   it; of a starred one it adds; a `retract` removes one value.
 
 #![allow(deprecated)]
 
@@ -19,6 +21,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_notation::phase::{self, Claim, Relations};
 use dialog_notation::{Analyzer, Error, Syntax, check};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
 
 /// The claims `text` declares of the short name `name`.
 fn declared(text: &str, name: &str) -> Result<Vec<Claim>> {
@@ -44,6 +50,13 @@ fn refusals(text: &str) -> Result<Vec<Error>> {
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
         .collect())
+}
+
+/// The rows `select` answers, sorted.
+async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
+    let mut rows = notebook.submit(select).await?.0;
+    rows.sort();
+    Ok(rows)
 }
 
 /// A claim's layer may end its head, in either spelling of the head, and
@@ -242,5 +255,86 @@ fn it_reads_a_name_ending_in_a_star_as_one_keyword() -> Result<()> {
     let fact = &dialog_notation::parse("(?t :todo/tag* ?tag)")?[0];
     let relation = fact.operand().and_then(|operand| operand.items.first());
     assert_eq!(relation.and_then(Syntax::as_label), Some("todo/tag*"));
+    Ok(())
+}
+
+/// What a write does is what the name says: an `assert` of a relation
+/// with no star supersedes the value before it, of a starred one adds
+/// another, and a `retract` of a starred one removes the one value it
+/// names. On a branch, as data and by a rule.
+#[dialog_common::test]
+async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook
+        .submit(
+            "(claim (:todo/title text :in :memory) :app.todo/title)
+             (claim (:todo/tag* text :in :memory) :app.todo/tag)
+             (command (:todo/retitle! {:todo entity :title text}) :app.todo/retitle)
+             (command (:todo/label! {:todo entity :tag text}) :app.todo/label)
+             (assert (?todo :todo/title ?title)
+               (_ :todo/retitle! {:todo ?todo :title ?title}))
+             (assert (?todo :todo/tag* ?tag)
+               (_ :todo/label! {:todo ?todo :tag ?tag}))",
+        )
+        .await?;
+    assert!(said.is_empty(), "{said:?}");
+
+    // As data.
+    notebook
+        .submit(r#"(todo:1 :todo/title "Buy milk") (todo:1 :todo/tag* "home")"#)
+        .await?;
+    notebook
+        .submit(r#"(todo:1 :todo/title "Buy oat milk") (todo:1 :todo/tag* "shop")"#)
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
+        [r#"(app.todo todo:1 title: "Buy oat milk")"#]
+    );
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
+        [
+            r#"(app.todo todo:1 tag: "home")"#,
+            r#"(app.todo todo:1 tag: "shop")"#
+        ]
+    );
+
+    // By a rule.
+    notebook
+        .submit(r#"(:todo/retitle! {:todo todo:1 :title "Call the plumber"})"#)
+        .await?;
+    notebook
+        .submit(r#"(:todo/label! {:todo todo:1 :tag "urgent"})"#)
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
+        [r#"(app.todo todo:1 title: "Call the plumber")"#]
+    );
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
+        [
+            r#"(app.todo todo:1 tag: "home")"#,
+            r#"(app.todo todo:1 tag: "shop")"#,
+            r#"(app.todo todo:1 tag: "urgent")"#
+        ]
+    );
+
+    // A retraction removes the one value it names.
+    notebook
+        .submit(r#"(retract (todo:1 :todo/tag* "shop"))"#)
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
+        [
+            r#"(app.todo todo:1 tag: "home")"#,
+            r#"(app.todo todo:1 tag: "urgent")"#
+        ]
+    );
+    notebook
+        .submit(r#"(retract (todo:1 :todo/title "Call the plumber"))"#)
+        .await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
+        Vec::<String>::new()
+    );
     Ok(())
 }
