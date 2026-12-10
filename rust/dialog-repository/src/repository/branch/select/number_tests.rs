@@ -124,13 +124,12 @@ async fn cell_records(
         .count())
 }
 
-/// A fact with no cause, as an application writes it.
+/// A fact, as an application writes it.
 fn fact(the: &str, of: &Entity, is: Value) -> Result<Fact> {
     Ok(Fact {
         the: the.parse()?,
         of: of.clone(),
         is,
-        cause: None,
     })
 }
 

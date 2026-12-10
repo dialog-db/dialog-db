@@ -358,7 +358,6 @@ fn statement(the: CorpusRelation, of: Entity, is: Value) -> AttributeStatement {
         the: Relation::from(the),
         of,
         is,
-        cause: None,
         cardinality: Some(Cardinality::Many),
     }
 }

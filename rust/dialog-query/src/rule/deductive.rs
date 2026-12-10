@@ -1129,7 +1129,7 @@ mod tests {
     use crate::attribute::Relation;
     use crate::attribute::query::AttributeQuery;
     use crate::constraint::{Coalesce, Constraint};
-    use crate::corpus::{Cause, Entity, Type};
+    use crate::corpus::{Entity, Type};
     use crate::proposition::Proposition;
     use crate::rule::analyzer::DependencyGraph;
     use crate::the;
@@ -1140,7 +1140,7 @@ mod tests {
     /// attribute. Optionality is structural (a `OptionalAttributeQuery`
     /// left-join wrapping a scalar lookup), so this is how a test
     /// makes a variable's inferred kind admit `Nothing`.
-    fn optional_premise(the: Term<Relation>, is: Term<Any>, cause: Term<Cause>) -> Premise {
+    fn optional_premise(the: Term<Relation>, is: Term<Any>, cause: Term<Vec<u8>>) -> Premise {
         OptionalAttributeQuery::new(
             the,
             Term::<Entity>::var("this"),
@@ -2206,7 +2206,7 @@ mod tests {
         let premises = vec![optional_premise(
             Term::from(the!("user/name")),
             Term::var("name"),
-            Term::<Cause>::var("mark"),
+            Term::<Vec<u8>>::var("mark"),
         )];
         let result = DeductiveRule::new(conclusion, premises);
         match result {

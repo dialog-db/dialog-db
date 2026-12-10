@@ -272,7 +272,6 @@ mod tests {
                         the: "doc/body".parse().unwrap(),
                         of: "doc:1".parse().unwrap(),
                         is: value.clone(),
-                        cause: None,
                     },
                     crate::Cardinality::Many,
                 )]),
@@ -302,7 +301,6 @@ mod tests {
             the: "doc/body".parse().unwrap(),
             of: "doc:1".parse().unwrap(),
             is: Value::String("z".repeat(inline_n + 1)),
-            cause: None,
         };
 
         let store = Blocks::new();
@@ -360,7 +358,6 @@ mod tests {
             the: "doc/body".parse().unwrap(),
             of: "doc:1".parse().unwrap(),
             is: Value::String("z".repeat(inline_n + 1)),
-            cause: None,
         };
         let reference = fact.is.to_reference();
 
@@ -422,7 +419,6 @@ mod tests {
             the: "user/name".parse().unwrap(),
             of: "user:1".parse().unwrap(),
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
 
         let store = Blocks::new();
@@ -477,7 +473,6 @@ mod tests {
                         the: "user/name".parse().unwrap(),
                         of: "user:1".parse().unwrap(),
                         is: Value::String("Alice".to_string()),
-                        cause: None,
                     },
                     crate::Cardinality::Many,
                 )]),

@@ -195,21 +195,18 @@ pub fn generate_data(entity_count: usize) -> Result<Vec<Fact>> {
             the: item_pointer_attribute.clone(),
             of: entity.clone(),
             is: Value::Symbol(parent_attribute.clone()),
-            cause: None,
         });
 
         data.push(Fact {
             the: item_id_attribute.clone(),
             of: entity.clone(),
             is: Value::UnsignedInt(i as u128),
-            cause: None,
         });
 
         data.push(Fact {
             the: item_name_attribute.clone(),
             of: entity.clone(),
             is: Value::String(format!("name{i}")),
-            cause: None,
         });
 
         if let Some(parent_entity) = last_entity {
@@ -217,7 +214,6 @@ pub fn generate_data(entity_count: usize) -> Result<Vec<Fact>> {
                 the: parent_attribute.clone(),
                 of: entity.clone(),
                 is: Value::Entity(parent_entity.clone()),
-                cause: None,
             });
         }
 
@@ -225,7 +221,6 @@ pub fn generate_data(entity_count: usize) -> Result<Vec<Fact>> {
             the: back_reference_attribute.clone(),
             of: make_entity(),
             is: Value::Entity(entity.clone()),
-            cause: None,
         });
 
         last_entity = Some(entity);

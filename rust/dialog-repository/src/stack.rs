@@ -984,7 +984,6 @@ mod tests {
             the: QueryRelation::from("counter/count".parse::<dialog_corpus::Relation>().unwrap()),
             of: of.clone(),
             is: dialog_corpus::Value::UnsignedInt(value.into()),
-            cause: None,
             cardinality: Some(Cardinality::One),
         }
         .at(at.clone())
@@ -3332,7 +3331,6 @@ mod tests {
             the: QueryRelation::from(the.parse::<dialog_corpus::Relation>().unwrap()),
             of: command.parse::<Entity>().expect("entity"),
             is: dialog_corpus::Value::Entity(node.clone()),
-            cause: None,
             cardinality: None,
         }
     }
@@ -4270,7 +4268,6 @@ mod tests {
             the: QueryRelation::from("doc/headline".parse::<dialog_corpus::Relation>().unwrap()),
             of: doc.clone(),
             is: dialog_corpus::Value::String(text.to_string()),
-            cause: None,
             cardinality: Some(Cardinality::One),
         }
         .at(at.clone())
@@ -5723,7 +5720,6 @@ mod tests {
             the: QueryRelation::from("counter/value".parse::<dialog_corpus::Relation>().unwrap()),
             of: of.clone(),
             is: dialog_corpus::Value::UnsignedInt(value.into()),
-            cause: None,
             cardinality: Some(Cardinality::One),
         }
     }
@@ -6434,7 +6430,6 @@ mod tests {
                     the: "test.event/time-stamp".parse()?,
                     of: command.clone(),
                     is: dialog_corpus::Value::UnsignedInt(7),
-                    cause: None,
                 }
             ])
         );

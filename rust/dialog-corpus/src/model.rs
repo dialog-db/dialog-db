@@ -51,9 +51,6 @@ pub use ordkey::*;
 mod ordvalue;
 pub use ordvalue::*;
 
-mod cause;
-pub use cause::*;
-
 mod r#match;
 pub use r#match::*;
 

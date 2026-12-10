@@ -1013,7 +1013,6 @@ mod tests {
                         the: "user/name".parse()?,
                         of: "user:elsewhere".parse()?,
                         is: Value::String("Elsewhere".into()),
-                        cause: None,
                     },
                     dialog_corpus::Cardinality::Many,
                 )]

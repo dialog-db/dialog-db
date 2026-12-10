@@ -29,7 +29,7 @@ use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::on_entity;
 use dialog_query::session::{ProgramAnalysis, Quarantine};
 use dialog_query::source::SelectRules;
-use dialog_query::{Claim, DeductiveRule, Negation, Premise, Proposition};
+use dialog_query::{DeductiveRule, Negation, Premise, Proposition};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
 use futures_util::future::try_join_all;
@@ -2026,7 +2026,7 @@ impl<'a> QueryEnv<'a> {
                 }
                 Err(error) => return Err(error),
             };
-            let standing = Standing::new(row.standing(), Claim::from(fact.clone()).cause().clone());
+            let standing = Standing::new(row.standing());
             facts.push((fact, standing));
         }
         Ok(facts)
@@ -2435,7 +2435,6 @@ impl<'a> QueryEnv<'a> {
                 the: QUARANTINED.clone(),
                 of: quarantine.rule,
                 is: Value::Entity(quarantine.concept),
-                cause: None,
             })
             .filter(|row| {
                 input.entity().is_none_or(|of| *of == row.of)
@@ -2470,7 +2469,6 @@ impl<'a> QueryEnv<'a> {
                     the: INVALID.clone(),
                     is: Value::String(self.judged(&entity, &bytes).err()?.invalid_reason()?),
                     of: entity,
-                    cause: None,
                 })
             })
             .filter(|row| {
@@ -2504,7 +2502,6 @@ impl<'a> QueryEnv<'a> {
                 the: ERROR.clone(),
                 of: rule,
                 is: Value::String(error.to_string()),
-                cause: None,
             })
             .filter(|row| {
                 input.entity().is_none_or(|of| *of == row.of)
@@ -6120,7 +6117,6 @@ mod ordered_relation_tests {
             the: Relation::from(attribute),
             of: list.clone(),
             is: Value::Entity(member.clone()),
-            cause: None,
             cardinality: None,
         }
     }
@@ -6169,7 +6165,6 @@ mod ordered_relation_tests {
                 the: Relation::from(title),
                 of: list.clone(),
                 is: Value::String("Groceries".into()),
-                cause: None,
                 cardinality: None,
             })
             .commit()

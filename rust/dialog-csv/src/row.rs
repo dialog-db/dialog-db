@@ -1,5 +1,5 @@
 use base58::{FromBase58, ToBase58};
-use dialog_corpus::{Cause, Entity, Fact, Relation, Value};
+use dialog_corpus::{Entity, Fact, Relation, Value};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
@@ -10,6 +10,8 @@ use dialog_corpus::DialogCorpusError;
 /// Converts between `Fact` and flat text fields suitable for CSV.
 /// The value is split into a type column (`as`) and the raw text
 /// payload (`is`), rather than using a tagged `type:value` encoding.
+/// A `cause` column, which exports before facts lost their cause wrote,
+/// is read past: rows are read by column name, and no field names it.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct CsvRow {
     pub the: String,
@@ -17,7 +19,6 @@ pub(crate) struct CsvRow {
     #[serde(rename = "as")]
     pub value_type: String,
     pub is: String,
-    pub cause: Option<String>,
 }
 
 fn value_to_parts(value: &Value) -> (&'static str, String) {
@@ -83,7 +84,6 @@ impl From<&Fact> for CsvRow {
             of: fact.of.to_string(),
             value_type: value_type.to_string(),
             is,
-            cause: fact.cause.as_ref().map(|c| c.to_base58()),
         }
     }
 }
@@ -95,20 +95,7 @@ impl TryFrom<CsvRow> for Fact {
         let the = Relation::from_str(&row.the)?;
         let of = Entity::from_str(&row.of)?;
         let is = parts_to_value(&row.value_type, &row.is)?;
-        let cause = row
-            .cause
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                let bytes = s.from_base58().map_err(|e| {
-                    DialogCorpusError::InvalidReference(format!("invalid base58: {:?}", e))
-                })?;
-                let mut hash = [0u8; 32];
-                let len = bytes.len().min(32);
-                hash[..len].copy_from_slice(&bytes[..len]);
-                Ok::<Cause, DialogCorpusError>(Cause::from(hash))
-            })
-            .transpose()?;
 
-        Ok(Fact { the, of, is, cause })
+        Ok(Fact { the, of, is })
     }
 }

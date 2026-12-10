@@ -84,7 +84,6 @@ async fn a_deduced_read_bound_to_a_number_finds_what_a_stored_read_finds() -> an
                 the,
                 of: of.clone(),
                 is: value.clone(),
-                cause: None,
                 cardinality: None,
             });
         }
@@ -156,7 +155,6 @@ async fn a_number_constant_finds_no_value_that_is_not_a_number() -> anyhow::Resu
                 the,
                 of: of.clone(),
                 is: value.clone(),
-                cause: None,
                 cardinality: None,
             });
         }

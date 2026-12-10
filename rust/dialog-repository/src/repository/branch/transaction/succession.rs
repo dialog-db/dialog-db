@@ -39,7 +39,7 @@ use crate::{CommitError, Ephemeral, Staged};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Cause, Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Value,
+    Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Value,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Relation, The};
@@ -48,7 +48,7 @@ use dialog_query::rule::statement::Reach;
 use dialog_query::source::SelectRules;
 use dialog_query::types::Any;
 use dialog_query::{
-    Binding, Cardinality, Claim, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, Match,
+    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, Match,
     Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
@@ -259,7 +259,6 @@ impl ReadSettlement {
             the: the.clone(),
             of: of.clone(),
             is: value.clone(),
-            cause: None,
         };
         let mut settlement = CellSettlement::default();
         for value in cell.line.iter().chain(held.iter()) {
@@ -381,10 +380,7 @@ async fn claims_of(
         };
         let claim = row.key().is_some() || written();
         claims.push(Candidate {
-            standing: Some(Standing::new(
-                row.standing(),
-                Claim::from(fact.clone()).cause().clone(),
-            )),
+            standing: Some(Standing::new(row.standing())),
             value: fact.is,
             claim,
         });
@@ -597,11 +593,10 @@ impl Cell {
         edition: Edition,
     ) -> Result<Vec<Change>, CommitError> {
         // A staged claim stands as a reader sees it: at the commit's
-        // edition with no cause, like every claim of one commit, so a
-        // tie among them falls to the value, as it does in every read
-        // and in the tree.
+        // edition, like every claim of one commit, so a tie among them
+        // falls to the value, as it does in every read and in the tree.
         let staged = |value: &Value| Candidate {
-            standing: Some(Standing::new(Some((edition, [0; 32])), Cause([0; 32]))),
+            standing: Some(Standing::new(Some((edition, [0; 32])))),
             value: value.clone(),
             claim: true,
         };
@@ -818,7 +813,6 @@ mod tests {
             ),
             of: of.clone(),
             is: Value::UnsignedInt(value.into()),
-            cause: None,
             cardinality: Some(Cardinality::One),
         }
     }

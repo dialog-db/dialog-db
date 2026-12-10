@@ -14,6 +14,70 @@ says how to cut a release.
 
 ## Unreleased
 
+### A fact is its relation, entity and value, with no per-fact cause
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+
+A fact carried an optional `cause`, a hash reference to a predecessor
+fact, from the first facts crate. It predates the history model, no writer
+set it, and every read took an absent one as 32 zero bytes, so it decided
+nothing. It is gone from the Rust API. A cardinality-one election between
+rows that stand equal (both unversioned, or written by one revision) now
+falls straight to the hash of the value; the cause tier it consulted first
+always tied. The cause of a history claim or revision
+(`dialog_corpus::history::Cause`) is a different thing and is unchanged; it
+is now the only type named `Cause`.
+
+What this changes for you:
+
+- `dialog_corpus::Cause` (`model::Cause`) is removed, with its
+  `From<&Fact>`, `TryFrom<Value>` and `From<Cause> for Value`
+  conversions. There is no replacement; a claim's history lives in
+  `dialog_corpus::history`.
+- `Fact::cause` is removed: build a fact from `the`, `of` and `is`.
+- `Datum::cause` is no longer public. A stored entry keeps the slot
+  (see below); `Datum::default()` builds an empty entry.
+- `FactView::cause` and `CheckedRow::cause` are removed, and
+  `FactView::scanned` (a test helper) takes no cause.
+- `Standing::cause` is removed and `Standing::new` takes only the
+  version: `Standing::new(version)`.
+- `dialog_query::Claim::cause` (the field and the method) is removed,
+  and with it the zero-hash a fact without a cause read as.
+- The `.cause(...)` setters on `StaticAttributeExpression` and
+  `DynamicAttributeExpression`, the `ExpressionCause` trait,
+  `DynamicAttributeExpression::cause` and the fourth (`Because`) type
+  parameter of `StaticAttributeExpression` are removed;
+  `StaticAttributeExpression::into_parts` returns `(of, is)`.
+- The `cause` term of an attribute query stays, because the stored
+  spelling of an attribute premise names it (`"where": {"cause": ...}`)
+  and a rule stored with one must read back and hash as it was stored.
+  It is now a `Term<Vec<u8>>` rather than a `Term<Cause>`, and binds
+  32 zero bytes for every claim, as it did for every fact a writer
+  produced.
+- `dialog_corpus::inspect::EntrySummary::cause` is renamed `reserved`;
+  the `tree/entry` resolver still answers it as `cause`.
+- CSV export (`CsvExporter`) writes the columns `the,of,as,is`, with no
+  `cause` column. `CsvImporter` still reads a file an earlier export
+  wrote: the `cause` column, filled or empty, is ignored.
+- The diagnose fact table has no `Cause` column.
+
+Why: the field cost a slot in every fact, row and claim and a tier in
+every election, read nothing but zeros, and invited a reader to take it
+for the causal history that `dialog_corpus::history` keeps.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and every stored byte stays as it was: the
+  `Datum` slot the cause took stays, first, private, with its archived and
+  serde layout, so a tree this release writes has the same nodes and root
+  as the previous release writes for the same facts.
+- An older release reads what this release writes, and this release reads
+  what an older one wrote.
+- A stored entry that holds a cause keeps its bytes when it is carried
+  through (cloned, merged, retired), but the value is no longer read: it
+  no longer orders an election or binds a query's `cause` term.
+- There is nothing for an embedder to run.
+
 ### A commit's writes on one force-split run of the tree re-shape it once
 
 [#986](https://github.com/dialog-db/dialog-db/pull/986).
@@ -3110,6 +3174,13 @@ and names the rule.
 
 ### Compatibility and migration
 
+- A fact with no per-fact cause: nothing stored is rewritten and every
+  stored byte stays as it was, so a tree holds the same nodes and root as
+  before for the same facts. An older release reads what this one writes,
+  and the other way round. A stored entry that holds a cause keeps its
+  bytes when it is carried through, but the value is no longer read: it
+  orders no election and binds no query `cause` term. Nothing for an
+  embedder to run.
 - A rule body in format 4 or 5 read strictly: one holding a key this
   release does not know is `Undecodable`. 0.5.0 wrote format 3, which
   reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased

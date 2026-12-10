@@ -1017,7 +1017,8 @@ where
     }
 
     /// Import the real bug records from a `tonk export` CSV (the
-    /// `the,of,as,is,cause` layout) into the branch, asserting every
+    /// `the,of,as,is` layout, with the `cause` column earlier exports
+    /// wrote ignored) into the branch, asserting every
     /// `squash.bug/*` fact — including `detail` (the long free-text
     /// description) and `ident`, which the [`Bug`] concept join does not read
     /// but which are real facts that shape the tree. Returns each bug entity
@@ -1272,12 +1273,7 @@ where
                 entities.push(of.clone());
             }
             pending.push(Instruction::Assert(
-                Fact {
-                    the,
-                    of,
-                    is,
-                    cause: None,
-                },
+                Fact { the, of, is },
                 dialog_corpus::Cardinality::Many,
             ));
         }
