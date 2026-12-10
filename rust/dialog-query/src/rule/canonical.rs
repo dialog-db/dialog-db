@@ -316,7 +316,7 @@ pub(crate) fn canonicalize(
         // variable occurs, held out of the shape as every variable is.
         let layer = head_layer(field);
         let shape = match layer {
-            Some(_) => encode(&("head", field.in_layer(Term::var(HOLE))))?,
+            Some(_) => encode(&("head", field.in_slot(HOLE)))?,
             None => encode(&("head", field))?,
         };
         let mut terms = vec![("is".to_string(), Term::<Any>::var(name))];
@@ -1067,7 +1067,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
         .iter()
         .map(|(name, field)| {
             let field = match head_layer(field) {
-                Some(layer) => field.in_layer(rename_term(&Term::var(layer), names)),
+                Some(layer) => field.in_slot(names.get(layer).map_or(layer, String::as_str)),
                 None => field.clone(),
             };
             Ok((canonical_name(names, name)?.clone(), field))
@@ -1520,14 +1520,14 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
             };
             // A slot bound to a layer's entity reads in that layer, as
             // the field naming the layer itself does, unless it is a
-            // list's, which reads that layer only if the list names it.
-            let listed = field
-                .descriptor()
-                .layer()
-                .and_then(Layering::list)
-                .is_some();
-            if !listed && let Some(constant) = layer.as_ref().and_then(constant_layer) {
-                fields.push((name.to_string(), field.in_layer(constant)));
+            // list's, which reads that layer only if the list names it:
+            // a list reads in no one layer, and keeps its slot.
+            if let Some(fixed) = layer
+                .as_ref()
+                .and_then(constant_layer)
+                .and_then(|constant| field.in_one_layer(constant))
+            {
+                fields.push((name.to_string(), fixed));
                 continue;
             }
             let renamed = match layer {
@@ -1548,7 +1548,7 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
                     }
                 },
             };
-            fields.push((name.to_string(), field.in_layer(Term::var(&renamed))));
+            fields.push((name.to_string(), field.in_slot(&renamed)));
         }
         for (pattern, slot) in layers {
             terms.set(slot, pattern);
@@ -1566,11 +1566,11 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
 }
 
 /// The layer a slot bound to `pattern` reads in, when the pattern is a
-/// layer's entity: the term a field naming that layer itself holds.
-fn constant_layer(pattern: &Pattern) -> Option<Term<Entity>> {
+/// layer's entity: the layer a field naming it itself reads.
+fn constant_layer(pattern: &Pattern) -> Option<Entity> {
     match pattern {
         Pattern::Term(term) => match term.as_constant() {
-            Some(value @ Value::Entity(_)) => Some(Term::Constant(value.clone())),
+            Some(Value::Entity(layer)) => Some(layer.clone()),
             _ => None,
         },
         _ => None,
@@ -1716,7 +1716,7 @@ fn rekey(
         };
         let shape = match layer {
             Layer::Fixed => encode(field)?,
-            _ => encode(&field.in_layer(Term::var(HOLE)))?,
+            _ => encode(&field.in_slot(HOLE))?,
         };
         layers.push(layer);
         keys.push(FieldKey {
@@ -1852,7 +1852,7 @@ fn rekey(
             let (_, descriptor) = given[*field];
             let descriptor = match layers[*field] {
                 Layer::Fixed => descriptor.clone(),
-                Layer::Slot(slot) => descriptor.in_layer(Term::var(&slots_moved[slot])),
+                Layer::Slot(slot) => descriptor.in_slot(&slots_moved[slot]),
                 Layer::Joined { at: target, keyed } => {
                     let renamed = format!("#{}", standing[target]);
                     let parameter = if keyed {
@@ -1860,7 +1860,7 @@ fn rekey(
                     } else {
                         renamed
                     };
-                    descriptor.in_layer(Term::var(parameter))
+                    descriptor.in_slot(&parameter)
                 }
             };
             (format!("#{at}"), descriptor)

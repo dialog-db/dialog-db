@@ -118,7 +118,7 @@ impl DeductiveRule {
                 .and_then(crate::Layering::name)
                 .and_then(|layer| map.get(layer))
             {
-                Some(renamed) => relation.in_layer(Term::var(renamed)),
+                Some(renamed) => relation.in_slot(renamed),
                 None => relation,
             };
             let conclusion = ConceptDescriptor::of_attribute(&relation);
