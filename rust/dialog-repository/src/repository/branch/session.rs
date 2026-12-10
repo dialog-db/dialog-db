@@ -158,12 +158,16 @@ pub(crate) struct Composite {
     /// of `session:` (see [`absorb`](Self::absorb)). `None` reads the
     /// overlay live.
     pub(crate) session: Option<Ephemeral>,
-    /// Each memory layer a share was absorbed into, as it was before the
-    /// first share (see [`absorb`](Self::absorb)). A write is settled
-    /// against the layers as they were before the transaction's shares,
-    /// as its commit settles it, so a settlement reads these in place of
-    /// the layers [`memories`](Self::memories) holds, and the first line's
-    /// session overlay live.
+    /// Each memory layer a share was absorbed into, by the handle the
+    /// composite held before the first share (see [`absorb`](Self::absorb)):
+    /// the stack's own layer, read live, not a copy taken then. Absorbing a
+    /// share replaces the handle in [`memories`](Self::memories) with a new
+    /// one and leaves the stack's layer as it is, so this one reads the
+    /// layer without the transaction's shares, the same handle the commit's
+    /// settlement reads through the stack's composite. A write is settled
+    /// against the layers as they are without the transaction's shares, as
+    /// its commit settles it, so a settlement reads these in place of the
+    /// layers `memories` holds, and the first line's session overlay live.
     pub(crate) unshared: Vec<(Entity, Ephemeral)>,
 }
 

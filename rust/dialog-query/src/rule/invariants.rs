@@ -320,6 +320,35 @@ fn assert_round_trips(name: &str, this: Entity, stored: &[u8], decoded: (Entity,
     );
 }
 
+/// The rule `rule` runs, the premises its analysis evaluates, compiled
+/// as a rule of its own.
+fn running(name: &str, rule: &DeductiveRule) -> DeductiveRule {
+    DeductiveRule::new(
+        rule.conclusion().clone(),
+        rule.analysis().premises().cloned().collect(),
+    )
+    .unwrap_or_else(|error| panic!("{name}: the premises it runs compile: {error}"))
+}
+
+/// A rule runs the rule it is stored as: the premises it evaluates are
+/// the rule under its identity, and are what the rule read back from
+/// its body evaluates.
+fn assert_runs_as_stored(name: &str, rule: &DeductiveRule) {
+    let decoded = DeductiveRule::decode(&rule.encode())
+        .unwrap_or_else(|error| panic!("{name}: decodes: {error}"));
+    let runs = running(name, rule);
+    assert_eq!(
+        runs.this(),
+        rule.this(),
+        "{name}: the premises it runs are the rule it is identified as"
+    );
+    assert_eq!(
+        runs.encode(),
+        running(name, &decoded).encode(),
+        "{name}: it runs what the rule read back from its body runs"
+    );
+}
+
 /// The names each concept application in `node`, at any depth, binds
 /// beside its entity, its concept's fields and the variable layers those
 /// fields read.
@@ -595,6 +624,7 @@ fn every_rule_applying_a_concept_of_optional_fields_is_stored_as_the_rule_it_is(
                         &stored,
                         (decoded.this(), decoded.encode()),
                     );
+                    assert_runs_as_stored(&format!("deduce {name}"), &deductive);
                     let inductive = [
                         ("assert!", InductiveRule::new(probe(), body())),
                         ("retract!", InductiveRule::retracting(probe(), body())),
@@ -615,5 +645,262 @@ fn every_rule_applying_a_concept_of_optional_fields_is_stored_as_the_rule_it_is(
                 }
             }
         }
+    }
+}
+
+/// How a grid premise binds one of its layer slots.
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    /// Not at all: the field reads in any layer.
+    Unbound,
+    /// To a blank.
+    Blank,
+    /// To `?layer`, which nothing else reads, so two slots binding it read
+    /// in one layer whichever it is.
+    Shared,
+    /// To a variable of its own nothing else reads.
+    Own,
+    /// To `?again`, which another premise reads.
+    Again,
+}
+
+/// A grid rule reading `ping` in the slot `slots[0]` and `pong` in
+/// `slots[1]`, each slot bound as `bindings` says (a slot both name is
+/// bound as the first says), with a premise reading `?again` when a slot
+/// binds it.
+fn layered_rule(slots: [&str; 2], bindings: [Slot; 2]) -> Result<DeductiveRule, TypeError> {
+    let mut bound = serde_json::Map::new();
+    bound.insert("this".into(), json!({ "?": { "name": "this" } }));
+    bound.insert("ping".into(), json!({ "?": { "name": "seen" } }));
+    bound.insert("pong".into(), json!({ "?": { "name": "heard" } }));
+    let mut again = false;
+    for (slot, binding) in slots.iter().zip(bindings) {
+        if bound.contains_key(*slot) {
+            continue;
+        }
+        let term = match binding {
+            Slot::Unbound => continue,
+            Slot::Blank => json!({ "?": {} }),
+            Slot::Shared => json!({ "?": { "name": "layer" } }),
+            Slot::Own => json!({ "?": { "name": format!("{slot}-own") } }),
+            Slot::Again => {
+                again = true;
+                json!({ "?": { "name": "again" } })
+            }
+        };
+        bound.insert((*slot).into(), term);
+    }
+    let mut when = vec![json!({
+        "assert": { "with": {
+            "ping": { "the": "cmd/ping", "as": "entity:", "in": { "?": { "name": slots[0] } } },
+            "pong": { "the": "cmd/pong", "as": "entity:", "in": { "?": { "name": slots[1] } } }
+        } },
+        "where": bound
+    })];
+    if again {
+        when.push(json!({
+            "assert": { "with": { "v": { "the": "probe.source/layer", "as": "entity:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "again" } } }
+        }));
+    }
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": {
+            "seen": { "the": "log/seen", "as": "entity:" },
+            "heard": { "the": "log/heard", "as": "entity:" }
+        } },
+        "when": when
+    }))
+    .expect("a descriptor");
+    descriptor.compile()
+}
+
+/// Every rule reading two fields of one premise in layer slots, the slots
+/// apart, shared, or one named like the other field, and each unbound,
+/// blank, or bound to a variable shared, of its own, or read elsewhere,
+/// runs the rule it is stored as.
+#[dialog_common::test]
+fn every_rule_reading_fields_in_layer_slots_runs_the_rule_it_is_stored_as() {
+    let bindings = [
+        Slot::Unbound,
+        Slot::Blank,
+        Slot::Shared,
+        Slot::Own,
+        Slot::Again,
+    ];
+    for slots in [["a", "b"], ["a", "a"], ["pong", "b"]] {
+        for first in bindings {
+            for second in bindings {
+                let name = format!("{slots:?} {first:?} {second:?}");
+                let rule = layered_rule(slots, [first, second])
+                    .unwrap_or_else(|error| panic!("{name}: compiles: {error}"));
+                let stored = rule.encode();
+                let decoded = DeductiveRule::decode(&stored)
+                    .unwrap_or_else(|error| panic!("{name}: decodes: {error}"));
+                assert_round_trips(
+                    &name,
+                    rule.this(),
+                    &stored,
+                    (decoded.this(), decoded.encode()),
+                );
+                assert_runs_as_stored(&name, &rule);
+            }
+        }
+    }
+}
+
+/// How a grid premise binds its field `pong`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pong {
+    /// To `?seen`, which the premise beside it binds.
+    Bound,
+    /// To a blank.
+    Blank,
+    /// Not at all.
+    Absent,
+}
+
+/// A grid rule concluding what `this` pings from a premise beside one
+/// reading `ping` (bound to a blank) in the slot `slots[0]` and `pong`,
+/// bound as `pong` says and optional when `optional`, in `slots[1]`,
+/// under `unless` when `negated`. A slot named like neither field is
+/// bound as `layer` says. A slot named like a field is one the premise
+/// leaves unbound, whatever it binds the field to.
+fn negatable_rule(
+    slots: [&str; 2],
+    layer: Slot,
+    pong: Pong,
+    optional: bool,
+    negated: bool,
+) -> Result<DeductiveRule, TypeError> {
+    let mut bound = serde_json::Map::new();
+    bound.insert("this".into(), json!({ "?": { "name": "this" } }));
+    bound.insert("ping".into(), json!({ "?": {} }));
+    match pong {
+        Pong::Bound => {
+            bound.insert("pong".into(), json!({ "?": { "name": "seen" } }));
+        }
+        Pong::Blank => {
+            bound.insert("pong".into(), json!({ "?": {} }));
+        }
+        Pong::Absent => {}
+    }
+    let mut again = false;
+    for slot in slots {
+        if slot == "ping" || slot == "pong" || bound.contains_key(slot) {
+            continue;
+        }
+        let term = match layer {
+            Slot::Unbound => continue,
+            Slot::Blank => json!({ "?": {} }),
+            Slot::Shared => json!({ "?": { "name": "layer" } }),
+            Slot::Own => json!({ "?": { "name": format!("{slot}-own") } }),
+            Slot::Again => {
+                again = true;
+                json!({ "?": { "name": "again" } })
+            }
+        };
+        bound.insert(slot.into(), term);
+    }
+    let mut pong_field =
+        json!({ "the": "cmd/halt", "as": "entity:", "in": { "?": { "name": slots[1] } } });
+    if optional {
+        pong_field["optional"] = json!(true);
+    }
+    let layered = json!({
+        "assert": { "with": {
+            "ping": { "the": "cmd/stop", "as": "entity:", "in": { "?": { "name": slots[0] } } },
+            "pong": pong_field
+        } },
+        "where": bound
+    });
+    let mut when = vec![json!({
+        "assert": { "with": { "ping": { "the": "cmd/ping", "as": "entity:" } } },
+        "where": { "this": { "?": { "name": "this" } }, "ping": { "?": { "name": "seen" } } }
+    })];
+    if again {
+        when.push(json!({
+            "assert": { "with": { "v": { "the": "probe.source/layer", "as": "entity:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "again" } } }
+        }));
+    }
+    let mut unless = Vec::new();
+    if negated {
+        unless.push(layered);
+    } else {
+        when.push(layered);
+    }
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "seen": { "the": "log/seen", "as": "entity:" } } },
+        "when": when,
+        "unless": unless
+    }))
+    .expect("a descriptor");
+    descriptor.compile()
+}
+
+/// Every rule reading two fields of one premise in layer slots, the slots
+/// apart, shared, or named like a field (its own or the other's), the
+/// field a slot names bound, left blank or left out, required or
+/// optional, the premise asserted or under `unless`, that compiles has a
+/// body that decodes to the rule of its identity and its body, and runs
+/// the rule it is stored as. A field read in the slot named like it under
+/// `unless`, its value left blank or left out, compiles; so does a
+/// premise whose optional field, dropped as it reads nothing, shares its
+/// slot's variable with another.
+#[dialog_common::test]
+fn every_rule_reading_a_field_in_a_layer_slot_under_unless_or_optional_is_stored_as_it_is() {
+    let layers = [
+        Slot::Unbound,
+        Slot::Blank,
+        Slot::Shared,
+        Slot::Own,
+        Slot::Again,
+    ];
+    let mut compiled = 0;
+    for slots in [
+        ["a", "b"],
+        ["a", "a"],
+        ["pong", "b"],
+        ["pong", "pong"],
+        ["ping", "pong"],
+    ] {
+        for layer in layers {
+            for pong in [Pong::Bound, Pong::Blank, Pong::Absent] {
+                for optional in [false, true] {
+                    for negated in [false, true] {
+                        let name = format!(
+                            "{slots:?} {layer:?} {pong:?} optional {optional} unless {negated}"
+                        );
+                        let Ok(rule) = negatable_rule(slots, layer, pong, optional, negated) else {
+                            continue;
+                        };
+                        compiled += 1;
+                        let stored = rule.encode();
+                        let decoded = DeductiveRule::decode(&stored)
+                            .unwrap_or_else(|error| panic!("{name}: decodes: {error}"));
+                        assert_round_trips(
+                            &name,
+                            rule.this(),
+                            &stored,
+                            (decoded.this(), decoded.encode()),
+                        );
+                        assert_runs_as_stored(&name, &rule);
+                    }
+                }
+            }
+        }
+    }
+    assert!(compiled > 100, "{compiled} grid rules compiled");
+    for (slots, layer, pong, optional, negated) in [
+        (["pong", "pong"], Slot::Unbound, Pong::Blank, false, true),
+        (["pong", "b"], Slot::Unbound, Pong::Absent, false, true),
+        (["a", "b"], Slot::Shared, Pong::Absent, true, false),
+        (["a", "b"], Slot::Shared, Pong::Blank, true, false),
+    ] {
+        let rule = negatable_rule(slots, layer, pong, optional, negated);
+        assert!(
+            rule.is_ok(),
+            "{slots:?} {layer:?} {pong:?} optional {optional} unless {negated}: {rule:?}"
+        );
     }
 }

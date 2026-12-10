@@ -70,6 +70,11 @@ pub(crate) mod field {
     /// `conforms`: the concept a field's value conforms to.
     pub(crate) const CONFORMS: Reference =
         Reference::from_hex("d6199f32e1f4a2425c343376f9c6eed70104bb908225d3ff7aedaa3b180bf829");
+    /// `in`: the layer a rule's field reads or writes in. Not part of an
+    /// attribute's identity or a concept's, only of a rule's (see
+    /// [`reference`](crate::rule::reference)).
+    pub(crate) const IN: Reference =
+        Reference::from_hex("959cac1d7ec5dd073b115a59c6eed46c9f9ee83c173e4c6347dc5d787e6f74f0");
     /// The boolean `true`.
     pub(crate) const TRUE: Reference =
         Reference::from_hex("e3cb54e243b031b0c67199ce21f399b77d32eebb1e598b5390acff770561a829");
@@ -114,6 +119,7 @@ mod tests {
             ("cardinality", field::CARDINALITY),
             ("optional", field::OPTIONAL),
             ("conforms", field::CONFORMS),
+            ("in", field::IN),
         ] {
             assert_eq!(TEXT.reference_of(name.as_bytes()), reference, "{name}");
         }

@@ -90,7 +90,7 @@ pub use replicate::*;
 mod reset;
 pub use reset::*;
 
-mod upgrade;
+pub(crate) mod upgrade;
 pub use upgrade::*;
 
 mod select;
@@ -152,6 +152,10 @@ mod premise_maintenance_tests;
 mod read_amplification;
 #[cfg(test)]
 mod report_tests;
+#[cfg(test)]
+mod rule_field_identity_tests;
+#[cfg(test)]
+mod rule_layer_tests;
 #[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
