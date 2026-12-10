@@ -327,7 +327,6 @@ mod tests {
                 the: "user/name".parse()?,
                 of: "user:1".parse()?,
                 is: Value::String("Alice".into()),
-                cause: None,
             },
             dialog_corpus::Cardinality::Many,
         )]))
@@ -350,7 +349,6 @@ mod tests {
             the: "user/name".parse()?,
             of: "user:123".parse()?,
             is: Value::String("Alice".to_string()),
-            cause: None,
         };
         let _hash = branch
             .commit(stream::iter(vec![Instruction::Assert(
@@ -467,7 +465,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:1".parse()?,
                     is: Value::String("Alice".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             ),
@@ -476,7 +473,6 @@ mod tests {
                     the: "user/email".parse()?,
                     of: "user:1".parse()?,
                     is: Value::String("alice@example.com".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             ),
@@ -485,7 +481,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:2".parse()?,
                     is: Value::String("Bob".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             ),
@@ -534,7 +529,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:alice".parse()?,
                     is: Value::String("Alice".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             ),
@@ -543,7 +537,6 @@ mod tests {
                     the: "user/name".parse()?,
                     of: "user:bob".parse()?,
                     is: Value::String("Bob".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             ),
@@ -552,7 +545,6 @@ mod tests {
                     the: "user/email".parse()?,
                     of: "user:alice".parse()?,
                     is: Value::String("alice@example.com".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             ),
@@ -613,7 +605,6 @@ mod tests {
             the: "user/name".parse()?,
             of: "user:1".parse()?,
             is: Value::String("Alice".into()),
-            cause: None,
         };
 
         branch
@@ -2159,8 +2150,7 @@ mod tests {
             //
             // For each scan mode we commit the same facts to a real
             // branch and hold them in an overlay, then compare the
-            // ordered `sort_key` sequence. `Cause` differs (real commit
-            // vs `None`) so we don't compare full facts.
+            // ordered `sort_key` sequence.
             use dialog_corpus::selector::Constrained;
             use dialog_corpus::{
                 Changes, DialogCorpusError, FactStream, Selector, SortKey, Update as _, Value,

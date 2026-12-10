@@ -371,7 +371,6 @@ mod tests {
                     the: "profile/name".parse()?,
                     of: Entity::new()?,
                     is: Value::String(name.into()),
-                    cause: None,
                 },
                 crate::Cardinality::Many,
             )]),

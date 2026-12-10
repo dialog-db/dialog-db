@@ -48,7 +48,6 @@ async fn store(
             the: relation(the),
             of,
             is,
-            cause: None,
             cardinality: None,
         });
     }
@@ -296,7 +295,6 @@ async fn store_foreign(
             the: the.parse()?,
             of: Entity::new()?,
             is: Value::Entity(written.parse()?),
-            cause: None,
         };
         let datum = dialog_corpus::State::Added(dialog_corpus::Datum::for_fact(&fact));
         for key in [
@@ -496,7 +494,6 @@ async fn every_scan_reads_alike_in_place_and_eagerly() -> anyhow::Result<()> {
         the: relation("eq/text"),
         of: entities[4].clone(),
         is: Value::String("b".into()),
-        cause: None,
         cardinality: None,
     });
     transaction.commit().publish().perform(&operator).await?;

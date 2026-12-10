@@ -110,7 +110,6 @@ fn fact(the: String, of: &Entity, is: Value) -> Result<AttributeStatement> {
         the: the.parse()?,
         of: of.clone(),
         is,
-        cause: None,
         cardinality: Some(Cardinality::One),
     })
 }
@@ -237,7 +236,6 @@ impl List {
                         the: format!("{}/{}", self.entries(), entry_key(position)).parse()?,
                         of: list.clone(),
                         is: Value::Entity(this),
-                        cause: None,
                         cardinality: Some(Cardinality::Many),
                     }),
                 };

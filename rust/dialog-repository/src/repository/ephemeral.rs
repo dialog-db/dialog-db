@@ -47,7 +47,7 @@ use dialog_common::Blake3Hash;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
-    Cardinality, Cause, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
+    Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
     KeyViewConstruct, Relation, Selector, SortKey, Standing, Statement, Update, fact_index_keys,
     selector_admits_key, sort_key,
 };
@@ -397,7 +397,9 @@ impl Facts {
                 row.extend((part.len() as u64).to_be_bytes());
                 row.extend(part);
             }
-            row.extend(fact.cause.as_ref().map_or([0; 32], |cause| cause.0));
+            // The 32 bytes a fact's cause took, which every fact left
+            // empty: kept so a rule set hashes as it did.
+            row.extend([0; 32]);
             row
         };
         let mut rows: Vec<Vec<u8>> = Vec::new();
@@ -646,16 +648,13 @@ impl Frozen {
             // A write under cardinality one among transients: the claim
             // the read elects of the cell gives way to the value.
             // Transients carry no version, so the election orders them by
-            // cause, then value.
+            // value.
             Instruction::Assert(fact, policy) => {
                 let cell: Vec<Fact> = self.facts.cell(&fact.of, &fact.the);
                 if cell.iter().any(|prior| prior.is == fact.is) {
                     return;
                 }
-                let standings: Vec<Standing> = cell
-                    .iter()
-                    .map(|prior| Standing::new(None, prior.cause.clone().unwrap_or(Cause([0; 32]))))
-                    .collect();
+                let standings: Vec<Standing> = cell.iter().map(|_| Standing::new(None)).collect();
                 let elected = policy.elect(
                     cell.iter()
                         .zip(standings.iter())
@@ -1133,7 +1132,6 @@ mod tests {
             the: the_.parse().expect("attribute"),
             of: of.parse().expect("entity"),
             is: Value::String(is.into()),
-            cause: None,
         }
     }
 

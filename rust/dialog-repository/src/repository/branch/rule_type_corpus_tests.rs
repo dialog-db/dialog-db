@@ -148,7 +148,6 @@ async fn main_corpus_scenario<S: PeerSpace>(
                 the: Relation::from(the.parse::<CorpusRelation>()?),
                 of: entity.clone(),
                 is,
-                cause: None,
                 cardinality: Some(Cardinality::Many),
             }
             .assert(&mut changes);
@@ -158,7 +157,6 @@ async fn main_corpus_scenario<S: PeerSpace>(
                 the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
                 of: Entity::new()?,
                 is: value,
-                cause: None,
                 cardinality: Some(Cardinality::Many),
             }
             .assert(&mut changes);

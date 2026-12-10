@@ -329,13 +329,11 @@ pub(crate) fn facts_for(row: &FactRow) -> Result<[Fact; 2]> {
             the: Relation::from_str(NAME_ATTRIBUTE)?,
             of: entity.clone(),
             is: Value::String(row.name.clone()),
-            cause: None,
         },
         Fact {
             the: Relation::from_str(ROLE_ATTRIBUTE)?,
             of: entity,
             is: Value::String(row.role.clone()),
-            cause: None,
         },
     ])
 }

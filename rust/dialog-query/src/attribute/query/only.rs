@@ -17,9 +17,7 @@ use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Schema, Term, try_stream};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
-use dialog_corpus::{
-    Cause, DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn,
-};
+use dialog_corpus::{DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -436,12 +434,11 @@ where
         {
             return;
         }
+        // Every claim's cause is the same bytes, the winner's included:
+        // the candidate passes when its cause names them.
         let cause_term = selector.cause();
-        let cause = if cause_term.is_blank() {
-            None
-        } else {
-            Some(Cause::try_from(candidate.lookup(&Term::from(cause_term))?.content()?)?)
-        };
+        let cause = cause_term.is_blank()
+            || super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?;
 
         let challengers = Provider::<Select<'_>>::execute(
             env,
@@ -468,11 +465,9 @@ where
         // scan that found the candidate did.
         if let Some(winner) = winner
             && winner.value()?.reads_as(&value)
+            && cause
         {
-            let winner_cause = winner.cause().cloned().unwrap_or(Cause([0; 32]));
-            if cause.is_none() || cause == Some(winner_cause) {
-                yield candidate;
-            }
+            yield candidate;
         }
     }
 }
@@ -528,11 +523,10 @@ where
             return;
         }
         let cause_term = selector.cause();
-        if !cause_term.is_blank() {
-            let cause = Cause::try_from(candidate.lookup(&Term::from(cause_term))?.content()?)?;
-            if winner.cause.clone().unwrap_or(Cause([0; 32])) != cause {
-                return;
-            }
+        if !cause_term.is_blank()
+            && !super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?
+        {
+            return;
         }
         let mut row = base;
         selector.merge(&mut row, winner, standing, selector.pinned_layer())?;
@@ -564,7 +558,7 @@ impl AttributeQueryOnly {
 
     /// Create a new winner-selecting attribute query. Scalar like
     /// every associative-layer lookup: zero rows on miss.
-    pub fn new(the: Term<Relation>, of: Term<Entity>, is: Term<Any>, cause: Term<Cause>) -> Self {
+    pub fn new(the: Term<Relation>, of: Term<Entity>, is: Term<Any>, cause: Term<Vec<u8>>) -> Self {
         Self {
             query: AttributeQueryAll::new(the, of, is, cause),
             ranking: None,
@@ -631,7 +625,7 @@ impl AttributeQueryOnly {
     }
 
     /// Get the 'cause' term.
-    pub fn cause(&self) -> &Term<Cause> {
+    pub fn cause(&self) -> &Term<Vec<u8>> {
         self.query.cause()
     }
 
@@ -927,21 +921,20 @@ mod tests {
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
 
     /// A row of `the` on `of` holding `value` as a tree in the number
-    /// band keys it, with `cause`.
-    fn stored(the: &CorpusRelation, of: &Entity, value: &Value, cause: u8) -> FactView {
+    /// band keys it.
+    fn stored(the: &CorpusRelation, of: &Entity, value: &Value) -> FactView {
         FactView::scanned(
             the,
             of,
             value.data_type().band(dialog_corpus::NUMBER_BAND),
             dialog_corpus::encode_key_value_owned(value, dialog_corpus::NUMBER_BAND),
-            Some(Cause([cause; 32])),
         )
     }
 
     /// A row of `the` on `of` a tree may hold but no reader can decode:
-    /// a text whose bytes are not UTF-8, with `cause`. A number's key
-    /// cannot hold one: whatever bytes delimit as a number decode as one.
-    fn undecodable(the: &CorpusRelation, of: &Entity, cause: u8) -> FactView {
+    /// a text whose bytes are not UTF-8. A number's key cannot hold one:
+    /// whatever bytes delimit as a number decode as one.
+    fn undecodable(the: &CorpusRelation, of: &Entity) -> FactView {
         let row = FactView::scanned(
             the,
             of,
@@ -950,7 +943,6 @@ mod tests {
                 &Value::Bytes(vec![0xff, 0xfe]),
                 dialog_corpus::NUMBER_BAND,
             ),
-            Some(Cause([cause; 32])),
         );
         assert!(row.value().is_err(), "the row's value does not decode");
         row
@@ -988,12 +980,15 @@ mod tests {
         Ok(Some(extension.lookup(&is)?.content()?))
     }
 
-    /// A cell whose newest claim does not decode answers the older,
-    /// readable one, whatever the read's type, with or without a pick,
-    /// in either scan order: a claim this replica cannot read yet takes no
-    /// part in the election, so the cell answers as if it were absent.
+    /// A cell holding a claim that does not decode beside a readable one
+    /// answers the readable one, whatever the read's type, with or without
+    /// a pick, in either scan order: a claim this replica cannot read yet
+    /// takes no part in the election, so the cell answers as if it were
+    /// absent. (The two claims stand equal; when claims stood apart by a
+    /// per-fact cause, this was checked with the unreadable claim the
+    /// newer and with it the older.)
     #[dialog_common::test]
-    fn a_cell_whose_newest_claim_does_not_decode_answers_the_older() -> anyhow::Result<()> {
+    fn a_cell_with_a_claim_that_does_not_decode_answers_the_readable_one() -> anyhow::Result<()> {
         let the: CorpusRelation = "item/size".parse()?;
         let of = Entity::new()?;
         let cases = [
@@ -1002,8 +997,8 @@ mod tests {
         ];
         for (kind, value) in cases {
             for aggregate in [None, Some(Selective::Max)] {
-                let readable = || stored(&the, &of, &value, 1);
-                let corrupt = || undecodable(&the, &of, 2);
+                let readable = || stored(&the, &of, &value);
+                let corrupt = || undecodable(&the, &of);
                 for rows in [vec![readable(), corrupt()], vec![corrupt(), readable()]] {
                     let answer = answers(rows, kind, aggregate);
                     assert!(
@@ -1024,7 +1019,7 @@ mod tests {
         let of = Entity::new()?;
         for aggregate in [None, Some(Selective::Max)] {
             let answer = answers(
-                vec![undecodable(&the, &of, 1)],
+                vec![undecodable(&the, &of)],
                 ValueDataType::String,
                 aggregate,
             );
@@ -1032,33 +1027,6 @@ mod tests {
                 matches!(answer, Ok(None)),
                 "{aggregate:?}: expected no answer, got {answer:?}"
             );
-        }
-        Ok(())
-    }
-
-    /// A cell whose older claim does not decode answers the newest,
-    /// readable one, whatever the read's type, with or without a pick,
-    /// in either scan order.
-    #[dialog_common::test]
-    fn a_cell_whose_older_claim_does_not_decode_answers_the_newest() -> anyhow::Result<()> {
-        let the: CorpusRelation = "item/size".parse()?;
-        let of = Entity::new()?;
-        let cases = [
-            (ValueDataType::UnsignedInt, Value::UnsignedInt(3)),
-            (ValueDataType::String, Value::String("hello".into())),
-        ];
-        for (kind, value) in cases {
-            for aggregate in [None, Some(Selective::Max)] {
-                let readable = || stored(&the, &of, &value, 2);
-                let corrupt = || undecodable(&the, &of, 1);
-                for rows in [vec![readable(), corrupt()], vec![corrupt(), readable()]] {
-                    let answer = answers(rows, kind, aggregate);
-                    assert!(
-                        matches!(&answer, Ok(Some(answered)) if *answered == value),
-                        "{kind:?} {aggregate:?}: expected {value:?}, got {answer:?}"
-                    );
-                }
-            }
         }
         Ok(())
     }

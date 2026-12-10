@@ -2,13 +2,13 @@
 
 use crate::attribute::Relation;
 use crate::concept::Conclusion;
-pub use crate::corpus::{Cause, CorpusRelation, Entity, Fact, Value};
+pub use crate::corpus::{CorpusRelation, Entity, Fact, Value};
 use serde::{Deserialize, Serialize};
 
 /// A claim represents a stored EAV datum with full metadata.
 ///
 /// This is the result type for relation queries. It carries the attribute
-/// identifier alongside the entity-value-cause data.
+/// identifier alongside the entity and value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Claim {
     /// The claim identifier (e.g., "user/name")
@@ -17,8 +17,6 @@ pub struct Claim {
     pub of: Entity,
     /// The value (object)
     pub is: Value,
-    /// The cause (provenance hash) of this claim
-    pub cause: Cause,
 }
 
 impl Claim {
@@ -46,11 +44,6 @@ impl Claim {
     pub fn is(&self) -> &Value {
         &self.is
     }
-
-    /// Get the cause (provenance hash) of this claim
-    pub fn cause(&self) -> &Cause {
-        &self.cause
-    }
 }
 
 impl Conclusion for Claim {
@@ -68,7 +61,6 @@ impl From<Fact> for Claim {
             the: Relation::from(fact.the),
             of: fact.of,
             is: fact.is,
-            cause: fact.cause.unwrap_or(Cause([0; 32])),
         }
     }
 }
@@ -79,7 +71,6 @@ impl From<&Fact> for Claim {
             the: Relation::from(fact.the.clone()),
             of: fact.of.clone(),
             is: fact.is.clone(),
-            cause: fact.cause.clone().unwrap_or(Cause([0; 32])),
         }
     }
 }
@@ -89,11 +80,11 @@ mod tests {
     use super::Claim;
     use std::mem::size_of;
 
-    /// A claim is four fields and nothing per row beside them: the
+    /// A claim is three fields and nothing per row beside them: the
     /// layer a row was read from is the match's `in` binding, not a
     /// field of the claim.
     #[test]
-    fn claim_is_80_bytes() {
-        assert_eq!(size_of::<Claim>(), 80);
+    fn claim_is_48_bytes() {
+        assert_eq!(size_of::<Claim>(), 48);
     }
 }

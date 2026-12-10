@@ -91,7 +91,6 @@ fn installed_by(build: Build, name: &str) -> Vec<AttributeStatement> {
                 .parse()
                 .expect("an entity"),
             is: value(&fact["is"]),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
         .collect()
@@ -703,7 +702,6 @@ async fn interim_blank_scenario<S: PeerSpace>(
             the: Relation::from(source_attr()),
             of: entity.clone(),
             is: Value::Bytes(body),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);

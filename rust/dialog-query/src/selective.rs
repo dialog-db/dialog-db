@@ -292,8 +292,8 @@ mod tests {
         assert!(Selective::Max.prefers(&[], (&Value::UnsignedInt(4), None), (&float, None)));
         assert!(Selective::Min.prefers(&[], (&Value::Float(2.5), None), (&natural, None)));
     }
+    use dialog_corpus::Standing;
     use dialog_corpus::history::Edition;
-    use dialog_corpus::{Cause, Standing};
 
     fn text(value: &str) -> Value {
         Value::String(value.to_string())
@@ -316,10 +316,7 @@ mod tests {
     }
 
     fn standing(edition: u8) -> Standing {
-        Standing::new(
-            Some((Edition::new(u64::from(edition)), [0; 32])),
-            Cause([edition; 32]),
-        )
+        Standing::new(Some((Edition::new(u64::from(edition)), [0; 32])))
     }
 
     #[test]

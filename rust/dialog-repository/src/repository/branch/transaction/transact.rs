@@ -48,7 +48,6 @@
 //!             the: "user/count".parse()?,
 //!             of: "user:all".parse()?,
 //!             is: Value::UnsignedInt(names.len() as u128),
-//!             cause: None,
 //!         };
 //!         anyhow::Ok(transaction.integrate(
 //!             [Instruction::Assert(count, Cardinality::Many)].into_iter().collect(),

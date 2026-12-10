@@ -79,7 +79,6 @@ fn done(item: &Entity, done: bool) -> AttributeStatement {
         the: relation(DONE),
         of: item.clone(),
         is: Value::Boolean(done),
-        cause: None,
         cardinality: Some(Cardinality::One),
     }
 }
@@ -90,7 +89,6 @@ fn command(item: &Entity) -> Result<AttributeStatement> {
         the: relation(TOGGLE),
         of: Entity::new()?,
         is: Value::Entity(item.clone()),
-        cause: None,
         cardinality: Some(Cardinality::One),
     })
 }
@@ -297,7 +295,6 @@ async fn upgraded_scenario<S: PeerSpace>(
                 the: Relation::from(fact.the),
                 of: shared.clone(),
                 is: fact.is,
-                cause: None,
                 cardinality: Some(Cardinality::Many),
             }
             .assert(&mut changes);
@@ -414,7 +411,6 @@ async fn two_bodies_beside_a_kept_rule_scenario<S: PeerSpace>(
             the: Relation::from(source_attr()),
             of: shared.clone(),
             is: Value::Bytes(body),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -503,7 +499,6 @@ fn ping(the: &str, of: &Entity, is: &Entity) -> AttributeStatement {
         the: relation(the),
         of: of.clone(),
         is: Value::Entity(is.clone()),
-        cause: None,
         cardinality: Some(Cardinality::One),
     }
 }

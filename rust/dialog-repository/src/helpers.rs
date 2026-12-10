@@ -266,7 +266,6 @@ where
                         the: "device/link".parse().expect("valid attribute"),
                         of: format!("device:{round}-{i}").parse().expect("valid entity"),
                         is: Value::String(format!("device-{round}-{i}").repeat(24)),
-                        cause: None,
                     },
                     dialog_corpus::Cardinality::Many,
                 )
@@ -1007,7 +1006,6 @@ mod prune_tests {
                 the: "prune/field".parse().expect("a relation"),
                 of: format!("user:{entity}").parse().expect("an entity"),
                 is: Value::String("x".into()),
-                cause: None,
             },
             Cardinality::Many,
         )

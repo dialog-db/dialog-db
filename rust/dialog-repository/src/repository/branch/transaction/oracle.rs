@@ -123,7 +123,6 @@ fn salary(of: &Entity, value: u64, policy: &Cardinality) -> AttributeStatement {
         the: Relation::from(salary_attribute()),
         of: of.clone(),
         is: Value::UnsignedInt(value.into()),
-        cause: None,
         cardinality: Some(*policy),
     }
 }

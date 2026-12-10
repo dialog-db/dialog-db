@@ -67,7 +67,6 @@ fn installed_by_release() -> Vec<AttributeStatement> {
                 .parse()
                 .expect("an entity"),
             is: value(&fact["is"]),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
         .collect()
@@ -156,7 +155,6 @@ fn seeded() -> Result<Vec<AttributeStatement>> {
             the: Relation::from(the.parse::<CorpusRelation>()?),
             of: Entity::new()?,
             is,
-            cause: None,
             cardinality: None,
         })
     };

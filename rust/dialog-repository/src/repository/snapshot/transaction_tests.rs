@@ -161,7 +161,6 @@ fn fact(of: &str, is: &str) -> Fact {
         the: "user/name".parse().expect("attribute parses"),
         of: of.parse().expect("entity parses"),
         is: Value::String(is.to_string()),
-        cause: None,
     }
 }
 
@@ -568,7 +567,6 @@ async fn it_rejects_writes_to_the_reserved_namespace() -> Result<()> {
         the: "dialog.db/revision".parse()?,
         of: "forged:revision".parse()?,
         is: Value::String("lies".to_string()),
-        cause: None,
     };
     let result = snapshot
         .transaction()

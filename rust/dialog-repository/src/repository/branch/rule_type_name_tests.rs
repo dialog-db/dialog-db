@@ -81,7 +81,6 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
             the: Relation::from(fact.the),
             of: before.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -179,7 +178,6 @@ async fn wide_bound_scenario<S: PeerSpace>(
         the: Relation::from(source_attr()),
         of: earlier.clone(),
         is: Value::Bytes(unhex(WIDE_BOUND_BEFORE)),
-        cause: None,
         cardinality: Some(Cardinality::Many),
     }
     .assert(&mut changes);
@@ -306,7 +304,6 @@ async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
             the: Relation::from(fact.the),
             of: before.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -448,7 +445,6 @@ async fn bound_spelling_scenario<S: PeerSpace>(
                 the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
                 of: this.clone(),
                 is: value.clone(),
-                cause: None,
                 cardinality: Some(Cardinality::Many),
             })
             .commit()
@@ -548,14 +544,12 @@ async fn two_constant_spellings_scenario<S: PeerSpace>(
             the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
             of: this.clone(),
             is: Value::UnsignedInt(7),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
         .assert(AttributeStatement {
             the: Relation::from("demo.t/other".parse::<CorpusRelation>()?),
             of: this.clone(),
             is: Value::UnsignedInt(5),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
         .commit()
@@ -692,7 +686,6 @@ async fn two_bound_spellings_scenario<S: PeerSpace>(
                 the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
                 of: this.clone(),
                 is: value.clone(),
-                cause: None,
                 cardinality: Some(Cardinality::Many),
             })
             .commit()
@@ -704,7 +697,6 @@ async fn two_bound_spellings_scenario<S: PeerSpace>(
             the: Relation::from(source_attr()),
             of: rule.this(),
             is: Value::Bytes(other.clone()),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -810,7 +802,6 @@ async fn refused_bound_scenario<S: PeerSpace>(
             the: Relation::from(source_attr()),
             of: earlier.clone(),
             is: Value::Bytes(bytes.clone()),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -965,7 +956,6 @@ async fn landed<S: PeerSpace>(
             the: Relation::from(source_attr()),
             of: entity.clone(),
             is: Value::Bytes(bytes.clone()),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -975,7 +965,6 @@ async fn landed<S: PeerSpace>(
             the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
             of: Entity::new()?,
             is: value,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -1156,7 +1145,6 @@ async fn one_refused_body_scenario<S: PeerSpace>(
                 the: Relation::from(the.parse::<CorpusRelation>()?),
                 of: of.clone(),
                 is,
-                cause: None,
                 cardinality: Some(Cardinality::Many),
             }
             .assert(&mut changes);
@@ -1172,7 +1160,6 @@ async fn one_refused_body_scenario<S: PeerSpace>(
             the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
             of: of.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -1366,7 +1353,6 @@ async fn shared_entity_scenario<S: PeerSpace>(
             the: Relation::from(the.parse::<CorpusRelation>()?),
             of: shared.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -1377,7 +1363,6 @@ async fn shared_entity_scenario<S: PeerSpace>(
             the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
             of: of.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -1519,7 +1504,6 @@ async fn kept_by_an_integer_bound<S: PeerSpace>(
             the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
             of: Entity::new()?,
             is: value,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         });
     }
@@ -1608,7 +1592,6 @@ async fn derived_from<S: PeerSpace>(
             the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
             of: Entity::new()?,
             is: value.clone(),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         });
     }
