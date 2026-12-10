@@ -357,6 +357,10 @@ impl Error {
                 past: say(&endless.past),
                 through: endless.through.iter().map(|part| say(part)).collect(),
             })),
+            // A claim and the names a document wrote are shown as written.
+            Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
+            Error::Starred(a) => Error::Starred(a),
+            Error::Layered(a, b, c) => Error::Layered(a, b, c),
         }
     }
 }
@@ -381,10 +385,10 @@ fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
         Some((domain, rest)) if phase::claim::attribute_shape(name) => format!(
-            "(claim (:{}/{rest} text) {{:the :{name} :cardinality :one}})",
+            "(claim (:{}/{rest} text) :{name})",
             domain.rsplit('.').next().unwrap_or(domain)
         ),
-        _ => format!("(claim ({relation} text) {{:the :domain/name :cardinality :one}})"),
+        _ => format!("(claim ({relation} text) :domain.name/name)"),
     }
 }
 
@@ -496,4 +500,21 @@ pub enum Error {
     /// A form is still expanding past a bound the expander keeps.
     #[error("{} is still expanding past {}, through {}", .0.form, .0.past, .0.through.join(", then "))]
     Endless(Box<Endless>),
+    /// A claim whose `:cardinality`, the one given, says the opposite
+    /// of its name: a name ending in `*` holds many values a subject,
+    /// any other one. The claim as written, and what to write instead.
+    #[error("{0} says `:cardinality {1}`, and its name says otherwise: {2}")]
+    Cardinality(String, String, String),
+    /// A claim that keeps its facts under an attribute ending in `*`, the
+    /// one given: the star is the short name's, and says how many values
+    /// a subject holds; the attribute is kept without it.
+    #[error(
+        "`:the` {0} ends in `*`: the star belongs to the short name, `(:todo/tag* text)`, and \
+         the attribute its facts are kept under is written without it, `:app.todo/tag`"
+    )]
+    Starred(String),
+    /// A claim that says its layer twice, in its head and after it, as
+    /// two layers: the claim, and the two.
+    #[error("{0} says `:in {1}` in its head and `:in {2}` after it: say its layer once")]
+    Layered(String, String, String),
 }

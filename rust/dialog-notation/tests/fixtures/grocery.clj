@@ -13,7 +13,7 @@
   {:the :demo.grocery/done :cardinality :one})
 
 ; Labels. An item can have several.
-(claim (:grocery/tag text)
+(claim (:grocery/tag* text)
   {:the :demo.grocery/tag :cardinality :many})
 
 ; Toggling an item. A command: sent, its entity is derived from what

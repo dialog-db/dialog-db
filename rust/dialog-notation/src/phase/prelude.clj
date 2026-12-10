@@ -46,8 +46,24 @@
                              ... {?key ?attribute}
                              {:the ?the :cardinality :many :in :control}))}
          :name   :command})
+; Its attribute may follow the head bare, `(command (:todo/create
+; {:title text}) :app.todo/create)`, and its layer end the head, `(command
+; (:todo/create {:title text} :in :memory) :app.todo/create)`, in place
+; of the control layer.
+(deduce {:when   #{(expand (command (?relation {... ?fields}) ... {?key ?attribute} ?the))
+                   (:keyword ?relation) (:keyword ?the)}
+         :assert #{(syntax (claim (?relation {... ?fields})
+                             ... {?key ?attribute}
+                             {:the ?the :cardinality :many :in :control}))}
+         :name   :command})
+(deduce {:when   #{(expand (command (?relation ?payload :in ?layer) ... {?key ?attribute} ?the))
+                   (:keyword ?relation) (:map ?payload) (:keyword ?layer) (:keyword ?the)}
+         :assert #{(syntax (claim (?relation ?payload)
+                             ... {?key ?attribute}
+                             {:the ?the :cardinality :many :in ?layer}))}
+         :name   :command})
 (deduce {:when   #{(expand (command ?head ... _))}
-         :assert #{(refusal ?head "is no command: a command is declared `(command (:todo/create {:title text}) {:the :app.todo/create})`, its name, its payload's type and its attribute")}
+         :assert #{(refusal ?head "is no command: a command is declared `(command (:todo/create {:title text}) :app.todo/create)`, its name, its payload's type and its attribute")}
          :name   :command})
 
 ; A fact on its own is data: it is asserted.

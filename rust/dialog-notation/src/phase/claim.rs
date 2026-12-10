@@ -1,13 +1,21 @@
 //! Claims: what a short name refers to. A `claim` declares a qualified
-//! relation: the short name a document uses, its value's type, the
-//! attribute its facts are kept under (`:the`), its cardinality and its
-//! layer. Its head is the short name applied to the type, the shape of a
-//! `command`'s:
+//! relation: the short name a document uses, its value's type, its
+//! layer, and the attribute its facts are kept under (`:the`). Its head
+//! is the short name applied to the type, the shape of a `command`'s,
+//! and may end with the layer; the attribute follows it bare, or in a
+//! map with the layer:
 //!
 //! ```clj
-//! (claim (:grocery/done boolean)
-//!   {:the :demo.grocery/done :cardinality :one})
+//! (claim (:grocery/done boolean :in :memory) :demo.grocery/done)
+//! (claim (:grocery/done boolean) {:the :demo.grocery/done :in :memory})
 //! ```
+//!
+//! A name that ends in `*`, `(:grocery/tag* text)`, holds many values a
+//! subject, and any other one: an `assert` of it adds a value, and of
+//! one with no star supersedes the value before. `:cardinality :one`
+//! or `:many` is still read where it agrees with the name
+//! ([`Claim::starred`], [`Claim::unstarred_many`]). The star is the
+//! short name's, not the attribute's, which is written without it.
 //!
 //! The older head, `(entity :grocery/done boolean)`, is still read, and
 //! means the same: the word `entity` said nothing a claim keeps (the
@@ -21,9 +29,10 @@
 //! ([`Relations::concept`]).
 //!
 //! A command is a claim like any other: `(command (:todo/create {…})
-//! {:the :app.todo/create})` expands to `(claim (:todo/create {…}) {:the
-//! :app.todo/create :cardinality :many :in :control})` (`prelude.clj`).
-//! How a send's entity is derived is [`invocation`].
+//! :app.todo/create)` expands to `(claim (:todo/create {…}) {:the
+//! :app.todo/create :cardinality :many :in :control})` (`prelude.clj`),
+//! many invocations with no star. How a send's entity is derived is
+//! [`invocation`].
 //!
 //! A claim is identified by its name and its signature, the value's
 //! type, not by its name alone (the maintainer,
@@ -419,18 +428,39 @@ impl Claim {
                 )),
             ));
         }
+        if let Some(error) = claim.unstarred_many() {
+            return Err((name_at, error));
+        }
         Ok(claim)
     }
 
     /// Read a `(claim …)`, its relation named short or in full, and the
     /// way to the name as written.
+    ///
+    /// After its head a claim says its attribute, `:the`, as a bare
+    /// keyword, `(claim (:todo/title text) :app.todo/title)`, or a map of
+    /// what it says, `{:the :app.todo/title :in :memory}`. Its layer may
+    /// end its head, `(:todo/title text :in :memory)`, in either
+    /// spelling of the head; said there and in the map as two layers, it
+    /// is refused ([`Error::Layered`]). Whatever it was written in, its
+    /// form is the claim with the head of the short name and the map:
+    /// one claim, of one reference, in every spelling.
+    ///
+    /// A name that ends in `*` holds many values a subject, and any other
+    /// one ([`Claim::starred`]); `:cardinality` need not be said, and a
+    /// name ending in `*` that says `:one` is refused
+    /// ([`Error::Cardinality`]). A name with no star that says `:many`
+    /// is a command's or a concept's, whose claims the notation writes;
+    /// a claim a document writes so is refused where the document is
+    /// declared ([`Claim::unstarred_many`]).
     fn declared(tree: &Syntax) -> Result<(Claim, Path), Refusal> {
         let refused = |path: Path, message: String| (path, Error::Refused(message));
         let shape = || {
             format!(
-                "{tree} is no claim: a claim is `(claim (:name type) {{:the :domain.name/name \
-                 :cardinality :one}})`, its short name applied to its value's type, and a command \
-                 is declared `(command (:name {{…}}) {{:the :domain.name/name}})`"
+                "{tree} is no claim: a claim is `(claim (:name type :in :layer) \
+                 :domain.name/name)`, its short name applied to its value's type, its layer and \
+                 the attribute its facts are kept under, and a command is declared `(command \
+                 (:name {{…}}) :domain.name/name)`"
             )
         };
         let operand = tree
@@ -463,14 +493,29 @@ impl Claim {
             path.extend_from_slice(segments);
             path
         };
+        // The layer that ends a head, `… :in :memory`, from the part
+        // `from` of its parts on, where the head says one.
+        let layered = |from: usize| -> Result<Option<String>, Refusal> {
+            match parts.items.get(from..).unwrap_or_default() {
+                [] => Ok(None),
+                [key, layer] if key.as_label() == Some("in") => match layer.as_label() {
+                    Some(word) => Ok(Some(word.to_string())),
+                    None => Err(refused(
+                        at(&[Segment::Item(from + 1)]),
+                        format!("{tree} gives `:in` {layer}: a layer is a keyword, `:memory`"),
+                    )),
+                },
+                _ => Err(refused(at(&[]), shape())),
+            }
+        };
         // The head, `(:grocery/done boolean)`, or in the older spelling
         // `(entity :grocery/done boolean)`: the name, the type as written,
-        // and where each was written. A record the head applies its name
-        // to, `(:todo/create {:title text})`, reads as the call of its
-        // fields, and is the record again.
-        let (name, value, name_at, value_at) = match &**operator {
+        // where each was written, and the layer it ends with. A record the
+        // head applies its name to, `(:todo/create {:title text})`, reads
+        // as the call of its fields, and is the record again.
+        let (name, value, name_at, value_at, head_layer) = match &**operator {
             Syntax::Reference(word) if word == "entity" => {
-                let [name, value] = parts.items.as_slice() else {
+                let [name, value, ..] = parts.items.as_slice() else {
                     return Err(refused(at(&[]), shape()));
                 };
                 if !parts.terms.is_empty() {
@@ -481,20 +526,23 @@ impl Claim {
                     value.clone(),
                     at(&[Segment::Item(0)]),
                     at(&[Segment::Item(1)]),
+                    layered(2)?,
                 )
             }
             name if name.as_label().is_some() => match (parts.items.as_slice(), &parts.terms) {
-                ([value], terms) if terms.is_empty() => (
+                ([value, ..], terms) if terms.is_empty() => (
                     name,
                     value.clone(),
                     at(&[Segment::Operator]),
                     at(&[Segment::Item(0)]),
+                    layered(1)?,
                 ),
                 ([] | [_], terms) if !terms.is_empty() => (
                     name,
                     super::called_record(parts),
                     at(&[Segment::Operator]),
                     at(&[]),
+                    None,
                 ),
                 _ => return Err(refused(at(&[]), shape())),
             },
@@ -503,8 +551,8 @@ impl Claim {
                     at(&[Segment::Operator]),
                     format!(
                         "{tree} is of {operator}: a claim's head is its short name applied to \
-                         its value's type, `(claim (:todo/title text) {{…}})`; a command is \
-                         declared `(command (:todo/create {{…}}) {{:the :app.todo/create}})`"
+                         its value's type, `(claim (:todo/title text) :app.todo/title)`; a \
+                         command is declared `(command (:todo/create {{…}}) :app.todo/create)`"
                     ),
                 ));
             }
@@ -513,25 +561,39 @@ impl Claim {
                 parts.items.first().cloned().unwrap_or(Syntax::Blank),
                 at(&[Segment::Operator]),
                 at(&[Segment::Item(0)]),
+                None,
             ),
         };
-        let shown = |value: Syntax| {
+        // What follows the head: a bare keyword is the attribute, `:the`.
+        let bare = !matches!(map, Syntax::Map(_));
+        let mut said: Vec<(Syntax, Syntax)> = match map {
+            Syntax::Map(entries) => entries.clone(),
+            the if the.as_label().is_some() => {
+                vec![(Syntax::Reference("the".into()), (*the).clone())]
+            }
+            _ => return Err(refused(vec![Segment::Item(map_at)], shape())),
+        };
+        // The claim as it is shown: the head of the short name applied
+        // to `value`, and the map of what it says, its layer among it.
+        let shown = |value: Syntax, said: &[(Syntax, Syntax)]| {
             let mut shown = tree.clone();
-            if let Some(head) = shown
-                .operand_mut()
-                .and_then(|operand| operand.items.first_mut())
-            {
-                *head = Syntax::Application(
-                    Box::new(name.clone()),
-                    crate::syntax::Parameters {
-                        items: vec![value],
-                        terms: Default::default(),
-                    },
-                );
+            if let Some(operand) = shown.operand_mut() {
+                if let Some(head) = operand.items.first_mut() {
+                    *head = Syntax::Application(
+                        Box::new(name.clone()),
+                        crate::syntax::Parameters {
+                            items: vec![value],
+                            terms: Default::default(),
+                        },
+                    );
+                }
+                if let Some(map) = operand.items.get_mut(map_at) {
+                    *map = Syntax::Map(said.to_vec());
+                }
             }
             shown
         };
-        let written = shown(value.clone());
+        let written = shown(value.clone(), &said);
         let name = name.as_label().ok_or_else(|| {
             refused(
                 name_at.clone(),
@@ -542,73 +604,116 @@ impl Claim {
             )
         })?;
         let value = Type::read(&value).map_err(|error| (value_at, error))?;
-        let tree = &shown(value.form());
-        let Syntax::Map(entries) = map else {
-            return Err(refused(vec![Segment::Item(map_at)], shape()));
+        let path = |at: usize| match bare {
+            true => vec![Segment::Item(map_at)],
+            false => vec![Segment::Item(map_at), Segment::Value(at)],
         };
         let mut the = None;
         let mut cardinality = None;
         let mut layer = None;
-        for (at, (key, said)) in entries.iter().enumerate() {
-            let path = vec![Segment::Item(map_at), Segment::Value(at)];
-            match member(key) {
-                Some("the") => {
-                    let attribute = said
-                        .as_label()
-                        .filter(|attribute| attribute_shape(attribute));
-                    let Some(attribute) = attribute else {
-                        return Err(refused(
-                            path,
-                            format!(
-                                "{tree} keeps its facts under {said}: `:the` is an attribute, a \
-                                 dotted domain and a name, `:demo.grocery/done`"
-                            ),
-                        ));
-                    };
-                    the = Some(attribute.to_string());
-                }
-                Some("cardinality") => match said.as_label() {
-                    Some("one") => cardinality = Some(Cardinality::One),
-                    Some("many") => cardinality = Some(Cardinality::Many),
+        {
+            let tree = &shown(value.form(), &said);
+            for (at, (key, said)) in said.iter().enumerate() {
+                match member(key) {
+                    Some("the") => {
+                        if let Some(starred) = said.as_label().filter(|the| the.ends_with('*')) {
+                            return Err((path(at), Error::Starred(format!(":{starred}"))));
+                        }
+                        let attribute = said
+                            .as_label()
+                            .filter(|attribute| attribute_shape(attribute));
+                        let Some(attribute) = attribute else {
+                            return Err(refused(
+                                path(at),
+                                format!(
+                                    "{tree} keeps its facts under {said}: `:the` is an \
+                                     attribute, a dotted domain and a name, `:demo.grocery/done`"
+                                ),
+                            ));
+                        };
+                        the = Some(attribute.to_string());
+                    }
+                    Some("cardinality") => match said.as_label() {
+                        Some("one") => cardinality = Some((Cardinality::One, at)),
+                        Some("many") => cardinality = Some((Cardinality::Many, at)),
+                        _ => {
+                            return Err(refused(
+                                path(at),
+                                format!(
+                                    "{tree} gives `:cardinality` {said}: it is `:one` or \
+                                     `:many`, and need not be said: a name ending in `*`, \
+                                     `:todo/tag*`, holds many values, and any other one"
+                                ),
+                            ));
+                        }
+                    },
+                    Some("in") => match said.as_label() {
+                        Some(word) => layer = Some((word.to_string(), path(at))),
+                        None => {
+                            return Err(refused(
+                                path(at),
+                                format!(
+                                    "{tree} gives `:in` {said}: a layer is a keyword, `:memory`"
+                                ),
+                            ));
+                        }
+                    },
                     _ => {
                         return Err(refused(
-                            path,
-                            format!("{tree} gives `:cardinality` {said}: it is `:one` or `:many`"),
+                            vec![Segment::Item(map_at), Segment::Key(at)],
+                            format!(
+                                "{tree} says {key}: a claim says `:the` and, for a layer, `:in`; \
+                                 `:cardinality`, where it is said, agrees with its name"
+                            ),
                         ));
                     }
-                },
-                Some("in") => match said.as_label() {
-                    Some(word) => layer = Some(word.to_string()),
-                    None => {
-                        return Err(refused(
-                            path,
-                            format!("{tree} gives `:in` {said}: a layer is a keyword, `:control`"),
-                        ));
-                    }
-                },
-                _ => {
-                    return Err(refused(
-                        vec![Segment::Item(map_at), Segment::Key(at)],
-                        format!(
-                            "{tree} says {key}: a claim says `:the`, `:cardinality` and, for a \
-                             layer, `:in`"
-                        ),
-                    ));
                 }
             }
         }
+        let layer = match (head_layer, layer) {
+            (Some(head), Some((after, at))) if head != after => {
+                let tree = shown(value.form(), &said);
+                return Err((
+                    at,
+                    Error::Layered(tree.to_string(), format!(":{head}"), format!(":{after}")),
+                ));
+            }
+            (Some(head), _) => Some(head),
+            (None, after) => after.map(|(layer, _)| layer),
+        };
+        // Shown with its layer said once, after its head.
+        if let Some(layer) = &layer
+            && !said.iter().any(|(key, _)| member(key) == Some("in"))
+        {
+            said.push((Syntax::Reference("in".into()), super::keyword(layer)));
+        }
+        let tree = &shown(value.form(), &said);
         let the = the.ok_or_else(|| {
             refused(
                 vec![Segment::Item(map_at)],
                 format!("{tree} says no `:the`: the attribute its facts are kept under"),
             )
         })?;
-        let cardinality = cardinality.ok_or_else(|| {
-            refused(
-                vec![Segment::Item(map_at)],
-                format!("{tree} says no `:cardinality`: `:one` or `:many`"),
-            )
-        })?;
+        let starred = name.ends_with('*');
+        let cardinality = match (cardinality, starred) {
+            (Some((Cardinality::One, at)), true) => {
+                return Err((
+                    path(at),
+                    Error::Cardinality(
+                        tree.to_string(),
+                        ":one".into(),
+                        format!(
+                            "`:{name}` ends in `*`, which holds many values; for one, name it \
+                             `:{}`; for many, leave `:cardinality` out",
+                            name.trim_end_matches('*')
+                        ),
+                    ),
+                ));
+            }
+            (Some((cardinality, _)), _) => cardinality,
+            (None, true) => Cardinality::Many,
+            (None, false) => Cardinality::One,
+        };
         let claim = Claim {
             name: name.to_string(),
             value,
@@ -619,6 +724,32 @@ impl Claim {
             concept: false,
         };
         Ok((claim, name_at))
+    }
+
+    /// Whether its name ends in `*`: it holds many values a subject.
+    pub fn starred(&self) -> bool {
+        self.name.ends_with('*')
+    }
+
+    /// The refusal of a claim whose name has no star and which says
+    /// `:cardinality :many`: a relation of many values a subject is named
+    /// with a `*`. A claim of a record is not asked this: a command's,
+    /// whose payload is a record, and the claim a concept or a view
+    /// derives into, a record of its head's members, are many with no
+    /// star, a fact an invocation or a match.
+    pub fn unstarred_many(&self) -> Option<Error> {
+        let record = matches!(self.value, Type::Record(_));
+        (!self.starred() && !record && self.cardinality == Cardinality::Many).then(|| {
+            Error::Cardinality(
+                self.form.to_string(),
+                ":many".into(),
+                format!(
+                    "`:{}` has no `*`, which holds one value; for many, name it `:{}*` where it \
+                     is declared and where it is used, and leave `:cardinality` out",
+                    self.name, self.name
+                ),
+            )
+        })
     }
 }
 

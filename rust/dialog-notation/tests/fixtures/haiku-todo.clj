@@ -38,7 +38,7 @@
   {:the :app.todo/due :cardinality :one})
 
 ; Labels. A todo can have several.
-(claim (:todo/tag text)
+(claim (:todo/tag* text)
   {:the :app.todo/tag :cardinality :many})
 
 ; A list's todos, each at a position. One todo per position: putting
@@ -59,7 +59,7 @@
   (?todo :todo/title ?title
          :todo/status ?status
          :todo/due (option ?due)
-         :todo/tag (distinct ?tags)))
+         :todo/tag* (distinct ?tags)))
 
 ; The todos still to do.
 (query (?todo :todo/open {:title ?title})

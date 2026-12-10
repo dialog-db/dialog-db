@@ -29,7 +29,7 @@ const CLAIMS: &str = r#"
   {:the :demo.grocery/done :cardinality :one})
 
 ; Labels. An item can have several.
-(claim (:grocery/tag text)
+(claim (:grocery/tag* text)
   {:the :demo.grocery/tag :cardinality :many})
 
 ; How an item is shown.
@@ -62,7 +62,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
         .submit(
             r#"
 (assert (item:1 :grocery/name "milk" :grocery/done false
-                :grocery/tag "dairy" :grocery/tag "cold"))
+                :grocery/tag* "dairy" :grocery/tag* "cold"))
 (assert (item:2 :grocery/name "eggs" :grocery/done true))
 (item:1 :grocery/card {:title "Milk"})
 
@@ -82,7 +82,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
         [r#"(demo.grocery item:1 name: "milk")"#]
     );
     assert_eq!(
-        notebook.submit("(select (?i :grocery/tag ?t))").await?.0,
+        notebook.submit("(select (?i :grocery/tag* ?t))").await?.0,
         [
             r#"(demo.grocery item:1 tag: "cold")"#,
             r#"(demo.grocery item:1 tag: "dairy")"#
@@ -155,7 +155,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let older_deduce = r#"(deduce
          {:when   #{(_ claim/one {:the :demo.grocery/done :of ?i :is true})}
           :assert #{(_ claim/many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
-    let agreed_deduce = "(rule (?i :grocery/tag \"done\") (?i :grocery/done true))";
+    let agreed_deduce = "(rule (?i :grocery/tag* \"done\") (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("deduce rule:"), "{older:?}");
@@ -170,19 +170,19 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
 fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     let both = rules(
         CLAIMS,
-        "(rule (?i :grocery/tag \"done\" :grocery/name \"x\") (?i :grocery/done true))",
+        "(rule (?i :grocery/tag* \"done\" :grocery/name \"x\") (?i :grocery/done true))",
     )?;
     assert_eq!(both.len(), 1, "{both:?}");
     assert_eq!(
         rules(
             CLAIMS,
-            "(deduce* [(?i :grocery/tag \"done\") (?i :grocery/name \"x\")] (?i :grocery/done true))",
+            "(deduce* [(?i :grocery/tag* \"done\") (?i :grocery/name \"x\")] (?i :grocery/done true))",
         )?,
         both
     );
     let tag = rules(
         CLAIMS,
-        "(rule (?i :grocery/tag \"done\") (?i :grocery/done true))",
+        "(rule (?i :grocery/tag* \"done\") (?i :grocery/done true))",
     )?;
     assert_ne!(tag, both);
     Ok(())
@@ -318,9 +318,9 @@ fn it_reads_a_claim_in_either_head_as_the_same_claim() -> Result<()> {
             "(claim (entity :todo/status [:todo :done]) {:the :app.todo/status :cardinality :one :in :control})",
         ),
         (
-            "html/render",
-            "(claim (:html/render any) {:the :app.html/render :cardinality :many})",
-            "(claim (entity :html/render any) {:the :app.html/render :cardinality :many})",
+            "html/render*",
+            "(claim (:html/render* any) {:the :app.html/render :cardinality :many})",
+            "(claim (entity :html/render* any) {:the :app.html/render :cardinality :many})",
         ),
     ] {
         let [written] = declared(new, name)?.try_into().expect("one claim");
@@ -349,7 +349,7 @@ fn it_reads_a_claim_in_either_head_as_the_same_claim() -> Result<()> {
     let text = "(assert (?item :grocery/done true)
        (_ :grocery/pick {:item ?item})
        (?item :grocery/name ?name))
-     (assert (?item :grocery/tag \"seen\")
+     (assert (?item :grocery/tag* \"seen\")
        (?item :grocery/card {:title ?title}))";
     assert_eq!(rules(&older, text)?, rules(CLAIMS, text)?);
     assert_eq!(rules(CLAIMS, text)?.len(), 2);
@@ -500,7 +500,7 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
             (9, "accepted"),   // claim :command/status
             (13, "accepted"),  // claim :route/path
             (17, "accepted"),  // claim :site/param {keyword any}
-            (22, "accepted"),  // claim :html/render
+            (22, "accepted"),  // claim :html/render*
             (29, "accepted"),  // claim :todo/title
             (33, "accepted"),  // claim :todo/status
             (37, "accepted"),  // claim :todo/due

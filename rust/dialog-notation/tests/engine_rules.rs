@@ -80,13 +80,13 @@ fn it_installs_one_engine_rule_a_definition_of_each_fixture() -> Result<()> {
 #[dialog_common::test]
 async fn it_stores_a_toggle_that_retracts_what_it_flips_as_one_rule() -> Result<()> {
     let claims = "(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
-                  (claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :many})
+                  (claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
                   (command (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})";
     let toggle = "(induce {:when    #{(_ :grocery/toggle {:item ?item})
-                                     (?item :grocery/done ?done)
+                                     (?item :grocery/done* ?done)
                                      (?done boolean/not ?flipped)}
-                           :retract #{(?item :grocery/done ?done)}
-                           :assert  #{(?item :grocery/done ?flipped)}})";
+                           :retract #{(?item :grocery/done* ?done)}
+                           :assert  #{(?item :grocery/done* ?flipped)}})";
     let (rules, deduce, induce) = installed(&format!("{claims}\n{toggle}"))?;
     assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");
 
@@ -96,16 +96,16 @@ async fn it_stores_a_toggle_that_retracts_what_it_flips_as_one_rule() -> Result<
     let sources = rows(&mut notebook, "(select (dialog.rule/source of: ?r is: ?v))").await?;
     assert_eq!(sources.len(), 1, "{sources:?}");
     notebook
-        .submit(r#"(item:1 :grocery/name "milk") (item:1 :grocery/done false)"#)
+        .submit(r#"(item:1 :grocery/name "milk") (item:1 :grocery/done* false)"#)
         .await?;
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
+        rows(&mut notebook, "(select (?i :grocery/done* ?d))").await?,
         ["(demo.grocery item:1 done: true)"]
     );
     notebook.submit("(:grocery/toggle {:item item:1})").await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
+        rows(&mut notebook, "(select (?i :grocery/done* ?d))").await?,
         ["(demo.grocery item:1 done: false)"]
     );
     Ok(())
@@ -115,23 +115,23 @@ async fn it_stores_a_toggle_that_retracts_what_it_flips_as_one_rule() -> Result<
 /// match writes both.
 #[dialog_common::test]
 async fn it_stores_a_rule_writing_two_entities_from_one_match_as_one_rule() -> Result<()> {
-    let text = r#"(claim (:pair/left text) {:the :demo.pair/left :cardinality :many})
-                  (claim (:pair/right text) {:the :demo.pair/right :cardinality :many})
-                  (claim (:pair/with entity) {:the :demo.pair/with :cardinality :many})
-                  (assert* [(?a :pair/right "seen") (?b :pair/left "seen")]
-                    (?a :pair/with ?b))"#;
+    let text = r#"(claim (:pair/left* text) {:the :demo.pair/left :cardinality :many})
+                  (claim (:pair/right* text) {:the :demo.pair/right :cardinality :many})
+                  (claim (:pair/with* entity) {:the :demo.pair/with :cardinality :many})
+                  (assert* [(?a :pair/right* "seen") (?b :pair/left* "seen")]
+                    (?a :pair/with* ?b))"#;
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");
-    notebook.submit("(a:1 :pair/with b:1)").await?;
+    notebook.submit("(a:1 :pair/with* b:1)").await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?x :pair/right ?v))").await?,
+        rows(&mut notebook, "(select (?x :pair/right* ?v))").await?,
         [r#"(demo.pair a:1 right: "seen")"#]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?x :pair/left ?v))").await?,
+        rows(&mut notebook, "(select (?x :pair/left* ?v))").await?,
         [r#"(demo.pair b:1 left: "seen")"#]
     );
     Ok(())
@@ -150,8 +150,8 @@ async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Re
     let (_, said) = notebook
         .submit(&format!(
             r#"{text}
-               (claim (:grocery/seen text) {{:the :demo.grocery/seen :cardinality :many}})
-               (assert (?i :grocery/seen ?n)
+               (claim (:grocery/seen* text) {{:the :demo.grocery/seen :cardinality :many}})
+               (assert (?i :grocery/seen* ?n)
                  (_ claim/many {{:the :demo.grocery/label :of ?i :is ?n}}))"#
         ))
         .await?;
@@ -160,7 +160,7 @@ async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Re
         .submit(r#"(item:1 :grocery/name "milk") (item:2 :grocery/name "eggs")"#)
         .await?;
     let labels = rows(&mut notebook, "(select (?i :demo.grocery/label ?n))").await?;
-    let seen = rows(&mut notebook, "(select (?i :grocery/seen ?n))").await?;
+    let seen = rows(&mut notebook, "(select (?i :grocery/seen* ?n))").await?;
     assert_eq!(labels.len(), 2, "{labels:?}");
     assert_eq!(
         labels
@@ -190,11 +190,11 @@ const TODO_INDUCE: usize = 3;
 #[dialog_common::test]
 async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
     let text = r#"(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
-                  (claim (:grocery/label text) {:the :demo.grocery/label :cardinality :many})
-                  (claim (:grocery/deduced text) {:the :demo.grocery/deduced :cardinality :many})
-                  (claim (:grocery/written text) {:the :demo.grocery/written :cardinality :many})
-                  (claim (:grocery/any text) {:the :demo.grocery/any :cardinality :many})
-                  (claim (:grocery/how boolean) {:the :demo.grocery/how :cardinality :many})
+                  (claim (:grocery/label* text) {:the :demo.grocery/label :cardinality :many})
+                  (claim (:grocery/deduced* text) {:the :demo.grocery/deduced :cardinality :many})
+                  (claim (:grocery/written* text) {:the :demo.grocery/written :cardinality :many})
+                  (claim (:grocery/any* text) {:the :demo.grocery/any :cardinality :many})
+                  (claim (:grocery/how* boolean) {:the :demo.grocery/how :cardinality :many})
                   (deduce {:when   #{(_ claim/one {:the :demo.grocery/name :of ?i :is ?n})}
                            :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}})
                   (induce {:when   #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n :deduced true})}
@@ -209,17 +209,17 @@ async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
     let (_, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");
     notebook
-        .submit(r#"(item:1 :grocery/name "milk") (item:2 :grocery/label "jam")"#)
+        .submit(r#"(item:1 :grocery/name "milk") (item:2 :grocery/label* "jam")"#)
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/deduced ?n))").await?,
+        rows(&mut notebook, "(select (?i :grocery/deduced* ?n))").await?,
         [r#"(demo.grocery item:1 deduced: "milk")"#]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/written ?n))").await?,
+        rows(&mut notebook, "(select (?i :grocery/written* ?n))").await?,
         [r#"(demo.grocery item:2 written: "jam")"#]
     );
-    let mut any = rows(&mut notebook, "(select (?i :grocery/any ?n))").await?;
+    let mut any = rows(&mut notebook, "(select (?i :grocery/any* ?n))").await?;
     any.sort();
     assert_eq!(
         any,
@@ -228,7 +228,7 @@ async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
             r#"(demo.grocery item:2 any: "jam")"#
         ]
     );
-    let mut how = rows(&mut notebook, "(select (?i :grocery/how ?d))").await?;
+    let mut how = rows(&mut notebook, "(select (?i :grocery/how* ?d))").await?;
     how.sort();
     assert_eq!(
         how,
@@ -247,14 +247,14 @@ async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
 #[dialog_common::test]
 async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
     let text = r#"(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
-                  (claim (:grocery/label text) {:the :demo.grocery/label :cardinality :many})
+                  (claim (:grocery/label* text) {:the :demo.grocery/label :cardinality :many})
                   (deduce {:when   #{(_ claim/one {:the :demo.grocery/name :of ?i :is ?n})}
                            :assert #{(_ claim/many {:the :demo.grocery/label :of ?i :is ?n})}})"#;
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");
     notebook
-        .submit(r#"(item:1 :grocery/name "milk") (item:2 :grocery/label "jam")"#)
+        .submit(r#"(item:1 :grocery/name "milk") (item:2 :grocery/label* "jam")"#)
         .await?;
     let select = |deduced: &str| {
         format!(
@@ -288,7 +288,7 @@ async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
 #[dialog_common::test]
 async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
     let text = "(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
-                (claim (:grocery/tag text) {:the :demo.grocery/tag :cardinality :many})
+                (claim (:grocery/tag* text) {:the :demo.grocery/tag :cardinality :many})
                 (command (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
                 (induce {:when    #{(_ :grocery/clear {:item ?item})}
                          :retract #{(:memory claim/many {:the :demo.grocery/tag :of ?item :is _})}})";
@@ -299,14 +299,14 @@ async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
     assert!(said.is_empty(), "{said:?}");
     notebook
         .submit(
-            r#"(item:1 :grocery/tag "red") (item:1 :grocery/tag "blue") (item:1 :grocery/name "milk")
-               (item:2 :grocery/tag "green") (item:3 :grocery/name "eggs")"#,
+            r#"(item:1 :grocery/tag* "red") (item:1 :grocery/tag* "blue") (item:1 :grocery/name "milk")
+               (item:2 :grocery/tag* "green") (item:3 :grocery/name "eggs")"#,
         )
         .await?;
     notebook.submit("(:grocery/clear {:item item:1})").await?;
     notebook.submit("(:grocery/clear {:item item:3})").await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/tag ?t))").await?,
+        rows(&mut notebook, "(select (?i :grocery/tag* ?t))").await?,
         [r#"(demo.grocery item:2 tag: "green")"#]
     );
     let mut names = rows(&mut notebook, "(select (?i :grocery/name ?n))").await?;
@@ -327,10 +327,10 @@ async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
 /// record in a fact pattern is open by default.
 #[dialog_common::test]
 async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
-    let text = r#"(claim (:grocery/entry any) {:the :demo.grocery/entry :cardinality :many})
-(claim (:grocery/seen text) {:the :demo.grocery/seen :cardinality :many})
-(claim (:grocery/open text) {:the :demo.grocery/open :cardinality :many})
-(claim (:grocery/flagged text) {:the :demo.grocery/flagged :cardinality :many})
+    let text = r#"(claim (:grocery/entry* any) {:the :demo.grocery/entry :cardinality :many})
+(claim (:grocery/seen* text) {:the :demo.grocery/seen :cardinality :many})
+(claim (:grocery/open* text) {:the :demo.grocery/open :cardinality :many})
+(claim (:grocery/flagged* text) {:the :demo.grocery/flagged :cardinality :many})
 (induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item
                                   :is {:title (text ?title) :done (boolean ?done)}})}
          :assert #{(:memory claim/many {:the :demo.grocery/seen :of ?item :is ?title})}})
@@ -346,9 +346,9 @@ async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
     assert!(said.is_empty(), "{said:?}");
     notebook
         .submit(
-            r#"(item:1 :grocery/entry {:title "milk" :done true})
-               (item:2 :grocery/entry {:title "eggs" :done "yes"})
-               (item:3 :grocery/entry {:title "tea" :done false :note "loose"})"#,
+            r#"(item:1 :grocery/entry* {:title "milk" :done true})
+               (item:2 :grocery/entry* {:title "eggs" :done "yes"})
+               (item:3 :grocery/entry* {:title "tea" :done false :note "loose"})"#,
         )
         .await?;
     let sorted = |mut found: Vec<String>| {
@@ -356,7 +356,7 @@ async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
         found
     };
     assert_eq!(
-        sorted(rows(&mut notebook, "(select (?i :grocery/seen ?t))").await?),
+        sorted(rows(&mut notebook, "(select (?i :grocery/seen* ?t))").await?),
         [
             r#"(demo.grocery item:1 seen: "milk")"#,
             r#"(demo.grocery item:3 seen: "tea")"#
@@ -364,7 +364,7 @@ async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
         "typed: not eggs, whose done is no boolean"
     );
     assert_eq!(
-        sorted(rows(&mut notebook, "(select (?i :grocery/open ?t))").await?),
+        sorted(rows(&mut notebook, "(select (?i :grocery/open* ?t))").await?),
         [
             r#"(demo.grocery item:1 open: "milk")"#,
             r#"(demo.grocery item:2 open: "eggs")"#,
@@ -372,7 +372,7 @@ async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
         ]
     );
     assert_eq!(
-        sorted(rows(&mut notebook, "(select (?i :grocery/flagged ?t))").await?),
+        sorted(rows(&mut notebook, "(select (?i :grocery/flagged* ?t))").await?),
         [
             r#"(demo.grocery item:1 flagged: "milk")"#,
             r#"(demo.grocery item:3 flagged: "tea")"#
@@ -388,9 +388,9 @@ async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
 /// members it names.
 #[dialog_common::test]
 async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Result<()> {
-    let text = r#"(claim (:grocery/entry any) {:the :demo.grocery/entry :cardinality :many})
-(claim (:grocery/seen text) {:the :demo.grocery/seen :cardinality :many})
-(claim (:grocery/exact text) {:the :demo.grocery/exact :cardinality :many})
+    let text = r#"(claim (:grocery/entry* any) {:the :demo.grocery/entry :cardinality :many})
+(claim (:grocery/seen* text) {:the :demo.grocery/seen :cardinality :many})
+(claim (:grocery/exact* text) {:the :demo.grocery/exact :cardinality :many})
 (induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item :is {:title ?title}})}
          :assert #{(:memory claim/many {:the :demo.grocery/seen :of ?item :is ?title})}})
 (induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item :is ?entry})
@@ -403,8 +403,8 @@ async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Re
     assert!(said.is_empty(), "{said:?}");
     notebook
         .submit(
-            r#"(item:1 :grocery/entry {:title "milk"})
-               (item:2 :grocery/entry {:title "tea" :note "loose"})"#,
+            r#"(item:1 :grocery/entry* {:title "milk"})
+               (item:2 :grocery/entry* {:title "tea" :note "loose"})"#,
         )
         .await?;
     let sorted = |mut found: Vec<String>| {
@@ -412,7 +412,7 @@ async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Re
         found
     };
     assert_eq!(
-        sorted(rows(&mut notebook, "(select (?i :grocery/seen ?t))").await?),
+        sorted(rows(&mut notebook, "(select (?i :grocery/seen* ?t))").await?),
         [
             r#"(demo.grocery item:1 seen: "milk")"#,
             r#"(demo.grocery item:2 seen: "tea")"#
@@ -420,7 +420,7 @@ async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Re
         "open: tea, whose record also holds :note"
     );
     assert_eq!(
-        sorted(rows(&mut notebook, "(select (?i :grocery/exact ?t))").await?),
+        sorted(rows(&mut notebook, "(select (?i :grocery/exact* ?t))").await?),
         [r#"(demo.grocery item:1 exact: "milk")"#],
         "closed: not tea, whose record also holds :note"
     );
@@ -431,8 +431,8 @@ async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Re
 #[dialog_common::test]
 async fn it_reads_a_collections_entries_by_key_in_a_rule() -> Result<()> {
     let text = "(claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
-                (claim (:todo/listed text) {:the :app.todo/listed :cardinality :many})
-                (assert (?todo :todo/listed ?position) (?list :list/item {?position ?todo}))";
+                (claim (:todo/listed* text) {:the :app.todo/listed :cardinality :many})
+                (assert (?todo :todo/listed* ?position) (?list :list/item {?position ?todo}))";
     let (rules, deduce, induce) = installed(text)?;
     assert_eq!((rules.len(), deduce, induce), (1, 0, 1), "{rules:?}");
     let mut notebook = Notebook::open().await?;
@@ -441,7 +441,7 @@ async fn it_reads_a_collections_entries_by_key_in_a_rule() -> Result<()> {
     notebook
         .submit(r#"(list:1 :list/item {"a" todo:1}) (list:1 :list/item {"b" todo:2})"#)
         .await?;
-    let mut listed = rows(&mut notebook, "(select (?t :todo/listed ?p))").await?;
+    let mut listed = rows(&mut notebook, "(select (?t :todo/listed* ?p))").await?;
     listed.sort();
     assert_eq!(
         listed,

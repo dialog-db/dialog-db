@@ -705,6 +705,9 @@ mod tests {
             Error::Unchecked(_) => "unchecked",
             Error::Cycle(..) => "cycle",
             Error::Endless(..) => "endless",
+            Error::Cardinality(..) => "cardinality",
+            Error::Starred(_) => "starred",
+            Error::Layered(..) => "layered",
         }
     }
 

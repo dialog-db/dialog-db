@@ -307,7 +307,7 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
     assert_eq!(steps(&claims, primitive)?, written);
 
     // In a head: the rule that sends it derives its entity when it runs.
-    let head = "(assert (:todo/complete {:todo ?todo}) (?todo :todo/tag \"done\"))";
+    let head = "(assert (:todo/complete {:todo ?todo}) (?todo :todo/tag* \"done\"))";
     let primitive = r#"(induce
          {:when   #{(_ claim/many {:the :app.todo/tag :of ?todo :is "done"})
                     ({:relation :app.todo/complete :payload {:todo ?todo}} entity/from ?invocation)}
@@ -324,7 +324,7 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
     // A variable of the form's own is never taken for the entity.
     assert_eq!(
         resolved(
-            "(assert (:todo/complete {:todo ?invocation}) (?invocation :todo/tag \"done\"))",
+            "(assert (:todo/complete {:todo ?invocation}) (?invocation :todo/tag* \"done\"))",
             &todo
         )
         .map_err(|(_, e)| e)?
@@ -346,11 +346,11 @@ async fn it_refuses_a_send_where_a_rule_reads() -> Result<()> {
     let at = phase::read(&claims)?.len();
     for (rule, place) in [
         (
-            r#"(assert (?todo :todo/tag "done") (:todo/complete {:todo ?todo}))"#,
+            r#"(assert (?todo :todo/tag* "done") (:todo/complete {:todo ?todo}))"#,
             vec![Segment::Item(at), Segment::Item(1), Segment::Operator],
         ),
         (
-            r#"(assert (?todo :todo/tag "open") (?todo :todo/title _)
+            r#"(assert (?todo :todo/tag* "open") (?todo :todo/title _)
                  (unless (:todo/complete {:todo ?todo})))"#,
             vec![
                 Segment::Item(at),
@@ -381,8 +381,8 @@ async fn it_refuses_a_send_where_a_rule_reads() -> Result<()> {
     notebook.submit(&accepted(true)?).await?;
     let refused = notebook
         .submit(
-            r#"(assert (?todo :todo/tag "done") (:todo/complete {:todo ?todo}))
-               (assert (?todo :todo/tag "open") (?todo :todo/title _)
+            r#"(assert (?todo :todo/tag* "done") (:todo/complete {:todo ?todo}))
+               (assert (?todo :todo/tag* "open") (?todo :todo/title _)
                  (unless (:todo/complete {:todo ?todo})))"#,
         )
         .await;
@@ -398,7 +398,7 @@ async fn it_refuses_a_send_where_a_rule_reads() -> Result<()> {
         .submit(&format!("(:todo/complete {{:todo {milk}}})"))
         .await?;
     assert!(
-        rows(&mut notebook, "(select (?t :todo/tag ?x))")
+        rows(&mut notebook, "(select (?t :todo/tag* ?x))")
             .await?
             .is_empty()
     );
@@ -447,15 +447,15 @@ async fn it_refuses_a_send_to_a_relation_not_declared() -> Result<()> {
 /// payload derives, asked of the engine.
 const PING: &str = r#"
 (command (:demo/ping {:n text}) {:the :demo.test/ping})
-(claim (:demo/heard text) {:the :demo.test/heard :cardinality :many})
-(claim (:demo/go text) {:the :demo.test/go :cardinality :many})
+(claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
+(claim (:demo/go* text) {:the :demo.test/go :cardinality :many})
 (claim (:demo/button {:html any}) {:the :demo.test/button :cardinality :many})
-(assert (?task :demo/heard ?n) (?task :demo/ping {:n ?n}))
+(assert (?task :demo/heard* ?n) (?task :demo/ping {:n ?n}))
 (view (?x :demo/button {:html ?view})
-  (?x :demo/go ?n)
+  (?x :demo/go* ?n)
   (?view = [:button {:onclick (:demo/ping {:n ?n})}]))
 (query (?x :demo/expected ?e)
-  (?x :demo/go ?n)
+  (?x :demo/go* ?n)
   ({:relation :demo.test/ping :payload {:n ?n}} entity/from ?e))"#;
 
 /// A command declared with `command`, sent as data, from a rule's head
@@ -474,7 +474,7 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
         .submit(r#"(:demo/ping {:n "a"}) (:demo/ping {:n "a"})"#)
         .await?;
     notebook.submit(r#"(:demo/ping {:n "a"})"#).await?;
-    let heard = rows(&mut notebook, "(select (?task :demo/heard ?n))").await?;
+    let heard = rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?;
     let [receipt] = heard.as_slice() else {
         panic!("{heard:?}");
     };
@@ -487,11 +487,11 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
     // From a rule's head: the rule sends it once `x:1` goes, and it is
     // the invocation the data was.
     notebook
-        .submit(r#"(assert (:demo/ping {:n ?n}) (?x :demo/go ?n))"#)
+        .submit(r#"(assert (:demo/ping {:n ?n}) (?x :demo/go* ?n))"#)
         .await?;
-    notebook.submit(r#"(x:1 :demo/go "a")"#).await?;
+    notebook.submit(r#"(x:1 :demo/go* "a")"#).await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?task :demo/heard ?n))").await?,
+        rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?,
         heard
     );
     // The engine derives the same entity from the relation and payload.
@@ -518,14 +518,14 @@ async fn it_writes_a_second_fact_of_the_invocation_it_derives() -> Result<()> {
     let (_, said) = notebook
         .submit(&format!(
             r#"{PING}
-               (claim (:demo/note text) {{:the :demo.test/note :cardinality :many}})
-               (assert* [(?task :demo/ping {{:n ?n}}) (?task :demo/note "sent by a rule")]
-                 (?x :demo/go ?n)
+               (claim (:demo/note* text) {{:the :demo.test/note :cardinality :many}})
+               (assert* [(?task :demo/ping {{:n ?n}}) (?task :demo/note* "sent by a rule")]
+                 (?x :demo/go* ?n)
                  ({{:relation :demo/ping :payload {{:n ?n}}}} entity/from ?task))"#
         ))
         .await?;
     assert!(said.is_empty(), "{said:?}");
-    notebook.submit(r#"(x:1 :demo/go "b")"#).await?;
+    notebook.submit(r#"(x:1 :demo/go* "b")"#).await?;
     let expected = rows(&mut notebook, "(select (?x :demo/expected ?e))").await?;
     let [expected] = expected.as_slice() else {
         panic!("{expected:?}");
@@ -536,11 +536,11 @@ async fn it_writes_a_second_fact_of_the_invocation_it_derives() -> Result<()> {
         .last()
         .expect("an entity");
     assert_eq!(
-        rows(&mut notebook, "(select (?task :demo/heard ?n))").await?,
+        rows(&mut notebook, "(select (?task :demo/heard* ?n))").await?,
         [format!(r#"(demo.test {invocation} heard: "b")"#)]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?task :demo/note ?n))").await?,
+        rows(&mut notebook, "(select (?task :demo/note* ?n))").await?,
         [format!(
             r#"(demo.test {invocation} note: "sent by a rule")"#
         )]
@@ -594,8 +594,8 @@ async fn it_refuses_a_relation_of_an_entity_written_with_no_subject() -> Result<
 /// the todo, naming the invocation it was made under, as `:todo/add`
 /// derives the todo from it.
 const MADE_UNDER: &str = "
-(claim (:todo/made-under entity) {:the :app.todo/made-under :cardinality :many})
-(assert (?todo :todo/made-under ?task)
+(claim (:todo/made-under* entity) {:the :app.todo/made-under :cardinality :many})
+(assert (?todo :todo/made-under* ?task)
   (?task :todo/create {:list ?list :title ?title :position ?position})
   ({:todo ?task} entity/from ?todo))";
 
@@ -636,7 +636,7 @@ async fn derived(notebook: &mut Notebook, payload: &str) -> Result<(String, Stri
     let found = rows(
         notebook,
         &format!(
-            "(select (?todo :todo/made-under ?task)
+            "(select (?todo :todo/made-under* ?task)
                ({{:relation :app.todo/create :payload {{{payload}}}}} entity/from ?task)
                ({{:todo ?task}} entity/from ?todo))"
         ),
@@ -693,7 +693,7 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     // The same todos `tests/forms.rs` runs the fixture's own data to.
     assert_eq!(milk, "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo");
     assert_eq!(plumber, "id:AQdKFJwDJUsE323DZTZVhBM2cCjyrGyKwkDaUxVhD6u3");
-    let mut made = rows(&mut notebook, "(select (?t :todo/made-under ?task))").await?;
+    let mut made = rows(&mut notebook, "(select (?t :todo/made-under* ?task))").await?;
     made.sort();
     let mut expected = vec![
         format!("(app.todo {milk} made-under: {milk_task})"),
@@ -795,7 +795,7 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     assert_eq!(
         rows(
             &mut notebook,
-            &format!("(select ({water} :todo/made-under ?task))")
+            &format!("(select ({water} :todo/made-under* ?task))")
         )
         .await?,
         [format!("(app.todo {water} made-under: {water_task})")]
@@ -821,7 +821,7 @@ async fn it_runs_a_command_claimed_after_everything_else() -> Result<()> {
     notebook
         .submit(
             r#"; Flag a todo urgent.
-               (assert (?todo :todo/tag "urgent")
+               (assert (?todo :todo/tag* "urgent")
                  :name :todo/flag
                  (_ :todo/flag {:todo ?todo}))
 
@@ -833,7 +833,7 @@ async fn it_runs_a_command_claimed_after_everything_else() -> Result<()> {
         .submit(&format!("(:todo/flag {{:todo {milk}}})"))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/tag ?x))").await?,
+        rows(&mut notebook, "(select (?t :todo/tag* ?x))").await?,
         [format!(r#"(app.todo {milk} tag: "urgent")"#)]
     );
     Ok(())
@@ -883,22 +883,22 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
 /// where it is compiled: nothing rewrites it into another name.
 #[dialog_common::test]
 fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
-    let claims = "(claim (:doc/index {keyword any})
+    let claims = "(claim (:doc/index* {keyword any})
                     {:the :demo.doc/index :cardinality :many})";
-    let refused = refusals(claims, "(doc:1 :doc/index {:todo/create 1})")?;
+    let refused = refusals(claims, "(doc:1 :doc/index* {:todo/create 1})")?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create")),
         "{refused:?}"
     );
     let refused = refusals(
         claims,
-        "(assert (doc:1 :doc/index {:todo ?e}) ({:todo/create ?e} entity/from ?e))",
+        "(assert (doc:1 :doc/index* {:todo ?e}) ({:todo/create ?e} entity/from ?e))",
     )?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))] if message.contains(":todo/create")),
         "{refused:?}"
     );
-    assert!(refusals(claims, "(doc:1 :doc/index {:todo 1})")?.is_empty());
+    assert!(refusals(claims, "(doc:1 :doc/index* {:todo 1})")?.is_empty());
     Ok(())
 }
 
@@ -907,8 +907,8 @@ fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
 /// heard.
 const POST: &str = r#"(command (:note/post {:the text :relation text :payload text :is text :of text})
                         {:the :demo.note/post})
-                      (claim (:note/heard text) {:the :demo.note/heard :cardinality :many})
-                      (assert (note:1 :note/heard ?is)
+                      (claim (:note/heard* text) {:the :demo.note/heard :cardinality :many})
+                      (assert (note:1 :note/heard* ?is)
                         (_ :note/post {:the ?the :relation ?relation :payload ?payload :is ?is
                                      :of ?of}))"#;
 
@@ -939,7 +939,7 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
     let (_, said) = notebook.submit(send).await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(
-        rows(&mut notebook, "(select (?n :note/heard ?x))").await?,
+        rows(&mut notebook, "(select (?n :note/heard* ?x))").await?,
         [r#"(demo.note note:1 heard: "d")"#]
     );
     Ok(())
@@ -950,16 +950,16 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
 /// member by member derives, and it is delivered as that send is.
 #[dialog_common::test]
 async fn it_sends_a_payload_bound_whole() -> Result<()> {
-    let requests = r#"(claim (:grocery/request {:item entity})
+    let requests = r#"(claim (:grocery/request* {:item entity})
                         {:the :demo.grocery/request :cardinality :many})
                       ; A request toggles its item: its payload is sent whole.
                       (assert (:grocery/toggle ?payload)
                         :name :grocery/requested
-                        (?request :grocery/request ?payload))"#;
+                        (?request :grocery/request* ?payload))"#;
     let relations = relations(&format!("{GROCERY}\n{requests}"))?;
     assert_eq!(
         resolved(
-            "(assert (:grocery/toggle ?payload) (?request :grocery/request ?payload))",
+            "(assert (:grocery/toggle ?payload) (?request :grocery/request* ?payload))",
             &relations
         )
         .map_err(|(_, e)| e)?
@@ -985,7 +985,7 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
         )
         .await?;
     notebook
-        .submit("(request:1 :grocery/request {:item item:1})")
+        .submit("(request:1 :grocery/request* {:item item:1})")
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
@@ -999,10 +999,10 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
     notebook
         .submit(
             "(query (?r :grocery/whole ?e)
-               (?r :grocery/request ?p)
+               (?r :grocery/request* ?p)
                ({:relation :demo.grocery/toggle :payload ?p} entity/from ?e))
              (query (?r :grocery/written ?e)
-               (?r :grocery/request _)
+               (?r :grocery/request* _)
                ({:relation :demo.grocery/toggle :payload {:item item:1}} entity/from ?e))",
         )
         .await?;
@@ -1024,12 +1024,12 @@ const SCHEDULE: &str = r#"
 (command (:todo/plan {:todo entity}) {:the :app.todo/plan})
 (command (:todo/schedule {:todo entity :due (option text)})
   {:the :app.todo/schedule})
-(claim (:todo/scheduled entity) {:the :app.todo/scheduled :cardinality :many})
+(claim (:todo/scheduled* entity) {:the :app.todo/scheduled :cardinality :many})
 (assert (:todo/schedule {:todo ?todo :due (option ?due)})
   :name :todo/schedule
   (_ :todo/plan {:todo ?todo})
   (?todo :todo/due (option ?due)))
-(assert (?todo :todo/scheduled ?task)
+(assert (?todo :todo/scheduled* ?task)
   (?task :todo/schedule {:todo ?todo}))
 (query (?todo :todo/dated-schedule ?task)
   (?todo :todo/title _)
@@ -1097,7 +1097,7 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
         .await?;
     let dated = rows(&mut notebook, "(select (?t :todo/dated-schedule ?task))").await?;
     let undated = rows(&mut notebook, "(select (?t :todo/undated-schedule ?task))").await?;
-    let mut scheduled = rows(&mut notebook, "(select (?t :todo/scheduled ?task))").await?;
+    let mut scheduled = rows(&mut notebook, "(select (?t :todo/scheduled* ?task))").await?;
     scheduled.sort();
     let mut expected = vec![
         format!("(app.todo {milk} scheduled: {})", said_of(&dated, milk)),

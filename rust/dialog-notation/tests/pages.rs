@@ -90,8 +90,8 @@ async fn it_gathers_the_tags_of_a_todo_into_a_set() -> Result<()> {
     notebook
         .submit(&format!(
             r#"(query (?todo :todo/tagged {{:title ?title :tags (distinct ?tags)}})
-                 (?todo :todo/title ?title :todo/tag (distinct ?tags)))
-               ({MILK} :todo/tag "dairy" :todo/tag "cold")"#
+                 (?todo :todo/title ?title :todo/tag* (distinct ?tags)))
+               ({MILK} :todo/tag* "dairy" :todo/tag* "cold")"#
         ))
         .await?;
     assert_eq!(
@@ -136,7 +136,9 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
 async fn it_answers_the_card_with_and_without_a_due_date() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
-        .submit(&format!(r#"({MILK} :todo/due "monday" :todo/tag "dairy")"#))
+        .submit(&format!(
+            r#"({MILK} :todo/due "monday" :todo/tag* "dairy")"#
+        ))
         .await?;
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/card ?c))").await?,

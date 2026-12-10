@@ -227,6 +227,9 @@ fn code(diagnostic: &Diagnostic) -> &'static str {
         Some(Error::Several(..)) => "several",
         Some(Error::Cycle(..)) => "cycle",
         Some(Error::Endless(_)) => "endless",
+        Some(Error::Cardinality(..)) => "cardinality",
+        Some(Error::Starred(_)) => "starred",
+        Some(Error::Layered(..)) => "layered",
     }
 }
 
