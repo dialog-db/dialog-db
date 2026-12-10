@@ -28,6 +28,7 @@ use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
 use crate::{Branch, Repository, Stack, session_layer};
 
+mod settled_places;
 mod withdrawal_oracle;
 
 /// The entity `main` at `11a13275` stored the rule under.

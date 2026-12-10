@@ -13,7 +13,9 @@
 //! indexes `main` stored there with any of `main`'s body of [`alike`],
 //! `main`'s bodies of the rules reading `c` in `control:` and in
 //! `archive:` (which `main` stored under the same entity), and bytes that
-//! are no rule. Each body it holds is left alone, retracted by a
+//! are no rule. The `archive:` reader reads `t` from `p/d`, so it writes
+//! an index the other two do not, and the index facts a body left writes
+//! are told apart from every index the entity holds. Each body it holds is left alone, retracted by a
 //! statement, retracted by a firing, retracted by a firing that another
 //! firing undoes, or retracted and asserted again by statements; for
 //! [`alike`], the statements retract and install the rule itself, its
@@ -112,14 +114,42 @@ impl Shape {
 /// Bytes stored as a body that read as no rule.
 const JUNK: [u8; 3] = [1, 2, 3];
 
-/// `main`'s body of the rule reading `c` in `archive:`: its body reading
-/// it in `control:`, the layer renamed, both eight characters.
+/// [`alike`] reading `c` in `archive:` and its blank `t` from `p/d`
+/// rather than `p/c`: a rule writing an index the other two do not.
+fn archive_reader(inductive: bool) -> Result<Alike> {
+    let head = if inductive { "assert!" } else { "deduce" };
+    let mut descriptor = alike(head, Some("archive:"));
+    descriptor["when"][0]["assert"]["with"]["t"]["the"] = "p/d".into();
+    Ok(if inductive {
+        let rule: InductiveRuleDescriptor = serde_json::from_value(descriptor)?;
+        Alike::Inductive(rule.compile()?)
+    } else {
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(descriptor)?;
+        Alike::Deductive(rule.compile()?)
+    })
+}
+
+/// `main`'s body of [`archive_reader`]: its body of the rule reading `c`
+/// in `control:`, the layer renamed (both eight characters) and the
+/// first `p/c`, `t`'s, read as `p/d`.
 fn before_in_archive(rule: &Alike) -> Vec<u8> {
     let hex = match rule {
         Alike::Deductive(_) => ALIKE_CONTROL_DEDUCTIVE_BEFORE.to_string(),
         Alike::Inductive(_) => ALIKE_CONTROL_DEDUCTIVE_BEFORE.replace(DEDUCE, ASSERT),
     };
-    unhex(&hex.replace("636f6e74726f6c3a", "617263686976653a"))
+    unhex(
+        &hex.replace("636f6e74726f6c3a", "617263686976653a")
+            .replacen("63702f63", "63702f64", 1),
+    )
+}
+
+/// Adds to `into` each of `facts` it does not hold.
+fn add(into: &mut Vec<(String, Value)>, facts: &[(String, Value)]) {
+    for fact in facts {
+        if !into.contains(fact) {
+            into.push(fact.clone());
+        }
+    }
 }
 
 /// An `assert!` rule writing `dialog.rule/source` of the entity a
@@ -152,12 +182,13 @@ fn statement(the: &str, of: &Entity, is: Value) -> Result<AttributeStatement> {
     })
 }
 
-/// One of the three rules, its body `main` stored under the entity, and
-/// the facts installing it writes.
+/// One of the three rules, its body `main` stored under the entity, the
+/// facts installing it writes, and the index facts among them.
 struct Body {
     rule: Alike,
     before: Vec<u8>,
     installed: Vec<(String, Value)>,
+    indexes: Vec<(String, Value)>,
 }
 
 impl Body {
@@ -168,10 +199,17 @@ impl Body {
         before: Vec<u8>,
     ) -> Result<Self> {
         let installed = rule.installed(repo, session).await?;
+        let source = source_attr().as_str().to_string();
+        let indexes = installed
+            .iter()
+            .filter(|(the, _)| *the != source)
+            .cloned()
+            .collect();
         Ok(Self {
             rule,
             before,
             installed,
+            indexes,
         })
     }
 }
@@ -182,9 +220,6 @@ struct Rules {
     alike: Body,
     control: Body,
     archive: Body,
-    /// The index facts `main` stored under the entity, which each of the
-    /// three bodies writes.
-    indexes: Vec<(String, Value)>,
     retracting: InductiveRule,
     asserting: InductiveRule,
 }
@@ -196,7 +231,6 @@ impl Rules {
         inductive: bool,
     ) -> Result<Self> {
         let repo = test_repo(session, peer).await;
-        let source = source_attr().as_str().to_string();
         let rule = Alike::new(inductive)?;
         let (before, in_control, in_archive) = (
             rule.before(),
@@ -206,33 +240,29 @@ impl Rules {
         let alike = Body::new(&repo, session, rule, before).await?;
         let control = Alike::reading(inductive, Some("control:"))?;
         let control = Body::new(&repo, session, control, in_control).await?;
-        let archive = Alike::reading(inductive, Some("archive:"))?;
+        let archive = archive_reader(inductive)?;
         let archive = Body::new(&repo, session, archive, in_archive).await?;
         assert_eq!(
             archive.rule.identity_of(&archive.before)?,
             archive.rule.this(),
             "the archive: body reads as the rule reading in archive:"
         );
-        let indexes: Vec<(String, Value)> = alike
-            .installed
-            .iter()
-            .filter(|(the, _)| *the != source)
-            .cloned()
-            .collect();
-        for other in [&control, &archive] {
-            let theirs: Vec<(String, Value)> = other
-                .installed
+        assert_eq!(
+            control.indexes, alike.indexes,
+            "the control: reader writes the indexes alike does"
+        );
+        assert!(
+            archive
+                .indexes
                 .iter()
-                .filter(|(the, _)| *the != source)
-                .cloned()
-                .collect();
-            assert_eq!(theirs, indexes, "the three rules write one set of indexes");
-        }
+                .any(|fact| !alike.indexes.contains(fact)),
+            "the archive: reader writes an index alike does not: {:?}",
+            archive.indexes
+        );
         Ok(Self {
             alike,
             control,
             archive,
-            indexes,
             retracting: retracting_bodies(false)?,
             asserting: asserting_bodies()?,
         })
@@ -251,6 +281,21 @@ struct Expected {
     /// Whether the commit is refused, writing nothing: it asserts a body
     /// under an entity the body does not hash to.
     refused: bool,
+}
+
+/// The index facts `main` stored under the entity before the commit:
+/// `alike`'s, and those of each other rule whose body it holds.
+fn landed_indexes(rules: &Rules, shape: Shape) -> Vec<(String, Value)> {
+    let mut indexes = rules.alike.indexes.clone();
+    for (fate, body) in [
+        (shape.control, &rules.control),
+        (shape.archive, &rules.archive),
+    ] {
+        if fate != Fate::Absent {
+            add(&mut indexes, &body.indexes);
+        }
+    }
+    indexes
 }
 
 /// The promise, applied to `shape`.
@@ -304,22 +349,44 @@ fn expect(rules: &Rules, shape: Shape) -> Expected {
     let retracted = [shape.alike, shape.control, shape.archive]
         .iter()
         .any(|fate| fate.retracts());
-    let readable = alike_left || control_left || archive_left;
-    // Untouched where no body is retracted, and kept where a readable
-    // body is left, as each of the three writes them all.
-    let indexes: Vec<(String, Value)> = if !retracted || readable {
-        rules.indexes.clone()
-    } else if shape.junk {
-        // What was there, less what the commit retracts: retracting the
-        // rule retracts its indexes, and installing it again asserts
-        // them after.
-        if shape.alike == Fate::Statement {
-            Vec::new()
-        } else {
-            rules.indexes.clone()
-        }
+    // The index facts that were there or that the commit asserts:
+    // installing `alike` again asserts its indexes after retracting them.
+    let mut known = landed_indexes(rules, shape);
+    if shape.alike == Fate::Reinstated {
+        add(&mut known, &rules.alike.indexes);
+    }
+    let indexes: Vec<(String, Value)> = if !retracted {
+        known
     } else {
-        Vec::new()
+        // Those a readable body left writes stay.
+        let mut written = Vec::new();
+        for (left, body) in [
+            (alike_left, &rules.alike),
+            (control_left, &rules.control),
+            (archive_left, &rules.archive),
+        ] {
+            if left {
+                add(&mut written, &body.indexes);
+            }
+        }
+        let mut indexes: Vec<(String, Value)> = known
+            .iter()
+            .filter(|fact| written.contains(fact))
+            .cloned()
+            .collect();
+        if shape.junk {
+            // Beside bytes that are no rule, so does each the commit does
+            // not retract: retracting `alike` retracts its indexes.
+            let unretracted: Vec<(String, Value)> = known
+                .iter()
+                .filter(|fact| {
+                    shape.alike != Fate::Statement || !rules.alike.indexes.contains(fact)
+                })
+                .cloned()
+                .collect();
+            add(&mut indexes, &unretracted);
+        }
+        indexes
     };
     let mut committed = bodies;
     committed.extend(indexes);
@@ -379,7 +446,7 @@ async fn run<S: PeerSpace>(
     let source = source_attr().as_str().to_string();
     let repo = test_repo(session, peer).await;
     let branch = repo.branch("main").open().perform(session).await?;
-    let mut landing = rules.indexes.clone();
+    let mut landing = landed_indexes(rules, shape);
     for (fate, bytes) in [
         (shape.alike, &rules.alike.before),
         (shape.control, &rules.control.before),
@@ -576,6 +643,15 @@ async fn run<S: PeerSpace>(
     let upgraded_here = if alike_left {
         let mut facts = rules.alike.installed.clone();
         if expected.junk {
+            // Beside bytes that are no rule, the upgrade withdraws no
+            // index the commit left, as a commit withdraws none there.
+            let indexes: Vec<(String, Value)> = expected
+                .committed
+                .iter()
+                .filter(|(the, _)| *the != source)
+                .cloned()
+                .collect();
+            add(&mut facts, &indexes);
             facts.push((source.clone(), Value::Bytes(JUNK.to_vec())));
         }
         facts.sort_by_key(|fact| format!("{fact:?}"));
