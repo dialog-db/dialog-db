@@ -1706,8 +1706,17 @@ fn unnamed(tree: &Syntax, site: &str) -> Syntax {
 /// the absence of all of them together. Dialog negates one proposition,
 /// and a read of one entity may span domains.
 fn together(mut trees: Vec<Syntax>, written: &Syntax) -> Result<Syntax, Error> {
-    if trees.len() == 1 {
-        return Ok(trees.remove(0));
+    match trees.len() {
+        // What expands to nothing, a rule about syntax's `(all)`, is no
+        // read whose absence `unless` could say.
+        0 => {
+            return Err(Error::Refused(format!(
+                "{written} expands to nothing, and `unless` says what must not hold: write a \
+                 premise in it"
+            )));
+        }
+        1 => return Ok(trees.remove(0)),
+        _ => {}
     }
     let spans = || {
         Error::Refused(format!(

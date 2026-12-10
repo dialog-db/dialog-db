@@ -1435,6 +1435,26 @@ async fn it_names_each_handlers_invocation_apart_in_a_query() -> Result<()> {
     Ok(())
 }
 
+/// A user's rule about syntax that expands a premise of `unless` to
+/// nothing, `(all)`, is refused, not a panic.
+#[dialog_common::test]
+fn it_refuses_an_unless_that_expands_to_nothing() -> Result<()> {
+    let text = "(concept (item ?t title: ?x)
+                  (xyz.item/title of: ?t is: ?x as: :text cardinality: :one))
+                (rule (syntax (all ... ?ps)) (expand (none-of ... ?ps)))
+                (select (item ?t title: ?x) (unless (none-of)))";
+    let checked = check(&mut Analyzer::new()?, text);
+    let refused: Vec<Error> = checked
+        .refusals()
+        .filter_map(|diagnostic| diagnostic.refusal.clone())
+        .collect();
+    assert!(
+        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("nothing")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// A form `check_forms` refuses declares nothing: a query refused after
 /// its head was declared leaves no query of that name for the next
 /// document.
