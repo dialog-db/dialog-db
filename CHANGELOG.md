@@ -105,7 +105,10 @@ with its own identity, evaluated apart. The design has two forms,
   This release reads such a body as the set of writes of its fields,
   and it means what it meant, but under an entity that is not its
   identity now, so the rule is inert (it neither derives nor fires)
-  until `Branch::upgrade_rules` runs. The upgrade reinstalls
+  until `Branch::upgrade_rules` runs, and `dialog.rule/error` and
+  `dialog.rule/invalid` answer it as `older` (`RuleError::Older`, with
+  the format it is stored in), not `forged`: only a body in format 6
+  under an entity that is not its identity is forged. The upgrade reinstalls
   every rule under its identity in format 6 and withdraws its rule facts
   from the earlier entity. An embedder runs it on each branch after
   upgrading, and again after pulling rules a replica on the previous

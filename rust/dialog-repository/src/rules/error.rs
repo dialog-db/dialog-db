@@ -27,9 +27,11 @@ use crate::{CommitError, RuleCache, Staged};
 /// Why a rule a branch holds is not evaluated there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuleError {
-    /// The body is in a format older than this release reads as it
-    /// stands, and does not decode in it: `Branch::upgrade_rules`
-    /// rewrites it.
+    /// The body is in a format older than this release writes, and is
+    /// no rule here as it stands: it does not decode, or it decodes to a
+    /// rule whose identity is not the entity it is stored under (a rule
+    /// of format 4 or 5, whose identity moved when this release began
+    /// hashing a rule's writes). `Branch::upgrade_rules` rewrites it.
     Older {
         /// The format the body names.
         format: u64,
@@ -170,7 +172,16 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
         return Err(RuleError::Older { format });
     }
     match (deductive, inductive) {
-        (Ok(_), _) | (_, Ok(_)) => Err(RuleError::Forged),
+        // A body in an earlier format that decodes but is not stored
+        // under its identity is, on a replica the previous release
+        // wrote, a rule whose identity moved when this release began
+        // hashing its writes: `upgrade_rules` reinstalls it under its
+        // identity. Only a body in the current format, whose identity is
+        // the one this release gives it, is forged.
+        (Ok(_), _) | (_, Ok(_)) => match format.filter(|format| *format < FORMAT) {
+            Some(format) => Err(RuleError::Older { format }),
+            None => Err(RuleError::Forged),
+        },
         (Err(BodyError::IllTyped(reason)), _) | (_, Err(BodyError::IllTyped(reason))) => {
             Err(RuleError::IllTyped { reason })
         }
@@ -305,6 +316,44 @@ mod tests {
             judge(&elsewhere, &[0xff, 0x00]),
             Err(RuleError::Undecodable { .. })
         ));
+    }
+
+    /// A body the previous release wrote (format 4, or 5 holding a
+    /// pattern) that decodes, stored under an entity that is not its
+    /// identity on this release, is older, not forged: on a replica that
+    /// release wrote, that is every rule until `upgrade_rules` reinstalls
+    /// it. The same body under its identity is the rule, and a body in
+    /// the current format under another entity is forged.
+    #[dialog_common::test]
+    fn it_judges_an_earlier_body_under_its_earlier_entity_older() {
+        use dialog_query::rule::body::{FORMAT, PATTERN_FORMAT, TERMS_FORMAT, format_of};
+        /// A stored body: the rule beside the format it names.
+        #[derive(serde::Serialize)]
+        struct Envelope<T> {
+            format: u64,
+            rule: T,
+        }
+        let rule = rule();
+        let earlier: Entity = "rule:earlier".parse().expect("an entity");
+        for format in [TERMS_FORMAT, PATTERN_FORMAT] {
+            let bytes = serde_ipld_dagcbor::to_vec(&Envelope {
+                format,
+                rule: rule.descriptor(),
+            })
+            .expect("a body");
+            let judged = judge(&earlier, &bytes);
+            assert!(
+                matches!(judged, Err(RuleError::Older { format: named }) if named == format),
+                "format {format}: {judged:?}"
+            );
+            assert!(matches!(
+                judge(&rule.this(), &bytes),
+                Ok(Hydrated::Deductive(_))
+            ));
+        }
+        let current = rule.encode();
+        assert_eq!(format_of(&current), Some(FORMAT));
+        assert!(matches!(judge(&earlier, &current), Err(RuleError::Forged)));
     }
 
     /// A rule cache remembers a body that is no rule as it remembers one
