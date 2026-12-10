@@ -346,3 +346,19 @@ So the notation expresses the implemented model already, implicitly: a head into
 **Decided.** The maintainer: a relation without `*` gives one row per entity, across layers as well; the engine picks across layers. This withdraws the supervisor's proposal that a read of a claim with several layers must say `:in`. Not decided: which pick across layers (the engine today, for a read that does not bind the layer, takes the newest across layers as one cell; the maintainer leans to the highest layer, possibly read top-down as a fallback). These differ when a lower layer holds the newer claim.
 
 Consequence to settle: the sketch's option B, `(distinct ?tags)` inside `concept`, is what the notation refuses today. Either a starred relation is collected in a `query` over the concept, or the refusal is revisited for a concept whose collected relation is a claim, not a derived relation.
+
+## 2026-12-09, Directing: correction, a concept is the derived relation and `distinct` belongs in its head
+
+**Asked.** The maintainer: the previous entry is wrong. Queries became concepts, and nothing says a concept cannot collect.
+
+**Learned.** The previous entry read the older spelling's analyzer (`dialog-notation/src/expand/query.rs`) and reported its refusal as the design. It is not. Read from the agreed spelling (`design/relations/journal.md` on `design/relations-commands`, #985; `src/phase/` and `src/phase/prelude.clj` on `feat/notation-lists`, #992; fixtures on `feat/chat-on-notation`, #996):
+
+- Fact: `concept` is the derived relation. `(concept (?subject :relation value) premise…)` expands by a prelude rule to `(deduce {:when … :assert #{(?subject :relation value)} :name :relation})`, and declares the claim with `:cardinality :many` when the relation is written in full. It is what `query` was; the maintainer leaned to the word `concept` on 2026-12-04.
+- Fact: `query` and `select` "are no definitions of the design" (`src/phase.rs`). They are not expanded; they are handed to the older ask machinery. `(query …)` in `haiku-todo.clj` and `chat.clj` is that leftover, and it is the only place `(distinct ?x)` runs today.
+- Opinion, the maintainer's, decided 2026-12-04: "I would put distinct in the head also." The head says of each member whether it is one value, `(option ?x)` or `(distinct ?xs)`.
+- Fact: a deduction's write may fold (`Write.fold`, #991): `(count ?x)` and `(list ?x by: ?k)` in a `deduce`'s `:assert`, grouped by the head's one entity, stored and maintained (#992). A fold in an induction or a retraction is refused. The notation refuses any other fold there ("a deduction folds by `count`, or by `list`"), and the engine's aggregators have no set.
+- Fact: a read's pick is already a member of the primitive form: `claim/one`, `claim/many`, `claim/max`, `claim/min` (`src/phase/primitive.rs`, `Selector`), chosen today from the claim's `:cardinality`.
+
+So lines of the previous entry that say `distinct` "stands only in a query" and that "a query has one body" describe the leftover, not the design, and its "consequence to settle" is withdrawn. What is true: `distinct` in a concept's head is decided and not built. The gap is one fold, a set, beside `count` and `list` in the write's fold.
+
+**Decided.** Nothing new. The star proposal reads onto what exists: a claim's `*` is `:cardinality :many` said in the name; a concept's `*` says its deduction gives several facts a subject; a head member that reads a starred relation is starred with it, or folded (`distinct`, `count`, `list`) or picked (`max`, `min`).
