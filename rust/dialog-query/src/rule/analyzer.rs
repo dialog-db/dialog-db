@@ -574,7 +574,13 @@ pub fn analyze_with(
     // layer is not read here.
     if kind == RuleKind::Inductive {
         for (field, descriptor) in conclusion.with().iter() {
-            let refused = match descriptor.descriptor().layer() {
+            // A list of layers names no layer to write into either; it
+            // is refused as `TypeError::ListedHead` as the rule compiles.
+            let term = match descriptor.descriptor().layer() {
+                Some(crate::Layering::Term(term)) => Some(term),
+                _ => None,
+            };
+            let refused = match term {
                 Some(Term::Variable { name: None, .. }) => Some((
                     "_".to_string(),
                     "is a blank, which names no layer".to_string(),

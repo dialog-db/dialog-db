@@ -1,6 +1,6 @@
 use crate::Cardinality;
 use crate::Claim;
-use crate::attribute::Relation;
+use crate::attribute::{Layering, Relation};
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::negation::Negation;
@@ -164,7 +164,7 @@ impl DynamicAttributeQuery {
     }
 
     /// The layer term (`in:`). See [`AttributeQueryAll::layer`].
-    pub fn layer(&self) -> &Term<Entity> {
+    pub fn layer(&self) -> &Layering {
         match self {
             DynamicAttributeQuery::All(q) => q.layer(),
             DynamicAttributeQuery::Only(q) => q.layer(),
@@ -172,7 +172,7 @@ impl DynamicAttributeQuery {
     }
 
     /// This scan over `layer` (`in:`).
-    pub fn with_layer(self, layer: Term<Entity>) -> Self {
+    pub fn with_layer(self, layer: impl Into<Layering>) -> Self {
         match self {
             DynamicAttributeQuery::All(q) => DynamicAttributeQuery::All(q.with_layer(layer)),
             DynamicAttributeQuery::Only(q) => DynamicAttributeQuery::Only(q.with_layer(layer)),

@@ -47,7 +47,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::mem;
 
-use crate::attribute::The;
+use crate::attribute::{Layering, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::error::TypeError;
@@ -316,7 +316,7 @@ pub(crate) fn canonicalize(
         // variable occurs, held out of the shape as every variable is.
         let layer = head_layer(field);
         let shape = match layer {
-            Some(_) => encode(&("head", field.in_layer(Term::var(HOLE))))?,
+            Some(_) => encode(&("head", field.in_slot(HOLE)))?,
             None => encode(&("head", field))?,
         };
         let mut terms = vec![("is".to_string(), Term::<Any>::var(name))];
@@ -448,7 +448,7 @@ pub(crate) fn once_used(
 /// The variable a head field writes into as its layer (`in: ?at`), which
 /// the body binds: a variable of the rule like any other.
 fn head_layer(field: &ConceptFieldDescriptor) -> Option<&str> {
-    field.descriptor().layer().and_then(Term::name)
+    field.descriptor().layer().and_then(Layering::name)
 }
 
 /// The names a labeling assigns the variables: the spelling with the
@@ -1067,7 +1067,7 @@ fn spell(rule: &Rule<'_>, names: &Rename) -> Result<(Vec<u8>, Identity), TypeErr
         .iter()
         .map(|(name, field)| {
             let field = match head_layer(field) {
-                Some(layer) => field.in_layer(rename_term(&Term::var(layer), names)),
+                Some(layer) => field.in_slot(names.get(layer).map_or(layer, String::as_str)),
                 None => field.clone(),
             };
             Ok((canonical_name(names, name)?.clone(), field))
@@ -1154,9 +1154,13 @@ fn unnamed(premise: &Premise, holes: &Rename) -> Result<(Premise, Rename), TypeE
         .collect::<Result<_, TypeError>>()?;
     fields.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
     let plain = fields.windows(2).all(|pair| pair[0].0 != pair[1].0)
-        && fields
-            .iter()
-            .all(|(_, _, field)| field.descriptor().layer().and_then(Term::name).is_none());
+        && fields.iter().all(|(_, _, field)| {
+            field
+                .descriptor()
+                .layer()
+                .and_then(Layering::name)
+                .is_none()
+        });
     if !plain {
         return rekey_premise(premise, &|term| rename_term(term, holes), &Rename::new());
     }
@@ -1448,9 +1452,12 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
     fn joins(query: &ConceptQuery) -> bool {
         let mut slots: Vec<&str> = Vec::new();
         for (_, field) in query.predicate.with().iter() {
-            let Some(slot) = field.descriptor().layer().and_then(Term::name) else {
+            let Some(slot) = field.descriptor().layer().and_then(Layering::name) else {
                 continue;
             };
+            // A list's slot bound to a layer joins too: the premise is
+            // rewritten, and the rewrite keeps the list a list
+            // (`in_one_layer`), so it is spelled as if it had not joined.
             if parameter(query, slot)
                 || (query.terms.contains(slot) && bound(query, slot).is_none())
                 || bound(query, slot)
@@ -1495,7 +1502,7 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
         let mut unbound: BTreeMap<&str, String> = BTreeMap::new();
         let mut fields: Vec<(String, ConceptFieldDescriptor)> = Vec::new();
         for (name, field) in query.predicate.with().iter() {
-            let Some(slot) = field.descriptor().layer().and_then(Term::name) else {
+            let Some(slot) = field.descriptor().layer().and_then(Layering::name) else {
                 fields.push((name.to_string(), field.clone()));
                 continue;
             };
@@ -1507,9 +1514,15 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
                 bound(query, slot)
             };
             // A slot bound to a layer's entity reads in that layer, as
-            // the field naming the layer itself does.
-            if let Some(constant) = layer.as_ref().and_then(constant_layer) {
-                fields.push((name.to_string(), field.in_layer(constant)));
+            // the field naming the layer itself does, unless it is a
+            // list's, which reads that layer only if the list names it:
+            // a list reads in no one layer, and keeps its slot.
+            if let Some(fixed) = layer
+                .as_ref()
+                .and_then(constant_layer)
+                .and_then(|constant| field.in_one_layer(constant))
+            {
+                fields.push((name.to_string(), fixed));
                 continue;
             }
             let renamed = match layer {
@@ -1530,7 +1543,7 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
                     }
                 },
             };
-            fields.push((name.to_string(), field.in_layer(Term::var(&renamed))));
+            fields.push((name.to_string(), field.in_slot(&renamed)));
         }
         for (pattern, slot) in layers {
             terms.set(slot, pattern);
@@ -1548,11 +1561,11 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
 }
 
 /// The layer a slot bound to `pattern` reads in, when the pattern is a
-/// layer's entity: the term a field naming that layer itself holds.
-fn constant_layer(pattern: &Pattern) -> Option<Term<Entity>> {
+/// layer's entity: the layer a field naming it itself reads.
+fn constant_layer(pattern: &Pattern) -> Option<Entity> {
     match pattern {
         Pattern::Term(term) => match term.as_constant() {
-            Some(value @ Value::Entity(_)) => Some(Term::Constant(value.clone())),
+            Some(Value::Entity(layer)) => Some(layer.clone()),
             _ => None,
         },
         _ => None,
@@ -1689,7 +1702,7 @@ fn rekey(
     let mut layers: Vec<Layer<'_>> = Vec::with_capacity(given.len());
     let mut keys: Vec<FieldKey> = Vec::with_capacity(given.len());
     for (name, field) in &given {
-        let layer = match field.descriptor().layer().and_then(Term::name) {
+        let layer = match field.descriptor().layer().and_then(Layering::name) {
             None => Layer::Fixed,
             Some(slot) => match parameter(slot) {
                 Some((at, keyed)) => Layer::Joined { at, keyed },
@@ -1698,7 +1711,7 @@ fn rekey(
         };
         let shape = match layer {
             Layer::Fixed => encode(field)?,
-            _ => encode(&field.in_layer(Term::var(HOLE)))?,
+            _ => encode(&field.in_slot(HOLE))?,
         };
         layers.push(layer);
         keys.push(FieldKey {
@@ -1834,7 +1847,7 @@ fn rekey(
             let (_, descriptor) = given[*field];
             let descriptor = match layers[*field] {
                 Layer::Fixed => descriptor.clone(),
-                Layer::Slot(slot) => descriptor.in_layer(Term::var(&slots_moved[slot])),
+                Layer::Slot(slot) => descriptor.in_slot(&slots_moved[slot]),
                 Layer::Joined { at: target, keyed } => {
                     let renamed = format!("#{}", standing[target]);
                     let parameter = if keyed {
@@ -1842,7 +1855,7 @@ fn rekey(
                     } else {
                         renamed
                     };
-                    descriptor.in_layer(Term::var(parameter))
+                    descriptor.in_slot(&parameter)
                 }
             };
             (format!("#{at}"), descriptor)

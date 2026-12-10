@@ -2,7 +2,7 @@ use super::all::{AttributeQueryAll, Placed, Placement};
 use super::pipelined;
 use crate::Claim;
 use crate::Value;
-use crate::attribute::Relation;
+use crate::attribute::{Layering, Relation};
 use crate::corpus::{Constrained, CorpusRelation, Selector, Type as ValueDataType};
 use crate::environment::Environment;
 #[cfg(feature = "trace-hydration")]
@@ -17,9 +17,7 @@ use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Schema, Term, try_stream};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
-use dialog_corpus::{
-    Cause, DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn,
-};
+use dialog_corpus::{Cause, DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -34,7 +32,7 @@ type Winner = (Fact, Option<(Edition, [u8; 32])>);
 /// (`Ok(None)`, with a warning) rather than a query failure: a corrupt or
 /// foreign-written tree entry must not poison every query that ranges over
 /// it. All other errors propagate.
-fn materialize_winner(winner: FactView) -> Result<Option<Winner>, DialogCorpusError> {
+pub(super) fn materialize_winner(winner: FactView) -> Result<Option<Winner>, DialogCorpusError> {
     let standing = winner.standing();
     #[cfg(feature = "trace-hydration")]
     hydration::here("fact (eager)");
@@ -54,7 +52,7 @@ fn materialize_winner(winner: FactView) -> Result<Option<Winner>, DialogCorpusEr
 /// where the values do not decide. With no ranking, that order alone.
 /// A row whose value cannot be read falls to [`FactView::elect`], which
 /// ranks a corrupt row below any readable one.
-fn elect(
+pub(super) fn elect(
     ranking: Option<&Ranking>,
     lens: Option<&Kind>,
     current: FactView,
@@ -85,7 +83,7 @@ fn elect(
 /// The `(attribute, entity)` lookup [`challenge`] verifies `candidate`
 /// against: every stored value of the candidate's attribute on its
 /// entity, among which the winner is elected.
-fn challenged(
+pub(super) fn challenged(
     source: &Term<Record>,
     candidate: &Match,
     layer: Option<&Term<Entity>>,
@@ -109,7 +107,7 @@ fn challenged(
 /// lying in the one layer the scan reads, or a row with the index of
 /// the layer it was read from, which then bounds its cell, so the same
 /// cell on two layers is two rows.
-trait Windowed: Sized {
+pub(super) trait Windowed: Sized {
     /// The row.
     fn view(&self) -> &FactView;
 
@@ -191,7 +189,7 @@ impl Windowed for (FactView, LayerIndex) {
 /// Inlined, as the window was before it was written once for both
 /// kinds of row: called per row, with the row moved in.
 #[inline(always)]
-fn slide<R: Windowed>(
+pub(super) fn slide<R: Windowed>(
     window: &mut Option<R>,
     row: R,
     ranking: Option<&Ranking>,
@@ -217,7 +215,7 @@ fn slide<R: Windowed>(
 /// whatever type, stands and is read through the type as the cell
 /// closes (see [`admitted`]), which passes over an unread one.
 #[inline(always)]
-fn contend<R: Windowed>(
+pub(super) fn contend<R: Windowed>(
     current: R,
     challenger: R,
     ranking: Option<&Ranking>,
@@ -247,7 +245,7 @@ fn contend<R: Windowed>(
 /// nothing materialized. Any other failure to read it is left to the
 /// read of the cell's winner, which reports it.
 #[inline(always)]
-fn unread(row: &FactView) -> bool {
+pub(super) fn unread(row: &FactView) -> bool {
     match row.value_view() {
         Err(DialogCorpusError::CorruptEntry(reason)) => {
             dialog_corpus::pass_over(row.key(), reason);
@@ -266,7 +264,7 @@ fn unread(row: &FactView) -> bool {
 /// decodes its value to ask the lens, and one whose value does not
 /// decode is admitted, to contend as it does with no type.
 #[inline(always)]
-fn reads(lens: Option<&Kind>, row: &FactView) -> bool {
+pub(super) fn reads(lens: Option<&Kind>, row: &FactView) -> bool {
     let Some(kind) = lens else {
         return true;
     };
@@ -299,7 +297,7 @@ fn reads(lens: Option<&Kind>, row: &FactView) -> bool {
 /// was written once for every yield: called per cell, with the winner
 /// moved in.
 #[inline(always)]
-fn admitted(
+pub(super) fn admitted(
     selector: &AttributeQueryAll,
     placement: &mut Option<Placement>,
     base: &Match,
@@ -380,7 +378,7 @@ where
 {
     let is = selector.is();
     try_stream! {
-        let Layered { layers, rows } = Provider::<SelectIn<'_>>::execute(env, input).await?;
+        let Layered { layers, rows } = super::listed::layered(env, selector.layer_set(), input).await?;
         let mut window: Option<(FactView, LayerIndex)> = None;
         let mut placement: Option<Placement> = None;
         for await row in rows {
@@ -636,12 +634,12 @@ impl AttributeQueryOnly {
     }
 
     /// The layer term (`in:`). See [`AttributeQueryAll::layer`].
-    pub fn layer(&self) -> &Term<Entity> {
+    pub fn layer(&self) -> &Layering {
         self.query.layer()
     }
 
     /// This scan over `layer` (`in:`).
-    pub fn with_layer(self, layer: Term<Entity>) -> Self {
+    pub fn with_layer(self, layer: impl Into<Layering>) -> Self {
         Self {
             query: self.query.with_layer(layer),
             ranking: self.ranking,
@@ -707,6 +705,30 @@ impl AttributeQueryOnly {
     {
         let selector = self.query;
         let ranking = self.ranking;
+        // A read electing across listed layers elects so for every row,
+        // a row binding only the term the election binds: it is read by
+        // a stream of its own (see `listed::elect_each`), and this one's
+        // state holds nothing for it.
+        if selector.election().is_some() {
+            return super::listed::elect_each(env, selector, ranking, selection);
+        }
+        // A set of layers whose variable is the blank reads the set of the
+        // winners the listed layers elect, each once. Each layer still
+        // elects its own, and a challenge reads the cell on the
+        // candidate's layer, so the read names the variable it reads that
+        // layer back from, and drops a winner two layers elect (see
+        // `listed::distinct_each`).
+        if selector
+            .layer_set()
+            .is_some_and(|list| list.bind().is_blank())
+        {
+            let named = selector.layer().map_term(|_| Term::unique());
+            let each = Self {
+                query: selector.with_layer(named),
+                ranking,
+            };
+            return super::listed::distinct_each(env, each, selection);
+        }
         // Pipeline the probes: while this loop awaits one row's scan, the
         // scans the next rows will issue are offered as preload hints, so
         // a cold replica replicates them concurrently instead of paying
@@ -788,7 +810,7 @@ impl AttributeQueryOnly {
                     // the layers as one cell, and reads its rows bare:
                     // with `in` a constant the selector reads that
                     // layer alone.
-                    if scan.binds_layer() {
+                    if scan.reads_layers() {
                         let layered = Box::pin(elect_layered(
                             env,
                             &selector,

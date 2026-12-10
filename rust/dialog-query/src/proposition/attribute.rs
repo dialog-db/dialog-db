@@ -11,8 +11,11 @@
 //! { "assert": { "the": <relation term>, "cardinality": "one" | "many",
 //!               "pick": { "aggregate": .., "listed": [..] },
 //!               "optional": true },
-//!   "where": { "of": <term>, "is": <term>, "cause": <term>, "in": <term> } }
+//!   "where": { "of": <term>, "is": <term>, "cause": <term>, "in": <layering> } }
 //! ```
+//!
+//! `in` is a term, or an ordered list of layers the read elects across
+//! (see [`Layering`]): `{ "max": [<layer>, ..], "bind": <term> }`.
 //!
 //! `pick` is present for a read that elects one claim of a cell by a
 //! selective aggregator, `optional` for a read that answers a row with no
@@ -20,7 +23,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::attribute::Relation;
+use crate::attribute::{Layering, Relation};
 use crate::optional::OptionalAttributeQuery;
 use crate::selective::Ranking;
 use crate::types::{Any, Typed};
@@ -66,10 +69,10 @@ struct Terms {
     cause: Term<Cause>,
     #[serde(
         rename = "in",
-        default = "Term::blank",
-        skip_serializing_if = "plain_blank"
+        default,
+        skip_serializing_if = "Layering::is_plain_blank"
     )]
-    layer: Term<Entity>,
+    layer: Layering,
 }
 
 /// Whether `term` is the blank a read without that term carries, which
@@ -158,15 +161,16 @@ pub(crate) mod tests {
     use crate::proposition::Proposition;
     use crate::selective::{Ranking, Selective};
     use crate::types::Any;
-    use crate::{AttributeQuery, Cardinality, Entity, Term, Value, the};
+    use crate::{AttributeQuery, Cardinality, Entity, LayerList, Layering, Term, Value, the};
     use dialog_corpus::Cause;
 
     /// Every combination of what an attribute read can bind and how it
     /// reads, small enough to name each case: the relation constant or
     /// a variable, the entity a variable or constant, the value a
     /// variable, blank or constant, the cause blank or a variable, the
-    /// layer blank, a variable or constant, one or many claims, a pick
-    /// for a read of one, and optional or not.
+    /// layer blank, a variable, a constant or a list of layers (with a
+    /// pick or none, binding a variable or not), one or many claims, a
+    /// pick for a read of one, and optional or not.
     pub(crate) fn every_read() -> Vec<(String, Proposition)> {
         let alice: Entity = "id:alice".parse().expect("an entity");
         let layer: Entity = "id:layer".parse().expect("an entity");
@@ -187,10 +191,31 @@ pub(crate) mod tests {
             ("cause=blank", Term::<Cause>::blank()),
             ("cause=var", Term::<Cause>::var("cause")),
         ];
-        let layers = [
-            ("in=blank", Term::<Entity>::blank()),
-            ("in=var", Term::<Entity>::var("layer")),
-            ("in=const", Term::<Entity>::from(layer.clone())),
+        let other: Entity = "id:other".parse().expect("an entity");
+        let listed = || vec![layer.clone(), other.clone()];
+        let layers: [(&str, Layering); 7] = [
+            ("in=blank", Term::<Entity>::blank().into()),
+            ("in=var", Term::<Entity>::var("layer").into()),
+            ("in=const", Term::<Entity>::from(layer.clone()).into()),
+            ("in=max", LayerList::max(listed()).expect("a list").into()),
+            (
+                "in=min+bind",
+                LayerList::min(listed())
+                    .and_then(|list| list.binding(Term::var("layer")))
+                    .expect("a list")
+                    .into(),
+            ),
+            (
+                "in=among",
+                LayerList::among(listed()).expect("a list").into(),
+            ),
+            (
+                "in=among+bind",
+                LayerList::among(listed())
+                    .and_then(|list| list.binding(Term::var("layer")))
+                    .expect("a list")
+                    .into(),
+            ),
         ];
         let reads = [
             ("many", Some(Cardinality::Many), None),
@@ -403,7 +428,7 @@ pub(crate) mod tests {
                 "{encoding}: the entity's blank keeps its type"
             );
             assert_eq!(
-                read.layer(),
+                read.layer().term(),
                 &layer,
                 "{encoding}: the layer's blank keeps its type"
             );

@@ -1943,7 +1943,7 @@ fn written_heads(
             // is no layer apart. A variable bound to anything but an
             // entity names no layer, and the firing is refused rather
             // than written anywhere.
-            let named = match field.descriptor().layer() {
+            let named = match field.descriptor().layer().map(dialog_query::Layering::term) {
                 Some(Term::Constant(layer)) => Entity::try_from(layer.clone()).ok(),
                 Some(Term::Variable { name, .. }) => {
                     let bound = match name {

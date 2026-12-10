@@ -64,6 +64,7 @@
 
 use crate::Cardinality;
 use crate::Entity;
+use crate::attribute::Layering;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::{ConceptQuery, ConceptRules, Installed};
 use crate::constraint::Constraint;
@@ -253,8 +254,22 @@ fn rule_edges(rule: &DeductiveRule) -> Vec<(ConceptDescriptor, Polarity)> {
                 // premise deciding on one of them tests an election
                 // the concept made.
                 let several = query.predicate.attribute_field().is_none();
+                // A field read across a ranked list of layers (`max`,
+                // `min`) keeps a layer's claims only while no
+                // higher-ranked layer holds the cell: under either
+                // cardinality it tests that layer's absence, as an
+                // election decided on does.
+                let ranked = query.predicate.with().iter().any(|(_, field)| {
+                    field
+                        .descriptor()
+                        .layer()
+                        .and_then(Layering::election)
+                        .is_some()
+                });
                 let polarity = if positive != Polarity::Positive {
                     positive
+                } else if ranked {
+                    Polarity::Electing { decides: true }
                 } else if one {
                     Polarity::Electing {
                         decides: decides(rule, index, query),
@@ -1307,6 +1322,91 @@ mod tests {
         assert!(analysis.quarantined().is_empty());
         assert!(analysis.absences().is_empty());
         assert!(registry.is_recursive(&same.this()).unwrap());
+    }
+
+    /// [`collection`] read across `list`, a list of layers.
+    fn listed(domain: &str, list: crate::LayerList) -> ConceptDescriptor {
+        ConceptDescriptor::try_from(vec![(
+            "name",
+            AttributeDescriptor::new(
+                format!("{domain}/name").parse().expect("valid selector"),
+                "",
+                Cardinality::Many,
+                Some(Type::String),
+            )
+            .in_layer(list),
+        )])
+        .expect("concept builds")
+    }
+
+    /// A read across a ranked list of layers keeps a layer's claims only
+    /// while no higher-ranked layer holds the cell: it tests an absence,
+    /// as an election decided on does, so a cycle through it sets its
+    /// newest rule aside, under cardinality many as under one. A read
+    /// among a list with no pick is the read of a variable layer, and
+    /// recurses as plain recursion.
+    #[dialog_common::test]
+    fn it_tests_an_absence_through_a_ranked_list_of_layers() {
+        let layers = || vec!["memory:".parse().unwrap(), "session:".parse().unwrap()];
+        let same = collection("same");
+        for list in [
+            crate::LayerList::max(layers()).unwrap(),
+            crate::LayerList::min(layers()).unwrap(),
+        ] {
+            let ranked = rule(&same, &[&listed("same", list.clone())], &[]);
+            let mut registry = RuleRegistry::new();
+            registry.register(ranked.clone()).unwrap();
+            let analysis = registry.analysis().unwrap();
+            let [set_aside] = analysis.quarantined() else {
+                panic!(
+                    "{list}: one rule is set aside: {:?}",
+                    analysis.quarantined()
+                );
+            };
+            assert_eq!(set_aside.rule, ranked.this(), "{list}");
+            assert_eq!(
+                set_aside.tested.as_ref().map(|tested| tested.absence),
+                Some(Absence::Decided),
+                "{list}"
+            );
+        }
+
+        let among = rule(
+            &same,
+            &[&listed("same", crate::LayerList::among(layers()).unwrap())],
+            &[],
+        );
+        let mut registry = RuleRegistry::new();
+        registry.register(among).unwrap();
+        let analysis = registry.analysis().unwrap();
+        assert!(analysis.quarantined().is_empty());
+        assert!(registry.is_recursive(&same.this()).unwrap());
+    }
+
+    /// A rule reading across a ranked list of layers a relation another
+    /// rule derives is stratified after that rule, as a negation on no
+    /// common cycle is: neither rule is set aside, and the reader's
+    /// closure is acyclic.
+    #[dialog_common::test]
+    fn it_stratifies_a_ranked_list_over_a_derived_relation() {
+        let layers = || vec!["memory:".parse().unwrap(), "session:".parse().unwrap()];
+        let base = collection("base");
+        let derived = collection("derived");
+        for list in [
+            crate::LayerList::max(layers()).unwrap(),
+            crate::LayerList::min(layers()).unwrap(),
+        ] {
+            let reader = collection("reader");
+            let mut registry = RuleRegistry::new();
+            registry.register(rule(&derived, &[&base], &[])).unwrap();
+            registry
+                .register(rule(&reader, &[&listed("derived", list.clone())], &[]))
+                .unwrap();
+            let analysis = registry.analysis().unwrap();
+            assert!(analysis.quarantined().is_empty(), "{list}");
+            assert_eq!(analysis.check(&reader).unwrap(), Closure::Acyclic, "{list}");
+            assert!(!registry.is_recursive(&reader.this()).unwrap(), "{list}");
+        }
     }
 
     /// A negation between concepts on no common cycle is stratified

@@ -33,8 +33,8 @@ use dialog_common::{ConditionalSync, Held, Holdings, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    DialogCorpusError, Fact, FactStream, Instruction, Layered, Relation as CorpusRelation, Select,
-    SelectIn, Selector, Value,
+    Among, DialogCorpusError, Fact, FactStream, Instruction, Layered, Relation as CorpusRelation,
+    Select, SelectAmong, SelectIn, Selector, Value, memory_layer,
 };
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::archive::Load as ArchiveLoad;
@@ -552,6 +552,41 @@ where
     }
 }
 
+/// A branch holds one layer, the primary: a read listing it reads every
+/// row from it, and a read listing other layers alone, or naming another
+/// layer as the one its row must lie in, reads nothing. The test
+/// environment's reads agree (`TestEnv`, in `source.rs`).
+#[dialog_capability::provider]
+impl<'a, Env> Provider<SelectAmong<'a>> for JoinEnv<'a, Env>
+where
+    Env: Provider<BlobRead>
+        + Provider<Get>
+        + Provider<Put>
+        + Provider<Resolve>
+        + Provider<Import>
+        + Provider<ArchiveLoad>
+        + Provider<BlobLoad>
+        + Provider<dialog_corpus::Preload>
+        + Provider<dialog_corpus::Speculation>
+        + Provider<Fork<RemoteSite, Resolve>>
+        + ConditionalSync
+        + 'static,
+{
+    async fn execute(&self, input: Among) -> Result<Layered<'a>, DialogCorpusError> {
+        let elsewhere = input
+            .selector
+            .layer()
+            .is_some_and(|layer| *layer != memory_layer());
+        if elsewhere || !input.layers.contains(&memory_layer()) {
+            let empty: FactStream<'a> = Box::pin(futures_util::stream::empty());
+            return Ok(Layered::primary(empty));
+        }
+        Ok(Layered::primary(
+            Provider::<Select<'a>>::execute(self, input.selector).await?,
+        ))
+    }
+}
+
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<SelectRules> for JoinEnv<'_, Env> {
     async fn execute(&self, input: ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
@@ -982,6 +1017,37 @@ where
             reads: env.journal().reads(),
             unique_reads: env.journal().unique_reads(),
         })
+    }
+
+    /// The number of `stuff/name` rows a read across `layers` yields,
+    /// required to lie in `within` when it names a layer: what the join
+    /// environment's [`SelectAmong`] reads.
+    #[cfg(test)]
+    async fn among_rows(&self, layers: &[&str], within: Option<&str>) -> Result<usize> {
+        let branch = self.cold().await?;
+        let env = JoinEnv {
+            branch: &branch,
+            operator: &self.operator,
+            rules: RuleRegistry::new(),
+            journal: ReadJournal::default(),
+            memo: Memo::default(),
+        };
+        let mut selector = Selector::new().the("stuff/name".parse()?);
+        if let Some(layer) = within {
+            selector = selector.in_layer(layer.parse()?);
+        }
+        let layers = layers
+            .iter()
+            .map(|layer| layer.parse())
+            .collect::<Result<Vec<_>, _>>()?;
+        let among = Among {
+            selector,
+            layers,
+            apart: true,
+        };
+        let read = Provider::<SelectAmong<'_>>::execute(&env, among).await?;
+        let rows: Vec<_> = read.rows.try_collect().await?;
+        Ok(rows.len())
     }
 
     /// Runs a full `stuff/name` attribute scan through a counting store and
@@ -2258,6 +2324,63 @@ mod test {
             done.unique_reads
         );
         Ok(())
+    }
+
+    /// The join environment reads a list of layers as the test
+    /// environment does (`it_reads_a_list_of_layers_on_the_primary_alone`
+    /// in `source.rs`): a branch holds the primary alone, so a read
+    /// listing it reads every row, and a read listing other layers alone,
+    /// or required to lie in another layer though it lists the primary,
+    /// reads nothing.
+    async fn reads_a_list_of_layers_on_the_primary_alone<Env>(env: BenchEnv<Env>) -> Result<()>
+    where
+        Env: Provider<BlobImport>
+            + Provider<Get>
+            + Provider<BlobRead>
+            + Provider<BlobSize>
+            + Provider<Put>
+            + Provider<Import>
+            + Provider<Resolve>
+            + Provider<Publish>
+            + Provider<Identify>
+            + Provider<Attest>
+            + Provider<SpaceLoad>
+            + Provider<SpaceCreate>
+            + Provider<List>
+            + PeersEnv
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + Provider<nodes::Write<CorpusNode>>
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, Resolve>>
+            + Holds
+            + ConditionalSync
+            + 'static,
+    {
+        env.seed_stuff(3).await?;
+        let both = ["memory:", "session:"];
+        assert_eq!(env.among_rows(&both, None).await?, 3);
+        assert_eq!(env.among_rows(&both, Some("memory:")).await?, 3);
+        assert_eq!(env.among_rows(&both, Some("session:")).await?, 0);
+        assert_eq!(env.among_rows(&["session:"], None).await?, 0);
+        Ok(())
+    }
+
+    #[dialog_common::test]
+    async fn it_reads_a_list_of_layers_on_the_primary_alone() -> Result<()> {
+        reads_a_list_of_layers_on_the_primary_alone(BenchEnv::volatile().await?).await
+    }
+
+    /// The same, on the filesystem provider. Native only: the browser has
+    /// no temp directory, and there the volatile provider's
+    /// `it_reads_a_list_of_layers_on_the_primary_alone` covers the read.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_reads_a_list_of_layers_on_the_primary_alone_on_disk() -> Result<()> {
+        reads_a_list_of_layers_on_the_primary_alone(BenchEnv::temp().await?).await
     }
 
     #[dialog_common::test]

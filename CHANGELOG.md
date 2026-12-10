@@ -14,6 +14,114 @@ says how to cut a release.
 
 ## Unreleased
 
+### A premise reads an attribute across a list of layers, with or without a pick
+
+[#1009](https://github.com/dialog-db/dialog-db/pull/1009).
+
+A read's `in` can now name a list of layers instead of one layer or a
+variable: `{ "max": [layers], "bind": ?layer }`, `{ "min": ... }`, or
+`{ "among": ... }` for no pick, `bind` left out when it is the blank.
+The read takes rows from the listed layers alone; a listed layer the
+stack does not hold contributes nothing, and is not an error. `bind`
+binds the layer each row came from.
+
+- With `max` (the last listed ranks highest) or `min` (the first does),
+  a cell is read from the highest-ranked listed layer holding it. Under
+  cardinality one that is one row, the claim that layer elects; under
+  cardinality many it is every claim that layer holds of the cell and
+  none of a lower-ranked layer's.
+- With `among` and `bind` a variable, the read is the read of that
+  variable layer (`in: ?layer`) over the listed layers: a row per layer
+  holding the cell under cardinality one, a row per claim and layer
+  under cardinality many. A claim held in two listed layers comes out
+  once from each (unlike `in: ?layer`, #1007). With `bind` left out, a
+  claim two listed layers hold comes out once, and a subscription
+  retracts it only when the last of them does. Under cardinality many
+  that is the set of the claims the listed layers hold. Under
+  cardinality one it is the winner each listed layer elects, one row
+  per distinct winner: a cell whose layers elect different claims gives
+  a row for each (`doc:1 p1` and `doc:1 s1`), where a read with no `in`
+  gives the cell's one winner. The order of the list means nothing.
+
+It reads the same in a query, a deductive rule's premise, an inductive
+rule's premise, a subscription and a fold over a read, as a concept
+field's `in` or an attribute premise's. A deduced claim lies in no
+layer: a list binding no layer on a field whose attribute a rule
+derives reads every deduced claim, as a constant layer and an unbound
+variable layer do, and a list whose layer variable is bound to a layer
+reads none, as a variable layer bound to one does. The exception is
+#974's covering rule: a concept reading the field in a variable layer
+(`in: ?l`) that the one rule deriving it writes into (`in: ?at`) is
+read as that rule, so `?l` bound to `session:` reads what the rule
+derives from `session:`. A list is no such renaming: `max [memory:
+session:]` binding `?l`, with `?l` bound to `session:`, reads nothing
+there. A list is read and never written through, since it names the
+layers a read reads and not the one layer a write lands in: a rule whose head names one does not
+compile, and a concept instance giving a value to a field that names
+one is not built. A concept that reads a field through a list is
+read-only for that field; write and retract through a concept or
+statement that names the one layer. When the listed field is required
+the concept builds no instance, so it can neither write nor retract
+one, even an instance it reads; when it is optional an instance builds
+without it.
+
+Known limit, under cardinality one: a value an earlier premise binds
+can elect apart from the same value written as a constant. A read of
+`"x"` over `max [memory:, session:]` finds the cell in `memory:` when
+`session:` holds it as an integer, but the same read with `?v` bound to
+"x" finds nothing: the election takes its type from the term as
+written, which for `?v` is none. This is main's election, in every
+cardinality-one read (#1013); a read under cardinality many judges by
+the bound value and agrees.
+
+What this changes for you:
+
+- `AttributeQuery::with_layer`, `AttributeQueryAll::with_layer`,
+  `AttributeQueryOnly::with_layer`, `OptionalAttributeQuery::with_layer`
+  and `AttributeDescriptor::in_layer` take `impl Into<Layering>`; a
+  `Term<Entity>` still converts. Their `layer()` returns `&Layering`
+  (`Option<&Layering>` on the descriptor); `Layering::term` gives the
+  term a list binds.
+- New: `Layering`, `LayerList`, `LayerPick` and `LayerListError`
+  (`Empty`, `Repeated`, `ConstantBinding`), refused when a list names no
+  layer, names one twice, or binds a constant. A list's wire form holds
+  its pick and `bind` and nothing else: a key beside them is refused,
+  not dropped.
+- New: `TypeError::ListedHead`, returned when a rule's head field names
+  a list of layers, and `TypeError::ListedWrite`, returned by
+  `Builder::build` when a concept instance gives a value to a field
+  naming one. `TypeError::ListedPremise` is returned when a rule's
+  premise reads a list binding a constant, which no public constructor
+  makes, so the rule is never stored as a body that cannot be read back.
+- A scope reading lists provides a new command, `SelectAmong`, whose
+  input `Among` carries a `Selector`, the listed layers in precedence
+  order and `apart`, whether a claim two of them hold comes out once
+  from each or once; it answers as `SelectIn` does, from the listed
+  layers alone. `Scope` now requires `Provider<SelectAmong>`, so an
+  environment implementing the scope's effects itself implements it
+  too. `Selector` does not change.
+- A rule reading a field across a ranked list in a cycle is set aside
+  as one deciding on an election is (`Absence::Decided`).
+- A rule's identity includes a list its premise's field reads, its
+  order and its pick. The slot a list binds is keyed as a variable
+  layer's slot is (#974): its name is part of neither the identity nor
+  the stored body. A list of one layer is identified apart from that
+  layer named alone, and two `among` lists naming the same layers in
+  different orders are identified apart although they read the same
+  rows.
+
+Why: an application holds its own claims in layers above shared ones
+and wants the most local claim of a cell, or the claims of some layers
+and not others, without reading every layer and filtering after.
+
+#### Compatibility and migration
+
+- A read or a rule holding no list is stored, synced and identified
+  byte for byte as before: a layer that is a term spells as the term.
+  Nothing is rewritten.
+- A release before this one cannot decode a read or a rule body holding
+  a list: it refuses the `in` it does not know.
+
 ### The layer a rule reads or writes is part of its identity
 
 [#974](https://github.com/dialog-db/dialog-db/pull/974).

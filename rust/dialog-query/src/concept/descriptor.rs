@@ -6,7 +6,7 @@ use std::iter;
 
 use crate::Binding;
 use crate::Predicate;
-use crate::attribute::{AttributeDescriptor, Attribution, The};
+use crate::attribute::{AttributeDescriptor, Attribution, Layering, The};
 use crate::concept::query::ConceptQuery;
 use crate::concept::{Concept, Conclusion};
 use crate::error::TypeError;
@@ -232,7 +232,7 @@ impl ConceptDescriptor {
                 field == name
                     || (matches!(descriptor.the(), The::Collection { .. })
                         && The::is_key_operand(name, field))
-                    || descriptor.descriptor().layer().and_then(Term::name) == Some(name)
+                    || descriptor.descriptor().layer().and_then(Layering::name) == Some(name)
             })
     }
 
@@ -389,17 +389,29 @@ impl ConceptDescriptor {
     }
 
     /// Validates a model against this descriptor's schema and creates an instance.
+    ///
+    /// A field whose `in` is a list of layers is refused
+    /// ([`TypeError::ListedWrite`]) when the model gives it a value: a
+    /// list names the layers a read reads, not the one layer a write
+    /// lands in, even when the model binds the list's variable to a
+    /// layer the list names. A required listed field therefore builds no
+    /// instance, and an optional one builds without it.
     fn conform_model(&self, model: Model) -> Result<ConceptStatement, TypeError> {
         let mut relations = vec![];
         for (name, field) in self.with().iter() {
             if let Some(value) = model.attributes.get(name) {
+                if matches!(field.descriptor().layer(), Some(Layering::Listed(_))) {
+                    return Err(TypeError::ListedWrite {
+                        field: name.to_string(),
+                    });
+                }
                 let mut relation = field
                     .descriptor()
                     .resolve(value.clone())
                     .map_err(|e| e.at(name.to_string()))?;
                 // A field whose descriptor reads a variable layer (`in:
                 // ?where`) lands where the instance binds that variable.
-                if let Some(layer) = field.descriptor().layer().and_then(Term::name) {
+                if let Some(layer) = field.descriptor().layer().and_then(Layering::name) {
                     match model.attributes.get(layer) {
                         Some(Value::Entity(layer)) => relation.layer = Some(layer.clone()),
                         Some(other) => {
@@ -566,7 +578,7 @@ impl From<&ConceptDescriptor> for Schema {
             // A variable layer (`in: ?where`) is a slot of the concept
             // too: bound, it narrows the field's read to one layer;
             // unbound, the read binds it to where each row came from.
-            if let Some(layer) = field.descriptor().layer().and_then(Term::name)
+            if let Some(layer) = field.descriptor().layer().and_then(Layering::name)
                 && !schema.contains(layer)
             {
                 schema.insert(

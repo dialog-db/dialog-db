@@ -1,7 +1,7 @@
 use crate::Cardinality;
 use crate::Term;
-use crate::attribute::AttributeDescriptor;
 use crate::attribute::{As, CardinalityName, OneOrMany, The};
+use crate::attribute::{AttributeDescriptor, Layering};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::{Entity, Type};
 use crate::error::TypeError;
@@ -167,7 +167,7 @@ struct FieldRead {
     #[serde(default)]
     select: Option<IgnoredAny>,
     #[serde(rename = "in", default)]
-    layer: Option<Term<Entity>>,
+    layer: Option<Layering>,
     #[serde(default)]
     cardinality: Option<CardinalityName>,
     #[serde(default)]
@@ -265,11 +265,37 @@ impl ConceptFieldDescriptor {
         }
     }
 
-    /// This field reading and writing in `layer`: what the canonical
-    /// spelling of a rule gives a field whose variable layer it renames.
-    pub(crate) fn in_layer(&self, layer: Term<Entity>) -> Self {
+    /// This field reading and writing in the layer slot `?slot`: what the
+    /// canonical spelling of a rule gives a field whose variable layer it
+    /// renames. A field reading a list of layers keeps its list, which
+    /// binds `?slot` instead. A slot is a variable, so a list never binds
+    /// a constant here, which its wire form refuses
+    /// ([`LayerListError::ConstantBinding`](crate::LayerListError::ConstantBinding)).
+    pub(crate) fn in_slot(&self, slot: &str) -> Self {
+        let slot = Term::var(slot);
+        self.with_layering(match self.descriptor.layer() {
+            Some(listed @ Layering::Listed(_)) => listed.map_term(|_| slot),
+            _ => Layering::Term(slot),
+        })
+    }
+
+    /// This field reading and writing in the one layer `layer`: what the
+    /// canonical spelling of a rule gives a field whose slot the premise
+    /// binds to that layer's entity. `None` for a field reading a list of
+    /// layers: the list still reads the layers it names, which no one
+    /// layer stands in for, keeping its slot bound to `layer`, and a list
+    /// binds a variable or the blank, never a layer.
+    pub(crate) fn in_one_layer(&self, layer: Entity) -> Option<Self> {
+        match self.descriptor.layer() {
+            Some(Layering::Listed(_)) => None,
+            _ => Some(self.with_layering(Layering::Term(Term::from(layer)))),
+        }
+    }
+
+    /// This field with `layering` as its layer.
+    fn with_layering(&self, layering: Layering) -> Self {
         Self {
-            descriptor: self.descriptor.clone().in_layer(layer),
+            descriptor: self.descriptor.clone().in_layer(layering),
             optional: self.optional,
             conforms: self.conforms.clone(),
             aggregate: self.aggregate,

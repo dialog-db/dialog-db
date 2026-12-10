@@ -31,7 +31,11 @@
 //! the premise binds it to, a variable labelled like any other, or, where
 //! the premise binds none, by the slot's place among the premise's layer
 //! slots, so the fields that share an unbound slot, and so read in one
-//! layer, share a key. A head field's variable layer is the head's
+//! layer, share a key. A list of layers (`in: {"max": [...]}`) is keyed by
+//! its wire form, which holds its pick and its layers in order; one that
+//! binds the layer each row came from (`bind: ?at`) is keyed by that wire
+//! form without `bind`, beside its slot keyed as a variable layer's is,
+//! so the slot's name is not part of the rule. A head field's variable layer is the head's
 //! variable, labelled with the body's. A field that names no layer is keyed as
 //! it always was, so a rule naming none keeps its identity. An attribute
 //! premise writes its layer in its wire form, under `in`, and so always
@@ -45,7 +49,7 @@ use merkle_reference::{Reference, Type};
 use serde::Serialize;
 use serde::ser::{self, SerializeMap as _};
 
-use crate::attribute::The;
+use crate::attribute::{Layering, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint;
@@ -251,7 +255,7 @@ fn concept_premise(query: &ConceptQuery) -> Option<Reference> {
             .predicate
             .with()
             .iter()
-            .filter_map(|(_, field)| field.descriptor().layer().and_then(Term::name))
+            .filter_map(|(_, field)| field.descriptor().layer().and_then(Layering::name))
             .map(String::from),
     );
     let slots = unbound_slots(query, &collections)?;
@@ -313,15 +317,16 @@ fn slot_binding(query: &ConceptQuery, slot: &str) -> Option<Option<Reference>> {
     }
 }
 
-/// The variable layers (`in: ?at`) the fields of `query` read in that the
-/// premise binds to nothing, each once, in an order no name sets: each
-/// slot by the fields that read in it, each field by its key without its
-/// layer and what the premise binds to it. Slots that tie hold fields
-/// alike, so either may come first and the rule reads the same.
+/// The variable layers (`in: ?at`, or a list's `bind: ?at`) the fields of
+/// `query` read in that the premise binds to nothing, each once, in an
+/// order no name sets: each slot by the fields that read in it, each
+/// field by its key without its slot (with the list it reads, if any) and
+/// what the premise binds to it. Slots that tie hold fields alike, so
+/// either may come first and the rule reads the same.
 fn unbound_slots(query: &ConceptQuery, collections: &BTreeSet<&str>) -> Option<Vec<String>> {
     let mut slots: BTreeMap<&str, Vec<(Reference, Reference)>> = BTreeMap::new();
     for (name, field) in query.predicate.with().iter() {
-        let Some(slot) = field.descriptor().layer().and_then(Term::name) else {
+        let Some(slot) = field.descriptor().layer().and_then(Layering::name) else {
             continue;
         };
         if slot_binding(query, slot)?.is_some() || field_parameter(query, slot).is_some() {
@@ -334,7 +339,7 @@ fn unbound_slots(query: &ConceptQuery, collections: &BTreeSet<&str>) -> Option<V
         slots
             .entry(slot)
             .or_default()
-            .push((field_reference(field, None), binding));
+            .push((field_reference(field, list_reference(field)?), binding));
     }
     let mut slots: Vec<(Vec<(Reference, Reference)>, &str)> = slots
         .into_iter()
@@ -366,8 +371,11 @@ fn unbound_slots(query: &ConceptQuery, collections: &BTreeSet<&str>) -> Option<V
 /// term, or a blank), as the slot's place among `slots`, the premise's
 /// unbound layer slots. A slot the premise leaves unbound still joins the
 /// fields that read in it, so which fields share one is part of the rule,
-/// and what it is called is not. `Some(None)` when the field names no
-/// layer; `None` when the layer has no wire form.
+/// and what it is called is not. A list of layers is its wire form, and
+/// when it binds a slot, its wire form without the slot (see
+/// [`list_reference`]) beside the slot as a variable layer's is.
+/// `Some(None)` when the field names no layer; `None` when the layer has
+/// no wire form.
 fn layer_reference(
     query: &ConceptQuery,
     field: &ConceptFieldDescriptor,
@@ -379,9 +387,19 @@ fn layer_reference(
     let Some(slot) = layer.name() else {
         return Some(Some(wire_reference(layer)?));
     };
+    let reference = slot_reference(query, slot, slots)?;
+    Some(Some(match list_reference(field)? {
+        Some(list) => Type::LIST.list([list, reference]),
+        None => reference,
+    }))
+}
+
+/// The layer slot `slot` a premise's field reads in, as
+/// [`layer_reference`] keys it.
+fn slot_reference(query: &ConceptQuery, slot: &str, slots: &[String]) -> Option<Reference> {
     // A slot named like a field is the field's parameter, bound or not:
     // it is said by the field it names, never by its own name.
-    let reference = match field_parameter(query, slot) {
+    Some(match field_parameter(query, slot) {
         Some((target, keyed)) => {
             let mut parts = vec![field::IN, text("field"), field_reference(target, None)];
             if keyed {
@@ -396,8 +414,7 @@ fn layer_reference(
                 Type::LIST.list([field::IN, text(&place.to_string())])
             }
         },
-    };
-    Some(Some(reference))
+    })
 }
 
 /// The field whose parameter `name` is in `query`, and whether it is the
@@ -440,6 +457,20 @@ fn field_reference(field: &ConceptFieldDescriptor, layer: Option<Reference>) -> 
         options.push((field::IN, layer));
     }
     Type::LIST.list([field.descriptor().reference(), Type::MAP.map(options)])
+}
+
+/// A list of layers a field reads, by its wire form without the term it
+/// binds (its pick and its layers, in order), or `Some(None)` when the
+/// field reads no list. A list decides which claims the premise reads,
+/// so two rules apart only in their lists, their order or their picks
+/// are two rules; what the list binds is keyed as a variable layer is.
+fn list_reference(field: &ConceptFieldDescriptor) -> Option<Option<Reference>> {
+    match field.descriptor().layer() {
+        Some(listed @ Layering::Listed(_)) => {
+            Some(Some(wire_reference(&listed.map_term(|_| Term::blank()))?))
+        }
+        _ => Some(None),
+    }
 }
 
 /// A blank term, as a binding of a field a premise does not bind.
@@ -867,6 +898,71 @@ mod tests {
         let descriptor: DeductiveRuleDescriptor =
             serde_json::from_value(json).expect("descriptor parses");
         descriptor.compile().expect("rule compiles")
+    }
+
+    /// A rule reading `bookmark/name` in `layer`, a concept premise whose
+    /// field descriptor names it.
+    fn named_in(layer: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "deduce": { "with": { "name": {
+                "the": "out/label", "as": "text:", "cardinality": "many"
+            } } },
+            "when": [{
+                "assert": { "with": { "name": {
+                    "the": "bookmark/name", "as": "text:", "cardinality": "one", "in": layer
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "name": { "?": { "name": "name" } }
+                }
+            }]
+        })
+    }
+
+    /// A list of layers in a concept premise's field is part of the
+    /// rule's identity: rules apart only in the list, its order or its
+    /// pick are apart. The slot a list binds is keyed as a variable
+    /// layer's slot is, so its name is part of neither the identity nor
+    /// the body. A rule reading a constant layer keeps the identity main
+    /// gives it (main keys a constant layer by the entity it is): lists
+    /// change no identity but their own.
+    #[dialog_common::test]
+    fn it_identifies_a_rule_by_the_list_of_layers_its_premise_reads() {
+        let identity = |layer| compile(named_in(layer)).this();
+        let lists = [
+            identity(serde_json::json!({ "max": ["memory:", "session:"] })),
+            identity(serde_json::json!({ "min": ["memory:", "session:"] })),
+            identity(serde_json::json!({ "among": ["memory:", "session:"] })),
+            identity(serde_json::json!({ "max": ["session:", "memory:"] })),
+            identity(serde_json::json!({ "max": ["memory:"] })),
+            identity(serde_json::json!({
+                "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } }
+            })),
+        ];
+        let distinct: BTreeSet<String> = lists.iter().map(ToString::to_string).collect();
+        assert_eq!(distinct.len(), lists.len(), "{lists:?}");
+        assert_eq!(
+            identity(serde_json::json!({ "max": ["memory:", "session:"] })),
+            lists[0],
+            "one list, one identity"
+        );
+
+        // The slot a list binds, renamed, is the same rule, stored as the
+        // same body.
+        let bound = |slot: &str| {
+            compile(named_in(serde_json::json!({
+                "max": ["memory:", "session:"], "bind": { "?": { "name": slot } }
+            })))
+        };
+        let (l, m) = (bound("l"), bound("m"));
+        assert_eq!(l.this(), m.this(), "a list's slot name is not the rule");
+        assert_eq!(l.encode(), m.encode(), "nor its body");
+
+        // Pinned: the identity of the rule reading a constant layer is the
+        // one main gives it, and no list's.
+        let pinned = "rule:358vU9pgo6mKbJcdAbnoZxfEBLrZKhCQFvDpa5KuouVC";
+        assert_eq!(identity(serde_json::json!("session:")).to_string(), pinned);
+        assert!(!lists.iter().any(|list| list.to_string() == pinned));
     }
 
     fn employee(person_description: &str, constant: serde_json::Value) -> serde_json::Value {
@@ -2237,4 +2333,443 @@ mod tests {
         }
         round_trips(&once);
     }
+
+    /// The body `rule` stores reads back as `rule`, and the premises it
+    /// runs compile to `rule`: the rule as compiled runs what the rule as
+    /// stored runs.
+    fn runs_as_stored(label: &str, rule: &DeductiveRule) {
+        let running = |rule: &DeductiveRule| {
+            DeductiveRule::new(
+                rule.conclusion().clone(),
+                rule.analysis().premises().cloned().collect(),
+            )
+            .expect("the premises a rule runs compile")
+        };
+        let decoded = DeductiveRule::decode(&rule.encode()).expect("the body decodes");
+        assert_eq!(decoded.this(), rule.this(), "{label}: the body is the rule");
+        assert_eq!(
+            decoded.encode(),
+            rule.encode(),
+            "{label}: the body writes itself"
+        );
+        assert_eq!(
+            running(rule).this(),
+            rule.this(),
+            "{label}: the premises it runs are the rule"
+        );
+        assert_eq!(
+            running(rule).encode(),
+            running(&decoded).encode(),
+            "{label}: the rule as compiled runs what the rule as stored runs"
+        );
+    }
+
+    /// `max [memory: session:]`, binding the layer each row came from to
+    /// `?slot`.
+    fn ranked(slot: &str) -> serde_json::Value {
+        serde_json::json!({ "max": ["memory:", "session:"], "bind": var(slot) })
+    }
+
+    /// A rule whose one premise reads `bookmark/name` as `name` in
+    /// `name_layer` and `bookmark/tag` as `tag` in `tag_layer`, binding
+    /// `this`, `name` and each of `extra`.
+    fn name_and_tag(
+        name_layer: serde_json::Value,
+        tag_layer: serde_json::Value,
+        extra: serde_json::Value,
+    ) -> DeductiveRule {
+        let mut terms = serde_json::json!({ "this": var("this"), "name": var("name") });
+        for (key, value) in extra.as_object().expect("terms") {
+            terms[key] = value.clone();
+        }
+        compile(serde_json::json!({
+            "deduce": { "with": { "name": {
+                "the": "out/label", "as": "text:", "cardinality": "many"
+            } } },
+            "when": [{
+                "assert": { "with": {
+                    "name": {
+                        "the": "bookmark/name", "as": "text:", "cardinality": "one",
+                        "in": name_layer
+                    },
+                    "tag": {
+                        "the": "bookmark/tag", "as": "text:", "cardinality": "many",
+                        "in": tag_layer
+                    }
+                } },
+                "where": terms
+            }]
+        }))
+    }
+
+    /// A rule reading `bookmark/name` through `list`, its premise binding
+    /// `slot`, the slot the list binds, to `layer`.
+    fn listed_slot_bound(slot: &str, layer: serde_json::Value) -> DeductiveRule {
+        let mut rule = named_in(ranked(slot));
+        rule["when"][0]["where"][slot] = layer;
+        compile(rule)
+    }
+
+    /// A list's slot that the premise binds to a layer's entity still
+    /// reads the list: it is not the field reading that one layer, which
+    /// is another rule, and the slot is not renamed into a constant
+    /// layer, which would give the list a constant `bind` its body could
+    /// not be read back with. What the slot is called is part of neither
+    /// the identity nor the body; the layer it is bound to is part of
+    /// both.
+    #[dialog_common::test]
+    fn it_keeps_a_list_whose_slot_is_bound_to_a_layer_a_list() {
+        let bound = listed_slot_bound("l", serde_json::json!("session:"));
+        runs_as_stored("bound to session:", &bound);
+
+        let renamed = listed_slot_bound("m", serde_json::json!("session:"));
+        assert_eq!(bound.this(), renamed.this(), "the slot renamed");
+        assert_eq!(bound.encode(), renamed.encode(), "the slot renamed, body");
+
+        assert_ne!(
+            bound.this(),
+            compile(named_in(serde_json::json!("session:"))).this(),
+            "the list bound to session:, or session: alone"
+        );
+        assert_ne!(
+            bound.this(),
+            compile(named_in(ranked("l"))).this(),
+            "the list bound to session:, or unbound"
+        );
+        assert_ne!(
+            bound.this(),
+            listed_slot_bound("l", serde_json::json!("memory:")).this(),
+            "bound to session:, or to memory:"
+        );
+
+        // Beside a variable layer the premise binds to the same layer, the
+        // two slots read in one layer: the premise is rewritten, the
+        // variable layer reading `session:` itself, and the list still
+        // reads the list.
+        let beside = |list: &str, layer: &str| {
+            name_and_tag(
+                ranked(list),
+                var(layer),
+                serde_json::json!({ list: "session:", layer: "session:" }),
+            )
+        };
+        let besides = beside("l", "m");
+        runs_as_stored("beside a variable layer", &besides);
+        assert_eq!(besides.this(), beside("a", "b").this(), "the slots renamed");
+        assert_eq!(
+            besides.encode(),
+            beside("a", "b").encode(),
+            "the slots renamed, body"
+        );
+
+        // The premise each runs, and the one its body holds, read the
+        // list, binding a variable to `session:`.
+        let decoded = DeductiveRule::decode(&bound.encode()).expect("the body decodes");
+        let decoded_beside = DeductiveRule::decode(&besides.encode()).expect("the body decodes");
+        for (label, rule) in [
+            ("compiled", &bound),
+            ("decoded", &decoded),
+            ("compiled beside a variable layer", &besides),
+            ("decoded beside a variable layer", &decoded_beside),
+        ] {
+            let premises: Vec<&Premise> = rule.analysis().premises().collect();
+            let [Premise::Assert(Proposition::Concept(query))] = premises.as_slice() else {
+                panic!("{label}: one concept premise, got {premises:?}");
+            };
+            let field = query
+                .predicate
+                .with()
+                .iter()
+                .find_map(|(_, field)| field.descriptor().layer()?.list().map(|_| field))
+                .unwrap_or_else(|| panic!("{label}: a field reads a list"));
+            let list = field
+                .descriptor()
+                .layer()
+                .and_then(Layering::list)
+                .unwrap_or_else(|| panic!("{label}: the field reads a list"));
+            let slot = list
+                .bind()
+                .name()
+                .unwrap_or_else(|| panic!("{label}: the list binds a variable"));
+            assert_eq!(
+                query.terms.get(slot).and_then(Term::as_constant),
+                Some(&Value::Entity("session:".parse().expect("an entity"))),
+                "{label}: the slot is bound to session:"
+            );
+        }
+    }
+
+    /// A list and a variable layer sharing one slot read `name` and `tag`
+    /// in one layer, which two slots do not: two rules, and what the
+    /// shared slot is called is part of neither the identity nor the
+    /// body. So with two slots the premise binds to one variable, or to
+    /// two.
+    #[dialog_common::test]
+    fn it_identifies_a_list_and_a_variable_layer_sharing_a_slot_however_it_is_called() {
+        let empty = || serde_json::json!({});
+        let shared = name_and_tag(ranked("l"), var("l"), empty());
+        let shared_renamed = name_and_tag(ranked("q"), var("q"), empty());
+        let apart = name_and_tag(ranked("l"), var("m"), empty());
+        assert_eq!(
+            shared.this(),
+            shared_renamed.this(),
+            "the shared slot renamed"
+        );
+        assert_eq!(
+            shared.encode(),
+            shared_renamed.encode(),
+            "the shared slot renamed, body"
+        );
+        assert_ne!(shared.this(), apart.this(), "one slot, or two");
+        assert_eq!(
+            apart.this(),
+            name_and_tag(ranked("m"), var("l"), empty()).this(),
+            "two slots, renamed"
+        );
+
+        let bound = |list: &str, layer: &str, one: &str, other: &str| {
+            name_and_tag(
+                ranked(list),
+                var(layer),
+                serde_json::json!({ list: var(one), layer: var(other) }),
+            )
+        };
+        let one = bound("l", "m", "x", "x");
+        let one_renamed = bound("a", "b", "y", "y");
+        let two = bound("l", "m", "x", "y");
+        assert_eq!(one.this(), one_renamed.this(), "bound to one, renamed");
+        assert_eq!(
+            one.encode(),
+            one_renamed.encode(),
+            "bound to one, renamed, body"
+        );
+        assert_ne!(one.this(), two.this(), "bound to one variable, or two");
+        for (label, rule) in [
+            ("shared", &shared),
+            ("apart", &apart),
+            ("bound to one", &one),
+            ("bound to two", &two),
+        ] {
+            runs_as_stored(label, rule);
+        }
+    }
+
+    /// A rule reading `bookmark/name` twice, as `high` through `max
+    /// [memory: session:]` binding `?high_slot` and as `low` through `min`
+    /// over the same layers binding `?low_slot`, the two reads bound to
+    /// `?high_value` and `?low_value`, concluded as `out/hi` and `out/lo`
+    /// when they are two variables and as `out/v` when they are one.
+    fn ranked_both_ways(
+        [high, low]: [&str; 2],
+        [high_slot, low_slot]: [&str; 2],
+        [high_value, low_value]: [&str; 2],
+    ) -> DeductiveRule {
+        let read = |pick: &str, slot: &str| {
+            let mut field = serde_json::json!({
+                "the": "bookmark/name", "as": "text:", "cardinality": "one"
+            });
+            field["in"] = serde_json::json!({ "bind": var(slot) });
+            field["in"][pick] = serde_json::json!(["memory:", "session:"]);
+            field
+        };
+        let mut with = serde_json::Map::new();
+        with.insert(high.into(), read("max", high_slot));
+        with.insert(low.into(), read("min", low_slot));
+        let mut terms = serde_json::Map::new();
+        terms.insert("this".into(), var("this"));
+        terms.insert(high.into(), var(high_value));
+        terms.insert(low.into(), var(low_value));
+        let head = if high_value == low_value {
+            serde_json::json!({ high_value: { "the": "out/v", "as": "text:" } })
+        } else {
+            serde_json::json!({
+                high_value: { "the": "out/hi", "as": "text:" },
+                low_value: { "the": "out/lo", "as": "text:" }
+            })
+        };
+        compile(serde_json::json!({
+            "deduce": { "with": head },
+            "when": [{ "assert": { "with": with }, "where": terms }]
+        }))
+    }
+
+    /// Two fields of one attribute reading through two lists, each
+    /// binding a slot of its own: the slots are told apart by the lists
+    /// that bind them, so neither what the slots are called nor what the
+    /// fields are is part of the identity or the body, while one slot
+    /// for both lists is another rule. So too when the two fields are
+    /// bound to one variable, and the lists alone tell the slots apart.
+    #[dialog_common::test]
+    fn it_identifies_two_list_slots_on_alike_fields_however_they_are_called() {
+        for values in [["hi", "lo"], ["v", "v"]] {
+            let rule = |fields, slots| ranked_both_ways(fields, slots, values);
+            let base = rule(["x", "y"], ["a", "b"]);
+            for (label, other) in [
+                ("slots swapped", rule(["x", "y"], ["b", "a"])),
+                ("fields swapped", rule(["y", "x"], ["a", "b"])),
+                ("both swapped", rule(["y", "x"], ["b", "a"])),
+                ("renamed", rule(["q", "p"], ["zz", "aa"])),
+            ] {
+                assert_eq!(base.this(), other.this(), "{values:?}, {label}");
+                assert_eq!(base.encode(), other.encode(), "{values:?}, {label}, body");
+            }
+            let shared = rule(["x", "y"], ["a", "a"]);
+            assert_ne!(
+                base.this(),
+                shared.this(),
+                "{values:?}, a slot each, or one for both"
+            );
+            runs_as_stored(&format!("{values:?}, a slot each"), &base);
+            runs_as_stored(&format!("{values:?}, one slot"), &shared);
+        }
+    }
+
+    /// A rule reading a list is stored as a body that reads back as the
+    /// rule, and runs the premises its body holds: with a pick or none,
+    /// binding a slot or not, the slot bound to a layer or shared with a
+    /// variable layer, in a concept premise or an attribute premise.
+    #[dialog_common::test]
+    fn it_runs_a_rule_reading_a_list_of_layers_as_it_stores_it() {
+        for layer in [
+            ranked("l"),
+            serde_json::json!({ "max": ["memory:", "session:"] }),
+            serde_json::json!({ "among": ["memory:", "session:"], "bind": var("l") }),
+            serde_json::json!({ "among": ["session:", "memory:"] }),
+            serde_json::json!({ "min": ["memory:"] }),
+            serde_json::json!({ "min": ["memory:", "session:"], "bind": var("l") }),
+        ] {
+            runs_as_stored(&layer.to_string(), &compile(named_in(layer.clone())));
+        }
+        runs_as_stored(
+            "slot bound to session:",
+            &listed_slot_bound("l", serde_json::json!("session:")),
+        );
+        runs_as_stored(
+            "shared slot",
+            &name_and_tag(ranked("l"), var("l"), serde_json::json!({})),
+        );
+
+        use crate::attribute::query::AttributeQuery;
+        use crate::{Cardinality, ConceptDescriptor, LayerList, the};
+        let head: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+            "with": { "out": { "the": "probe/out" } }
+        }))
+        .expect("a concept");
+        let read = |layering: Layering| {
+            let query = AttributeQuery::new(
+                Term::from(the!("probe.source/out")),
+                Term::<Entity>::var("this"),
+                Term::var("out"),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+            .with_layer(layering);
+            DeductiveRule::new(head.clone(), vec![query.into()]).expect("the rule compiles")
+        };
+        let layers = || {
+            vec![
+                "memory:".parse().expect("an entity"),
+                "session:".parse().expect("an entity"),
+            ]
+        };
+        for (label, list) in [
+            ("max", LayerList::max(layers())),
+            ("among", LayerList::among(layers())),
+        ] {
+            let list = list.expect("a list");
+            runs_as_stored(
+                &format!("attribute premise, {label}"),
+                &read(list.clone().into()),
+            );
+            let bound = read(list.binding(Term::var("l")).expect("a list").into());
+            runs_as_stored(&format!("attribute premise, {label} binding ?l"), &bound);
+        }
+    }
+
+    /// A list is identified by its wire form, which holds its pick and
+    /// its layers in order: a list of one layer is not that layer, a list
+    /// with no pick read in another order is another rule although it
+    /// reads the same rows, and a list binding a slot is not the variable
+    /// layer reading in that slot.
+    #[dialog_common::test]
+    fn it_tells_a_list_apart_from_the_layers_it_names() {
+        let identity = |layer: serde_json::Value| compile(named_in(layer)).this();
+        let memory = identity(serde_json::json!("memory:"));
+        for list in [
+            serde_json::json!({ "max": ["memory:"] }),
+            serde_json::json!({ "min": ["memory:"] }),
+            serde_json::json!({ "among": ["memory:"] }),
+        ] {
+            assert_ne!(identity(list.clone()), memory, "{list} or memory:");
+        }
+        assert_ne!(
+            identity(serde_json::json!({ "max": ["memory:"] })),
+            identity(serde_json::json!({ "min": ["memory:"] })),
+            "one layer, picked by max or by min"
+        );
+        assert_ne!(
+            identity(serde_json::json!({ "among": ["memory:", "session:"] })),
+            identity(serde_json::json!({ "among": ["session:", "memory:"] })),
+            "among in either order"
+        );
+        assert_ne!(
+            identity(ranked("l")),
+            identity(var("l")),
+            "a list binding ?l, or ?l"
+        );
+        assert_ne!(
+            identity(ranked("l")),
+            identity(serde_json::json!({ "max": ["memory:", "session:"] })),
+            "a list binding ?l, or binding nothing"
+        );
+    }
+
+    /// Rules reading lists of layers, each by its entity and the blake3
+    /// of its body: a list binding a slot, a list whose slot the premise
+    /// binds to `session:`, and two lists over one attribute each binding
+    /// a slot of its own.
+    fn list_rules() -> Vec<(String, String)> {
+        [
+            compile(named_in(ranked("l"))),
+            listed_slot_bound("l", serde_json::json!("session:")),
+            ranked_both_ways(["x", "y"], ["a", "b"], ["hi", "lo"]),
+        ]
+        .iter()
+        .map(|rule| {
+            (
+                rule.this().to_string(),
+                blake3::hash(&rule.encode()).to_hex().to_string(),
+            )
+        })
+        .collect()
+    }
+
+    /// A rule reading a list of layers keeps the entity and the body it
+    /// was installed under: a change to how a list or the slot it binds
+    /// is keyed would move them, and a replica would hold the rule under
+    /// an identity no newer release derives.
+    #[dialog_common::test]
+    fn it_keeps_the_entity_and_the_body_of_a_rule_reading_a_list_of_layers() {
+        let expected: Vec<(String, String)> = LIST_LAYERS
+            .iter()
+            .map(|(entity, body)| (entity.to_string(), body.to_string()))
+            .collect();
+        assert_eq!(list_rules(), expected);
+    }
+
+    /// Captured at a7bae451, in the order of [`list_rules`].
+    const LIST_LAYERS: [(&str, &str); 3] = [
+        (
+            "rule:CSt1LR98TAhocv99M5K6LepjjMri75Xz9EXRD2cw1koi",
+            "2a97adfe66b0773ef2a22fcc66a4124f64af9201dcd59e9ed512c68d147763af",
+        ),
+        (
+            "rule:DeRWHdfQ2vgck2JgVyygspBJmidcq7z65fvrSKpzbabc",
+            "091aefb8b58e8b468f312e8a47ced6dcd4f7221843105544fa394ad36bf38180",
+        ),
+        (
+            "rule:9NaN3FnbfeeVwpEUAh99xTapL4fjtGbgerTg9aH1qWLk",
+            "64a26db2ba528f7b2dd708f962dc82f185189ec69346e36a38524ade6425788e",
+        ),
+    ];
 }

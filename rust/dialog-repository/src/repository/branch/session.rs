@@ -12,9 +12,9 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex, Layered,
-    Likelihood, Preload, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation,
-    Statement, sort_key,
+    Among, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, LayerIndex,
+    Layered, Likelihood, Preload, PreloadRequest, Select, SelectAmong, SelectIn, Selector, SortKey,
+    Speculation, Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -43,7 +43,9 @@ use tokio::sync::OnceCell;
 
 use crate::CommitError;
 use crate::REGISTRY;
-use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
+use crate::layer::{
+    Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_apart, merge_grouped_in,
+};
 use crate::placement::{memory_layer, session_layer};
 use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::TreeEnv;
@@ -1343,6 +1345,34 @@ impl<'a> Provider<SelectIn<'a>> for QueryEnv<'a> {
     }
 }
 
+// The same lifetime on both sides, and written out, as
+// `Provider<Select<'a>>` above.
+impl<'a> Provider<SelectAmong<'a>> for QueryEnv<'a> {
+    fn execute(&self, input: Among) -> Resume<'_, Result<Layered<'a>, DialogCorpusError>> {
+        let Among {
+            selector,
+            layers,
+            apart,
+        } = input;
+        let listing = Listed { layers, apart };
+        if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
+            let count = Arc::clone(count);
+            return Resume::later(
+                self.select_listed::<Named, Forward, Listed>(selector, listing)
+                    .map(move |read| {
+                        read.map(|read| Layered {
+                            layers: read.layers,
+                            rows: Box::pin(read.rows.inspect(move |_| {
+                                count.fetch_add(1, AtomicOrdering::Relaxed);
+                            })),
+                        })
+                    }),
+            );
+        }
+        Resume::later(self.select_listed::<Named, Forward, Listed>(selector, listing))
+    }
+}
+
 /// How [`QueryEnv::select`] answers: with the rows bare, or each with
 /// its layer. A type, not a flag, so each provider's future is the
 /// read's own, and a read that names no layer never holds the layers.
@@ -1400,6 +1430,11 @@ struct Reads<'a> {
     keys: MergeKeys,
     /// The order every stream runs in, and the merge takes.
     order: Order,
+    /// Whether a claim two layers hold comes out once from each: a read
+    /// of a set of layers asking where each row came from
+    /// ([`Among::apart`]). Any other read
+    /// keeps the first stream's row of it.
+    apart: bool,
 }
 
 impl<'a> Reads<'a> {
@@ -1412,6 +1447,7 @@ impl<'a> Reads<'a> {
             manifest,
             keys,
             order,
+            apart,
         } = self;
         // Each stream's layer, as the index of its first stream: the
         // merge tells the streams apart, and a row carries the index
@@ -1430,7 +1466,12 @@ impl<'a> Reads<'a> {
             )
             .map(|at| LayerIndex::try_from(at).expect("a read has fewer layers than u16::MAX"))
             .collect();
-        let rows = merge_grouped_in(streams, manifest, keys, order);
+        let rows = if apart {
+            let groups = stamps.iter().map(|stamp| usize::from(*stamp)).collect();
+            merge_grouped_apart(streams, groups, manifest, keys, order)
+        } else {
+            merge_grouped_in(streams, manifest, keys, order)
+        };
         Layered {
             layers: named,
             rows: Box::pin(rows.map(move |row| row.map(|(view, index)| (view, stamps[index])))),
@@ -1493,10 +1534,20 @@ impl<'a> QueryEnv<'a> {
     ///
     /// The direction is a type, so that the forward instance has no
     /// reverse code (see [`Backward`]).
-    #[allow(clippy::manual_async_fn)]
     fn select_ordered<A: Answer<'a>, W: Walk>(
         &self,
         input: Selector<Constrained>,
+    ) -> impl Future<Output = Result<A::Out, DialogCorpusError>> + ConditionalSend + '_ {
+        self.select_listed::<A, W, Unlisted>(input, Unlisted)
+    }
+
+    /// [`select_ordered`](Self::select_ordered), taking the streams of
+    /// the layers `listing` lists alone (see [`Listing`]).
+    #[allow(clippy::manual_async_fn)]
+    fn select_listed<A: Answer<'a>, W: Walk, L: Listing>(
+        &self,
+        input: Selector<Constrained>,
+        listing: L,
     ) -> impl Future<Output = Result<A::Out, DialogCorpusError>> + ConditionalSend + '_ {
         let order = W::ORDER;
         async move {
@@ -1523,8 +1574,6 @@ impl<'a> QueryEnv<'a> {
             let format = self.format().await?;
             let manifest = format.manifest.clone();
             self.record_demand(&input, &manifest);
-            let wanted = input.layer().cloned();
-            let named = A::NAMED || wanted.is_some();
             let mut sessions: Vec<FactStream<'a>> = Vec::new();
             let mut staged: Vec<FactStream<'a>> = Vec::new();
             let mut lines: Vec<FactStream<'a>> = Vec::with_capacity(self.sources.len());
@@ -1534,16 +1583,13 @@ impl<'a> QueryEnv<'a> {
             let mut layers: Vec<(Group, Entity)> = Vec::new();
             // The layer a stream reads, when the read asks for it, and
             // whether the read takes the stream: every stream, unless the
-            // read names one layer.
-            let layer = |of: &dyn Fn() -> Entity| -> Option<Option<Entity>> {
-                if !named {
-                    return Some(None);
-                }
-                let layer = of();
-                match &wanted {
-                    Some(wanted) if *wanted != layer => None,
-                    _ => Some(Some(layer)),
-                }
+            // read names one layer, or lists the layers it takes (see
+            // [`Taken`]).
+            let wanted = input.layer().cloned();
+            let taken = Taken {
+                named: A::NAMED || wanted.is_some() || listing.listed().is_some(),
+                wanted,
+                listing,
             };
 
             // The choosing writes this read meets, settled cell by cell:
@@ -1578,7 +1624,7 @@ impl<'a> QueryEnv<'a> {
             // filtered with the tombstones keyed under its own manifest, and
             // borrows only `self.env`.
             for (index, (source, line)) in self.sources.iter().zip(&format.lines).enumerate() {
-                let Some(layer) = layer(&|| self.line_layer(index)) else {
+                let Some(layer) = taken.layer(&|| self.line_layer(index)) else {
                     continue;
                 };
                 let raw = W::line(source, self.env, input.clone()).await?;
@@ -1627,7 +1673,7 @@ impl<'a> QueryEnv<'a> {
                     .successor()
             };
             for (index, (source, line)) in self.sources.iter().zip(&format.lines).enumerate() {
-                let Some(layer) = layer(&|| self.overlay_layer(index)) else {
+                let Some(layer) = taken.layer(&|| self.overlay_layer(index)) else {
                     continue;
                 };
                 let rows = source.overlay().select_within(&window, &line.manifest);
@@ -1652,7 +1698,7 @@ impl<'a> QueryEnv<'a> {
             // layer's own tombstones hide facts beneath it, never its own. Its
             // rows stand where a session overlay's do.
             for (name, memory) in self.memories() {
-                let Some(layer) = layer(&|| name.clone()) else {
+                let Some(layer) = taken.layer(&|| name.clone()) else {
                     continue;
                 };
                 let rows = memory.select_within(&window, &manifest);
@@ -1678,7 +1724,7 @@ impl<'a> QueryEnv<'a> {
             // every one of those probes. Push the overlay's materialized
             // result only when it has rows, so the single-source common case
             // flows through `merge_grouped`'s passthrough arm.
-            if let Some(layer) = layer(&session_layer) {
+            if let Some(layer) = taken.layer(&session_layer) {
                 let overlay = self.overlay.select_within(&window, &manifest);
                 if !overlay.is_empty() {
                     changes.push(Box::pin(stream::iter(
@@ -1695,7 +1741,8 @@ impl<'a> QueryEnv<'a> {
             // the transaction: a read over the transaction elects as a read
             // after the commit will.
             for (index, store) in self.layers().iter().enumerate() {
-                let Some(layer) = layer(&|| store.layer().cloned().unwrap_or_else(memory_layer))
+                let Some(layer) =
+                    taken.layer(&|| store.layer().cloned().unwrap_or_else(memory_layer))
                 else {
                     continue;
                 };
@@ -1752,16 +1799,119 @@ impl<'a> QueryEnv<'a> {
             // The layers in the streams' order: the groups are gathered in
             // another order than they are merged in.
             layers.sort_by_key(|(group, _)| *group);
-            let layers = layers.into_iter().map(|(_, layer)| layer).collect();
+            let layers: Vec<Entity> = layers.into_iter().map(|(_, layer)| layer).collect();
+            // A read of listed layers not reading a claim two of them
+            // hold apart takes it from the one listed first: the merge
+            // keeps the first stream's row of such a claim, so the
+            // streams go in the listed order, each layer's in the order
+            // of its groups.
+            let apart = taken.listing.apart();
+            let listed = taken.listing.listed();
+            let (streams, layers) = match listed {
+                Some(listed) if !apart => by_rank(streams, layers, listed),
+                _ => (streams, layers),
+            };
             Ok(A::layered(Reads {
                 streams,
                 layers,
                 manifest,
                 keys: format.keys,
                 order,
+                apart,
             }))
         }
     }
+}
+
+/// Which streams a read takes, and whether it names their layers: the
+/// one layer it wants, `in:` bound, and the layers it lists. One value
+/// holding the parts it tests, and not a closure borrowing them beside
+/// it, so a read that lists no layer holds no more for the list than a
+/// zero-sized [`Unlisted`]: the read's future is boxed per scan.
+struct Taken<L> {
+    /// Whether the read names each stream's layer.
+    named: bool,
+    /// The one layer the read takes, when it names one.
+    wanted: Option<Entity>,
+    /// The layers the read takes, when it lists them.
+    listing: L,
+}
+
+impl<L: Listing> Taken<L> {
+    /// The layer a stream reads (`of` gives it), when the read names
+    /// it, and whether the read takes the stream: `None` when it does
+    /// not.
+    fn layer(&self, of: &dyn Fn() -> Entity) -> Option<Option<Entity>> {
+        if !self.named {
+            return Some(None);
+        }
+        let layer = of();
+        match (&self.wanted, self.listing.listed()) {
+            (Some(wanted), _) if *wanted != layer => None,
+            (_, Some(listed)) if !listed.contains(&layer) => None,
+            _ => Some(Some(layer)),
+        }
+    }
+}
+
+/// The layers a read takes rows from, when it lists them
+/// ([`SelectAmong`]). A type, as [`Answer`] is, so a read that lists no
+/// layer holds nothing for a list and tests no stream against one.
+trait Listing: ConditionalSend + 'static {
+    /// The layers listed, in precedence order.
+    fn listed(&self) -> Option<&[Entity]>;
+    /// Whether a claim two listed layers hold comes out once from each
+    /// (see [`Among::apart`]).
+    fn apart(&self) -> bool;
+}
+
+/// A read listing no layer: a [`Select`] or a [`SelectIn`].
+struct Unlisted;
+
+impl Listing for Unlisted {
+    fn listed(&self) -> Option<&[Entity]> {
+        None
+    }
+
+    fn apart(&self) -> bool {
+        false
+    }
+}
+
+/// A read of the layers an [`Among`] lists.
+struct Listed {
+    layers: Vec<Entity>,
+    apart: bool,
+}
+
+impl Listing for Listed {
+    fn listed(&self) -> Option<&[Entity]> {
+        Some(&self.layers)
+    }
+
+    fn apart(&self) -> bool {
+        self.apart
+    }
+}
+
+/// `streams`, each read from the layer of the same index in `layers`,
+/// put in the order of `listed`, the first listed first: a stable sort,
+/// so a layer's streams keep the order of their groups. Every stream's
+/// layer is listed, the read having taken no other.
+fn by_rank<'a>(
+    streams: Vec<FactStream<'a>>,
+    layers: Vec<Entity>,
+    listed: &[Entity],
+) -> (Vec<FactStream<'a>>, Vec<Entity>) {
+    let rank = |layer: &Entity| {
+        listed
+            .iter()
+            .position(|known| known == layer)
+            .unwrap_or(listed.len())
+    };
+    let mut paired: Vec<(FactStream<'a>, Entity)> = streams.into_iter().zip(layers).collect();
+    paired.sort_by_key(|(_, layer)| rank(layer));
+    paired.into_iter().unzip()
 }
 
 /// The groups a read's streams go into the merge by, in that order.
