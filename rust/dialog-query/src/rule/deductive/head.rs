@@ -108,7 +108,19 @@ impl DeductiveRule {
 
             // The head derives into the relation, whatever domain the
             // field it came from lists over it.
+            // A variable layer it writes into is a variable of the body,
+            // renamed as the body is: `x in ?x` writes into the layer its
+            // value names, and the value is now `is`.
             let relation = ConceptFieldDescriptor::required(field.descriptor().clone().plain());
+            let relation = match field
+                .descriptor()
+                .layer()
+                .and_then(crate::Layering::name)
+                .and_then(|layer| map.get(layer))
+            {
+                Some(renamed) => relation.in_layer(Term::var(renamed)),
+                None => relation,
+            };
             let conclusion = ConceptDescriptor::of_attribute(&relation);
             let mut body = rename_premises(&premises, &map)?;
             // An optional head field derives a value only where the

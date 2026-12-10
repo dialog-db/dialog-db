@@ -1,8 +1,9 @@
 use crate::Cardinality;
+use crate::Term;
 use crate::attribute::{As, CardinalityName, OneOrMany, The};
 use crate::attribute::{AttributeDescriptor, Layering};
 use crate::concept::descriptor::ConceptDescriptor;
-use crate::corpus::Type;
+use crate::corpus::{Entity, Type};
 use crate::error::TypeError;
 use crate::memo::Memo;
 use crate::selective::{Ranking, Selective};
@@ -259,6 +260,24 @@ impl ConceptFieldDescriptor {
                 .conforms
                 .as_ref()
                 .map(|target| Box::new(target.without_descriptions())),
+            aggregate: self.aggregate,
+            attribute: Memo::default(),
+        }
+    }
+
+    /// This field reading and writing in `layer`: what the canonical
+    /// spelling of a rule gives a field whose variable layer it renames.
+    /// A field reading a list of layers keeps its list, which binds
+    /// `layer` instead.
+    pub(crate) fn in_layer(&self, layer: Term<Entity>) -> Self {
+        let layering = match self.descriptor.layer() {
+            Some(listed @ Layering::Listed(_)) => listed.map_term(|_| layer),
+            _ => Layering::Term(layer),
+        };
+        Self {
+            descriptor: self.descriptor.clone().in_layer(layering),
+            optional: self.optional,
+            conforms: self.conforms.clone(),
             aggregate: self.aggregate,
             attribute: Memo::default(),
         }

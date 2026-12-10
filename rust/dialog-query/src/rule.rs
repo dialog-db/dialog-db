@@ -309,6 +309,15 @@ fn compile_rule_as<T: Compile>(
             .any(|(_, field)| field.is_optional()),
         _ => false,
     });
+    // A premise written twice is the premise once, as the identity
+    // reads it: counted twice, a variable each copy uses once would be
+    // read as a join, and an optional field bound to it kept, which
+    // under `unless` leaves the variable unbound.
+    let premises = if reads_optional {
+        canonical::distinct(premises)?
+    } else {
+        premises
+    };
     let once = if reads_optional {
         canonical::once_used(
             &conclusion,
@@ -385,6 +394,16 @@ fn compile_rule_as<T: Compile>(
                     reason,
                     bound_by,
                 },
+                AnalysisError::HeadLayer {
+                    field,
+                    layer,
+                    reason,
+                } => TypeError::HeadLayer {
+                    rule: Box::new(rule.into()),
+                    field,
+                    layer,
+                    reason,
+                },
                 // Entry-scoped reduce errors pass through unchanged.
                 AnalysisError::Reduce(error) => *error,
             });
@@ -441,6 +460,20 @@ fn compile_rule_as<T: Compile>(
             variable,
         });
     }
+    // A head field writing into a variable layer (`in: ?at`) writes into
+    // the layer the body binds the variable to. One the body binds
+    // nowhere, or only under `unless`, which binds nothing, names no
+    // layer, so the rule is refused rather than written into the primary.
+    let unbound_layer = conclusion
+        .with()
+        .iter()
+        .filter_map(|(_, field)| field.descriptor().layer().and_then(crate::Layering::name))
+        .find(|layer| !join.binds.contains(layer));
+    if let Some(layer) = unbound_layer {
+        let mut required = Environment::new();
+        required.add(layer);
+        return Err(TypeError::RequiredBindings { required });
+    }
 
     // The rule's canonical spelling: variables renamed by the body's
     // structure, a variable used once spelled as a blank and premises
@@ -494,6 +527,12 @@ fn compile_rule_as<T: Compile>(
         reason: format!("canonical spelling fails analysis: {error:?}"),
     })?;
     if respelled {
+        // The body stores the canonical spelling, and reading it back
+        // plans it: one that does not plan (a variable a negation reads
+        // and nothing binds, say) is refused here with the error the
+        // reader would give, rather than stored and found unreadable.
+        Planner::with_types(analysis.premises.clone(), analysis.types.clone())
+            .plan(&Environment::new())?;
         analysis.authored = Some(Arc::new(authored));
     }
     analysis.canonical = Some(Arc::new(canonical.identity));
