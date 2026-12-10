@@ -152,9 +152,9 @@ What this changes for you:
   bound. A comparison whose truth does not change (`?at <= control:`
   holds of `channel:` too) is not listed. The loopback is weighed for
   every rule, so a rule written on this release ordering a layer against
-  such a bound (`?at <= channel:`) is listed on every run: the upgrade
-  cannot tell it from a rule an earlier release wrote, which may order
-  the loopback without naming `control:`.
+  a bound whose truth does change (`?at <= channel:`) is listed on every
+  run: the upgrade cannot tell it from a rule an earlier release wrote,
+  which may order the loopback without naming `control:`.
 - New `FormulaQuery::registered()` in `dialog-query`: every formula a
   rule can hold, by name, with its schema. New `holds(of, with)` on
   `LessThan`, `AtMost`, `GreaterThan` and `AtLeast`: whether the
@@ -162,9 +162,9 @@ What this changes for you:
 - New `RulesUpgraded::unknown_layers`: `Branch::upgrade_rules` leaves a
   rule naming any other layer under no scheme (`mail:box`) as it is, and
   lists it with the layer it names, rather than failing the whole
-  upgrade. Where it shares its entity with bodies that move, it keeps its
-  body and its indexes there, and only the bodies that move are
-  withdrawn.
+  upgrade. Where it shares its entity with bodies that move, the entity
+  keeps the rule, its body and its indexes, and only the bodies that
+  move are withdrawn from it.
 
 Why: a declaration for a layer that lives in memory added a place for
 the name to go missing and nothing else: the name already said what the
@@ -191,18 +191,17 @@ the layer itself.
 - An older replica holds rules naming its loopback, `control:`, or a
   channel it named `control:<name>`, as a layer in a head or a premise
   or a premise's term, in any body format, written there or arrived by
-  sync. Until the upgrade
-  runs, such a rule reads nothing from the loopback and writes nothing
-  into it, and committing it again is refused with
-  `CommitError::UnknownLayer`. Run `Branch::upgrade_rules`: it retracts
-  each such body and asserts the rule naming `channel:` or
+  sync. Until the upgrade runs, such a rule reads nothing from the
+  loopback and writes nothing into it, and committing it again is
+  refused with `CommitError::UnknownLayer`. Run `Branch::upgrade_rules`:
+  it retracts each such body and asserts the rule naming `channel:` or
   `channel:<name>`, lists it in `RulesUpgraded::renamed`, and the rule
   reads and writes the loopback again. The layers a rule names are part
   of its identity (#974), so the renamed rule is another rule, and is
   re-installed under its identity and listed in
-  `RulesUpgraded::reinstalled` too. A second run commits nothing. Sync can bring
-  more such rules from a replica still on the older release; they stay
-  inert until the upgrade runs again.
+  `RulesUpgraded::reinstalled` too. A second run commits nothing. Sync
+  can bring more such rules from a replica still on the older release;
+  they stay inert until the upgrade runs again.
 - A rule ordering a layer variable against a bound keeps the bound
   through the upgrade, since a bound need not be a layer and, renamed,
   would take in or leave out other names than its author bounded. Where
@@ -229,15 +228,16 @@ the layer itself.
   `RulesUpgraded::unknown_layers`, every run. An earlier release stored
   rules that differ only in the layer they name under one entity; where
   such a rule shares its entity with one the upgrade moves (naming
-  `session:tab`, or `control:`, renamed), it keeps its body and indexes
-  under that entity, and only the moving body is withdrawn from it. The rule its author writes again
-  naming a layer by its scheme is another rule, since the layers a rule
-  names are part of its identity (#974): it has an entity of its own and
-  fires beside the old body. So does a `control:` rule an author wrote
-  again naming another layer than `channel:` (`session:tab`) before the
-  upgrade ran; the upgrade renames the old body to `channel:` and moves
-  it under the identity of the rule naming `channel:`, and the two rules
-  both stand. Retract the one not wanted.
+  `session:tab`, or `control:`, renamed), the entity keeps the rule, its
+  body and indexes, and only the moving body is withdrawn from it. The
+  rule its author writes again naming a layer by its scheme is another
+  rule, since the layers a rule names are part of its identity (#974):
+  it has an entity of its own and fires beside the old body. So does a
+  `control:` rule an author wrote again naming another layer than
+  `channel:` (`session:tab`) before the upgrade ran; the upgrade renames
+  the old body to `channel:` and moves it under the identity of the rule
+  naming `channel:`, and the two rules both stand. Retract the one not
+  wanted.
 - The upgrade renames rules alone. A `dialog.layer/type` of
   `control:<name>` an older release committed stays, declares nothing,
   and is listed in `Stack::legacy_layers()`. A fact whose value is the
@@ -268,6 +268,83 @@ the layer itself.
   only an invocation or a dispatch. A rule shared with
   replicas still on an older release should write only into layers they
   declare.
+
+### A retraction a commit stages reads, mid-transaction, as the commit applies it to its layer
+
+[#1016](https://github.com/dialog-db/dialog-db/pull/1016), fixing
+[#1014](https://github.com/dialog-db/dialog-db/issues/1014).
+
+A read through a stack in the middle of a transaction, and every rule the
+commit evaluates, took each retraction the commit staged as hiding the
+fact in every layer: a retraction of `x` from the primary hid
+`session:a`'s and `memory:notes`'s `x` too, and one from `session:a` hid
+the primary's and `session:b`'s. The commit removes the fact from the
+layer it names. A staged retraction now reads exactly as the commit
+applies it to that layer: one from the primary hides the row in the
+primary's tree and the branch's session overlay, one from a durable
+layer in that layer's tree, and one from a memory layer (a session
+layer included) removes the row the layer holds or, for a fact the layer
+does not hold, leaves a tombstone that hides the row beneath the layer,
+the primary tree's among them. A claim a write of cardinality one
+succeeds is hidden from the layer the write is bound for alone, and a
+write into a durable layer succeeds that layer's own claim. A
+transaction's own read through a stack reads a share of a memory layer
+the stack holds as the layer with the share applied, as a round of
+induction already did and as the publish lands it. Over no stack, a
+share of `session:` is read the same way, as the branch's session
+overlay with the share applied, both in a transaction's own read and in
+a round of induction.
+
+What this changes for you:
+
+- A rule premised on a layer (`in: session:a`) that a commit evaluates
+  reads that layer's row of a fact the same commit retracts from the
+  primary, and derives from it. Before, it matched nothing: a commit
+  installing a rule that copies `session:a`'s `doc/title` into `doc/copy`
+  and retracting the primary's `doc/title` copied nothing.
+- A rule premise that names no layer matches a fact the commit retracts
+  from the primary while another layer holds it, as a read after the
+  commit does. Before, it matched nothing.
+- `StackTransaction::query` reads each layer as the commit leaves it: a
+  fact retracted from one layer is still read in every other layer that
+  holds it, and a read naming no layer finds it while any layer does.
+- A write of cardinality one into a session layer through a stack reads,
+  in the middle of the transaction, as that layer's only value: `w`,
+  where it read `w` and the layer's earlier `x` before. The same holds
+  for a durable layer such as `memory:notes`, where the write succeeds
+  that layer's claim, not another layer's.
+- A retraction from a memory layer of a fact the layer does not hold
+  hides the fact beneath the layer in the middle of the transaction, as
+  it already did once the publish landed.
+- On a branch with no stack, `Transaction::query` and the rules a commit
+  evaluates read a retraction from `session:` as the commit leaves the
+  session overlay: a row the overlay holds is gone, and a fact it does
+  not hold is hidden beneath it, the tree's row among them. Before, with
+  the tree and the overlay both holding the fact, the tree's row was
+  hidden too, though the commit leaves it, and a rule premised on the
+  primary missed it.
+- A retraction from a session layer is not idempotent, as on `main`:
+  with the tree and the overlay both holding `x`, one commit retracting
+  `x` from `session:` leaves `memory:` reading `[x]`, and an identical
+  second commit, finding the overlay no longer holds `x`, leaves a
+  tombstone and `memory:` reading `[]`.
+- A retraction dispatched into `channel:` hides only `channel:`'s rows.
+
+Why: a read over a transaction reads what its commit will leave, and a
+rule the commit evaluates reads the same, so that what it derives is
+what a read after the commit derives.
+
+#### Compatibility and migration
+
+- Which facts a commit stores, and so which a replica syncs, changes, so
+  this is a breaking change: the same commit now stores a different
+  fact. A commit whose rules read a layer's row of a fact the commit
+  retracts from another layer writes what those rules derive from it,
+  where it wrote nothing before: the commit above, installing the rule
+  that copies `session:a`'s `doc/title` into `doc/copy` and retracting
+  the primary's `doc/title`, now stores the copy. No format changes and
+  nothing already stored is rewritten; an older release reads what this
+  one writes.
 
 ### The layer a rule reads or writes is part of its identity
 

@@ -44,7 +44,7 @@ use tokio::sync::OnceCell;
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
-use crate::placement::{is_channel, memory_layer, session_layer};
+use crate::placement::{is_channel, is_session, memory_layer, session_layer};
 use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::select::line_manifest;
@@ -151,6 +151,23 @@ pub(crate) struct Composite {
     /// of the next round, as one landing in [`channel:`](crate::CHANNEL)
     /// is, and is never written into a layer.
     pub(crate) channels: Vec<Entity>,
+    /// The first line's session overlay as the writes read with it leave
+    /// it, read in its place: set when a read over no stack, where the
+    /// overlay is what [`session:`](crate::SESSION) names, meets a share
+    /// of `session:` (see [`absorb`](Self::absorb)). `None` reads the
+    /// overlay live.
+    pub(crate) session: Option<Ephemeral>,
+    /// Each memory layer a share was absorbed into, by the handle the
+    /// composite held before the first share (see [`absorb`](Self::absorb)):
+    /// the stack's own layer, read live, not a copy taken then. Absorbing a
+    /// share replaces the handle in [`memories`](Self::memories) with a new
+    /// one and leaves the stack's layer as it is, so this one reads the
+    /// layer without the transaction's shares, the same handle the commit's
+    /// settlement reads through the stack's composite. A write is settled
+    /// against the layers as they are without the transaction's shares, as
+    /// its commit settles it, so a settlement reads these in place of the
+    /// layers `memories` holds, and the first line's session overlay live.
+    pub(crate) unshared: Vec<(Entity, Ephemeral)>,
 }
 
 impl Composite {
@@ -160,6 +177,52 @@ impl Composite {
             sources: vec![source],
             ..Self::default()
         }
+    }
+
+    /// Read `share`, written into `layer`, as that layer with the share
+    /// applied, as the publish lands it: a memory layer the composite
+    /// holds, a session layer a stack's composite does not hold yet,
+    /// read as the empty layer the publish creates, or, where none is
+    /// named [`session:`](crate::SESSION), the first line's session
+    /// overlay for a share of `session:`. A
+    /// retraction of a row the layer holds removes that row alone, and
+    /// one of a fact it does not hold hides the fact beneath it. `false`
+    /// when the composite holds no such layer, and the share is to be
+    /// read as a staged layer.
+    pub(crate) fn absorb(&mut self, layer: &Entity, share: &Changes) -> bool {
+        if let Some((_, memory)) = self.memories.iter_mut().find(|(held, _)| held == layer) {
+            if !self.unshared.iter().any(|(held, _)| held == layer) {
+                self.unshared.push((layer.clone(), memory.clone()));
+            }
+            *memory = memory.extending(share.clone());
+            return true;
+        }
+        // A stack, whose composite holds its own layer, `session:`,
+        // creates a session layer it does not hold yet empty, and the
+        // publish lands the share in it: it reads as that empty layer
+        // with the share applied, as one the stack already held does.
+        if is_session(layer)
+            && self
+                .memories
+                .iter()
+                .any(|(held, _)| *held == session_layer())
+        {
+            let created = Ephemeral::new();
+            self.unshared.push((layer.clone(), created.clone()));
+            self.memories
+                .push((layer.clone(), created.extending(share.clone())));
+            return true;
+        }
+        if *layer != session_layer() {
+            return false;
+        }
+        let extended = match (&self.session, self.sources.first()) {
+            (Some(session), _) => session.extending(share.clone()),
+            (None, Some(source)) => source.overlay().extending(share.clone()),
+            (None, None) => return false,
+        };
+        self.session = Some(extended);
+        true
     }
 }
 
@@ -253,6 +316,8 @@ impl<'a> QueryLayer<'a> {
                 .collect(),
             names,
             channels: Vec::new(),
+            session: None,
+            unshared: Vec::new(),
         }
     }
 
@@ -702,6 +767,10 @@ struct SessionLayers {
     memories: Vec<(Entity, Ephemeral)>,
     names: Vec<Option<Entity>>,
     channels: Vec<Entity>,
+    /// See [`Composite::session`].
+    session: Option<Ephemeral>,
+    /// See [`Composite::unshared`].
+    unshared: Vec<(Entity, Ephemeral)>,
 }
 
 /// The format [`Manifest`]s of the trees a [`QueryEnv`] reads, and the
@@ -725,10 +794,13 @@ struct Format {
     /// Per line, in line order: its manifest and the tombstone sets its
     /// streams are filtered with.
     lines: Vec<LineFormat>,
-    /// Every fact the per-query changes and the staged layers retract,
-    /// keyed under `manifest`: what a memory layer's stream is filtered
-    /// with.
-    staged: Hidden,
+    /// Per memory layer, in the order [`QueryEnv::memories`] gives them:
+    /// every fact the per-query changes retract, and the staged layers
+    /// bound for that memory layer, keyed under `manifest`. What the
+    /// layer's stream is filtered with. Empty when nothing is hidden in
+    /// any memory layer, so a read that hides nothing there allocates
+    /// nothing for it.
+    memories: Vec<Hidden>,
 }
 
 /// One line's manifest and the tombstone sets its streams are filtered
@@ -736,9 +808,13 @@ struct Format {
 struct LineFormat {
     /// The manifest of the line's tree.
     manifest: Manifest,
-    /// Every fact the per-query changes and the staged layers retract.
-    /// The line's session overlay stream is filtered against these so a
-    /// staged retract suppresses a session fact.
+    /// Every fact the per-query changes retract, and the staged layers
+    /// bound for this line retract: a staged retraction hides a row only
+    /// in the layer it was staged for, as its commit removes it from
+    /// that layer alone. The line's session overlay stream is filtered
+    /// against these so a staged retract suppresses a session fact: the
+    /// publish retracts what the primary's writes retract from the
+    /// primary's overlay too.
     staged: Hidden,
     /// `staged` and the line's session tombstones. The line's tree
     /// stream is filtered against these, so a read sees the tree as the
@@ -830,15 +906,22 @@ impl<'a> QueryEnv<'a> {
             memories,
             names,
             channels,
+            session,
+            unshared,
         } = composite;
-        let layered =
-            (!(memories.is_empty() && names.is_empty() && channels.is_empty())).then(|| {
-                Arc::new(SessionLayers {
-                    memories,
-                    names,
-                    channels,
-                })
-            });
+        let layered = (!(memories.is_empty()
+            && names.is_empty()
+            && channels.is_empty()
+            && session.is_none()))
+        .then(|| {
+            Arc::new(SessionLayers {
+                memories,
+                names,
+                channels,
+                session,
+                unshared,
+            })
+        });
         Self::layered(sources, layered, overlay, env, shared, reporting)
     }
 
@@ -902,7 +985,21 @@ impl<'a> QueryEnv<'a> {
         if self.holds_own_layer() {
             return None;
         }
-        self.sources.first().map(Source::overlay)
+        self.sources.first().map(|_| self.line_overlay(0))
+    }
+
+    /// The session overlay of the line at `index`: the first line's as
+    /// the writes read with it leave it, when they share it (see
+    /// [`Composite::session`]), else the line's own, live.
+    fn line_overlay(&self, index: usize) -> &Ephemeral {
+        let session = self
+            .layered
+            .as_deref()
+            .and_then(|layered| layered.session.as_ref());
+        match session {
+            Some(session) if index == 0 => session,
+            _ => self.sources[index].overlay(),
+        }
     }
 
     /// The name a row of the line at `index` binds its `in` to: the
@@ -916,6 +1013,26 @@ impl<'a> QueryEnv<'a> {
         match self.names().get(index) {
             Some(Some(layer)) => layer.clone(),
             _ => self.sources[index].as_view().subject().did().this(),
+        }
+    }
+
+    /// Whether `layer`'s writes are bound for the line at `index`: the
+    /// primary's writes, which name no layer, for the first line, and a
+    /// share for the line its layer names. A staged retraction hides a
+    /// row only in the layer it was staged for, since its commit
+    /// removes the fact from that layer alone: the primary's from the
+    /// primary's tree, a durable layer's from that layer's.
+    fn binds_line(&self, layer: &Staged, index: usize) -> bool {
+        match layer.layer() {
+            None => index == 0,
+            Some(layer) if *layer == memory_layer() => index == 0,
+            Some(layer) => {
+                index > 0
+                    && match self.names().get(index) {
+                        Some(Some(name)) => name == layer,
+                        _ => self.sources[index].as_view().subject().did().this() == *layer,
+                    }
+            }
         }
     }
 
@@ -967,9 +1084,8 @@ impl<'a> QueryEnv<'a> {
     /// them by its revision, so none can be read without keying the
     /// caches built from it.
     fn overlays(&self) -> impl Iterator<Item = &Ephemeral> {
-        self.sources
-            .iter()
-            .map(Source::overlay)
+        (0..self.sources.len())
+            .map(|index| self.line_overlay(index))
             .chain(self.memories().iter().map(|(_, memory)| memory))
             .chain(once(&self.overlay))
     }
@@ -1001,12 +1117,31 @@ impl<'a> QueryEnv<'a> {
                 .take_settlement(observed)
                 .unwrap_or_else(|| super::transaction::ReadSettlement::new(self.pending_edition()));
             // A settlement that failed partway is not kept: the next
-            // read starts it again.
+            // read starts it again. It reads the layers as the commit
+            // settles the writes against them, before the transaction's
+            // shares land: each memory layer as it was before its share,
+            // and the first line's session overlay live.
+            let unshared = self
+                .layered
+                .as_deref()
+                .map_or(&[][..], |layered| &layered.unshared);
             let composite = Composite {
                 sources: self.sources.clone(),
-                memories: self.memories().to_vec(),
+                memories: self
+                    .memories()
+                    .iter()
+                    .map(|(layer, memory)| {
+                        let before = unshared.iter().find(|(held, _)| held == layer);
+                        (
+                            layer.clone(),
+                            before.map_or(memory, |(_, before)| before).clone(),
+                        )
+                    })
+                    .collect(),
                 names: self.names().to_vec(),
                 channels: self.channels().to_vec(),
+                session: None,
+                unshared: Vec::new(),
             };
             Box::pin(settlement.advance(&composite, &self.overlay, layer, self.env))
                 .await
@@ -1129,17 +1264,21 @@ impl QueryEnv<'_> {
                     .sources
                     .iter()
                     .zip(lines)
-                    .map(|(source, line)| {
+                    .enumerate()
+                    .map(|(index, (_, line))| {
                         let changes = self.overlay.tombstones(&line);
                         // Every set is shared, never merged, so this costs
                         // nothing per query however much the layers or the
                         // session hold.
                         let mut staged = Hidden::default().facts(changes);
                         for layer in layers {
-                            staged = staged.facts(layer.tombstones(&line));
+                            if self.binds_line(layer, index) {
+                                staged = staged.facts(layer.tombstones(&line));
+                            }
                         }
-                        let mut tombstones =
-                            staged.clone().facts(source.overlay().tombstones(&line));
+                        let mut tombstones = staged
+                            .clone()
+                            .facts(self.line_overlay(index).tombstones(&line));
                         for (_, memory) in self.memories() {
                             tombstones = tombstones.facts(memory.tombstones(&line));
                         }
@@ -1151,19 +1290,32 @@ impl QueryEnv<'_> {
                     })
                     .collect();
                 // Only a memory layer's stream is filtered with these, so a
-                // read with none skips them.
-                let mut staged = Hidden::default();
+                // read with none skips them, and one that hides nothing in
+                // any keeps none.
+                let mut memories: Vec<Hidden> = Vec::new();
                 if !self.memories().is_empty() {
-                    staged = staged.facts(self.overlay.tombstones(&manifest));
-                    for layer in &self.layers {
-                        staged = staged.facts(layer.tombstones(&manifest));
+                    let changes = self.overlay.tombstones(&manifest);
+                    for (index, (name, _)) in self.memories().iter().enumerate() {
+                        let mut hidden = Hidden::default().facts(changes.clone());
+                        for layer in layers {
+                            if layer.layer() == Some(name) {
+                                hidden = hidden.facts(layer.tombstones(&manifest));
+                            }
+                        }
+                        if hidden.is_empty() {
+                            continue;
+                        }
+                        if memories.is_empty() {
+                            memories.resize_with(self.memories().len(), Hidden::default);
+                        }
+                        memories[index] = hidden;
                     }
                 }
                 Ok(Format {
                     manifest,
                     keys,
                     lines,
-                    staged,
+                    memories,
                 })
             })
             .await
@@ -1560,9 +1712,9 @@ impl<'a> QueryEnv<'a> {
 
             // The choosing writes this read meets, settled cell by cell:
             // the line's claims they succeed, or succeed and write back, are
-            // hidden from every line, and the values the cells already held
-            // are hidden from the layers' own rows, as the commit would
-            // write nothing for them.
+            // hidden from the line the writes are bound for, and the values
+            // the cells already held are hidden from the layers' own rows,
+            // as the commit would write nothing for them.
             // Settled only when a staged layer has a choosing write: a read
             // that meets none takes nothing from the settlement, and does
             // not enter it.
@@ -1571,39 +1723,47 @@ impl<'a> QueryEnv<'a> {
             } else {
                 Vec::new()
             };
-            let succeeded: Vec<&Fact> = settled
-                .iter()
-                .flat_map(|(_, cells)| {
-                    cells
+            let succeeds = settled.iter().any(|(_, cells)| {
+                cells
+                    .iter()
+                    .any(|cell| !cell.succeeded.is_empty() || !cell.replaced.is_empty())
+            });
+            // What the writes bound for the line at `index` succeed: the
+            // commit retracts a succeeded claim from that line alone.
+            let hidden_in = |index: usize, line: &Manifest| -> Arc<HashSet<SortKey>> {
+                Arc::new(
+                    settled
                         .iter()
+                        .filter(|(layer, _)| self.binds_line(&self.layers()[*layer], index))
+                        .flat_map(|(_, cells)| cells.iter())
                         .flat_map(|cell| cell.succeeded.iter().chain(cell.replaced.iter()))
-                })
-                .collect();
-            let hidden_in = |line: &Manifest| -> Arc<HashSet<SortKey>> {
-                Arc::new(succeeded.iter().map(|fact| sort_key(fact, line)).collect())
+                        .map(|fact| sort_key(fact, line))
+                        .collect(),
+                )
             };
 
             // Line streams — each filtered by tombstones from the
             // overlay's retracts so a `tx.retract(x)` (or any user-asserted
-            // retract in `with(..)`) suppresses matching source facts, and
-            // by the line's session tombstones. Each line's stream is
-            // filtered with the tombstones keyed under its own manifest, and
-            // borrows only `self.env`.
+            // retract in `with(..)`) suppresses matching source facts, by
+            // the retractions staged for the line, and by the line's
+            // session tombstones. Each line's stream is filtered with the
+            // tombstones keyed under its own manifest, and borrows only
+            // `self.env`.
             for (index, (source, line)) in self.sources.iter().zip(&format.lines).enumerate() {
                 let Some(layer) = layer(&|| self.line_layer(index)) else {
                     continue;
                 };
                 let raw = W::line(source, self.env, input.clone()).await?;
                 let mut hidden = line.tombstones.within(&input);
-                if !succeeded.is_empty() {
-                    hidden = hidden.facts(hidden_in(&line.manifest));
+                if succeeds {
+                    hidden = hidden.facts(hidden_in(index, &line.manifest));
                 }
                 lines.push(filter_hidden(raw, hidden, line.manifest.clone()));
                 layers.extend(layer.map(|layer| (Group::Lines, layer)));
             }
 
             // Each line's session overlay, read live. Filtered by the
-            // staged retracts only: the overlay's own tombstones hide facts
+            // retracts staged for its line only: the overlay's own tombstones hide facts
             // *beneath* it, never its own. Pushed only when it has rows,
             // for the same reason the per-query stream is below. An
             // overlay row is the newest fact of its cell: it stands past
@@ -1638,11 +1798,13 @@ impl<'a> QueryEnv<'a> {
                     .fold(pending(), |newest, edition| newest.max(edition))
                     .successor()
             };
-            for (index, (source, line)) in self.sources.iter().zip(&format.lines).enumerate() {
+            for (index, line) in format.lines.iter().enumerate() {
                 let Some(layer) = layer(&|| self.overlay_layer(index)) else {
                     continue;
                 };
-                let rows = source.overlay().select_within(&window, &line.manifest);
+                let rows = self
+                    .line_overlay(index)
+                    .select_within(&window, &line.manifest);
                 if rows.is_empty() {
                     continue;
                 }
@@ -1663,7 +1825,7 @@ impl<'a> QueryEnv<'a> {
             // Each memory layer, read live and filtered the same way: a
             // layer's own tombstones hide facts beneath it, never its own. Its
             // rows stand where a session overlay's do.
-            for (name, memory) in self.memories() {
+            for (index, (name, memory)) in self.memories().iter().enumerate() {
                 let Some(layer) = layer(&|| name.clone()) else {
                     continue;
                 };
@@ -1677,7 +1839,14 @@ impl<'a> QueryEnv<'a> {
                         .into_iter()
                         .map(move |fact| Ok(FactView::pending(fact, session))),
                 ));
-                sessions.push(filter_hidden(rows, format.staged.clone(), manifest.clone()));
+                // Filtered with what is staged for this layer alone: a
+                // retraction staged for the primary, or for another layer,
+                // leaves this layer's row, as its commit does.
+                let rows = match format.memories.get(index) {
+                    Some(hidden) => filter_hidden(rows, hidden.clone(), manifest.clone()),
+                    None => rows,
+                };
+                sessions.push(rows);
                 layers.extend(layer.map(|layer| (Group::Sessions, layer)));
             }
 
@@ -2653,14 +2822,14 @@ impl<'a> QueryEnv<'a> {
                 }
             }
         };
-        for source in &self.sources {
+        for (index, source) in self.sources.iter().enumerate() {
             take(
                 self.select_tree(source, selector.clone())
                     .await
                     .map_err(|e| EvaluationError::Store(format!("rule source scan: {e:?}")))?,
             );
             self.read_rules(&selector, manifest);
-            take(source.overlay().scan(&selector));
+            take(self.line_overlay(index).scan(&selector));
         }
         for layer in self.rule_layers() {
             take(layer.scan(&selector));
@@ -2706,9 +2875,9 @@ impl<'a> QueryEnv<'a> {
     ) -> Result<Vec<(DeductiveRule, Installed)>, EvaluationError> {
         let mut rules: Vec<Resolved> = Vec::new();
         let manifest = &self.format().await?.manifest;
-        for source in &self.sources {
+        for (line, source) in self.sources.iter().enumerate() {
             rules.extend(self.durable_rules(source, index, key).await?);
-            rules.extend(self.overlay_rules(source.overlay(), index, key, manifest)?);
+            rules.extend(self.overlay_rules(self.line_overlay(line), index, key, manifest)?);
         }
         for (_, memory) in self.memories() {
             rules.extend(self.overlay_rules(memory, index, key, manifest)?);
@@ -2771,7 +2940,7 @@ impl<'a> QueryEnv<'a> {
         }
         let selector = Index::Deriving.selector(&on);
         let manifest = &self.format().await?.manifest;
-        for source in &self.sources {
+        for (index, source) in self.sources.iter().enumerate() {
             if !self
                 .durable_rule_entities(source, Index::Deriving, &on)
                 .await?
@@ -2780,7 +2949,7 @@ impl<'a> QueryEnv<'a> {
                 return Ok(true);
             }
             self.read_rules(&selector, manifest);
-            if !source.overlay().scan(&selector).is_empty() {
+            if !self.line_overlay(index).scan(&selector).is_empty() {
                 return Ok(true);
             }
         }

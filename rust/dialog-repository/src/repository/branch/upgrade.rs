@@ -92,21 +92,22 @@
 //! `?at >= ?b`), and upgrades the rule otherwise as any other. A
 //! comparison whose truth does not change, `?at <= control:`, is not
 //! reported. The loopback is weighed for every rule, so a rule written
-//! on this release that orders a layer against such a bound
-//! (`?at <= channel:`) is reported on every run: the upgrade cannot tell
-//! it from a rule an earlier release wrote, which may order the loopback
-//! without naming `control:`.
+//! on this release that orders a layer against a bound whose truth does
+//! change (`?at <= channel:`) is reported on every run: the upgrade
+//! cannot tell it from a rule an earlier release wrote, which may order
+//! the loopback without naming `control:`.
 //!
 //! A rule naming any other layer under no layer scheme, a layer an
 //! earlier release declared under another name, such as `mail:box`, is
 //! refused by any commit that installs it. The upgrade leaves such a
 //! rule as it is, rewriting neither its body nor its identity, nor a
-//! `control:` it also names, nor withdrawing it, or its indexes, from an
-//! entity it shares with bodies that move, and reports it in
+//! `control:` it also names, and reports it in
 //! [`RulesUpgraded::unknown_layers`] with the layer it names; the rest
-//! of the upgrade goes on. The rule reads and writes nothing in that
-//! layer until its author retracts it and asserts it again naming a
-//! layer by its scheme.
+//! of the upgrade goes on. Where the rule shares its entity with bodies
+//! that move, the entity keeps the rule, its body and its indexes, and
+//! only the bodies that move are withdrawn from it. The rule reads and
+//! writes nothing in that layer until its author retracts it and asserts
+//! it again naming a layer by its scheme.
 //!
 //! The upgrade is idempotent and convergent: a second run commits
 //! nothing, and two replicas that upgrade concurrently write the same
@@ -114,9 +115,8 @@
 //! second run reports again what it leaves as it is,
 //! [`RulesUpgraded::unknown_layers`], [`RulesUpgraded::ordered_layers`],
 //! [`RulesUpgraded::unmapped`] and [`RulesUpgraded::undecodable`], every
-//! time it runs, so a caller that
-//! upgrades until nothing is left stops on
-//! [`RulesUpgraded::revision`] being `None`, not on an empty report.
+//! time it runs, so a caller that upgrades until nothing is left stops
+//! on [`RulesUpgraded::revision`] being `None`, not on an empty report.
 //!
 //! A replica still on the earlier release can write such rules again,
 //! and sync brings them in. They stay inert until the upgrade runs
@@ -188,16 +188,17 @@ pub struct RulesUpgraded {
     /// each is also listed in [`reinstalled`](Self::reinstalled).
     pub renamed: Vec<Entity>,
     /// Rule entities whose body names, in a head, a premise or a
-    /// premise's term, a layer under no layer scheme (`memory:`, `session:`, `channel:`) other
-    /// than `control:`, which is renamed ([`renamed`](Self::renamed)),
-    /// with the first such layer: a rule an earlier release stored naming
-    /// a layer it declared under another name, such as `mail:box`. A
-    /// commit refuses such a rule ([`CommitError::UnknownLayer`]), so the
-    /// upgrade does not install it again: it is left as it is, and reads
-    /// and writes nothing in that layer, until its author writes it
-    /// naming a layer by its scheme. A rule naming both is left as it is
-    /// too, `control:` unrenamed. Its entity keeps it, body and indexes,
-    /// when other bodies stored there move: only those are withdrawn.
+    /// premise's term, a layer under no layer scheme (`memory:`,
+    /// `session:`, `channel:`) other than `control:`, which is renamed
+    /// ([`renamed`](Self::renamed)), with the first such layer: a rule an
+    /// earlier release stored naming a layer it declared under another
+    /// name, such as `mail:box`. A commit refuses such a rule
+    /// ([`CommitError::UnknownLayer`]), so the upgrade does not install it
+    /// again: it is left as it is, and reads and writes nothing in that
+    /// layer, until its author writes it naming a layer by its scheme. A
+    /// rule naming both is left as it is too, `control:` unrenamed. Its
+    /// entity keeps it, body and indexes, when other bodies stored there
+    /// move: only those are withdrawn.
     pub unknown_layers: Vec<(Entity, Entity)>,
     /// Rule entities whose body orders a layer variable (`<`, `<=`, `>`,
     /// `>=`) against a bound, a constant or one a tie sets the bound's

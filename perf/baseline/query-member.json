@@ -14,6 +14,7 @@
     "span.apply_batch_reusing": 0,
     "span.buffer_records": 0,
     "span.commit": 0,
+    "span.hydrate_rule": 0,
     "span.resolve_bundle": 1,
     "span.resolve_rules": 2,
     "span.seal_batch": 0,
@@ -22,12 +23,12 @@
     "span.warm_walk": 503,
     "span.write_instructions": 0
   },
-  "instructions": 104035737,
-  "instructions_outside_allocator": 85672148,
+  "instructions": 104503771,
+  "instructions_outside_allocator": 86366657,
   "allocations": {
-    "alloc.bytes": 27686533,
-    "alloc.calls": 80514,
-    "free.calls": 80106,
+    "alloc.bytes": 27670340,
+    "alloc.calls": 80442,
+    "free.calls": 80034,
     "realloc.calls": 6590,
     "realloc.from.bytes": 1213912
   }
