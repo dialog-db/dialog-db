@@ -74,4 +74,4 @@ While `#[derive(Formula)]` can define new formula types, they must be registered
 - `ToString` ("text/from"), `ParseUnsignedInteger` ("unsigned-integer/parse"), `ParseSignedInteger` ("signed-integer/parse"), `ParseFloat` ("float/parse")
 
 **Entities** (`dialog_query::formula::entity`):
-- `FromRecord` ("entity/from"): the entity a record names, derived from the record's sorted keys and each value in their order, so one record names one entity on every replica
+- `FromRecord` ("entity/from"): the entity a record names, derived from the seed `entity.from` and the record's own reference (each key and value referenced apart, independent of entry order), so one record names one entity on every replica

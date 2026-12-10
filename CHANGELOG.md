@@ -40,11 +40,14 @@ A formula, `entity/from`, gives the entity a record names: `{"assert":
 "entity/from", "where": {"of": <record>, "is": ?entity}}`. The record
 is a map whose keys are text, usually a map pattern the rule builds
 from what it bound, `{"relation": "demo/toggle", "payload": {"item":
-?item}}`. The entity is derived from the text `entity.from` with the
-record's keys, sorted and joined by a space, and then with each value
-in the order of its key (`dialog_query::formula::entity::record`), so
-one record names one entity on every replica, whatever order its
-entries were written in.
+?item}}`. The entity is `entity::derive` of the text `entity.from` and
+the record itself (`dialog_query::formula::entity::record`): `id:`
+followed by the base58 of the reference of the list of the two values'
+references, where the record's reference is the one a stored value
+has, a map from each key's reference to its value's. So one record
+names one entity on every replica, whatever order its entries were
+written in, and two records whose keys split the same words
+differently (`{"a b": 1, "c": 2}` and `{"a": 1, "b c": 2}`) name two.
 
 What this changes for you:
 

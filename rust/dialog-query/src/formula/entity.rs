@@ -38,39 +38,29 @@ pub fn derive(of: &Value, with: &Value) -> Entity {
 /// The entity the record `of` names, or `None` when `of` is no map, is
 /// empty, or holds a key that is not text.
 ///
-/// The record's keys are sorted, and the entity is derived from
-/// [`SEED`] with the keys joined by a space, then from that with each
-/// value in the order of its key. So the entity is a function of the
-/// record alone: one record names one entity on every replica, whatever
-/// order its entries were written in, and a record with another key or
-/// another value names another.
+/// The entity is derived from [`SEED`] with the record itself:
+/// `derive(SEED, of)`, which takes in the record's own reference, the
+/// identity a stored value has (a map from each key's reference to its
+/// value's). Each key and each value is referenced apart, so no two
+/// records share one by how their keys split into words, and the map
+/// is independent of the order its entries were written in. So the
+/// entity is a function of the record alone: one record names one
+/// entity on every replica, and a record with another key or another
+/// value names another.
 pub fn record(of: &Value) -> Option<Entity> {
     let Value::Composite(composite) = of else {
         return None;
     };
-    if !composite.is_map() {
+    if !composite.is_map() || composite.is_empty() {
         return None;
     }
-    let mut parts = Vec::with_capacity(composite.len());
-    for (key, value) in composite.entries() {
-        let Value::String(key) = key else {
-            return None;
-        };
-        parts.push((key, value));
-    }
-    if parts.is_empty() {
+    if composite
+        .entries()
+        .any(|(key, _)| !matches!(key, Value::String(_)))
+    {
         return None;
     }
-    parts.sort_by(|(left, _), (right, _)| left.cmp(right));
-    let keys: Vec<&str> = parts.iter().map(|(key, _)| key.as_str()).collect();
-    let mut entity = derive(
-        &Value::String(SEED.to_string()),
-        &Value::String(keys.join(" ")),
-    );
-    for (_, value) in &parts {
-        entity = derive(&Value::Entity(entity), value);
-    }
-    Some(entity)
+    Some(derive(&Value::String(SEED.to_string()), of))
 }
 
 /// Derive an entity from a record: `entity/from`.
@@ -124,11 +114,10 @@ mod tests {
         assert_eq!(entity, derive(&of.clone(), &with.clone()));
     }
 
-    /// The entity of a record is the chain from the seed, its sorted
-    /// keys and each value in their order: the entity a command's
-    /// invocation has always been named by.
+    /// The entity of a record is derived from the seed with the record
+    /// itself, whatever order its entries were written in.
     #[dialog_common::test]
-    fn it_derives_from_the_seed_the_keys_and_each_value_in_key_order() {
+    fn it_derives_from_the_seed_and_the_record() {
         let relation = Value::Symbol("demo.grocery/toggle".parse().expect("a relation"));
         let item = Value::Entity("item:1".parse().expect("an entity"));
         let payload = map(vec![("item", item)]);
@@ -136,15 +125,53 @@ mod tests {
             ("relation", relation.clone()),
             ("payload", payload.clone()),
         ]);
-        let seed = derive(
-            &Value::String("entity.from".into()),
-            &Value::String("payload relation".into()),
+        let reversed = map(vec![("payload", payload), ("relation", relation)]);
+        let expected = derive(&Value::String("entity.from".into()), &invocation);
+        assert_eq!(record(&invocation), Some(expected.clone()));
+        assert_eq!(record(&reversed), Some(expected));
+    }
+
+    /// The derivation pinned by value: a change to it renames every
+    /// entity a rule has derived, so it moves only on purpose.
+    #[dialog_common::test]
+    fn it_derives_these_entities_from_these_records() {
+        let relation = Value::Symbol("demo.grocery/toggle".parse().expect("a relation"));
+        let item = Value::Entity("item:1".parse().expect("an entity"));
+        let invocation = map(vec![
+            ("relation", relation),
+            ("payload", map(vec![("item", item)])),
+        ]);
+        let spaced = map(vec![
+            ("a b", Value::UnsignedInt(1)),
+            ("c", Value::String("x".into())),
+        ]);
+        let split = map(vec![
+            ("a", Value::UnsignedInt(1)),
+            ("b c", Value::String("x".into())),
+        ]);
+        let entity = |of: &Value| record(of).expect("an entity").to_string();
+        assert_eq!(
+            [entity(&invocation), entity(&spaced), entity(&split)],
+            [
+                "id:DisnLkboqYCF1dmXdmRUtq4fE2aaJRVmpnFR4prgihLV",
+                "id:H7m4JcoaVJK22qrd2XoTX13BU48sLryPD1o7R1inmeAY",
+                "id:6H4sE7gVayUfFPTHBXqpwb5QTw6TL7i1Mk3XT9hDohDu",
+            ]
         );
-        let chained = derive(
-            &Value::Entity(derive(&Value::Entity(seed), &payload)),
-            &relation,
-        );
-        assert_eq!(record(&invocation), Some(chained));
+    }
+
+    /// Keys are arbitrary text, so two records that split the same words
+    /// differently between their keys are two records and name two
+    /// entities: `{"a b": X, "c": Y}` is not `{"a": X, "b c": Y}`.
+    #[dialog_common::test]
+    fn it_derives_two_entities_from_records_whose_keys_split_alike() {
+        let x = Value::UnsignedInt(1);
+        let y = Value::UnsignedInt(2);
+        let one = map(vec![("a b", x.clone()), ("c", y.clone())]);
+        let other = map(vec![("a", x), ("b c", y)]);
+        let one = record(&one).expect("an entity");
+        let other = record(&other).expect("an entity");
+        assert_ne!(one, other);
     }
 
     #[dialog_common::test]
