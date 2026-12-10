@@ -163,12 +163,14 @@ mod tests {
     }
 
     /// A file an earlier export wrote, with a `cause` column, empty or
-    /// holding a reference, imports as the same facts without it.
+    /// holding a reference, imports as the same facts without it. A cell
+    /// that is not base58, which an earlier import refused, is ignored too.
     #[dialog_common::test]
     async fn it_ignores_a_cause_column() {
         let csv = "the,of,as,is,cause\n\
                    test/name,item:1,text,v1,\n\
-                   test/name,item:2,text,v2,4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi\n";
+                   test/name,item:2,text,v2,4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi\n\
+                   test/name,item:3,text,v3,0OIl-not-base58\n";
         let imported = import_facts(csv.as_bytes().to_vec()).await;
 
         assert_eq!(
@@ -183,6 +185,11 @@ mod tests {
                     the: "test/name".parse().unwrap(),
                     of: "item:2".parse().unwrap(),
                     is: Value::String("v2".into()),
+                },
+                Fact {
+                    the: "test/name".parse().unwrap(),
+                    of: "item:3".parse().unwrap(),
+                    is: Value::String("v3".into()),
                 },
             ]
         );

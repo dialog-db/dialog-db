@@ -2572,6 +2572,9 @@ mod number_semantics_tests;
 pub(crate) mod unparsed_key_tests;
 
 #[cfg(test)]
+mod reserved_slot_tests;
+
+#[cfg(test)]
 mod selector_range_tests {
     #![allow(unexpected_cfgs)]
     // The dialog_common::test macro requires async test fns; this pure

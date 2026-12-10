@@ -19,14 +19,19 @@ says how to cut a release.
 [#1018](https://github.com/dialog-db/dialog-db/pull/1018).
 
 A fact carried an optional `cause`, a hash reference to a predecessor
-fact, from the first facts crate. It predates the history model, no writer
-set it, and every read took an absent one as 32 zero bytes, so it decided
-nothing. It is gone from the Rust API. A cardinality-one election between
-rows that stand equal (both unversioned, or written by one revision) now
-falls straight to the hash of the value; the cause tier it consulted first
-always tied. The cause of a history claim or revision
-(`dialog_corpus::history::Cause`) is a different thing and is unchanged; it
-is now the only type named `Cause`.
+fact, from the first facts crate. It predates the history model. No
+repository writer set it (a `Branch` transaction, a pull, a rule's
+conclusion), and every read took an absent one as 32 zero bytes. A caller
+of `dialog_corpus` could set it through the public `Fact::cause`, as a
+CSV import of a filled `cause` column did, for example in
+`dialog-diagnose`'s explore. It is now gone from the Rust API, and an
+entry stored with one is no longer read. A cardinality-one election
+between rows that stand equal (both unversioned, or written by one
+revision) now falls straight to the hash of the value. Before, it compared
+the causes first; for claims no repository writer stored they always
+tied. The cause of a history claim or revision
+(`dialog_corpus::history::Cause`) is a different thing and is unchanged;
+it is now the only type named `Cause`.
 
 What this changes for you:
 
@@ -34,7 +39,9 @@ What this changes for you:
   `From<&Fact>`, `TryFrom<Value>` and `From<Cause> for Value`
   conversions. There is no replacement; a claim's history lives in
   `dialog_corpus::history`.
-- `Fact::cause` is removed: build a fact from `the`, `of` and `is`.
+- `Fact::cause` is removed: build a fact from `the`, `of` and `is`. A
+  `Fact` serializes with no `"cause"` key. It still deserializes from a
+  form that has one, which it ignores.
 - `Datum::cause` is no longer public. A stored entry keeps the slot
   (see below); `Datum::default()` builds an empty entry.
 - `FactView::cause` and `CheckedRow::cause` are removed, and
@@ -42,7 +49,14 @@ What this changes for you:
 - `Standing::cause` is removed and `Standing::new` takes only the
   version: `Standing::new(version)`.
 - `dialog_query::Claim::cause` (the field and the method) is removed,
-  and with it the zero-hash a fact without a cause read as.
+  and with it the zero hash a fact without a cause read as. A `Claim`
+  serializes with no `"cause"` key. An older build, for which the key
+  was required, cannot deserialize a `Claim` this release serializes;
+  this release reads an older one and ignores its cause.
+- The `Cause` re-exports `dialog_query::Cause`,
+  `dialog_query::corpus::Cause`, `dialog_query::attribute::Cause`,
+  `dialog_query::claim::Cause` and `dialog_query::types::Cause` are
+  removed, with `Cause`'s `Typed` and `Scalar` implementations.
 - The `.cause(...)` setters on `StaticAttributeExpression` and
   `DynamicAttributeExpression`, the `ExpressionCause` trait,
   `DynamicAttributeExpression::cause` and the fourth (`Because`) type
@@ -52,18 +66,23 @@ What this changes for you:
   spelling of an attribute premise names it (`"where": {"cause": ...}`)
   and a rule stored with one must read back and hash as it was stored.
   It is now a `Term<Vec<u8>>` rather than a `Term<Cause>`, and binds
-  32 zero bytes for every claim, as it did for every fact a writer
-  produced.
+  32 zero bytes for every claim, as it did for every claim a repository
+  writer stored. A claim stored with a cause no longer binds it.
 - `dialog_corpus::inspect::EntrySummary::cause` is renamed `reserved`;
   the `tree/entry` resolver still answers it as `cause`.
 - CSV export (`CsvExporter`) writes the columns `the,of,as,is`, with no
   `cause` column. `CsvImporter` still reads a file an earlier export
-  wrote: the `cause` column, filled or empty, is ignored.
+  wrote: the `cause` column, filled or empty, is ignored, and a cell
+  that is not base58, which the import refused before, is ignored too.
 - The diagnose fact table has no `Cause` column.
+- Data a `dialog_corpus` caller stored with a cause reads differently.
+  A cardinality-one election between such a claim and another of equal
+  standing (both unversioned, or written by one revision) can now elect
+  the other claim: the value hash decides, where the higher cause did.
 
 Why: the field cost a slot in every fact, row and claim and a tier in
-every election, read nothing but zeros, and invited a reader to take it
-for the causal history that `dialog_corpus::history` keeps.
+every election. No repository writer filled it, and it invited a reader to
+take it for the causal history that `dialog_corpus::history` keeps.
 
 #### Compatibility and migration
 
@@ -73,9 +92,13 @@ for the causal history that `dialog_corpus::history` keeps.
   as the previous release writes for the same facts.
 - An older release reads what this release writes, and this release reads
   what an older one wrote.
-- A stored entry that holds a cause keeps its bytes when it is carried
-  through (cloned, merged, retired), but the value is no longer read: it
-  no longer orders an election or binds a query's `cause` term.
+- A stored entry whose slot holds a cause keeps its bytes when a clone,
+  a version fold or a retirement carries it, and when a write lands beside
+  it. A merge of two entries at one key keeps the winner's slot, and a
+  write that builds the entry anew (an assertion of its claim, except a
+  cardinality-one assertion of the value a read already returns) empties
+  it, as before for a fact written without a cause. The value is no
+  longer read: it orders no election and binds no query `cause` term.
 - There is nothing for an embedder to run.
 
 ### The layer a rule reads or writes is part of its identity
@@ -3477,10 +3500,12 @@ and names the rule.
 - A fact with no per-fact cause: nothing stored is rewritten and every
   stored byte stays as it was, so a tree holds the same nodes and root as
   before for the same facts. An older release reads what this one writes,
-  and the other way round. A stored entry that holds a cause keeps its
-  bytes when it is carried through, but the value is no longer read: it
-  orders no election and binds no query `cause` term. Nothing for an
-  embedder to run.
+  and the other way round. No repository writer stored a cause; an entry
+  a `dialog_corpus` caller stored with one keeps it through a clone, a
+  version fold, a retirement and a write beside it, keeps the winner's
+  through a merge, and loses it when a write builds the entry anew, as
+  before. The value is no longer read: it orders no election and binds no
+  query `cause` term. Nothing for an embedder to run.
 - A rule body in format 4 or 5 read strictly: one holding a key this
   release does not know is `Undecodable`. 0.5.0 wrote format 3, which
   reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased
