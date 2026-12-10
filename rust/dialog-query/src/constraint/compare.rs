@@ -115,6 +115,14 @@ macro_rules! define_comparison {
                 Self { of, with }
             }
 
+            /// Whether the comparison holds of `of` and `with`, the
+            /// values its two sides take: what
+            /// [`evaluate`](Self::evaluate) judges a row by.
+            pub fn holds(&self, of: &Value, with: &Value) -> bool {
+                ordering(of, self.of.is_constant(), with, self.with.is_constant())
+                    .is_some_and(|order| matches!(order, $($accepts)|+))
+            }
+
             /// Schema: both sides are *hard* requirements (the
             /// predicate consumes bound values; the planner orders
             /// it after the premises binding them), bounded

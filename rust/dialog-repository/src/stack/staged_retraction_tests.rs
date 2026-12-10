@@ -52,8 +52,8 @@ fn text(value: &str) -> String {
     format!("{:?}", Value::String(value.into()))
 }
 
-/// A branch declaring `session:a`, `session:b` and `memory:notes`, and a
-/// stack over it.
+/// A branch declaring `memory:notes`, and a stack over it. `session:a`
+/// and `session:b` need no declaration: each is made on its first write.
 async fn fixture<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -62,8 +62,6 @@ async fn fixture<S: PeerSpace>(
     let branch = repo.branch("main").open().perform(operator).await?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(session_a(), LayerType::Session))
-        .assert(LayerDeclaration::new(session_b(), LayerType::Session))
         .assert(LayerDeclaration::new(notes(), LayerType::Branch))
         .commit()
         .publish()

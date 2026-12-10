@@ -9,7 +9,7 @@
 //! provider serves: what this process can perform, discoverable by a
 //! query like any other row.
 //!
-//! A dispatch's landed rows of the [`control:`](crate::CONTROL) entity
+//! A dispatch's landed rows of the [`channel:`](crate::CHANNEL) entity
 //! itself are no command: they are the **tick**'s own rows (who asked,
 //! and whatever else an embedder stamps on the loopback), which
 //! [`InvocationReport::tick`] reports and every command of the tick
@@ -17,7 +17,7 @@
 //!
 //! Performing an invocation runs no provider. Its report
 //! ([`InvocationReport`]) names the commands the dispatch landed on the
-//! outside end of [`control:`](crate::CONTROL), and
+//! outside end of [`channel:`](crate::CHANNEL), and
 //! [`InvocationReport::effect`] hands them, with the stack's providers,
 //! to an [`Effect`]: a separate step an embedder performs when it
 //! chooses, after its request returned (a worker's `waitUntil`), or
@@ -27,7 +27,7 @@
 //! ([`EffectReport::remaining`]), whose effect continues the chain.
 //!
 //! Every change in a command's life is a row of the command's entity in
-//! `control:`, for one tick, so a rule premised on it fires and copies
+//! `channel:`, for one tick, so a rule premised on it fires and copies
 //! what it wants into a layer that keeps it:
 //!
 //! ```text
@@ -62,7 +62,7 @@ use dialog_query::type_system::Type as Kind;
 use dialog_query::{ConceptDescriptor, EvaluationError};
 
 use super::invoke::{Invocation, InvocationReport};
-use crate::placement::{control_layer, session_layer};
+use crate::placement::{channel_layer, session_layer};
 use crate::{CommitError, Revision, Stack, StackEnv};
 
 static INVOKED_ATTR: LazyLock<Relation> =
@@ -126,10 +126,10 @@ pub(crate) fn is_lifecycle(the: &Relation) -> bool {
     the.as_str().starts_with(LIFECYCLE)
 }
 
-/// Whether `of` is the [`control:`](crate::CONTROL) entity itself, whose
+/// Whether `of` is the [`channel:`](crate::CHANNEL) entity itself, whose
 /// rows are the tick's own ([`Command::tick`]) rather than a command's.
 pub(crate) fn is_tick(of: &Entity) -> bool {
-    *of == control_layer()
+    *of == channel_layer()
 }
 
 /// The `dialog.command/invoked` rows marking each command `transients`
@@ -196,7 +196,7 @@ type Handler = Arc<dyn Fn(Command) -> Answering>;
 /// The answer is written through the stack as a
 /// [`transact`](Stack::transact) body's writes are: a statement lands in
 /// the layer it names, the primary with none named, and one placed on
-/// [`control:`](crate::CONTROL) (`.at(control_layer())`) is a command
+/// [`channel:`](crate::CHANNEL) (`.at(channel_layer())`) is a command
 /// of its own, which the next effect runs. A handler that fails answers
 /// with the failure ([`Failure`]); it does not stop the others.
 ///
@@ -396,7 +396,7 @@ impl<E: Error> From<E> for Failure {
 }
 
 /// One landed command, as a provider's handler is handed it: its entity,
-/// its rows on [`control:`](crate::CONTROL), and the rows of the tick it
+/// its rows on [`channel:`](crate::CHANNEL), and the rows of the tick it
 /// landed in ([`tick`](Self::tick)).
 #[derive(Clone)]
 pub struct Command {
@@ -418,10 +418,10 @@ impl Command {
         &self.rows
     }
 
-    /// The rows of the [`control:`](crate::CONTROL) entity itself that
+    /// The rows of the [`channel:`](crate::CHANNEL) entity itself that
     /// landed in the same tick as the command: the tick's own facts, who
-    /// asked (`control: tonk.session/client client:<id>`, written
-    /// `.at(control_layer())` beside the command) and anything else an
+    /// asked (`channel: tonk.session/client client:<id>`, written
+    /// `.at(channel_layer())` beside the command) and anything else an
     /// embedder stamps on the loopback. Every command of the tick sees
     /// the same rows; they are no command of their own
     /// ([`InvocationReport::tick`]).
@@ -432,7 +432,7 @@ impl Command {
     /// Report `value` as an intermediate answer before the provider's
     /// own: an invocation, to perform while the handler runs, writing the
     /// command's `dialog.command/progress` row into
-    /// [`control:`](crate::CONTROL) for one tick, where a rule premised
+    /// [`channel:`](crate::CHANNEL) for one tick, where a rule premised
     /// on it copies it where it should stay.
     pub fn progress(&self, value: Value) -> Invocation {
         let mut row = Changes::new();
@@ -522,8 +522,8 @@ pub struct Effect {
 
 impl Effect {
     /// The effect of `landed`, the rows a dispatch that left the primary
-    /// at `revision` landed on [`control:`](crate::CONTROL): the rows of
-    /// the `control:` entity itself are the tick's, every other entity's
+    /// at `revision` landed on [`channel:`](crate::CHANNEL): the rows of
+    /// the `channel:` entity itself are the tick's, every other entity's
     /// rows a command's.
     pub(crate) fn new(stack: Stack, revision: Revision, landed: Vec<Fact>) -> Self {
         let mut grouped: Vec<(Entity, Vec<Fact>)> = Vec::new();
@@ -553,7 +553,7 @@ impl Effect {
     }
 
     /// The rows of the tick the commands landed in: the
-    /// [`control:`](crate::CONTROL) entity's own, which every command
+    /// [`channel:`](crate::CHANNEL) entity's own, which every command
     /// carries ([`Command::tick`]) and none is.
     pub fn tick(&self) -> &[Fact] {
         &self.tick
@@ -724,7 +724,7 @@ impl EffectReport {
     }
 
     /// Whether the answer dispatch landed commands of its own on
-    /// [`control:`](crate::CONTROL): then [`effect`](Self::effect)
+    /// [`channel:`](crate::CHANNEL): then [`effect`](Self::effect)
     /// performs them, and the embedder decides when to stop.
     pub fn remaining(&self) -> bool {
         !self.invocation.commands().is_empty()

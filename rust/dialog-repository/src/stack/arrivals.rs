@@ -5,7 +5,7 @@
 //! them by an effect instead ([`effect`](super::effect)).
 //!
 //! A consumer subscribes to the command concept it performs, on the
-//! channel the commands land in: the loopback, [`control:`](crate::CONTROL),
+//! channel the commands land in: the loopback, [`channel:`](crate::CHANNEL),
 //! where every published dispatch's commands land, or another
 //! [`Channel`] the stack holds. A channel's outside end
 //! is a log of ticks, one per published dispatch that wrote into it, and
@@ -16,12 +16,12 @@
 //! A consumer answers by invoking ([`Stack::invoke`]): a command naming
 //! the one it answers by that command's entity, which a rule captures on
 //! the layer it wants. The answer is a dispatch of its own, with its own
-//! compare-and-swap. A command reaches the outside end of `control:`
+//! compare-and-swap. A command reaches the outside end of `channel:`
 //! only once its dispatch has published, so a dispatch re-run from a
 //! moved head re-runs no effect.
 //!
 //! ```no_run
-//! # use dialog_repository::{Stack, StackEnv, control_layer};
+//! # use dialog_repository::{Stack, StackEnv, channel_layer};
 //! # use dialog_query::{AttributeQuery, Term};
 //! # use dialog_query::attribute::Relation;
 //! # use dialog_corpus::Entity;
@@ -31,7 +31,7 @@
 //!         .of(Term::<Entity>::var("command"))
 //!         .is(Term::<Entity>::var("node")),
 //! );
-//! let mut fetches = stack.arrivals(&control_layer(), fetch).expect("every stack has control:");
+//! let mut fetches = stack.arrivals(&channel_layer(), fetch).expect("every stack has channel:");
 //! loop {
 //!     for command in fetches.next(&env).await? {
 //!         let dialog_corpus::Value::Entity(node) = command.is else { continue };
@@ -87,10 +87,10 @@ pub struct Arrivals<Q = ()> {
 impl Stack {
     /// Read what arrives on the outside end of the channel `layer`,
     /// through `query`: the loopback,
-    /// [`control_layer`](crate::control_layer), for the commands each
-    /// published dispatch leaves, or another channel the stack holds.
-    /// `None` for a layer that is no channel of the stack. See
-    /// [`Arrivals`].
+    /// [`channel_layer`](crate::channel_layer), for the commands each
+    /// published dispatch leaves, or another channel, `channel:<name>`,
+    /// created now if the stack holds none of that name. `None` for a
+    /// name that is no channel. See [`Arrivals`].
     pub fn arrivals<Q: Application>(&self, layer: &Entity, query: Q) -> Option<Arrivals<Q>> {
         self.reader(layer, query)
     }
@@ -98,14 +98,14 @@ impl Stack {
     /// Read what arrives on the channel `layer` row by row, with no
     /// query: a reader whose [`rows`](Arrivals::rows) and
     /// [`next_rows`](Arrivals::next_rows) yield every fact a tick landed
-    /// there asserts. `None` for a layer that is no channel of the stack.
-    /// See [`Arrivals`].
+    /// there asserts. A channel the stack holds none of is created now;
+    /// `None` for a name that is no channel. See [`Arrivals`].
     pub fn arrivals_rows(&self, layer: &Entity) -> Option<Arrivals> {
         self.reader(layer, ())
     }
 
     fn reader<Q>(&self, layer: &Entity, query: Q) -> Option<Arrivals<Q>> {
-        let channel = self.channel_of(layer)?;
+        let channel = self.channel(layer).ok()?;
         let position = channel.reader();
         Some(Arrivals {
             channel,

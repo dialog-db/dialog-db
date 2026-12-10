@@ -18,10 +18,10 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use crate::Branch;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, LayerDeclaration, LayerType};
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Selector, Update, Value};
 use dialog_peer::helpers::test_session_with_peer;
@@ -981,9 +981,7 @@ async fn rename_in_a_layer<S: PeerSpace>(
         retract_layered_title,
         assert_layered_title,
     )?;
-    let mut transaction = branch
-        .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session));
+    let mut transaction = branch.transaction();
     for rule in pair.rules() {
         transaction = transaction.assert(rule);
     }
@@ -1075,7 +1073,6 @@ async fn title_in_a_layer_the_command_names<S: PeerSpace>(
     let domain = "cmd.where";
     branch
         .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session))
         .assert(title_where_told(domain)?)
         .commit()
         .publish()
@@ -1114,12 +1111,15 @@ async fn title_in_a_layer_the_command_names<S: PeerSpace>(
     Ok(())
 }
 
-/// What the state layer of `stack` holds of `the` of the task.
+/// What the state layer of `stack` holds of `the` of the task: nothing
+/// before a write makes the layer.
 fn in_state(stack: &crate::Stack, the: &str) -> Result<Vec<Value>> {
-    let memory = stack
+    let Some(memory) = stack
         .layer(&state())
         .and_then(|layer| layer.ephemeral().cloned())
-        .ok_or_else(|| anyhow::anyhow!("the state layer"))?;
+    else {
+        return Ok(Vec::new());
+    };
     Ok(memory
         .scan(&Selector::new().the(relation(the)).of(task()))
         .into_iter()
@@ -1186,10 +1186,7 @@ async fn heads_in_layers_premises_bind<S: PeerSpace>(
         Value::Entity(state()),
         Cardinality::One,
     );
-    let mut transaction = branch
-        .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session))
-        .assert(place);
+    let mut transaction = branch.transaction().assert(place);
     for rule in &rules {
         transaction = transaction.assert(rule.clone());
     }
@@ -1289,7 +1286,6 @@ async fn title_in_a_layer_nothing_names<S: PeerSpace>(
     let branch = repo.branch("main").open().perform(session).await?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session))
         .commit()
         .publish()
         .perform(session)
@@ -1307,14 +1303,9 @@ async fn title_in_a_layer_nothing_names<S: PeerSpace>(
         ))
         .perform(session)
         .await?;
-    let memory = stack
-        .layer(&state())
-        .and_then(|layer| layer.ephemeral().cloned())
-        .ok_or_else(|| anyhow::anyhow!("the state layer"))?;
-    assert!(
-        memory
-            .scan(&Selector::new().the(relation("task/title")).of(task()))
-            .is_empty(),
+    assert_eq!(
+        in_state(&stack, "task/title")?,
+        Vec::<Value>::new(),
         "no title in the state layer"
     );
     assert_eq!(
@@ -1390,7 +1381,6 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
     let branch = repo.branch("main").open().perform(session).await?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session))
         .assert(rule)
         .commit()
         .publish()
@@ -1433,8 +1423,9 @@ async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
     Ok(())
 }
 
-/// A rule firing whose head layer is bound to an entity the stack holds
-/// no layer for is refused with `UnboundLayer`, with nothing written, as
+/// A rule firing whose head layer is bound to a layer the stack holds
+/// none of (`memory:nowhere`, a durable layer the branch never made) is
+/// refused with `UnboundLayer`, with nothing written, as
 /// a command and as a plain commit whose facts fire the rule; the
 /// release before wrote such a head into the primary. Bound to
 /// `memory:`, the primary's own name, the head writes the primary.
@@ -1463,7 +1454,6 @@ async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
     let branch = repo.branch("main").open().perform(session).await?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(state(), LayerType::Session))
         .assert(command_rule)
         .assert(plain_rule)
         .commit()
@@ -1471,7 +1461,7 @@ async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
         .perform(session)
         .await?;
     branch.refresh(session).await?;
-    let nowhere = entity("layer:nowhere");
+    let nowhere = entity("memory:nowhere");
 
     let stack = branch.stack().perform(session).await?;
     let refused = stack
@@ -1489,7 +1479,7 @@ async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
         matches!(
             &refused,
             Err(crate::CommitError::UnboundLayer { attribute, layer })
-                if attribute == "task/title" && layer == "layer:nowhere"
+                if attribute == "task/title" && layer == "memory:nowhere"
         ),
         "{:?}",
         refused.map(|_| ())
@@ -1527,7 +1517,7 @@ async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
         matches!(
             &refused,
             Err(crate::CommitError::UnboundLayer { attribute, layer })
-                if attribute == "task/title" && layer == "layer:nowhere"
+                if attribute == "task/title" && layer == "memory:nowhere"
         ),
         "{:?}",
         refused.map(|_| ())

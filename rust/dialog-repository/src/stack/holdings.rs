@@ -21,7 +21,7 @@
 //! `false` means no place the replica knows of had the node.
 //!
 //! A provider asserts nothing that is kept. Its answer is written into
-//! [`control:`](crate::CONTROL), so it is a command in its turn, there
+//! [`channel:`](crate::CHANNEL), so it is a command in its turn, there
 //! for one tick, and a rule of the space decides whether to keep it and
 //! where. A space that wants to show what it holds places an attribute
 //! on a layer of the session and captures the answer there: the fact is
@@ -60,7 +60,7 @@ use dialog_query::attribute::{Cardinality, Relation};
 use dialog_query::{AttributeDescriptor, ConceptDescriptor};
 use dialog_search_tree::nodes;
 
-use crate::{Command, CommitError, Failure, Provider, Stack, control_layer};
+use crate::{Command, CommitError, Failure, Provider, Stack, channel_layer};
 
 /// The command asking whether a node is held: its value is the node.
 pub const PROBE: &str = "dialog.node.probe/node";
@@ -99,7 +99,7 @@ pub fn fetch() -> ConceptDescriptor {
 
 /// The answer to one node command: whether the replica holds the node it
 /// names, fetching it first when `fetching`, as the two facts of the
-/// answer, written into `control:` on the command's own entity.
+/// answer, written into `channel:` on the command's own entity.
 async fn answer<Env>(
     command: Command,
     subject: Subject,
@@ -147,10 +147,10 @@ where
             Cardinality::Many,
         );
     }
-    // Into `control:`, so the answer is a command a rule can capture and
+    // Into `channel:`, so the answer is a command a rule can capture and
     // nothing else keeps.
     let mut answer = Changes::new();
-    facts.at(control_layer()).assert(&mut answer);
+    facts.at(channel_layer()).assert(&mut answer);
     Ok(answer)
 }
 

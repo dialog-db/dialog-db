@@ -12,7 +12,7 @@
 //! What differs is what its publish answers: an [`InvocationReport`],
 //! naming the head the publish left the primary at, the ticks its
 //! induction ran and the commands it landed on
-//! [`control:`](crate::CONTROL), whose [`effect`](InvocationReport::effect)
+//! [`channel:`](crate::CHANNEL), whose [`effect`](InvocationReport::effect)
 //! runs the stack's providers over them. A branch transaction's publish
 //! answers the [`Revision`] alone.
 
@@ -37,10 +37,10 @@ use crate::{
 /// It reads every layer of the stack ([`query`](Self::query)) and
 /// accumulates writes and commands as a branch [`Transaction`] does: a
 /// write lands in the layer its descriptor names, and a command, one
-/// [`dispatch`](Self::dispatch)ed or written `.at(control_layer())`,
-/// is a row of [`control:`](crate::CONTROL). Its commit runs induction
+/// [`dispatch`](Self::dispatch)ed or written `.at(channel_layer())`,
+/// is a row of [`channel:`](crate::CHANNEL). Its commit runs induction
 /// over the stack, and its publish, once it has won its
-/// compare-and-swap, lands the commands on `control:` and reports them
+/// compare-and-swap, lands the commands on `channel:` and reports them
 /// in an [`InvocationReport`]. A publish that loses it fails with
 /// [`PublishError::VersionMismatch`](crate::PublishError::VersionMismatch),
 /// lands nothing and is not re-run: the caller resolved against the head
@@ -90,8 +90,8 @@ impl Stack {
     ///
     /// Its publish reports like an invocation: once it has won, the
     /// commands it dispatched (with [`dispatch`](StackTransaction::dispatch),
-    /// or written `.at(control_layer())`) and the ones its rules
-    /// dispatched land in the stack's [`CONTROL`](crate::CONTROL) for one
+    /// or written `.at(channel_layer())`) and the ones its rules
+    /// dispatched land in the stack's [`CHANNEL`](crate::CHANNEL) for one
     /// tick, as [`Invocation::perform`](super::invoke::Invocation::perform)
     /// lands them, wake every [`Arrivals`](super::Arrivals) waiting, and
     /// are named by the [`InvocationReport`] the publish answers, whose
@@ -106,7 +106,7 @@ impl Stack {
     /// and lands nothing, and the caller runs it again.
     ///
     /// ```no_run
-    /// # use dialog_repository::{Stack, StackEnv, control_layer};
+    /// # use dialog_repository::{Stack, StackEnv, channel_layer};
     /// # use dialog_corpus::Statement as _;
     /// # async fn example(
     /// #     stack: Stack,
@@ -116,7 +116,7 @@ impl Stack {
     /// let report = stack
     ///     .transaction()
     ///     .assert(dialog_query::the!("doc/title").of(doc.clone()).is("Notes".to_string()))
-    ///     .assert(dialog_query::the!("doc/index").of(doc).is(true).at(control_layer()))
+    ///     .assert(dialog_query::the!("doc/index").of(doc).is(true).at(channel_layer()))
     ///     .commit()
     ///     .publish()
     ///     .perform(&env)
@@ -151,7 +151,7 @@ impl<L: Line> StackTransaction<L> {
     }
 
     /// Dispatch a claim as a command: a write into
-    /// [`control:`](crate::CONTROL). See [`Transaction::dispatch`].
+    /// [`channel:`](crate::CHANNEL). See [`Transaction::dispatch`].
     pub fn dispatch<C: Statement>(mut self, claim: C) -> Self {
         self.transaction = self.transaction.dispatch(claim);
         self
@@ -352,7 +352,7 @@ impl StackBatchPublish {
     /// Publish the staged chain as [`BatchPublish::perform`](crate::BatchPublish::perform)
     /// does, and report it as an invocation: the head the publish left
     /// the primary at, the ticks the chain's induction ran, every link's
-    /// summed, and the commands it landed on [`control:`](crate::CONTROL),
+    /// summed, and the commands it landed on [`channel:`](crate::CHANNEL),
     /// those its transactions dispatched and those its rules dispatched,
     /// every link's. Run the stack's providers over them with
     /// [`InvocationReport::effect`].
@@ -373,7 +373,7 @@ impl InvocationReport {
     /// Publish `batch`, a chain committed through `stack`, and report
     /// what the publish did: the head it left the primary at, the ticks
     /// the chain ran, and the commands and the tick's own rows it landed
-    /// on [`control:`](crate::CONTROL), their lifecycle rows left out. A
+    /// on [`channel:`](crate::CHANNEL), their lifecycle rows left out. A
     /// lost compare-and-swap reports nothing.
     pub(crate) async fn publish<Env>(
         stack: Stack,

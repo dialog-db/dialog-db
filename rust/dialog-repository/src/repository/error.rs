@@ -655,8 +655,9 @@ pub enum CommitError {
 
     /// A placement declaration carries a value that is not a layer, or a
     /// layer declaration one a stack cannot build: a `dialog.layer/type`
-    /// that names no layer type, or a durable layer not named
-    /// `memory:<name>`.
+    /// that names no layer type, a durable layer not named
+    /// `memory:<name>`, or a channel asked for by a name that is not
+    /// `channel:<name>` ([`Stack::channel`](crate::Stack::channel)).
     #[error("Placement of {attribute} names no layer: {value}")]
     InvalidPlacement {
         /// The attribute declared, such as `dialog.layer/type of <layer>`.
@@ -665,15 +666,29 @@ pub enum CommitError {
         value: String,
     },
 
-    /// A write is placed on a layer the stack does not hold: the
-    /// primary declares no such layer, or declares one the stack could
-    /// not build.
+    /// A write is placed on a layer there is nowhere to land: a durable
+    /// layer, `memory:<name>`, the primary declares nowhere, or a named
+    /// session layer written on a branch alone, which holds no session
+    /// layer but its own `session:`.
     #[error("Attribute {attribute} is placed on layer {layer}, which this stack does not hold")]
     UnboundLayer {
         /// The attribute written.
         attribute: String,
         /// The layer its placement names.
         layer: String,
+    },
+
+    /// A rule being installed names a layer (`in:`) whose name is no
+    /// layer: its scheme is none of `memory:`, `session:` and
+    /// `channel:`. Refused before anything is written.
+    #[error(
+        "Rule {rule} names {layer}, which is no layer: a layer is memory:, session: or channel:"
+    )]
+    UnknownLayer {
+        /// The rule's entity.
+        rule: Entity,
+        /// The layer it names.
+        layer: Entity,
     },
 
     /// An inductive rule fired with the layer one of its head fields is

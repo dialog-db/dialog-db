@@ -21,6 +21,8 @@ use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::Quarantine;
 use dialog_query::{DeductiveRule, InductiveRule};
 
+use crate::placement::is_layer;
+use crate::rules::layer_names::{Naming, each_layer_named};
 use crate::rules::source_attr;
 use crate::{CommitError, RuleCache, Staged};
 
@@ -241,18 +243,47 @@ fn source() -> &'static Relation {
     &SOURCE
 }
 
-/// Refuse `body` written under `rule` unless it is a rule there.
+/// Refuse `body` written under `rule` unless it is a rule there, and one
+/// naming no layer whose name is no layer (see [`unknown_layer`]).
 fn refuse_body(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
     let judged = match body {
-        Value::Bytes(bytes) => cache.judged(&rule, bytes).err(),
-        other => Some(RuleError::Undecodable {
+        Value::Bytes(bytes) => cache.judged(&rule, bytes),
+        other => Err(RuleError::Undecodable {
             reason: format!("the body is {other:?}, not bytes"),
         }),
     };
     match judged {
-        Some(reason) => Err(CommitError::InvalidRule { rule, reason }),
-        None => Ok(()),
+        Err(reason) => Err(CommitError::InvalidRule { rule, reason }),
+        Ok(hydrated) => match unknown_layer(&hydrated) {
+            Some(layer) => Err(CommitError::UnknownLayer { rule, layer }),
+            None => Ok(()),
+        },
     }
+}
+
+/// The first layer `rule` names whose name is no layer: its scheme is
+/// none of `memory:`, `session:` and `channel:`. A rule names a layer in
+/// each place [`each_layer_named`] visits: its head, a concept or
+/// attribute premise under `when` or `unless`, a premise binding a layer
+/// variable, an equality or a `coalesce` setting one. A layer a premise
+/// binds at run time is not seen here: such a layer reads nothing and
+/// takes no write.
+pub(crate) fn unknown_layer(rule: &Hydrated) -> Option<Entity> {
+    let (conclusion, analysis) = match rule {
+        Hydrated::Deductive(rule) => (rule.conclusion(), rule.analysis()),
+        Hydrated::Inductive(rule) => (rule.conclusion(), rule.analysis()),
+    };
+    let mut unknown = None;
+    each_layer_named(conclusion, analysis, &mut |place, value| {
+        if unknown.is_none()
+            && place.naming() == Naming::Layer
+            && let Value::Entity(layer) = value
+            && !is_layer(layer)
+        {
+            unknown = Some(layer.clone());
+        }
+    });
+    unknown
 }
 
 /// The deductive rule `bytes` hold, in the `hydrate_rule` span: one per

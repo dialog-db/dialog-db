@@ -2979,9 +2979,14 @@ async fn layered<S: PeerSpace>(
         .set_upstream(origin.branch("main").open().perform(&env).await?)
         .perform(&env)
         .await?;
+    // The schema's declaration has not been pulled yet: the stack opens
+    // declaring the layer.
     let follower = replica
         .stack()
-        .declare(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .declare(crate::LayerDeclaration::new(
+            notes.clone(),
+            crate::LayerType::Branch,
+        ))
         .perform(&env)
         .await?;
     follower
@@ -3098,6 +3103,8 @@ async fn it_writes_a_durable_layer_after_a_restart_from_its_own_blocks(
     env.reset();
     let repository = restarted.space(follower).open().perform(&env).await?;
     let replica = repository.branch("main").open().perform(&env).await?;
+    // The schema's declaration has not been pulled yet: the stack opens
+    // declaring the layer.
     let stack = replica
         .stack()
         .declare(crate::LayerDeclaration::new(

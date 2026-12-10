@@ -11,9 +11,9 @@
 //!
 //! The entity is the one this release gives [`alike`], and it holds the
 //! indexes `main` stored there with any of `main`'s body of [`alike`],
-//! `main`'s bodies of the rules reading `c` in `control:` and in
-//! `archive:` (which `main` stored under the same entity), and bytes that
-//! are no rule. The `archive:` reader reads `t` from `p/d`, so it writes
+//! `main`'s bodies of the rules reading `c` in `channel:` and in
+//! `session:` (which `main` stored under the same entity), and bytes that
+//! are no rule. The `session:` reader reads `t` from `p/d`, so it writes
 //! an index the other two do not, and the index facts a body left writes
 //! are told apart from every index the entity holds. Each body it holds is left alone, retracted by a
 //! statement, retracted by a firing, retracted by a firing that another
@@ -28,8 +28,8 @@
 //! no bytes that are no rule are (the upgrade leaves those, and a rule
 //! beside them does not fire), and a second upgrade finds nothing.
 //!
-//! A commit asserting the body of the rule reading in `control:` or
-//! `archive:` under the entity, which that body does not hash to, is
+//! A commit asserting the body of the rule reading in `channel:` or
+//! `session:` under the entity, which that body does not hash to, is
 //! refused and writes nothing, whatever else it does.
 
 use super::*;
@@ -85,7 +85,7 @@ enum Path {
 #[derive(Debug, Clone, Copy)]
 struct Shape {
     alike: Fate,
-    control: Fate,
+    channel: Fate,
     archive: Fate,
     junk: bool,
 }
@@ -94,12 +94,12 @@ impl Shape {
     fn every() -> Vec<Shape> {
         let mut shapes = Vec::new();
         for alike in FATES {
-            for control in FATES {
+            for channel in FATES {
                 for archive in FATES {
                     for junk in [false, true] {
                         shapes.push(Shape {
                             alike,
-                            control,
+                            channel,
                             archive,
                             junk,
                         });
@@ -114,11 +114,11 @@ impl Shape {
 /// Bytes stored as a body that read as no rule.
 const JUNK: [u8; 3] = [1, 2, 3];
 
-/// [`alike`] reading `c` in `archive:` and its blank `t` from `p/d`
+/// [`alike`] reading `c` in `session:` and its blank `t` from `p/d`
 /// rather than `p/c`: a rule writing an index the other two do not.
 fn archive_reader(inductive: bool) -> Result<Alike> {
     let head = if inductive { "assert!" } else { "deduce" };
-    let mut descriptor = alike(head, Some("archive:"));
+    let mut descriptor = alike(head, Some("session:"));
     descriptor["when"][0]["assert"]["with"]["t"]["the"] = "p/d".into();
     Ok(if inductive {
         let rule: InductiveRuleDescriptor = serde_json::from_value(descriptor)?;
@@ -130,15 +130,15 @@ fn archive_reader(inductive: bool) -> Result<Alike> {
 }
 
 /// `main`'s body of [`archive_reader`]: its body of the rule reading `c`
-/// in `control:`, the layer renamed (both eight characters) and the
+/// in `channel:`, the layer renamed (both eight characters) and the
 /// first `p/c`, `t`'s, read as `p/d`.
 fn before_in_archive(rule: &Alike) -> Vec<u8> {
     let hex = match rule {
-        Alike::Deductive(_) => ALIKE_CONTROL_DEDUCTIVE_BEFORE.to_string(),
-        Alike::Inductive(_) => ALIKE_CONTROL_DEDUCTIVE_BEFORE.replace(DEDUCE, ASSERT),
+        Alike::Deductive(_) => ALIKE_CHANNEL_DEDUCTIVE_BEFORE.to_string(),
+        Alike::Inductive(_) => ALIKE_CHANNEL_DEDUCTIVE_BEFORE.replace(DEDUCE, ASSERT),
     };
     unhex(
-        &hex.replace("636f6e74726f6c3a", "617263686976653a")
+        &hex.replace("6368616e6e656c3a", "73657373696f6e3a")
             .replacen("63702f63", "63702f64", 1),
     )
 }
@@ -218,7 +218,7 @@ impl Body {
 /// needs of them.
 struct Rules {
     alike: Body,
-    control: Body,
+    channel: Body,
     archive: Body,
     retracting: InductiveRule,
     asserting: InductiveRule,
@@ -232,36 +232,36 @@ impl Rules {
     ) -> Result<Self> {
         let repo = test_repo(session, peer).await;
         let rule = Alike::new(inductive)?;
-        let (before, in_control, in_archive) = (
+        let (before, in_channel, in_archive) = (
             rule.before(),
-            rule.before_in_control(),
+            rule.before_in_channel(),
             before_in_archive(&rule),
         );
         let alike = Body::new(&repo, session, rule, before).await?;
-        let control = Alike::reading(inductive, Some("control:"))?;
-        let control = Body::new(&repo, session, control, in_control).await?;
+        let channel = Alike::reading(inductive, Some("channel:"))?;
+        let channel = Body::new(&repo, session, channel, in_channel).await?;
         let archive = archive_reader(inductive)?;
         let archive = Body::new(&repo, session, archive, in_archive).await?;
         assert_eq!(
             archive.rule.identity_of(&archive.before)?,
             archive.rule.this(),
-            "the archive: body reads as the rule reading in archive:"
+            "the session: body reads as the rule reading in session:"
         );
         assert_eq!(
-            control.indexes, alike.indexes,
-            "the control: reader writes the indexes alike does"
+            channel.indexes, alike.indexes,
+            "the channel: reader writes the indexes alike does"
         );
         assert!(
             archive
                 .indexes
                 .iter()
                 .any(|fact| !alike.indexes.contains(fact)),
-            "the archive: reader writes an index alike does not: {:?}",
+            "the session: reader writes an index alike does not: {:?}",
             archive.indexes
         );
         Ok(Self {
             alike,
-            control,
+            channel,
             archive,
             retracting: retracting_bodies(false)?,
             asserting: asserting_bodies()?,
@@ -273,7 +273,7 @@ impl Rules {
 struct Expected {
     /// The `dialog.rule/*` facts under the entity once the commit lands.
     committed: Vec<(String, Value)>,
-    /// Whether a body of `alike`, `control:`'s reader and `archive:`'s
+    /// Whether a body of `alike`, `channel:`'s reader and `session:`'s
     /// reader is left.
     left: [bool; 3],
     /// Whether the entity holds bytes that are no rule.
@@ -288,7 +288,7 @@ struct Expected {
 fn landed_indexes(rules: &Rules, shape: Shape) -> Vec<(String, Value)> {
     let mut indexes = rules.alike.indexes.clone();
     for (fate, body) in [
-        (shape.control, &rules.control),
+        (shape.channel, &rules.channel),
         (shape.archive, &rules.archive),
     ] {
         if fate != Fate::Absent {
@@ -300,10 +300,10 @@ fn landed_indexes(rules: &Rules, shape: Shape) -> Vec<(String, Value)> {
 
 /// The promise, applied to `shape`.
 fn expect(rules: &Rules, shape: Shape) -> Expected {
-    // Asserting the body of the rule reading in `control:` or `archive:`
+    // Asserting the body of the rule reading in `channel:` or `session:`
     // under the entity, which it does not hash to, is refused: the commit
     // writes nothing, and the entity holds what it held.
-    let refused = [shape.control, shape.archive].contains(&Fate::Reinstated);
+    let refused = [shape.channel, shape.archive].contains(&Fate::Reinstated);
     let shape = if refused {
         let held = |fate: Fate| {
             if fate == Fate::Absent {
@@ -314,7 +314,7 @@ fn expect(rules: &Rules, shape: Shape) -> Expected {
         };
         Shape {
             alike: held(shape.alike),
-            control: held(shape.control),
+            channel: held(shape.channel),
             archive: held(shape.archive),
             junk: shape.junk,
         }
@@ -335,9 +335,9 @@ fn expect(rules: &Rules, shape: Shape) -> Expected {
     if shape.alike == Fate::Reinstated {
         bodies.push(body(&rules.alike.rule.encode()));
     }
-    let control_left = stays(shape.control);
-    if control_left {
-        bodies.push(body(&rules.control.before));
+    let channel_left = stays(shape.channel);
+    if channel_left {
+        bodies.push(body(&rules.channel.before));
     }
     let archive_left = stays(shape.archive);
     if archive_left {
@@ -346,7 +346,7 @@ fn expect(rules: &Rules, shape: Shape) -> Expected {
     if shape.junk {
         bodies.push(body(&JUNK));
     }
-    let retracted = [shape.alike, shape.control, shape.archive]
+    let retracted = [shape.alike, shape.channel, shape.archive]
         .iter()
         .any(|fate| fate.retracts());
     // The index facts that were there or that the commit asserts:
@@ -362,7 +362,7 @@ fn expect(rules: &Rules, shape: Shape) -> Expected {
         let mut written = Vec::new();
         for (left, body) in [
             (alike_left, &rules.alike),
-            (control_left, &rules.control),
+            (channel_left, &rules.channel),
             (archive_left, &rules.archive),
         ] {
             if left {
@@ -393,7 +393,7 @@ fn expect(rules: &Rules, shape: Shape) -> Expected {
     committed.sort_by_key(|fact| format!("{fact:?}"));
     Expected {
         committed,
-        left: [alike_left, control_left, archive_left],
+        left: [alike_left, channel_left, archive_left],
         junk: shape.junk,
         refused,
     }
@@ -425,7 +425,7 @@ fn named_facts(rules: &Rules, facts: &[(String, Value)]) -> Vec<String> {
             Value::Bytes(bytes) if *bytes == rules.alike.rule.encode() => {
                 format!("{the}=alike")
             }
-            Value::Bytes(bytes) if *bytes == rules.control.before => format!("{the}=control"),
+            Value::Bytes(bytes) if *bytes == rules.channel.before => format!("{the}=channel"),
             Value::Bytes(bytes) if *bytes == rules.archive.before => format!("{the}=archive"),
             Value::Bytes(bytes) if *bytes == JUNK => format!("{the}=junk"),
             _ => the.trim_start_matches("dialog.rule/").to_string(),
@@ -449,7 +449,7 @@ async fn run<S: PeerSpace>(
     let mut landing = landed_indexes(rules, shape);
     for (fate, bytes) in [
         (shape.alike, &rules.alike.before),
-        (shape.control, &rules.control.before),
+        (shape.channel, &rules.channel.before),
         (shape.archive, &rules.archive.before),
     ] {
         if fate != Fate::Absent {
@@ -474,7 +474,7 @@ async fn run<S: PeerSpace>(
     let mut statements: Vec<(bool, AttributeStatement)> = Vec::new();
     for (name, fate, bytes) in [
         ("alike", shape.alike, &rules.alike.before),
-        ("control", shape.control, &rules.control.before),
+        ("channel", shape.channel, &rules.channel.before),
         ("archive", shape.archive, &rules.archive.before),
     ] {
         let command: Entity = format!("cmd:{name}").parse()?;
@@ -632,7 +632,7 @@ async fn run<S: PeerSpace>(
 
     let branch = repo.branch("main").load().perform(session).await?;
     branch.upgrade_rules().perform(session).await?;
-    let [alike_left, control_left, archive_left] = expected.left;
+    let [alike_left, channel_left, archive_left] = expected.left;
     let bodies = |left: bool, body: &Body| {
         if left {
             body.installed.clone()
@@ -656,7 +656,7 @@ async fn run<S: PeerSpace>(
         }
         facts.sort_by_key(|fact| format!("{fact:?}"));
         facts
-    } else if control_left || archive_left {
+    } else if channel_left || archive_left {
         Vec::new()
     } else {
         expected.committed.clone()
@@ -670,7 +670,7 @@ async fn run<S: PeerSpace>(
         ));
     }
     for (left, body) in [
-        (control_left, &rules.control),
+        (channel_left, &rules.channel),
         (archive_left, &rules.archive),
     ] {
         let (there, _) = read(body.rule.this()).await?;
