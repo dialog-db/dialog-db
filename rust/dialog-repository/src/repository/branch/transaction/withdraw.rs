@@ -11,35 +11,43 @@
 //! [`Branch::upgrade_rules`](crate::Branch::upgrade_rules) reads and
 //! installs again, so a rule a user retracted would come back.
 //!
-//! At commit, a retraction of a body that reads as the rule belonging
-//! under its entity withdraws every body stored for that rule, unless the
-//! commit writes a body of the rule there again. Such a body is looked for
-//! under the rule's entity and under every entity indexed as concluding
-//! what the rule concludes (`dialog.rule/conclusion`, or
-//! `dialog.rule/induces` for an inductive rule), which is where an earlier
-//! release stored it with its indexes. A body that arrived without them
-//! (a sync cut short) is indexed nowhere and is not found: it stays, and
-//! `upgrade_rules` installs the retracted rule again from it. That is a
-//! known limit; finding such a body would mean reading every body stored
-//! on each commit that retracts a rule. Where a body is withdrawn, so is
-//! every index fact under its entity that no body left there writes. A
-//! body that reads as another rule is left, with the index facts it
-//! writes: an earlier release stored rules that differ only in a layer
-//! under one entity, and the upgrade moves such a body under its own
-//! identity. Under an entity that also holds a body this release does not
-//! read, no index fact is withdrawn but those the commit retracts itself.
+//! What a commit promises, once every write is in, its rules' firings
+//! too: at each entity where it, or a rule's firing in it, retracts a
+//! rule body, every body of a rule whose own body it retracts there is
+//! gone unless it writes one back, and the `dialog.rule/*` index facts
+//! left are those that were there or that it asserts which a readable
+//! body left there writes, with, only where a body this release cannot
+//! read is left too, those that were there or that it asserts which it
+//! does not retract. So a retraction never takes an index fact a body
+//! left needs, and never leaves one no body needs, but beside bytes it
+//! cannot read, where what they need is not known.
 //!
-//! A body a rule's firing retracts is withdrawn the same way, once the
-//! rules have run, under every entity whose rule the commit's own writes
-//! did not withdraw: one where they retracted only bytes that read as no
-//! rule belonging there, or installed the rule again, is read again with
-//! the firing's writes. Only writes to the primary are read: a rule a layer
-//! holds is retracted with its indexes there, and a body left beside it
-//! is inert, as nothing upgrades a layer.
+//! A retraction of a body that reads as the rule belonging under its
+//! entity withdraws every body stored for that rule, unless the commit
+//! writes a body of the rule there again. Such a body is looked for under
+//! the rule's entity and under every entity indexed as concluding what
+//! the rule concludes (`dialog.rule/conclusion`, or `dialog.rule/induces`
+//! for an inductive rule), which is where an earlier release stored it
+//! with its indexes. A body that arrived without them (a sync cut short)
+//! is indexed nowhere and is not found: it stays, and `upgrade_rules`
+//! installs the retracted rule again from it. That is a known limit;
+//! finding such a body would mean reading every body stored on each
+//! commit that retracts a rule. A body that reads as another rule is
+//! left, with the index facts it writes: an earlier release stored rules
+//! that differ only in a layer under one entity, and the upgrade moves
+//! such a body under its own identity.
+//!
+//! Bodies are withdrawn twice: before the rules run, so a rule the
+//! commit retracts does not fire in it, and once they have run, for a
+//! body a firing retracted. The index facts are settled once, after
+//! both, from what every write leaves under each entity: nothing a pass
+//! decides before a firing is undone by it. Only writes to the primary
+//! are read: a rule a layer holds is retracted with its indexes there,
+//! and a body left beside it is inert, as nothing upgrades a layer.
 //!
 //! A commit that retracts no rule body pays for two passes over its
-//! writes, one before the rules run and one after: the lookups run only
-//! for a rule a commit retracts.
+//! writes, one before the rules run and one after, and allocates nothing
+//! for them: the lookups run only for a rule body a commit retracts.
 
 use crate::CommitError;
 use crate::repository::branch::session::{Erased, select_from_source};
@@ -62,7 +70,8 @@ const RULE: &str = "dialog.rule/";
 /// Each entity `changes` retracts a rule body from, in the order first
 /// retracted. A commit retracting no body pays for one pass over its
 /// writes and allocates nothing, so a caller awaits
-/// [`withdraw_retracted_rules`] only when this is not empty.
+/// [`withdraw_retracted_rules`] or [`settle_retracted_rules`] only when
+/// this is not empty.
 pub(crate) fn retracted_rules(changes: &Changes) -> Vec<Entity> {
     let body: &Relation = &SOURCE;
     let mut entities: Vec<Entity> = Vec::new();
@@ -122,20 +131,17 @@ async fn stored(
 /// Withdraw, beside the rule `changes` retracts from each of `entities`
 /// (see [`retracted_rules`]), every other body stored for that rule in
 /// `source`, under its entity or under the entity an earlier release
-/// stored it under, and the index facts no body left there writes. Only
-/// the writes bound for the primary, where rules are stored, are read.
-///
-/// Answers the entities whose rule was withdrawn. An entity whose
-/// retracted bodies read as no rule belonging there, or whose rule the
-/// commit installs again, is not among them: a later write of the commit
-/// (a rule's firing) may still retract its rule.
+/// stored it under. An entity whose retracted bodies read as no rule
+/// belonging there, or whose rule the commit installs again, keeps its
+/// bodies. Only bodies: the index facts are settled once every write is
+/// in (see [`settle_retracted_rules`]). Only the writes bound for the
+/// primary, where rules are stored, are read.
 pub(crate) async fn withdraw_retracted_rules(
     source: &Source,
     entities: &[Entity],
     changes: &mut Changes,
     env: &Erased,
-) -> Result<Vec<Entity>, CommitError> {
-    let mut withdrawn = Vec::new();
+) -> Result<(), CommitError> {
     for entity in entities {
         let (retracted, asserted) = written_bodies(changes, entity);
         let belongs = |bytes: &[u8]| match Decoded::read(bytes) {
@@ -172,21 +178,72 @@ pub(crate) async fn withdraw_retracted_rules(
         for place in places {
             withdraw_at(source, env, changes, &place, entity).await?;
         }
-        withdrawn.push(entity.clone());
     }
-    Ok(withdrawn)
+    Ok(())
 }
 
 /// Withdraw every body stored under `place` that reads as the rule whose
-/// identity is `rule`, and, if `place` is the rule's entity or a body was
-/// withdrawn from it, every index fact under it that no body left there
-/// writes.
+/// identity is `rule` and that `changes` does not retract already.
 async fn withdraw_at(
     source: &Source,
     env: &Erased,
     changes: &mut Changes,
     place: &Entity,
     rule: &Entity,
+) -> Result<(), CommitError> {
+    let body: &Relation = &SOURCE;
+    let (retracted, _) = written_bodies(changes, place);
+    let held = stored(
+        source,
+        env,
+        Selector::new().the(body.clone()).of(place.clone()),
+    )
+    .await?;
+    let mut withdraw: Vec<Change> = Vec::new();
+    for (_, _, is) in held {
+        let Value::Bytes(bytes) = is else {
+            continue;
+        };
+        if retracted.contains(&bytes) {
+            continue;
+        }
+        if let Read::Rule(decoded) = Decoded::read(&bytes)
+            && decoded.identity() == *rule
+        {
+            withdraw.push(Change::Retract(Value::Bytes(bytes)));
+        }
+    }
+    changes.put_cell(body.clone(), place.clone(), withdraw);
+    Ok(())
+}
+
+/// Once the rules have run: withdraw every other body of each rule a
+/// firing retracted a body of, as [`withdraw_retracted_rules`] does for
+/// the commit's own, and then settle the index facts under every entity
+/// a body is retracted from, by the commit or by a firing, as the
+/// promise above says.
+pub(crate) async fn settle_retracted_rules(
+    source: &Source,
+    entities: &[Entity],
+    changes: &mut Changes,
+    env: &Erased,
+) -> Result<(), CommitError> {
+    withdraw_retracted_rules(source, entities, changes, env).await?;
+    for place in retracted_rules(changes) {
+        settle_at(source, env, changes, &place).await?;
+    }
+    Ok(())
+}
+
+/// Settle the index facts under `place` by the bodies left there once
+/// every write is in: those a readable body left writes are kept, the
+/// commit's retractions of them dropped, and, unless a body this release
+/// cannot read is left too, every other one is withdrawn.
+async fn settle_at(
+    source: &Source,
+    env: &Erased,
+    changes: &mut Changes,
+    place: &Entity,
 ) -> Result<(), CommitError> {
     let body: &Relation = &SOURCE;
     let (retracted, asserted) = written_bodies(changes, place);
@@ -196,38 +253,20 @@ async fn withdraw_at(
         Selector::new().the(body.clone()).of(place.clone()),
     )
     .await?;
-    let mut withdrawn = place == rule;
     // A body this release does not read: what it needs is not known.
     let mut opaque = false;
     let mut left: Vec<Decoded> = Vec::new();
-    let mut withdraw: Vec<Change> = Vec::new();
-    for (_, _, is) in held {
-        let Value::Bytes(bytes) = is else {
-            continue;
-        };
-        if retracted.contains(&bytes) {
-            continue;
-        }
+    let held = held.into_iter().filter_map(|(_, _, is)| match is {
+        Value::Bytes(bytes) if !retracted.contains(&bytes) => Some(bytes),
+        _ => None,
+    });
+    for bytes in held.chain(asserted) {
         match Decoded::read(&bytes) {
-            Read::Rule(decoded) if decoded.identity() == *rule => {
-                withdrawn = true;
-                withdraw.push(Change::Retract(Value::Bytes(bytes)));
-            }
             Read::Rule(decoded) => left.push(decoded),
             Read::Unmapped(_) | Read::Undecodable => opaque = true,
         }
     }
-    if !withdrawn {
-        return Ok(());
-    }
-    changes.put_cell(body.clone(), place.clone(), withdraw);
-    for bytes in &asserted {
-        if let Read::Rule(decoded) = Decoded::read(bytes) {
-            left.push(decoded);
-        }
-    }
-    // The index facts a body left under the entity writes, which the
-    // withdrawal keeps.
+    // The index facts a body left under the entity writes, which stay.
     let mut kept: HashSet<(Relation, Value)> = HashSet::new();
     for decoded in &left {
         let mut facts = Changes::new();

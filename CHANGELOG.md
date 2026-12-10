@@ -411,15 +411,17 @@ What this changes for you:
   under its entity, and under each entity indexed as concluding what it
   concludes, where an earlier release stored a rule whose identity has
   since moved (a body stored there without its indexes is not found;
-  see below). Where a body is withdrawn, so is every index fact under
-  its entity that no body left there writes, so retracting any one body
-  of a rule, by a statement or by a `retract!` rule's firing, leaves
-  nothing of it. A body there that reads as another rule (one the
-  release before stored under that entity, which `Branch::upgrade_rules`
-  moves) is left, with the index facts it writes, which rules that
-  conclude alike share. Under an entity that also holds a body this
-  release cannot read, only the index facts the commit retracts are
-  withdrawn. A rule a stack's layer holds is retracted there with its
+  see below). Wherever a commit, by a statement or by a `retract!`
+  rule's firing, retracts or withdraws a body, so goes every index fact
+  under that entity that no body left there writes, once every write
+  of the commit is in: retracting any one body of a rule leaves nothing
+  of it, and retracting the last body under an entity leaves no index
+  there. A body there that reads as another rule (one the release
+  before stored under that entity, which `Branch::upgrade_rules` moves)
+  is left, with the index facts it writes, which rules that conclude
+  alike share, whatever the commit retracts. Under an entity that also
+  holds a body this release cannot read, only the index facts the
+  commit retracts are withdrawn. A rule a stack's layer holds is retracted there with its
   indexes; another body of it in that layer is left, inert without an
   index, as nothing upgrades a layer.
 
