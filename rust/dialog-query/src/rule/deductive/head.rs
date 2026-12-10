@@ -250,8 +250,18 @@ impl DeductiveRule {
             )));
         }
         // The head derives into the relation, whatever domain the write
-        // lists over it.
+        // lists over it. A variable layer it writes into is a variable of
+        // the body, renamed as the body is: `hint in ?hint` writes into
+        // the layer its value names, and the value is now `is`.
         let relation = ConceptFieldDescriptor::required(write.attribute.clone().plain());
+        let relation = match write
+            .layer()
+            .and_then(Term::name)
+            .and_then(|layer| map.get(layer))
+        {
+            Some(renamed) => relation.in_layer(Term::var(renamed)),
+            None => relation,
+        };
         let conclusion = ConceptDescriptor::of_attribute(&relation);
         match compile_internal::<DeductiveRule>(conclusion, body) {
             Ok(rule) => Ok(Some(Head {

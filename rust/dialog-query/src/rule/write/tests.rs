@@ -47,6 +47,49 @@ fn toggle_body(item: &str) -> Vec<Json> {
     ]
 }
 
+/// A head writing into a variable layer is split into a head writing into
+/// that variable as its body binds it: the value's own operand `is` when
+/// the layer is the value itself (`hint in ?hint`), a variable of its own
+/// when the body binds it apart. Left unrenamed, the first names a
+/// variable its body no longer binds, and the split is refused.
+#[dialog_common::test]
+fn it_splits_a_head_in_a_variable_layer_into_the_layer_its_body_binds() -> anyhow::Result<()> {
+    for layer in ["w", "hint"] {
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+            "deduce": { "with": {
+                "hint": { "the": "log/hint", "as": "entity:", "in": variable(layer) }
+            } },
+            "when": [
+                read("cmd/hint", "entity:", "this", "hint"),
+                read("cmd/mark", "entity:", "this", "w")
+            ]
+        }))?;
+        let rule = rule.compile()?;
+        let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+        for (spelled, rule) in [("written", &rule), ("stored", &stored)] {
+            let heads = rule.heads()?;
+            assert_eq!(heads.len(), 1, "{layer} {spelled}");
+            let into: Vec<String> = heads[0]
+                .rule
+                .conclusion()
+                .with()
+                .iter()
+                .filter_map(|(_, field)| field.descriptor().layer().and_then(Term::name))
+                .map(String::from)
+                .collect();
+            assert_eq!(into.len(), 1, "{layer} {spelled}: the head keeps its layer");
+            match layer {
+                "hint" => assert_eq!(into[0], "is", "{spelled}: the value's layer"),
+                _ => assert!(
+                    into[0] != "is" && into[0] != "this",
+                    "{spelled}: a layer of its own, {into:?}"
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The writes are a set: given in another order, or under other
 /// variable names, they make one rule, of one identity and one body.
 #[dialog_common::test]
