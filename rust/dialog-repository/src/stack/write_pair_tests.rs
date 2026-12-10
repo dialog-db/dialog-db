@@ -9,6 +9,16 @@
 //! after the commit: the two reads are equal, and equal to the values
 //! [`EXPECTED`] lists for the pair. Run on the volatile and the
 //! filesystem providers.
+//!
+//! A retraction from a memory layer (`session:`, `session:a`) of an `x`
+//! that layer does not hold leaves a tombstone hiding `x` beneath the
+//! layer. So once the commit lands, a read of any other layer finds no
+//! `x`, `memory:notes` and the primary included, though their trees still
+//! hold it (`Stacked Tree memory::many session:a:retract => memory:=[p]
+//! ... memory:notes=[] *=[p]`, with the primary's tree storing `[p,x]`).
+//! That is `main`'s behaviour, kept as it is. Whether a tombstone in one
+//! session layer should hide another layer's claim is an open question
+//! for the maintainer, which this test pins and does not decide.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
