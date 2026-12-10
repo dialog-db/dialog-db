@@ -42,16 +42,19 @@ use crate::{Entity, Relation, tree::Corpus, tree::Stamp};
 #[allow(clippy::partial_pub_fields)]
 pub struct Datum {
     /// Reserved: the slot that held the per-fact cause, a hash reference to
-    /// a predecessor fact. No constructor sets it and nothing reads it. It
-    /// stays so that every stored entry keeps its archived and serde layout
-    /// (the slot is first, named `cause` on the wire). A filled slot, read
-    /// from an entry a writer of the per-fact cause stored, is kept by a
-    /// clone, by [`Datum::absorb_versions`] and [`Datum::retire_covered`],
+    /// a predecessor fact. No constructor sets it and nothing reads its
+    /// content; only whether it is filled is looked at, to size the entry.
+    /// It stays so that every stored entry keeps its archived and serde
+    /// layout (the slot is first, named `cause` on the wire). A filled slot,
+    /// read from an entry a writer of the per-fact cause stored, is kept by
+    /// a clone, by [`Datum::absorb_versions`] and [`Datum::retire_covered`],
     /// and by a write beside its entry. A merge of two entries at one key
     /// keeps the winner's slot. A write that builds the entry anew (an
     /// assertion of its claim, except a cardinality-one assertion of the
-    /// value a read already returns, which writes nothing) empties it. It
-    /// goes with the next change to the tree format.
+    /// value a read already returns, which writes nothing) empties it. A
+    /// retraction of its claim, or a cardinality-one write that replaces
+    /// it, deletes the entry, slot included. It goes with the next change
+    /// to the tree format.
     #[serde(rename = "cause")]
     reserved: Option<Reserved>,
     /// An opaque record carried ONLY by the blob index

@@ -24,12 +24,12 @@ repository writer set it (a `Branch` transaction, a pull, a rule's
 conclusion), and every read took an absent one as 32 zero bytes. A caller
 of `dialog_corpus` could set it through the public `Fact::cause`, as a
 CSV import of a filled `cause` column did, for example in
-`dialog-diagnose`'s explore. It is now gone from the Rust API, and an
-entry stored with one is no longer read. A cardinality-one election
-between rows that stand equal (both unversioned, or written by one
-revision) now falls straight to the hash of the value. Before, it compared
-the causes first; for claims no repository writer stored they always
-tied. The cause of a history claim or revision
+`dialog-diagnose`'s explore. It is now gone from the Rust API, and
+nothing reads the content of the slot an entry stored it in. A
+cardinality-one election between rows that stand equal (both
+unversioned, or written by one revision) now falls straight to the hash
+of the value. Before, it compared the causes first; for claims no
+repository writer stored they always tied. The cause of a history claim or revision
 (`dialog_corpus::history::Cause`) is a different thing and is unchanged;
 it is now the only type named `Cause`.
 
@@ -97,8 +97,11 @@ take it for the causal history that `dialog_corpus::history` keeps.
   it. A merge of two entries at one key keeps the winner's slot, and a
   write that builds the entry anew (an assertion of its claim, except a
   cardinality-one assertion of the value a read already returns) empties
-  it, as before for a fact written without a cause. The value is no
-  longer read: it orders no election and binds no query `cause` term.
+  it, as before for a fact written without a cause. A retraction of its
+  claim, or a cardinality-one write that replaces it, deletes the entry,
+  slot included. Nothing reads the slot's content: it orders no election
+  and binds no query `cause` term. Only whether it is filled is looked
+  at, to size the entry (`payload_weight`) and in `inspect`.
 - There is nothing for an embedder to run.
 
 ### The layer a rule reads or writes is part of its identity
@@ -3503,9 +3506,10 @@ and names the rule.
   and the other way round. No repository writer stored a cause; an entry
   a `dialog_corpus` caller stored with one keeps it through a clone, a
   version fold, a retirement and a write beside it, keeps the winner's
-  through a merge, and loses it when a write builds the entry anew, as
-  before. The value is no longer read: it orders no election and binds no
-  query `cause` term. Nothing for an embedder to run.
+  through a merge, and loses it when a write builds the entry anew or a
+  retraction deletes the entry, as before. Nothing reads its content: it
+  orders no election and binds no query `cause` term. Nothing for an
+  embedder to run.
 - A rule body in format 4 or 5 read strictly: one holding a key this
   release does not know is `Undecodable`. 0.5.0 wrote format 3, which
   reads as it did, and `Branch::upgrade_rules` migrates it. Unreleased

@@ -6,8 +6,9 @@
 //! value a read already returns, leaves the entry as it was read. Any other
 //! assertion of its claim builds the entry anew and empties the slot. A
 //! merge of two entries at one key keeps the winner's slot and drops the
-//! loser's. All of this is what a write of a fact with no cause did while
-//! the slot was the per-fact cause.
+//! loser's. A retraction deletes the entry, slot included. All of this is
+//! what a write of a fact with no cause did while the slot was the
+//! per-fact cause.
 
 #![allow(unexpected_cfgs)]
 // The dialog_common::test macro requires async test fns; one here awaits
@@ -232,4 +233,25 @@ async fn a_neighbouring_write_keeps_the_slot() -> anyhow::Result<()> {
     .await?;
 
     assert_entries(&tree, &store, &fact, &bytes([7; 32]), &stored).await
+}
+
+/// A retraction of a claim whose entries hold a filled slot deletes the
+/// entries, slot included.
+#[dialog_common::test]
+async fn a_retraction_deletes_the_entry_and_its_slot() -> anyhow::Result<()> {
+    let fact = size(1, "large")?;
+    let (mut tree, store) = holding(&fact, &filled([7; 32], Some(version(1, 1)))?).await?;
+
+    write(
+        &mut tree,
+        &store,
+        version(2, 1),
+        vec![Instruction::Retract(fact.clone())],
+    )
+    .await?;
+
+    for key in keys(&fact) {
+        assert_eq!(tree.get(&key, &store).await?, None);
+    }
+    Ok(())
 }
