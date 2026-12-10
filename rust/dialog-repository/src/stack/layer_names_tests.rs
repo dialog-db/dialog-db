@@ -1322,9 +1322,10 @@ async fn refused_commit_scenario<S: PeerSpace>(
 /// with the layer it names. So is one naming both `control:` and
 /// `mail:box`, its `control:` not renamed. The rest of the upgrade goes
 /// on: a rule
-/// beside it naming that release's loopback, `control:`, is renamed, and
-/// a rule beside them in the same earlier format is rewritten, and both
-/// are committed. A second run reports `mail:box` again and commits
+/// beside it naming that release's loopback, `control:`, is renamed and
+/// moves to the identity of the rule naming `channel:`, a rule beside
+/// them in the same earlier format is rewritten, and both are
+/// committed. A second run reports `mail:box` again and commits
 /// nothing.
 async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let repo = test_repo(operator, peer).await;
@@ -1344,6 +1345,12 @@ async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     let target = serde_json::json!({ "the": "cmd.ping/target", "as": "Entity" });
     let control = ping(
         serde_json::json!({ "the": "log/seen", "as": "Entity", "in": "control:" }),
+        target.clone(),
+    )?;
+    // The same rule naming `channel:`, which the upgrade renames it to:
+    // the layer is part of a rule's identity, so it is another rule.
+    let channel = ping(
+        serde_json::json!({ "the": "log/seen", "as": "Entity", "in": "channel:" }),
         target.clone(),
     )?;
     let mail = ping(
@@ -1395,12 +1402,12 @@ async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
     // it is, its `control:` not renamed.
     assert_eq!(reported, expected, "{upgraded:?}");
     assert_eq!(upgraded.renamed, vec![control.this()], "{upgraded:?}");
-    let mut rewritten = upgraded.rewritten.clone();
-    rewritten.sort();
-    let mut expected = vec![control.this(), plain.this()];
-    expected.sort();
-    assert_eq!(rewritten, expected, "{upgraded:?}");
-    assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
+    assert_eq!(upgraded.rewritten, vec![plain.this()], "{upgraded:?}");
+    assert_eq!(
+        upgraded.reinstalled,
+        vec![(control.this(), channel.this())],
+        "renamed, the rule moves to its identity: {upgraded:?}"
+    );
     assert!(upgraded.revision.is_some(), "the rest is committed");
     for (rule, body) in bodies.iter().skip(1) {
         if *rule == plain.this() {
@@ -1574,9 +1581,10 @@ fn in_format_3(bytes: Vec<u8>) -> Result<Vec<u8>> {
 /// variable to, deductive and inductive, stored in format 3 or in the
 /// current format, are renamed `channel:` by
 /// [`Branch::upgrade_rules`](crate::Branch::upgrade_rules): the old body
-/// is retracted and the renamed rule is all its entity holds. A replica
-/// that already held the rule naming `channel:` beside the old body ends
-/// with that body alone. The renamed rules read and write the loopback:
+/// is retracted, and the renamed rule, another rule since the layers a
+/// rule names are part of its identity, is all its own entity holds. A
+/// replica that already held the rule naming `channel:` ends with that
+/// body alone under its entity and nothing under the old one. The renamed rules read and write the loopback:
 /// a ping invoked through a stack fires each, and a transaction's query
 /// derives from it. A second run commits nothing.
 async fn control_rename_scenario<S: PeerSpace>(
@@ -1647,29 +1655,26 @@ async fn control_rename_scenario<S: PeerSpace>(
         let mut renamed = upgraded.renamed.clone();
         renamed.sort();
         assert_eq!(renamed, identities, "format 3 {format_3}: {upgraded:?}");
-        // A layer a premise's term names, the one a concept premise binds
-        // a variable to (`heard`), an attribute premise's `in` (`read`,
-        // `unheard`), an equality's side (`equal`) or a `coalesce`'s
-        // (`coalesced`), is a term of the rule, which its identity
-        // covers: renamed, each is another rule, re-installed under its
-        // identity. The others name the layer in a descriptor, which the
-        // identity does not cover yet (#974).
-        let moved: Vec<(Entity, Entity)> = [2, 5, 6, 7, 8]
-            .into_iter()
-            .map(|at| (control[at].this(), channel[at].this()))
+        // The layers a rule names are part of its identity, wherever it
+        // names them: renamed, each is another rule, re-installed under
+        // its identity, `seen` too, whose identity already holds the body
+        // its author wrote again.
+        let mut moved: Vec<(Entity, Entity)> = control
+            .iter()
+            .zip(&channel)
+            .map(|(old, new)| (old.this(), new.this()))
             .collect();
         for (old, new) in &moved {
             assert_ne!(old, new, "format 3 {format_3}: a new identity");
         }
+        moved.sort();
         let mut reinstalled = upgraded.reinstalled.clone();
         reinstalled.sort();
-        let mut expected = moved.clone();
-        expected.sort();
-        assert_eq!(reinstalled, expected, "format 3 {format_3}: {upgraded:?}");
-        let mut rewritten = upgraded.rewritten.clone();
-        rewritten.sort();
-        identities.retain(|identity| moved.iter().all(|(old, _)| old != identity));
-        assert_eq!(rewritten, identities, "format 3 {format_3}: {upgraded:?}");
+        assert_eq!(reinstalled, moved, "format 3 {format_3}: {upgraded:?}");
+        assert!(
+            upgraded.rewritten.is_empty(),
+            "format 3 {format_3}: {upgraded:?}"
+        );
         assert!(upgraded.unknown_layers.is_empty(), "{upgraded:?}");
         assert!(
             upgraded.revision.is_some(),
@@ -1864,20 +1869,35 @@ async fn ordered_layer_scenario<S: PeerSpace>(
     assert_eq!(reported, expected, "{upgraded:?}");
     assert_eq!(upgraded.renamed, vec![headed.this()], "{upgraded:?}");
     assert!(upgraded.unknown_layers.is_empty(), "{upgraded:?}");
-    // The head is renamed, the bound left as it is.
+    // The head is renamed, the bound left as it is, and the renamed rule
+    // is another rule, under its own identity.
     let renamed = bounded(Some("channel:"), "control:mail")?;
-    for (rule, body) in [(&alone, alone.encode()), (&headed, renamed.encode())] {
-        let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", &rule.this())
+    for (rule, body) in [
+        (alone.this(), Some(alone.encode())),
+        (headed.this(), None),
+        (renamed.this(), Some(renamed.encode())),
+    ] {
+        let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", &rule)
             .await?
             .into_iter()
             .map(|fact| fact.is)
             .collect();
-        assert_eq!(held, vec![Value::Bytes(body)], "{}", rule.this());
+        assert_eq!(
+            held,
+            body.into_iter().map(Value::Bytes).collect::<Vec<_>>(),
+            "{rule}"
+        );
     }
 
+    // Reported again, the renamed rule under its own identity.
     let again = branch.upgrade_rules().perform(operator).await?;
     let mut reported = again.ordered_layers.clone();
     reported.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let mut expected = vec![
+        (alone.this(), vec![Value::Entity("control:".parse()?)]),
+        (renamed.this(), vec![Value::Entity("control:mail".parse()?)]),
+    ];
+    expected.sort_by(|(a, _), (b, _)| a.cmp(b));
     assert_eq!(reported, expected, "still reported: {again:?}");
     assert_eq!(again.revision, None, "and nothing committed: {again:?}");
     Ok(())
@@ -2013,145 +2033,114 @@ async fn pinged_into_tab<S: PeerSpace>(
 }
 
 /// The `control:` body an earlier release's replica stored and synced
-/// here, under the entity the rule's identity names.
+/// here, under the entity that release gave it: the one of the rule
+/// writing into no layer, since that release left the layer out of a
+/// rule's identity (#974).
 async fn synced_control_rule<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
-) -> Result<InductiveRule> {
+) -> Result<(InductiveRule, Entity)> {
     let control = ping(Some("control:"))?;
+    let earlier = ping(None)?.this();
     let mut stored = Changes::new();
     associate(
         &mut stored,
         source_attr(),
-        &control.this(),
+        &earlier,
         Value::Bytes(control.encode()),
     );
     arrive(branch, operator, stored).await?;
     branch.refresh(operator).await?;
-    Ok(control)
+    Ok((control, earlier))
 }
 
-/// Today a rule's identity does not include the layers it names, so the
-/// rule an author writes again into `session:tab`, in place of one an
-/// earlier release synced naming `control:`, is stored under the same
-/// entity as the old body, and beside it does not fire. A reader takes
-/// one body per rule entity, the first `dialog.rule/source` of it in
-/// the tree's order, which is the old body (its layer's name sorts
-/// first), and its head names a layer of no scheme, so it writes
-/// nothing. [`Branch::upgrade_rules`](crate::Branch::upgrade_rules)
-/// renames the old body to name `channel:`, which is not the layer the
-/// author wrote again, so both bodies stay under the one entity.
-///
-/// #974 makes the layer part of a rule's identity: the rule written
-/// again then has an entity of its own, and fires beside the old body.
-/// Revisit this test when #1012 is brought up after #974 lands.
-async fn shadowed_rewrite_scenario<S: PeerSpace>(
+/// The layers a rule names are part of its identity, so the rule an
+/// author writes again into `session:tab`, in place of one an earlier
+/// release synced naming `control:`, is another rule, under an entity
+/// of its own, and fires beside the old body, which is inert where it
+/// stands. [`Branch::upgrade_rules`](crate::Branch::upgrade_rules)
+/// renames the old body to name `channel:` and moves it to that rule's
+/// identity, leaving nothing under the entity it stood under; the rule
+/// written again is left as it is and still fires. Retracting the
+/// renamed rule leaves the one written again alone.
+async fn rewritten_beside_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
-    let control = synced_control_rule(&branch, operator).await?;
+    let (control, earlier) = synced_control_rule(&branch, operator).await?;
     let rewritten = ping(Some("session:tab"))?;
-    assert_eq!(
-        rewritten.this(),
-        control.this(),
-        "one identity, whatever layer the head names"
-    );
+    let channel = ping(Some("channel:"))?;
+    for other in [&earlier, &control.this(), &channel.this()] {
+        assert_ne!(rewritten.this(), *other, "a rule of its own");
+    }
     branch
         .transaction()
-        .assert(rewritten)
+        .assert(rewritten.clone())
         .commit()
         .publish()
         .perform(operator)
         .await?;
     branch.refresh(operator).await?;
-    let bodies = committed(&branch, operator, "dialog.rule/source", &control.this()).await?;
-    assert_eq!(bodies.len(), 2, "both bodies stand under the one entity");
     let stack = branch.stack().perform(operator).await?;
-    assert!(
-        pinged_into_tab(&stack, operator, "cmd:1").await?.is_empty(),
-        "the rewritten rule does not fire beside the old body"
+    assert_eq!(
+        pinged_into_tab(&stack, operator, "cmd:1").await?,
+        vec![Value::Entity("doc:t".parse()?)],
+        "the rule written again fires beside the old body"
     );
 
-    // The upgrade renames the old body `channel:`, which is not the body
-    // written again: both stay, under the one entity, for the author to
-    // retract the one not wanted.
     let upgraded = branch.upgrade_rules().perform(operator).await?;
     branch.refresh(operator).await?;
-    assert_eq!(upgraded.renamed, vec![control.this()], "{upgraded:?}");
-    let mut held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", &control.this())
-        .await?
-        .into_iter()
-        .map(|fact| fact.is)
-        .collect();
-    held.sort_by_key(|value| format!("{value:?}"));
-    let mut expected = vec![
-        Value::Bytes(ping(Some("channel:"))?.encode()),
-        Value::Bytes(ping(Some("session:tab"))?.encode()),
-    ];
-    expected.sort_by_key(|value| format!("{value:?}"));
+    assert_eq!(upgraded.renamed, vec![earlier.clone()], "{upgraded:?}");
     assert_eq!(
-        held, expected,
-        "the renamed body beside the one written again"
+        upgraded.reinstalled,
+        vec![(earlier.clone(), channel.this())],
+        "{upgraded:?}"
     );
-    Ok(())
-}
-
-/// An author replacing a rule an earlier release synced naming
-/// `control:` retracts it and asserts the rule naming a layer by its
-/// scheme: in one commit, or in two, the old body goes, and the new rule
-/// fires.
-async fn retract_then_rewrite_scenario<S: PeerSpace>(
-    operator: &Peer<S, Session>,
-    peer: &Peer<S>,
-) -> Result<()> {
-    for together in [true, false] {
-        let repo = test_repo(operator, peer).await;
-        let branch = repo.branch("main").open().perform(operator).await?;
-        let control = synced_control_rule(&branch, operator).await?;
-        let rewritten = ping(Some("session:tab"))?;
-        if together {
-            branch
-                .transaction()
-                .retract(control.clone())
-                .assert(rewritten)
-                .commit()
-                .publish()
-                .perform(operator)
-                .await?;
-        } else {
-            branch
-                .transaction()
-                .retract(control.clone())
-                .commit()
-                .publish()
-                .perform(operator)
-                .await?;
-            branch.refresh(operator).await?;
-            branch
-                .transaction()
-                .assert(rewritten)
-                .commit()
-                .publish()
-                .perform(operator)
-                .await?;
-        }
-        branch.refresh(operator).await?;
+    for (entity, body) in [
+        (&earlier, None),
+        (&channel.this(), Some(channel.encode())),
+        (&rewritten.this(), Some(rewritten.encode())),
+    ] {
+        let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", entity)
+            .await?
+            .into_iter()
+            .map(|fact| fact.is)
+            .collect();
         assert_eq!(
-            committed(&branch, operator, "dialog.rule/source", &control.this())
-                .await?
-                .len(),
-            1,
-            "together {together}: the new body alone"
-        );
-        let stack = branch.stack().perform(operator).await?;
-        assert_eq!(
-            pinged_into_tab(&stack, operator, "cmd:1").await?,
-            vec![Value::Entity("doc:t".parse()?)],
-            "together {together}: the rule written again fires"
+            held,
+            body.into_iter().map(Value::Bytes).collect::<Vec<_>>(),
+            "{entity}"
         );
     }
+    let stack = branch.stack().perform(operator).await?;
+    assert_eq!(
+        pinged_into_tab(&stack, operator, "cmd:2").await?,
+        vec![Value::Entity("doc:t".parse()?)],
+        "the rule written again still fires"
+    );
+
+    branch
+        .transaction()
+        .retract(channel.clone())
+        .commit()
+        .publish()
+        .perform(operator)
+        .await?;
+    branch.refresh(operator).await?;
+    assert!(
+        committed(&branch, operator, "dialog.rule/source", &channel.this())
+            .await?
+            .is_empty(),
+        "the renamed rule is retracted"
+    );
+    let stack = branch.stack().perform(operator).await?;
+    assert_eq!(
+        pinged_into_tab(&stack, operator, "cmd:3").await?,
+        vec![Value::Entity("doc:t".parse()?)],
+        "the rule written again fires alone"
+    );
     Ok(())
 }
 
@@ -2274,17 +2263,10 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_shadows_a_rule_written_again_beside_its_control_body() -> Result<()> {
+            async fn it_fires_a_rule_written_again_beside_its_control_body() -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
-                shadowed_rewrite_scenario(&session, &peer).await
-            }
-
-            #[dialog_common::test]
-            async fn it_fires_a_rule_written_again_once_its_control_body_is_retracted() -> Result<()> {
-                let $root = $make;
-                let (session, peer) = $session;
-                retract_then_rewrite_scenario(&session, &peer).await
+                rewritten_beside_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

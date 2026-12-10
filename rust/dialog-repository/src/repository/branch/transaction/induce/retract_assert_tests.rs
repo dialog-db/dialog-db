@@ -26,7 +26,7 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Selector, Update, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::InductiveRule;
+use dialog_query::{InductiveRule, InductiveRuleDescriptor, TypeError};
 use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
 
@@ -1046,6 +1046,505 @@ async fn rename_in_a_layer_cases<S: PeerSpace>(
     Ok(())
 }
 
+/// A rule titling the task a command names in the layer the command
+/// names (`in: ?at`), `at` bound by the command's `at` field.
+fn title_where_told(domain: &str) -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "title": {
+            "the": "task/title", "as": "text:", "in": var("at")
+        } } },
+        "when": [command_premise(
+            domain,
+            &[("task", "entity:"), ("title", "text:"), ("at", "entity:")],
+            json!({ "task": var("this"), "title": var("title"), "at": var("at") }),
+        )]
+    }))?)
+}
+
+/// A head writing into a variable layer writes into the layer its body
+/// binds the variable to: a command naming the state layer titles the
+/// task there, and the primary holds no title.
+async fn title_in_a_layer_the_command_names<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let domain = "cmd.where";
+    branch
+        .transaction()
+        .assert(title_where_told(domain)?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+
+    let stack = branch.stack().perform(session).await?;
+    stack
+        .invoke(command(
+            domain,
+            &[
+                ("task", Value::Entity(task())),
+                ("title", text("Buy milk")),
+                ("at", Value::Entity(state())),
+            ],
+        ))
+        .perform(session)
+        .await?;
+
+    let memory = stack
+        .layer(&state())
+        .and_then(|layer| layer.ephemeral().cloned())
+        .ok_or_else(|| anyhow::anyhow!("the state layer"))?;
+    let held: Vec<Value> = memory
+        .scan(&Selector::new().the(relation("task/title")).of(task()))
+        .into_iter()
+        .map(|fact| fact.is)
+        .collect();
+    assert_eq!(held, vec![text("Buy milk")], "titled in the state layer");
+    assert_eq!(
+        values(&branch, session, "task/title", &task()).await?,
+        Vec::<Value>::new(),
+        "no title in the primary"
+    );
+    Ok(())
+}
+
+/// What the state layer of `stack` holds of `the` of the task: nothing
+/// before a write makes the layer.
+fn in_state(stack: &crate::Stack, the: &str) -> Result<Vec<Value>> {
+    let Some(memory) = stack
+        .layer(&state())
+        .and_then(|layer| layer.ephemeral().cloned())
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(memory
+        .scan(&Selector::new().the(relation(the)).of(task()))
+        .into_iter()
+        .map(|fact| fact.is)
+        .collect())
+}
+
+/// A rule titling the task a command names in the layer the task's
+/// `task/place` names (`in: ?w`): the layer variable is bound by a premise
+/// of its own, not by the command.
+fn title_where_placed(domain: &str) -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "title": {
+            "the": "task/title", "as": "text:", "in": var("w")
+        } } },
+        "when": [
+            command_premise(
+                domain,
+                &[("task", "entity:"), ("title", "text:")],
+                json!({ "task": var("this"), "title": var("title") }),
+            ),
+            {
+                "assert": { "with": { "place": { "the": "task/place", "as": "entity:" } } },
+                "where": { "this": var("this"), "place": var("w") }
+            }
+        ]
+    }))?)
+}
+
+/// A rule marking the task a command names with the layer the command
+/// names, written into that layer: the head field is its own layer
+/// (`at in: ?at`).
+fn mark_in_itself(domain: &str) -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "at": {
+            "the": "task/at", "as": "entity:", "in": var("at")
+        } } },
+        "when": [command_premise(
+            domain,
+            &[("task", "entity:"), ("at", "entity:")],
+            json!({ "task": var("this"), "at": var("at") }),
+        )]
+    }))?)
+}
+
+/// A head writing into a variable layer a premise other than the
+/// command binds writes into the layer the premise names, and not into
+/// the primary, where the release before this one wrote it. A head
+/// whose value names its own layer writes there. Once the rules are
+/// retracted, a command writes nothing.
+async fn heads_in_layers_premises_bind<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let (placed, marked) = ("cmd.placed", "cmd.marked");
+    let rules = [title_where_placed(placed)?, mark_in_itself(marked)?];
+    let mut place = Changes::new();
+    write(
+        &mut place,
+        "task/place",
+        &task(),
+        Value::Entity(state()),
+        Cardinality::One,
+    );
+    let mut transaction = branch.transaction().assert(place);
+    for rule in &rules {
+        transaction = transaction.assert(rule.clone());
+    }
+    transaction.commit().publish().perform(session).await?;
+    branch.refresh(session).await?;
+
+    let stack = branch.stack().perform(session).await?;
+    stack
+        .invoke(command(
+            placed,
+            &[("task", Value::Entity(task())), ("title", text("Buy milk"))],
+        ))
+        .perform(session)
+        .await?;
+    stack
+        .invoke(command(
+            marked,
+            &[
+                ("task", Value::Entity(task())),
+                ("at", Value::Entity(state())),
+            ],
+        ))
+        .perform(session)
+        .await?;
+    assert_eq!(
+        in_state(&stack, "task/title")?,
+        vec![text("Buy milk")],
+        "titled in the layer the task's place names"
+    );
+    assert_eq!(
+        in_state(&stack, "task/at")?,
+        vec![Value::Entity(state())],
+        "marked in the layer the mark names"
+    );
+    for the in ["task/title", "task/at"] {
+        assert_eq!(
+            values(&branch, session, the, &task()).await?,
+            Vec::<Value>::new(),
+            "no {the} in the primary"
+        );
+    }
+
+    let mut transaction = branch.transaction();
+    for rule in &rules {
+        transaction = transaction.retract(rule.clone());
+    }
+    transaction.commit().publish().perform(session).await?;
+    branch.refresh(session).await?;
+    let stack = branch.stack().perform(session).await?;
+    stack
+        .invoke(command(
+            placed,
+            &[
+                ("task", Value::Entity(task())),
+                ("title", text("Buy oat milk")),
+            ],
+        ))
+        .perform(session)
+        .await?;
+    assert_eq!(
+        in_state(&stack, "task/title")?,
+        Vec::<Value>::new(),
+        "a retracted rule titles nothing"
+    );
+    Ok(())
+}
+
+/// A head writing into a layer its body binds nowhere is refused as it
+/// compiles, so there is no rule to install: a command naming the state
+/// layer titles the task neither there nor in the primary.
+async fn title_in_a_layer_nothing_names<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let domain = "cmd.nowhere";
+    let descriptor: InductiveRuleDescriptor = serde_json::from_value(json!({
+        "assert!": { "with": { "title": {
+            "the": "task/title", "as": "text:", "in": var("nowhere")
+        } } },
+        "when": [command_premise(
+            domain,
+            &[("task", "entity:"), ("title", "text:"), ("at", "entity:")],
+            json!({ "task": var("this"), "title": var("title"), "at": var("at") }),
+        )]
+    }))?;
+    let compiled = descriptor.compile();
+    assert!(
+        matches!(
+            &compiled,
+            Err(TypeError::RequiredBindings { required }) if required.contains("nowhere")
+        ),
+        "{:?}",
+        compiled.map(|rule| rule.this())
+    );
+
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    let stack = branch.stack().perform(session).await?;
+    stack
+        .invoke(command(
+            domain,
+            &[
+                ("task", Value::Entity(task())),
+                ("title", text("Buy milk")),
+                ("at", Value::Entity(state())),
+            ],
+        ))
+        .perform(session)
+        .await?;
+    assert_eq!(
+        in_state(&stack, "task/title")?,
+        Vec::<Value>::new(),
+        "no title in the state layer"
+    );
+    assert_eq!(
+        values(&branch, session, "task/title", &task()).await?,
+        Vec::<Value>::new(),
+        "no title in the primary"
+    );
+    Ok(())
+}
+
+/// A rule titling the task in the layer `at` the command names, `at`
+/// read as `kind` (`text:`, say), or as any value with none.
+fn title_where_typed(domain: &str, kind: Option<&str>) -> Json {
+    let mut at = json!({ "the": format!("{domain}/at") });
+    if let Some(kind) = kind {
+        at["as"] = kind.into();
+    }
+    json!({
+        "assert!": { "with": { "title": {
+            "the": "task/title", "as": "text:", "in": var("at")
+        } } },
+        "when": [{
+            "assert": { "with": {
+                "task": { "the": format!("{domain}/task"), "as": "entity:" },
+                "title": { "the": format!("{domain}/title"), "as": "text:" },
+                "at": at
+            } },
+            "where": { "this": var("this"), "title": var("title"), "at": var("at") }
+        }]
+    })
+}
+
+/// A layer is an entity. A head written in a variable its body binds
+/// only to text, or in a blank, is refused as it compiles. A head
+/// written in a variable the body may bind to anything compiles, and a
+/// command binding it to text naming the state layer, or to a number,
+/// is refused as it is dispatched, with nothing written: the state
+/// layer and the primary hold no title.
+async fn title_in_a_layer_no_entity_names<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let domain = "cmd.text";
+    let descriptor: InductiveRuleDescriptor =
+        serde_json::from_value(title_where_typed(domain, Some("text:")))?;
+    let compiled = descriptor.compile();
+    assert!(
+        matches!(
+            &compiled,
+            Err(TypeError::HeadLayer { field, layer, .. }) if field == "title" && layer == "?at"
+        ),
+        "{:?}",
+        compiled.map(|rule| rule.this())
+    );
+    let mut blank = title_where_typed(domain, Some("entity:"));
+    blank["assert!"]["with"]["title"]["in"] = json!({ "?": {} });
+    let descriptor: InductiveRuleDescriptor = serde_json::from_value(blank)?;
+    let compiled = descriptor.compile();
+    assert!(
+        matches!(
+            &compiled,
+            Err(TypeError::HeadLayer { field, layer, .. }) if field == "title" && layer == "_"
+        ),
+        "{:?}",
+        compiled.map(|rule| rule.this())
+    );
+
+    let domain = "cmd.any";
+    let rule: InductiveRule =
+        serde_json::from_value::<InductiveRuleDescriptor>(title_where_typed(domain, None))?
+            .compile()?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    let stack = branch.stack().perform(session).await?;
+    for at in [text("session:state"), Value::UnsignedInt(7)] {
+        let refused = stack
+            .invoke(command(
+                domain,
+                &[
+                    ("task", Value::Entity(task())),
+                    ("title", text("Buy milk")),
+                    ("at", at.clone()),
+                ],
+            ))
+            .perform(session)
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(crate::CommitError::HeadLayerNotEntity { attribute, .. })
+                    if attribute == "task/title"
+            ),
+            "{at:?}: {:?}",
+            refused.map(|_| ())
+        );
+        assert_eq!(
+            in_state(&stack, "task/title")?,
+            Vec::<Value>::new(),
+            "{at:?}: no title in the state layer"
+        );
+        assert_eq!(
+            values(&branch, session, "task/title", &task()).await?,
+            Vec::<Value>::new(),
+            "{at:?}: no title in the primary"
+        );
+    }
+    Ok(())
+}
+
+/// A rule firing whose head layer is bound to a layer the stack holds
+/// none of (`memory:nowhere`, a durable layer the branch never made) is
+/// refused with `UnboundLayer`, with nothing written, as
+/// a command and as a plain commit whose facts fire the rule; the
+/// release before wrote such a head into the primary. Bound to
+/// `memory:`, the primary's own name, the head writes the primary.
+async fn title_in_a_layer_the_branch_lacks<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let domain = "cmd.any";
+    let command_rule: InductiveRule =
+        serde_json::from_value::<InductiveRuleDescriptor>(title_where_typed(domain, None))?
+            .compile()?;
+    let plain_rule: InductiveRule = serde_json::from_value::<InductiveRuleDescriptor>(json!({
+        "assert!": { "with": { "title": {
+            "the": "task/title", "as": "text:", "in": var("at")
+        } } },
+        "when": [{
+            "assert": { "with": {
+                "title": { "the": "plain/title", "as": "text:" },
+                "at": { "the": "plain/at" }
+            } },
+            "where": { "this": var("this"), "title": var("title"), "at": var("at") }
+        }]
+    }))?
+    .compile()?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(command_rule)
+        .assert(plain_rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    let nowhere = entity("memory:nowhere");
+
+    let stack = branch.stack().perform(session).await?;
+    let refused = stack
+        .invoke(command(
+            domain,
+            &[
+                ("task", Value::Entity(task())),
+                ("title", text("Buy milk")),
+                ("at", Value::Entity(nowhere.clone())),
+            ],
+        ))
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::CommitError::UnboundLayer { attribute, layer })
+                if attribute == "task/title" && layer == "memory:nowhere"
+        ),
+        "{:?}",
+        refused.map(|_| ())
+    );
+    assert_eq!(
+        in_state(&stack, "task/title")?,
+        Vec::<Value>::new(),
+        "no title in the state layer"
+    );
+    assert_eq!(
+        values(&branch, session, "task/title", &task()).await?,
+        Vec::<Value>::new(),
+        "no title in the primary"
+    );
+
+    let fire = |at: Value| {
+        let mut changes = Changes::new();
+        changes.associate(
+            relation("plain/title"),
+            task(),
+            text("Buy milk"),
+            Cardinality::One,
+        );
+        changes.associate(relation("plain/at"), task(), at, Cardinality::One);
+        changes
+    };
+    let refused = branch
+        .transaction()
+        .integrate(fire(Value::Entity(nowhere)))
+        .commit()
+        .publish()
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::CommitError::UnboundLayer { attribute, layer })
+                if attribute == "task/title" && layer == "memory:nowhere"
+        ),
+        "{:?}",
+        refused.map(|_| ())
+    );
+    for the in ["task/title", "plain/title", "plain/at"] {
+        assert_eq!(
+            values(&branch, session, the, &task()).await?,
+            Vec::<Value>::new(),
+            "a refused commit writes no {the}"
+        );
+    }
+
+    branch
+        .transaction()
+        .integrate(fire(Value::Entity(entity("memory:"))))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        values(&branch, session, "task/title", &task()).await?,
+        vec![text("Buy milk")],
+        "a head in memory: is written into the primary"
+    );
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr) => {
@@ -1136,6 +1635,41 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 rename_in_a_layer_cases(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_writes_a_head_into_the_layer_its_body_binds() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                title_in_a_layer_the_command_names(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_writes_heads_into_the_layers_their_premises_bind() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                heads_in_layers_premises_bind(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_installs_no_head_writing_into_a_layer_nothing_names() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                title_in_a_layer_nothing_names(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_refuses_a_head_written_in_a_layer_that_is_no_entity() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                title_in_a_layer_no_entity_names(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_refuses_a_head_written_in_a_layer_the_branch_lacks() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                title_in_a_layer_the_branch_lacks(&session, &peer).await
             }
         }
     };

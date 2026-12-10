@@ -1918,15 +1918,34 @@ fn written_heads(rule: &InductiveRule, matches: &[Match]) -> Result<Vec<WrittenH
             // The layer the cell lands in (`in:`): the descriptor's
             // constant, or the layer the body bound its variable to; with
             // none named, the primary, whose own name is no layer apart.
+            // A variable bound to anything but an entity names no layer,
+            // and the firing is refused rather than written anywhere.
             let named = match field.descriptor().layer() {
                 Some(Term::Constant(layer)) => Entity::try_from(layer.clone()).ok(),
-                Some(Term::Variable {
-                    name: Some(name), ..
-                }) => match matched.lookup(&Term::<Any>::var(name.as_ref())) {
-                    Ok(Binding::Present(Value::Entity(layer))) => Some(layer),
-                    _ => None,
-                },
-                _ => None,
+                Some(Term::Variable { name, .. }) => {
+                    let bound = match name {
+                        Some(name) => matched.lookup(&Term::<Any>::var(name.as_ref())).ok(),
+                        None => None,
+                    };
+                    match bound {
+                        Some(Binding::Present(Value::Entity(layer))) => Some(layer),
+                        Some(Binding::Present(value)) => {
+                            return Err(CommitError::HeadLayerNotEntity {
+                                rule: rule.this(),
+                                attribute: attribute.to_string(),
+                                value: format!("{value:?}"),
+                            });
+                        }
+                        _ => {
+                            return Err(CommitError::HeadLayerNotEntity {
+                                rule: rule.this(),
+                                attribute: attribute.to_string(),
+                                value: "nothing".to_string(),
+                            });
+                        }
+                    }
+                }
+                None => None,
             };
             // A layer whose name is no layer takes no write: the cell is
             // left out.

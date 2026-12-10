@@ -265,6 +265,18 @@ impl ConceptFieldDescriptor {
         }
     }
 
+    /// This field reading and writing in `layer`: what the canonical
+    /// spelling of a rule gives a field whose variable layer it renames.
+    pub(crate) fn in_layer(&self, layer: Term<Entity>) -> Self {
+        Self {
+            descriptor: self.descriptor.clone().in_layer(layer),
+            optional: self.optional,
+            conforms: self.conforms.clone(),
+            aggregate: self.aggregate,
+            attribute: Memo::default(),
+        }
+    }
+
     /// A required concept field wrapping the given attribute descriptor.
     pub fn required(descriptor: AttributeDescriptor) -> Self {
         Self {
