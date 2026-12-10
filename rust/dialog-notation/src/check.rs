@@ -708,6 +708,7 @@ mod tests {
             Error::Cardinality(..) => "cardinality",
             Error::Starred(_) => "starred",
             Error::Layered(..) => "layered",
+            Error::Misnamed(..) => "misnamed",
         }
     }
 

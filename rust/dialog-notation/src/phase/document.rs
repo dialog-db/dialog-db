@@ -105,12 +105,19 @@ fn derives(tree: &Syntax, rules: &Rules) -> bool {
 /// ([`super::expand::PRELUDE`]). `None` for what declares no claim, or
 /// is refused as it expands, which is said where it is expanded.
 fn claim(tree: &Syntax, rules: &Rules) -> Option<Syntax> {
+    written_claim(tree, rules).map(|(claim, _)| claim)
+}
+
+/// [`claim`], and whether the prelude's `command` wrote it: a premise
+/// may read a command's relation with no subject.
+fn written_claim(tree: &Syntax, rules: &Rules) -> Option<(Syntax, bool)> {
     if tree.applies() == Some("claim") {
-        return Some(tree.clone());
+        return Some((tree.clone(), false));
     }
     let steps = rules.steps(tree).ok()?;
     let last = steps.last()?.form.clone();
-    (last.applies() == Some("claim")).then_some(last)
+    let command = steps.iter().any(|step| step.rule == "command");
+    (last.applies() == Some("claim")).then_some((last, command))
 }
 
 /// [`declare`], expanding by `rules`.
@@ -121,11 +128,14 @@ fn declare_with(
 ) -> Vec<(usize, Refusal)> {
     let mut refused = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
-        let Some(tree) = claim(tree, rules) else {
+        let Some((tree, command)) = written_claim(tree, rules) else {
             continue;
         };
         match Claim::read(&tree) {
-            Ok(claim) => relations.declare(claim),
+            Ok(mut claim) => {
+                claim.command = command;
+                relations.declare(claim);
+            }
             Err(refusal) => refused.push((at, refusal)),
         }
     }

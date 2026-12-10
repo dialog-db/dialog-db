@@ -31,8 +31,9 @@
 //! A command is a claim like any other: `(command (:todo/create {…})
 //! :app.todo/create)` expands to `(claim (:todo/create {…}) {:the
 //! :app.todo/create :cardinality :many :in :control})` (`prelude.clj`),
-//! many invocations with no star. How a send's entity is derived is
-//! [`invocation`].
+//! many invocations with no star. A premise may read a command with no
+//! subject, `(:todo/create {…})` for `(_ :todo/create {…})`
+//! ([`Claim::command`]). How a send's entity is derived is [`invocation`].
 //!
 //! A claim is identified by its name and its signature, the value's
 //! type, not by its name alone (the maintainer,
@@ -362,6 +363,10 @@ pub struct Claim {
     pub form: Syntax,
     /// Whether a `concept` declared it.
     pub concept: bool,
+    /// Whether a `command` declared it: a premise may read it with no
+    /// subject, `(:todo/toggle! {:item ?todo})`, as `(_ :todo/toggle!
+    /// {:item ?todo})`.
+    pub command: bool,
 }
 
 impl Claim {
@@ -722,6 +727,7 @@ impl Claim {
             layer,
             form: tree.clone(),
             concept: false,
+            command: false,
         };
         Ok((claim, name_at))
     }
@@ -812,6 +818,27 @@ impl Relations {
         self.queries.get(name)
     }
 
+    /// The refusal of a use of `name`, which no claim declares: one
+    /// naming the declared name it differs from by a trailing `!` or `*`,
+    /// `:todo/toggle` where `:todo/toggle!` is declared
+    /// ([`Error::Misnamed`]), or else [`Error::Undeclared`].
+    pub fn undeclared(&self, name: &str) -> Error {
+        let bare = name.trim_end_matches(['!', '*']);
+        let near = [
+            bare.to_string(),
+            format!("{bare}!"),
+            format!("{bare}*"),
+            format!("{bare}!*"),
+        ];
+        match near
+            .iter()
+            .find(|near| near.as_str() != name && !self.claims(near).is_empty())
+        {
+            Some(near) => Error::Misnamed(format!(":{name}"), format!(":{near}")),
+            None => Error::Undeclared(format!(":{name}")),
+        }
+    }
+
     /// The claim of `name` a use `(subject :name value)` fits, by
     /// `value`.
     ///
@@ -827,7 +854,7 @@ impl Relations {
     ) -> Result<&Claim, (Option<usize>, Error)> {
         let claims: Vec<&Claim> = self.claims(name).iter().collect();
         if claims.is_empty() {
-            return Err((None, Error::Undeclared(format!(":{name}"))));
+            return Err((None, self.undeclared(name)));
         }
         let written = format!("({subject} :{name} {value})");
         let misfit = |claim: &Claim| claim.value.misfit(value);

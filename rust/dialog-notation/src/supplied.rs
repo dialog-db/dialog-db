@@ -230,6 +230,7 @@ fn code(diagnostic: &Diagnostic) -> &'static str {
         Some(Error::Cardinality(..)) => "cardinality",
         Some(Error::Starred(_)) => "starred",
         Some(Error::Layered(..)) => "layered",
+        Some(Error::Misnamed(..)) => "misnamed",
     }
 }
 

@@ -12,6 +12,8 @@
 //!   is kept without it.
 //! - An `assert` of an unstarred relation supersedes the value before
 //!   it; of a starred one it adds; a `retract` removes one value.
+//! - A premise may read a command with no subject, `(:todo/toggle!
+//!   {:item ?todo})`, as `(_ :todo/toggle! {:item ?todo})`.
 
 #![allow(deprecated)]
 
@@ -124,7 +126,7 @@ fn it_refuses_a_claim_that_says_two_layers() -> Result<()> {
 
 /// A command's attribute may follow its head bare, and its layer end its
 /// head in place of the control layer; either way it is a claim of many
-/// invocations.
+/// invocations, which a premise may read with no subject.
 #[dialog_common::test]
 fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
     let bare = the_claim(
@@ -136,6 +138,7 @@ fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
         "todo/toggle!",
     )?;
     assert_eq!(bare, mapped);
+    assert!(bare.command);
     assert_eq!(bare.layer.as_deref(), Some("control"));
     assert_eq!(bare.selector(), phase::Selector::Many);
     let layered = the_claim(
@@ -143,6 +146,13 @@ fn it_reads_a_command_whose_attribute_follows_its_head_bare() -> Result<()> {
         "todo/toggle!",
     )?;
     assert_eq!(layered.layer.as_deref(), Some("memory"));
+    assert!(layered.command);
+    // A claim written as a claim is no command, whatever it says.
+    let claimed = the_claim(
+        "(claim (:todo/toggle! {:item entity}) {:the :app.todo/toggle :in :control})",
+        "todo/toggle!",
+    )?;
+    assert!(!claimed.command);
     Ok(())
 }
 
@@ -335,6 +345,67 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
     assert_eq!(
         rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
         Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// A premise that reads a command may leave out its subject:
+/// `(:todo/done! {:todo ?todo})` reads as `(_ :todo/done! {:todo
+/// ?todo})`, to the same rule. A fact of any other relation written with
+/// no subject is still refused where a rule reads it, and one of a
+/// relation no claim declares is refused as undeclared.
+#[dialog_common::test]
+async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
+    let claims = "(claim (:todo/status [:todo :done] :in :memory) :app.todo/status)
+                  (command (:todo/done! {:todo entity}) :app.todo/done)";
+    let bare = "(assert (?todo :todo/status :done) (:todo/done! {:todo ?todo}))";
+    let blank = "(assert (?todo :todo/status :done) (_ :todo/done! {:todo ?todo}))";
+    let relations = {
+        let mut relations = Relations::new();
+        let refused = phase::declare(&phase::read(claims)?, &mut relations);
+        anyhow::ensure!(refused.is_empty(), "{refused:?}");
+        relations
+    };
+    let primitive = |text: &str| -> Result<Syntax> {
+        let form = &dialog_notation::parse(text)?[0];
+        let core = phase::expand(form)
+            .map_err(|(_, error)| error)?
+            .expect("a core form");
+        Ok(phase::resolve(&core, &relations)
+            .map_err(|(_, error)| error)?
+            .primitive
+            .bare()
+            .form())
+    };
+    assert_eq!(primitive(bare)?, primitive(blank)?);
+
+    let mut notebook = Notebook::open().await?;
+    let (_, said) = notebook.submit(&format!("{claims}\n{bare}")).await?;
+    assert!(said.is_empty(), "{said:?}");
+    notebook.submit("(todo:1 :todo/status :todo)").await?;
+    notebook.submit("(:todo/done! {:todo todo:1})").await?;
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
+        ["(app.todo todo:1 status: :done)"]
+    );
+
+    // Any other relation is no command.
+    let refused = refusals(&format!(
+        "{claims}
+         (claim (:todo/pick {{:todo entity}}) :app.todo/pick)
+         (assert (?todo :todo/status :done) (:todo/pick {{:todo ?todo}}))"
+    ))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Subjectless(_)]),
+        "{refused:?}"
+    );
+    let refused = refusals(&format!(
+        "{claims}
+         (assert (?todo :todo/status :done) (:todo/undone {{:todo ?todo}}))"
+    ))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Undeclared(name)] if name == ":todo/undone"),
+        "{refused:?}"
     );
     Ok(())
 }

@@ -361,6 +361,7 @@ impl Error {
             Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
             Error::Starred(a) => Error::Starred(a),
             Error::Layered(a, b, c) => Error::Layered(a, b, c),
+            Error::Misnamed(a, b) => Error::Misnamed(a, b),
         }
     }
 }
@@ -419,14 +420,15 @@ pub enum Error {
          entity is derived, `(:relation {{…}})`"
     )]
     Forged(String),
-    /// A fact written with no entity, the fact given as written: a send,
-    /// `(:relation {…})`, where a rule reads, or where a rule retracts.
-    /// A send writes; a rule receives a command as a fact of its
-    /// invocation.
+    /// A fact written with no entity, the fact given as written: of a
+    /// relation that is no command, or a send where a rule retracts. A
+    /// send writes; a rule reads a command as a fact of its invocation,
+    /// and may leave the invocation out.
     #[error(
-        "{0} names no entity: a send, `(:relation {{…}})`, is written where a rule writes, in a \
-         handler or as data; a rule receives a command as a fact of its invocation, \
-         `(?invocation :relation {{…}})`, or `(_ :relation {{…}})`"
+        "{0} names no entity: a fact names the entity it is of, `(?e :relation value)`; a send, \
+         `(:relation {{…}})`, is written where a rule writes, in a handler or as data, and a \
+         rule reads a command as a fact of its invocation, `(?invocation :relation {{…}})`, or \
+         of any, `(:relation {{…}})`"
     )]
     Subjectless(String),
     /// Two rules say different things about a form.
@@ -517,4 +519,9 @@ pub enum Error {
     /// two layers: the claim, and the two.
     #[error("{0} says `:in {1}` in its head and `:in {2}` after it: say its layer once")]
     Layered(String, String, String),
+    /// A relation no claim declares, the one given as written, where a
+    /// claim declares the name it differs from by a trailing `!` or `*`,
+    /// the second given.
+    #[error("{0} is a relation no claim declares; {1} is declared: write {1}")]
+    Misnamed(String, String),
 }

@@ -337,70 +337,61 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
     Ok(())
 }
 
-/// A send written where a rule reads, in `:when` or in `:unless`, is
-/// refused with the error that shows how a command is received, at the
-/// send; and nothing of the rule is written.
+/// A command written with no subject where a rule reads, in `:when` or
+/// in `:unless`, is read as the fact of any invocation, `(_
+/// :todo/complete {:todo ?todo})`: the rule is the one written with `_`,
+/// and it fires on what is sent. A fact of a relation that is no command
+/// is still refused there (`tests/relations.rs`, `tests/star.rs`).
 #[dialog_common::test]
-async fn it_refuses_a_send_where_a_rule_reads() -> Result<()> {
+async fn it_reads_a_send_where_a_rule_reads_as_any_invocation() -> Result<()> {
     let claims = claims(TODO)?;
-    let at = phase::read(&claims)?.len();
-    for (rule, place) in [
+    let relations = relations(&claims)?;
+    for (bare, blank) in [
         (
             r#"(assert (?todo :todo/tag* "done") (:todo/complete {:todo ?todo}))"#,
-            vec![Segment::Item(at), Segment::Item(1), Segment::Operator],
+            r#"(assert (?todo :todo/tag* "done") (_ :todo/complete {:todo ?todo}))"#,
         ),
         (
             r#"(assert (?todo :todo/tag* "open") (?todo :todo/title _)
                  (unless (:todo/complete {:todo ?todo})))"#,
-            vec![
-                Segment::Item(at),
-                Segment::Item(2),
-                Segment::Item(0),
-                Segment::Operator,
-            ],
+            r#"(assert (?todo :todo/tag* "open") (?todo :todo/title _)
+                 (unless (_ :todo/complete {:todo ?todo})))"#,
         ),
     ] {
-        let refused = refusals(&claims, rule)?;
-        let [(path, error)] = refused.as_slice() else {
-            panic!("{rule}: {refused:?}");
-        };
-        assert!(
-            matches!(error, Error::Subjectless(fact) if fact == "(:todo/complete todo: ?todo)"),
-            "{rule}: {error:?}"
+        // The engine refuses a negated read of a record pattern, either
+        // way it is written; the notation refuses neither.
+        assert_eq!(
+            refusals(&claims, bare)?,
+            refusals(&claims, blank)?,
+            "{bare}"
         );
-        assert!(
-            error
-                .to_string()
-                .contains("`(?invocation :relation {…})`, or `(_ :relation {…})`"),
-            "{error}"
+        assert_eq!(
+            resolved(bare, &relations).map_err(|(_, e)| e)?,
+            resolved(blank, &relations).map_err(|(_, e)| e)?,
+            "{bare}"
         );
-        assert_eq!(path, &place, "{rule}");
     }
+
+    assert!(
+        refusals(
+            &claims,
+            r#"(assert (?todo :todo/tag* "done") (:todo/complete {:todo ?todo}))"#
+        )?
+        .is_empty()
+    );
 
     let mut notebook = Notebook::open().await?;
     notebook.submit(&accepted(true)?).await?;
-    let refused = notebook
-        .submit(
-            r#"(assert (?todo :todo/tag* "done") (:todo/complete {:todo ?todo}))
-               (assert (?todo :todo/tag* "open") (?todo :todo/title _)
-                 (unless (:todo/complete {:todo ?todo})))"#,
-        )
-        .await;
-    assert!(
-        matches!(
-            refused.as_ref().map_err(|e| e.downcast_ref::<Error>()),
-            Err(Some(Error::Subjectless(_)))
-        ),
-        "{refused:?}"
-    );
+    notebook
+        .submit(r#"(assert (?todo :todo/tag* "done") (:todo/complete {:todo ?todo}))"#)
+        .await?;
     let milk = "id:AY2Z3x843egLbuHAQ5uRByriDAqMKbaQPVw9Nzq2eRMo";
     notebook
         .submit(&format!("(:todo/complete {{:todo {milk}}})"))
         .await?;
-    assert!(
-        rows(&mut notebook, "(select (?t :todo/tag* ?x))")
-            .await?
-            .is_empty()
+    assert_eq!(
+        rows(&mut notebook, "(select (?t :todo/tag* ?x))").await?,
+        [format!(r#"(app.todo {milk} tag: "done")"#)]
     );
     Ok(())
 }

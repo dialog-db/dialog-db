@@ -221,12 +221,16 @@ fn it_refuses_a_relation_no_claim_declares_where_it_is_written() -> Result<()> {
 /// not built yet is refused as not supported.
 #[dialog_common::test]
 fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
-    // A send reads nothing: in a premise it is refused, saying how a
-    // rule receives one.
-    let refused = refusals("(assert (item:1 :grocery/done true) (:grocery/pick {:item item:1}))")?;
+    // A fact with no entity reads nothing but a command: in a premise
+    // it is refused, saying how a rule receives one. A command's reads
+    // as `(_ :grocery/pick {:item item:1})` (`tests/star.rs`).
+    let refused = refusals("(assert (item:1 :grocery/done true) (:grocery/card {:title \"x\"}))")?;
     assert!(
-        matches!(refused.as_slice(), [Error::Subjectless(fact)] if fact == "(:grocery/pick item: item:1)"),
+        matches!(refused.as_slice(), [Error::Subjectless(fact)] if fact == "(:grocery/card title: \"x\")"),
         "{refused:?}"
+    );
+    assert!(
+        refusals("(assert (item:1 :grocery/done true) (:grocery/pick {:item item:1}))")?.is_empty()
     );
     let refused = refusals("(assert (item:1 :grocery/card {:note \"x\"}))")?;
     assert!(

@@ -33,9 +33,11 @@
 //! - Every fact names its entity. A send, a command written as its name
 //!   and its payload, is gone by the time a form gets here: the
 //!   expansion wrote it as a fact of the invocation and the derivation
-//!   of that entity (`prelude.clj`, [`super::expand`]). A fact still
-//!   written with no entity, a send in a premise among them, is refused,
-//!   [`Error::Subjectless`].
+//!   of that entity (`prelude.clj`, [`super::expand`]). A premise that
+//!   reads a command may leave its entity out, `(:todo/toggle! {:item
+//!   ?todo})`, read as `(_ :todo/toggle! {:item ?todo})`; any other fact
+//!   still written with no entity is refused, [`Error::Subjectless`], or
+//!   [`Error::Undeclared`] where no claim declares its relation.
 //! - The derivation of an invocation, `({:relation :todo/create
 //!   :payload {…}} entity/from ?invocation)`, names its relation by its
 //!   short name; it resolves to the attribute of the claim the payload
@@ -560,13 +562,35 @@ fn resolved(
     };
     let value = &value;
     // Every fact names its entity: a send was written as a fact of its
-    // invocation where it was expanded, and one left with none, a send
-    // in a premise among them, is no fact.
-    let Some(subject) = subject else {
-        return Err((
-            member.written(&[Segment::Operator]),
-            Error::Subjectless(form.to_string()),
-        ));
+    // invocation where it was expanded, and one left with none is no
+    // fact, but for a premise that reads a command, `(:todo/toggle!
+    // {:item ?todo})`, which reads as `(_ :todo/toggle! {:item ?todo})`:
+    // whatever its invocation.
+    let commanded = role == Role::Read
+        && relation.as_label().is_some_and(|name| {
+            let claims = relations.claims(name);
+            !claims.is_empty() && claims.iter().all(|claim| claim.command)
+        });
+    let subject = match subject {
+        Some(subject) => subject,
+        None if commanded => &Syntax::Blank,
+        // A relation no claim declares is said to be that first.
+        None if relation.as_label().is_some_and(|name| {
+            relations.claims(name).is_empty() && relations.query(name).is_none()
+        }) =>
+        {
+            let name = relation.as_label().unwrap_or_default();
+            return Err((
+                member.written(&[Segment::Operator]),
+                relations.undeclared(name),
+            ));
+        }
+        None => {
+            return Err((
+                member.written(&[Segment::Operator]),
+                Error::Subjectless(form.to_string()),
+            ));
+        }
     };
     let (relation_at, value_at) = (vec![Segment::Item(0)], vec![Segment::Item(1)]);
     if let Syntax::Variable(name) = relation {
