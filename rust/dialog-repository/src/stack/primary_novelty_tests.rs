@@ -5,13 +5,15 @@
 //! retraction from it, and a head of cardinality one succeeds the
 //! primary's own claim of the cell. A direct write of cardinality one is
 //! settled against the primary's claims alone too, so a rule's write and
-//! a direct write to the same cell leave the same tree. A branch's
-//! session overlay counts as the primary, with a stack or without one,
-//! and the session metadata a rule restates is no news. A rule a commit
-//! evaluates in full has its head succeed the commit's direct write of
-//! the cell. The consequences and known limits the changelog names are
-//! pinned here too, each doc giving main's outcome beside the change's.
-//! Run on the volatile and the filesystem providers.
+//! a direct write to the same cell leave the same tree, except on a
+//! branch with no stack whose commit also writes or retracts the cell in
+//! `session:`: a known limit, as on main, pinned below beside the
+//! overlay's. A branch's session overlay counts as the primary, with a
+//! stack or without one, and the session metadata a rule restates is no
+//! news. A rule's head landing in a cell the same commit writes directly
+//! succeeds that write. The consequences and known limits the changelog
+//! names are pinned here too, each doc giving main's outcome beside the
+//! change's. Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -30,7 +32,7 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, CommitError, LayerDeclaration, LayerType, Stack};
+use crate::{Branch, CommitError, LayerDeclaration, LayerType, Stack, session_layer};
 
 /// The session layer the tests write into.
 fn session_a() -> Entity {
@@ -1432,4 +1434,194 @@ on_both!(
     two_way_conflict,
     it_refuses_a_conflicting_write_of_two_rules_in_step_as_divergent,
     it_refuses_a_conflicting_write_of_two_rules_in_step_as_divergent_on_the_filesystem
+);
+
+/// The rule copying `memory:notes`'s title into the primary.
+fn notes_to_primary() -> Result<InductiveRule> {
+    title_rule("assert!", premise("doc/title", Some(&notes())))
+}
+
+/// A rule copying the primary's title into `memory:notes` while
+/// `doc/sync` is set: [`to_session`], landing in the durable layer.
+fn to_notes() -> Result<InductiveRule> {
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "copy": {
+            "the": "doc/title", "as": "text:", "cardinality": "one", "in": "memory:notes"
+        } } },
+        "when": [{
+            "assert": { "with": {
+                "source": { "the": "doc/title", "as": "text:", "in": "memory:" },
+                "sync": { "the": "doc/sync", "as": "text:" }
+            } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "source": { "?": { "name": "copy" } },
+                "sync": { "?": { "name": "sync" } }
+            }
+        }]
+    }))?)
+}
+
+/// [`two_way_conflict`] with the durable `memory:notes` in place of
+/// `session:a`, a known limit too: with two rules keeping `memory:notes`
+/// and the primary in step, one commit writing `p` into the primary and
+/// `q` into `memory:notes` swaps the two values every round until the
+/// round bound refuses it with [`CommitError::InductionDivergence`],
+/// writing nothing into the primary or into `memory:notes`.
+async fn two_way_conflict_durable<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (branch, stack) = fixture(operator, peer, vec![notes_to_primary()?, to_notes()?]).await?;
+    put(&stack, operator, &[("doc/sync", "on", None)]).await?;
+    title(&stack, operator, "x", Some(&notes())).await?;
+    title(&stack, operator, "w", None).await?;
+    let settled = [vec![text("w")], vec![], vec![text("w")]];
+    assert_eq!(by_layer(&stack, operator).await?, settled);
+    let before = branch.revision();
+
+    let committed = stack
+        .transaction()
+        .assert(writes(&[
+            ("doc/title", "p", None),
+            ("doc/title", "q", Some(&notes())),
+        ])?)
+        .commit()
+        .publish()
+        .perform(operator)
+        .await;
+    assert!(
+        matches!(committed, Err(CommitError::InductionDivergence(_))),
+        "the two rules swap the values every round: {committed:?}"
+    );
+    branch.refresh(operator).await?;
+    assert_eq!(
+        branch.revision(),
+        before,
+        "the refused commit writes nothing"
+    );
+    assert_eq!(stored(&branch, operator).await?, vec![text("w")]);
+    assert_eq!(by_layer(&stack, operator).await?, settled);
+    Ok(())
+}
+
+on_both!(
+    two_way_conflict_durable,
+    it_refuses_a_conflicting_write_of_two_rules_in_step_with_a_durable_layer_as_divergent,
+    it_refuses_a_conflicting_write_of_two_rules_in_step_with_a_durable_layer_as_divergent_on_the_filesystem
+);
+
+/// A rule's head landing in a cell the same commit writes directly
+/// succeeds that write, whether or not the commit evaluates the rule in
+/// full. The rule copying `session:a` into the primary is installed
+/// beforehand and the primary holds `w`; one commit writes `p` into the
+/// primary and `q` into `session:a`. The rule fires on `session:a`'s `q`,
+/// and its head succeeds the direct `p`: the tree holds `q`. On main the
+/// head `q` is no news, `session:a` holding it, and the tree holds `p`.
+async fn rule_after_direct<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let (branch, stack) = fixture(operator, peer, vec![to_primary()?]).await?;
+    title(&stack, operator, "w", None).await?;
+    assert_eq!(stored(&branch, operator).await?, vec![text("w")]);
+    put(
+        &stack,
+        operator,
+        &[
+            ("doc/title", "p", None),
+            ("doc/title", "q", Some(&session_a())),
+        ],
+    )
+    .await?;
+    assert_eq!(
+        stored(&branch, operator).await?,
+        vec![text("q")],
+        "the rule's head succeeds the direct write"
+    );
+    assert_eq!(
+        by_layer(&stack, operator).await?,
+        [vec![text("q")], vec![text("q")], vec![]]
+    );
+    Ok(())
+}
+
+on_both!(
+    rule_after_direct,
+    it_succeeds_a_direct_write_by_the_head_of_a_rule_installed_before,
+    it_succeeds_a_direct_write_by_the_head_of_a_rule_installed_before_on_the_filesystem
+);
+
+/// A known limit on a branch with no stack, as on main: a commit that
+/// also writes or retracts the cell in `session:` leaves a rule's write
+/// and a direct write of the same value to different trees. The tree
+/// holds `y` and a rule copies `doc/flag` into the primary's
+/// `doc/title`. A direct write of `r` beside a write of `z` into
+/// `session:` succeeds the tree's `y`, leaving `r`; the rule writing `r`
+/// beside the same write leaves `r` and `y`. Likewise a direct write of
+/// `w` beside the retraction of `y` from `session:` leaves `w`, and the
+/// rule writing `w` beside it leaves `w` and `y`.
+async fn bare_beside_session<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let flag_rule = title_rule("assert!", premise("doc/flag", None))?;
+    let mut retraction = Changes::new();
+    retraction.dissociate_in(
+        session_layer(),
+        "doc/title".parse::<Relation>()?,
+        doc(),
+        Value::String("y".into()),
+    );
+    let cases = [
+        (
+            "r",
+            writes(&[("doc/title", "z", Some(&session_layer()))])?,
+            vec![text("r")],
+            vec![text("r"), text("y")],
+        ),
+        ("w", retraction, vec![text("w")], vec![text("w"), text("y")]),
+    ];
+    for (value, beside, direct, ruled) in cases {
+        for by_rule in [false, true] {
+            let repo = test_repo(operator, peer).await;
+            let branch = repo.branch("main").open().perform(operator).await?;
+            let mut setup = branch
+                .transaction()
+                .assert(writes(&[("doc/title", "y", None)])?);
+            if by_rule {
+                setup = setup.assert(flag_rule.clone());
+            }
+            setup.commit().publish().perform(operator).await?;
+            branch.refresh(operator).await?;
+            let written = if by_rule { "doc/flag" } else { "doc/title" };
+            branch
+                .transaction()
+                .assert(writes(&[(written, value, None)])?)
+                .assert(beside.clone())
+                .commit()
+                .publish()
+                .perform(operator)
+                .await?;
+            branch.overlay().clear();
+            let expected = if by_rule { &ruled } else { &direct };
+            assert_eq!(
+                &stored(&branch, operator).await?,
+                expected,
+                "{} of {value}",
+                if by_rule {
+                    "the rule's write"
+                } else {
+                    "the direct write"
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+on_both!(
+    bare_beside_session,
+    it_leaves_a_rules_write_beside_a_session_write_unlike_a_direct_one_with_no_stack,
+    it_leaves_a_rules_write_beside_a_session_write_unlike_a_direct_one_with_no_stack_on_the_filesystem
 );

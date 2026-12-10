@@ -69,14 +69,15 @@ What this changes for you:
   named layer is now settled within that layer too, as its heads are,
   rather than against every layer. A rule over a branch with nothing in
   any other layer writes what it wrote before.
-- A rule a commit evaluates in full, because the commit installs it or
-  because its install rows arrive through a pull, has its head succeed
-  the commit's own direct write of the cell, as a derived successor
-  does. With `session:a` holding `x`, one commit installing a rule that
-  copies `session:a`'s `doc/title` into the primary and writing
-  `doc/title` `w` into the primary leaves the tree holding `x`. On main
-  the head `x` was no news, `session:a` holding it, and the tree held
-  `w`.
+- A rule's head landing in a cell the same commit writes directly
+  succeeds that write, as a derived successor does, whether the commit
+  evaluates the rule in full or not. With `session:a` holding `x`, one
+  commit installing a rule that copies `session:a`'s `doc/title` into
+  the primary and writing `doc/title` `w` into the primary leaves the
+  tree holding `x`. On main the head `x` was no news, `session:a`
+  holding it, and the tree held `w`. With the rule installed before,
+  one commit writing `p` into the primary and `q` into `session:a`
+  leaves the tree holding `q`, where main left `p`.
 - In sync, this follows the election between two replicas' claims. Two
   replicas install that rule; one copies its `session:a`'s `x` into its
   primary, the other's primary holds `y`, and they pull from each other.
@@ -87,7 +88,8 @@ What this changes for you:
   never copied `x`; the tree held `w` and `y`, then `v`, `w` and `y`.
 - Two rules that keep a layer and the primary in step (one copying
   `session:a`'s value into the primary, the other the primary's into
-  `session:a`) never settle a commit writing one value into each: every
+  `session:a`, or the same with the durable `memory:notes`) never
+  settle a commit writing one value into each: every
   round each copy succeeds the value it lands on, so the two values swap
   places until the round bound refuses the commit with
   `CommitError::InductionDivergence`, writing nothing. On main the copy
@@ -99,21 +101,31 @@ Why: a write to the primary is no news only when the primary holds it,
 and it succeeds what the primary holds. What another layer holds belongs
 to that layer, and a session layer goes away when its session does.
 
-A known limit, pinned by a test in
-`rust/dialog-repository/src/stack/primary_novelty_tests.rs`: when the
-branch's session overlay holds one value of a cell and the tree another,
-a write of cardinality one elects the overlay's row, which is not a
-stored claim. The tree's value then stays beside the write once the
-overlay is cleared. Main does the same.
+Two known limits, each pinned by a test in
+`rust/dialog-repository/src/stack/primary_novelty_tests.rs`, and each
+the same on main:
+
+- When the branch's session overlay holds one value of a cell and the
+  tree another, a write of cardinality one elects the overlay's row,
+  which is not a stored claim. The tree's value then stays beside the
+  write once the overlay is cleared.
+- On a branch with no stack, a commit that also writes or retracts the
+  cell in `session:` leaves a rule's write and a direct write of the
+  same value to different trees. With the tree holding `y`, a direct
+  write of `r` beside a write into `session:` leaves `r`; a rule
+  writing `r` beside it leaves `r` and `y`.
 
 #### Compatibility and migration
 
 - Which facts a replica stores and syncs changes, so this is a breaking
-  change: a commit through a stack can write into the primary's tree
-  facts an older release left out (a rule's head whose value another
-  layer held), and leaves out of it claims an older release kept (the
-  second value of a cardinality-one cell that a newer row in another
-  layer shadowed). Those facts sync to every replica of the branch.
+  change: a commit, on a branch or through a stack, can write into the
+  primary's tree facts an older release left out (a rule's head whose
+  value another layer held), and leaves out of it claims an older
+  release kept (the second value of a cardinality-one cell that a newer
+  row in another layer shadowed, or, on a branch with no stack, the
+  tree's claim of a value the session overlay also holds, which a write
+  of cardinality one now succeeds). Those facts sync to every replica
+  of the branch.
 - Nothing stored is rewritten on upgrade. A primary that missed a rule's
   head keeps missing it until the rule fires again on its premises; a
   commit that touches them writes it. A cell an older release left
