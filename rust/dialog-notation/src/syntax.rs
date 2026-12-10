@@ -1460,7 +1460,7 @@ fn from_value(value: &Value) -> Result<Syntax, Error> {
 /// parameter the body's equalities tie to a constant is that constant:
 /// a definition's signature is taken of its head after the closure of
 /// its equalities, the closure its entity is hashed from, by
-/// [`signed`](crate::definition::signed).
+/// `definition::signed`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Signature {
     /// The name.

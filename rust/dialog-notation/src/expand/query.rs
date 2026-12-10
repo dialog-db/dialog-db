@@ -13,7 +13,7 @@
 //! A query has one body (the maintainer, 2026-12-02). It is kept under
 //! its signature, its name, its parameter names and its head's
 //! constants, taken after its equalities are closed into its head
-//! ([`signed`](crate::definition::signed)): definitions of one name and
+//! (`definition::signed`): definitions of one name and
 //! other signatures, `display: :ui` and `display: :tui`, are other
 //! queries, side by side, and a later definition of the same signature
 //! supersedes the earlier ("last write wins"). Within one document the

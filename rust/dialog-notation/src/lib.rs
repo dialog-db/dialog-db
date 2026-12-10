@@ -216,7 +216,13 @@ mod check;
 mod compile;
 mod data;
 mod declare;
+/// What a definition is and how it is named, `definition:` and its
+/// reference: for the tests, not yet part of the crate's surface.
+#[cfg(feature = "inspect")]
 pub mod definition;
+#[cfg(not(feature = "inspect"))]
+#[allow(dead_code)]
+mod definition;
 mod diagnostic;
 mod expand;
 mod form;
