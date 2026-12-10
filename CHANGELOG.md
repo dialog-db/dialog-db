@@ -68,34 +68,58 @@ What this changes for you:
   judged as before. A transaction's own write of cardinality one into a
   named layer is now settled within that layer too, as its heads are,
   rather than against every layer. A rule over a branch with nothing in
-  any other layer writes what it wrote before.
-- A rule's head landing in a cell the same commit writes directly
-  succeeds that write, as a derived successor does, whether the commit
-  evaluates the rule in full or not. With `session:a` holding `x`, one
-  commit installing a rule that copies `session:a`'s `doc/title` into
-  the primary and writing `doc/title` `w` into the primary leaves the
-  tree holding `x`. On main the head `x` was no news, `session:a`
-  holding it, and the tree held `w`. With the rule installed before,
-  one commit writing `p` into the primary and `q` into `session:a`
-  leaves the tree holding `q`, where main left `p`.
-- In sync, this follows the election between two replicas' claims. Two
-  replicas install that rule; one copies its `session:a`'s `x` into its
-  primary, the other's primary holds `y`, and they pull from each other.
-  The rule's install rows reach the first replica's next commit from the
-  pull, and that commit writes `w` directly. Electing `x`, the tree
-  holds `x` and `y`; electing `y`, it holds `x`. A later write of `v`
-  succeeds the elected claim: `v` and `y`, or `v`. On main the rule
-  never copied `x`; the tree held `w` and `y`, then `v`, `w` and `y`.
-- Two rules that keep a layer and the primary in step (one copying
-  `session:a`'s value into the primary, the other the primary's into
-  `session:a`, or the same with the durable `memory:notes`) never
-  settle a commit writing one value into each: every
-  round each copy succeeds the value it lands on, so the two values swap
-  places until the round bound refuses the commit with
-  `CommitError::InductionDivergence`, writing nothing. On main the copy
-  into the primary was no news, `session:a` holding it; such a commit
-  left the tree holding the primary's value beside the one before, and
-  repeating it moved the edition each time.
+  any other layer writes what it wrote before, except a rule copying
+  into a cell the same commit writes directly, below.
+- Within one commit, a rule's cardinality-one assertion into a cell the
+  commit writes directly is dropped only if that rule does not read the
+  cell it writes. A rule that reads the cell (a premise on the same
+  attribute, in the same layer as the write, about the same entity term
+  as the head's subject) has seen the direct write and succeeds it,
+  exactly as before. A rule that writes a cell it does not read (a copy
+  from another layer or another attribute) is concurrent with the direct
+  write, and the direct write wins. For example, two rules keep
+  `session:a` and the primary in step, one copying `session:a`'s
+  `doc/title` into the primary, the other the primary's into
+  `session:a`. One commit writing `p` into the primary and `q` into
+  `session:a` leaves the primary holding `p` and `session:a` holding
+  `q`, and committing the same writes again is no news: the edition
+  does not move. The same holds with the durable `memory:notes` in
+  place of `session:a`. On main the copy into the primary was no news,
+  `session:a` holding it; such a commit left the tree holding the
+  primary's value beside the one before, and repeating it moved the
+  edition each time.
+- This narrows #872, under which every rule's head of cardinality one
+  succeeded the same commit's direct write of its cell. A rule copying
+  the primary's `doc/flag` into its `doc/title`, in a commit writing
+  title `p` and flag `f` directly, left the title holding `f`; it now
+  holds `p`.
+- Where it cannot be told from the rule alone that it does not read the
+  cell, it is taken to read it, and its head succeeds the direct write:
+  a premise naming no layer, or a variable one, reads every layer; a
+  premise's entity is not compared with the head's subject; a premise on
+  an attribute a deductive rule derives from the written one, and a
+  premise read through an attribute scan or a formula's resolver, count
+  as reading the cell. A rule counting itself up from a direct write
+  under cardinality one counts to its bound as before, and one counting
+  past the round bound still fails with `CommitError::InductionDivergence`.
+  A rule's head still succeeds what an earlier commit wrote, a direct
+  write of another cell leaves the rule alone, and a head of cardinality
+  many is kept beside the direct write as before.
+- So with `session:a` holding `x`, one commit installing the rule that
+  copies `session:a`'s `doc/title` into the primary and writing
+  `doc/title` `w` into the primary leaves the tree holding `w`, as on
+  main, and with the rule installed before, one commit writing `p` into
+  the primary and `q` into `session:a` leaves the tree holding `p`, as
+  on main.
+- In sync, two replicas install that rule; one copies its `session:a`'s
+  `x` into its primary, the other's primary holds `y`, and they pull
+  from each other. The rule's install rows reach the first replica's
+  next commit from the pull, and that commit writes `w` directly, which
+  beats the rule's copy and succeeds the elected claim. Electing `x`,
+  the tree holds `w` and `y`; electing `y`, it holds `w` and `x`. A
+  later write of `v` succeeds `w`: `v` and `y`, or `v` and `x`. On main
+  the rule never copied `x`; the tree held `w` and `y`, then `v`, `w`
+  and `y`.
 
 Why: a write to the primary is no news only when the primary holds it,
 and it succeeds what the primary holds. What another layer holds belongs
@@ -134,6 +158,12 @@ the same on main:
   elects, and the other stays until it is written over or retracted.
   That is how a cell that holds two values because two replicas wrote it
   concurrently and synced behaves already, before this change and after.
+- A commit that writes a cell directly and runs a rule copying another
+  layer's or attribute's value into that cell under cardinality one
+  keeps the direct write and drops the copy; an older release kept the
+  copy's value beside or in place of it, depending on what the other
+  layers held. What either release left stored is not rewritten, and a
+  later commit writing the cell succeeds it as any write does.
 - The stored format and the wire format are unchanged: an older release
   reads every fact this one writes, and this one reads every fact an
   older one wrote. An older release on another replica still judges its

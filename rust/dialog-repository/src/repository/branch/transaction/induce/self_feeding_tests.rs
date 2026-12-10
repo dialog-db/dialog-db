@@ -188,6 +188,63 @@ async fn fails_past_the_round_bound<S: PeerSpace>(
     Ok(())
 }
 
+/// With no direct write of the cell in the commit, a rule feeding itself
+/// still diverges: `v = 0` is committed first, and the commit installing
+/// the rule counting past the round bound evaluates it in full and fails
+/// with `InductionDivergence`, leaving the earlier `0` alone.
+async fn diverges_with_no_direct_write<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let mut zero = Changes::new();
+    zero.associate(relation(), entity(), Value::SignedInt(0), Cardinality::One);
+    branch
+        .transaction()
+        .assert(zero)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+
+    let committed = branch
+        .transaction()
+        .assert(count_up(i64::from(MAX_ROUNDS), Cardinality::One)?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await;
+    assert!(
+        matches!(committed, Err(CommitError::InductionDivergence(_))),
+        "the rule counts past the round bound, got {committed:?}"
+    );
+    assert_eq!(
+        claims(&branch, session).await?,
+        vec![natural(0)?],
+        "the failed commit writes nothing"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_diverges_with_no_direct_write_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    diverges_with_no_direct_write(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_diverges_with_no_direct_write_on_a_volatile_branch` pins the same
+/// scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_diverges_with_no_direct_write_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    diverges_with_no_direct_write(&session, &peer).await
+}
+
 #[dialog_common::test]
 async fn it_counts_to_the_bound_under_cardinality_one_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
