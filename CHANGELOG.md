@@ -83,12 +83,17 @@ What this changes for you:
   nothing is stored. A rule names a layer in a head field's `in`, a
   concept premise's field's `in`, the `in` of a field of a concept
   either conforms to, an attribute premise's `in`, the term a premise
-  binds a layer variable to, and a constant an equality (`==`) or a
-  `coalesce` sets equal to a layer variable (a `coalesce`'s `source` or
-  `fallback` when its `is` is one, its `is` when its `source` or
-  `fallback` is), under `when` or `unless`. A bound an ordering
-  comparison (`<`, `<=`, `>`, `>=`) orders a layer variable against is
-  not a layer and is not refused.
+  binds a layer variable to, and a constant an equality (`==`), a
+  `coalesce` or `dialog/revision-slot` sets equal to a layer variable (a
+  `coalesce`'s `source` or `fallback` when its `is` is one, its `is` when
+  its `source` or `fallback` is; `dialog/revision-slot`'s `of` when its
+  `is` is one, which it passes through as it is, and its `is` when its
+  `of` is), under `when` or `unless`. Of every formula `dialog-query`
+  registers, `dialog/revision-slot` is the one whose output can be an
+  entity input as it is. A bound an ordering comparison (`<`, `<=`, `>`,
+  `>=`) orders a layer variable against is not a layer and is not
+  refused, nor is a text constant an equality sets a layer variable to,
+  which holds of no layer.
 - A layer under no scheme, bound at run time, reads nothing, and a write
   into it, a `.at(..)` or a rule head whose layer a command binds, is
   dropped. Before, such a write was refused with
@@ -133,12 +138,23 @@ What this changes for you:
   as a layer, in each of the places above, and in a `starts-with`
   prefix testing a layer variable. It lists each in the new
   `RulesUpgraded::renamed`, by the entity its old body was stored under;
-  it is also in `rewritten` or `reinstalled`. A `control:` entity a rule
+  it is also in `reinstalled`. A `control:` entity a rule
   reads as a value is left as it is, and so is a bound an ordering
   comparison orders a layer variable against.
-- New `RulesUpgraded::ordered_layers`: each stored rule ordering a layer
-  variable against a bound naming `control:` or a `control:<name>`,
-  with the bounds, which `Branch::upgrade_rules` does not rename.
+- New `RulesUpgraded::ordered_layers`: each stored rule with an
+  ordering comparison of a layer variable that holds of the loopback
+  under one of its names, `control:` and `channel:`, and not the other,
+  or of a `control:<name>` the rule names and not of `channel:<name>`,
+  or the other way. Each comes as an `OrderedLayer { bound, was, is,
+  held }`: the bound, a constant or one an equality, a `coalesce` or
+  `dialog/revision-slot` sets the bound's variable to, both names, and
+  whether it held of the old one. `Branch::upgrade_rules` renames no
+  bound. A comparison whose truth does not change (`?at <= control:`
+  holds of `channel:` too) is not listed.
+- New `FormulaQuery::registered()` in `dialog-query`: every formula a
+  rule can hold, by name, with its schema. New `holds(of, with)` on
+  `LessThan`, `AtMost`, `GreaterThan` and `AtLeast`: whether the
+  comparison holds of two values, as it judges a row.
 - New `RulesUpgraded::unknown_layers`: `Branch::upgrade_rules` leaves a
   rule naming any other layer under no scheme (`mail:box`) as it is, and
   lists it with the layer it names, rather than failing the whole
@@ -181,12 +197,18 @@ the layer itself.
   `RulesUpgraded::reinstalled` too. A second run commits nothing. Sync can bring
   more such rules from a replica still on the older release; they stay
   inert until the upgrade runs again.
-- A rule ordering a layer variable against `control:` or a
-  `control:<name>` (`?at >= control:`) keeps that bound through the
-  upgrade, since `channel:` orders before `control:` and a renamed bound
-  would take in other names; it no longer holds for the loopback, so the
-  rule can stop matching it. `Branch::upgrade_rules` lists each such
-  rule in `RulesUpgraded::ordered_layers`; its author rewrites the bound.
+- A rule ordering a layer variable against a bound keeps the bound
+  through the upgrade, since a bound need not be a layer and, renamed,
+  would take in or leave out other names than its author bounded. Where
+  the loopback, or a `control:<name>`, is on one side of the bound under
+  its old name and on the other under its new one, the rule may match
+  differently: `?at >= control:` held of the loopback and does not now,
+  `?at < control:` did not and does now, and so for a bound between the
+  two names (`?at >= cm:`), and for a bound a tie sets (`?b == control:`
+  beside `?at >= ?b`). `Branch::upgrade_rules` lists each such rule in
+  `RulesUpgraded::ordered_layers`, which way each comparison held, and
+  its author rewrites the bound. `?at <= control:` holds of both names
+  and is not listed.
 - An older release that syncs a renamed rule installs it, but that
   release's loopback is `control:` and it holds no `channel:` unless
   declared. A rule whose head writes into `channel:` there makes every

@@ -36,7 +36,8 @@ use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
 use crate::{
-    Branch, CommitError, Ephemeral, LegacyType, QueryLayer, Revision, Stack, session_layer,
+    Branch, CommitError, Ephemeral, LegacyType, OrderedLayer, QueryLayer, Revision, Stack,
+    session_layer,
 };
 
 /// `ui/selected` of every entity, read from `layer`.
@@ -418,7 +419,9 @@ async fn unknown_at_install_scenario<S: PeerSpace>(
 /// Inductive rules naming `layer` in a premise's term rather than in a
 /// descriptor: an attribute premise's `in` under `when`, one under
 /// `unless`, the side of an equality setting an attribute premise's
-/// layer variable, and the `is` of a `coalesce` whose `source` is one;
+/// layer variable, the `is` of a `coalesce` whose `source` is one, and
+/// the `of` of a `dialog/revision-slot` whose `is` is one, and its `is`
+/// where its `of` is;
 /// and rules naming it in the `in` of a field of a concept a head's
 /// field, or a concept premise's, conforms to.
 fn layer_term_rules(layer: &str) -> Result<Vec<InductiveRule>> {
@@ -484,7 +487,21 @@ fn premise_term_rules(layer: &str) -> Result<Vec<InductiveRule>> {
             "assert!": seen,
             "when": [
                 attribute_read("cmd.ping/target", "seen", at.clone()),
-                { "assert": "coalesce", "where": { "source": at, "fallback": "memory:", "is": layer } }
+                { "assert": "coalesce", "where": { "source": at.clone(), "fallback": "memory:", "is": layer } }
+            ]
+        }))?,
+        serde_json::from_value(serde_json::json!({
+            "assert!": seen,
+            "when": [
+                attribute_read("cmd.ping/target", "seen", at.clone()),
+                { "assert": "dialog/revision-slot", "where": { "of": { "entity:": layer }, "is": at.clone() } }
+            ]
+        }))?,
+        serde_json::from_value(serde_json::json!({
+            "assert!": seen,
+            "when": [
+                attribute_read("cmd.ping/target", "seen", at.clone()),
+                { "assert": "dialog/revision-slot", "where": { "of": at, "is": { "entity:": layer } } }
             ]
         }))?,
     ])
@@ -1444,9 +1461,10 @@ async fn upgrade_scenario<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer
 /// reading a ping from it (`pinged`), one whose head names it
 /// (`marked`), one reading a ping with an attribute premise from it
 /// (`read`), one reading a ping from the layer an equality sets to it
-/// (`equal`), one whose `unless` reads a ping from it (`unheard`), and
-/// one reading a ping from the layer a `coalesce` sets it equal to
-/// (`coalesced`).
+/// (`equal`), one whose `unless` reads a ping from it (`unheard`), one
+/// reading a ping from the layer a `coalesce` sets it equal to
+/// (`coalesced`), and one reading a ping from the layer
+/// `dialog/revision-slot` passes it through to (`slotted`).
 fn loopback_rules(layer: &str) -> Result<Vec<Decoded>> {
     let entity = |the: &str, layer: Option<&str>| {
         let mut field = serde_json::json!({ "the": the, "as": "Entity" });
@@ -1526,6 +1544,16 @@ fn loopback_rules(layer: &str) -> Result<Vec<Decoded>> {
                 attribute_read("cmd.ping/target", "coalesced", serde_json::json!({ "?": { "name": "at" } })),
                 { "assert": "coalesce", "where": {
                     "source": { "?": { "name": "at" } }, "fallback": "memory:", "is": layer
+                } }
+            ]
+        }))?),
+        Decoded::Inductive(serde_json::from_value(serde_json::json!({
+            "assert!": { "with": { "slotted": entity("log/slotted", tab) } },
+            "when": [
+                premise(ping(None), "pinged"),
+                attribute_read("cmd.ping/target", "slotted", serde_json::json!({ "?": { "name": "at" } })),
+                { "assert": "dialog/revision-slot", "where": {
+                    "of": { "entity:": layer }, "is": { "?": { "name": "at" } }
                 } }
             ]
         }))?),
@@ -1774,6 +1802,7 @@ async fn control_rename_scenario<S: PeerSpace>(
             "log/read",
             "log/equal",
             "log/coalesced",
+            "log/slotted",
         ] {
             assert_eq!(
                 held(&tab, the, &command)?,
@@ -1792,29 +1821,57 @@ async fn control_rename_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A rule ordering a layer variable against `bound`, by `>=`, whose head
-/// writes into `head_in`, or into the primary for `None`.
-fn bounded(head_in: Option<&str>, bound: &str) -> Result<InductiveRule> {
+/// A rule reading `?at`, the layer a ping is in, whose `compare`
+/// premises order it, and whose head writes into `head_in`, or into the
+/// primary for `None`.
+fn bounded(head_in: Option<&str>, compare: &[serde_json::Value]) -> Result<InductiveRule> {
     let mut head = serde_json::json!({ "the": "log/bounded", "as": "Entity" });
     if let Some(layer) = head_in {
         head["in"] = serde_json::json!(layer);
     }
-    let at = serde_json::json!({ "?": { "name": "at" } });
+    let mut when = vec![attribute_read(
+        "cmd.ping/target",
+        "bounded",
+        serde_json::json!({ "?": { "name": "at" } }),
+    )];
+    when.extend(compare.iter().cloned());
     Ok(serde_json::from_value(serde_json::json!({
         "assert!": { "with": { "bounded": head } },
-        "when": [
-            attribute_read("cmd.ping/target", "bounded", at.clone()),
-            { "assert": ">=", "where": { "of": at, "with": { "entity:": bound } } }
-        ]
+        "when": when
     }))?)
+}
+
+/// A premise `comparison` of `of` and `with`.
+fn compare(comparison: &str, of: serde_json::Value, with: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "assert": comparison, "where": { "of": of, "with": with } })
+}
+
+/// The entity `name` as a rule's constant.
+fn named(name: &str) -> serde_json::Value {
+    serde_json::json!({ "entity:": name })
+}
+
+/// The variable `name` as a rule's term.
+fn var(name: &str) -> serde_json::Value {
+    serde_json::json!({ "?": { "name": name } })
 }
 
 /// A bound an ordering comparison orders a layer variable against is
 /// not a layer: a rule naming one under no scheme, or `control:`, there
-/// is installed. A stored rule whose bound names `control:` or a
-/// `control:<name>` is reported by [`Branch::upgrade_rules`] in
-/// `ordered_layers` with the bound, which is not renamed, every time it
-/// runs; the rest of the rule is renamed as any other.
+/// is installed. [`Branch::upgrade_rules`] reports a stored rule in
+/// `ordered_layers` exactly when one of its comparisons holds of the
+/// loopback, or of a `control:<name>` it names, under one of its names
+/// and not the other, with the bound, both names and which way it held,
+/// every time it runs: `?at >= control:` held and does not, `?at <
+/// control:` did not and does, `control: > ?at` (the layer on the other
+/// side) did not and does, `?at >= cm:` (a bound between `channel:` and
+/// `control:`) held and does not, `?at >= control:mail` beside a head in
+/// `control:` held of `control:mail` and does not of `channel:mail`, and
+/// `?at >= ?b` with `?b == control:` held and does not. `?at <=
+/// control:`, through a variable or not, and `?at >= mail:box` hold or
+/// fail under both names and are not reported, nor is a comparison of a
+/// value read (`?bounded >= control:`), which orders no layer. No bound is renamed; the
+/// head in `control:` is.
 async fn ordered_layer_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1822,7 +1879,7 @@ async fn ordered_layer_scenario<S: PeerSpace>(
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
     for bound in ["mail:box", "control:"] {
-        let rule = bounded(None, bound)?;
+        let rule = bounded(None, &[compare(">=", var("at"), named(bound))])?;
         branch
             .transaction()
             .assert(rule.clone())
@@ -1842,11 +1899,42 @@ async fn ordered_layer_scenario<S: PeerSpace>(
 
     let repo = test_repo(operator, peer).await;
     let branch = repo.branch("main").open().perform(operator).await?;
-    // A bound alone naming `control:`, and one beside a head that does.
-    let alone = bounded(None, "control:")?;
-    let headed = bounded(Some("control:"), "control:mail")?;
+    let through = |comparison: &str| {
+        bounded(
+            None,
+            &[
+                serde_json::json!({ "assert": "==", "where": { "this": var("b"), "is": named("control:") } }),
+                compare(comparison, var("at"), var("b")),
+            ],
+        )
+    };
+    let at_least = bounded(None, &[compare(">=", var("at"), named("control:"))])?;
+    let below = bounded(None, &[compare("<", var("at"), named("control:"))])?;
+    let other_side = bounded(None, &[compare(">", named("control:"), var("at"))])?;
+    let between = bounded(None, &[compare(">=", var("at"), named("cm:"))])?;
+    let headed = bounded(
+        Some("control:"),
+        &[compare(">=", var("at"), named("control:mail"))],
+    )?;
+    let through_at_least = through(">=")?;
+    let at_most = bounded(None, &[compare("<=", var("at"), named("control:"))])?;
+    let through_at_most = through("<=")?;
+    let unrelated = bounded(None, &[compare(">=", var("at"), named("mail:box"))])?;
+    let value = bounded(None, &[compare(">=", var("bounded"), named("control:"))])?;
+    let rules = [
+        &at_least,
+        &below,
+        &other_side,
+        &between,
+        &headed,
+        &through_at_least,
+        &at_most,
+        &through_at_most,
+        &unrelated,
+        &value,
+    ];
     let mut stored = Changes::new();
-    for rule in [&alone, &headed] {
+    for rule in rules {
         associate(
             &mut stored,
             source_attr(),
@@ -1857,26 +1945,54 @@ async fn ordered_layer_scenario<S: PeerSpace>(
     arrive(&branch, operator, stored).await?;
     branch.refresh(operator).await?;
 
+    let loopback = |bound: &str, held: bool| -> Result<OrderedLayer> {
+        Ok(OrderedLayer {
+            bound: Value::Entity(bound.parse()?),
+            was: "control:".parse()?,
+            is: "channel:".parse()?,
+            held,
+        })
+    };
+    let mail = OrderedLayer {
+        bound: Value::Entity("control:mail".parse()?),
+        was: "control:mail".parse()?,
+        is: "channel:mail".parse()?,
+        held: true,
+    };
+    // The head is renamed, the bound left as it is, and the renamed rule
+    // is another rule, under its own identity.
+    let renamed = bounded(
+        Some("channel:"),
+        &[compare(">=", var("at"), named("control:mail"))],
+    )?;
+    let expected = |headed: &InductiveRule| -> Result<Vec<(Entity, Vec<OrderedLayer>)>> {
+        let mut expected = vec![
+            (at_least.this(), vec![loopback("control:", true)?]),
+            (below.this(), vec![loopback("control:", false)?]),
+            (other_side.this(), vec![loopback("control:", false)?]),
+            (between.this(), vec![loopback("cm:", true)?]),
+            (headed.this(), vec![mail.clone()]),
+            (through_at_least.this(), vec![loopback("control:", true)?]),
+        ];
+        expected.sort_by(|(a, _), (b, _)| a.cmp(b));
+        Ok(expected)
+    };
+
     let upgraded = branch.upgrade_rules().perform(operator).await?;
     branch.refresh(operator).await?;
     let mut reported = upgraded.ordered_layers.clone();
     reported.sort_by(|(a, _), (b, _)| a.cmp(b));
-    let mut expected = vec![
-        (alone.this(), vec![Value::Entity("control:".parse()?)]),
-        (headed.this(), vec![Value::Entity("control:mail".parse()?)]),
-    ];
-    expected.sort_by(|(a, _), (b, _)| a.cmp(b));
-    assert_eq!(reported, expected, "{upgraded:?}");
+    assert_eq!(reported, expected(&headed)?, "{upgraded:?}");
     assert_eq!(upgraded.renamed, vec![headed.this()], "{upgraded:?}");
     assert!(upgraded.unknown_layers.is_empty(), "{upgraded:?}");
-    // The head is renamed, the bound left as it is, and the renamed rule
-    // is another rule, under its own identity.
-    let renamed = bounded(Some("channel:"), "control:mail")?;
-    for (rule, body) in [
-        (alone.this(), Some(alone.encode())),
-        (headed.this(), None),
-        (renamed.this(), Some(renamed.encode())),
-    ] {
+    let mut sources: Vec<(Entity, Option<Vec<u8>>)> = rules
+        .iter()
+        .filter(|rule| rule.this() != headed.this())
+        .map(|rule| (rule.this(), Some(rule.encode())))
+        .collect();
+    sources.push((headed.this(), None));
+    sources.push((renamed.this(), Some(renamed.encode())));
+    for (rule, body) in sources {
         let held: Vec<Value> = committed(&branch, operator, "dialog.rule/source", &rule)
             .await?
             .into_iter()
@@ -1885,7 +2001,7 @@ async fn ordered_layer_scenario<S: PeerSpace>(
         assert_eq!(
             held,
             body.into_iter().map(Value::Bytes).collect::<Vec<_>>(),
-            "{rule}"
+            "{rule}: no bound renamed"
         );
     }
 
@@ -1893,12 +2009,7 @@ async fn ordered_layer_scenario<S: PeerSpace>(
     let again = branch.upgrade_rules().perform(operator).await?;
     let mut reported = again.ordered_layers.clone();
     reported.sort_by(|(a, _), (b, _)| a.cmp(b));
-    let mut expected = vec![
-        (alone.this(), vec![Value::Entity("control:".parse()?)]),
-        (renamed.this(), vec![Value::Entity("control:mail".parse()?)]),
-    ];
-    expected.sort_by(|(a, _), (b, _)| a.cmp(b));
-    assert_eq!(reported, expected, "still reported: {again:?}");
+    assert_eq!(reported, expected(&renamed)?, "still reported: {again:?}");
     assert_eq!(again.revision, None, "and nothing committed: {again:?}");
     Ok(())
 }
@@ -2277,7 +2388,8 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_reports_a_layer_bound_naming_control_on_upgrade() -> Result<()> {
+            async fn it_reports_a_layer_bound_that_may_match_differently_on_upgrade() -> Result<()>
+            {
                 let $root = $make;
                 let (session, peer) = $session;
                 ordered_layer_scenario(&session, &peer).await

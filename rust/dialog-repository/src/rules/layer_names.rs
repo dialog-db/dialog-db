@@ -23,18 +23,57 @@
 //!   matches place for place;
 //! - the constant `fallback` (or `source`) of a `coalesce` whose `is` is
 //!   a layer variable, and the constant `is` of one whose `source` or
-//!   `fallback` is.
+//!   `fallback` is;
+//! - the constant input of a formula whose output can be that input as
+//!   it is, when the output is a layer variable, and the constant output
+//!   when the input is one: `dialog/revision-slot`'s `of` and `is` (see
+//!   [`FORMULA_TIES`] and the table below).
 //!
 //! A layer variable is one a head field's `in`, a concept premise's
 //! binding of its layer variable, or an attribute premise's `in` names,
-//! and one an equality or a `coalesce` ties to one: an equality ties its
-//! two sides, a `coalesce` its `is` to its `source` and to its
-//! `fallback`, either way. A constant is a layer's name where one of
-//! these ties sets it equal to a layer variable. Nothing else in a rule
-//! sets a variable equal to a constant: a formula computes its outputs,
-//! and the entities any computes are decoded from bytes (a key's parts,
-//! a revision record's fields), never a name the rule writes, and a
-//! resolver reads its outputs from a tree.
+//! and one a tie joins to one: an equality ties its two sides, a
+//! `coalesce` its `is` to its `source` and to its `fallback`, and
+//! `dialog/revision-slot` its `of` to its `is`, each either way. A
+//! constant is a layer's name where one of these ties sets it equal to
+//! a layer variable.
+//!
+//! A formula ties an input to an output when the output can be the
+//! input's value as it is. A layer is an entity, so only an output that
+//! can hold an entity, equal to an input that can hold one, can pass a
+//! layer's name through. Every formula `dialog_query` registers
+//! ([`FormulaQuery::registered`](dialog_query::FormulaQuery::registered)),
+//! output by output (a test reads the registry and fails on a formula
+//! this table does not classify):
+//!
+//! | formula | output | can be, as it is |
+//! |---|---|---|
+//! | `math/sum` | `is` | `of` (`with` 0), `with` (`of` 0) |
+//! | `math/difference` | `is` | `of` (`subtract` 0, a signed or float `of`) |
+//! | `math/product` | `is` | `of` (`times` 1), `times` (`of` 1) |
+//! | `math/quotient` | `is` | `of` (`by` 1), `by` (`of` the square of `by`) |
+//! | `math/modulo` | `is` | `of` (`of` below `by`) |
+//! | `math/floor`, `math/round`, `math/truncate` | `is` | `of` (a signed integer) |
+//! | `text/concatenate` | `is` | `first` (`second` empty), `second` (`first` empty) |
+//! | `text/length` | `is` | nothing: a number of a text |
+//! | `text/upper-case`, `text/lower-case` | `is` | `of` (already in that case) |
+//! | `text/like` | `is` | `text` (every row), `pattern` (one without wildcards) |
+//! | `text/from` | `is` | `value` (a text) |
+//! | `boolean/and`, `boolean/or` | `is` | `left`, `right` |
+//! | `boolean/not` | `is` | nothing |
+//! | `unsigned-integer/parse`, `signed-integer/parse`, `float/parse` | `is` | nothing: a number of a text |
+//! | `dialog/revision` | `this`, `branch`, `issuer`, `authority`, `edition` | nothing: each is read out of the record `of` |
+//! | `dialog/revision-parent` | `this`, `parent` | nothing: each is read out of the record `of` |
+//! | `dialog/revision-slot` | `is` | `of` (its first row; the second is the slot's earlier form) |
+//! | `dialog/key-part`, `dialog/separator-part` | `part`, `at`, `kind`, `text` | nothing: a `part:` entity, a number, texts |
+//! | `dialog/key-part`, `dialog/separator-part` | `bytes` | `of` (an empty key, or one read whole as opaque) |
+//! | `dialog/position` | `is` | nothing: a position strictly between `after` and `before` |
+//! | `dialog/position-parts` | `namespace`, `position` | nothing: texts of the attribute `of` |
+//! | `dialog/attribute-parts` | `domain`, `name` | nothing: texts of the attribute `of` |
+//!
+//! Of these, `dialog/revision-slot`'s `is` alone holds an entity that
+//! can be an entity input, so it is the one formula tie. Every other
+//! output that can be an input holds a number, a text, a boolean or
+//! bytes, which names no layer.
 //!
 //! A `starts-with` testing a layer variable holds no layer, only text a
 //! layer's name begins with. It is visited as a [`Naming::Prefix`], which
@@ -43,18 +82,33 @@
 //! An ordering comparison (`<`, `<=`, `>`, `>=`) of a layer variable
 //! holds no layer either, only a bound a layer's name is ordered against.
 //! It is visited as a [`Naming::Bound`], which nothing renames and
-//! nothing refuses. A bound need not be a layer: `?at >= m:` bounds
-//! every name from `m:` on, `memory:` among them, so a name under no
-//! scheme there is not a rule naming a layer no one can open, and
-//! refusing it would refuse a range for where it starts. And renaming one
-//! would change what it bounds: `channel:` orders before `control:`, so
-//! the names between them leave or enter its range. The upgrade reports
-//! a bound naming `control:` instead.
+//! nothing refuses, and it ties nothing: a variable it orders a layer
+//! variable against is no layer variable, so a constant an equality sets
+//! that variable to is not visited either. A bound need not be a layer:
+//! `?at >= m:` bounds every name from `m:` on, `memory:` among them, so a
+//! name under no scheme there is not a rule naming a layer no one can
+//! open, and refusing it would refuse a range for where it starts. And
+//! renaming one would change what it bounds: `channel:` orders before
+//! `control:`, so the names between them leave or enter its range.
+//! [`each_ordering`] visits every such comparison with each constant its
+//! bound can be, through the ties above too, for the upgrade to report
+//! the ones that may match the loopback differently once it is named
+//! `channel:`.
 //!
-//! Any other way a layer variable is bound is a run-time one: from a
-//! claim's value, from the layer a claim was read in, or from a
-//! formula's output. Such a layer is not seen here. Under no scheme it
-//! reads nothing and takes no write.
+//! What is not seen here, and so neither refused nor renamed:
+//!
+//! - a layer variable bound at run time: from a claim's value, from the
+//!   layer a claim was read in, or from a resolver's rows, which are
+//!   read from a stored node. Under no scheme such a layer reads nothing
+//!   and takes no write;
+//! - an entity a formula computes from a constant other than by passing
+//!   it through: a `dialog/revision` field read out of a constant
+//!   record, the earlier form `dialog/revision-slot` gives as its second
+//!   row;
+//! - an equality of a layer variable with a text constant
+//!   (`?at == {"text:": "session:x"}`). It compiles, and the rule
+//!   installs, but a layer is an entity, so the equality holds of no
+//!   layer and the rule matches nothing through it.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -97,6 +151,10 @@ pub(crate) enum Place {
     /// A constant a `coalesce` sets a layer variable to, or one it sets
     /// equal to a layer variable.
     Coalesce,
+    /// A constant input of a formula whose output, a layer variable, can
+    /// be that input as it is, or a constant output equal to such an
+    /// input that is a layer variable ([`FORMULA_TIES`]).
+    Formula,
     /// The prefix a `starts-with` tests a layer variable against.
     StartsWith,
     /// The bound an ordering comparison orders a layer variable against.
@@ -116,6 +174,20 @@ impl Place {
 
 /// The ordering comparisons, by the name a rule's spelling gives each.
 const ORDERINGS: [&str; 4] = ["<", "<=", ">", ">="];
+
+/// The formulas that tie a layer variable: by name, an input and an
+/// output that can hold an entity, where the output can be the input's
+/// value as it is. Every other formula's outputs either hold no entity or
+/// are never an input as it is (see the table in the [module](self)).
+pub(crate) const FORMULA_TIES: &[(&str, &str, &str)] = &[("dialog/revision-slot", "of", "is")];
+
+/// The input and the output `name` ties, when it is a formula that ties.
+fn formula_tie(name: &str) -> Option<(&'static str, &'static str)> {
+    FORMULA_TIES
+        .iter()
+        .find(|(formula, _, _)| *formula == name)
+        .map(|(_, input, output)| (*input, *output))
+}
 
 /// The heads a rule's spelling holds its conclusion under.
 const HEADS: [&str; 3] = ["deduce", "assert!", "retract!"];
@@ -282,7 +354,21 @@ fn layer_variables(spelled: &mut Json) -> BTreeSet<String> {
                         .collect();
                     variables.extend(tied);
                 }
-                _ => {}
+                formula => {
+                    let Some((input, output)) = formula_tie(formula) else {
+                        continue;
+                    };
+                    let (Some(input), Some(output)) = (
+                        terms.get(input).and_then(variable),
+                        terms.get(output).and_then(variable),
+                    ) else {
+                        continue;
+                    };
+                    if variables.contains(input) || variables.contains(output) {
+                        variables.insert(input.to_owned());
+                        variables.insert(output.to_owned());
+                    }
+                }
             }
         }
         if variables.len() == before {
@@ -429,7 +515,19 @@ fn premise_layers(
                         visit(Place::Ordering, term);
                     }
                 }
-                _ => {}
+                formula => {
+                    let Some((input, output)) = formula_tie(formula) else {
+                        return;
+                    };
+                    for (from, to) in [(input, output), (output, input)] {
+                        if terms.get(from).is_some_and(is_layer)
+                            && let Some(term) = terms.get_mut(to)
+                            && constant(term)
+                        {
+                            visit(Place::Formula, term);
+                        }
+                    }
+                }
             }
         }
         None => {}
@@ -589,10 +687,16 @@ fn proposition(premise: &Premise) -> &Proposition {
 }
 
 /// Add `name` to `variables`, once.
-fn add<'a>(variables: &mut Vec<&'a str>, name: &'a str) {
-    if !variables.contains(&name) {
+fn add<'a>(variables: &mut Vec<Cow<'a, str>>, name: impl Into<Cow<'a, str>>) {
+    let name = name.into();
+    if !has(variables, &name) {
         variables.push(name);
     }
+}
+
+/// Whether `variables` holds `name`.
+fn has(variables: &[Cow<'_, str>], name: &str) -> bool {
+    variables.iter().any(|variable| variable == name)
 }
 
 /// Visit every constant `in` of `concept`'s fields, and of the fields of
@@ -601,7 +705,7 @@ fn add<'a>(variables: &mut Vec<&'a str>, name: &'a str) {
 fn compiled_concept<'a>(
     concept: &'a ConceptDescriptor,
     place: Place,
-    mut variables: Option<&mut Vec<&'a str>>,
+    mut variables: Option<&mut Vec<Cow<'a, str>>>,
     visit: &mut dyn FnMut(Place, &Value),
 ) {
     for (_, field) in concept.with().iter() {
@@ -625,7 +729,7 @@ fn compiled_concept<'a>(
 fn compiled_variables<'a>(
     conclusion: &'a ConceptDescriptor,
     premises: &'a [Premise],
-) -> Vec<&'a str> {
+) -> Vec<Cow<'a, str>> {
     let mut variables = Vec::new();
     compiled_concept(
         conclusion,
@@ -681,15 +785,15 @@ fn compiled_variables<'a>(
                         let (Part::Variable(this), Part::Variable(is)) = (this, is) else {
                             return;
                         };
-                        if variables.contains(this) || variables.contains(is) {
-                            add(&mut variables, this);
-                            add(&mut variables, is);
+                        if has(&variables, this) || has(&variables, is) {
+                            add(&mut variables, *this);
+                            add(&mut variables, *is);
                         }
                     });
                 }
                 Proposition::Constraint(Constraint::Coalesce(coalesce)) => {
                     let layer =
-                        |term: &Term<_>| term.name().is_some_and(|name| variables.contains(&name));
+                        |term: &Term<_>| term.name().is_some_and(|name| has(&variables, name));
                     let tied = if layer(&coalesce.is) {
                         [Some(&coalesce.source), Some(&coalesce.fallback)]
                     } else if layer(&coalesce.source) || layer(&coalesce.fallback) {
@@ -699,6 +803,23 @@ fn compiled_variables<'a>(
                     };
                     for name in tied.into_iter().flatten().filter_map(Term::name) {
                         add(&mut variables, name);
+                    }
+                }
+                Proposition::Formula(formula) => {
+                    let Some((input, output)) = formula_tie(formula.name()) else {
+                        continue;
+                    };
+                    let parameters = formula.parameters();
+                    let (Some(input), Some(output)) = (
+                        parameters.get(input).and_then(Term::name),
+                        parameters.get(output).and_then(Term::name),
+                    ) else {
+                        continue;
+                    };
+                    if has(&variables, input) || has(&variables, output) {
+                        let (input, output) = (input.to_owned(), output.to_owned());
+                        add(&mut variables, input);
+                        add(&mut variables, output);
                     }
                 }
                 _ => {}
@@ -714,10 +835,10 @@ fn compiled_variables<'a>(
 /// [`premise_layers`], which this mirrors.
 fn compiled_premise(
     proposition: &Proposition,
-    variables: &[&str],
+    variables: &[Cow<'_, str>],
     visit: &mut dyn FnMut(Place, &Value),
 ) {
-    let is_layer = |term: &Term<_>| term.name().is_some_and(|name| variables.contains(&name));
+    let is_layer = |term: &Term<_>| term.name().is_some_and(|name| has(variables, name));
     match proposition {
         Proposition::Attribute(query) => {
             if let Term::Constant(layer) = query.layer() {
@@ -752,7 +873,7 @@ fn compiled_premise(
                 &mut |this, is| match (this, is) {
                     (Part::Variable(name), Part::Constant(layer))
                     | (Part::Constant(layer), Part::Variable(name))
-                        if variables.contains(name) =>
+                        if has(variables, name) =>
                     {
                         visit(Place::Equality, layer);
                     }
@@ -771,6 +892,19 @@ fn compiled_premise(
             for term in tied.into_iter().flatten() {
                 if let Term::Constant(layer) = term {
                     visit(Place::Coalesce, layer);
+                }
+            }
+        }
+        Proposition::Formula(formula) => {
+            let Some((input, output)) = formula_tie(formula.name()) else {
+                return;
+            };
+            let parameters = formula.parameters();
+            for (from, to) in [(input, output), (output, input)] {
+                if parameters.get(from).is_some_and(is_layer)
+                    && let Some(Term::Constant(layer)) = parameters.get(to)
+                {
+                    visit(Place::Formula, layer);
                 }
             }
         }
@@ -795,6 +929,168 @@ fn compiled_premise(
             }
         }
         _ => {}
+    }
+}
+
+/// The side of an ordering comparison a layer variable is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// The comparison's `of`, ordered against its `with`.
+    Of,
+    /// The comparison's `with`, which its `of` is ordered against.
+    With,
+}
+
+/// Call `visit` with every ordering comparison a compiled rule, its
+/// `conclusion` and `analysis`, makes of a layer variable against a
+/// bound that is no layer variable, under `when` or `unless`: with the
+/// side the layer variable is on, and each constant the bound can be.
+/// That is the bound itself, when it is a constant, or each constant a
+/// tie (an equality, a `coalesce`, a formula tie: see the
+/// [module](self)) sets its variable to, through other variables too.
+pub(crate) fn each_ordering(
+    conclusion: &ConceptDescriptor,
+    analysis: &AnalyzedRule,
+    visit: &mut dyn FnMut(&Constraint, Side, &Value),
+) {
+    let premises: &[Premise] = match &analysis.authored {
+        Some(authored) => &authored.premises,
+        None => &analysis.premises,
+    };
+    let variables = compiled_variables(conclusion, premises);
+    let ties = Ties::of(premises);
+    let layer = |term: &Term<Any>| term.name().is_some_and(|name| has(&variables, name));
+    for premise in premises {
+        let Proposition::Constraint(constraint) = proposition(premise) else {
+            continue;
+        };
+        let Some((of, with)) = ordering(constraint) else {
+            continue;
+        };
+        let (side, bound) = match (layer(of), layer(with)) {
+            (true, false) => (Side::Of, with),
+            (false, true) => (Side::With, of),
+            _ => continue,
+        };
+        match bound {
+            Term::Constant(bound) => visit(constraint, side, bound),
+            bound => {
+                for value in bound
+                    .name()
+                    .map(|name| ties.constants(name))
+                    .unwrap_or_default()
+                {
+                    visit(constraint, side, &value);
+                }
+            }
+        }
+    }
+}
+
+/// Whether the ordering comparison `constraint` holds with `layer` on
+/// `side` and `bound` on the other: what the comparison judges a row by.
+/// False for a constraint that is no ordering comparison.
+pub(crate) fn holds(constraint: &Constraint, side: Side, layer: &Value, bound: &Value) -> bool {
+    let (of, with) = match side {
+        Side::Of => (layer, bound),
+        Side::With => (bound, layer),
+    };
+    match constraint {
+        Constraint::LessThan(compare) => compare.holds(of, with),
+        Constraint::AtMost(compare) => compare.holds(of, with),
+        Constraint::GreaterThan(compare) => compare.holds(of, with),
+        Constraint::AtLeast(compare) => compare.holds(of, with),
+        _ => false,
+    }
+}
+
+/// What the ties of a rule's premises join (see the [module](self)):
+/// pairs of variables, and variables to constants.
+#[derive(Default)]
+struct Ties {
+    joined: Vec<(String, String)>,
+    set: Vec<(String, Value)>,
+}
+
+impl Ties {
+    /// The ties `premises` make.
+    fn of(premises: &[Premise]) -> Self {
+        let mut ties = Ties::default();
+        for premise in premises {
+            match proposition(premise) {
+                Proposition::Constraint(Constraint::Equality(equality)) => {
+                    compiled_unify(part(&equality.this), part(&equality.is), &mut |this, is| {
+                        ties.tie(this, is);
+                    });
+                }
+                Proposition::Constraint(Constraint::Coalesce(coalesce)) => {
+                    for from in [&coalesce.source, &coalesce.fallback] {
+                        ties.tie(&term_part(&coalesce.is), &term_part(from));
+                    }
+                }
+                Proposition::Formula(formula) => {
+                    let Some((input, output)) = formula_tie(formula.name()) else {
+                        continue;
+                    };
+                    let parameters = formula.parameters();
+                    if let (Some(input), Some(output)) =
+                        (parameters.get(input), parameters.get(output))
+                    {
+                        ties.tie(&term_part(input), &term_part(output));
+                    }
+                }
+                _ => {}
+            }
+        }
+        ties
+    }
+
+    /// Tie `this` to `is`, each a variable or a constant.
+    fn tie(&mut self, this: &Part<'_>, is: &Part<'_>) {
+        match (this, is) {
+            (Part::Variable(this), Part::Variable(is)) => {
+                self.joined.push(((*this).to_owned(), (*is).to_owned()));
+            }
+            (Part::Variable(name), Part::Constant(value))
+            | (Part::Constant(value), Part::Variable(name)) => {
+                self.set.push(((*name).to_owned(), value.as_ref().clone()));
+            }
+            _ => {}
+        }
+    }
+
+    /// Every constant the ties set `name` to, through the variables
+    /// they join it to too.
+    fn constants(&self, name: &str) -> Vec<Value> {
+        let mut reached: Vec<Cow<'_, str>> = vec![Cow::Borrowed(name)];
+        loop {
+            let before = reached.len();
+            for (this, is) in &self.joined {
+                match (has(&reached, this), has(&reached, is)) {
+                    (true, false) => reached.push(Cow::Borrowed(is)),
+                    (false, true) => reached.push(Cow::Borrowed(this)),
+                    _ => {}
+                }
+            }
+            if reached.len() == before {
+                break;
+            }
+        }
+        let mut constants: Vec<Value> = Vec::new();
+        for (variable, value) in &self.set {
+            if has(&reached, variable) && !constants.contains(value) {
+                constants.push(value.clone());
+            }
+        }
+        constants
+    }
+}
+
+/// A term, as a [`Part`].
+fn term_part(term: &Term<Any>) -> Part<'_> {
+    match term {
+        Term::Constant(value) => Part::Constant(Cow::Borrowed(value)),
+        variable => variable.name().map_or(Part::Blank, Part::Variable),
     }
 }
 
@@ -1106,6 +1402,28 @@ mod tests {
                     (Ordering, "upto:x"),
                 ],
             ),
+            // A formula tie, a layer variable its output and its input,
+            // through a variable it ties to one, and over a value left
+            // alone.
+            (
+                json!({
+                    "assert!": { "with": { "seen": { "the": "log/seen", "as": "Entity" } } },
+                    "when": [
+                        read("cmd.ping/target", var("seen"), var("at")),
+                        read("cmd.ping/origin", var("value"), var("slot")),
+                        { "assert": "dialog/revision-slot", "where": { "of": { "entity:": "slot-of:x" }, "is": var("at") } },
+                        { "assert": "dialog/revision-slot", "where": { "of": var("at"), "is": { "entity:": "slot-is:x" } } },
+                        { "assert": "dialog/revision-slot", "where": { "of": var("tied"), "is": var("slot") } },
+                        { "assert": "==", "where": { "this": var("tied"), "is": { "entity:": "slot-tied:x" } } },
+                        { "assert": "dialog/revision-slot", "where": { "of": { "entity:": "value-of:x" }, "is": var("value") } }
+                    ]
+                }),
+                vec![
+                    (Formula, "slot-of:x"),
+                    (Formula, "slot-is:x"),
+                    (Equality, "slot-tied:x"),
+                ],
+            ),
         ];
         let mut places = BTreeSet::new();
         for (spelled, expected) in rules {
@@ -1133,6 +1451,7 @@ mod tests {
                 AttributeIn,
                 Equality,
                 Coalesce,
+                Formula,
                 StartsWith,
                 Ordering,
             ],
@@ -1143,6 +1462,139 @@ mod tests {
 
     fn var(name: &str) -> serde_json::Value {
         json!({ "?": { "name": name } })
+    }
+
+    /// An output, with the inputs it can be as it is.
+    type Output = (&'static str, &'static [&'static str]);
+
+    /// Every formula `dialog_query` registers, output by output, with the
+    /// inputs the output can be as it is: the table in the
+    /// [module](super), which this mirrors. An output listed with no
+    /// input is never one.
+    const VERBATIM: &[(&str, &[Output])] = &[
+        ("math/sum", &[("is", &["of", "with"])]),
+        ("math/difference", &[("is", &["of"])]),
+        ("math/product", &[("is", &["of", "times"])]),
+        ("math/quotient", &[("is", &["of", "by"])]),
+        ("math/modulo", &[("is", &["of"])]),
+        ("math/floor", &[("is", &["of"])]),
+        ("math/round", &[("is", &["of"])]),
+        ("math/truncate", &[("is", &["of"])]),
+        ("text/concatenate", &[("is", &["first", "second"])]),
+        ("text/length", &[("is", &[])]),
+        ("text/upper-case", &[("is", &["of"])]),
+        ("text/lower-case", &[("is", &["of"])]),
+        ("text/like", &[("is", &["text", "pattern"])]),
+        ("boolean/and", &[("is", &["left", "right"])]),
+        ("boolean/or", &[("is", &["left", "right"])]),
+        ("boolean/not", &[("is", &[])]),
+        ("text/from", &[("is", &["value"])]),
+        ("unsigned-integer/parse", &[("is", &[])]),
+        ("signed-integer/parse", &[("is", &[])]),
+        ("float/parse", &[("is", &[])]),
+        (
+            "dialog/revision",
+            &[
+                ("this", &[]),
+                ("branch", &[]),
+                ("issuer", &[]),
+                ("authority", &[]),
+                ("edition", &[]),
+            ],
+        ),
+        ("dialog/revision-parent", &[("this", &[]), ("parent", &[])]),
+        ("dialog/revision-slot", &[("is", &["of"])]),
+        (
+            "dialog/key-part",
+            &[
+                ("part", &[]),
+                ("at", &[]),
+                ("kind", &[]),
+                ("text", &[]),
+                ("bytes", &["of"]),
+            ],
+        ),
+        (
+            "dialog/separator-part",
+            &[
+                ("part", &[]),
+                ("at", &[]),
+                ("kind", &[]),
+                ("text", &[]),
+                ("bytes", &["of"]),
+            ],
+        ),
+        ("dialog/position", &[("is", &[])]),
+        (
+            "dialog/position-parts",
+            &[("namespace", &[]), ("position", &[])],
+        ),
+        ("dialog/attribute-parts", &[("domain", &[]), ("name", &[])]),
+    ];
+
+    /// Every formula registered is classified, output by output, and the
+    /// formulas the walks tie a layer variable through, [`FORMULA_TIES`],
+    /// are exactly those with an output that can hold an entity and be an
+    /// input that can hold one: so a formula added, or one whose cells
+    /// change, fails here until it is classified and, if it passes an
+    /// entity through, tied.
+    ///
+    /// [`FORMULA_TIES`]: super::FORMULA_TIES
+    #[dialog_common::test]
+    fn it_classifies_every_registered_formula() -> anyhow::Result<()> {
+        use dialog_query::{FormulaQuery, Requirement};
+        let registered = FormulaQuery::registered();
+        let mut names: Vec<&str> = registered.iter().map(|(name, _)| *name).collect();
+        names.sort();
+        let mut classified: Vec<&str> = VERBATIM.iter().map(|(name, _)| *name).collect();
+        classified.sort();
+        assert_eq!(names, classified, "every registered formula is classified");
+
+        let entity = Value::Entity("memory:".parse()?);
+        let holds_entity = |schema: &dialog_query::Schema, cell: &str| {
+            schema
+                .iter()
+                .find(|(name, _)| name.as_str() == cell)
+                .is_some_and(|(_, field)| {
+                    field.content_type().is_none_or(|kind| kind.admits(&entity))
+                })
+        };
+        let mut ties = Vec::new();
+        for (name, schema) in &registered {
+            let (_, outputs) = VERBATIM
+                .iter()
+                .find(|(formula, _)| formula == name)
+                .expect("classified");
+            let mut cells: Vec<&str> = schema
+                .iter()
+                .filter(|(_, field)| matches!(field.requirement(), Requirement::Optional))
+                .map(|(cell, _)| cell.as_str())
+                .collect();
+            cells.sort();
+            let mut listed: Vec<&str> = outputs.iter().map(|(output, _)| *output).collect();
+            listed.sort();
+            assert_eq!(cells, listed, "{name}: every output is classified");
+            for (output, inputs) in outputs.iter() {
+                for input in inputs.iter() {
+                    let required = schema
+                        .iter()
+                        .find(|(cell, _)| cell.as_str() == *input)
+                        .is_some_and(|(_, field)| {
+                            !matches!(field.requirement(), Requirement::Optional)
+                        });
+                    assert!(required, "{name}: {input} is an input");
+                    if holds_entity(schema, output) && holds_entity(schema, input) {
+                        ties.push((*name, *input, *output));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            ties,
+            super::FORMULA_TIES.to_vec(),
+            "the formulas tied are those passing an entity through"
+        );
+        Ok(())
     }
 
     /// Every place a rule's spelling names a layer by a constant is
