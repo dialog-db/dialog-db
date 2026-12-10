@@ -559,11 +559,13 @@ fn variable(name: &str, word: Option<&str>, _optional: bool) -> Result<Json, Err
         Some("boolean") => Term::<bool>::var(name).into(),
         Some("entity") => Term::<dialog_query::Entity>::var(name).into(),
         Some("natural") => Term::<usize>::var(name).into(),
+        Some("integer") => Term::<i64>::var(name).into(),
         Some("float") => Term::<f64>::var(name).into(),
         Some("bytes") => Term::<Vec<u8>>::var(name).into(),
+        Some("symbol") => Term::<dialog_corpus::Relation>::var(name).into(),
         Some(other) => {
             return Err(Error::Unsupported(format!(
-                "a variable of the type {other} in an engine premise of this test"
+                "a variable of the type {other} in an engine premise"
             )));
         }
     };

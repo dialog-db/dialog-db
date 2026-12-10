@@ -1530,6 +1530,25 @@ async fn it_reads_an_inequality_inside_unless() -> Result<()> {
     Ok(())
 }
 
+/// Every type word a claim may type a value by is a type the engine's
+/// premise holds: `(integer ?x)`, a sized one and `(symbol ?x)` too.
+#[dialog_common::test]
+fn it_spells_a_type_check_of_every_type_word_for_the_engine() -> Result<()> {
+    use dialog_notation::phase::{Premise, engine};
+    for text in [
+        "(integer ?x)",
+        "(integer32 ?x)",
+        "(symbol ?x)",
+        "(natural ?x)",
+        "(text ?x)",
+    ] {
+        let premise = Premise::read(&one(text))?;
+        let proposition = engine::proposition(&premise);
+        assert!(proposition.is_ok(), "{text}: {proposition:?}");
+    }
+    Ok(())
+}
+
 /// A form `check_forms` refuses declares nothing: a query refused after
 /// its head was declared leaves no query of that name for the next
 /// document.
