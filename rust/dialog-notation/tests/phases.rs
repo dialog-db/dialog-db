@@ -1107,3 +1107,48 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
     );
     Ok(())
 }
+
+/// A document's rule about syntax that doubles a form at each step is
+/// refused as an expansion that does not end, past the parts the form
+/// may grow to, long before the steps run out, and at once: the form
+/// would hold 2^32 parts by the last step. One that nests a form deeper
+/// at each step is refused past the depth the expander takes.
+#[dialog_common::test]
+fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()> {
+    let mut rules = phase::Rules::prelude().clone();
+    rules
+        .define(&one(
+            "(deduce {:when #{(expand (grow ?x))} :assert #{(syntax (grow [?x ?x]))} :name :grow})",
+        ))
+        .map_err(|(_, error)| error)?;
+    let grown = rules.steps(&one("(grow 1)"));
+    assert!(
+        matches!(&grown, Err((_, Error::Endless(endless)))
+            if endless.form == "(grow 1)" && endless.past.ends_with("parts")
+                && endless.through.iter().all(|rule| rule == "grow")),
+        "{grown:?}"
+    );
+    let mut rules = phase::Rules::prelude().clone();
+    rules
+        .define(&one(
+            "(deduce {:when #{(expand (nest ?x))} :assert #{(syntax (nest [[[[[[[[?x]]]]]]]]))} \
+             :name :nest})",
+        ))
+        .map_err(|(_, error)| error)?;
+    let nested = rules.steps(&one("(nest 1)"));
+    assert!(
+        matches!(&nested, Err((_, Error::Endless(endless)))
+            if endless.form == "(nest 1)" && endless.past.ends_with("deep")),
+        "{nested:?}"
+    );
+    // Through the analyzer, as a document writes it.
+    let refused = refusals(
+        "(deduce {:when #{(expand (grow ?x))} :assert #{(syntax (grow [?x ?x]))} :name :grow})
+         (grow 1)",
+    )?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Endless(endless)] if endless.past.ends_with("parts")),
+        "{refused:?}"
+    );
+    Ok(())
+}

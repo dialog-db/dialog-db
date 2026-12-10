@@ -90,15 +90,11 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
 /// a view: what declares the claim it derives into, or is refused for
 /// having none.
 fn derives(tree: &Syntax, rules: &Rules) -> bool {
-    let mut at = tree.clone();
-    for _ in 0..super::expand::STEPS {
-        match rules.expand_once(&at) {
-            Ok(Some(step)) if matches!(step.rule.as_str(), "concept" | "view") => return true,
-            Ok(Some(step)) => at = step.form,
-            _ => return false,
-        }
-    }
-    false
+    // The steps up to a refusal, bounded as any expansion is.
+    let (steps, _) = rules.walk(tree);
+    steps
+        .iter()
+        .any(|step| matches!(step.rule.as_str(), "concept" | "view"))
 }
 
 /// The claim `tree` is, or expands to by `rules`: a `command` is one

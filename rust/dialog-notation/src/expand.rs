@@ -171,8 +171,8 @@ pub(crate) const DEEPEST: usize = 2 * crate::form::DEPTH;
 /// the top-level form it is in, and 1024 more: a template that writes a
 /// variable twice doubles a form each step, and is refused past this
 /// long before the steps run out.
-const GROWTH: usize = 16;
-const SPARE: usize = 1024;
+pub(crate) const GROWTH: usize = 16;
+pub(crate) const SPARE: usize = 1024;
 
 /// The parameter name no field may have: what every query and rule calls the
 /// entity.
