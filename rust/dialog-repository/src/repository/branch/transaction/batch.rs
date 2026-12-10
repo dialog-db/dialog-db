@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{induce, succession_in_own};
+use super::induce::{DirectWrites, induce, succession_in_own};
 use super::succession;
 use super::withdraw;
 use super::{
@@ -1307,6 +1307,9 @@ where
         transients.merge(stack.received.clone());
     }
     refuse_invalid_rules(&changes, &view.rule_cache())?;
+    // The cells the link writes itself, as it wrote them, before settling
+    // turns a succession into a retraction and an assertion.
+    let direct = DirectWrites::of(changes.log(), &shares);
     let mut changes = Box::pin(succession::settle(
         composite.clone(),
         shared_metadata(from_ref(&view), &operator),
@@ -1343,6 +1346,7 @@ where
         &view,
         &composite,
         &mut changes,
+        &direct,
         transients,
         selection.as_ref(),
         env,

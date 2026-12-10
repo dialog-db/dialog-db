@@ -182,12 +182,14 @@ impl ReadSettlement {
         if self.upto >= log.len() {
             return Ok(());
         }
-        let line = QueryEnv::over(composite.clone(), overlay.clone(), env);
-        // A share lands in the layer it names, which elects among its own
-        // rows of a cell, as the commit settles it: a row another layer
-        // holds is no claim it succeeds. The primary's writes are settled
-        // against every layer's claims, as the commit settles them.
-        let within = layer.layer().filter(|layer| **layer != memory_layer());
+        // The writes land in the layer `layer` is read as, the primary
+        // when it names none, and that layer elects among its own rows
+        // of a cell: a row another layer holds is no claim they succeed,
+        // nor one they read as. The primary's own session overlay is a
+        // part of the primary, with a stack or without one.
+        let line =
+            QueryEnv::over(composite.clone(), overlay.clone(), env).with_overlay_in_primary();
+        let within = layer.layer().cloned().unwrap_or_else(memory_layer);
         for index in self.upto..log.len() {
             let (the, of, change) = &log[index];
             let key = (the.clone(), of.clone());
@@ -202,7 +204,7 @@ impl ReadSettlement {
                 // The cell's claims as the line holds them in `within`,
                 // with the cell's earlier writes, all settling to
                 // themselves, replayed over them.
-                let mut cell = Cell::over(claims_in(&line, the, of, within).await?);
+                let mut cell = Cell::over(claims_in(&line, the, of, Some(&within)).await?);
                 for (earlier_the, earlier_of, earlier) in &log[..index] {
                     if earlier_the == the && earlier_of == of {
                         let written = cell.stage(earlier, &[], self.edition)?;
@@ -291,10 +293,14 @@ impl ReadSettlement {
 
 /// Settle every succession `head` holds against `view`, the round view
 /// an inductive rule fired on, which is what its head observed: the
-/// claims the view holds, the writes before it in the round included,
-/// and the candidates rules derive through it. A write the cell already
-/// reads as settles to nothing, and the claim it reads is noted as
-/// asserted in `held_claims`: the round asserted a claim that holds.
+/// claims the primary holds in it, the writes before it in the round
+/// included, and the candidates rules derive through it. `head` holds
+/// the writes landing in the primary, and the primary elects among its
+/// own rows of a cell, as a layer does among its own: a row another
+/// layer holds is neither a claim the write succeeds nor one it already
+/// reads as. A write the cell already reads as settles to nothing, and
+/// the claim it reads is noted as asserted in `held_claims`: the round
+/// asserted a claim that holds.
 pub(crate) async fn resolve_against(
     view: &QueryEnv<'_>,
     head: &mut Changes,
@@ -307,7 +313,7 @@ pub(crate) async fn resolve_against(
     let edition = view.pending_edition();
     for (the, of) in cells {
         let list = head.take_cell(&the, &of);
-        let mut cell = Cell::over(claims_of(view, &the, &of).await?);
+        let mut cell = Cell::over(claims_in(view, &the, &of, Some(&memory_layer())).await?);
         let derived = derived_candidates(view, &the, &of).await?;
         for change in &list {
             let written = cell.write(change, &derived, edition)?;
@@ -353,7 +359,8 @@ fn overlay_holds(composite: &Composite, the: &CorpusRelation, of: &Entity) -> bo
 }
 
 /// The claims a cell holds as `view` reads them in every layer (see
-/// [`claims_in`]).
+/// [`claims_in`]): what the tests read a round view's rows with.
+#[cfg(test)]
 async fn claims_of(
     view: &QueryEnv<'_>,
     the: &CorpusRelation,
@@ -365,8 +372,9 @@ async fn claims_of(
 /// The claims a cell holds as `view` reads them in `layer`, or in every
 /// layer when none is named: the stored claims a write can succeed, the
 /// commit's own writes bound for the primary among them (an earlier
-/// round of induction's included), and the rows it cannot: the session
-/// overlay's, a layer's share's and the loopback's.
+/// round of induction's included), and the rows it cannot: a session
+/// overlay's, a layer's share's and the loopback's. A write is settled
+/// against the layer it lands in alone.
 async fn claims_in(
     view: &QueryEnv<'_>,
     the: &CorpusRelation,
@@ -378,6 +386,7 @@ async fn claims_in(
     if let Some(layer) = layer {
         selector = selector.in_layer(layer.clone());
     }
+    let in_primary = layer.is_some_and(|layer| *layer == memory_layer());
     let rows = Provider::<Select<'_>>::execute(view, selector)
         .await
         .map_err(|error| failed(&error))?
@@ -398,7 +407,16 @@ async fn claims_in(
             view.primary_writes()
                 .any(|layer| !layer.scan(&selector).is_empty())
         };
-        let claim = row.key().is_some() || written();
+        // A row an overlay holds of a fact the primary's tree also holds
+        // is the tree's claim too: a read meets the overlay's row first
+        // and takes it for both, so it has no key. Boxed, so the read's
+        // state weighs on this future only when a row needs it.
+        let claim = row.key().is_some()
+            || written()
+            || (in_primary
+                && Box::pin(view.tree_holds(&fact))
+                    .await
+                    .map_err(|error| failed(&error))?);
         claims.push(Candidate {
             standing: Some(Standing::new(
                 row.standing(),

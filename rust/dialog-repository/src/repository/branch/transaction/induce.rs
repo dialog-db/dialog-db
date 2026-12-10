@@ -134,10 +134,16 @@ pub(crate) const MAX_ROUNDS: u32 = 16;
 /// `selected` is the layer a session selects: a durable head cell whose
 /// descriptor names no layer lands there, unless its attribute is
 /// machinery under `dialog.`.
+///
+/// `direct` holds the cells the commit writes itself under cardinality
+/// one, as it wrote them: a head of cardinality one landing in one of
+/// them with another value is dropped (see [`DirectWrites`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn induce<Env>(
     view: &View<'_>,
     composite: &Composite,
     changes: &mut Changes,
+    direct: &DirectWrites,
     mut transients: Changes,
     selected: Option<&Entity>,
     env: &Env,
@@ -375,6 +381,21 @@ where
         // from another attribute) is found only in full.
         let expanded = derived;
 
+        // The commit's own writes as the round's heads are weighed against
+        // them, with what deductive rules derive from them: a premise
+        // reading a derived attribute reads the cells it is derived from.
+        let mut deduced = BTreeSet::new();
+        if !direct.0.is_empty() {
+            let mut reach = direct.reaches();
+            dispatch
+                .expand_through_deduction(&mut reach, &mut deduced, &overlay, env)
+                .await?;
+        }
+        let concurrent = Concurrent {
+            writes: direct,
+            deduced,
+        };
+
         let mut novelty = Changes::new();
         // What this round's heads said of the claims the view holds: the
         // ones asserted again, no news, so not in `novelty`, and the ones
@@ -421,6 +442,7 @@ where
                     &rule,
                     transient_head,
                     selected,
+                    &concurrent,
                     &view,
                     &mut novelty,
                     &mut held_claims,
@@ -432,6 +454,7 @@ where
                     &rule,
                     transient_head,
                     selected,
+                    &concurrent,
                     &assert_rows,
                     &view,
                     &mut novelty,
@@ -1225,10 +1248,12 @@ async fn select<'a>(
 /// Evaluate one rule's body against the frozen round view and emit its
 /// head for every binding: transient heads into `transients`, durable
 /// heads (novelty-checked against the view) into `novelty`.
+#[allow(clippy::too_many_arguments)]
 async fn fire<'a>(
     rule: &InductiveRule,
     transient_head: bool,
     selected: Option<&Entity>,
+    direct: &Concurrent<'_>,
     view: &QueryEnv<'a>,
     novelty: &mut Changes,
     held_claims: &mut Changes,
@@ -1249,6 +1274,7 @@ async fn fire<'a>(
         rule,
         transient_head,
         selected,
+        direct,
         matches,
         view,
         novelty,
@@ -1297,6 +1323,7 @@ async fn fire_seeded<'a>(
     rule: &InductiveRule,
     transient_head: bool,
     selected: Option<&Entity>,
+    direct: &Concurrent<'_>,
     rows: &[Fact],
     view: &QueryEnv<'a>,
     novelty: &mut Changes,
@@ -1311,6 +1338,7 @@ async fn fire_seeded<'a>(
             rule,
             transient_head,
             selected,
+            direct,
             matches,
             view,
             novelty,
@@ -1327,6 +1355,7 @@ async fn fire_seeded<'a>(
         rule,
         transient_head,
         selected,
+        direct,
         rows,
         view,
         before,
@@ -1652,18 +1681,148 @@ type WrittenHead = (
     Vec<(Relation, Value, dialog_corpus::Cardinality, Option<Entity>)>,
 );
 
+/// The cells a commit writes itself under cardinality one, by the layer
+/// it writes them into (`None` for the primary), each with the values it
+/// writes there. See [`Concurrent`] for what they mean to a rule's head.
+#[derive(Debug, Default)]
+pub(crate) struct DirectWrites(BTreeMap<(Option<Entity>, Relation, Entity), Vec<Value>>);
+
+impl DirectWrites {
+    /// The writes of cardinality one a commit makes itself: `primary`,
+    /// the writes bound for the primary in the order it made them, and
+    /// `shares`, its writes into each layer. Taken before the commit
+    /// settles them, which writes a succession as the retraction of the
+    /// claim it succeeds beside an assertion under many.
+    pub(crate) fn of(primary: &[(Relation, Entity, Change)], shares: &[(Entity, Changes)]) -> Self {
+        let mut cells: BTreeMap<(Option<Entity>, Relation, Entity), Vec<Value>> = BTreeMap::new();
+        let mut note = |layer: Option<&Entity>, the: &Relation, of: &Entity, change: &Change| {
+            if change.elects() {
+                let layer = layer.filter(|layer| **layer != memory_layer()).cloned();
+                cells
+                    .entry((layer, the.clone(), of.clone()))
+                    .or_default()
+                    .push(change.value().clone());
+            }
+        };
+        for (the, of, change) in primary {
+            note(None, the, of, change);
+        }
+        for (layer, share) in shares {
+            for (of, the, change) in share.iter() {
+                note(Some(layer), the, of, change);
+            }
+        }
+        Self(cells)
+    }
+
+    /// The attributes the commit writes itself under cardinality one.
+    fn reaches(&self) -> BTreeSet<Reach> {
+        self.0
+            .keys()
+            .map(|(_, the, _)| Reach::Relation(the.clone()))
+            .collect()
+    }
+
+    /// Whether the commit writes `fact`'s cell into `layer` itself, the
+    /// primary when none is named, with a value other than `fact`'s.
+    fn holds_other(&self, layer: Option<&Entity>, fact: &Fact) -> bool {
+        self.0
+            .get(&(layer.cloned(), fact.the.clone(), fact.of.clone()))
+            .is_some_and(|values| !values.contains(&fact.is))
+    }
+}
+
+/// The commit's own writes as a round of induction weighs a rule's head
+/// against them. Within one commit, a rule's assertion of cardinality one
+/// into a cell the commit writes directly is dropped only if that rule
+/// does not read the cell it writes. A rule that reads the cell has seen
+/// the direct write and succeeds it. A rule that writes a cell it does
+/// not read (a copy from another layer or another attribute) is
+/// concurrent with the direct write, and the direct write wins: the head
+/// neither succeeds it nor is news for the rounds after.
+///
+/// Whether a rule reads the cell is told from its premises, and a premise
+/// that cannot be shown not to read it reads it (see [`Concurrent::reads`]).
+/// A head writing the value the commit writes is judged as any head is.
+struct Concurrent<'d> {
+    writes: &'d DirectWrites,
+    /// The attributes deductive rules derive from the ones the commit
+    /// writes itself, so a premise reading one reads the cell through
+    /// them.
+    deduced: BTreeSet<Reach>,
+}
+
+impl Concurrent<'_> {
+    /// Whether the commit's own write of `fact`'s cell in `layer` drops
+    /// `rule`'s head writing `fact` there.
+    fn overrides(&self, rule: &InductiveRule, layer: Option<&Entity>, fact: &Fact) -> bool {
+        !self.writes.0.is_empty()
+            && self.writes.holds_other(layer, fact)
+            && !self.reads(rule, &fact.the, layer)
+    }
+
+    /// Whether `rule` may read the cell of `the` in `layer` (`None` for the
+    /// primary), whichever entity it is. A concept premise reads it when a
+    /// field's attribute covers `the` and the field reads `layer`: one
+    /// naming no layer reads every layer, and one naming a variable may
+    /// read any, so only a constant other than `layer` does not. A field
+    /// of an attribute deductive rules derive from what the commit writes
+    /// reads it through them. A premise reading by attribute or through a
+    /// resolver is taken to read it; a formula or a constraint reads
+    /// nothing.
+    fn reads(&self, rule: &InductiveRule, the: &Relation, layer: Option<&Entity>) -> bool {
+        use dialog_query::Negation;
+
+        rule.analysis().premises.iter().any(|premise| {
+            let proposition = match premise {
+                Premise::Assert(proposition) | Premise::Unless(Negation(proposition)) => {
+                    proposition
+                }
+            };
+            match proposition {
+                Proposition::Concept(query) => query.predicate.with().iter().any(|(_, field)| {
+                    let reach = Reach::of(field.descriptor().the());
+                    (reach.covers(the) && reads_layer(field.descriptor().layer(), layer))
+                        || self.deduced.iter().any(|deduced| deduced.overlaps(&reach))
+                }),
+                Proposition::Formula(_) | Proposition::Constraint(_) => false,
+                Proposition::Attribute(_)
+                | Proposition::OptionalAttribute(_)
+                | Proposition::Resolver(_) => true,
+            }
+        })
+    }
+}
+
+/// Whether a premise field naming `read` reads `layer` (`None` for the
+/// primary): no layer reads every one, a variable may read any, and a
+/// constant reads its own, `memory:` being the primary.
+fn reads_layer(read: Option<&Term<Entity>>, layer: Option<&Entity>) -> bool {
+    match read {
+        Some(Term::Constant(read)) => match Entity::try_from(read.clone()) {
+            Ok(read) => Some(&read).filter(|read| **read != memory_layer()) == layer,
+            Err(_) => true,
+        },
+        _ => true,
+    }
+}
+
 /// Emit a rule's head for every produced match: the cells landing in
 /// `control:` into `transients`, the rest (novelty-checked against the
 /// frozen view) into `novelty`, and what they say of claims the view
 /// holds into `held_claims` (see [`note_held_claim`]). A cell lands in
 /// `control:` when its descriptor names it (`in: control:`), or names no
 /// layer and the head is a command (`transient_head`); a command's cell
-/// naming another layer, a channel say, lands there as any head does.
+/// naming another layer, a channel say, lands there as any head does. A
+/// cell of cardinality one landing where the commit writes it directly
+/// with another value is dropped when the rule does not read it (see
+/// [`Concurrent`]).
 #[allow(clippy::too_many_arguments)]
 async fn emit_matches<'a>(
     rule: &InductiveRule,
     transient_head: bool,
     selected: Option<&Entity>,
+    direct: &Concurrent<'_>,
     matches: Vec<Match>,
     view: &QueryEnv<'a>,
     novelty: &mut Changes,
@@ -1690,6 +1849,10 @@ async fn emit_matches<'a>(
     }
 
     let control = control_layer();
+    // What a head landing in the primary is judged against: the round
+    // view, with the overlays read as a part of the primary (see
+    // `QueryEnv::primary`), made when a head first lands there.
+    let mut primary = None;
     for ((this, cells), first) in heads.into_iter().zip(first) {
         if !first {
             continue;
@@ -1754,6 +1917,14 @@ async fn emit_matches<'a>(
                 }
                 continue;
             }
+            // The commit's own write of the cell beats the head's: the head
+            // neither succeeds it nor is news for the rounds after.
+            if matches!(rule.polarity(), Polarity::Assert)
+                && cardinality == dialog_corpus::Cardinality::One
+                && direct.overrides(rule, layer.as_ref(), &fact)
+            {
+                continue;
+            }
             match (layer, rule.polarity()) {
                 (Some(layer), Polarity::Retract) => {
                     shared.push((layer, Instruction::Retract(fact)));
@@ -1803,7 +1974,7 @@ async fn emit_matches<'a>(
             continue;
         }
         for (layer, instruction) in shared {
-            let novel = is_novel_in(view, &instruction, Some(&layer)).await?;
+            let novel = is_novel_in(view, &instruction, &layer).await?;
             note_held_claim(
                 held_claims,
                 Some(&layer),
@@ -1828,16 +1999,21 @@ async fn emit_matches<'a>(
             }
         }
         // A head written by succession elects the claim it succeeds
-        // against the round view, as a transaction's own writes do
-        // against the line at commit.
+        // among the primary's rows of the round view, as a transaction's
+        // own writes do among the primary's rows at commit, and is novel
+        // unless the primary holds it.
+        if head.is_empty() {
+            continue;
+        }
+        let primary: &QueryEnv<'a> = primary.get_or_insert_with(|| view.primary());
         Box::pin(super::succession::resolve_against(
-            view,
+            primary,
             &mut head,
             held_claims,
         ))
         .await?;
         for instruction in head.into_instructions() {
-            let novel = is_novel(view, &instruction).await?;
+            let novel = is_novel(primary, &instruction).await?;
             note_held_claim(held_claims, None, &instruction, novel, rule.polarity());
             if novel {
                 match instruction {
@@ -2030,36 +2206,40 @@ fn layered_instructions(changes: &Changes) -> Vec<Instruction> {
         .collect()
 }
 
-/// Whether applying `instruction` would change the view: asserting a
-/// triple already present (or replacing with the value already held)
-/// contributes nothing, and neither does retracting an absent triple.
-/// This is the fixpoint's convergence test — a rule whose head
-/// re-derives existing state terminates for free. The view is the
-/// frozen round view, so siblings within a round judge novelty against
-/// identical state, and what one sibling's write means beside
-/// another's is settled at the end of the round (see
-/// [`note_held_claim`]).
+/// [`is_novel_in`] the primary, where a head naming no layer lands: it
+/// is novel unless the primary holds it, whatever another layer of the
+/// view holds of it. `view` is the round view as
+/// [`QueryEnv::primary`] gives it, so the primary's own session overlay
+/// is a part of the primary, with a stack or without one.
 async fn is_novel<'a>(view: &QueryEnv<'a>, instruction: &Instruction) -> Result<bool, CommitError> {
-    is_novel_in(view, instruction, None).await
+    is_novel_in(view, instruction, &memory_layer()).await
 }
 
-/// [`is_novel`], judged within `layer` when one is named: a head landing
-/// in a layer is novel unless that layer holds it.
+/// Whether applying `instruction` to `layer` would change it: asserting
+/// a triple the layer already holds (or replacing with the value it
+/// already holds) contributes nothing, and neither does retracting a
+/// triple it does not hold. A head landing in a layer is judged within
+/// that layer alone, the primary ([`memory:`](crate::MEMORY)) among
+/// them: what another layer holds is that layer's, and neither stands
+/// for the write nor is undone by it. This is the fixpoint's
+/// convergence test — a rule whose head re-derives what its layer holds
+/// terminates for free. The view is the frozen round view, so siblings
+/// within a round judge novelty against identical state, and what one
+/// sibling's write means beside another's is settled at the end of the
+/// round (see [`note_held_claim`]).
 async fn is_novel_in<'a>(
     view: &QueryEnv<'a>,
     instruction: &Instruction,
-    layer: Option<&Entity>,
+    layer: &Entity,
 ) -> Result<bool, CommitError> {
     let fact = match instruction {
         Instruction::Assert(a, _) | Instruction::Retract(a) => a,
     };
-    let mut selector = Selector::new()
+    let selector = Selector::new()
         .the(fact.the.clone())
         .of(fact.of.clone())
-        .is(fact.is.clone());
-    if let Some(layer) = layer {
-        selector = selector.in_layer(layer.clone());
-    }
+        .is(fact.is.clone())
+        .in_layer(layer.clone());
     let present = !select(view, selector).await?.is_empty();
     Ok(match instruction {
         Instruction::Assert(_, _) => !present,
@@ -2145,6 +2325,7 @@ mod oracle {
         rule: &InductiveRule,
         transient_head: bool,
         selected: Option<&Entity>,
+        direct: &super::Concurrent<'_>,
         rows: &[Fact],
         view: &QueryEnv<'_>,
         before: (Changes, Changes, Changes),
@@ -2159,6 +2340,7 @@ mod oracle {
                 rule,
                 transient_head,
                 selected,
+                direct,
                 per_row,
                 view,
                 &mut expected_novelty,
@@ -2466,6 +2648,57 @@ mod tests {
             values(&branch, &operator, "counter/count", &counter).await?,
             vec![Value::UnsignedInt(41)],
             "the seeded natural must read as the integer, be incremented, and be succeeded"
+        );
+        Ok(())
+    }
+
+    /// [`it_seeds_an_integer_premise_from_a_natural_fact`] with the 40
+    /// written directly under cardinality one. The rule reads the count
+    /// it writes, in the layer it writes it, so its head has seen the
+    /// direct write and succeeds it: the cell holds 41 alone.
+    #[dialog_common::test]
+    async fn it_succeeds_a_direct_write_of_cardinality_one_by_a_rule_reading_it() -> Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+
+        let counter: Entity = "ctr:1".parse()?;
+        branch
+            .transaction()
+            .assert(integer_increment_rule())
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+
+        let mut seed = Changes::new();
+        dialog_corpus::Update::associate(
+            &mut seed,
+            "counter/count".parse()?,
+            counter.clone(),
+            Value::UnsignedInt(40),
+            dialog_corpus::Cardinality::One,
+        );
+        let command: Entity = "cmd:1".parse()?;
+        branch
+            .transaction()
+            .assert(seed)
+            .dispatch(
+                dialog_query::the!("cmd.increment/counter")
+                    .of(command)
+                    .is(counter.clone()),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+
+        assert_eq!(
+            values(&branch, &operator, "counter/count", &counter).await?,
+            vec![Value::UnsignedInt(41)],
+            "the rule reading the count succeeds its direct write"
         );
         Ok(())
     }
@@ -4502,6 +4735,7 @@ mod tests {
             &view,
             &Composite::of(view.to_source()),
             &mut changes,
+            &super::DirectWrites::default(),
             transients,
             None,
             &operator,

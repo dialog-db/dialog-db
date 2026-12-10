@@ -277,9 +277,10 @@ async fn retracted_from_primary<S: PeerSpace>(
 /// The primary and `session:a` hold `x`, and one commit installs the rule
 /// copying `session:a`'s title and writes `w` into the primary under
 /// cardinality one, which succeeds the primary's `x`. The rule reads
-/// `session:a`'s `x` and copies it. The primary's `x` stays beside `w`:
-/// the write is settled against every layer's claims here, and it is
-/// dialog-db/dialog-db#1010 that settles it against the primary's alone.
+/// `session:a`'s `x` and copies it, and the primary holds `w` alone: the
+/// write is settled against the primary's claims (dialog-db/dialog-db#1010).
+/// Before that, the write was settled against every layer's claims, and
+/// the primary kept its `x` beside `w`.
 async fn succeeded_in_primary<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -308,7 +309,7 @@ async fn succeeded_in_primary<S: PeerSpace>(
     );
     assert_eq!(
         stored(&branch, operator, "doc/title").await?,
-        vec![text("w"), text("x")]
+        vec![text("w")]
     );
     assert_eq!(
         read(&stack, operator, Some(&session_a())).await?,

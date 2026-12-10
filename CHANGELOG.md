@@ -14,6 +14,162 @@ says how to cut a release.
 
 ## Unreleased
 
+### A write to the primary is judged against the primary alone
+
+[#1010](https://github.com/dialog-db/dialog-db/pull/1010).
+
+A write landing in the primary, `memory:`, is checked against what the
+cell already holds before it is applied: a rule's head is checked for
+novelty, and a write under cardinality one, a rule's head or a
+transaction's own, elects the claim it succeeds. A write landing in a
+named layer was already judged within that layer. A write landing in
+the primary was judged against every layer of the view, so a row
+another layer held stood in for the primary's own, or was elected in
+its place. Both checks now read the primary alone, as a named layer
+reads itself. The primary is its tree, the writes staged for it, and
+what stands for it without being stored: the branch's session overlay
+(`Branch::overlay`), with a stack or without one, and the metadata a
+query derives of the branch.
+
+What this changes for you:
+
+- A rule that writes `(e, a, v)` into the primary writes it when only
+  another layer holds it: a session layer such as `session:a`, or a
+  durable layer such as `memory:notes`. Before, it wrote nothing, and
+  the primary never held the fact.
+- This holds for a rule whose premise names no layer too. Such a
+  premise reads every layer, so a value held only in a session layer
+  satisfies it, and the rule's head, landing in the primary, now writes
+  that value into the primary's tree, where it is stored and synced and
+  outlives the session. Before, the session layer's row stood in for
+  the primary's, and nothing was written. Name the layer a premise reads
+  (`in:`) to keep a session's values out of the primary.
+- A write of cardinality one into the primary, a rule's head or a
+  transaction's own, succeeds the primary's claim of the cell. Before, a
+  newer row of the cell in another layer could be elected instead: the
+  primary's claim then stayed and the write landed beside it, so the
+  tree held two values of the cell (with a session layer holding a newer
+  value, or after a rule copied a session layer's value into the
+  primary), or, with a durable layer holding the written value, nothing
+  was written.
+- A `retract!` head retracts from the primary only what the primary
+  holds. A fact only another layer holds is not retracted from the
+  primary, and that layer keeps its row.
+- A row of the branch's session overlay is a part of the primary, with a
+  stack or without one: a rule writing into the primary a value the
+  overlay holds writes nothing, and the tree does not hold it once the
+  overlay is cleared, as through a stack before. A write of cardinality
+  one succeeds the tree's claim of the cell when the overlay holds the
+  same value; before, the overlay's row hid the claim and the tree kept
+  both values.
+- A rule restating the session metadata a query derives of the branch
+  (`dialog.session/...` of `db:session`) writes nothing, as before.
+- A head landing in a named layer, by `in:` or by the selection, is
+  judged as before. A transaction's own write of cardinality one into a
+  named layer is now settled within that layer too, as its heads are,
+  rather than against every layer. A rule over a branch with nothing in
+  any other layer writes what it wrote before, except a rule copying
+  into a cell the same commit writes directly, below.
+- Within one commit, a rule's cardinality-one assertion into a cell the
+  commit writes directly is dropped only if that rule does not read the
+  cell it writes. A rule that reads the cell (a premise on the same
+  attribute, in the same layer as the write, about the same entity term
+  as the head's subject) has seen the direct write and succeeds it,
+  exactly as before. A rule that writes a cell it does not read (a copy
+  from another layer or another attribute) is concurrent with the direct
+  write, and the direct write wins. For example, two rules keep
+  `session:a` and the primary in step, one copying `session:a`'s
+  `doc/title` into the primary, the other the primary's into
+  `session:a`. One commit writing `p` into the primary and `q` into
+  `session:a` leaves the primary holding `p` and `session:a` holding
+  `q`, and committing the same writes again is no news: the edition
+  does not move. The same holds with the durable `memory:notes` in
+  place of `session:a`. On main the copy into the primary was no news,
+  `session:a` holding it; such a commit left the tree holding the
+  primary's value beside the one before, and repeating it moved the
+  edition each time.
+- This narrows #872, under which every rule's head of cardinality one
+  succeeded the same commit's direct write of its cell. A rule copying
+  the primary's `doc/flag` into its `doc/title`, in a commit writing
+  title `p` and flag `f` directly, left the title holding `f`; it now
+  holds `p`.
+- Where it cannot be told from the rule alone that it does not read the
+  cell, it is taken to read it, and its head succeeds the direct write:
+  a premise naming no layer, or a variable one, reads every layer; a
+  premise's entity is not compared with the head's subject; a premise on
+  an attribute a deductive rule derives from the written one, and a
+  premise read through an attribute scan or a formula's resolver, count
+  as reading the cell. A rule counting itself up from a direct write
+  under cardinality one counts to its bound as before, and one counting
+  past the round bound still fails with `CommitError::InductionDivergence`.
+  A rule's head still succeeds what an earlier commit wrote, a direct
+  write of another cell leaves the rule alone, and a head of cardinality
+  many is kept beside the direct write as before.
+- So with `session:a` holding `x`, one commit installing the rule that
+  copies `session:a`'s `doc/title` into the primary and writing
+  `doc/title` `w` into the primary leaves the tree holding `w`, as on
+  main, and with the rule installed before, one commit writing `p` into
+  the primary and `q` into `session:a` leaves the tree holding `p`, as
+  on main.
+- In sync, two replicas install that rule; one copies its `session:a`'s
+  `x` into its primary, the other's primary holds `y`, and they pull
+  from each other. The rule's install rows reach the first replica's
+  next commit from the pull, and that commit writes `w` directly, which
+  beats the rule's copy and succeeds the elected claim. Electing `x`,
+  the tree holds `w` and `y`; electing `y`, it holds `w` and `x`. A
+  later write of `v` succeeds `w`: `v` and `y`, or `v` and `x`. On main
+  the rule never copied `x`; the tree held `w` and `y`, then `v`, `w`
+  and `y`.
+
+Why: a write to the primary is no news only when the primary holds it,
+and it succeeds what the primary holds. What another layer holds belongs
+to that layer, and a session layer goes away when its session does.
+
+Two known limits, each pinned by a test in
+`rust/dialog-repository/src/stack/primary_novelty_tests.rs`, and each
+the same on main:
+
+- When the branch's session overlay holds one value of a cell and the
+  tree another, a write of cardinality one elects the overlay's row,
+  which is not a stored claim. The tree's value then stays beside the
+  write once the overlay is cleared.
+- On a branch with no stack, a commit that also writes or retracts the
+  cell in `session:` leaves a rule's write and a direct write of the
+  same value to different trees. With the tree holding `y`, a direct
+  write of `r` beside a write into `session:` leaves `r`; a rule
+  writing `r` beside it leaves `r` and `y`.
+
+#### Compatibility and migration
+
+- Which facts a replica stores and syncs changes, so this is a breaking
+  change: a commit, on a branch or through a stack, can write into the
+  primary's tree facts an older release left out (a rule's head whose
+  value another layer held), and leaves out of it claims an older
+  release kept (the second value of a cardinality-one cell that a newer
+  row in another layer shadowed, or, on a branch with no stack, the
+  tree's claim of a value the session overlay also holds, which a write
+  of cardinality one now succeeds). Those facts sync to every replica
+  of the branch.
+- Nothing stored is rewritten on upgrade. A primary that missed a rule's
+  head keeps missing it until the rule fires again on its premises; a
+  commit that touches them writes it. A cell an older release left
+  holding two values keeps them both. A write of cardinality one into
+  the primary succeeds only the value the cell reads as, the one it
+  elects, and the other stays until it is written over or retracted.
+  That is how a cell that holds two values because two replicas wrote it
+  concurrently and synced behaves already, before this change and after.
+- A commit that writes a cell directly and runs a rule copying another
+  layer's or attribute's value into that cell under cardinality one
+  keeps the direct write and drops the copy; an older release kept the
+  copy's value beside or in place of it, depending on what the other
+  layers held. What either release left stored is not rewritten, and a
+  later commit writing the cell succeeds it as any write does.
+- The stored format and the wire format are unchanged: an older release
+  reads every fact this one writes, and this one reads every fact an
+  older one wrote. An older release on another replica still judges its
+  own commits against every layer.
+- Nothing has to be run.
+
 ### A retraction a commit stages reads, mid-transaction, as the commit applies it to its layer
 
 [#1016](https://github.com/dialog-db/dialog-db/pull/1016), fixing

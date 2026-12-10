@@ -471,6 +471,9 @@ impl TransactionCommit<&Snapshot> {
         let operator = Identify.perform(env).await?;
         let composite = Composite::of(view.to_source());
         refuse_invalid_rules(&self.changes, &view.rule_cache())?;
+        // The cells the commit writes itself, as it wrote them, before
+        // settling turns a succession into a retraction and an assertion.
+        let direct = induce::DirectWrites::of(self.changes.log(), self.changes.shares());
         let mut changes = Box::pin(succession::settle(
             composite.clone(),
             shared_metadata(from_ref(&view), &operator),
@@ -492,7 +495,16 @@ impl TransactionCommit<&Snapshot> {
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
-        induce::induce(&view, &composite, &mut changes, self.transients, None, env).await?;
+        induce::induce(
+            &view,
+            &composite,
+            &mut changes,
+            &direct,
+            self.transients,
+            None,
+            env,
+        )
+        .await?;
         // A rule body a rule's firing retracted is withdrawn as one the
         // commit retracts itself, and the index facts are settled under
         // every entity a body is retracted from, once every write is in.

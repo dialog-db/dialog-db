@@ -839,6 +839,9 @@ impl Stack {
 }
 
 #[cfg(test)]
+mod primary_novelty_tests;
+
+#[cfg(test)]
 mod session_rules_tests;
 
 #[cfg(test)]
