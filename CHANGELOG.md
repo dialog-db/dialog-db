@@ -96,7 +96,10 @@ What this changes for you:
 - A rule's identity includes a list its premise's field reads, its
   order and its pick. The slot a list binds is keyed as a variable
   layer's slot is (#974): its name is part of neither the identity nor
-  the stored body.
+  the stored body. A list of one layer is identified apart from that
+  layer named alone, and two `among` lists naming the same layers in
+  different orders are identified apart although they read the same
+  rows.
 
 Why: an application holds its own claims in layers above shared ones
 and wants the most local claim of a cell, or the claims of some layers

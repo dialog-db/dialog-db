@@ -1948,8 +1948,11 @@ async fn it_delivers_a_fold_over_a_list_read_on_the_filesystem() -> Result<()> {
 /// A list in a rule's head is refused as the rule compiles, in a
 /// deductive rule and in an inductive one of either polarity, by the
 /// head field naming it: a list is read, and a conclusion is no read.
-/// Refused as it compiles, the rule is never installed, so nothing is
-/// written for it. The same rule with no `in` in its head compiles.
+/// So is a list binding a slot the body binds, which names no more one
+/// layer to write into than a list binding nothing. Refused as it
+/// compiles, the rule is never installed, so nothing is written for
+/// it, and an inductive rule read from its JSON is refused with the
+/// same error. The same rule with no `in` in its head compiles.
 #[dialog_common::test]
 fn it_refuses_a_list_of_layers_in_a_rule_head() -> Result<()> {
     let head = |layering: Option<Json>| {
@@ -1959,34 +1962,57 @@ fn it_refuses_a_list_of_layers_in_a_rule_head() -> Result<()> {
         }
         json!({ "with": { "name": field } })
     };
-    let listed = || Some(json!({ "max": ["memory:", "session:"] }));
-    let body = || name_premise(json!("memory:"));
-
-    let deductive: DeductiveRuleDescriptor =
-        serde_json::from_value(json!({ "deduce": head(listed()), "when": [body()] }))?;
-    assert!(matches!(
-        deductive.compile(),
-        Err(TypeError::ListedHead { field }) if field == "name"
-    ));
-    for polarity in ["assert!", "retract!"] {
-        let mut rule = json!({ "when": [body()] });
-        rule[polarity] = head(listed());
-        let inductive: InductiveRuleDescriptor = serde_json::from_value(rule.clone())?;
+    let refused = TypeError::ListedHead {
+        field: "name".into(),
+    }
+    .to_string();
+    let cases = [
+        (
+            "binding nothing",
+            json!({ "max": ["memory:", "session:"] }),
+            name_premise(json!("memory:")),
+        ),
+        (
+            "binding a slot the body binds",
+            json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            name_premise(json!({ "?": { "name": "l" } })),
+        ),
+    ];
+    for (case, listed, body) in cases {
+        let deductive: DeductiveRuleDescriptor = serde_json::from_value(json!({
+            "deduce": head(Some(listed.clone())), "when": [body.clone()]
+        }))?;
         assert!(
             matches!(
-                inductive.compile(),
+                deductive.compile(),
                 Err(TypeError::ListedHead { field }) if field == "name"
             ),
-            "{polarity}"
+            "{case}"
         );
-        assert!(
-            serde_json::from_value::<InductiveRule>(rule).is_err(),
-            "{polarity}"
-        );
+        for polarity in ["assert!", "retract!"] {
+            let mut rule = json!({ "when": [body.clone()] });
+            rule[polarity] = head(Some(listed.clone()));
+            let inductive: InductiveRuleDescriptor = serde_json::from_value(rule.clone())?;
+            assert!(
+                matches!(
+                    inductive.compile(),
+                    Err(TypeError::ListedHead { field }) if field == "name"
+                ),
+                "{case}, {polarity}"
+            );
+            assert!(
+                matches!(
+                    serde_json::from_value::<InductiveRule>(rule),
+                    Err(error) if error.to_string() == refused
+                ),
+                "{case}, {polarity}"
+            );
+        }
     }
 
-    let plain: DeductiveRuleDescriptor =
-        serde_json::from_value(json!({ "deduce": head(None), "when": [body()] }))?;
+    let plain: DeductiveRuleDescriptor = serde_json::from_value(
+        json!({ "deduce": head(None), "when": [name_premise(json!("memory:"))] }),
+    )?;
     plain.compile()?;
     Ok(())
 }
@@ -2233,4 +2259,431 @@ async fn it_refuses_to_write_through_a_list_of_layers_on_the_filesystem() -> Res
     let root = tempfile::tempdir()?;
     let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
     instance_write_scenario(&operator, &peer).await
+}
+
+/// A deductive premise reading `bookmark/name` through `list`, which
+/// binds `?l`, the premise binding the slot `l` to `layer`.
+fn listed_slot_bound(list: Json, layer: Json) -> Json {
+    let mut premise = name_premise(list);
+    premise["where"]["l"] = layer;
+    premise
+}
+
+/// A list's slot the premise binds to a layer reads the list, and keeps
+/// the rows whose layer the list's read binds is that layer: under a
+/// pick, the cells the highest-ranked listed layer holding them is that
+/// one; under `among`, that layer's rows. Bound to a layer the list
+/// does not name, it reads nothing, where the field reading that layer
+/// itself (`in: session:x`) reads its rows. Each case installs its own
+/// rule on the peer, apart only in its list or the layer, so each
+/// reads its own.
+async fn listed_slot_bound_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let bound = |pick: &str, listed: &[&str], layer: &str| {
+        let mut list = json!({ "bind": { "?": { "name": "l" } } });
+        list[pick] = json!(listed);
+        listed_slot_bound(list, json!(layer))
+    };
+    let cases = [
+        (
+            "max [session:x memory:], bound to session:x",
+            bound("max", &["session:x", "memory:"], "session:x"),
+            rows(&["doc:3 x3"]),
+        ),
+        (
+            "max [memory: session:], bound to session:",
+            bound("max", &["memory:", "session:"], "session:"),
+            rows(&["doc:1 s1", "doc:5 same"]),
+        ),
+        (
+            "min [memory: session:], bound to session:",
+            bound("min", &["memory:", "session:"], "session:"),
+            rows(&[]),
+        ),
+        (
+            "among [memory: session:], bound to memory:",
+            bound("among", &["memory:", "session:"], "memory:"),
+            rows(&["doc:1 p1", "doc:2 p2", "doc:5 same"]),
+        ),
+        (
+            "max [memory: session:], bound to session:x, which it does not name",
+            bound("max", &["memory:", "session:"], "session:x"),
+            rows(&[]),
+        ),
+        (
+            "session:x itself",
+            name_premise(json!("session:x")),
+            rows(&["doc:1 x1", "doc:3 x3"]),
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut wanted = Vec::new();
+    for (case, premise, expected) in cases {
+        let (_branch, stack) = fixture(operator, peer, vec![deducing(premise)], vec![]).await?;
+        names(&stack, operator).await?;
+        seen.push((case, labels(&stack, operator).await?));
+        wanted.push((case, expected));
+    }
+    assert_eq!(seen, wanted);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_list_whose_slot_a_premise_binds_to_a_layer() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    listed_slot_bound_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_a_list_whose_slot_a_premise_binds_to_a_layer` runs the
+/// scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_list_whose_slot_a_premise_binds_to_a_layer_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    listed_slot_bound_scenario(&operator, &peer).await
+}
+
+/// A deductive premise reading `bookmark/name` of `?this` as `?name` in
+/// `name_layer` and `bookmark/tag` in `tag_layer`, binding each of
+/// `extra` too.
+fn name_and_tag(name_layer: Json, tag_layer: Json, extra: Json) -> Json {
+    let mut terms = json!({
+        "this": { "?": { "name": "this" } },
+        "name": { "?": { "name": "name" } }
+    });
+    for (key, value) in extra.as_object().expect("terms") {
+        terms[key] = value.clone();
+    }
+    json!({
+        "assert": { "with": {
+            "name": { "the": "bookmark/name", "as": "text:", "cardinality": "one", "in": name_layer },
+            "tag": { "the": "bookmark/tag", "as": "text:", "cardinality": "many", "in": tag_layer }
+        } },
+        "where": terms
+    })
+}
+
+/// A list and a variable layer sharing one slot read the name and the
+/// tag in one layer: the layer the list elects the name from. In two
+/// slots they read each in any layer of its own, and two slots the
+/// premise binds to one variable, or to one layer, are one slot.
+/// `doc:7` is named in `session:` and tagged in the primary, `doc:8`
+/// named and tagged in `session:`.
+async fn shared_slot_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let list = |slot: &str| json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": slot } } });
+    let var = |slot: &str| json!({ "?": { "name": slot } });
+    let cases = [
+        (
+            "one slot",
+            name_and_tag(list("l"), var("l"), json!({})),
+            rows(&["doc:8 n8"]),
+        ),
+        (
+            "a slot each",
+            name_and_tag(list("l"), var("m"), json!({})),
+            rows(&["doc:7 n7", "doc:8 n8"]),
+        ),
+        (
+            "two slots bound to one variable",
+            name_and_tag(
+                list("l"),
+                var("m"),
+                json!({ "l": { "?": { "name": "x" } }, "m": { "?": { "name": "x" } } }),
+            ),
+            rows(&["doc:8 n8"]),
+        ),
+        (
+            "two slots bound to session:",
+            name_and_tag(
+                list("l"),
+                var("m"),
+                json!({ "l": "session:", "m": "session:" }),
+            ),
+            rows(&["doc:8 n8"]),
+        ),
+        (
+            "two slots bound to memory:, which elects no name",
+            name_and_tag(
+                list("l"),
+                var("m"),
+                json!({ "l": "memory:", "m": "memory:" }),
+            ),
+            rows(&[]),
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut wanted = Vec::new();
+    for (case, premise, expected) in cases {
+        let (_branch, stack) = fixture(operator, peer, vec![deducing(premise)], vec![]).await?;
+        stack
+            .assert(name("doc:7", "n7", &s()))
+            .assert(tag("doc:7", "t", &p()))
+            .assert(name("doc:8", "n8", &s()))
+            .assert(tag("doc:8", "u", &s()))
+            .perform(operator)
+            .await?;
+        seen.push((case, labels(&stack, operator).await?));
+        wanted.push((case, expected));
+    }
+    assert_eq!(seen, wanted);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_list_and_a_variable_layer_sharing_a_slot_in_one_layer() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    shared_slot_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_a_list_and_a_variable_layer_sharing_a_slot_in_one_layer`
+/// runs the scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_list_and_a_variable_layer_sharing_a_slot_in_one_layer_on_the_filesystem()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    shared_slot_scenario(&operator, &peer).await
+}
+
+/// A rule reading `bookmark/name` of `?this` twice, through `max` and
+/// through `min` over `[memory: session:]`, binding the slots
+/// `high_slot` and `low_slot`, and deducing the first as `out/hi`, the
+/// second as `out/lo`.
+fn ranked_both_ways(high_slot: &str, low_slot: &str) -> Json {
+    let read = |pick: &str, slot: &str| {
+        let mut list = json!({ "bind": { "?": { "name": slot } } });
+        list[pick] = json!(["memory:", "session:"]);
+        json!({ "the": "bookmark/name", "as": "text:", "cardinality": "one", "in": list })
+    };
+    json!({
+        "deduce": { "with": {
+            "hi": { "the": "out/hi", "as": "text:", "cardinality": "many" },
+            "lo": { "the": "out/lo", "as": "text:", "cardinality": "many" }
+        } },
+        "when": [{
+            "assert": { "with": { "x": read("max", high_slot), "y": read("min", low_slot) } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "x": { "?": { "name": "hi" } },
+                "y": { "?": { "name": "lo" } }
+            }
+        }]
+    })
+}
+
+/// Two lists over one attribute, each binding a slot of its own, read
+/// each cell's highest-ranked and lowest-ranked claims whatever layers
+/// they come from; sharing one slot, they read a cell only where both
+/// come from one layer, which is a cell one layer holds alone (`doc:2`).
+async fn two_list_slots_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let cases = [
+        (
+            "a slot each",
+            ranked_both_ways("a", "b"),
+            rows(&["doc:1 s1", "doc:2 p2", "doc:5 same"]),
+            rows(&["doc:1 p1", "doc:2 p2", "doc:5 same"]),
+        ),
+        (
+            "one slot",
+            ranked_both_ways("a", "a"),
+            rows(&["doc:2 p2"]),
+            rows(&["doc:2 p2"]),
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut wanted = Vec::new();
+    for (case, rule, high, low) in cases {
+        let (_branch, stack) = fixture(operator, peer, vec![rule], vec![]).await?;
+        names(&stack, operator).await?;
+        seen.push((
+            case,
+            concluded(&stack, operator, "out/hi").await?,
+            concluded(&stack, operator, "out/lo").await?,
+        ));
+        wanted.push((case, high, low));
+    }
+    assert_eq!(seen, wanted);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_two_lists_over_one_attribute_in_their_own_slots() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    two_list_slots_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_two_lists_over_one_attribute_in_their_own_slots` runs the
+/// scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_two_lists_over_one_attribute_in_their_own_slots_on_the_filesystem() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    two_list_slots_scenario(&operator, &peer).await
+}
+
+/// The `out/label` rows a concept reading the label `in` `layering`
+/// gives, each as `of value`, sorted.
+async fn labels_in<S: PeerSpace>(
+    stack: &Stack,
+    operator: &Peer<S, Session>,
+    layering: Json,
+) -> Result<Vec<String>> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": { "name": {
+        "the": "out/label", "as": "text:", "cardinality": "many", "in": layering
+    } } }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("name".into(), Term::var("name"));
+    let rows: Vec<ConceptConclusion> = stack
+        .query()
+        .select(ConceptQuery { predicate, terms })
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let mut labels: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let text = |key: &str| match row.source().value_of(key) {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Entity(entity)) => entity.to_string(),
+                other => format!("{other:?}"),
+            };
+            format!("{} {}", text("this"), text("name"))
+        })
+        .collect();
+    labels.sort();
+    Ok(labels)
+}
+
+/// A concept reading through a list an attribute the one rule deriving
+/// it writes into the layer its body reads in (`in: ?at`) reads every
+/// deduced claim, as a variable layer and no `in` do: the list is no
+/// renaming of the head's layer, so the rule is not re-headed onto the
+/// concept, which would read the list's slot as the head's layer.
+async fn covering_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = json!({
+        "deduce": { "with": { "name": {
+            "the": "out/label", "as": "text:", "cardinality": "many",
+            "in": { "?": { "name": "at" } }
+        } } },
+        "when": [{
+            "assert": { "with": { "name": {
+                "the": "bookmark/name", "as": "text:", "cardinality": "one",
+                "in": { "?": { "name": "at" } }
+            } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "name": { "?": { "name": "name" } },
+                "at": { "?": { "name": "at" } }
+            }
+        }]
+    });
+    let (_branch, stack) = fixture(operator, peer, vec![rule], vec![]).await?;
+    names(&stack, operator).await?;
+    let every = labels(&stack, operator).await?;
+    let mut seen = Vec::new();
+    let mut wanted = Vec::new();
+    for (case, layering) in [
+        ("in ?l", json!({ "?": { "name": "l" } })),
+        (
+            "max, binding ?l",
+            json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+        ),
+        ("max", json!({ "max": ["memory:", "session:"] })),
+        (
+            "among, binding ?l",
+            json!({ "among": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+        ),
+    ] {
+        seen.push((case, labels_in(&stack, operator, layering).await?));
+        wanted.push((case, every.clone()));
+    }
+    assert_eq!(seen, wanted);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_every_claim_a_rule_writing_into_a_layer_derives_through_a_list() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    covering_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_reads_every_claim_a_rule_writing_into_a_layer_derives_through_a_list`
+/// runs the scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_every_claim_a_rule_writing_into_a_layer_derives_through_a_list_on_the_filesystem()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    covering_scenario(&operator, &peer).await
+}
+
+/// An inductive rule whose head writes into `?at`, the layer a list
+/// read's `bind` elects: each claim lands in the layer its name was
+/// elected from, `doc:1`'s in `session:`, which outranks the primary,
+/// `doc:2`'s in the primary, which alone holds it.
+async fn inductive_into_elected_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = json!({
+        "assert!": { "with": { "name": {
+            "the": "out/hit", "as": "text:", "cardinality": "many",
+            "in": { "?": { "name": "at" } }
+        } } },
+        "when": [listed_slot_bound(
+            json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            json!({ "?": { "name": "at" } }),
+        )]
+    });
+    let (_branch, stack) = fixture(operator, peer, vec![], vec![rule]).await?;
+    stack
+        .assert(name("doc:1", "p1", &p()))
+        .assert(name("doc:1", "s1", &s()))
+        .assert(name("doc:2", "p2", &p()))
+        .perform(operator)
+        .await?;
+    assert_eq!(
+        hits(&stack, operator).await?,
+        rows(&["doc:1 s1 @session:", "doc:2 p2 @memory:"])
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_writes_an_inductive_head_into_the_layer_a_list_elects() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    inductive_into_elected_scenario(&operator, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one.
+/// `it_writes_an_inductive_head_into_the_layer_a_list_elects` runs the
+/// scenario on the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_an_inductive_head_into_the_layer_a_list_elects_on_the_filesystem() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
+    inductive_into_elected_scenario(&operator, &peer).await
 }

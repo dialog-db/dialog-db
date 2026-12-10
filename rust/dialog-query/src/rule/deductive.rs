@@ -2525,4 +2525,53 @@ mod tests {
         }));
         assert!(!rule.single_valued());
     }
+
+    /// A rule writing `out/label` into the layer `?at` its body reads
+    /// `bookmark/name` in covers a concept reading the label in a
+    /// variable layer: the concept's layer variable is the head's. It
+    /// covers no concept reading the label through a list of layers,
+    /// with a slot or without: a head never writes through a list, so a
+    /// list is no renaming of the head's layer, and the rule re-headed
+    /// onto the concept would drop the list.
+    #[dialog_common::test]
+    fn it_covers_no_concept_reading_a_field_through_a_list_of_layers() {
+        let rule = compiled(serde_json::json!({
+            "deduce": { "with": { "name": {
+                "the": "out/label", "as": "text:", "cardinality": "many",
+                "in": { "?": { "name": "at" } }
+            } } },
+            "when": [{
+                "assert": { "with": { "name": {
+                    "the": "bookmark/name", "as": "text:", "cardinality": "one",
+                    "in": { "?": { "name": "at" } }
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "name": { "?": { "name": "name" } },
+                    "at": { "?": { "name": "at" } }
+                }
+            }]
+        }));
+        let concept = |layering: serde_json::Value| -> ConceptDescriptor {
+            serde_json::from_value(serde_json::json!({ "with": { "name": {
+                "the": "out/label", "as": "text:", "cardinality": "many", "in": layering
+            } } }))
+            .expect("a concept")
+        };
+        let covering = |layering: serde_json::Value| {
+            rule.covering(&concept(layering.clone()))
+                .unwrap_or_else(|error| panic!("{layering}: {error}"))
+        };
+        assert!(
+            covering(serde_json::json!({ "?": { "name": "l" } })).is_some(),
+            "a variable layer is the head's"
+        );
+        for layering in [
+            serde_json::json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            serde_json::json!({ "among": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            serde_json::json!({ "max": ["memory:", "session:"] }),
+        ] {
+            assert!(covering(layering.clone()).is_none(), "{layering}");
+        }
+    }
 }
