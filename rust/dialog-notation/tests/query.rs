@@ -237,11 +237,11 @@ async fn it_refuses_a_set_whose_members_are_not_constants() -> Result<()> {
 #[dialog_common::test]
 async fn it_finds_the_concept_of_one_name_its_labels_fit_in_any_order() -> Result<()> {
     let entries = "(concept (notebook/blocks ?n key: ?k block: ?b)
-       (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))";
+       (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))";
     let notes = "(concept (notebook/blocks ?n note: ?x)
-       (xyz.tonk.notebook/note of: ?n is: ?x as: :text cardinality: :one))";
+       (xyz.example.notebook/note of: ?n is: ?x as: :text cardinality: :one))";
     let query = "(concept (notebook/named ?n title: ?title)
-       (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one))
+       (xyz.example.notebook/title of: ?n is: ?title as: :text cardinality: :one))
      (query (notebook/outline ?n is: ?outline)
        (notebook/named ?n title: ?title)
        (is ?outline {:title ?title
@@ -276,8 +276,8 @@ async fn it_finds_the_concept_of_one_name_its_labels_fit_in_any_order() -> Resul
     // refused, naming both, and no variable the compiler made. Without
     // `...` it fits the one whose fields are those it says.
     let both = "(concept (notebook/blocks ?n block: ?x note: ?y)
-               (xyz.tonk.notebook/block of: ?n is: ?x as: :text cardinality: :many)
-               (xyz.tonk.notebook/note of: ?n is: ?y as: :text cardinality: :one))";
+               (xyz.example.notebook/block of: ?n is: ?x as: :text cardinality: :many)
+               (xyz.example.notebook/note of: ?n is: ?y as: :text cardinality: :one))";
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(&format!("{entries} {both} {query}"))
@@ -288,7 +288,7 @@ async fn it_finds_the_concept_of_one_name_its_labels_fit_in_any_order() -> Resul
     // one with a note are one union. With the key a field of its own the
     // two agree on what `block:` is, so nothing is ambiguous.
     let loose = "(concept (notebook/named ?n title: ?title)
-       (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one))
+       (xyz.example.notebook/title of: ?n is: ?title as: :text cardinality: :one))
      (query (notebook/outline ?n is: ?outline)
        (notebook/named ?n title: ?title)
        (is ?outline {:title ?title
@@ -583,11 +583,11 @@ async fn it_counts_what_was_collected() -> Result<()> {
 /// has no block, and block `c` has no source.
 const NOTEBOOK: &str = r##"
     (concept (notebook/named ?n title: ?title)
-      (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one))
+      (xyz.example.notebook/title of: ?n is: ?title as: :text cardinality: :one))
     (concept (notebook/blocks ?n key: ?k block: ?b)
-      (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+      (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
     (concept (notebook/block ?b source: ?s)
-      (xyz.tonk.notebook.block/source of: ?b is: ?s as: :text cardinality: :one))
+      (xyz.example.notebook.block/source of: ?b is: ?s as: :text cardinality: :one))
 
     (assert (notebook/named notebook:1 title: "Field notes"))
     (assert (notebook/blocks notebook:1 key: "N1" block: block:a))
@@ -1123,9 +1123,9 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     assert_eq!(
         report(&mut notebook, blocks).await?,
         vec![
-            "(xyz.tonk.notebook notebook:1 N1: block:a)",
-            "(xyz.tonk.notebook notebook:1 N2: block:b)",
-            "(xyz.tonk.notebook notebook:1 N3: block:c)",
+            "(xyz.example.notebook notebook:1 N1: block:a)",
+            "(xyz.example.notebook notebook:1 N2: block:b)",
+            "(xyz.example.notebook notebook:1 N3: block:c)",
         ]
     );
     assert!(
@@ -1143,7 +1143,7 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
             r#"(select (notebook/blocks notebook:1 key: "N2" block: ?b))"#
         )
         .await?,
-        vec!["(xyz.tonk.notebook notebook:1 N2: block:b)"]
+        vec!["(xyz.example.notebook notebook:1 N2: block:b)"]
     );
     notebook
         .submit(r#"(assert (notebook/blocks notebook:2 key: "N1" block: block:d))"#)
@@ -1154,7 +1154,7 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
             "(select (notebook/blocks notebook:2 key: ?k block: ?b))"
         )
         .await?,
-        vec!["(xyz.tonk.notebook notebook:2 N1: block:d)"]
+        vec!["(xyz.example.notebook notebook:2 N1: block:d)"]
     );
     notebook
         .submit(r#"(retract (notebook/blocks notebook:1 key: "N2" block: block:b))"#)
@@ -1162,8 +1162,8 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
     assert_eq!(
         report(&mut notebook, blocks).await?,
         vec![
-            "(xyz.tonk.notebook notebook:1 N1: block:a)",
-            "(xyz.tonk.notebook notebook:1 N3: block:c)",
+            "(xyz.example.notebook notebook:1 N1: block:a)",
+            "(xyz.example.notebook notebook:1 N3: block:c)",
         ]
     );
     Ok(())

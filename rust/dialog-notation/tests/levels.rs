@@ -452,7 +452,7 @@ async fn it_draws_a_view_called_for_another_entity_as_another_row() -> Result<()
 /// notebook fixture reads them: a position holds one block.
 const ORDER_ONE: &str = r#"
     (concept (notebook/blocks ?n key: ?k block: ?b)
-      (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
+      (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))
     (query (notebook/order-item ?n is: {?k ?item})
       (notebook/blocks ?n key: ?k block: ?b)
       (view ?item [:span {:data-block ?b :data-key ?k}]))"#;
@@ -462,7 +462,7 @@ const ORDER_ONE: &str = r#"
 /// "Concurrent placement should place both blocks".
 const ORDER_MANY: &str = r#"
     (concept (notebook/blocks ?n key: ?k block: ?b)
-      (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+      (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
     (query (notebook/order-item ?n is: {?k ?item})
       (notebook/blocks ?n key: ?k block: ?b)
       (view ?item [:span {:data-block ?b :data-key ?k}]))"#;
@@ -555,7 +555,7 @@ async fn both_held(replica: &mut Notebook) -> Result<()> {
     let (held, _) = replica
         .submit(
             "(concept (notebook/claims ?n key: ?k block: ?b)
-               (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+               (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
              (select (notebook/claims nb:1 key: \"N1\" block: ?b))",
         )
         .await?;

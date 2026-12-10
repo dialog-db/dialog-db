@@ -4344,13 +4344,13 @@ mod tests {
         assert_eq!(
             expanded(
                 "(concept (notebook-entry ?b key: ?p block: ?x)
-                   (xyz.tonk.notebook/?p of: ?b is: ?x as: :entity cardinality: :one by: :position))",
+                   (xyz.example.notebook/?p of: ?b is: ?x as: :entity cardinality: :one by: :position))",
                 "(select (notebook-entry notebook:1 key: ?p block: ?x))"
             )
             .unwrap(),
             vec![
-                "(rule (report (xyz.tonk.notebook notebook:1 entry: (:entry (:one (:entity ?x)) by: :position key: ?p))) \
-                 (xyz.tonk.notebook notebook:1 entry: (:entry (:one (:entity ?x)) by: :position key: ?p)))"
+                "(rule (report (xyz.example.notebook notebook:1 entry: (:entry (:one (:entity ?x)) by: :position key: ?p))) \
+                 (xyz.example.notebook notebook:1 entry: (:entry (:one (:entity ?x)) by: :position key: ?p)))"
             ]
         );
         for (text, why) in [

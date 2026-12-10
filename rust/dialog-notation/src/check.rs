@@ -815,11 +815,11 @@ mod tests {
             // collection under one, a plain field under the other.
             vec![
                 "(concept (notebook/blocks ?n key: ?k block: ?b) \
-                 (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))",
+                 (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))",
                 "(concept (notebook/blocks ?n note: ?x) \
-                 (xyz.tonk.notebook/note of: ?n is: ?x as: :text cardinality: :one))",
+                 (xyz.example.notebook/note of: ?n is: ?x as: :text cardinality: :one))",
                 "(concept (notebook/named ?n title: ?t) \
-                 (xyz.tonk.notebook/title of: ?n is: ?t as: :text cardinality: :one))",
+                 (xyz.example.notebook/title of: ?n is: ?t as: :text cardinality: :one))",
                 "(query (notebook/outline ?n is: ?o) (notebook/named ?n title: ?t) \
                  (notebook/blocks ?n block: (distinct ?blocks)) (is ?o {:title ?t :blocks ?blocks}))",
                 "(select (notebook/outline ?n is: ?o))",

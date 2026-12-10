@@ -786,7 +786,7 @@ impl Query {
             ..Parameters::default()
         };
         // An entry of a collection is said under its key, as the
-        // attribute it is: `(xyz.tonk.notebook notebook:1 N1: block:a)`.
+        // attribute it is: `(xyz.example.notebook notebook:1 N1: block:a)`.
         for (label, key, slot) in &self.fields {
             let Some(value) = fill(slot)? else {
                 continue;

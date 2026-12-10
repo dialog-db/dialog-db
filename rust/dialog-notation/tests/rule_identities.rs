@@ -3,7 +3,9 @@
 //! fixture's rules are kept under the entities they were kept under
 //! before a `view` that repeats was split into two rules (recorded on
 //! `feat/notation-lists` at the merge of `feat/notation-engine`,
-//! `3d3eb404`, before the split was built).
+//! `3d3eb404`, before the split was built). The notebook fixture's were
+//! recorded again when its domain was renamed to `xyz.example.notebook`:
+//! a rule's identity is of the names it reads and writes.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -139,28 +141,28 @@ const BEFORE: &[(&str, &[&str])] = &[
     (
         "notebook",
         &[
-            "deduce rule:8eEaKaxwWv4fm5mvqcQvXeReUuR1p7ALCg3CKa6zpeEg",
-            "deduce rule:HLPFKzYJcLH8xxtDzAVjfcXzG6HHQZuvH8p6W1pMCgZR",
-            "induce rule:ArmBpiqYe8cbCK9aV6uTbP3BjfP4VwquiwLbFwLALuzF",
-            "induce rule:2pTDyGdowpf9ZBxArwzPwjQLHKDJ8xh5R8yS2mHtSFKa",
-            "deduce rule:2tT8ZFiABMxAiVPMrHpnQqAsytXioP9KwTpdPGaByWTU",
-            "deduce rule:4U4brDqSyfVyJFsuC6s7FZzqM7todQpaJsjdMYDC3yrW",
-            "deduce rule:6VkyKXaXoiL4yrWjfSq554HE5ETNnRqranoJmSWMXhEN",
-            "deduce rule:7ow3BVW9dMLanQASSLnhqszkJquHGjCwJ7kRavunMLAX",
-            "deduce rule:3CTme9jdUVg3Zt1VmTiAMYzxymAqKNpWJhdNkfueNL8j",
-            "deduce rule:ERkWyUxjPJMkGjFcyrX48t5n5ZB88wXYaKg587HDL3xU",
-            "deduce rule:ETCfAkBuPJwKpcZYEpnKxehhH2jJFGScakU3HVp2shcT",
-            "deduce rule:GjioKEsfLx6hVXnGUBugi1FCCqhJceJJCXZRKqvZxRyU",
-            "induce rule:5RJzdppkUp1oQn2yCB5ZPzvVcZusb98qjH95ijAdoqaG",
-            "induce rule:CpdNer7fAYhaXfyntr8XyefPHZBuqLukW6be66bpt1fn",
-            "induce rule:2umEwK1jsVDY84Q6EHgjUzjJCaQFsTWJTBUxeFcwRQVT",
-            "induce rule:J968MaVFr1BPe3CHFHnRGGWiZzWYonTt4UK5LNZ5V3gy",
-            "induce rule:AcfZLThszdyP7gNMaEqGnVNYdjzd3THngYv7UVEKS7FZ",
-            "induce rule:ENBKr4sR3PnFs4GrHjfqxy9UtkMSbfJukqXaCeRzpKMP",
-            "induce rule:GTcrjrqi161XABDTcKkdvxbETaivvJrhcVKw5FxnHL7z",
-            "induce rule:9NHTjgCGf7jbM3LudittB6UkkKfUYUPAp7BgrsM6uA7V",
-            "induce rule:BGjpqVj9nZpFFJDkcKdW6KNoeKzYo2VoH2z8XUzVw6AM",
-            "induce rule:2kTxSYRKnXKj1xYwNH5L5aoKovowj3KbXYnoqNjuXxeb",
+            "deduce rule:4ce4Jhw5pFhU8vku5YWGvQxJgPut3ucqC41HBQZ3Hs7r",
+            "deduce rule:BEL6h623fvjS9ZpCWWwbX8Y7ehxLeF46vZEN8AScDX3E",
+            "induce rule:5posAhkX9tSzcdGqapETNZ4eCKjfKe7gYw644C4m9ZUX",
+            "induce rule:Aim8PaAjQZs9ZUvYmu98wnzKiFU4T6RiJ2ujNPiG18sr",
+            "deduce rule:9M5k71i4Mdg5sXi5G7Tr4LyooSHbB2uuETBWGuHQyrHM",
+            "deduce rule:AKSZhDbMLCraw9YVaTNcfvSMYu6Hodic1mHTxajhxjE2",
+            "deduce rule:fCLUyfUMUY2TXxY6GWDQHrXEaZ4M1CiQMykwFRnJq4p",
+            "deduce rule:CxzSKdtuDymQJsXErFeTFKuzvutz7ARNCSrqHoqQEK5Q",
+            "deduce rule:5xPokEamMSTP2eto1TsXrwJdgcHxYCshYAaUuq6sdL1c",
+            "deduce rule:9vxQxwFRE9646UAy2GxMu1nW2yREonxy5uwEEP2hP4Gp",
+            "deduce rule:FMj6rS2UA1hJ7kMqhffB13feT3yPiVosDQ7WnAR42VXm",
+            "deduce rule:3LUc8MqizBYDZW1un8dUjSWQh4SNXSphbq2ZyzigYaTc",
+            "induce rule:5asXwBvUUaM9VzzpXGMybTZWdaNKqxjPU73CKWhjHh17",
+            "induce rule:4Kn6s1k5PFCi4AQdEGY8F9onPxnodHTN9tybFUMQ8ECT",
+            "induce rule:7XQ8THMbdrZTLRLoN58X6J1td6d1g88XVXuBXfGNdCG4",
+            "induce rule:Ardv3LriFwPpfvRg4b2qYA2DP7A6AjC2QUSwxdcQyi2u",
+            "induce rule:2zM1dTrhNXhR5RKooGS15cWKkwtzyCTZk9W57nEoEC87",
+            "induce rule:HzmeHsVbrDV6yHnSqhSWn52SkXReK7FwmkXCEjUHtMiP",
+            "induce rule:3Rqw3ancnc9bpgRvFndqT92i45KuDVN1Eizms9xacJsV",
+            "induce rule:Duq7Hm3vzHd2qWMudZVjrZbo576fup4Vu21YpgGfh8t7",
+            "induce rule:BMMnTwxFhkfSUFRRnBcWFN5vkF3XSbZjbP4eMHaPiNho",
+            "induce rule:D8FYZBruaaBg1mgyfKE82FMrcTvayb4pp4U2YrPyJUBF",
         ],
     ),
     (
