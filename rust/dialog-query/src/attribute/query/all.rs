@@ -115,6 +115,19 @@ pub struct AttributeQueryAll {
 }
 
 impl AttributeQueryAll {
+    /// Whether `other` reads what this query reads, bound as it binds:
+    /// every term and the layer alike. The handle each query stores its
+    /// claim under is minted per query, so two queries written alike
+    /// differ in it alone.
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        self.the == other.the
+            && self.of == other.of
+            && self.is == other.is
+            && self.cause == other.cause
+            && self.layer == other.layer
+            && self.ranged == other.ranged
+    }
+
     /// Create a new attribute query.
     ///
     /// The associative layer is scalar: a fact either exists or the

@@ -60,6 +60,21 @@ impl DynamicAttributeQuery {
         }
     }
 
+    /// Whether `other` is this query written again: it reads the same
+    /// cells, bound alike, under the same cardinality. Two such queries
+    /// differ only in the handle each stores its claim under.
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (DynamicAttributeQuery::All(one), DynamicAttributeQuery::All(other)) => {
+                one.reads_as(other)
+            }
+            (DynamicAttributeQuery::Only(one), DynamicAttributeQuery::Only(other)) => {
+                one.reads_as(other)
+            }
+            _ => false,
+        }
+    }
+
     /// This query choosing one claim of each cell by `ranking`: the
     /// read a concept field declaring a selective aggregator makes of its stored
     /// claims.
