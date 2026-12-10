@@ -32,6 +32,12 @@
 //! A claim declared again with the same signature replaces the one
 //! before it.
 //!
+//! The claim a `concept` declares for itself is the exception: it is
+//! identified by its name alone. Its members' types are inferred from
+//! what its rules read, and one concept read below another is typed
+//! only once the one below is, so a better-typed inference replaces the
+//! earlier one rather than standing beside it (`Relations::infer`).
+//!
 //! What a `concept` declares is said in one place, [`Relations::concept`].
 
 use std::collections::BTreeMap;
@@ -622,6 +628,33 @@ impl Claim {
     }
 }
 
+/// Whether `typed` is `other`, or says more of it: a member, an entry's
+/// value or the value itself of a type where `other` has `any`.
+fn refines(typed: &Type, other: &Type) -> bool {
+    match (typed, other) {
+        (_, Type::Any) => true,
+        (Type::Record(members), Type::Record(others)) => {
+            members.len() == others.len()
+                && members
+                    .iter()
+                    .zip(others)
+                    .all(|((name, field), (other, of))| {
+                        name == other
+                            && field.optional == of.optional
+                            && refines(&field.kind, &of.kind)
+                    })
+        }
+        (
+            Type::Keyed { key, value },
+            Type::Keyed {
+                key: other_key,
+                value: other_value,
+            },
+        ) => key == other_key && refines(value, other_value),
+        (typed, other) => typed == other,
+    }
+}
+
 /// A claim's head: its short name applied to its value's type as a claim
 /// writes it, `(:grocery/done boolean)`, `(:todo/create {:title text})`.
 fn head(name: &str, value: &Type) -> Syntax {
@@ -657,13 +690,48 @@ impl Relations {
     }
 
     /// Declare `claim`: kept beside the claims of its name with another
-    /// signature, in place of the one with its own.
+    /// signature, in place of the one with its own. The claim a concept
+    /// infers is identified by its name alone, not by the type inferred
+    /// for it, and replaces the one a concept inferred for that name
+    /// before ([`infer`](Self::infer)).
     pub fn declare(&mut self, claim: Claim) {
         let claims = self.claims.entry(claim.name.clone()).or_default();
-        match claims.iter_mut().find(|known| known.same_signature(&claim)) {
+        match claims
+            .iter_mut()
+            .find(|known| known.same_signature(&claim) || (claim.concept && known.concept))
+        {
             Some(known) => *known = claim,
             None => claims.push(claim),
         }
+    }
+
+    /// Declare the claims a document's concepts inferred, `inferred`,
+    /// each in place of every claim a concept inferred for its name
+    /// before: a relation's claim is its name, not the type inferred for
+    /// it, so an inference made knowing more, a later pass's or an
+    /// edited document's, replaces the one before, and a read of the
+    /// relation does not fit both ([`Relations::fitting`]). Of two
+    /// definitions of one relation, one whose type refines the other's, a
+    /// member typed where the other's is `any`, is declared alone; two
+    /// that differ otherwise are both kept, as two claims of one name.
+    pub(crate) fn infer(&mut self, inferred: Vec<Claim>) {
+        for claim in &inferred {
+            if let Some(claims) = self.claims.get_mut(&claim.name) {
+                claims.retain(|known| !known.concept);
+            }
+        }
+        for claim in inferred {
+            let claims = self.claims.entry(claim.name.clone()).or_default();
+            if claims
+                .iter()
+                .any(|known| known.concept && refines(&known.value, &claim.value))
+            {
+                continue;
+            }
+            claims.retain(|known| !(known.concept && refines(&claim.value, &known.value)));
+            claims.push(claim);
+        }
+        self.claims.retain(|_, claims| !claims.is_empty());
     }
 
     /// Declare the query `name`.

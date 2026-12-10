@@ -1152,3 +1152,104 @@ fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()
     );
     Ok(())
 }
+
+/// The refusals of each of `documents`, checked one after another by one
+/// analyzer, after `GROCERY`'s claims alone.
+fn refusals_in_turn(documents: &[&str]) -> Result<Vec<Vec<Error>>> {
+    let claims: String = forms(GROCERY)?
+        .iter()
+        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(&mut analyzer, &claims);
+    anyhow::ensure!(
+        checked.refusals().next().is_none(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    Ok(documents
+        .iter()
+        .map(|document| {
+            check(&mut analyzer, document)
+                .refusals()
+                .filter_map(|diagnostic| diagnostic.refusal.clone())
+                .collect()
+        })
+        .collect())
+}
+
+/// The signatures of the claims of `name` the forms of `text` declare.
+fn signatures(text: &str, name: &str) -> Result<Vec<String>> {
+    let mut relations = Relations::new();
+    let refused = phase::declare(&forms(text)?, &mut relations);
+    anyhow::ensure!(refused.is_empty(), "{refused:?}");
+    Ok(relations
+        .claims(name)
+        .iter()
+        .map(|claim| claim.signature())
+        .collect())
+}
+
+/// A concept that reads a concept written below it declares one claim,
+/// typed by what the one below reads, and a read of it is not refused as
+/// fitting several: a relation's claim is its name, not the type each
+/// pass inferred for it. So for a chain of three written in reverse.
+#[dialog_common::test]
+async fn it_declares_one_claim_for_a_concept_that_reads_one_below_it() -> Result<()> {
+    let pair = r#"
+      (concept (?l :demo.a/listing {:title ?t}) (?l :demo.b/entry {:title ?t}))
+      (concept (?e :demo.b/entry {:title ?t}) (?e :grocery/name ?t))"#;
+    let refused = refusals(&format!(
+        "{pair}\n(select (?l :demo.a/listing {{:title ?t}}))"
+    ))?;
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(
+        signatures(&format!("{GROCERY}\n{pair}"), "demo.a/listing")?,
+        ["(:demo.a/listing {:title text})"]
+    );
+
+    let chain = r#"
+      (concept (?x :demo.c/top {:title ?t}) (?x :demo.b/middle {:title ?t}))
+      (concept (?x :demo.b/middle {:title ?t}) (?x :demo.a/bottom {:title ?t}))
+      (concept (?e :demo.a/bottom {:title ?t}) (?e :grocery/name ?t))"#;
+    let refused = refusals(&format!("{chain}\n(select (?x :demo.c/top {{:title ?t}}))"))?;
+    assert!(refused.is_empty(), "{refused:?}");
+    for name in ["demo.c/top", "demo.b/middle", "demo.a/bottom"] {
+        assert_eq!(
+            signatures(&format!("{GROCERY}\n{chain}"), name)?,
+            [format!("(:{name} {{:title text}})")]
+        );
+    }
+
+    // Written in reverse and run, the top of the chain is answered.
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(GROCERY).await?;
+    notebook
+        .submit(&format!("{chain}\n(item:1 :grocery/name \"milk\")"))
+        .await?;
+    assert_eq!(
+        notebook
+            .submit("(select (?x :demo.c/top {:title ?t}))")
+            .await?
+            .0,
+        [r#"(demo.c item:1 top: {:title "milk"})"#]
+    );
+    Ok(())
+}
+
+/// A concept checked again, edited so that a member is of another type,
+/// by the analyzer that checked it before: the claim the edit infers
+/// replaces the one before, and a read of it fits that one.
+#[dialog_common::test]
+fn it_replaces_a_concepts_claim_when_an_edit_changes_a_members_type() -> Result<()> {
+    let refused = refusals_in_turn(&[
+        "(concept (?e :demo.b/entry {:v ?v}) (?e :grocery/name ?v))
+         (select (?e :demo.b/entry {:v ?v}))",
+        "(concept (?e :demo.b/entry {:v ?v}) (?e :grocery/done ?v))
+         (select (?e :demo.b/entry {:v ?v}))",
+    ])?;
+    assert!(refused.iter().all(Vec::is_empty), "{refused:?}");
+    Ok(())
+}

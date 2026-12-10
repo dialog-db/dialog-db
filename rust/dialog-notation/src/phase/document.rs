@@ -151,63 +151,88 @@ fn declare_with(
     }
     // What each concept or view declares: the claim it expands to, typed by
     // its body, or, with no `:the`, the claim of its name and signature
-    // already declared. Twice, so a concept may read one written after
-    // it; what is refused is said of the second.
+    // already declared. A concept may read one written after it, which
+    // reads one after that: each pass infers every claim from what the
+    // pass before declared, and declares them together at its end, in
+    // place of the ones before ([`Relations::infer`]), until a pass
+    // declares nothing new. A chain of concepts is typed in as many
+    // passes as it is long, so there are at most as many as there are
+    // concepts, and one more to see that nothing changed. What is refused
+    // is said of the last pass.
     let deriving: Vec<usize> = (0..trees.len())
         .filter(|at| derives(&trees[*at], rules))
         .collect();
-    for pass in 0..2 {
-        for &at in &deriving {
-            let tree = &trees[at];
-            let Expanded { cores, claims } = match rules.expanded_all(tree) {
-                Ok(Some(expanded)) => expanded,
-                Ok(None) => continue,
-                Err(refusal) => {
-                    if pass == 1 {
-                        refused.push((at, refusal));
-                    }
-                    continue;
-                }
-            };
-            // A claim no rule of the form is named for is one of a
-            // relation of the expansion's own, declared as written.
-            for claim in claims.iter().filter(|claim| {
-                !cores
-                    .iter()
-                    .any(|core| owned(&claims, core).as_ref() == Some(claim))
-            }) {
-                match Relations::own(claim) {
-                    Ok(claim) => relations.declare(claim),
-                    Err((_, error)) if pass == 1 => {
-                        refused.push((at, (vec![Segment::Item(0)], error)));
-                    }
-                    Err(_) => {}
-                }
-            }
-            for core in &cores {
-                let declared = owned(&claims, core);
-                declare_concept(tree, at, pass, core, declared, relations, &mut refused);
-            }
+    let mut said = Vec::new();
+    for _ in 0..=deriving.len() + 1 {
+        let before = relations.clone();
+        said = infer(trees, &deriving, relations, rules);
+        if *relations == before {
+            break;
         }
     }
+    refused.extend(said);
     refused
 }
 
-/// Declare what the rule `core`, of the form `tree` at `at`, derives
-/// into: the claim it expands to, `declared`, typed by its body, or, with
-/// no `:the`, the claim of its name and signature already declared. What
-/// is refused is said of the second `pass`.
+/// One pass of [`declare_with`] over the forms of `trees` at `deriving`:
+/// each concept's claim inferred from `relations` as they stand, and all
+/// of them declared at the end ([`Relations::infer`]). What is refused
+/// is given back, by the tree.
+fn infer(
+    trees: &[Syntax],
+    deriving: &[usize],
+    relations: &mut Relations,
+    rules: &Rules,
+) -> Vec<(usize, Refusal)> {
+    let mut refused = Vec::new();
+    let mut inferred = Vec::new();
+    for &at in deriving {
+        let tree = &trees[at];
+        let Expanded { cores, claims } = match rules.expanded_all(tree) {
+            Ok(Some(expanded)) => expanded,
+            Ok(None) => continue,
+            Err(refusal) => {
+                refused.push((at, refusal));
+                continue;
+            }
+        };
+        // A claim no rule of the form is named for is one of a
+        // relation of the expansion's own, declared as written.
+        for claim in claims.iter().filter(|claim| {
+            !cores
+                .iter()
+                .any(|core| owned(&claims, core).as_ref() == Some(claim))
+        }) {
+            match Relations::own(claim) {
+                Ok(claim) => relations.declare(claim),
+                Err((_, error)) => refused.push((at, (vec![Segment::Item(0)], error))),
+            }
+        }
+        for core in &cores {
+            let declared = owned(&claims, core);
+            match declare_concept(tree, core, declared, relations) {
+                Ok(Some(claim)) => inferred.push(claim),
+                Ok(None) => {}
+                Err(error) => refused.push((at, (vec![Segment::Item(0)], error))),
+            }
+        }
+    }
+    relations.infer(inferred);
+    refused
+}
+
+/// The claim the rule `core`, of the form `tree`, derives into, as
+/// `relations` type its body: the claim it expands to, `declared`, typed
+/// by its body. With no `:the` it declares none, and is refused where no
+/// claim of its name and signature is declared.
 fn declare_concept(
     tree: &Syntax,
-    at: usize,
-    pass: usize,
     core: &super::Core,
     declared: Option<Syntax>,
-    relations: &mut Relations,
-    refused: &mut Vec<(usize, Refusal)>,
-) {
+    relations: &Relations,
+) -> Result<Option<Claim>, crate::Error> {
     let Some(name) = core.key("name").and_then(Syntax::as_label) else {
-        return;
+        return Ok(None);
     };
     let when: Vec<_> = core
         .when
@@ -216,37 +241,25 @@ fn declare_concept(
         .map(|(premise, _)| premise)
         .collect();
     let Some(head) = core.assert.first() else {
-        return;
+        return Ok(None);
     };
     let members = resolve::concept_members(&head.form, &when);
     match declared {
-        Some(claim) => match Relations::concept(&claim, &members) {
-            Ok(claim) => relations.declare(claim),
-            Err((_, error)) if pass == 1 => {
-                refused.push((at, (vec![Segment::Item(0)], error)));
-            }
-            Err(_) => {}
-        },
-        None if pass == 1
-            && !relations.has_concept(name, &super::claim::Type::Record(members.clone())) =>
-        {
-            refused.push((
-                at,
-                (
-                    vec![Segment::Item(0)],
-                    crate::Error::Refused(format!(
-                        "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
-                         declared: declare a claim for it, `(claim (:{name} {}) {{:the \
-                         :domain.name/{} :cardinality :many}})`, or write the relation in full \
-                         in its head, `:domain.name/{}`",
-                        super::claim::Type::Record(members.clone()).form(),
-                        name.rsplit('/').next().unwrap_or(name),
-                        name.rsplit('/').next().unwrap_or(name)
-                    )),
-                ),
-            ));
+        Some(claim) => Relations::concept(&claim, &members)
+            .map(Some)
+            .map_err(|(_, error)| error),
+        None if !relations.has_concept(name, &super::claim::Type::Record(members.clone())) => {
+            Err(crate::Error::Refused(format!(
+                "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
+                 declared: declare a claim for it, `(claim (:{name} {}) {{:the \
+                 :domain.name/{} :cardinality :many}})`, or write the relation in full \
+                 in its head, `:domain.name/{}`",
+                super::claim::Type::Record(members.clone()).form(),
+                name.rsplit('/').next().unwrap_or(name),
+                name.rsplit('/').next().unwrap_or(name)
+            )))
         }
-        None => {}
+        None => Ok(None),
     }
 }
 
