@@ -3,14 +3,16 @@
 //! identities it gives them, and then fire and derive as they did.
 //!
 //! Three bodies were captured as bytes on the branch before this change
-//! (`refactor/rule-type-names`, 02bc5b2e): a deductive rule concluding
-//! two attributes of one entity, an inductive rule asserting (the
-//! toggle) and an inductive rule retracting (a consumed message). Each is
-//! landed under the entity that release stored it under, with the index
-//! facts a current install writes re-keyed there: inert, since that
-//! entity is not its identity now. The upgrade reinstalls each under its
-//! identity, in format 6, and leaves no rule fact under the earlier
-//! entity. Run on the volatile and the filesystem providers.
+//! (`refactor/rule-type-names`, 02bc5b2e, unreleased; v0.5.0 wrote format
+//! 3): a deductive rule concluding two attributes of one entity, an
+//! inductive rule asserting (the toggle) and an inductive rule retracting
+//! (a consumed message). Each is landed under the entity that branch
+//! stored it under, with the index facts a current install writes
+//! re-keyed there, or with the ones the install before this change wrote
+//! (an inductive rule's `dialog.rule/induces` naming its concept): inert,
+//! since that entity is not its identity now. The upgrade reinstalls each
+//! under its identity, in format 6, and leaves no rule fact under the
+//! earlier entity. Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -36,6 +38,7 @@ use crate::Branch;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::rules::source_attr;
+use dialog_query::rule::statement::induces_attr;
 
 /// The deductive rule as the release before stored it: `employee {name,
 /// role}` from one concept premise reading `alias` and `title`.
@@ -263,7 +266,74 @@ async fn behaviour<S: PeerSpace>(
     ))
 }
 
-async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+/// Which index facts a fixture's earlier entity holds beside its earlier
+/// body.
+#[derive(Clone, Copy, Debug)]
+enum Indexes {
+    /// What a current install writes, re-keyed to the earlier entity.
+    Current,
+    /// What the install before this change wrote (`rule::statement` on
+    /// the main line at 017212e5): the same `conclusion`, `reads`,
+    /// `derives` and `on` facts, but an inductive rule's
+    /// `dialog.rule/induces` holding the concept it concluded, where this
+    /// release holds one `on:` entity per relation written.
+    Earlier,
+}
+
+/// The `dialog.rule/*` facts `rule`'s install writes under its identity,
+/// as `indexes` spells them, re-keyed to `before` with `bytes` in place
+/// of the body.
+async fn landed<S: PeerSpace>(
+    scratch: &Branch,
+    session: &Peer<S, Session>,
+    rule: &Rule,
+    before: &Entity,
+    bytes: &[u8],
+    indexes: Indexes,
+    changes: &mut Changes,
+) -> Result<()> {
+    let this = match rule {
+        Rule::Deductive(rule) => rule.this(),
+        Rule::Inductive(rule) => rule.this(),
+    };
+    for fact in rule_facts(scratch, session, &this).await? {
+        let is = if fact.the == source_attr() {
+            Value::Bytes(bytes.to_vec())
+        } else if fact.the == induces_attr() && matches!(indexes, Indexes::Earlier) {
+            continue;
+        } else {
+            fact.is
+        };
+        statement(fact.the, before, is).assert(changes);
+    }
+    if let (Rule::Inductive(rule), Indexes::Earlier) = (rule, indexes) {
+        statement(
+            induces_attr(),
+            before,
+            Value::Entity(rule.conclusion().this()),
+        )
+        .assert(changes);
+    }
+    Ok(())
+}
+
+/// A rule fact about `of`, under cardinality many, as rule facts are
+/// written.
+fn statement(the: CorpusRelation, of: &Entity, is: Value) -> AttributeStatement {
+    AttributeStatement {
+        the: Relation::from(the),
+        of: of.clone(),
+        is,
+        cause: None,
+        cardinality: Some(Cardinality::Many),
+    }
+}
+
+async fn upgraded_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    indexes: Indexes,
+) -> Result<()> {
     let fixtures: [(Rule, &str, &str); 3] = [
         (
             Rule::from(deductive()?),
@@ -282,7 +352,7 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         Rule::Inductive(rule) => (rule.this(), rule.encode()),
     };
 
-    // What a current install writes, re-keyed to each earlier entity,
+    // The index facts `indexes` names, re-keyed to each earlier entity,
     // with the earlier body in place of this release's.
     let scratch = test_repo(session, peer).await;
     let scratch = scratch.branch("main").open().perform(session).await?;
@@ -304,21 +374,16 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
             .publish()
             .perform(session)
             .await?;
-        for fact in rule_facts(&scratch, session, &this).await? {
-            let is = if fact.the == source_attr() {
-                Value::Bytes(unhex(bytes))
-            } else {
-                fact.is
-            };
-            AttributeStatement {
-                the: Relation::from(fact.the),
-                of: before.clone(),
-                is,
-                cause: None,
-                cardinality: Some(Cardinality::Many),
-            }
-            .assert(&mut changes);
-        }
+        landed(
+            &scratch,
+            session,
+            rule,
+            &before,
+            &unhex(bytes),
+            indexes,
+            &mut changes,
+        )
+        .await?;
     }
 
     let repo = test_repo(session, peer).await;
@@ -377,6 +442,26 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         "each rule derives and fires as it did"
     );
 
+    // No `dialog.rule/induces` names a concept any more: each one the
+    // earlier install wrote is withdrawn with its entity.
+    let induced: Vec<Fact> = branch
+        .claims()
+        .select(Selector::new().the(induces_attr()))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    for (rule, _, _) in &fixtures {
+        if let Rule::Inductive(rule) = rule {
+            let concept = Value::Entity(rule.conclusion().this());
+            assert!(
+                induced.iter().all(|fact| fact.is != concept),
+                "{indexes:?}: an induces naming the concept is left: {induced:?}"
+            );
+        }
+    }
+
     let again = branch.upgrade_rules().perform(session).await?;
     assert!(again.reinstalled.is_empty(), "{again:?}");
     assert!(again.rewritten.is_empty(), "{again:?}");
@@ -386,7 +471,30 @@ async fn upgraded_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
 #[dialog_common::test]
 async fn it_upgrades_rules_stored_before_writes_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    upgraded_scenario(&session, &peer).await
+    upgraded_scenario(&session, &peer, Indexes::Current).await
+}
+
+/// The earlier entities hold exactly what the install before this change
+/// wrote, an inductive rule's `dialog.rule/induces` naming the concept it
+/// concluded: the upgrade withdraws it with the rest.
+#[dialog_common::test]
+async fn it_upgrades_rules_with_the_indexes_the_earlier_install_wrote_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    upgraded_scenario(&session, &peer, Indexes::Earlier).await
+}
+
+/// Native only: the filesystem provider is the native one. In the browser
+/// a branch is kept in IndexedDB and OPFS, and the web run of
+/// `it_upgrades_rules_with_the_indexes_the_earlier_install_wrote_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_upgrades_rules_with_the_indexes_the_earlier_install_wrote_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    upgraded_scenario(&session, &peer, Indexes::Earlier).await
 }
 
 /// Native only: the filesystem provider is the native one. In the browser
@@ -398,13 +506,13 @@ async fn it_upgrades_rules_stored_before_writes_on_a_volatile_branch() -> Result
 async fn it_upgrades_rules_stored_before_writes_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
-    upgraded_scenario(&session, &peer).await
+    upgraded_scenario(&session, &peer, Indexes::Current).await
 }
 
 /// The seven rules `rule::reference` pins as naming no variable layer, as
-/// the previous release stored them: each its entity and its body (format
-/// 4), captured at 2667910a. The blake3 of each body is that module's
-/// `CONSTANT_LAYERS_BEFORE`.
+/// the code before this change stored them: each its entity and its body
+/// (format 4), captured at 2667910a (unreleased; v0.5.0 wrote format 3).
+/// The blake3 of each body is that module's `CONSTANT_LAYERS_BEFORE`.
 const CONSTANT_LAYERS_BEFORE: [(&str, &str); 7] = [
     (
         "rule:2YKQm1KqbAs9EwGoNHtyr1UQ9c5Ga9S6E1WCHR3uV1PR",
