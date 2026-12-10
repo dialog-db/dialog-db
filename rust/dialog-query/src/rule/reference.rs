@@ -2442,20 +2442,46 @@ mod tests {
             "bound to session:, or to memory:"
         );
 
-        // The premise it runs, and the one its body holds, read the list,
-        // binding a variable to `session:`.
+        // Beside a variable layer the premise binds to the same layer, the
+        // two slots read in one layer: the premise is rewritten, the
+        // variable layer reading `session:` itself, and the list still
+        // reads the list.
+        let beside = |list: &str, layer: &str| {
+            name_and_tag(
+                ranked(list),
+                var(layer),
+                serde_json::json!({ list: "session:", layer: "session:" }),
+            )
+        };
+        let besides = beside("l", "m");
+        runs_as_stored("beside a variable layer", &besides);
+        assert_eq!(besides.this(), beside("a", "b").this(), "the slots renamed");
+        assert_eq!(
+            besides.encode(),
+            beside("a", "b").encode(),
+            "the slots renamed, body"
+        );
+
+        // The premise each runs, and the one its body holds, read the
+        // list, binding a variable to `session:`.
         let decoded = DeductiveRule::decode(&bound.encode()).expect("the body decodes");
-        for (label, rule) in [("compiled", &bound), ("decoded", &decoded)] {
+        let decoded_beside = DeductiveRule::decode(&besides.encode()).expect("the body decodes");
+        for (label, rule) in [
+            ("compiled", &bound),
+            ("decoded", &decoded),
+            ("compiled beside a variable layer", &besides),
+            ("decoded beside a variable layer", &decoded_beside),
+        ] {
             let premises: Vec<&Premise> = rule.analysis().premises().collect();
             let [Premise::Assert(Proposition::Concept(query))] = premises.as_slice() else {
                 panic!("{label}: one concept premise, got {premises:?}");
             };
-            let (_, field) = query
+            let field = query
                 .predicate
                 .with()
                 .iter()
-                .next()
-                .unwrap_or_else(|| panic!("{label}: one field"));
+                .find_map(|(_, field)| field.descriptor().layer()?.list().map(|_| field))
+                .unwrap_or_else(|| panic!("{label}: a field reads a list"));
             let list = field
                 .descriptor()
                 .layer()
@@ -2484,7 +2510,11 @@ mod tests {
         let shared = name_and_tag(ranked("l"), var("l"), empty());
         let shared_renamed = name_and_tag(ranked("q"), var("q"), empty());
         let apart = name_and_tag(ranked("l"), var("m"), empty());
-        assert_eq!(shared.this(), shared_renamed.this(), "the shared slot renamed");
+        assert_eq!(
+            shared.this(),
+            shared_renamed.this(),
+            "the shared slot renamed"
+        );
         assert_eq!(
             shared.encode(),
             shared_renamed.encode(),
@@ -2526,10 +2556,13 @@ mod tests {
 
     /// A rule reading `bookmark/name` twice, as `high` through `max
     /// [memory: session:]` binding `?high_slot` and as `low` through `min`
-    /// over the same layers binding `?low_slot`, concluding each.
+    /// over the same layers binding `?low_slot`, the two reads bound to
+    /// `?high_value` and `?low_value`, concluded as `out/hi` and `out/lo`
+    /// when they are two variables and as `out/v` when they are one.
     fn ranked_both_ways(
         [high, low]: [&str; 2],
         [high_slot, low_slot]: [&str; 2],
+        [high_value, low_value]: [&str; 2],
     ) -> DeductiveRule {
         let read = |pick: &str, slot: &str| {
             let mut field = serde_json::json!({
@@ -2544,13 +2577,18 @@ mod tests {
         with.insert(low.into(), read("min", low_slot));
         let mut terms = serde_json::Map::new();
         terms.insert("this".into(), var("this"));
-        terms.insert(high.into(), var("hi"));
-        terms.insert(low.into(), var("lo"));
+        terms.insert(high.into(), var(high_value));
+        terms.insert(low.into(), var(low_value));
+        let head = if high_value == low_value {
+            serde_json::json!({ high_value: { "the": "out/v", "as": "text:" } })
+        } else {
+            serde_json::json!({
+                high_value: { "the": "out/hi", "as": "text:" },
+                low_value: { "the": "out/lo", "as": "text:" }
+            })
+        };
         compile(serde_json::json!({
-            "deduce": { "with": {
-                "hi": { "the": "out/hi", "as": "text:" },
-                "lo": { "the": "out/lo", "as": "text:" }
-            } },
+            "deduce": { "with": head },
             "when": [{ "assert": { "with": with }, "where": terms }]
         }))
     }
@@ -2559,23 +2597,31 @@ mod tests {
     /// binding a slot of its own: the slots are told apart by the lists
     /// that bind them, so neither what the slots are called nor what the
     /// fields are is part of the identity or the body, while one slot
-    /// for both lists is another rule.
+    /// for both lists is another rule. So too when the two fields are
+    /// bound to one variable, and the lists alone tell the slots apart.
     #[dialog_common::test]
     fn it_identifies_two_list_slots_on_alike_fields_however_they_are_called() {
-        let rule = ranked_both_ways(["x", "y"], ["a", "b"]);
-        for (label, other) in [
-            ("slots swapped", ranked_both_ways(["x", "y"], ["b", "a"])),
-            ("fields swapped", ranked_both_ways(["y", "x"], ["a", "b"])),
-            ("both swapped", ranked_both_ways(["y", "x"], ["b", "a"])),
-            ("renamed", ranked_both_ways(["q", "p"], ["zz", "aa"])),
-        ] {
-            assert_eq!(rule.this(), other.this(), "{label}");
-            assert_eq!(rule.encode(), other.encode(), "{label}, body");
+        for values in [["hi", "lo"], ["v", "v"]] {
+            let rule = |fields, slots| ranked_both_ways(fields, slots, values);
+            let base = rule(["x", "y"], ["a", "b"]);
+            for (label, other) in [
+                ("slots swapped", rule(["x", "y"], ["b", "a"])),
+                ("fields swapped", rule(["y", "x"], ["a", "b"])),
+                ("both swapped", rule(["y", "x"], ["b", "a"])),
+                ("renamed", rule(["q", "p"], ["zz", "aa"])),
+            ] {
+                assert_eq!(base.this(), other.this(), "{values:?}, {label}");
+                assert_eq!(base.encode(), other.encode(), "{values:?}, {label}, body");
+            }
+            let shared = rule(["x", "y"], ["a", "a"]);
+            assert_ne!(
+                base.this(),
+                shared.this(),
+                "{values:?}, a slot each, or one for both"
+            );
+            runs_as_stored(&format!("{values:?}, a slot each"), &base);
+            runs_as_stored(&format!("{values:?}, one slot"), &shared);
         }
-        let shared = ranked_both_ways(["x", "y"], ["a", "a"]);
-        assert_ne!(rule.this(), shared.this(), "a slot each, or one for both");
-        runs_as_stored("a slot each", &rule);
-        runs_as_stored("one slot", &shared);
     }
 
     /// A rule reading a list is stored as a body that reads back as the
@@ -2631,7 +2677,10 @@ mod tests {
             ("among", LayerList::among(layers())),
         ] {
             let list = list.expect("a list");
-            runs_as_stored(&format!("attribute premise, {label}"), &read(list.clone().into()));
+            runs_as_stored(
+                &format!("attribute premise, {label}"),
+                &read(list.clone().into()),
+            );
             let bound = read(list.binding(Term::var("l")).expect("a list").into());
             runs_as_stored(&format!("attribute premise, {label} binding ?l"), &bound);
         }
@@ -2663,7 +2712,11 @@ mod tests {
             identity(serde_json::json!({ "among": ["session:", "memory:"] })),
             "among in either order"
         );
-        assert_ne!(identity(ranked("l")), identity(var("l")), "a list binding ?l, or ?l");
+        assert_ne!(
+            identity(ranked("l")),
+            identity(var("l")),
+            "a list binding ?l, or ?l"
+        );
         assert_ne!(
             identity(ranked("l")),
             identity(serde_json::json!({ "max": ["memory:", "session:"] })),

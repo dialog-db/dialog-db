@@ -2377,7 +2377,8 @@ async fn shared_slot_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let list = |slot: &str| json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": slot } } });
+    let list =
+        |slot: &str| json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": slot } } });
     let var = |slot: &str| json!({ "?": { "name": slot } });
     let cases = [
         (
@@ -2537,11 +2538,13 @@ async fn it_reads_two_lists_over_one_attribute_in_their_own_slots_on_the_filesys
 }
 
 /// The `out/label` rows a concept reading the label `in` `layering`
-/// gives, each as `of value`, sorted.
+/// gives, each as `of value`, sorted, its `?l` bound to `layer` when
+/// there is one.
 async fn labels_in<S: PeerSpace>(
     stack: &Stack,
     operator: &Peer<S, Session>,
     layering: Json,
+    layer: Option<Entity>,
 ) -> Result<Vec<String>> {
     let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": { "name": {
         "the": "out/label", "as": "text:", "cardinality": "many", "in": layering
@@ -2549,6 +2552,9 @@ async fn labels_in<S: PeerSpace>(
     let mut terms = Parameters::new();
     terms.insert("this".into(), Term::var("this"));
     terms.insert("name".into(), Term::var("name"));
+    if let Some(layer) = layer {
+        terms.insert("l".into(), Term::<Any>::constant(layer));
+    }
     let rows: Vec<ConceptConclusion> = stack
         .query()
         .select(ConceptQuery { predicate, terms })
@@ -2572,9 +2578,12 @@ async fn labels_in<S: PeerSpace>(
 
 /// A concept reading through a list an attribute the one rule deriving
 /// it writes into the layer its body reads in (`in: ?at`) reads every
-/// deduced claim, as a variable layer and no `in` do: the list is no
+/// deduced claim, as a variable layer and no `in` do. The list is no
 /// renaming of the head's layer, so the rule is not re-headed onto the
-/// concept, which would read the list's slot as the head's layer.
+/// concept, which would read the list's slot as the head's layer and
+/// drop the list: bound to `session:x`, which the list does not name,
+/// the list reads nothing, where the variable layer bound to it, which
+/// the rule is re-headed onto, reads the names the rule reads there.
 async fn covering_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -2613,8 +2622,26 @@ async fn covering_scenario<S: PeerSpace>(
             json!({ "among": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
         ),
     ] {
-        seen.push((case, labels_in(&stack, operator, layering).await?));
+        seen.push((case, labels_in(&stack, operator, layering, None).await?));
         wanted.push((case, every.clone()));
+    }
+    for (case, layering, expected) in [
+        (
+            "in ?l, l = session:x",
+            json!({ "?": { "name": "l" } }),
+            rows(&["doc:1 x1", "doc:3 x3"]),
+        ),
+        (
+            "max, binding ?l, l = session:x, which it does not name",
+            json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            rows(&[]),
+        ),
+    ] {
+        seen.push((
+            case,
+            labels_in(&stack, operator, layering, Some(x())).await?,
+        ));
+        wanted.push((case, expected));
     }
     assert_eq!(seen, wanted);
     Ok(())
