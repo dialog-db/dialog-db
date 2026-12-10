@@ -63,6 +63,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     match tree.applies() {
         Some("select") => {
             let mut read = asking.premises(&operand.items, 0, &Path::new())?;
+            asking.uncounted("a select")?;
             // A select reports its first part. A fact of several
             // relations asked on its own reports its first relation and
             // reads them all.
@@ -81,6 +82,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             if !is_fact(head) {
                 let mut items = vec![head.clone()];
                 items.extend(asking.premises(&operand.items, 1, &Path::new())?);
+                asking.uncounted("a query whose head is no fact")?;
                 return Ok(Some(with(apply("query", items), &operand.terms)));
             }
             // What follows the head and is no premise is about the
@@ -524,7 +526,25 @@ fn blanked(tree: &Syntax, kept: &[String]) -> Syntax {
 }
 
 impl Asking<'_> {
-    /// A variable of the asking's own.
+    /// Refuse the first count the premises said, where `what` has nothing
+    /// a count is grouped by: a count is of the rows a query's premises
+    /// match, for each answer of its head, a fact ([`counting`]).
+    fn uncounted(&self, what: &str) -> Result<(), Refusal> {
+        match self.counts.borrow().first() {
+            None => Ok(()),
+            Some((at, count, counted)) => Err((
+                at.clone(),
+                Error::Unsupported(format!(
+                    "(?{count} count ?{counted}) in {what}: a count is of the rows a query's \
+                     premises match, for each answer of its head, `(query (?l :list/size ?n) … \
+                     (?n count ?t))`"
+                )),
+            )),
+        }
+    }
+
+    /// A variable of the asking's own, `?record[1]`: tagged as the reader
+    /// never reads, so it is none of the author's.
     fn fresh(&self, what: &str) -> String {
         let next = self.fresh.get() + 1;
         self.fresh.set(next);
@@ -540,6 +560,18 @@ impl Asking<'_> {
             if let Some((Syntax::Variable(count), "count", Syntax::Variable(counted))) =
                 formula_parts(item)
             {
+                // What `unless` holds matches no row, so nothing in it is
+                // counted: a count there would count the query's rows.
+                if !base.is_empty() {
+                    return Err((
+                        at,
+                        Error::Unsupported(format!(
+                            "(?{count} count ?{counted}) inside `unless`: a count is of the \
+                             rows a query's premises match, and what `unless` holds matches \
+                             none"
+                        )),
+                    ));
+                }
                 self.counts
                     .borrow_mut()
                     .push((at, count.clone(), counted.clone()));

@@ -1368,6 +1368,40 @@ fn it_holds_a_select_the_phases_lowered_to_what_a_document_may_write() -> Result
     Ok(())
 }
 
+/// The claims of the haiku todo list a count is read over.
+const LISTS: &str = r#"
+  (claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+  (claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one})"#;
+
+/// A count is a query's, of the rows its premises match, grouped by its
+/// head. Where it cannot be counted so, in a select, a query whose head
+/// is written in the older spelling, or inside `(unless …)`, it is
+/// refused, never dropped.
+#[dialog_common::test]
+fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
+    for text in [
+        "(select (?l :list/item {_ ?t}) (?n count ?t))",
+        "(query (list/size ?l is: ?n) (?l :list/item {_ ?t}) (?n count ?t))",
+        "(query (?l :list/none ?n)
+           (?l :list/item {_ ?t})
+           (unless (?t :todo/status :done) (?n count ?t)))",
+    ] {
+        let refused = refusals(&format!("{LISTS}\n{text}"))?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("count")),
+            "{text}: {refused:?}"
+        );
+    }
+    // The count of a query of a fact head is counted.
+    let counted = refusals(&format!(
+        "{LISTS}
+         (query (?l :list/open ?n)
+           (?l :list/item {{_ ?t}}) (?t :todo/status :todo) (?n count ?t))"
+    ))?;
+    assert!(counted.is_empty(), "{counted:?}");
+    Ok(())
+}
+
 /// A form `check_forms` refuses declares nothing: a query refused after
 /// its head was declared leaves no query of that name for the next
 /// document.
