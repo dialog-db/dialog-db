@@ -108,11 +108,17 @@ enum Legacy {
     Refined(Primitive, Refinement),
 }
 
+/// A legacy type is read as this release builds it: a bound at the
+/// infinity that ends its side, which that release wrote and which bounds
+/// nothing, is dropped (see [`Type::with_interval`]), so `int <= inf` is
+/// read as `int` and has `int`'s spelling and identity.
 impl From<Legacy> for Type {
     fn from(legacy: Legacy) -> Self {
         match legacy {
             Legacy::Primitive(primitive) => Type::Primitive(primitive),
-            Legacy::Refined(primitive, refinement) => Type::Refined(primitive, refinement),
+            Legacy::Refined(primitive, refinement) => {
+                Type::Refined(primitive, refinement).without_unbounding()
+            }
         }
     }
 }
@@ -493,6 +499,27 @@ fn empty(primitive: Primitive, bounds: &[Value], slots: &[&str]) -> Option<Strin
         )
     };
     let (lower, upper) = (side(true), side(false));
+    // A bound at the infinity at the far end of its side (`> inf`,
+    // `>= inf`, `< -inf`, `<= -inf`): no number lies past an infinity,
+    // and only a float is one, so the type is empty when the bound is
+    // strict or no member is a float. A float type bounded `>= inf`
+    // admits that infinity alone, a value, and is not empty; it has no
+    // spelling, and [`unspellable`] refuses it.
+    let float = members.contains(ValueType::Float);
+    for (bound, lower) in [(lower, true), (upper, false)] {
+        if let Some((Value::Float(infinity), slot)) = bound
+            && infinity.is_infinite()
+            && infinity.is_sign_negative() != lower
+            && (!slot.ends_with('=') || !float)
+        {
+            let why = if !slot.ends_with('=') {
+                "no number lies past an infinity"
+            } else {
+                "no integer is infinite"
+            };
+            return Some(format!("{slot} {infinity}: {why}"));
+        }
+    }
     if let (Some(low), Some(high)) = (lower, upper) {
         let order = match (low.0, high.0) {
             (Value::UnsignedInt(low), Value::UnsignedInt(high)) => Some(low.cmp(high)),
@@ -966,7 +993,12 @@ fn bound_value(json: &Json) -> Result<Value, String> {
 /// Why `kind` has no spelling a body reads back, with the bound it is
 /// for, when it has none: a bound that is a float but not a finite one.
 /// A rule holding such a type is refused when it compiles, as a constant
-/// no body can carry is.
+/// no body can carry is. A type built by [`Type::with_interval`] or read
+/// from a body holds no infinity at the end of its side, which bounds
+/// nothing and is dropped, so what is left is NaN, or an infinity at the
+/// far end of a type that [`uninhabited`] does not empty: a float type
+/// `>= inf`, which admits that infinity alone, or one that admits
+/// absence.
 pub(crate) fn unspellable(kind: &Type) -> Option<(Value, &'static str)> {
     let interval = kind.refinement()?.interval.as_ref()?;
     [&interval.lower, &interval.upper]

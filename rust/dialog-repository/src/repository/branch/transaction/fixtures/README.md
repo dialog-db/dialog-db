@@ -484,8 +484,14 @@ A test there compiled every rule shape with `main`'s own
 `Type` constructors (`with_interval`, `with_prefix`, `with_name_shape`,
 `with_conformance`, serialized in their derived form), installed it with
 the values, and wrote one JSON line per rule. A run of this
-release over all 2039 moved 1804, kept 37 and listed 198 as
-undecodable, and no upgrade failed. The sample keeps one rule per class,
-rule kind and refinement kind, and per named type or comparison
-operator, 96 in all, plus the rules a review found failing the upgrade
-(`uint < SignedInt(0)`, `uint < Float(0.0)`).
+release over all 2039 moved 1858, kept 37 and listed 144 as
+undecodable, and no upgrade failed; every rule moved or kept derived
+the rows it derived on `main`. Of the 108 bounded by an infinity, the
+54 bounded by the infinity at the end of their side (`<= inf`,
+`< inf`) moved, as the type without that bound, and the 54 bounded past
+it (`>= inf`, `> inf`) are undecodable. The sample keeps one rule per
+class, rule kind and refinement kind, and per named type or comparison
+operator, plus the rules a review found failing the upgrade
+(`uint < SignedInt(0)`, `uint < Float(0.0)`) and the infinite bounds
+of each kind (`int <= inf`, `float < inf`, `uint? <= inf`, which move,
+and `float >= inf`, `float > inf`, which do not), 111 in all.

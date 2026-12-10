@@ -81,10 +81,26 @@ What this changes for you:
   wrong with it, with the new `WireError::Bound { slot, reason }`; a
   `type` premise that does not read reports the constraint's error, not
   that `type` names no formula.
-- A rule whose type is bounded by a float that is not finite (an
-  infinity or NaN, which `Type::with_interval` accepts) is refused when
-  it compiles, with `TypeError::UnencodableConstant`, as a constant no
-  body can carry is: no body could read such a bound back.
+- An infinity at the end of its side is no bound: a type bounded
+  `<= inf`, `< inf`, `>= -inf` or `> -inf` is the type without that
+  bound, built so by `Type::with_interval` and read so from a body the
+  previous release stored. `{int} <= inf` is the rule `{int}` is, with
+  its body and its identity, and `{int} >= 5 <= inf` is `{int} >= 5`.
+  Every number lies on that side of such a bound, and a type's interval
+  holds back no row, so the rule derives what it derived. The strict
+  bound on a float type (`{float} < inf`) is dropped too: it would hold
+  back `inf` alone, and no type's bound holds back a row.
+- An infinity at the far end of a side is a bound. A type whose every
+  member is a number, admitting no absence, bounded past it (`> inf`,
+  `< -inf`), or at it with no float member (`{int} >= inf`), is refused
+  with `TypeError::EmptyInterval`: no number lies past an infinity, and
+  no integer is one. A type with a float member bounded at it
+  (`{float} >= inf`) admits that infinity alone, since infinities are
+  values; it is not empty, and is not widened to every float either: no
+  body spells the bound, and it is refused with
+  `TypeError::UnencodableConstant`, as before. So is a type admitting
+  absence (`{int?} >= inf`), which a bound never empties, and a type
+  bounded by NaN.
 - A rule whose type, every member of it a number, has integer bounds
   out of order (at least 5 and at most 3, or more than 3 and less than
   3), or is of naturals only and bounded below zero (at most -1, less
@@ -139,15 +155,16 @@ What this changes for you:
   under `undecodable`. The bounds were advisory, so such a rule derived
   every value of its type's members, or of the attribute it read when
   the type sat in a typed premise or under `unless`: `{uint} < 0` gave
-  every natural, `{int} <= inf` every integer. The shapes are a type
-  bounded by an infinity, integer bounds out of order (`{int} >= 5 <=
-  3`), and a type of naturals bounded below zero (`{uint} < 0`,
-  `{uint} <= -5`, `{uint} < 0.0`), each with no member but numbers and
-  no absence. The author rewrites the rule: drops the bound, makes it
-  finite, or puts it in order. Of a corpus of 2039 rules typed every way
-  the previous release typed a value, 198 are such rules (108 bounded
-  by an infinity, 90 by bounds that leave no value), and 186 of them
-  derived rows there.
+  every natural, `{int} >= inf` every integer. The shapes are a type
+  bounded past an infinity, or at it (see above), integer bounds out of
+  order (`{int} >= 5 <= 3`), and a type of naturals bounded below zero
+  (`{uint} < 0`, `{uint} <= -5`, `{uint} < 0.0`). The author rewrites
+  the rule: drops the bound, makes it finite, or puts it in order. A
+  rule bounded by the infinity at the end of its side is not one of
+  them: it is the rule without the bound, and derives what it derived.
+  Of a corpus of 2039 rules typed every way the previous release typed a
+  value, 144 are such rules (54 bounded at or past an infinity, 90 by
+  bounds that leave no value), and 132 of them derived rows there.
 - `Branch::upgrade_rules` never fails a branch over one body. A body
   that decodes as a rule whose body, as this release writes it, a
   commit would refuse is listed under `undecodable` and left in place,
@@ -186,14 +203,24 @@ reordered or extended, and a rule's identity must not depend on them.
 - The previous release does not read a body this one writes for a rule
   that types a variable: it refuses the named type, so the rule is
   inert there.
-- A body the previous release stored whose type is bounded by a float
-  that is not finite (an infinity, which it wrote) no longer decodes:
-  the rule it holds is refused when it compiles. `Branch::upgrade_rules`
-  lists its entity under `undecodable` and leaves the body and its
-  indexes in place, and upgrades every other rule. The rule derived
-  rows on the previous release, every value of its type's members, and
-  derives none here: its rows vanish on upgrade. Its author rewrites it
-  with a finite bound, or without one.
+- A body the previous release stored whose type is bounded by the
+  infinity at the end of its side (`<= inf`, `< inf`, which it wrote)
+  is read as the rule without that bound. `Branch::upgrade_rules`
+  reinstalls it under that rule's identity, in that rule's body, lists
+  it under `reinstalled`, and it derives the rows it derived there. The
+  identity of `{int} <= inf` is now the identity of `{int}`, so a branch
+  holding both as the previous release stored them, under two entities,
+  has both moved to the one identity, each listed under `reinstalled`,
+  with one body stored there and no row lost or doubled; one moved onto
+  `{int}` already installed by this release leaves one body there too.
+- A body the previous release stored whose type is bounded at or past
+  an infinity (`>= inf`, `> inf`, which it wrote) no longer decodes:
+  the rule it holds is refused when it compiles, as above.
+  `Branch::upgrade_rules` lists its entity under `undecodable` and
+  leaves the body and its indexes in place, and upgrades every other
+  rule. The rule derived rows on the previous release, every value of
+  its type's members, and derives none here: its rows vanish on
+  upgrade. Its author drops the bound.
 - A body the previous release stored with a bounded type is reinstalled
   by `Branch::upgrade_rules` as every other body it stored is, in the
   one spelling of its bounds this release writes, whatever integer type
@@ -230,9 +257,10 @@ reordered or extended, and a rule's identity must not depend on them.
   the indexes beside them.
 - Of a corpus of 2039 rules the previous release stored (every way it
   types a value, the comparisons and equalities it reads untyped, and a
-  `boolean/not`), the upgrade moves 1804 under their identity and keeps
+  `boolean/not`), the upgrade moves 1858 under their identity (the 54
+  bounded by the infinity at the end of their side among them) and keeps
   37 where they are (the untyped comparisons and `==`), each deriving
-  the rows it derived there, and lists 198 under `undecodable`, 186 of
+  the rows it derived there, and lists 144 under `undecodable`, 132 of
   which derived rows there. No body fails the upgrade. A sample of it is
   pinned as a fixture.
 

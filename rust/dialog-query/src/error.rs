@@ -446,7 +446,11 @@ pub enum TypeError {
 
     /// A type of numbers only, admitting no absence, whose integer bounds
     /// no value of it lies within: a natural at most -1, or a number at
-    /// least 5 and at most 3. Its interval is advisory, so it would admit
+    /// least 5 and at most 3. So is one bounded past the infinity at the
+    /// far end of a side, which no number lies beyond (`> inf`), and, when
+    /// no member is a float, at it (`>= inf`): no integer is infinite. An
+    /// infinity at the end of its own side (`<= inf`) bounds nothing, and
+    /// is no bound. Its interval is advisory, so it would admit
     /// every value of its members. Only those bounds are read: a natural
     /// more than 5 and less than 6, or float or text bounds out of order,
     /// are not refused.

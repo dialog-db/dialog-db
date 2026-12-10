@@ -539,7 +539,36 @@ pub struct IntervalBound {
     pub inclusive: bool,
 }
 
+/// Whether `literal` bounds nothing on its side: the infinity at the end
+/// of it, `inf` above or `-inf` below. Every number lies on that side of
+/// it, an infinity of that sign included under `<=`/`>=` and every other
+/// number under `<`/`>`, and the interval is advisory (enforcement is the
+/// comparison's), so such a bound is no bound.
+pub(crate) fn unbounding(literal: &Value, lower: bool) -> bool {
+    matches!(literal, Value::Float(float)
+        if float.is_infinite() && float.is_sign_negative() == lower)
+}
+
 impl Interval {
+    /// This interval without a bound at the infinity that ends its side
+    /// (see [`unbounding`]): `{int} <= inf` is `{int}`. `None` when no
+    /// bound is left. An infinity at the other end, `>= inf` or `< -inf`,
+    /// is a bound, and is kept.
+    fn without_unbounding(self) -> Option<Interval> {
+        let value_type = self.value_type;
+        let open = |bound: &IntervalBound, lower: bool| {
+            matches!(decode_value(value_type, &bound.encoded),
+                Some((literal, [])) if unbounding(&literal, lower))
+        };
+        let lower = self.lower.filter(|bound| !open(bound, true));
+        let upper = self.upper.filter(|bound| !open(bound, false));
+        (lower.is_some() || upper.is_some()).then_some(Interval {
+            value_type,
+            lower,
+            upper,
+        })
+    }
+
     /// The interval a single comparison proves: one bound of one side.
     fn bound(value_type: ValueType, encoded: Vec<u8>, inclusive: bool, lower: bool) -> Interval {
         let bound = Some(IntervalBound { encoded, inclusive });
@@ -1070,10 +1099,27 @@ impl Type {
     /// no member could be comparable — an empty meet. A
     /// non-comparable bound value is no constraint and returns the
     /// type unchanged (the comparison itself will filter every row).
+    ///
+    /// An infinity at the end of its side (`inf` above, `-inf` below)
+    /// bounds nothing: the membership narrows as for any number, and no
+    /// interval is added, so `int <= inf` is `int`. An infinity at the
+    /// other end (`int >= inf`) is a bound like any other.
     pub fn with_interval(self, bound: &Value, inclusive: bool, lower: bool) -> Option<Type> {
         let value_type = bound.data_type();
         if !Primitive::COMPARABLE.contains(value_type) {
             return Some(self);
+        }
+        if unbounding(bound, lower) {
+            let membership = self
+                .primitive_part()
+                .intersect(Primitive::NUMERIC.union(Primitive::NOTHING))?;
+            if membership.required().is_empty() {
+                return None;
+            }
+            return Some(match self {
+                Type::Refined(_, refinement) => Type::Refined(membership, refinement),
+                Type::Primitive(_) => Type::Primitive(membership),
+            });
         }
         // A numeric literal adapts to each row's numeric type, so any
         // numeric member may still match; a non-numeric literal never
@@ -1144,6 +1190,28 @@ impl Type {
             Type::Primitive(_) => Refinement::name_shape(shape),
         };
         Some(Type::Refined(membership, refinement))
+    }
+
+    /// This type without a bound at the infinity that ends its side
+    /// (`<= inf`, `< inf`, `>= -inf`, `> -inf`), which bounds nothing (see
+    /// [`Type::with_interval`]): a type a release before this one stored
+    /// so is read as the type without that bound. Unrefined when nothing
+    /// else refines it.
+    pub(crate) fn without_unbounding(self) -> Type {
+        match self {
+            Type::Refined(primitive, mut refinement) => {
+                refinement.interval = refinement
+                    .interval
+                    .and_then(|interval| interval.without_unbounding())
+                    .map(Box::new);
+                if refinement.is_empty() {
+                    Type::Primitive(primitive)
+                } else {
+                    Type::Refined(primitive, refinement)
+                }
+            }
+            unrefined => unrefined,
+        }
     }
 
     /// The refinement layered onto this type, if any.

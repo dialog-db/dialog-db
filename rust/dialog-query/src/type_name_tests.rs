@@ -378,11 +378,10 @@ fn it_keeps_a_bound_past_64_bits_through_its_body() {
     }
 }
 
-/// A bound that is no finite float has no spelling a body reads back,
-/// so a rule whose type holds one is refused when it compiles, by the
-/// error naming the bound, and never stored.
-#[dialog_common::test]
-fn it_refuses_a_type_bounded_by_a_float_that_is_not_finite() {
+/// A rule reading any value of `demo.t/value` and demanding it be of
+/// `kind`, built through the API rather than read from a spelling, so a
+/// type no spelling carries reaches the compiler.
+fn demanding_kind(kind: Kind) -> Result<DeductiveRule, TypeError> {
     use crate::attribute::query::AttributeQuery;
     use crate::constraint::type_of::TypeOf;
     use crate::{Cardinality, ConceptDescriptor, Constraint, Premise, Proposition, Term, the};
@@ -390,27 +389,209 @@ fn it_refuses_a_type_bounded_by_a_float_that_is_not_finite() {
         "with": { "value": { "the": "demo.t/kept" } }
     }))
     .expect("a concept");
-    for bound in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
-        let kind = Kind::from(Type::Float)
-            .with_interval(&Value::Float(bound), true, true)
-            .expect("an interval over floats");
-        let read = AttributeQuery::new(
-            Term::from(the!("demo.t/value")),
-            Term::<Entity>::var("this"),
-            Term::var("value"),
-            Term::blank(),
-            Some(Cardinality::One),
-        );
-        let demand = Premise::Assert(Proposition::Constraint(Constraint::TypeOf(TypeOf::new(
-            Term::var("value"),
-            kind,
-        ))));
-        let compiled = DeductiveRule::new(head.clone(), vec![read.into(), demand]);
-        assert!(
-            matches!(compiled, Err(TypeError::UnencodableConstant { .. })),
-            "{bound}: {compiled:?}"
-        );
+    let read = AttributeQuery::new(
+        Term::from(the!("demo.t/value")),
+        Term::<Entity>::var("this"),
+        Term::var("value"),
+        Term::blank(),
+        Some(Cardinality::One),
+    );
+    let demand = Premise::Assert(Proposition::Constraint(Constraint::TypeOf(TypeOf::new(
+        Term::var("value"),
+        kind,
+    ))));
+    DeductiveRule::new(head, vec![read.into(), demand])
+}
+
+/// What a type bounded by an infinity compiles to.
+#[derive(Debug, Clone, Copy)]
+enum Infinite {
+    /// The rule the type without that bound is: one identity, one body.
+    Unbounded,
+    /// Refused with `TypeError::EmptyInterval`: no value of the type lies
+    /// within the bound.
+    Empty,
+    /// Refused with `TypeError::UnencodableConstant`: the type admits
+    /// a value (the infinity itself, or absence), but no body spells the
+    /// bound.
+    Unspelled,
+}
+
+/// An infinity bounds a type by which end of which side it is at.
+///
+/// - At the end of its side (`<= inf`, `< inf`, `>= -inf`, `> -inf`) it
+///   bounds nothing: every number lies on that side of it, and an
+///   interval is advisory, so the type is the type without it, one rule
+///   with one body and one identity, whatever its members. The strict
+///   bound on a float type (`< inf`) is no exception: it would hold back
+///   only `inf` itself, and an interval holds back no row.
+/// - At the far end (`> inf`, `>= inf`, `< -inf`, `<= -inf`), it leaves
+///   no number past it, and only a float equal to it, since infinities are
+///   values. A type whose every member is a number, admitting no absence,
+///   is empty, and refused as other empty bounds are, when the bound is
+///   strict or no member is a float. A float type bounded `>= inf` admits
+///   `inf` alone: it is not empty, and is not widened to every float
+///   either; it has no spelling, and is refused as before. So is any type
+///   admitting absence, which a bound never empties.
+/// - NaN is no bound, and is refused as before.
+#[dialog_common::test]
+fn it_reads_an_infinite_bound_by_the_end_of_its_side() {
+    use Infinite::{Empty, Unbounded, Unspelled};
+    let union = |types: &[Type]| {
+        Kind::from(types.iter().fold(Primitive::EMPTY, |set, member| {
+            set.union(Primitive::from(*member))
+        }))
+    };
+    let int = union(&[Type::SignedInt]);
+    let uint = union(&[Type::UnsignedInt]);
+    let integers = union(&[Type::SignedInt, Type::UnsignedInt]);
+    let float = union(&[Type::Float]);
+    let numbers = union(&[Type::SignedInt, Type::Float]);
+    let optional = union(&[Type::SignedInt]).optional();
+    let optional_float = union(&[Type::Float]).optional();
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    // (bound, inclusive, lower) and what each type comes to under it, in
+    // the order int, uint, int|uint, float, int|float, int?, float?.
+    let cases = [
+        ((inf, true, false), [Unbounded; 7]),
+        ((inf, false, false), [Unbounded; 7]),
+        ((-inf, true, true), [Unbounded; 7]),
+        ((-inf, false, true), [Unbounded; 7]),
+        (
+            (inf, false, true),
+            [Empty, Empty, Empty, Empty, Empty, Unspelled, Unspelled],
+        ),
+        (
+            (-inf, false, false),
+            [Empty, Empty, Empty, Empty, Empty, Unspelled, Unspelled],
+        ),
+        (
+            (inf, true, true),
+            [
+                Empty, Empty, Empty, Unspelled, Unspelled, Unspelled, Unspelled,
+            ],
+        ),
+        (
+            (-inf, true, false),
+            [
+                Empty, Empty, Empty, Unspelled, Unspelled, Unspelled, Unspelled,
+            ],
+        ),
+        ((nan, true, false), [Unspelled; 7]),
+        ((nan, false, true), [Unspelled; 7]),
+    ];
+    let kinds = [
+        int,
+        uint,
+        integers,
+        float,
+        numbers,
+        optional,
+        optional_float,
+    ];
+    for ((bound, inclusive, lower), expected) in cases {
+        for (kind, expected) in kinds.iter().zip(expected) {
+            let label = format!(
+                "{kind} {}{} {bound}",
+                if lower { ">" } else { "<" },
+                if inclusive { "=" } else { "" }
+            );
+            let bounded = kind
+                .clone()
+                .with_interval(&Value::Float(bound), inclusive, lower)
+                .expect("a numeric bound on a numeric type");
+            let compiled = demanding_kind(bounded);
+            match expected {
+                Unbounded => {
+                    let rule = compiled.unwrap_or_else(|error| panic!("{label}: {error:?}"));
+                    let plain = demanding_kind(kind.clone())
+                        .unwrap_or_else(|error| panic!("{kind}: {error:?}"));
+                    assert_eq!(rule.this(), plain.this(), "{label}: the identity of {kind}");
+                    assert_eq!(rule.encode(), plain.encode(), "{label}: the body of {kind}");
+                }
+                Empty => assert!(
+                    matches!(compiled, Err(TypeError::EmptyInterval { .. })),
+                    "{label}: {compiled:?}"
+                ),
+                Unspelled => assert!(
+                    matches!(compiled, Err(TypeError::UnencodableConstant { .. })),
+                    "{label}: {compiled:?}"
+                ),
+            }
+        }
     }
+}
+
+/// An infinity at the end of its side beside a finite bound leaves the
+/// finite one: `{int} >= 5 <= inf` is `{int} >= 5`.
+#[dialog_common::test]
+fn it_keeps_a_finite_bound_beside_an_infinity_that_bounds_nothing() {
+    let int = Kind::from(Type::SignedInt);
+    let at_least = int
+        .clone()
+        .with_interval(&Value::UnsignedInt(5), true, true)
+        .expect("a bound");
+    let both = at_least
+        .clone()
+        .with_interval(&Value::Float(f64::INFINITY), true, false)
+        .expect("a bound");
+    assert_eq!(both, at_least);
+    assert_eq!(demanding(&both).this(), demanding(&at_least).this());
+    let both = at_least
+        .with_interval(&Value::Float(f64::NEG_INFINITY), false, true)
+        .expect("a bound");
+    assert_eq!(
+        demanding(&both).encode(),
+        demanding_spelled(json!({ "type": { "int": {} }, ">=": 5 })).encode()
+    );
+}
+
+/// A body the release before this one stored with a type bounded by the
+/// infinity at the end of its side (it wrote `int <= inf` as the derived
+/// bits and an encoded bound) reads as the type without the bound: the
+/// rule `{int}` is, with its identity and body.
+#[dialog_common::test]
+fn it_reads_an_infinity_a_release_before_stored_as_no_bound() {
+    use crate::corpus::encode_value_owned;
+    use crate::type_system::{Interval, IntervalBound, Refinement};
+    let bound = |value: f64, inclusive: bool| IntervalBound {
+        encoded: encode_value_owned(&Value::Float(value)),
+        inclusive,
+    };
+    let stored = |lower: Option<IntervalBound>, upper: Option<IntervalBound>| {
+        legacy(&Kind::Refined(
+            Primitive::from(Type::SignedInt),
+            Refinement {
+                interval: Some(Box::new(Interval {
+                    value_type: Type::Float,
+                    lower,
+                    upper,
+                })),
+                ..Refinement::default()
+            },
+        ))
+    };
+    let plain = demanding_spelled(json!({ "type": { "int": {} } }));
+    for spelled in [
+        stored(None, Some(bound(f64::INFINITY, true))),
+        stored(None, Some(bound(f64::INFINITY, false))),
+        stored(Some(bound(f64::NEG_INFINITY, true)), None),
+        stored(
+            Some(bound(f64::NEG_INFINITY, false)),
+            Some(bound(f64::INFINITY, false)),
+        ),
+    ] {
+        let rule =
+            demanding_or_why(spelled.clone()).unwrap_or_else(|error| panic!("{spelled}: {error}"));
+        assert_eq!(rule.this(), plain.this(), "{spelled}: the identity of int");
+        assert_eq!(rule.encode(), plain.encode(), "{spelled}: the body of int");
+    }
+    let far = demanding_or_why(stored(Some(bound(f64::INFINITY, true)), None));
+    assert!(
+        far.as_ref()
+            .is_err_and(|error| error.contains("no integer is infinite")),
+        "int >= inf is empty: {far:?}"
+    );
 }
 
 /// A bound is one bound whichever integer type tags it: `>=: 5` and
