@@ -362,3 +362,21 @@ Consequence to settle: the sketch's option B, `(distinct ?tags)` inside `concept
 So lines of the previous entry that say `distinct` "stands only in a query" and that "a query has one body" describe the leftover, not the design, and its "consequence to settle" is withdrawn. What is true: `distinct` in a concept's head is decided and not built. The gap is one fold, a set, beside `count` and `list` in the write's fold.
 
 **Decided.** Nothing new. The star proposal reads onto what exists: a claim's `*` is `:cardinality :many` said in the name; a concept's `*` says its deduction gives several facts a subject; a head member that reads a starred relation is starred with it, or folded (`distinct`, `count`, `list`) or picked (`max`, `min`).
+
+## 2026-12-09, Directing: the star lands with small readers; what picks among alternatives; prior art
+
+**Asked.** The maintainer: run a round with Haiku readers on the star; relations and concepts named by an entity, `todo:title`, in place of a keyword (the spelling of the name only; a claim is still told apart by name and signature); a concept with no star as one record a subject, enforced; the star in place of `upsert`. Then, of several definitions of an unstarred concept: the relation picks one, and not by the author writing `unless`; something like the lattice types of Bloom^L. And: does a marker like the star exist elsewhere.
+
+**Learned.**
+- [K7](rounds/k07.md): 20 readers, four variants, every task right in every variant. Nothing separates `:cardinality`, the star declared, the star at a use only, or entity names on comprehension. Lead: where `distinct` is written (premise, head or both) confused 9 of 20.
+- Fact: a keyword is already an entity in the reader (`:todo` is `todo:`; `syntax.rs`, `as_label`). So entity names are a change of spelling.
+- Prior art, from documentation and papers found by search, not from use:
+  - EdgeDB (Gel) declares `single` or `multi` on a link or property, infers one of five cardinalities for every expression, and refuses a computed `single` whose expression may give more than one; the author fixes it with `assert_single` (fails at run time) or `limit 1` (picks silently).
+  - Mercury declares a determinism for each predicate (`det`, `semidet`, `multi`, `nondet`) and the compiler checks it against the one it infers; `cc_multi` commits to one solution of several.
+  - XQuery writes the occurrence on the type: none is exactly one, `?`, `*`, `+`.
+  - LogiQL (LogicBlox) writes a functional predicate with other syntax at every use, `p[x] = y` against `p(x, y)`.
+  - Soufflé's `choice-domain` keeps one tuple a key and picks it arbitrarily. Its subsumption clauses delete a tuple another dominates.
+  - Flix and Bloom^L make the value a lattice element: a relation is a map from its key to one value, and several derivations of one key are joined by the lattice's least upper bound (`lmax`, `lmin`, `lset`, `lmap`, `lbool`).
+- The agent's reading: the star's nearest relatives are EdgeDB and Mercury (a declared multiplicity the compiler checks) and LogiQL (said at every use). None of the three puts it in the name. What picks among alternatives is the Flix and Bloom^L answer: the relation says how its values join, and the join is the pick. The engine's picks are joins already: `max`, `min`, and `last` over a claim's standing.
+
+**Decided.** Not decided. Proposed by the agent: a relation with no star has a join, `last` unless the claim says `max` or `min`; a write, a read across layers and several definitions of a concept all pick by it. Open: whether order between definitions should ever mean something (a join has none); where `distinct` is written.
