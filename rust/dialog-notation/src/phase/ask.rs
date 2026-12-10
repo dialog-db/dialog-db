@@ -58,6 +58,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         relations,
         fresh: Cell::new(0),
         counts: RefCell::new(Vec::new()),
+        invocations: RefCell::new(super::expand::Invocations::of(tree)),
     };
     let operand = tree.operand().cloned().unwrap_or_default();
     match tree.applies() {
@@ -235,6 +236,10 @@ struct Asking<'a> {
     /// Each count a query's premises say, `(?count count ?todo)`, where
     /// it is written: the variable it binds and the one it counts.
     counts: RefCell<Vec<(Path, String, String)>>,
+    /// The names the entities of the handlers of the whole form are
+    /// derived into, none a variable of the form has: two premises of
+    /// markup each derive theirs apart.
+    invocations: RefCell<super::expand::Invocations>,
 }
 
 /// The attribute of the standard library's relation of markup: `(?view
@@ -646,9 +651,12 @@ impl Asking<'_> {
         // A send a handler holds is the fact of its invocation, and the
         // derivation of that entity is read beside the markup, as the
         // expansion writes a view's ([`super::expand::sends`]).
-        let mut names = super::expand::Invocations::of(item);
         let mut derivations = Vec::new();
-        let markup = super::expand::sends(&markup, &mut names, &mut derivations);
+        let markup = super::expand::sends(
+            &markup,
+            &mut self.invocations.borrow_mut(),
+            &mut derivations,
+        );
         let markup = super::resolve::markup(&markup, &member, self.relations)?;
         let mut read = Vec::new();
         for derivation in derivations {

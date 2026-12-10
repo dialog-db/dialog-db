@@ -1402,6 +1402,39 @@ fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
     Ok(())
 }
 
+/// The claim of markup a query binds by `:html/render`.
+const RENDER: &str = "(claim (:html/render any) {:the :dialog.html/render :cardinality :one})";
+
+/// Each handler of a query's markup derives its invocation into a
+/// variable of its own, none the query already names: two premises of
+/// markup each with a handler, and a query that names `?invocation`
+/// itself, each answer their row.
+#[dialog_common::test]
+async fn it_names_each_handlers_invocation_apart_in_a_query() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&format!("{GROCERY}\n{RENDER}")).await?;
+    notebook
+        .submit(
+            r#"(item:1 :grocery/name "milk" :grocery/done false)
+               (query (?item :grocery/pair {:a ?a :b ?b})
+                 (?item :grocery/name ?name)
+                 (?a :html/render [:button {:onclick (:grocery/toggle {:item ?item})} ?name])
+                 (?b :html/render [:button {:onclick (:grocery/toggle {:item item:9})} "nine"]))
+               (query (?item :grocery/mine {:a ?a :name ?invocation})
+                 (?item :grocery/name ?invocation)
+                 (?a :html/render [:button {:onclick (:grocery/toggle {:item ?item})}]))"#,
+        )
+        .await?;
+    for query in [
+        "(select (?i :grocery/pair {:a ?a :b ?b}))",
+        "(select (?i :grocery/mine {:a ?a :name ?n}))",
+    ] {
+        let (rows, _) = notebook.submit(query).await?;
+        assert_eq!(rows.len(), 1, "{query}: {rows:?}");
+    }
+    Ok(())
+}
+
 /// A form `check_forms` refuses declares nothing: a query refused after
 /// its head was declared leaves no query of that name for the next
 /// document.
