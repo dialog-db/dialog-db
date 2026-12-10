@@ -135,3 +135,10 @@ owner.
 | read picks `last`, `max`, `min` are selective aggregators of the query engine; cardinality says what a write does, the aggregator which claim a read returns | fact | `rust/dialog-query/src/selective.rs` | holds |
 | a pick stated where a relation is applied can replace `:cardinality` on the claim without an engine change on the read side | hypothesis | confirmed if every read the notation fixtures make compiles to an existing selector; refuted if a read needs a selector the engine lacks | open |
 | a replacing write supersedes every claim of the cell its writer has seen, not only the elected one | hypothesis | read `Replace` in dialog-corpus and the commit path; a test with two concurrent claims then one replace | open |
+| a relation or concept named with a trailing `*` holds several a subject; without it one, checked by the compiler; the star replaces `:cardinality`; an assert adds to a starred relation and supersedes an unstarred one, with no `upsert` | opinion | Irakli, 2026-12-09 | decided |
+| relations and concepts stay named by keywords, not entities; formulas stay bare symbols | opinion | Irakli, 2026-12-09 | decided |
+| a concept declares no claim; several definitions of an unstarred concept pick one record by a listing written on a member of the head, `([:good :bad] ?tag)` | opinion | Irakli, 2026-12-09 | decided |
+| a fold or a pick may stand in a premise as well as in a head | opinion | Irakli, 2026-12-09 | decided |
+| readers take the star as well as `:cardinality`, declared or at the use only | fact | [K7](rounds/k07.md), 20 readers, every task right in every variant | holds |
+| the reader takes a keyword ending in `*` (`:todo/tag*`) as one name | hypothesis | confirmed if `:todo/tag*` reads as one keyword on `feat/notation-lists` and round-trips; refuted if it is split or refused | open |
+| a fold or pick in a premise of a deduction can be admitted without a rule feeding its own fold | hypothesis | confirmed if the engine can order the folded relation below the rule that reads it and refuse only the recursive case; refuted if `ReduceInOpenRule` cannot tell them apart | open |

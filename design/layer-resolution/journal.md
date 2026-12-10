@@ -380,3 +380,27 @@ So lines of the previous entry that say `distinct` "stands only in a query" and 
 - The agent's reading: the star's nearest relatives are EdgeDB and Mercury (a declared multiplicity the compiler checks) and LogiQL (said at every use). None of the three puts it in the name. What picks among alternatives is the Flix and Bloom^L answer: the relation says how its values join, and the join is the pick. The engine's picks are joins already: `max`, `min`, and `last` over a claim's standing.
 
 **Decided.** Not decided. Proposed by the agent: a relation with no star has a join, `last` unless the claim says `max` or `min`; a write, a read across layers and several definitions of a concept all pick by it. Open: whether order between definitions should ever mean something (a join has none); where `distinct` is written.
+
+## 2026-12-09, Directing: the star is adopted, names stay keywords, a head may list what picks
+
+**Asked.** The maintainer, of the sketches of the last two entries and the conversation after them (the star in the name; a concept with no declared claim; alternatives that pick by a listing written in the head; entity names): which of it stands.
+
+**Learned.** Nothing new was read. One thing is not checked: whether the reader takes a keyword that ends in `*` (`:todo/tag*`). Symbols do end in one (`assert*`, `deduce*`); the keyword case is a hypothesis in the [claims](claims.md).
+
+**Decided.** The maintainer, 2026-12-09: "I think I like design we converged on. We don't have to switch from keywords to entities but lets adopt * and rest we discussed. We also can relax requirements and allow aggregators pickers in premises."
+
+- **The star.** A relation or a concept whose name ends in `*` holds several values, or several records, a subject. One with no star holds one, and the compiler checks it: a head that reads a starred relation stars the concept, folds (`distinct`, `count`, `list`) or picks (`max`, `min`). The star is said in the name, at the declaration and at every use, and takes the place of `:cardinality`.
+- **Writes.** An assert of a starred relation adds; an assert of an unstarred one supersedes. There is no `upsert`.
+- **Names stay keywords.** Relations and concepts are not renamed to entities (`todo:title`), and formulas stay bare symbols. This withdraws the entity-name variant of K7; its question, what collision would force formulas to keywords, is moot.
+- **A concept declares no claim.** What it holds is inferred from its head.
+- **Alternatives pick by a listing in the head.** Several definitions of an unstarred concept give one record a subject. The head says which member discriminates and in what order, where the member is written: `(concept (?p :person/model {:tag ([:good :bad] ?tag) :status ?status}) …)`. No `unless`, and no claim to carry the order.
+- **Folds and picks may stand in a premise.** A fold or a pick is allowed in a premise as well as in a head. This settles K7's lead (where `distinct` is written): either place.
+
+Rests on: the opinion of the maintainer above; K7 (the star reads as well as `:cardinality`); the open hypotheses on a keyword ending in `*`, on a fold in a premise, and on what a replacing write supersedes.
+
+Not decided, the agent's recommendation in brackets:
+- Which end of the listing wins [the rightmost, as `max` over a listed type ranks least first; `(min [..] ?x)` to say the other].
+- Whether every definition of one concept must state the same listing [yes, a mismatch is a compile error; a definition that states a constant member need not repeat it].
+- Whether the listing is part of the concept's stored identity [no, so that a mismatch between definitions is caught and not stored as two concepts].
+- What a fold or a pick in a premise does to the rule that "a deduction's conclusion is read by rules, so a fold there could feed itself": the engine refuses a fold in a rule that derives (`ReduceInOpenRule`) except the write's own fold. Relaxing the notation needs the engine to stratify or to keep refusing the recursive case.
+- Carried over: which pick a read across layers makes; `distinct` as a set fold (decided, not built); a pick of a whole record by one ranked member (not built).
