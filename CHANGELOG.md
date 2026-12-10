@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A fact is its relation, entity and value, with no per-fact cause
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR).
+[#1018](https://github.com/dialog-db/dialog-db/pull/1018).
 
 A fact carried an optional `cause`, a hash reference to a predecessor
 fact, from the first facts crate. It predates the history model, no writer
