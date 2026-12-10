@@ -586,12 +586,33 @@ fn it_reads_an_infinity_a_release_before_stored_as_no_bound() {
         assert_eq!(rule.this(), plain.this(), "{spelled}: the identity of int");
         assert_eq!(rule.encode(), plain.encode(), "{spelled}: the body of int");
     }
-    let far = demanding_or_why(stored(Some(bound(f64::INFINITY, true)), None));
+    let far = stored(Some(bound(f64::INFINITY, true)), None);
+    let compiled = demanding_descriptor(far.clone()).compile();
     assert!(
-        far.as_ref()
-            .is_err_and(|error| error.contains("no integer is infinite")),
-        "int >= inf is empty: {far:?}"
+        matches!(
+            &compiled,
+            Err(TypeError::EmptyInterval { bounds }) if bounds.contains("no integer is infinite")
+        ),
+        "{far}: int >= inf is empty: {compiled:?}"
     );
+}
+
+/// The rule [`demanding_or_why`] compiles, as its descriptor reads.
+fn demanding_descriptor(is: Json) -> DeductiveRuleDescriptor {
+    serde_json::from_value(json!({
+        "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+        "when": [
+            {
+                "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            },
+            { "assert": "type", "where": { "of": { "?": { "name": "value" } }, "is": is } }
+        ]
+    }))
+    .expect("the descriptor reads")
 }
 
 /// A bound is one bound whichever integer type tags it: `>=: 5` and

@@ -86,10 +86,12 @@ What this changes for you:
   bound, built so by `Type::with_interval` and read so from a body the
   previous release stored. `{int} <= inf` is the rule `{int}` is, with
   its body and its identity, and `{int} >= 5 <= inf` is `{int} >= 5`.
-  Every number lies on that side of such a bound, and a type's interval
-  holds back no row, so the rule derives what it derived. The strict
-  bound on a float type (`{float} < inf`) is dropped too: it would hold
-  back `inf` alone, and no type's bound holds back a row.
+  Every number lies on that side of such a bound; each of the 54 rules
+  of the corpus below the previous release stored bounded so (all of
+  them `<= inf` or `< inf`) derives here the rows it derived there. The
+  strict bound on a float type (`{float} < inf`) is dropped too: it
+  would hold back `inf` alone, and a type's interval is advisory, not a
+  filter on the values a rule derives.
 - An infinity at the far end of a side is a bound. A type whose every
   member is a number, admitting no absence, bounded past it (`> inf`,
   `< -inf`), or at it with no float member (`{int} >= inf`), is refused
@@ -152,19 +154,32 @@ What this changes for you:
 - A rule the previous release stored with one of those refused types
   derived rows there, and derives none here: its body no longer
   decodes, so the rule is inert, and `Branch::upgrade_rules` lists it
-  under `undecodable`. The bounds were advisory, so such a rule derived
-  every value of its type's members, or of the attribute it read when
-  the type sat in a typed premise or under `unless`: `{uint} < 0` gave
-  every natural, `{int} >= inf` every integer. The shapes are a type
-  bounded past an infinity, or at it (see above), integer bounds out of
-  order (`{int} >= 5 <= 3`), and a type of naturals bounded below zero
-  (`{uint} < 0`, `{uint} <= -5`, `{uint} < 0.0`). The author rewrites
-  the rule: drops the bound, makes it finite, or puts it in order. A
-  rule bounded by the infinity at the end of its side is not one of
-  them: it is the rule without the bound, and derives what it derived.
-  Of a corpus of 2039 rules typed every way the previous release typed a
-  value, 144 are such rules (54 bounded at or past an infinity, 90 by
-  bounds that leave no value), and 132 of them derived rows there.
+  under `undecodable`. The shapes are a type bounded past an infinity,
+  or at it (see above), integer bounds out of order
+  (`{int} >= 5 <= 3`), and a type of naturals bounded below zero
+  (`{uint} < 0`, `{uint} <= -5`, `{uint} < 0.0`). The bounds were
+  advisory, so what such a rule derived there depended on where the
+  type sat. In a `type` constraint it derived the values of the type's
+  numbers, every one of them (`{float} >= inf` every float,
+  `{uint} < 0` every natural), except its signed integers wherever the
+  type had a lower bound, which the scan held back
+  ([#1005](https://github.com/dialog-db/dialog-db/issues/1005)):
+  `{int} >= inf` and `{int} >= 5 <= 3` derived nothing, and
+  `{int | float} >= inf` its floats alone. As the type of a variable
+  an attribute premise reads, it held back nothing: the rule derived
+  every value the attribute held. Under `unless` it derived every
+  value of the attribute outside the type's numbers. The author
+  rewrites the rule: drops the bound, makes it finite, or puts it in
+  order. A rule bounded by the infinity at the end of its side is not
+  one of them: it is the rule without the bound, and derives what it
+  derived. Of a corpus of 2039 rules typed every way the previous
+  release typed a value, 144 are such rules (54 bounded at or past an
+  infinity, 90 by bounds that leave no value), and 132 of them derived
+  rows there; the 12 that derived none are `type` constraints whose
+  only numbers are signed integers, bounded below. Such a rule is answered under
+  `dialog.rule/error` with a diagnostic that begins `ill-typed:` and
+  says which bounds are refused, and under `dialog.rule/invalid` with
+  the same reason, begun `undecodable:`.
 - `Branch::upgrade_rules` never fails a branch over one body. A body
   that decodes as a rule whose body, as this release writes it, a
   commit would refuse is listed under `undecodable` and left in place,
@@ -218,9 +233,12 @@ reordered or extended, and a rule's identity must not depend on them.
   the rule it holds is refused when it compiles, as above.
   `Branch::upgrade_rules` lists its entity under `undecodable` and
   leaves the body and its indexes in place, and upgrades every other
-  rule. The rule derived rows on the previous release, every value of
-  its type's members, and derives none here: its rows vanish on
-  upgrade. Its author drops the bound.
+  rule. On the previous release the rule derived by where its type
+  sat, as above (`{float} >= inf`
+  in a `type` constraint every float, `{int} >= inf` there nothing,
+  either in a typed premise every value the attribute held), and
+  derives none here: its rows vanish on upgrade. Its author drops the
+  bound.
 - A body the previous release stored with a bounded type is reinstalled
   by `Branch::upgrade_rules` as every other body it stored is, in the
   one spelling of its bounds this release writes, whatever integer type
@@ -238,9 +256,11 @@ reordered or extended, and a rule's identity must not depend on them.
   decodes: the rule it holds is refused when it compiles.
   `Branch::upgrade_rules` lists its entity under `undecodable` and
   leaves the body and its indexes in place, inert, and upgrades every
-  other rule. Under the previous release it admitted every value of the
-  type's members and derived rows from them; here it derives none, so
-  its rows vanish on upgrade. Its author drops or fixes the bounds. A
+  other rule. Under the previous release it derived by where its type
+  sat, as above (`{uint} < 0` in a `type` constraint every natural,
+  `{int} >= 5 <= 3` there nothing, either in a typed premise every
+  value the attribute held); here it derives none, so its rows vanish
+  on upgrade. Its author drops or fixes the bounds. A
   body whose bounds leave no value in a way the check does not see is
   read, moved and derives as before.
 - A replica on the previous release may hold, under one entity, a body

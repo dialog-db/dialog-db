@@ -793,7 +793,8 @@ fn bounded_before(bits: u16, slot: &str, value: &Value) -> Result<Vec<u8>> {
 /// body spells, or naturals at most -1) lands on a branch;
 /// `upgrade_rules` lists its entity under `undecodable`, leaves the body
 /// where it is and installs nothing, and a second upgrade lists it again
-/// and writes nothing.
+/// and writes nothing. The rule is answered under `dialog.rule/error` as
+/// `ill-typed`, and under `dialog.rule/invalid` with the same reason.
 async fn refused_bound_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -848,8 +849,65 @@ async fn refused_bound_scenario<S: PeerSpace>(
             before,
             "{value:?}: the branch stands where it stood after the second upgrade"
         );
+
+        // Where an embedder learns why the rule is inert.
+        let errors = diagnosed(&branch, session, "dialog.rule/error").await?;
+        let [(rule, error)] = errors.as_slice() else {
+            anyhow::bail!("{value:?}: one rule answered under dialog.rule/error: {errors:?}");
+        };
+        assert_eq!(
+            *rule, earlier,
+            "{value:?}: the error is the body's entity's"
+        );
+        assert!(error.starts_with("ill-typed: "), "{value:?}: {error}");
+        let invalid = diagnosed(&branch, session, "dialog.rule/invalid").await?;
+        let [(rule, reason)] = invalid.as_slice() else {
+            anyhow::bail!("{value:?}: one body answered under dialog.rule/invalid: {invalid:?}");
+        };
+        assert_eq!(
+            *rule, earlier,
+            "{value:?}: the reason is the body's entity's"
+        );
+        assert_eq!(
+            reason.strip_prefix("undecodable: "),
+            error.strip_prefix("ill-typed: "),
+            "{value:?}: both give the analysis's reason"
+        );
     }
     Ok(())
+}
+
+/// What `branch` answers under the rule diagnostic `attribute`
+/// (`dialog.rule/error` or `dialog.rule/invalid`): each rule's entity and
+/// its text, sorted by rule.
+async fn diagnosed<S: PeerSpace>(
+    branch: &crate::Branch,
+    session: &Peer<S, Session>,
+    attribute: &str,
+) -> Result<Vec<(Entity, String)>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(serde_json::json!({ "with": {
+                "text": { "the": attribute, "as": "text:" }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut listed: Vec<(Entity, String)> = rows
+        .iter()
+        .filter_map(|row| match row.source().value_of("text")? {
+            Value::String(text) => Some((row.entity().clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    listed.sort();
+    Ok(listed)
 }
 
 #[dialog_common::test]

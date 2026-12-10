@@ -488,8 +488,8 @@ release over all 2039 moved 1858, kept 37 and listed 144 as
 undecodable, and no upgrade failed; every rule moved or kept derived
 the rows it derived on `main`. Of the 108 bounded by an infinity, the
 54 bounded by the infinity at the end of their side (`<= inf`,
-`< inf`) moved, as the type without that bound, and the 54 bounded past
-it (`>= inf`, `> inf`) are undecodable. The sample keeps one rule per
+`< inf`) moved, as the type without that bound, and the 54 bounded at
+or past it from below (`>= inf`, `> inf`) are undecodable. The sample keeps one rule per
 class, rule kind and refinement kind, and per named type or comparison
 operator, plus the rules a review found failing the upgrade
 (`uint < SignedInt(0)`, `uint < Float(0.0)`) and the infinite bounds
