@@ -278,22 +278,23 @@ fn component(text: &str) -> String {
 /// toggle. A boolean is written into one as `true` or `false`, and only
 /// no value leaves it out.
 ///
-/// It follows tonk-display's rule in deciding by the value's type, not
+/// It follows the rule of the display element it was modelled on in
+/// deciding by the value's type, not
 /// by a name list, and differs from it where that rule loses the page's
 /// state:
-/// - tonk-display assigns a non-text value as a property alone, so
+/// - That element assigns a non-text value as a property alone, so
 ///   `checked={done}` never reflects to the attribute and the two drift
 ///   apart. Here a boolean is the attribute there or not, and the host
 ///   sets the live property of `checked` and `selected` as well, the only
 ///   ones whose attribute stops driving what the page shows.
-/// - tonk-display assigns text as a property where the element has one,
+/// - That element assigns text as a property where the element has one,
 ///   so the text `false` reaching `hidden` turns it on. Here text is an
 ///   attribute, and only the `value` property is set from it: only a
 ///   boolean `false` takes an attribute off.
 /// - Removing an attribute after a person ticked a box leaves it ticked
 ///   there; here the host sets the property too.
 /// - A part with no value in an attribute written as parts is written
-///   empty here; tonk-display leaves the attribute as it was until the
+///   empty here; that element leaves the attribute as it was until the
 ///   part comes.
 ///
 /// Each of the element's events is bound under the id of `ids` at its
