@@ -17,6 +17,7 @@ use dialog_corpus::{Changes, Entity, Fact, Relation as CorpusRelation, Statement
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
+use dialog_query::migration::Unmapped;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{
@@ -1016,6 +1017,253 @@ async fn it_upgrades_every_other_rule_beside_a_body_this_release_refuses_on_a_fi
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     one_refused_body_scenario(&session, &peer).await
+}
+
+/// A body the upgrade leaves where it is, beside one it moves.
+#[derive(Debug, Clone, Copy)]
+enum Left {
+    /// [`NATURAL_BELOW_ZERO_BEFORE`], whose body as this release writes
+    /// it a commit refuses: listed under `undecodable`.
+    Refused,
+    /// The `v0.4.0` rule reading over a chain of relations, which no
+    /// rewriting reads with its meaning: listed under `unmapped`.
+    Unmapped,
+}
+
+impl Left {
+    /// The rule facts the release that stored the body wrote with it,
+    /// the body among them.
+    fn facts(self, integer: &DeductiveRule) -> Result<Vec<(String, Value)>> {
+        match self {
+            Left::Refused => Ok(vec![
+                (
+                    "dialog.rule/conclusion".into(),
+                    Value::Entity(integer.conclusion().this()),
+                ),
+                (
+                    "dialog.rule/derives".into(),
+                    Value::Entity("on:demo.t/kept".parse()?),
+                ),
+                (
+                    "dialog.rule/reads".into(),
+                    Value::Entity("on:demo.t/value".parse()?),
+                ),
+                (
+                    "dialog.rule/source".into(),
+                    Value::Bytes(unhex(NATURAL_BELOW_ZERO_BEFORE.1)),
+                ),
+            ]),
+            Left::Unmapped => {
+                let fixture: serde_json::Value =
+                    serde_json::from_str(include_str!("transaction/fixtures/v0.4.0.json"))?;
+                let facts = fixture["rules"]["reach_from_contact"]["facts"]
+                    .as_array()
+                    .ok_or_else(|| anyhow::anyhow!("the captured facts"))?;
+                facts
+                    .iter()
+                    .map(|fact| {
+                        let the = fact["the"]
+                            .as_str()
+                            .ok_or_else(|| anyhow::anyhow!("an attribute"))?;
+                        let is = &fact["is"];
+                        let is = if let Some(bytes) = is["bytes"].as_str() {
+                            Value::Bytes(unhex(bytes))
+                        } else if let Some(entity) = is["entity"].as_str() {
+                            Value::Entity(entity.parse()?)
+                        } else {
+                            anyhow::bail!("not a captured rule fact: {fact}")
+                        };
+                        Ok((the.to_string(), is))
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+/// The rule facts under `of`, each as its attribute and value, sorted.
+async fn held<S: PeerSpace>(
+    branch: &crate::Branch,
+    session: &Peer<S, Session>,
+    of: &Entity,
+) -> Result<Vec<String>> {
+    let mut held: Vec<String> = rule_facts(branch, session, of)
+        .await?
+        .into_iter()
+        .map(|fact| format!("{} {:?}", fact.the, fact.is))
+        .collect();
+    held.sort();
+    Ok(held)
+}
+
+/// The release before this one gave rules that differ only in the layer
+/// they read one entity, so one entity may hold a body the upgrade moves
+/// beside one it leaves where it is. Here one entity holds, each with its
+/// indexes, the body the release before this one stored for the rule
+/// demanding an integer, which moves, and the body `left`. `upgrade_rules`
+/// reinstalls the first under its identity, where it fires, lists the
+/// entity under the field `left` belongs in, and withdraws from the
+/// entity the moved body alone: the body left and every index stay. A
+/// second upgrade reports the same and writes nothing.
+async fn shared_entity_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    left: Left,
+) -> Result<()> {
+    let integer = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    let shared = Entity::new()?;
+    let moved = Value::Bytes(unhex(INTEGER_BEFORE.1));
+    let mut facts: Vec<(String, Value)> = vec![
+        (
+            "dialog.rule/conclusion".into(),
+            Value::Entity(integer.conclusion().this()),
+        ),
+        (
+            "dialog.rule/derives".into(),
+            Value::Entity("on:demo.t/kept".parse()?),
+        ),
+        (
+            "dialog.rule/reads".into(),
+            Value::Entity("on:demo.t/value".parse()?),
+        ),
+        ("dialog.rule/source".into(), moved.clone()),
+    ];
+    facts.extend(left.facts(&integer)?);
+    let mut changes = Changes::new();
+    for (the, is) in facts {
+        AttributeStatement {
+            the: Relation::from(the.parse::<CorpusRelation>()?),
+            of: shared.clone(),
+            is,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    let (minus, plus) = (Entity::new()?, Entity::new()?);
+    for (of, is) in [(&minus, Value::SignedInt(-3)), (&plus, Value::SignedInt(4))] {
+        AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: of.clone(),
+            is,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    let before = held(&branch, session, &shared).await?;
+    let moved_fact = format!("{} {:?}", source_attr(), moved);
+    assert!(before.contains(&moved_fact), "{left:?}: {before:?}");
+    let expected: Vec<String> = before
+        .iter()
+        .filter(|fact| **fact != moved_fact)
+        .cloned()
+        .collect();
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        upgraded.reinstalled,
+        vec![(shared.clone(), integer.this())],
+        "{left:?}: {upgraded:?}"
+    );
+    assert!(upgraded.rewritten.is_empty(), "{left:?}: {upgraded:?}");
+    match left {
+        Left::Refused => {
+            assert_eq!(upgraded.undecodable, vec![shared.clone()], "{upgraded:?}");
+            assert!(upgraded.unmapped.is_empty(), "{upgraded:?}");
+        }
+        Left::Unmapped => {
+            assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
+            assert!(
+                matches!(
+                    upgraded.unmapped.as_slice(),
+                    [(of, why)] if *of == shared
+                        && matches!(why.as_slice(), [Unmapped::Chain { .. }])
+                ),
+                "{upgraded:?}"
+            );
+        }
+    }
+    assert!(
+        upgraded.revision.is_some(),
+        "{left:?}: the upgrade committed"
+    );
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        held(&branch, session, &shared).await?,
+        expected,
+        "{left:?}: the body left and every index stay, the moved body alone is withdrawn"
+    );
+    assert_eq!(
+        sources(&repo, session, &integer.this()).await?,
+        vec![Value::Bytes(integer.encode())],
+        "{left:?}: the moved rule is under its identity, in the body this release writes"
+    );
+    let mut derived = kept(&repo, session, &integer).await?;
+    derived.sort_by_key(|(_, value)| format!("{value:?}"));
+    assert_eq!(
+        derived,
+        vec![(minus, Value::SignedInt(-3)), (plus, Value::SignedInt(4))],
+        "{left:?}: the moved rule fires"
+    );
+
+    let revision = branch.revision();
+    let again = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        again,
+        RulesUpgraded {
+            undecodable: upgraded.undecodable.clone(),
+            unmapped: upgraded.unmapped.clone(),
+            ..RulesUpgraded::default()
+        },
+        "{left:?}: a second upgrade reports the body left again and writes nothing"
+    );
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        branch.revision(),
+        revision,
+        "{left:?}: the branch stands where it stood"
+    );
+    assert_eq!(held(&branch, session, &shared).await?, expected);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_refused_body_beside_one_that_moves_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    shared_entity_scenario(&session, &peer, Left::Refused).await
+}
+
+/// Native only, as above; the web run of
+/// `it_keeps_a_refused_body_beside_one_that_moves_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_refused_body_beside_one_that_moves_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    shared_entity_scenario(&session, &peer, Left::Refused).await
+}
+
+#[dialog_common::test]
+async fn it_keeps_an_unmapped_body_beside_one_that_moves_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    shared_entity_scenario(&session, &peer, Left::Unmapped).await
+}
+
+/// Native only, as above; the web run of
+/// `it_keeps_an_unmapped_body_beside_one_that_moves_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_an_unmapped_body_beside_one_that_moves_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    shared_entity_scenario(&session, &peer, Left::Unmapped).await
 }
 
 /// What a rule demanding its value be an integer at least `bound`

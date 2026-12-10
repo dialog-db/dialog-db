@@ -72,9 +72,12 @@
 //! One body never fails the upgrade of a branch. A body that decodes as
 //! no rule, or as a rule whose body, as this release writes it, a commit
 //! refuses (bounds no value of its type lies within, once written as
-//! this release writes them), is listed in [`RulesUpgraded::undecodable`]
-//! and left where it is with every fact under its entity; every other
-//! rule is upgraded.
+//! this release writes them), is listed in [`RulesUpgraded::undecodable`],
+//! and a body no rewriting reads with its meaning in
+//! [`RulesUpgraded::unmapped`]; every other rule is upgraded. Either body
+//! is left where it is, and so is every index under its entity: where
+//! the entity also holds bodies that move, those bodies alone are
+//! withdrawn from it, and the entity is never emptied.
 //!
 //! The upgrade is idempotent and convergent: a second run finds
 //! nothing, and two replicas that upgrade concurrently write the same

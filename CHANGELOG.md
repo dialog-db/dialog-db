@@ -153,6 +153,14 @@ What this changes for you:
   commit would refuse is listed under `undecodable` and left in place,
   with its indexes, and every other rule is upgraded. Before, such a
   body made the upgrade fail and nothing on the branch was upgraded.
+- `Branch::upgrade_rules` also keeps a body it does not move, with
+  every index under its entity, where that entity holds other bodies
+  that do move: bytes that decode as no rule or as a refused rule
+  (listed under `undecodable`), or a body no rewriting reads with its
+  meaning (listed under `unmapped`). The bodies that move are withdrawn
+  from the entity, and nothing else is. Before, the upgrade withdrew
+  every fact under such an entity, the kept body and its indexes
+  included, so the bytes it listed were gone from the branch.
 
 Why: a bit mask means something else once the lattice's bits are
 reordered or extended, and a rule's identity must not depend on them.
@@ -208,6 +216,18 @@ reordered or extended, and a rule's identity must not depend on them.
   its rows vanish on upgrade. Its author drops or fixes the bounds. A
   body whose bounds leave no value in a way the check does not see is
   read, moved and derives as before.
+- A replica on the previous release may hold, under one entity, a body
+  that moves on upgrade (one typed with bit masks, or one of the bodies
+  rules that differ only in the layer they read shared there) beside
+  one that does not: bytes that decode as no
+  rule, a body this release refuses, or one no rewriting reads.
+  `Branch::upgrade_rules` installs each body that moves under its own
+  identity and withdraws it, alone, from that entity; the other body
+  stays there with every index under the entity, listed under
+  `undecodable` or `unmapped`, and a second upgrade writes nothing.
+  The release before emptied such an entity. To clear what is left, a
+  user retracts its bytes (the entity's `dialog.rule/source` fact) and
+  the indexes beside them.
 - Of a corpus of 2039 rules the previous release stored (every way it
   types a value, the comparisons and equalities it reads untyped, and a
   `boolean/not`), the upgrade moves 1804 under their identity and keeps
