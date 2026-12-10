@@ -282,3 +282,14 @@
                                    :unless #{... ?unless (?left = ?right)}
                                    ... ?keys}))}
          :name   :unequal})
+
+; `(?a != ?b)` inside `(unless …)`, each member of `:unless` a negation
+; of its own, says that `?a` and `?b` are not unequal: `(?a = ?b)` in
+; `:when`.
+(deduce {:when   #{(expand (?core {:unless #{(?left != ?right) ... ?unless}
+                                   :when   #{... ?premise}
+                                   ... ?keys}))}
+         :assert #{(syntax (?core {:when   #{... ?premise (?left = ?right)}
+                                   :unless #{... ?unless}
+                                   ... ?keys}))}
+         :name   :unequal})

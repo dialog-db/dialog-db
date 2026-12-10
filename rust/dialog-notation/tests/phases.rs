@@ -331,7 +331,7 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
             "command", "command", "fact", "assert", "retract", "assert*", "assert*", "retract*",
             "retract*", "deduce", "deduce*", "deduce*", "concept", "concept", "concept", "repeat",
             "view", "view", "view", "the", "rule", "rule", "rule", "send", "send", "unless",
-            "unequal",
+            "unequal", "unequal",
         ]
     );
 }
@@ -1505,6 +1505,28 @@ async fn it_keeps_a_queries_record_apart_from_the_authors_variables() -> Result<
         .submit("(select (?i :grocery/card {:name ?n :other ?o}))")
         .await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
+    Ok(())
+}
+
+/// `(?a != ?b)` inside `(unless …)` is what must not hold: a concept of
+/// the items not named other than "milk" is the item named "milk".
+#[dialog_common::test]
+async fn it_reads_an_inequality_inside_unless() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(GROCERY).await?;
+    notebook
+        .submit(
+            r#"(item:1 :grocery/name "milk")
+               (item:2 :grocery/name "eggs")
+               (concept (?i :demo.q/milk {:name ?n})
+                 (?i :grocery/name ?n)
+                 (unless (?n != "milk")))"#,
+        )
+        .await?;
+    let (rows, _) = notebook
+        .submit("(select (?i :demo.q/milk {:name ?n}))")
+        .await?;
+    assert_eq!(rows, [r#"(demo.q item:1 milk: {:name "milk"})"#]);
     Ok(())
 }
 
