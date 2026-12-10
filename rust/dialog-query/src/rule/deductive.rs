@@ -402,14 +402,16 @@ impl DeductiveRule {
     /// [`canonical`](crate::rule::canonical)): locals renamed by the
     /// body's structure and premises sorted, the same for every way
     /// of writing the body. Its encoding is what the rule's identity
-    /// hashes.
-    pub fn canonical_descriptor(&self) -> DeduceDescriptor {
+    /// hashes. `None` for a folding rule, which is no set of writes: its
+    /// canonical spelling is the descriptor of its concept's head, as
+    /// [`definition`](Self::definition) is `None` for it.
+    pub fn canonical_descriptor(&self) -> Option<DeduceDescriptor> {
         let identity = self.canonical_spelling();
-        let writes = identity
-            .writes
-            .as_ref()
-            .expect("a rule that folds nothing is a set of writes");
-        DeduceDescriptor::new(writes.assert.clone(), &identity.premises)
+        let writes = identity.writes.as_ref()?;
+        Some(DeduceDescriptor::new(
+            writes.assert.clone(),
+            &identity.premises,
+        ))
     }
 
     /// A folding rule in its canonical spelling, in the descriptor of one

@@ -482,8 +482,14 @@ impl Writes {
 
     /// The concept a head of one subject concludes: one field per write,
     /// named by its value, read as the write reads it. `None` when the
-    /// head is no concept's (see [`subject`](Self::subject)).
-    pub(crate) fn concept(&self) -> Option<ConceptDescriptor> {
+    /// head is no concept's (see [`subject`](Self::subject)). A head of
+    /// one subject whose writes make no concept is refused with why:
+    /// every write optional ([`TypeError::EmptyConcept`]), or an
+    /// optional write into a collection
+    /// ([`TypeError::OptionalCollection`]). Such a head arrives from JSON
+    /// or a stored body as readily as any other, so it is an error, never
+    /// a panic.
+    pub(crate) fn concept(&self) -> Option<Result<ConceptDescriptor, TypeError>> {
         self.subject()?;
         let fields: Vec<(String, ConceptFieldDescriptor)> = self
             .iter()
@@ -494,7 +500,7 @@ impl Writes {
                 )
             })
             .collect();
-        ConceptDescriptor::try_from(fields).ok()
+        Some(ConceptDescriptor::try_from(fields))
     }
 
     /// The concept a head is shown as when it is no concept's: one field

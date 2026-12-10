@@ -2893,7 +2893,7 @@ mod tests {
             "friend",
             "authored order kept"
         );
-        let canonical = authored.canonical_descriptor();
+        let canonical = authored.canonical_descriptor().expect("a rule of writes");
         assert_ne!(canonical.deduce.when, descriptor.when);
         // Every variable of the head is labelled; the one entity of a
         // concept's head is named `this`.
@@ -2910,7 +2910,7 @@ mod tests {
         );
         let decoded = DeductiveRule::decode(&authored.encode()).expect("stored bytes decode");
         assert_eq!(decoded.this(), authored.this());
-        assert_eq!(decoded.canonical_descriptor(), canonical);
+        assert_eq!(decoded.canonical_descriptor(), Some(canonical));
 
         let respelled = rule(vec![knows("this", "y"), knows("y", "friend")]);
         assert_eq!(respelled.encode(), authored.encode(), "one body");
@@ -2922,10 +2922,10 @@ mod tests {
     #[dialog_common::test]
     fn it_compiles_its_canonical_spelling_to_the_same_rule() {
         let authored = rule(vec![knows("x", "friend"), knows("this", "x")]);
-        let canonical = authored.canonical_descriptor();
+        let canonical = authored.canonical_descriptor().expect("a rule of writes");
         let recompiled = canonical.clone().compile().expect("canonical compiles");
         assert_eq!(recompiled.this(), authored.this());
-        assert_eq!(recompiled.canonical_descriptor(), canonical);
+        assert_eq!(recompiled.canonical_descriptor(), Some(canonical));
     }
 
     /// A rule installed into a bundle whose concept spells the same

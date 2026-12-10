@@ -219,13 +219,14 @@ fn it_spells_a_concepts_writes_as_its_fields() -> anyhow::Result<()> {
     }))?;
     let concept = concept.compile()?;
     let stored = concept.encode();
-    let canonical = concept.canonical_descriptor();
+    let canonical = concept.canonical_descriptor().expect("a rule of writes");
     // The same canonical spelling, its head the concept of its fields, as
     // format 4 stored it.
     let as_concept = DeductiveRuleDescriptor {
         description: None,
         deduce: Writes::asserting(canonical.deduce.assert.clone())
             .concept()
+            .expect("a head of one subject")
             .expect("a concept's head"),
         when: canonical.deduce.when.clone(),
         unless: canonical.deduce.unless.clone(),
@@ -436,4 +437,98 @@ fn it_refuses_a_write_the_body_does_not_bind() {
         matches!(&unbound, Err(TypeError::UnboundVariable { variable, .. }) if variable == "y"),
         "{unbound:?}"
     );
+}
+
+/// A head of one entity whose writes make no concept, every write
+/// optional or an optional write into a collection, is refused with the
+/// reason, never a panic, wherever it is read: compiled from JSON, read
+/// from JSON as a rule, and read from a stored body, a deduction and an
+/// induction alike. Such a head reaches a replica from a peer's synced
+/// rule or a commit writing the body as a fact as readily as from its
+/// author.
+#[dialog_common::test]
+fn it_refuses_a_head_of_one_entity_whose_writes_make_no_concept() {
+    use crate::rule::body::BodyError;
+    let when = vec![
+        read("org/name", "text:", "this", "name"),
+        read("org/nick", "text:", "this", "nick"),
+        read("org/tag", "text:", "this", "tag"),
+    ];
+    let every_optional = json!({
+        "nick": { "the": "org/label", "as": "text:", "optional": true }
+    });
+    let optional_collection = json!([
+        {
+            "attribute": { "the": "org/label", "as": "text:" },
+            "of": variable("this"),
+            "is": variable("name")
+        },
+        {
+            "attribute": { "the": { "domain": "org.tag", "keyed": "dictionary" }, "as": "text:" },
+            "of": variable("this"),
+            "is": variable("nick"),
+            "key": variable("tag"),
+            "optional": true
+        }
+    ]);
+    let refused = |error: &TypeError, empty: bool| {
+        if empty {
+            matches!(error, TypeError::EmptyConcept)
+        } else {
+            matches!(error, TypeError::OptionalCollection { domain } if domain == "org.tag")
+        }
+    };
+    for (head, empty) in [(every_optional, true), (optional_collection, false)] {
+        let reason = if empty {
+            TypeError::EmptyConcept.to_string()
+        } else {
+            TypeError::OptionalCollection {
+                domain: "org.tag".into(),
+            }
+            .to_string()
+        };
+
+        let deduction = json!({ "deduce": head, "when": when });
+        let descriptor: DeduceDescriptor =
+            serde_json::from_value(deduction.clone()).expect("a descriptor");
+        let compiled = descriptor.compile();
+        assert!(
+            matches!(&compiled, Err(error) if refused(error, empty)),
+            "compiled from JSON: {compiled:?}"
+        );
+        let read = serde_json::from_value::<DeductiveRule>(deduction.clone());
+        assert!(
+            matches!(&read, Err(error) if error.to_string().contains(&reason)),
+            "read from JSON as a rule: {:?}",
+            read.map(|_| ())
+        );
+        let stored = DeductiveRule::read(&encode_as(WRITES_FORMAT, &deduction).expect("a body"));
+        assert!(
+            matches!(&stored, Err(BodyError::IllTyped(error)) if *error == reason),
+            "read from a stored body: {:?}",
+            stored.map(|_| ())
+        );
+
+        let induction = json!({ "induce": { "assert": head }, "when": when });
+        let descriptor: InduceDescriptor =
+            serde_json::from_value(induction.clone()).expect("a descriptor");
+        let compiled = descriptor.compile();
+        assert!(
+            matches!(&compiled, Err(error) if refused(error, empty)),
+            "an induction compiled from JSON: {:?}",
+            compiled.map(|_| ())
+        );
+        let read = serde_json::from_value::<InductiveRule>(induction.clone());
+        assert!(
+            matches!(&read, Err(error) if error.to_string().contains(&reason)),
+            "an induction read from JSON as a rule: {:?}",
+            read.map(|_| ())
+        );
+        let stored = InductiveRule::read(&encode_as(WRITES_FORMAT, &induction).expect("a body"));
+        assert!(
+            matches!(&stored, Err(BodyError::IllTyped(error)) if *error == reason),
+            "an induction read from a stored body: {:?}",
+            stored.map(|_| ())
+        );
+    }
 }

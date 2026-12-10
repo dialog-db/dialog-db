@@ -82,6 +82,14 @@ What this changes for you:
   `deduce` or a `deduce` map holds `assert` or `retract`, in JSON as in
   a stored body. `DeduceDescriptor`, `InduceDescriptor` and `Write` read
   from JSON refuse a key they do not know, named, as a stored body does.
+- A head of writes about one entity that make no concept is refused
+  when the rule compiles, in JSON as in a stored body, with the error a
+  concept of those fields gets: every write optional
+  (`TypeError::EmptyConcept`), or an optional write into a collection
+  (`TypeError::OptionalCollection`).
+- `DeductiveRule::canonical_descriptor` answers
+  `Option<DeduceDescriptor>`, `None` for a folding rule, as
+  `DeductiveRule::definition` does.
 
 Why: a rule that both retracts and asserts, or writes about two
 entities, was stored as several rules over copies of one body, each

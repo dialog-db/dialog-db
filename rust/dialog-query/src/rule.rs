@@ -268,11 +268,24 @@ pub(crate) fn compile_writes<T: Compile>(
         let writes = writes.map_terms(|term| deductive::rename::rename_term(term, &map));
         (premises, writes)
     };
+    // Renamed, the head is still of one subject, now `this`; its writes
+    // may still make no concept (every one optional, say), which is
+    // refused rather than evaluated.
     let conclusion = match conclusion {
         Some(conclusion) => conclusion,
-        None => writes
-            .concept()
-            .expect("a head of one subject is a concept's"),
+        None => match writes.concept() {
+            Some(concept) => concept?,
+            None => {
+                let view = writes.view();
+                return compile_rule_as::<T>(
+                    view,
+                    premises,
+                    Vec::new(),
+                    Spelling::Now,
+                    Some((writes, false)),
+                );
+            }
+        },
     };
     compile_rule_as::<T>(
         conclusion,
