@@ -197,18 +197,68 @@ fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
     }
 }
 
+/// The keys of one rule's reads of a keyed collection's entry at any key,
+/// `(?a :list/item {_ ?x})`: the engine reads such an entry at a key
+/// variable named for its domain ([`engine_read`]), so two reads of one
+/// domain would share it, and a list's entry at "a" would never meet
+/// another's at "b". The first read of a domain keeps that name; each
+/// after it is given one of its own, tagged as no document can write.
+#[derive(Default)]
+pub(crate) struct Keys {
+    read: BTreeMap<String, usize>,
+}
+
+impl Keys {
+    /// `fact` with its key, where it is any key, `_`, a variable of its
+    /// own after the first read of its domain.
+    pub(crate) fn apart(&mut self, fact: &Fact) -> Fact {
+        let The::Entry { domain, key } = &fact.the else {
+            return fact.clone();
+        };
+        if *key != Syntax::Blank {
+            return fact.clone();
+        }
+        let read = self.read.entry(domain.clone()).or_default();
+        *read += 1;
+        if *read == 1 {
+            return fact.clone();
+        }
+        Fact {
+            the: The::Entry {
+                domain: domain.clone(),
+                key: Syntax::Variable(syntax::tagged(
+                    &format!("{domain}-key"),
+                    &(*read - 1).to_string(),
+                )),
+            },
+            ..fact.clone()
+        }
+    }
+}
+
 /// The one rule of one definition: every fact it writes or concludes a
 /// write of it, over all its premises ([`crate::compile::rule_of`]).
 /// With no premise it is a write made once.
 fn rules(definition: &Definition, description: Option<&str>) -> Result<Vec<Step>, Error> {
     let form = definition.bare().form();
+    let mut keys = Keys::default();
+    let mut apart = |premise: &Premise| match premise {
+        Premise::Fact(fact) => Premise::Fact(Box::new(keys.apart(fact))),
+        other => other.clone(),
+    };
     let when = definition
         .when
+        .iter()
+        .map(&mut apart)
+        .collect::<Vec<_>>()
         .iter()
         .map(premise)
         .collect::<Result<Vec<_>, _>>()?;
     let unless = definition
         .unless
+        .iter()
+        .map(&mut apart)
+        .collect::<Vec<_>>()
         .iter()
         .map(premise)
         .collect::<Result<Vec<_>, _>>()?;

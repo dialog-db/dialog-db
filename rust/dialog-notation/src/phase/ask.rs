@@ -59,6 +59,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         fresh: Cell::new(0),
         counts: RefCell::new(Vec::new()),
         invocations: RefCell::new(super::expand::Invocations::of(tree)),
+        keys: RefCell::new(super::compile::Keys::default()),
     };
     let operand = tree.operand().cloned().unwrap_or_default();
     match tree.applies() {
@@ -240,6 +241,9 @@ struct Asking<'a> {
     /// derived into, none a variable of the form has: two premises of
     /// markup each derive theirs apart.
     invocations: RefCell<super::expand::Invocations>,
+    /// The keys of its reads of an entry at any key, each its own
+    /// ([`super::compile::Keys`]).
+    keys: RefCell<super::compile::Keys>,
 }
 
 /// The attribute of the standard library's relation of markup: `(?view
@@ -677,6 +681,7 @@ impl Asking<'_> {
     fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
         match super::resolve::body(member, self.relations)? {
             Ok(fact) => {
+                let fact = self.keys.borrow_mut().apart(&fact);
                 super::compile::engine_read(&fact).map_err(|error| (member.written(&[]), error))
             }
             Err(Some(query)) => {

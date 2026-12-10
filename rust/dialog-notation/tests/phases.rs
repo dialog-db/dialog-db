@@ -1455,6 +1455,37 @@ fn it_refuses_an_unless_that_expands_to_nothing() -> Result<()> {
     Ok(())
 }
 
+/// Two reads of a keyed collection's entries at any key, `{_ ?x}`, each
+/// take their own key: one list's entry at "a" and another's at "b" are
+/// a pair.
+#[dialog_common::test]
+async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(LISTS).await?;
+    notebook
+        .submit(
+            r#"(list:1 :list/item {"a" item:1})
+               (list:2 :list/item {"b" item:2})"#,
+        )
+        .await?;
+    // One read alone answers its entry.
+    let (one, _) = notebook.submit("(select (?a :list/item {_ ?x}))").await?;
+    assert_eq!(one.len(), 2, "{one:?}");
+    notebook
+        .submit(
+            "(query (?a :list/pair {:x ?x :y ?y})
+               (?a :list/item {_ ?x})
+               (?b :list/item {_ ?y})
+               (?b = list:2))",
+        )
+        .await?;
+    let (rows, _) = notebook
+        .submit("(select (?a :list/pair {:x ?x :y ?y}))")
+        .await?;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    Ok(())
+}
+
 /// A form `check_forms` refuses declares nothing: a query refused after
 /// its head was declared leaves no query of that name for the next
 /// document.
