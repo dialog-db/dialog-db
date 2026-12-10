@@ -1254,6 +1254,120 @@ fn it_replaces_a_concepts_claim_when_an_edit_changes_a_members_type() -> Result<
     Ok(())
 }
 
+/// A document in the agreed spelling may not claim, or write, a name
+/// the notation writes itself: a relation it derives, `dialog.n.c.…`,
+/// or the rows a repeating view folds, `:dialog.view/rows`. Each is
+/// refused as `Reserved`, and nothing of the document is declared: a
+/// later document that reads the claim finds none.
+#[dialog_common::test]
+fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> Result<()> {
+    const DERIVED: &str = "dialog.n.c.abcdefghijklmnopqrstuvwxyz/is";
+    for (text, name, short) in [
+        (
+            format!(
+                "(claim (:x/y text) {{:the :{DERIVED} :cardinality :many}})
+                 (deduce (?e :x/y ?n) (?e :grocery/name ?n))"
+            ),
+            DERIVED,
+            "x/y",
+        ),
+        (
+            r#"(claim (:view/rows any) {:the :dialog.view/rows :cardinality :one})
+               (assert (item:1 :view/rows "forged"))"#
+                .to_string(),
+            "dialog.view/rows",
+            "view/rows",
+        ),
+        (
+            r#"(command (:view/forge {:rows any}) {:the :dialog.view/rows})"#.to_string(),
+            "dialog.view/rows",
+            "view/forge",
+        ),
+    ] {
+        // The form that names it is refused as `Reserved`; a form that
+        // reads the claim it would have declared finds none.
+        let refused = refusals(&text)?;
+        assert!(
+            matches!(refused.first(), Some(Error::Reserved(said)) if said.contains(name))
+                && refused[1..]
+                    .iter()
+                    .all(|error| matches!(error, Error::Undeclared(_))),
+            "{text}: {refused:?}"
+        );
+        // Nothing declared, by the phases or by the analyzer.
+        let mut relations = Relations::new();
+        let declared = phase::declare(&forms(&text)?, &mut relations);
+        assert!(
+            declared
+                .iter()
+                .any(|(_, (_, error))| matches!(error, Error::Reserved(_))),
+            "{declared:?}"
+        );
+        assert!(relations.claims(short).is_empty(), "{text}");
+        let mut analyzer = Analyzer::new()?;
+        let each = dialog_notation::check_forms(&mut analyzer, &text);
+        assert!(
+            each.refusals()
+                .any(|refused| matches!(&refused.refusal, Some(Error::Reserved(_)))),
+            "{:?}",
+            each.diagnostics()
+        );
+        let read = check(&mut analyzer, &format!("(select (?e :{short} ?v))"));
+        assert!(
+            read.refusals()
+                .any(|refused| matches!(&refused.refusal, Some(Error::Undeclared(_)))),
+            "{text}: {:?}",
+            read.diagnostics()
+        );
+    }
+    // A view that repeats a part still claims and writes the rows itself.
+    let view = refusals(
+        "(claim (:list/view {:html any}) {:the :app.list/view :cardinality :many})
+         (claim (:list/name text) {:the :app.list/name :cardinality :one})
+         (claim (:list/item {text entity}) {:the :app.list/item :cardinality :one})
+         (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
+         (view (?list :list/view {:html ?view})
+           (?list :list/name ?name)
+           (?list :list/item {?position ?todo})
+           (?todo :todo/title ?title)
+           (?view = [:section [:h1 ?name] [:ul (... [:li ?title])]]))",
+    )?;
+    assert!(view.is_empty(), "{view:?}");
+    Ok(())
+}
+
+/// A select in the older spelling that a constraint, `(?v = "a")`, puts
+/// through the phases keeps the checks the older spelling makes of what
+/// a document writes: a name of the notation's is `Reserved`, a
+/// parameter name of another domain and one too long are refused.
+#[dialog_common::test]
+fn it_holds_a_select_the_phases_lowered_to_what_a_document_may_write() -> Result<()> {
+    let long = "a".repeat(80);
+    for (text, said) in [
+        (
+            r#"(select (xyz.foo ?e dialog.n.c.abcdefghijklmnopqrstuvwxyz/is: ?v) (?v = "a"))"#
+                .to_string(),
+            "reserved",
+        ),
+        (
+            r#"(select (io.person ?p io.contact/email: ?e) (?e = "a"))"#.to_string(),
+            "names an attribute of another domain",
+        ),
+        (
+            format!(r#"(select (xyz.foo ?e {long}: ?v) (?v = "a"))"#),
+            "and an attribute is at most",
+        ),
+    ] {
+        let refused = refusals(&text)?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Reserved(_)] if said == "reserved")
+                || matches!(refused.as_slice(), [Error::Refused(message)] if message.contains(said)),
+            "{text}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A form `check_forms` refuses declares nothing: a query refused after
 /// its head was declared leaves no query of that name for the next
 /// document.

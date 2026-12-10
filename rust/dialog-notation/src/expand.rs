@@ -2229,6 +2229,15 @@ impl Expander {
                 // A form of the agreed spelling went through the phases
                 // to its primitive form, which is compiled as it is.
                 if let Some(primitive) = relations.primitive.get(&at) {
+                    // What no rule may write, by the test `compile` makes
+                    // of every tree, as of a tree of the older spelling.
+                    if let Some(error) = primitive.iter().find_map(crate::compile::write_refusal) {
+                        refused.insert(
+                            at,
+                            Diagnostic::refused(Some(tree.clone()), vec![Segment::Item(at)], error),
+                        );
+                        continue;
+                    }
                     refused.remove(&at);
                     done.insert(at, primitive.clone());
                     continue;
@@ -2240,9 +2249,11 @@ impl Expander {
                 let mut rules = Vec::new();
                 // A select or a query whose facts the phases resolved
                 // reads as the engine reads them, which no author writes:
-                // it is not held to what a document may write.
+                // what it is held to is what its author wrote, a name of
+                // the notation's, a parameter name of another domain or
+                // one too long, and not the engine's reads.
                 let written = match relations.rewritten.contains(&at) {
-                    true => Ok(()),
+                    true => self.held(&as_written[at]),
                     false => self.written(tree),
                 };
                 let expanded = written
@@ -2505,10 +2516,7 @@ impl Expander {
     /// Refuse a tree of a document that names what the notation names
     /// itself, about the part that does.
     fn written(&mut self, tree: &Syntax) -> Result<(), Error> {
-        if let Some((part, name)) = reserved(tree) {
-            let part = part.clone();
-            return self.about(&part, |_| Err(Error::Reserved(name)));
-        }
+        self.unreserved(tree)?;
         if let Some(part) = collected_as_before(tree) {
             let part = part.clone();
             return self.about(&part, |_| {
@@ -2529,6 +2537,39 @@ impl Expander {
             let message = format!("{part} names `{name}`, which is no name: {why}");
             return self.about(&part, |_| Err(Error::Refused(message)));
         }
+        self.labelled(tree)?;
+        // `top` is refused as what it was, where it stands.
+        if retired(tree).is_ok()
+            && let Some((part, message)) = self.wrapper(tree)
+        {
+            return self.about(&part, |_| Err(Error::Refused(message)));
+        }
+        Ok(())
+    }
+
+    /// Refuse a tree of a document the phases lowered, a select or a
+    /// query in the older spelling that a constraint put through them,
+    /// for what its author wrote and the older spelling refuses of any
+    /// document: a name of the notation's, and a parameter name too long
+    /// or of another domain.
+    fn held(&mut self, tree: &Syntax) -> Result<(), Error> {
+        self.unreserved(tree)?;
+        self.labelled(tree)
+    }
+
+    /// Refuse a tree that names what the notation names itself, about
+    /// the part that does.
+    fn unreserved(&mut self, tree: &Syntax) -> Result<(), Error> {
+        if let Some((part, name)) = reserved(tree) {
+            let part = part.clone();
+            return self.about(&part, |_| Err(Error::Reserved(name)));
+        }
+        Ok(())
+    }
+
+    /// Refuse a tree with a parameter name that makes an attribute too
+    /// long, or that names an attribute of another domain.
+    fn labelled(&mut self, tree: &Syntax) -> Result<(), Error> {
         if let Some((part, label, attribute)) = overlong(tree) {
             let part = part.clone();
             let message = format!(
@@ -2555,12 +2596,6 @@ impl Expander {
                  parameter name is a field of the read's own domain, so read `{domain}` by itself, \
                  `({domain} … {field}: …)`"
             );
-            return self.about(&part, |_| Err(Error::Refused(message)));
-        }
-        // `top` is refused as what it was, where it stands.
-        if retired(tree).is_ok()
-            && let Some((part, message)) = self.wrapper(tree)
-        {
             return self.about(&part, |_| Err(Error::Refused(message)));
         }
         Ok(())
