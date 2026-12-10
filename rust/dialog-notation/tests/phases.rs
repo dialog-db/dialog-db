@@ -1254,6 +1254,39 @@ fn it_replaces_a_concepts_claim_when_an_edit_changes_a_members_type() -> Result<
     Ok(())
 }
 
+/// A form `check_forms` refuses declares nothing: a query refused after
+/// its head was declared leaves no query of that name for the next
+/// document.
+#[dialog_common::test]
+fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let claims: String = forms(GROCERY)?
+        .iter()
+        .filter(|form| matches!(form.applies(), Some("claim" | "command")))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let checked = dialog_notation::check_forms(
+        &mut analyzer,
+        &format!("{claims}\n(query (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
+    );
+    assert!(
+        checked.refusals().next().is_some(),
+        "{:?}",
+        checked.diagnostics()
+    );
+    let read = check(&mut analyzer, "(select (?x :my/q ?y))");
+    let refused: Vec<Error> = read
+        .refusals()
+        .filter_map(|diagnostic| diagnostic.refusal.clone())
+        .collect();
+    assert!(
+        matches!(refused.as_slice(), [Error::Undeclared(name)] if name == ":my/q"),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// A document's rule about syntax defined again under its name, with
 /// another pattern, replaces the one before: the form expands by the
 /// new rule alone.

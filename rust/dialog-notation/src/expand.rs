@@ -2133,7 +2133,19 @@ impl Expander {
         // The claims are read first, and every fact written
         // `(subject :relation value)` is given in the spelling of a line,
         // `(domain/name of: subject is: value …)`.
-        let relations = crate::phase::document::read(&trees, &mut self.relations, &mut self.agreed);
+        // A tree skipped, one refused as it was analyzed form by form,
+        // declares nothing: the phases are given a blank in its place.
+        let unskipped: Vec<Syntax> = trees
+            .iter()
+            .enumerate()
+            .map(|(at, tree)| match self.skipping.contains_key(&at) {
+                true => Syntax::Blank,
+                false => tree.clone(),
+            })
+            .collect();
+        let relations =
+            crate::phase::document::read(&unskipped, &mut self.relations, &mut self.agreed);
+        let as_written = trees;
         let trees = relations.trees.clone();
         self.documents += 1;
         self.asked.clear();
@@ -2186,8 +2198,11 @@ impl Expander {
         let mut refused: BTreeMap<usize, Diagnostic> = skipping
             .into_iter()
             .map(|(at, error)| {
-                let refusal =
-                    Diagnostic::refused(trees.get(at).cloned(), vec![Segment::Item(at)], error);
+                let refusal = Diagnostic::refused(
+                    as_written.get(at).cloned(),
+                    vec![Segment::Item(at)],
+                    error,
+                );
                 (at, refusal)
             })
             .collect();
