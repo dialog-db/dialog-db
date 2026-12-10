@@ -112,8 +112,8 @@ pub struct KeySummary {
 /// One entry of a segment node with its stored claim metadata — the
 /// value side of the entry, where the fact content itself lives in the
 /// key (see [`inspect_keys`] / `dialog/key-part`). This is what makes
-/// the history and coverage regions legible: their entries' versions,
-/// causes, and coverage all ride here.
+/// the history and coverage regions legible: their entries' versions
+/// and coverage ride here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntrySummary {
     /// Position within the segment, or among an index node's buffered
@@ -134,8 +134,9 @@ pub struct EntrySummary {
     pub origin: Vec<u8>,
     /// Edition half of the claim's version (0 when unversioned).
     pub edition: u64,
-    /// Number of prior claim versions in the entry's cause.
-    pub cause: u64,
+    /// Bytes the entry's reserved slot holds (see [`Datum`]; formerly the
+    /// per-fact cause): 32 when a release filled it, 0 otherwise.
+    pub reserved: u64,
     /// Extra claim versions collapsed into this entry (identical-value
     /// claims from other writers standing at the same key).
     pub collapsed: u64,
@@ -376,11 +377,7 @@ fn entry(at: u64, span: Option<u64>, key: Vec<u8>, state: State<Datum>) -> Entry
                 .as_ref()
                 .map(|version| version.edition.value())
                 .unwrap_or_default(),
-            cause: datum
-                .cause
-                .as_ref()
-                .map(|cause| cause.len() as u64)
-                .unwrap_or_default(),
+            reserved: if datum.has_reserved() { 32 } else { 0 },
             collapsed: datum.collapsed.len() as u64,
             supersedes: datum.supersedes.len() as u64,
             spill,
@@ -393,7 +390,7 @@ fn entry(at: u64, span: Option<u64>, key: Vec<u8>, state: State<Datum>) -> Entry
             retraction: false,
             origin: Vec::new(),
             edition: 0,
-            cause: 0,
+            reserved: 0,
             collapsed: 0,
             supersedes: 0,
             spill,
@@ -849,7 +846,6 @@ mod tests {
             the: "test/name".parse().expect("attribute parses"),
             of: Entity::new().expect("entity mints"),
             is: CorpusValue::String(name.into()),
-            cause: None,
         };
         EntityKey::from_fact(&fact, &Manifest::default())
             .into_key()
@@ -1091,14 +1087,8 @@ mod tests {
         let key = crate::BlobKey::new(hash.as_bytes()).0;
         let mut record = vec![1u8];
         record.extend_from_slice(&5u64.to_be_bytes());
-        let datum = Datum {
-            cause: None,
-            blob: Some(record),
-            version: None,
-            collapsed: Vec::new(),
-            supersedes: Vec::new(),
-            retraction: false,
-        };
+        let mut datum = Datum::default();
+        datum.blob = Some(record);
         let entries = vec![Entry::new(key, State::Added(datum))];
         let body = PersistentNodeBody::<State<Datum>>::segment_from_entries::<Key>(
             entries,

@@ -16,7 +16,9 @@
 //!
 //! `pick` is present for a read that elects one claim of a cell by a
 //! selective aggregator, `optional` for a read that answers a row with no
-//! value, `cause` and `in` when they are not the plain blank.
+//! value, `cause` and `in` when they are not the plain blank. Facts carry no
+//! cause: every claim binds `cause` to 32 zero bytes. It stays in the
+//! spelling so that a rule stored with one reads back as it was stored.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +27,6 @@ use crate::optional::OptionalAttributeQuery;
 use crate::selective::Ranking;
 use crate::types::{Any, Typed};
 use crate::{AttributeQuery, Cardinality, Entity, Term};
-use dialog_corpus::Cause;
 
 /// An attribute premise as it is spelled.
 #[derive(Serialize, Deserialize)]
@@ -63,7 +64,7 @@ struct Terms {
     of: Term<Entity>,
     is: Term<Any>,
     #[serde(default = "Term::blank", skip_serializing_if = "plain_blank")]
-    cause: Term<Cause>,
+    cause: Term<Vec<u8>>,
     #[serde(
         rename = "in",
         default = "Term::blank",
@@ -159,7 +160,6 @@ pub(crate) mod tests {
     use crate::selective::{Ranking, Selective};
     use crate::types::Any;
     use crate::{AttributeQuery, Cardinality, Entity, Term, Value, the};
-    use dialog_corpus::Cause;
 
     /// Every combination of what an attribute read can bind and how it
     /// reads, small enough to name each case: the relation constant or
@@ -184,8 +184,8 @@ pub(crate) mod tests {
             ("is=const", Term::<Any>::constant("Alice".to_string())),
         ];
         let causes = [
-            ("cause=blank", Term::<Cause>::blank()),
-            ("cause=var", Term::<Cause>::var("cause")),
+            ("cause=blank", Term::<Vec<u8>>::blank()),
+            ("cause=var", Term::<Vec<u8>>::var("cause")),
         ];
         let layers = [
             ("in=blank", Term::<Entity>::blank()),
@@ -409,8 +409,8 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(
-            Term::<Cause>::blank().with_kind(Type::from(ValueType::Entity)),
-            Term::<Cause>::blank(),
+            Term::<Vec<u8>>::blank().with_kind(Type::from(ValueType::Entity)),
+            Term::<Vec<u8>>::blank(),
             "a cause's blank carries no type of its own"
         );
     }

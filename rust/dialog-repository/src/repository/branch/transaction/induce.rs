@@ -1708,7 +1708,6 @@ async fn emit_matches<'a>(
                 the: attribute,
                 of: this.clone(),
                 is: value,
-                cause: None,
             };
             let layer = match layer {
                 None if transient_head => Some(control.clone()),
@@ -2020,7 +2019,6 @@ fn layered_instructions(changes: &Changes) -> Vec<Instruction> {
                 the: the.clone(),
                 of: of.clone(),
                 is: is.clone(),
-                cause: None,
             };
             match change {
                 Change::Assert(is, cardinality) => Instruction::Assert(fact(is), *cardinality),
@@ -2598,7 +2596,6 @@ mod tests {
                     the: "counter/count".parse()?,
                     of: counter.clone(),
                     is: Value::SignedInt(1),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -3892,7 +3889,6 @@ mod tests {
                     the: "dialog.ucan/audience".parse()?,
                     of: "ucan:1".parse()?,
                     is: Value::String(audience.into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             ))
@@ -3920,7 +3916,6 @@ mod tests {
                     the: "doc/title".parse()?,
                     of: doc.clone(),
                     is: Value::String("hello".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -4000,7 +3995,6 @@ mod tests {
                     the: "doc/title".parse()?,
                     of: doc.clone(),
                     is: Value::String("hello".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -4086,7 +4080,6 @@ mod tests {
                     the: "fact.p/v".parse()?,
                     of: subject.clone(),
                     is: Value::String("p".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -4145,7 +4138,6 @@ mod tests {
                     the: "doc/title".parse()?,
                     of: old.clone(),
                     is: Value::String("old".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -4173,7 +4165,6 @@ mod tests {
                     the: "doc/title".parse()?,
                     of: fresh.clone(),
                     is: Value::String("new".into()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::Many,
             )]))
@@ -4565,7 +4556,6 @@ mod tests {
                 the: the.parse()?,
                 of: of.parse()?,
                 is,
-                cause: None,
             })
         };
         let text = |value: &str| Value::String(value.to_string());
@@ -4974,7 +4964,6 @@ mod tests {
                     the: "cmd.assign/issue".parse()?,
                     of: command.clone(),
                     is: Value::Entity(issue.clone()),
-                    cause: None,
                 },
                 dialog_corpus::Cardinality::One,
             )]))

@@ -70,7 +70,6 @@ fn claim(the: Relation, of: &Entity, is: Value) -> AttributeStatement {
         the,
         of: of.clone(),
         is,
-        cause: None,
         cardinality: None,
     }
 }

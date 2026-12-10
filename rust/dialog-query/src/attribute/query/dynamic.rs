@@ -12,7 +12,6 @@ use crate::selective::Ranking;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
-use dialog_corpus::Cause;
 use serde::Serialize;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
@@ -50,7 +49,7 @@ impl DynamicAttributeQuery {
         the: Term<Relation>,
         of: Term<Entity>,
         is: Term<Any>,
-        cause: Term<Cause>,
+        cause: Term<Vec<u8>>,
         cardinality: Option<Cardinality>,
     ) -> Self {
         match cardinality {
@@ -156,7 +155,7 @@ impl DynamicAttributeQuery {
     }
 
     /// Get the 'cause' term.
-    pub fn cause(&self) -> &Term<Cause> {
+    pub fn cause(&self) -> &Term<Vec<u8>> {
         match self {
             DynamicAttributeQuery::All(q) => q.cause(),
             DynamicAttributeQuery::Only(q) => q.cause(),

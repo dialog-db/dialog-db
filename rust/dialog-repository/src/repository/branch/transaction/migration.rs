@@ -62,7 +62,6 @@ fn statement(the: &str, of: &Entity, is: Value) -> AttributeStatement {
         the: Relation::from(the.parse::<CorpusRelation>().expect("an attribute")),
         of: of.clone(),
         is,
-        cause: None,
         cardinality: Some(Cardinality::Many),
     }
 }

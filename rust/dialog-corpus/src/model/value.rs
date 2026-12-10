@@ -15,7 +15,7 @@ use std::{
 
 use crate::Blake3Hash;
 use crate::{
-    Cause, Composite, CompositeKind, DialogCorpusError, Entity, Relation, TypeError, make_reference,
+    Composite, CompositeKind, DialogCorpusError, Entity, Relation, TypeError, make_reference,
 };
 use base58::{FromBase58, ToBase58};
 use dialog_number::Number;
@@ -1299,12 +1299,6 @@ impl From<Relation> for Value {
 impl From<usize> for Value {
     fn from(value: usize) -> Self {
         Value::UnsignedInt(value as u128)
-    }
-}
-
-impl From<Cause> for Value {
-    fn from(value: Cause) -> Self {
-        Value::Bytes(value.to_vec())
     }
 }
 

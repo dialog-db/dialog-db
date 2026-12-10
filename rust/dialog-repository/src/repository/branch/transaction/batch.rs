@@ -184,7 +184,6 @@ fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
                 the: the.clone(),
                 of: of.clone(),
                 is: value.clone(),
-                cause: None,
             });
         }
     }
@@ -280,7 +279,6 @@ impl TransactionBatch {
                     the: the.clone(),
                     of: of.clone(),
                     is: is.clone(),
-                    cause: None,
                 }),
                 Change::Retract(_) => None,
             })

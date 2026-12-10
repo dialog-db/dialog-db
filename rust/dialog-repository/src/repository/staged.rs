@@ -183,7 +183,6 @@ impl State {
             the: the.clone(),
             of: of.clone(),
             is: value.clone(),
-            cause: None,
         };
         match change {
             Change::Assert(value, cardinality) => {
@@ -546,7 +545,6 @@ mod tests {
             the: the.parse().expect("attribute"),
             of: of.parse().expect("entity"),
             is: Value::String(is.into()),
-            cause: None,
         }
     }
 

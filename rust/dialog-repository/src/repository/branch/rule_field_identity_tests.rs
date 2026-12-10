@@ -167,7 +167,6 @@ async fn stored_under<S: PeerSpace>(
             the: relation(&the)?,
             of: entity.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -189,7 +188,6 @@ async fn seed<S: PeerSpace>(
             the: relation(the)?,
             of: of.clone(),
             is: Value::Entity(is.clone()),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
     };
@@ -259,7 +257,6 @@ async fn moved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         the: Relation::from(source_attr()),
         of: before.clone(),
         is: Value::Bytes(body.clone()),
-        cause: None,
         cardinality: Some(Cardinality::Many),
     }
     .assert(&mut changes);
@@ -452,7 +449,6 @@ async fn named<S: PeerSpace>(
             the: relation("p/c")?,
             of: this.clone(),
             is: Value::Entity(x.clone()),
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
         .commit()
@@ -617,7 +613,6 @@ async fn two_bodies_scenario<S: PeerSpace>(
             the: relation(&the)?,
             of: entity.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -710,7 +705,6 @@ async fn landed<S: PeerSpace>(
             the: relation(&the)?,
             of: entity.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         }
         .assert(&mut changes);
@@ -1199,7 +1193,6 @@ async fn withdrawn_scenario<S: PeerSpace>(
             the: relation(the)?,
             of: of.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
     };
@@ -1337,7 +1330,6 @@ async fn withdrawn_beside_a_firing_scenario<S: PeerSpace>(
             the: relation(the)?,
             of: of.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
     };
@@ -1469,7 +1461,6 @@ async fn sibling_withdrawn_after_the_rule_scenario<S: PeerSpace>(
             the: relation(the)?,
             of: of.clone(),
             is,
-            cause: None,
             cardinality: Some(Cardinality::Many),
         })
     };

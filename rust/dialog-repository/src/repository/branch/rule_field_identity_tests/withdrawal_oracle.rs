@@ -177,7 +177,6 @@ fn statement(the: &str, of: &Entity, is: Value) -> Result<AttributeStatement> {
         the: relation(the)?,
         of: of.clone(),
         is,
-        cause: None,
         cardinality: Some(Cardinality::Many),
     })
 }
