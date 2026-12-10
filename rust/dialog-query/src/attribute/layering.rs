@@ -45,6 +45,17 @@
 //! as they do in a read with no list
 //! ([#1013](https://github.com/dialog-db/dialog-db/issues/1013)).
 //!
+//! A claim a rule deduces lies in no layer. A read of a deduced
+//! attribute through a list binding no layer reads every deduced claim,
+//! as a constant layer and an unbound variable layer do; a list whose
+//! layer variable is bound to a layer reads none, as a variable layer
+//! bound to one does. The exception is the one rule deriving a concept's
+//! field into a variable layer (`in: ?at`): a concept reading the field
+//! in its own variable layer is that rule with the concept's variable
+//! for `?at`, so the variable bound to a layer reads what the rule
+//! derives from that layer. A list is no such renaming, so a list bound
+//! to a layer still reads no deduced claim.
+//!
 //! A list is read and never written through: it names the layers a read
 //! reads, not the one layer a write lands in. A rule's head naming one
 //! is refused as the rule compiles ([`TypeError::ListedHead`]), and a
@@ -337,7 +348,7 @@ impl Layering {
     /// list stays one: a row that binds its variable asks which listed
     /// layer a row came from, and an election's winner still has to be
     /// elected across them all.
-    pub fn resolve(&self, source: &Match) -> Self {
+    pub(crate) fn resolve(&self, source: &Match) -> Self {
         match self {
             Layering::Term(term) => Layering::Term(term.resolve(source)),
             Layering::Listed(list) => Layering::Listed(list.resolve(source)),
@@ -345,7 +356,7 @@ impl Layering {
     }
 
     /// This layering with its term replaced by what `change` makes of it.
-    pub fn map_term(&self, change: impl FnOnce(&Term<Entity>) -> Term<Entity>) -> Self {
+    pub(crate) fn map_term(&self, change: impl FnOnce(&Term<Entity>) -> Term<Entity>) -> Self {
         match self {
             Layering::Term(term) => Layering::Term(change(term)),
             Layering::Listed(list) => Layering::Listed(LayerList {

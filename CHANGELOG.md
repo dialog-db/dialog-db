@@ -46,10 +46,17 @@ binds the layer each row came from.
 It reads the same in a query, a deductive rule's premise, an inductive
 rule's premise, a subscription and a fold over a read, as a concept
 field's `in` or an attribute premise's. A deduced claim lies in no
-layer: a list on a field whose attribute a rule derives reads every
-deduced claim, as a constant or variable layer does. A list is read and
-never written through, since it names the layers a read reads and not
-the one layer a write lands in: a rule whose head names one does not
+layer: a list binding no layer on a field whose attribute a rule
+derives reads every deduced claim, as a constant layer and an unbound
+variable layer do, and a list whose layer variable is bound to a layer
+reads none, as a variable layer bound to one does. The exception is
+#974's covering rule: a concept reading the field in a variable layer
+(`in: ?l`) that the one rule deriving it writes into (`in: ?at`) is
+read as that rule, so `?l` bound to `session:` reads what the rule
+derives from `session:`. A list is no such renaming: `max [memory:
+session:]` binding `?l`, with `?l` bound to `session:`, reads nothing
+there. A list is read and never written through, since it names the
+layers a read reads and not the one layer a write lands in: a rule whose head names one does not
 compile, and a concept instance giving a value to a field that names
 one is not built. A concept that reads a field through a list is
 read-only for that field; write and retract through a concept or
@@ -83,7 +90,9 @@ What this changes for you:
 - New: `TypeError::ListedHead`, returned when a rule's head field names
   a list of layers, and `TypeError::ListedWrite`, returned by
   `Builder::build` when a concept instance gives a value to a field
-  naming one.
+  naming one. `TypeError::ListedPremise` is returned when a rule's
+  premise reads a list binding a constant, which no public constructor
+  makes, so the rule is never stored as a body that cannot be read back.
 - A scope reading lists provides a new command, `SelectAmong`, whose
   input `Among` carries a `Selector`, the listed layers in precedence
   order and `apart`, whether a claim two of them hold comes out once

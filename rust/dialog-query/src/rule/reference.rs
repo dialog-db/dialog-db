@@ -2723,4 +2723,53 @@ mod tests {
             "a list binding ?l, or binding nothing"
         );
     }
+
+    /// Rules reading lists of layers, each by its entity and the blake3
+    /// of its body: a list binding a slot, a list whose slot the premise
+    /// binds to `session:`, and two lists over one attribute each binding
+    /// a slot of its own.
+    fn list_rules() -> Vec<(String, String)> {
+        [
+            compile(named_in(ranked("l"))),
+            listed_slot_bound("l", serde_json::json!("session:")),
+            ranked_both_ways(["x", "y"], ["a", "b"], ["hi", "lo"]),
+        ]
+        .iter()
+        .map(|rule| {
+            (
+                rule.this().to_string(),
+                blake3::hash(&rule.encode()).to_hex().to_string(),
+            )
+        })
+        .collect()
+    }
+
+    /// A rule reading a list of layers keeps the entity and the body it
+    /// was installed under: a change to how a list or the slot it binds
+    /// is keyed would move them, and a replica would hold the rule under
+    /// an identity no newer release derives.
+    #[dialog_common::test]
+    fn it_keeps_the_entity_and_the_body_of_a_rule_reading_a_list_of_layers() {
+        let expected: Vec<(String, String)> = LIST_LAYERS
+            .iter()
+            .map(|(entity, body)| (entity.to_string(), body.to_string()))
+            .collect();
+        assert_eq!(list_rules(), expected);
+    }
+
+    /// Captured at a7bae451, in the order of [`list_rules`].
+    const LIST_LAYERS: [(&str, &str); 3] = [
+        (
+            "rule:CSt1LR98TAhocv99M5K6LepjjMri75Xz9EXRD2cw1koi",
+            "2a97adfe66b0773ef2a22fcc66a4124f64af9201dcd59e9ed512c68d147763af",
+        ),
+        (
+            "rule:DeRWHdfQ2vgck2JgVyygspBJmidcq7z65fvrSKpzbabc",
+            "091aefb8b58e8b468f312e8a47ced6dcd4f7221843105544fa394ad36bf38180",
+        ),
+        (
+            "rule:9NaN3FnbfeeVwpEUAh99xTapL4fjtGbgerTg9aH1qWLk",
+            "64a26db2ba528f7b2dd708f962dc82f185189ec69346e36a38524ade6425788e",
+        ),
+    ];
 }

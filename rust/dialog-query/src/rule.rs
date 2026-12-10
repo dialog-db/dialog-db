@@ -198,6 +198,10 @@ pub trait Compile: Sized + Into<Rule> {
 /// claim into one layer, and a deduced claim lies in none. The rule
 /// the engine writes for a concept a premise reads concludes the
 /// premise's fields, lists and all, and is compiled apart from this.
+///
+/// Nor does a premise read a list binding the layer of each row to a
+/// constant ([`TypeError::ListedPremise`]): its body would be refused
+/// when read back, so the rule could be installed and never loaded.
 pub(crate) fn compile_rule<T: Compile>(
     conclusion: ConceptDescriptor,
     premises: Vec<Premise>,
@@ -212,11 +216,47 @@ pub(crate) fn compile_rule<T: Compile>(
             field: field.to_string(),
         });
     }
+    if let Some(error) = premises.iter().find_map(refused_list) {
+        return Err(error);
+    }
     if matches!(T::KIND, RuleKind::Deductive) && !reduce.is_empty() {
         let rule = Box::new(T::in_progress(conclusion, premises).into());
         return Err(TypeError::ReduceInOpenRule { rule });
     }
     compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Now)
+}
+
+/// [`TypeError::ListedPremise`] when `premise` reads a list of layers
+/// binding the layer of each row to a constant. The decoder refuses such
+/// a list, so a rule holding one would be stored as a body nothing reads
+/// back. A layering with a constant bind is made only at evaluation,
+/// resolving a premise against a row, and never reaches a compiled rule.
+fn refused_list(premise: &Premise) -> Option<TypeError> {
+    let proposition = match premise {
+        Premise::Assert(proposition) => proposition,
+        Premise::Unless(Negation(proposition)) => proposition,
+    };
+    let refused = |field: String, layer: Option<&crate::Layering>| {
+        layer
+            .and_then(crate::Layering::list)
+            .filter(|list| list.bind().is_constant())
+            .map(|_| TypeError::ListedPremise {
+                field,
+                error: crate::LayerListError::ConstantBinding,
+            })
+    };
+    match proposition {
+        Proposition::Concept(query) => query
+            .predicate
+            .with()
+            .iter()
+            .find_map(|(name, field)| refused(name.to_string(), field.descriptor().layer())),
+        Proposition::Attribute(query) => refused(query.the().to_string(), Some(query.layer())),
+        Proposition::OptionalAttribute(query) => {
+            refused(query.query().the().to_string(), Some(query.query().layer()))
+        }
+        _ => None,
+    }
 }
 
 /// When a compiled rule takes its canonical spelling.

@@ -1455,20 +1455,15 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
             let Some(slot) = field.descriptor().layer().and_then(Layering::name) else {
                 continue;
             };
-            // A list's slot bound to a layer still reads the list: it is
-            // no constant layer.
-            let listed = field
-                .descriptor()
-                .layer()
-                .and_then(Layering::list)
-                .is_some();
+            // A list's slot bound to a layer joins too: the premise is
+            // rewritten, and the rewrite keeps the list a list
+            // (`in_one_layer`), so it is spelled as if it had not joined.
             if parameter(query, slot)
                 || (query.terms.contains(slot) && bound(query, slot).is_none())
-                || (!listed
-                    && bound(query, slot)
-                        .as_ref()
-                        .and_then(constant_layer)
-                        .is_some())
+                || bound(query, slot)
+                    .as_ref()
+                    .and_then(constant_layer)
+                    .is_some()
             {
                 return true;
             }

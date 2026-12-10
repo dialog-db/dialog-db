@@ -15,9 +15,16 @@
 //! the stack does not hold contributes nothing. `?layer` binds the
 //! layer each row came from.
 //!
-//! A deduced claim lies in no layer: a list on a field whose attribute a
-//! rule derives reads every deduced claim, as a constant or variable
-//! layer does. A list is read, never written through: a rule's head
+//! A deduced claim lies in no layer: a list binding no layer on a field
+//! whose attribute a rule derives reads every deduced claim, as a
+//! constant layer and an unbound variable layer do, and a list whose
+//! slot is bound to a layer reads none, as a variable layer bound to one
+//! does. The one exception is the rule deriving the attribute into the
+//! layer its body reads in (`in: ?at`): a concept reading it in a
+//! variable layer is read as that rule, and its variable bound to a
+//! layer reads what the rule derives from that layer. A list is no such
+//! renaming, so it takes no exception. A list is read, never written
+//! through: a rule's head
 //! naming one is refused, and so is a concept instance giving a value to
 //! a field naming one.
 //!
@@ -2581,9 +2588,11 @@ async fn labels_in<S: PeerSpace>(
 /// deduced claim, as a variable layer and no `in` do. The list is no
 /// renaming of the head's layer, so the rule is not re-headed onto the
 /// concept, which would read the list's slot as the head's layer and
-/// drop the list: bound to `session:x`, which the list does not name,
-/// the list reads nothing, where the variable layer bound to it, which
-/// the rule is re-headed onto, reads the names the rule reads there.
+/// drop the list. A deduced claim lies in no layer, so the list with
+/// its slot bound to a layer reads nothing, whether the list names the
+/// layer (`session:`) or not (`session:x`), where the variable layer
+/// bound to it, which the rule is re-headed onto, reads the names the
+/// rule reads there.
 async fn covering_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -2625,21 +2634,35 @@ async fn covering_scenario<S: PeerSpace>(
         seen.push((case, labels_in(&stack, operator, layering, None).await?));
         wanted.push((case, every.clone()));
     }
-    for (case, layering, expected) in [
+    for (case, layering, layer, expected) in [
         (
             "in ?l, l = session:x",
             json!({ "?": { "name": "l" } }),
+            x(),
             rows(&["doc:1 x1", "doc:3 x3"]),
         ),
         (
             "max, binding ?l, l = session:x, which it does not name",
             json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            x(),
+            rows(&[]),
+        ),
+        (
+            "in ?l, l = session:",
+            json!({ "?": { "name": "l" } }),
+            s(),
+            rows(&["doc:1 s1", "doc:5 same"]),
+        ),
+        (
+            "max, binding ?l, l = session:, which it names",
+            json!({ "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }),
+            s(),
             rows(&[]),
         ),
     ] {
         seen.push((
             case,
-            labels_in(&stack, operator, layering, Some(x())).await?,
+            labels_in(&stack, operator, layering, Some(layer)).await?,
         ));
         wanted.push((case, expected));
     }

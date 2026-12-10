@@ -536,6 +536,19 @@ pub enum TypeError {
         field: String,
     },
 
+    /// A rule's premise reads a list of layers that is no list a rule's
+    /// body could be read back with, such as one binding the layer each
+    /// row came from to a constant
+    /// ([`LayerListError::ConstantBinding`](crate::LayerListError::ConstantBinding)).
+    /// Compiled, the rule would be stored as a body no replica reads.
+    #[error("The premise \"{field}\" reads a list of layers that is refused: {error}")]
+    ListedPremise {
+        /// The concept field, or the attribute, reading the list.
+        field: String,
+        /// Why the list is refused.
+        error: crate::LayerListError,
+    },
+
     /// A fold's projection binds a field the fold already binds, a
     /// grouping field or an aggregate's.
     #[error("A fold's projection binds \"{field}\", which the fold already binds")]

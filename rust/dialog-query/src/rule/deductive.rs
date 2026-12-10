@@ -2574,4 +2574,110 @@ mod tests {
             assert!(covering(layering.clone()).is_none(), "{layering}");
         }
     }
+
+    /// A premise reading a list that binds the layer of each row to a
+    /// constant is refused as the rule compiles, in a concept premise,
+    /// an attribute premise or a negated one: the decoder refuses such a
+    /// list, so the rule would be installed as a body nothing reads back.
+    /// No public constructor makes such a list; it is made here as the
+    /// engine makes one at evaluation, resolving a premise against a row.
+    #[dialog_common::test]
+    fn it_refuses_a_premise_reading_a_list_binding_a_constant() {
+        use crate::{LayerList, LayerListError};
+        let session: Entity = "session:".parse().expect("an entity");
+        let constant = || {
+            Layering::from(
+                LayerList::max(vec!["memory:".parse().expect("an entity"), session.clone()])
+                    .expect("a list"),
+            )
+            .map_term(|_| Term::from(session.clone()))
+        };
+        let read = |the: Relation, value: &str| {
+            AttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var("this"),
+                Term::var(value),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+        };
+        let head: ConceptDescriptor = serde_json::from_value(serde_json::json!({
+            "with": { "out": { "the": "probe/out", "as": "text:" } }
+        }))
+        .expect("a concept");
+        let refused = |label: &str, premises: Vec<Premise>| {
+            let result = DeductiveRule::new(head.clone(), premises);
+            assert!(
+                matches!(
+                    &result,
+                    Err(TypeError::ListedPremise {
+                        error: LayerListError::ConstantBinding,
+                        ..
+                    })
+                ),
+                "{label}: {result:?}"
+            );
+        };
+
+        refused(
+            "an attribute premise",
+            vec![
+                read(the!("probe.source/out"), "out")
+                    .with_layer(constant())
+                    .into(),
+            ],
+        );
+        refused(
+            "a negated attribute premise",
+            vec![
+                read(the!("probe.source/out"), "out").into(),
+                Premise::Unless(Negation::not(
+                    read(the!("probe.source/hidden"), "hidden")
+                        .with_layer(constant())
+                        .into(),
+                )),
+            ],
+        );
+
+        // A concept premise: the rule compiles reading the list binding
+        // `?l`, and is refused reading it binding `session:`.
+        let listed = compiled(serde_json::json!({
+            "deduce": { "with": { "out": { "the": "probe/out", "as": "text:" } } },
+            "when": [{
+                "assert": { "with": { "out": {
+                    "the": "probe.source/out", "as": "text:", "cardinality": "one",
+                    "in": { "max": ["memory:", "session:"], "bind": { "?": { "name": "l" } } }
+                } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "out": { "?": { "name": "out" } }
+                }
+            }]
+        }));
+        let premises: Vec<&Premise> = listed.analysis().premises().collect();
+        let [Premise::Assert(Proposition::Concept(query))] = premises.as_slice() else {
+            panic!("one concept premise, got {premises:?}");
+        };
+        let fields: Vec<(String, ConceptFieldDescriptor)> = query
+            .predicate
+            .with()
+            .iter()
+            .map(|(name, field)| {
+                let descriptor: AttributeDescriptor =
+                    field.descriptor().clone().in_layer(constant());
+                (
+                    name.to_string(),
+                    ConceptFieldDescriptor::required(descriptor),
+                )
+            })
+            .collect();
+        let query = ConceptQuery {
+            predicate: ConceptDescriptor::try_from(fields).expect("a concept"),
+            terms: query.terms.clone(),
+        };
+        refused(
+            "a concept premise",
+            vec![Premise::Assert(Proposition::Concept(query))],
+        );
+    }
 }
