@@ -557,7 +557,7 @@ impl Asking<'_> {
     fn fresh(&self, what: &str) -> String {
         let next = self.fresh.get() + 1;
         self.fresh.set(next);
-        format!("{what}-{next}")
+        crate::syntax::tagged(what, &next.to_string())
     }
 
     /// The premises among `items` from `from`, as the analyzer reads

@@ -1486,6 +1486,28 @@ async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
     Ok(())
 }
 
+/// The record a query of a record answers is held in a variable no
+/// variable of the query can be: one named `?record-1` by the author is
+/// the author's.
+#[dialog_common::test]
+async fn it_keeps_a_queries_record_apart_from_the_authors_variables() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(GROCERY).await?;
+    notebook
+        .submit(
+            r#"(item:1 :grocery/name "milk")
+               (query (?i :grocery/card {:name ?n :other ?record-1})
+                 (?i :grocery/name ?n)
+                 (?record-1 = "x"))"#,
+        )
+        .await?;
+    let (rows, _) = notebook
+        .submit("(select (?i :grocery/card {:name ?n :other ?o}))")
+        .await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    Ok(())
+}
+
 /// A form `check_forms` refuses declares nothing: a query refused after
 /// its head was declared leaves no query of that name for the next
 /// document.
