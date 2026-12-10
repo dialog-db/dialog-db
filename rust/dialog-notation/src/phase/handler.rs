@@ -199,8 +199,11 @@ pub fn handlers(markup: &Syntax) -> Vec<Fact> {
 ///                                         :is {:item item:1}})}})
 /// ```
 ///
-/// The entity the handler holds is the one its payload derives: one that
-/// is not, a handler changed after the rule built it, is refused as
+/// A handler is a command, as a rule builds it: it writes into the
+/// control layer, through `claim/many`, and the entity it holds is the
+/// one its attribute and payload derive. One that is not, a handler
+/// changed after the rule built it, to another layer, another selector,
+/// another attribute or another payload, is refused as
 /// [`Error::Forged`], as a send under a subject it names is.
 pub fn send(handler: &Fact) -> Result<Definition, Error> {
     let The::Attribute(the) = &handler.the else {
@@ -209,12 +212,18 @@ pub fn send(handler: &Fact) -> Result<Definition, Error> {
             handler.form()
         )));
     };
+    let forged = || Error::Forged(handler.form().to_string());
+    if handler.layer.as_label() != Some(crate::primitive::CONTROL)
+        || handler.selector != Selector::Many
+    {
+        return Err(forged());
+    }
     let entity = Syntax::Variable("invocation".into());
     let derivation = super::claim::invocation(the, &handler.is, &entity);
     if let Syntax::Constant(Value::Entity(held)) = &handler.of {
         match super::compile::derived(&derivation)? {
             Some(derived) if &derived == held => {}
-            _ => return Err(Error::Forged(handler.form().to_string())),
+            _ => return Err(forged()),
         }
     }
     Ok(Definition {
