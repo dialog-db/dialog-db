@@ -99,3 +99,8 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
 - [A commit that lost its branch's race replays even when nothing it read changed](replay-avoidance.md):
   **Describing.** Split out of file-writers: capturing what a transaction
   considered, so a replay is skipped when nothing it read overlaps.
+- [Local reads can become disclosures to another layer's readers](cross-layer-confidentiality.md):
+  **Directing.** Compose layers for local work and require release
+  authority before disclosing derived information to a wider audience.
+  The [matrix](cross-layer-confidentiality/direction.md) compares where
+  to enforce that boundary.
