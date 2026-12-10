@@ -324,3 +324,11 @@ So the notation expresses the implemented model already, implicitly: a head into
 - `*` in the name and `:as :one` are two spellings of one declaration. The `*` is visible at every use, and it belongs to the application's name for the relation, not to the stored attribute, so two applications can name one attribute `todo:item` and `todo:item*`.
 
 **Decided.** Not decided. Proposed: cardinality stays a declaration, spelled `*` for many, meaning the write and the within-layer read; a read of a claim with several layers must say `:in` (a layer, a variable, or a pick) or it does not compile; the pick is written on the value, `(last ?title)`, with `:version` kept as a field to bind. Open question put to the maintainer: for `todo:status` in `memory:` and `session:`, which of the three cross-layer readings is wanted.
+
+## 2026-12-09, Directing: the star marks a relation with many rows per subject
+
+**Asked.** Shown a sketch with a starred concept field (`:tags*`), the maintainer corrected it: the star goes on the concept, `todo:model*`, because it derives several rows for one entity; otherwise the body must aggregate or pick (`(distinct ?tag)`, `(min ?item)`). A starred field makes no sense.
+
+**Learned.** The supervisor misread the proposal. Restated: `*` on a name says "several rows for one subject", the same for a claim and a concept; a name without it says the subject determines the row, and the compiler checks that. A body row count per subject is more than one when it reads a starred relation into a head variable without a pick or an aggregate, when it exposes a layer variable of a claim with several layers, when it joins through another subject's starred relation, or when the concept has several bodies. Consequence for the open cross-layer question: it stops being a question about the claim; `:in ?layer` in the head makes the concept starred, `:in (max ?layer)` or a named layer does not. Hypotheses: (1) the engine has no aggregate that collects values into one (`distinct` as a set), only picks; to be read from `dialog-query`. (2) `:in (max ?layer)` as "highest layer wins" is not implemented.
+
+**Decided.** Not decided. Opinion, the maintainer's: no starred fields.
