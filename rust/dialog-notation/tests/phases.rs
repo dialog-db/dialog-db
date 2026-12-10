@@ -1253,3 +1253,37 @@ fn it_replaces_a_concepts_claim_when_an_edit_changes_a_members_type() -> Result<
     assert!(refused.iter().all(Vec::is_empty), "{refused:?}");
     Ok(())
 }
+
+/// A document's rule about syntax defined again under its name, with
+/// another pattern, replaces the one before: the form expands by the
+/// new rule alone.
+#[dialog_common::test]
+fn it_replaces_a_rule_about_syntax_defined_again_by_name() -> Result<()> {
+    let mut rules = phase::Rules::prelude().clone();
+    rules
+        .define(&one(
+            "(deduce {:when #{(expand (mark ?x))} :assert #{(syntax (assert (?x :grocery/done true)))} :name :mark})",
+        ))
+        .map_err(|(_, error)| error)?;
+    rules
+        .define(&one(
+            "(deduce {:when #{(expand (mark ?x ... _))} :assert #{(syntax (assert (?x :grocery/done false)))} :name :mark})",
+        ))
+        .map_err(|(_, error)| error)?;
+    let steps = rules
+        .steps(&one("(mark item:1)"))
+        .map_err(|(_, error)| error)?;
+    assert_eq!(
+        steps.first().map(|step| step.form.to_string()),
+        Some("(assert (item:1 :grocery/done false))".to_string())
+    );
+    assert_eq!(
+        rules
+            .rules()
+            .iter()
+            .filter(|rule| rule.name == "mark")
+            .count(),
+        1
+    );
+    Ok(())
+}

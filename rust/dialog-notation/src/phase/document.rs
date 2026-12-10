@@ -59,17 +59,13 @@ fn named(head: &Syntax) -> Option<&str> {
 /// before the rule it uses. What is refused is given back, by the tree;
 /// the trees that are rules about syntax are given back too.
 fn define(trees: &[Syntax], rules: &mut Rules) -> (BTreeSet<usize>, Vec<(usize, Refusal)>) {
-    let mut defined = BTreeSet::new();
-    let mut refused = Vec::new();
-    for (at, tree) in trees.iter().enumerate() {
-        if !Rule::is(tree) {
-            continue;
-        }
-        defined.insert(at);
-        if let Err(refusal) = rules.define(tree) {
-            refused.push((at, refusal));
-        }
-    }
+    let written: Vec<(usize, &Syntax)> = trees
+        .iter()
+        .enumerate()
+        .filter(|(_, tree)| Rule::is(tree))
+        .collect();
+    let defined = written.iter().map(|(at, _)| *at).collect();
+    let refused = rules.define_all(written);
     (defined, refused)
 }
 

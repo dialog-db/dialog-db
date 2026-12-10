@@ -688,9 +688,54 @@ impl Rules {
     /// for a word the prelude has a rule for is refused: the prelude's
     /// would be tried first, and the document's would never apply. So is
     /// a rule whose pattern applies no word, which would be tried on
-    /// every form. A rule defined again, of the same name and pattern,
-    /// replaces the one before.
+    /// every form. A rule defined again under its name, of whatever
+    /// pattern, replaces every one of that name before: the old one
+    /// would be tried first.
     pub fn define(&mut self, form: &Syntax) -> Result<(), Refusal> {
+        let rule = self.read(form)?;
+        self.forget(&rule.name);
+        self.rules.push(rule);
+        Ok(())
+    }
+
+    /// Keep the rules about syntax `forms` are, one document's, each
+    /// with its place, after the ones kept, as [`define`](Self::define)
+    /// keeps one: the document's rules of one name are kept together, a
+    /// rule and the refusal beside it as the prelude writes them, in
+    /// place of every one of that name kept before. What is refused is
+    /// given back, by its place.
+    pub(crate) fn define_all<'a>(
+        &mut self,
+        forms: impl IntoIterator<Item = (usize, &'a Syntax)>,
+    ) -> Vec<(usize, Refusal)> {
+        let mut named = std::collections::BTreeSet::new();
+        let mut refused = Vec::new();
+        for (at, form) in forms {
+            match self.read(form) {
+                Ok(rule) => {
+                    if named.insert(rule.name.clone()) {
+                        self.forget(&rule.name);
+                    }
+                    self.rules.push(rule);
+                }
+                Err(refusal) => refused.push((at, refusal)),
+            }
+        }
+        refused
+    }
+
+    /// Every rule a document defined under `name` let go.
+    fn forget(&mut self, name: &str) {
+        let mut at = 0;
+        let prelude = self.prelude;
+        self.rules.retain(|kept| {
+            at += 1;
+            at <= prelude || kept.name != name
+        });
+    }
+
+    /// The rule about syntax `form` is, as a document may define one.
+    fn read(&self, form: &Syntax) -> Result<Rule, Refusal> {
         let Some(rule) = Rule::read(form)? else {
             return Err((
                 Path::new(),
@@ -718,10 +763,7 @@ impl Rules {
                 )),
             ));
         }
-        self.rules
-            .retain(|kept| !(kept.name == rule.name && kept.pattern == rule.pattern));
-        self.rules.push(rule);
-        Ok(())
+        Ok(rule)
     }
 
     /// The step a rule takes at `form`, the whole form or, where it is
