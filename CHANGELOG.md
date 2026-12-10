@@ -81,10 +81,15 @@ what a read after the commit derives.
 
 #### Compatibility and migration
 
-- Nothing stored or synced changes form, and nothing is rewritten. A
-  commit whose rules read a layer's row of a fact the commit retracts
-  from another layer now writes what those rules derive from it, where
-  it wrote nothing before. Older releases read what this one writes.
+- Which facts a commit stores, and so which a replica syncs, changes, so
+  this is a breaking change: the same commit now stores a different
+  fact. A commit whose rules read a layer's row of a fact the commit
+  retracts from another layer writes what those rules derive from it,
+  where it wrote nothing before: the commit above, installing the rule
+  that copies `session:a`'s `doc/title` into `doc/copy` and retracting
+  the primary's `doc/title`, now stores the copy. No format changes and
+  nothing already stored is rewritten; an older release reads what this
+  one writes.
 
 ### The layer a rule reads or writes is part of its identity
 
