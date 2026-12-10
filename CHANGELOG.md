@@ -188,10 +188,28 @@ What this changes for you:
   wrong with it, with the new `WireError::Bound { slot, reason }`; a
   `type` premise that does not read reports the constraint's error, not
   that `type` names no formula.
-- A rule whose type is bounded by a float that is not finite (an
-  infinity or NaN, which `Type::with_interval` accepts) is refused when
-  it compiles, with `TypeError::UnencodableConstant`, as a constant no
-  body can carry is: no body could read such a bound back.
+- An infinity at the end of its side is no bound: a type bounded
+  `<= inf`, `< inf`, `>= -inf` or `> -inf` is the type without that
+  bound, built so by `Type::with_interval` and read so from a body the
+  previous release stored. `{int} <= inf` is the rule `{int}` is, with
+  its body and its identity, and `{int} >= 5 <= inf` is `{int} >= 5`.
+  Every number lies on that side of such a bound; each of the 54 rules
+  of the corpus below the previous release stored bounded so (all of
+  them `<= inf` or `< inf`) derives here the rows it derived there. The
+  strict bound on a float type (`{float} < inf`) is dropped too: it
+  would hold back `inf` alone, and a type's interval is advisory, not a
+  filter on the values a rule derives.
+- An infinity at the far end of a side is a bound. A type whose every
+  member is a number, admitting no absence, bounded past it (`> inf`,
+  `< -inf`), or at it with no float member (`{int} >= inf`), is refused
+  with `TypeError::EmptyInterval`: no number lies past an infinity, and
+  no integer is one. A type with a float member bounded at it
+  (`{float} >= inf`) admits that infinity alone, since infinities are
+  values; it is not empty, and is not widened to every float either: no
+  body spells the bound, and it is refused with
+  `TypeError::UnencodableConstant`, as before. So is a type admitting
+  absence (`{int?} >= inf`), which a bound never empties, and a type
+  bounded by NaN.
 - A rule whose type, every member of it a number, has integer bounds
   out of order (at least 5 and at most 3, or more than 3 and less than
   3), or is of naturals only and bounded below zero (at most -1, less
@@ -243,18 +261,32 @@ What this changes for you:
 - A rule the previous release stored with one of those refused types
   derived rows there, and derives none here: its body no longer
   decodes, so the rule is inert, and `Branch::upgrade_rules` lists it
-  under `undecodable`. The bounds were advisory, so such a rule derived
-  every value of its type's members, or of the attribute it read when
-  the type sat in a typed premise or under `unless`: `{uint} < 0` gave
-  every natural, `{int} <= inf` every integer. The shapes are a type
-  bounded by an infinity, integer bounds out of order (`{int} >= 5 <=
-  3`), and a type of naturals bounded below zero (`{uint} < 0`,
-  `{uint} <= -5`, `{uint} < 0.0`), each with no member but numbers and
-  no absence. The author rewrites the rule: drops the bound, makes it
-  finite, or puts it in order. Of a corpus of 2039 rules typed every way
-  the previous release typed a value, 198 are such rules (108 bounded
-  by an infinity, 90 by bounds that leave no value), and 186 of them
-  derived rows there.
+  under `undecodable`. The shapes are a type bounded past an infinity,
+  or at it (see above), integer bounds out of order
+  (`{int} >= 5 <= 3`), and a type of naturals bounded below zero
+  (`{uint} < 0`, `{uint} <= -5`, `{uint} < 0.0`). The bounds were
+  advisory, so what such a rule derived there depended on where the
+  type sat. In a `type` constraint it derived the values of the type's
+  numbers, every one of them (`{float} >= inf` every float,
+  `{uint} < 0` every natural), except its signed integers wherever the
+  type had a lower bound, which the scan held back
+  ([#1005](https://github.com/dialog-db/dialog-db/issues/1005)):
+  `{int} >= inf` and `{int} >= 5 <= 3` derived nothing, and
+  `{int | float} >= inf` its floats alone. As the type of a variable
+  an attribute premise reads, it held back nothing: the rule derived
+  every value the attribute held. Under `unless` it derived every
+  value of the attribute outside the type's numbers. The author
+  rewrites the rule: drops the bound, makes it finite, or puts it in
+  order. A rule bounded by the infinity at the end of its side is not
+  one of them: it is the rule without the bound, and derives what it
+  derived. Of a corpus of 2039 rules typed every way the previous
+  release typed a value, 144 are such rules (54 bounded at or past an
+  infinity, 90 by bounds that leave no value), and 132 of them derived
+  rows there; the 12 that derived none are `type` constraints whose
+  only numbers are signed integers, bounded below. Such a rule is answered under
+  `dialog.rule/error` with a diagnostic that begins `ill-typed:` and
+  says which bounds are refused, and under `dialog.rule/invalid` with
+  the same reason, begun `undecodable:`.
 - `Branch::upgrade_rules` never fails a branch over one body. A body
   that decodes as a rule whose body, as this release writes it, a
   commit would refuse is listed under `undecodable` and left in place,
@@ -293,14 +325,27 @@ reordered or extended, and a rule's identity must not depend on them.
 - The previous release does not read a body this one writes for a rule
   that types a variable: it refuses the named type, so the rule is
   inert there.
-- A body the previous release stored whose type is bounded by a float
-  that is not finite (an infinity, which it wrote) no longer decodes:
-  the rule it holds is refused when it compiles. `Branch::upgrade_rules`
-  lists its entity under `undecodable` and leaves the body and its
-  indexes in place, and upgrades every other rule. The rule derived
-  rows on the previous release, every value of its type's members, and
-  derives none here: its rows vanish on upgrade. Its author rewrites it
-  with a finite bound, or without one.
+- A body the previous release stored whose type is bounded by the
+  infinity at the end of its side (`<= inf`, `< inf`, which it wrote)
+  is read as the rule without that bound. `Branch::upgrade_rules`
+  reinstalls it under that rule's identity, in that rule's body, lists
+  it under `reinstalled`, and it derives the rows it derived there. The
+  identity of `{int} <= inf` is now the identity of `{int}`, so a branch
+  holding both as the previous release stored them, under two entities,
+  has both moved to the one identity, each listed under `reinstalled`,
+  with one body stored there and no row lost or doubled; one moved onto
+  `{int}` already installed by this release leaves one body there too.
+- A body the previous release stored whose type is bounded at or past
+  an infinity (`>= inf`, `> inf`, which it wrote) no longer decodes:
+  the rule it holds is refused when it compiles, as above.
+  `Branch::upgrade_rules` lists its entity under `undecodable` and
+  leaves the body and its indexes in place, and upgrades every other
+  rule. On the previous release the rule derived by where its type
+  sat, as above (`{float} >= inf`
+  in a `type` constraint every float, `{int} >= inf` there nothing,
+  either in a typed premise every value the attribute held), and
+  derives none here: its rows vanish on upgrade. Its author drops the
+  bound.
 - A body the previous release stored with a bounded type is reinstalled
   by `Branch::upgrade_rules` as every other body it stored is, in the
   one spelling of its bounds this release writes, whatever integer type
@@ -318,9 +363,11 @@ reordered or extended, and a rule's identity must not depend on them.
   decodes: the rule it holds is refused when it compiles.
   `Branch::upgrade_rules` lists its entity under `undecodable` and
   leaves the body and its indexes in place, inert, and upgrades every
-  other rule. Under the previous release it admitted every value of the
-  type's members and derived rows from them; here it derives none, so
-  its rows vanish on upgrade. Its author drops or fixes the bounds. A
+  other rule. Under the previous release it derived by where its type
+  sat, as above (`{uint} < 0` in a `type` constraint every natural,
+  `{int} >= 5 <= 3` there nothing, either in a typed premise every
+  value the attribute held); here it derives none, so its rows vanish
+  on upgrade. Its author drops or fixes the bounds. A
   body whose bounds leave no value in a way the check does not see is
   read, moved and derives as before.
 - A replica on the previous release may hold, under one entity, a body
@@ -337,11 +384,89 @@ reordered or extended, and a rule's identity must not depend on them.
   the indexes beside them.
 - Of a corpus of 2039 rules the previous release stored (every way it
   types a value, the comparisons and equalities it reads untyped, and a
-  `boolean/not`), the upgrade moves 1804 under their identity and keeps
+  `boolean/not`), the upgrade moves 1858 under their identity (the 54
+  bounded by the infinity at the end of their side among them) and keeps
   37 where they are (the untyped comparisons and `==`), each deriving
-  the rows it derived there, and lists 198 under `undecodable`, 186 of
+  the rows it derived there, and lists 144 under `undecodable`, 132 of
   which derived rows there. No body fails the upgrade. A sample of it is
   pinned as a fixture.
+
+### A retraction a commit stages reads, mid-transaction, as the commit applies it to its layer
+
+[#1016](https://github.com/dialog-db/dialog-db/pull/1016), fixing
+[#1014](https://github.com/dialog-db/dialog-db/issues/1014).
+
+A read through a stack in the middle of a transaction, and every rule the
+commit evaluates, took each retraction the commit staged as hiding the
+fact in every layer: a retraction of `x` from the primary hid
+`session:a`'s and `memory:notes`'s `x` too, and one from `session:a` hid
+the primary's and `session:b`'s. The commit removes the fact from the
+layer it names. A staged retraction now reads exactly as the commit
+applies it to that layer: one from the primary hides the row in the
+primary's tree and the branch's session overlay, one from a durable
+layer in that layer's tree, and one from a memory layer (a session
+layer included) removes the row the layer holds or, for a fact the layer
+does not hold, leaves a tombstone that hides the row beneath the layer,
+the primary tree's among them. A claim a write of cardinality one
+succeeds is hidden from the layer the write is bound for alone, and a
+write into a durable layer succeeds that layer's own claim. A
+transaction's own read through a stack reads a share of a memory layer
+the stack holds as the layer with the share applied, as a round of
+induction already did and as the publish lands it. Over no stack, a
+share of `session:` is read the same way, as the branch's session
+overlay with the share applied, both in a transaction's own read and in
+a round of induction.
+
+What this changes for you:
+
+- A rule premised on a layer (`in: session:a`) that a commit evaluates
+  reads that layer's row of a fact the same commit retracts from the
+  primary, and derives from it. Before, it matched nothing: a commit
+  installing a rule that copies `session:a`'s `doc/title` into `doc/copy`
+  and retracting the primary's `doc/title` copied nothing.
+- A rule premise that names no layer matches a fact the commit retracts
+  from the primary while another layer holds it, as a read after the
+  commit does. Before, it matched nothing.
+- `StackTransaction::query` reads each layer as the commit leaves it: a
+  fact retracted from one layer is still read in every other layer that
+  holds it, and a read naming no layer finds it while any layer does.
+- A write of cardinality one into a session layer through a stack reads,
+  in the middle of the transaction, as that layer's only value: `w`,
+  where it read `w` and the layer's earlier `x` before. The same holds
+  for a durable layer such as `memory:notes`, where the write succeeds
+  that layer's claim, not another layer's.
+- A retraction from a memory layer of a fact the layer does not hold
+  hides the fact beneath the layer in the middle of the transaction, as
+  it already did once the publish landed.
+- On a branch with no stack, `Transaction::query` and the rules a commit
+  evaluates read a retraction from `session:` as the commit leaves the
+  session overlay: a row the overlay holds is gone, and a fact it does
+  not hold is hidden beneath it, the tree's row among them. Before, with
+  the tree and the overlay both holding the fact, the tree's row was
+  hidden too, though the commit leaves it, and a rule premised on the
+  primary missed it.
+- A retraction from a session layer is not idempotent, as on `main`:
+  with the tree and the overlay both holding `x`, one commit retracting
+  `x` from `session:` leaves `memory:` reading `[x]`, and an identical
+  second commit, finding the overlay no longer holds `x`, leaves a
+  tombstone and `memory:` reading `[]`.
+- A retraction dispatched into `control:` hides only `control:`'s rows.
+
+Why: a read over a transaction reads what its commit will leave, and a
+rule the commit evaluates reads the same, so that what it derives is
+what a read after the commit derives.
+
+#### Compatibility and migration
+
+- Which facts a commit stores, and so which a replica syncs, changes, so
+  this is a breaking change: the same commit now stores a different
+  fact. A commit whose rules read a layer's row of a fact the commit
+  retracts from another layer writes what those rules derive from it,
+  where it wrote nothing before: the commit above, installing the rule
+  that copies `session:a`'s `doc/title` into `doc/copy` and retracting
+  the primary's `doc/title`, now stores the copy. No format changes and
+  nothing already stored is rewritten; an older release reads what this
+  one writes.
 
 ### The layer a rule reads or writes is part of its identity
 

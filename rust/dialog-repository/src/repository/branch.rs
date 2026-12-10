@@ -167,6 +167,8 @@ mod rule_writes_tests;
 #[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
+mod session_retraction_tests;
+#[cfg(test)]
 mod storable_rule_tests;
 #[cfg(test)]
 mod stratum_succession_tests;

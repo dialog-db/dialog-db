@@ -743,20 +743,22 @@ fn encodable_constants(
             .flat_map(|(_, field)| field.descriptor().among())
             .try_for_each(refuse)
     };
-    // A type bounded by a float that is not finite has no spelling a body
-    // reads back (see `wire::unspellable`): the bound is refused as a
-    // constant no body can carry is.
-    // Neither is a type whose bounds no value of it lies within: its
+    // A type whose bounds no value of it lies within is refused: its
     // interval is advisory, so it would admit every value of its members.
+    // So is a type bounded by a float that is not finite and left (an
+    // infinity at the end of its side bounds nothing and is no longer
+    // there): it has no spelling a body reads back (see
+    // `wire::unspellable`), and is refused as a constant no body can carry
+    // is. Emptiness first, so `{int} >= inf` is named for what it is.
     let spelled = |kind: Option<Kind>| -> Result<(), TypeError> {
-        if let Some((bound, reason)) = kind.as_ref().and_then(unspellable) {
-            return Err(TypeError::UnencodableConstant {
+        if let Some(bounds) = kind.as_ref().and_then(uninhabited) {
+            return Err(TypeError::EmptyInterval { bounds });
+        }
+        match kind.as_ref().and_then(unspellable) {
+            Some((bound, reason)) => Err(TypeError::UnencodableConstant {
                 value: format!("{bound:?}"),
                 reason: reason.to_string(),
-            });
-        }
-        match kind.as_ref().and_then(uninhabited) {
-            Some(bounds) => Err(TypeError::EmptyInterval { bounds }),
+            }),
             None => Ok(()),
         }
     };

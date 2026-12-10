@@ -788,11 +788,13 @@ fn bounded_before(bits: u16, slot: &str, value: &Value) -> Result<Vec<u8>> {
     Ok(serde_ipld_dagcbor::to_vec(&body)?)
 }
 
-/// A body the release before stored whose type this release refuses (an
-/// infinite float bound, or naturals at most -1) lands on a branch;
+/// A body the release before stored whose type this release refuses (a
+/// float at least `inf`, which admits that infinity alone and which no
+/// body spells, or naturals at most -1) lands on a branch;
 /// `upgrade_rules` lists its entity under `undecodable`, leaves the body
 /// where it is and installs nothing, and a second upgrade lists it again
-/// and writes nothing.
+/// and writes nothing. The rule is answered under `dialog.rule/error` as
+/// `ill-typed`, and under `dialog.rule/invalid` with the same reason.
 async fn refused_bound_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -847,8 +849,65 @@ async fn refused_bound_scenario<S: PeerSpace>(
             before,
             "{value:?}: the branch stands where it stood after the second upgrade"
         );
+
+        // Where an embedder learns why the rule is inert.
+        let errors = diagnosed(&branch, session, "dialog.rule/error").await?;
+        let [(rule, error)] = errors.as_slice() else {
+            anyhow::bail!("{value:?}: one rule answered under dialog.rule/error: {errors:?}");
+        };
+        assert_eq!(
+            *rule, earlier,
+            "{value:?}: the error is the body's entity's"
+        );
+        assert!(error.starts_with("ill-typed: "), "{value:?}: {error}");
+        let invalid = diagnosed(&branch, session, "dialog.rule/invalid").await?;
+        let [(rule, reason)] = invalid.as_slice() else {
+            anyhow::bail!("{value:?}: one body answered under dialog.rule/invalid: {invalid:?}");
+        };
+        assert_eq!(
+            *rule, earlier,
+            "{value:?}: the reason is the body's entity's"
+        );
+        assert_eq!(
+            reason.strip_prefix("undecodable: "),
+            error.strip_prefix("ill-typed: "),
+            "{value:?}: both give the analysis's reason"
+        );
     }
     Ok(())
+}
+
+/// What `branch` answers under the rule diagnostic `attribute`
+/// (`dialog.rule/error` or `dialog.rule/invalid`): each rule's entity and
+/// its text, sorted by rule.
+async fn diagnosed<S: PeerSpace>(
+    branch: &crate::Branch,
+    session: &Peer<S, Session>,
+    attribute: &str,
+) -> Result<Vec<(Entity, String)>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("text".into(), Term::var("text"));
+    let rows = branch
+        .query()
+        .select(ConceptQuery {
+            predicate: serde_json::from_value(serde_json::json!({ "with": {
+                "text": { "the": attribute, "as": "text:" }
+            }}))?,
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut listed: Vec<(Entity, String)> = rows
+        .iter()
+        .filter_map(|row| match row.source().value_of("text")? {
+            Value::String(text) => Some((row.entity().clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    listed.sort();
+    Ok(listed)
 }
 
 #[dialog_common::test]
@@ -867,6 +926,178 @@ async fn it_lists_a_body_with_a_refused_bound_as_undecodable_on_a_filesystem_bra
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     refused_bound_scenario(&session, &peer).await
+}
+
+/// The values the infinite-bound scenario derives from.
+fn infinite_bound_values() -> Vec<Value> {
+    vec![
+        Value::SignedInt(-3),
+        Value::SignedInt(7),
+        Value::UnsignedInt(7),
+        Value::Float(7.5),
+        Value::String("a".into()),
+    ]
+}
+
+/// A branch holding `bodies`, each the only fact under its entity, beside
+/// [`infinite_bound_values`], each of its own thing, and, when `installed`
+/// is given, that rule installed as this release installs it.
+async fn landed<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    bodies: &[(Entity, Vec<u8>)],
+    installed: Option<&DeductiveRule>,
+) -> Result<Repository<dialog_credentials::Credential>> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    if let Some(rule) = installed {
+        branch
+            .transaction()
+            .assert(rule)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+    }
+    let mut changes = Changes::new();
+    for (entity, bytes) in bodies {
+        AttributeStatement {
+            the: Relation::from(source_attr()),
+            of: entity.clone(),
+            is: Value::Bytes(bytes.clone()),
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    for value in infinite_bound_values() {
+        AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: Entity::new()?,
+            is: value,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    Ok(repo)
+}
+
+/// The values `rule` derives on the branch, sorted by spelling.
+async fn derived<S: PeerSpace>(
+    repo: &Repository<dialog_credentials::Credential>,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+) -> Result<Vec<Value>> {
+    let mut values: Vec<Value> = kept(repo, session, rule)
+        .await?
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect();
+    values.sort_by_key(|value| format!("{value:?}"));
+    Ok(values)
+}
+
+/// A body the release before this one stored with an integer type bounded
+/// by the infinity at the end of a side (`<= inf`, `>= -inf`) is the rule
+/// `{int}`: `upgrade_rules` reinstalls it under `{int}`'s identity, in
+/// `{int}`'s body, and it derives what `{int}` derives. Beside it:
+///
+/// - the body that release stored for `{int}` itself, under another
+///   entity: both move to the one identity, each listed under
+///   `reinstalled`, one body stored, and no row lost or doubled;
+/// - `{int}` already installed by this release: the earlier body moves
+///   onto it, and still one body is stored there.
+///
+/// A second upgrade writes nothing.
+async fn infinite_bound_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let int = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    let fresh = landed(session, peer, &[], Some(&int)).await?;
+    let rows = derived(&fresh, session, &int).await?;
+    assert!(!rows.is_empty(), "{{int}} derives: {rows:?}");
+
+    let at_most = bounded_before(1 << 3, "upper", &Value::Float(f64::INFINITY))?;
+    let at_least = bounded_before(1 << 3, "lower", &Value::Float(f64::NEG_INFINITY))?;
+    let plain: (Entity, Vec<u8>) = (INTEGER_BEFORE.0.parse()?, unhex(INTEGER_BEFORE.1));
+    let bounded = Entity::new()?;
+    for (label, bodies, installed) in [
+        ("<= inf", vec![(bounded.clone(), at_most.clone())], None),
+        (">= -inf", vec![(bounded.clone(), at_least)], None),
+        (
+            "<= inf beside {int}",
+            vec![(bounded.clone(), at_most.clone()), plain.clone()],
+            None,
+        ),
+        (
+            "<= inf onto {int} installed",
+            vec![(bounded.clone(), at_most.clone())],
+            Some(&int),
+        ),
+    ] {
+        let repo = landed(session, peer, &bodies, installed).await?;
+        let branch = repo.branch("main").load().perform(session).await?;
+        let upgraded = branch.upgrade_rules().perform(session).await?;
+        let mut reinstalled = upgraded.reinstalled.clone();
+        reinstalled.sort_by_key(|(from, _)| from.to_string());
+        let mut expected: Vec<(Entity, Entity)> = bodies
+            .iter()
+            .map(|(from, _)| (from.clone(), int.this()))
+            .collect();
+        expected.sort_by_key(|(from, _)| from.to_string());
+        assert_eq!(reinstalled, expected, "{label}: each moves to {{int}}");
+        assert!(
+            upgraded.undecodable.is_empty() && upgraded.unmapped.is_empty(),
+            "{label}: {upgraded:?}"
+        );
+        assert_eq!(
+            sources(&repo, session, &int.this()).await?,
+            vec![Value::Bytes(int.encode())],
+            "{label}: one body, {{int}}'s"
+        );
+        let branch = repo.branch("main").load().perform(session).await?;
+        for (from, _) in &bodies {
+            assert_eq!(
+                rule_facts(&branch, session, from).await?,
+                Vec::new(),
+                "{label}: nothing left where it was"
+            );
+        }
+        assert_eq!(
+            derived(&repo, session, &int).await?,
+            rows,
+            "{label}: {{int}}'s rows"
+        );
+        let before = branch.revision();
+        let again = branch.upgrade_rules().perform(session).await?;
+        assert_eq!(again, RulesUpgraded::default(), "{label}: nothing again");
+        let branch = repo.branch("main").load().perform(session).await?;
+        assert_eq!(branch.revision(), before, "{label}: and nothing written");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_upgrades_a_type_bounded_by_an_infinity_to_the_unbounded_type_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    infinite_bound_scenario(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_upgrades_a_type_bounded_by_an_infinity_to_the_unbounded_type_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_upgrades_a_type_bounded_by_an_infinity_to_the_unbounded_type_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    infinite_bound_scenario(&session, &peer).await
 }
 
 /// A rule demanding its value be an integer, as the release before this
@@ -1358,5 +1589,127 @@ async fn it_reads_an_integer_above_a_lower_bound_that_is_not_negative() -> Resul
             "at least {bound}: the integer 7 and the natural 7 are read: {kept:?}"
         );
     }
+    Ok(())
+}
+
+/// What `rule` derives from `values`, each of its own thing under
+/// `demo.t/value`, sorted by spelling.
+async fn derived_from<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    rule: &DeductiveRule,
+    values: &[Value],
+) -> Result<Vec<Value>> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let mut transaction = branch.transaction().assert(rule);
+    for value in values {
+        transaction = transaction.assert(AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: Entity::new()?,
+            is: value.clone(),
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        });
+    }
+    transaction.commit().publish().perform(session).await?;
+    let mut derived: Vec<Value> = kept(&repo, session, rule)
+        .await?
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect();
+    derived.sort_by_key(|value| format!("{value:?}"));
+    Ok(derived)
+}
+
+/// A rule reading `demo.t/value`, declared `attribute` (its `as`, or none),
+/// into a variable typed `kind` in the premise itself (or untyped), and
+/// comparing it `< 0` in a premise of its own.
+fn below_zero(attribute: Option<&str>, kind: Option<&str>) -> Result<DeductiveRule> {
+    let mut read = serde_json::json!({ "the": "demo.t/value" });
+    if let Some(attribute) = attribute {
+        read["as"] = serde_json::json!(attribute);
+    }
+    let mut value = serde_json::json!({ "name": "value" });
+    if let Some(kind) = kind {
+        value["type"] = serde_json::json!({ "type": { kind: {} } });
+    }
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+        "when": [
+            {
+                "assert": { "with": { "value": read } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": value }
+                }
+            },
+            { "assert": "<", "where": { "of": { "?": { "name": "value" } }, "with": 0 } }
+        ]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// A comparison is a premise, not a type's bound: a variable typed `uint`
+/// or `int` compared `< 0` is not an empty interval, and the rule
+/// compiles. Over -3, 0 and 7 (each as an integer, and 0 and 7 as
+/// naturals too) each derives what the comparison keeps of what the
+/// premise reads:
+///
+/// - a variable typed `int` keeps -3;
+/// - a variable typed `uint` keeps -3 as well: the type a variable is
+///   given where an attribute premise binds it holds back no value the
+///   attribute holds (the release before named types read such a premise
+///   so too: its typed premises derive every value), so the comparison
+///   alone filters, and -3 is below zero;
+/// - an attribute declared `natural:` reads naturals alone, and keeps
+///   nothing.
+#[dialog_common::test]
+async fn it_compiles_a_typed_variable_compared_below_zero() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let values = [
+        Value::SignedInt(-3),
+        Value::SignedInt(0),
+        Value::SignedInt(7),
+        Value::UnsignedInt(0),
+        Value::UnsignedInt(7),
+    ];
+    let int = below_zero(None, Some("int"))?;
+    assert_eq!(
+        derived_from(&session, &peer, &int, &values).await?,
+        vec![Value::SignedInt(-3)],
+        "an integer below zero"
+    );
+    let uint = below_zero(None, Some("uint"))?;
+    assert_eq!(
+        derived_from(&session, &peer, &uint, &values).await?,
+        vec![Value::SignedInt(-3)],
+        "the variable's type holds back no value the attribute holds"
+    );
+    let natural = below_zero(Some("natural:"), None)?;
+    assert_eq!(
+        derived_from(&session, &peer, &natural, &values).await?,
+        Vec::<Value>::new(),
+        "no natural is below zero"
+    );
+    Ok(())
+}
+
+/// A type's bounds hold back no row: the interval is information for the
+/// planner, and the comparison premises are what filter. A `type`
+/// constraint `{int} <= 5` admits 7, as `{int}` does.
+#[dialog_common::test]
+async fn it_admits_a_value_past_a_type_bound() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let values = [Value::SignedInt(3), Value::SignedInt(7)];
+    let bounded = demanding(serde_json::json!({ "type": { "int": {} }, "<=": 5 }))?;
+    let plain = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    let admitted = derived_from(&session, &peer, &plain, &values).await?;
+    assert_eq!(admitted, values.to_vec(), "{{int}} admits both");
+    assert_eq!(
+        derived_from(&session, &peer, &bounded, &values).await?,
+        admitted,
+        "{{int}} <= 5 admits 7 too"
+    );
     Ok(())
 }
