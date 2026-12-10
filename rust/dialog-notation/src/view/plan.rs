@@ -16,9 +16,9 @@
 //! declared concept, stands as its source: the concept applied to the
 //! entity with its fields.
 //!
-//! A field read under cardinality many repeats what holds it, as tonk
-//! decides it: the outermost places of its layer that hold the variable,
-//! in their text, an attribute or an event, each one instance per value.
+//! A field read under cardinality many repeats what holds it: the
+//! outermost places of its layer that hold the variable, in their text,
+//! an attribute or an event, each one instance per value.
 //! `[:li ?title [:span ?name]]` with two authors is one `li` with two
 //! `span`s; `[:li {:data-for ?name} …]` is two `li`s. A field whose
 //! cardinality is not written is read as many, as the engine reads it.
@@ -812,9 +812,9 @@ fn optional_only(conditions: &[Condition]) -> BTreeSet<String> {
     crate::expand::optional_only(&premises, &found)
 }
 
-/// Which places repeat for a field of cardinality many, as tonk decides
-/// it: a variable a layer's own conditions read under cardinality many
-/// repeats the outermost places of that layer that hold it, each one
+/// Which places repeat for a field of cardinality many: a variable a
+/// layer's own conditions read under cardinality many repeats the
+/// outermost places of that layer that hold it, each one
 /// instance per value under its parent's. A variable they bind only by
 /// an optional field repeats them as well, one instance where it has a
 /// value and none where it has none. A place holding it inside

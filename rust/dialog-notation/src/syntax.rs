@@ -537,10 +537,9 @@ pub const FORMS: [&str; 36] = [
 /// Why `name` is spelled as a declared name may not be: each part
 /// between `/` is strict kebab-case, `[a-z][a-z0-9]*(-[a-z0-9]+)*`,
 /// lowercase words of letters and digits joined by one `-`, starting
-/// with a letter (the maintainer, 2026-11-25, as tonk's library names
-/// are). That is narrower than Dialog-DB's rule for an attribute's name
-/// (`The::validate` in dialog-query), which takes `--`. `None` for a
-/// name spelled so.
+/// with a letter (the maintainer, 2026-11-25). That is narrower than
+/// Dialog-DB's rule for an attribute's name (`The::validate` in
+/// dialog-query), which takes `--`. `None` for a name spelled so.
 pub fn unspelled(name: &str) -> Option<String> {
     name.split('/').find_map(|part| {
         let first = part.chars().next()?;
