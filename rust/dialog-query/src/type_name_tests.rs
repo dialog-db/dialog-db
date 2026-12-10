@@ -14,10 +14,12 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use serde_json::error::Category;
 use serde_json::{Value as Json, json};
 use std::iter::once;
 
 use crate::error::TypeError;
+use crate::rule::body::BodyError;
 use crate::rule::{DeductiveRule, DeductiveRuleDescriptor, InductiveRule, InductiveRuleDescriptor};
 use crate::type_system::wire::{WireError, encode, legacy, read as read_type};
 use crate::type_system::{ConceptRef, NameShape, Primitive, Type as Kind};
@@ -289,14 +291,20 @@ fn it_refuses_a_type_slot_it_does_not_know() {
         .expect("the type constraint");
     constraint["where"]["is"]["colour"] = json!("red");
     let bytes = serde_ipld_dagcbor::to_vec(&json).expect("encodes");
-    let error = DeductiveRule::decode(&bytes).expect_err("an unknown slot is refused");
-    assert!(error.contains("colour"), "{error}");
+    let error = DeductiveRule::read(&bytes).map(|rule| rule.this());
+    assert!(
+        matches!(&error, Err(BodyError::Undecodable(reason)) if reason.contains("colour")),
+        "an unknown slot is refused as undecodable: {error:?}"
+    );
 
     let mut json = body_json(&unhex(TYPED_BEFORE));
     json["rule"]["when"][0]["where"]["is"]["primitive"]["shade"] = json!(1);
     let bytes = serde_ipld_dagcbor::to_vec(&json).expect("encodes");
-    let error = DeductiveRule::decode(&bytes).expect_err("an unknown legacy key is refused");
-    assert!(error.contains("shade"), "{error}");
+    let error = DeductiveRule::read(&bytes).map(|rule| rule.this());
+    assert!(
+        matches!(&error, Err(BodyError::Undecodable(reason)) if reason.contains("shade")),
+        "an unknown legacy key is refused as undecodable: {error:?}"
+    );
 }
 
 /// The type of the `type` constraint a stored body holds, read back.
@@ -461,12 +469,36 @@ fn it_names_a_bound_that_does_not_read() {
                 }
             ]
         }));
-        let error = parsed
-            .expect_err("a malformed bound is refused")
-            .to_string();
+        let error = parsed.expect_err("a malformed bound is refused");
+        assert!(
+            matches!(error.classify(), Category::Data),
+            "{bound}: a malformed bound is a data error: {error}"
+        );
+        let error = error.to_string();
         assert!(
             error.contains(">=") && error.contains(why) && !error.contains("unknown variant"),
             "{bound}: {error}"
+        );
+
+        let mut json = body_json(
+            &demanding_or_why(json!({ "type": { "uint": {} }, ">=": 5 }))
+                .expect("a natural of at least 5 compiles")
+                .encode(),
+        );
+        let premise = json["rule"]["when"]
+            .as_array()
+            .expect("premises")
+            .iter()
+            .position(|premise| premise["assert"] == json!("type"))
+            .expect("the type constraint");
+        let is = &mut json["rule"]["when"][premise]["where"]["is"];
+        assert!(is.get(">=").is_some(), "the body holds the bound: {is}");
+        is[">="] = bound.clone();
+        let bytes = serde_ipld_dagcbor::to_vec(&json).expect("encodes");
+        let read = DeductiveRule::read(&bytes).map(|rule| rule.this());
+        assert!(
+            matches!(&read, Err(BodyError::Undecodable(reason)) if reason.contains(">=") && reason.contains(why)),
+            "{bound}: a stored body with the bound is undecodable: {read:?}"
         );
     }
 }
@@ -503,6 +535,16 @@ fn it_refuses_bounds_no_value_of_the_type_lies_between() {
         json!({ "type": { "uint": {} }, ">=": -5, "<=": -1 }),
         json!({ "type": { "int": {} }, ">=": 5, "<=": 3 }),
         json!({ "type": { "int": {} }, ">": 3, "<": 3 }),
+        // A whole float bound is written as an integer, so it is read as
+        // one here too.
+        json!({ "type": { "uint": {} }, "<": 0.0 }),
+        json!({ "type": { "uint": {} }, "<=": -1.0 }),
+        json!({ "type": { "int": {} }, ">=": 5.0, "<=": 3.0 }),
+        json!({ "type": { "uint": {} }, "<": { "integer:": 0 } }),
+        // Integer bounds out of order on floats are refused as written,
+        // though the body would write them as floats.
+        json!({ "type": { "float": {} }, ">=": 5, "<=": 3 }),
+        json!({ "type": { "float": {} }, ">": 5, "<": 5 }),
     ] {
         let error = demanding_or_why(is.clone()).expect_err("an empty interval is refused");
         assert!(error.contains("no value"), "{is}: {error}");
@@ -631,6 +673,103 @@ fn it_accepts_bounds_the_empty_interval_check_does_not_read() {
     }
 }
 
+/// Every rule that compiles stores a body that reads back as itself, and
+/// every rule whose body would not read back is refused when it compiles,
+/// with a typed error, never once its body is stored. Run over a grid of
+/// member sets, bound literals and slots: each type alone, with one bound
+/// and with a lower and an upper bound. A body writes bounds in one kind
+/// of number ([`encode`]), so the check that refuses bounds no value lies
+/// within reads them so too: `{uint} < 0.0` is refused as `{uint} < 0` is.
+#[dialog_common::test]
+fn it_compiles_a_type_exactly_when_its_body_reads_back() {
+    let members = [
+        json!({ "uint": {} }),
+        json!({ "int": {} }),
+        json!({ "float": {} }),
+        json!({ "uint": {}, "int": {} }),
+        json!({ "int": {}, "float": {} }),
+        json!({ "uint": {}, "float": {} }),
+        json!({ "uint": {}, "option": {} }),
+        json!({ "uint": {}, "text": {} }),
+        json!({ "text": {} }),
+    ];
+    let bounds = [
+        json!(0),
+        json!(3),
+        json!(5),
+        json!(-1),
+        json!(-5),
+        json!(0.0),
+        json!(3.0),
+        json!(5.0),
+        json!(-1.0),
+        json!(1.5),
+        json!(-0.5),
+        json!({ "integer:": 0 }),
+        json!({ "integer:": 5 }),
+        json!({ "natural:": "1180591620717411303424" }),
+        json!("a"),
+        json!("b"),
+    ];
+    let mut types = Vec::new();
+    for member in &members {
+        types.push(json!({ "type": member }));
+        for bound in &bounds {
+            for slot in [">=", ">", "<=", "<"] {
+                types.push(json!({ "type": member, slot: bound }));
+            }
+            for upper in &bounds {
+                for (low, high) in [(">=", "<="), (">=", "<"), (">", "<="), (">", "<")] {
+                    types.push(json!({ "type": member, low: bound, high: upper }));
+                }
+            }
+        }
+    }
+    let (mut compiled, mut refused) = (0, 0);
+    for is in types {
+        let Ok(rule) = serde_json::from_value::<DeductiveRuleDescriptor>(json!({
+            "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+            "when": [
+                {
+                    "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                    "where": {
+                        "this": { "?": { "name": "this" } },
+                        "value": { "?": { "name": "value" } }
+                    }
+                },
+                { "assert": "type", "where": { "of": { "?": { "name": "value" } }, "is": is } }
+            ]
+        })) else {
+            // A type that does not read is refused before anything compiles.
+            continue;
+        };
+        match rule.compile() {
+            Ok(rule) => {
+                compiled += 1;
+                let read = DeductiveRule::decode(&rule.encode()).unwrap_or_else(|error| {
+                    panic!("{is}: compiles, but its body does not read back: {error}")
+                });
+                assert_eq!(read.this(), rule.this(), "{is}: read back as itself");
+                assert_eq!(read.encode(), rule.encode(), "{is}: the same bytes again");
+            }
+            Err(error) => {
+                refused += 1;
+                assert!(
+                    matches!(
+                        error,
+                        TypeError::EmptyInterval { .. } | TypeError::UnencodableConstant { .. }
+                    ),
+                    "{is}: refused with {error:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        compiled > 0 && refused > 0,
+        "{compiled} compiled, {refused} refused"
+    );
+}
+
 /// A type that admits absence is never emptied by its bounds: it still
 /// admits a missing value, so bounds no number lies within leave the
 /// rule compiling.
@@ -669,13 +808,20 @@ fn reading_constant(other: Json) -> DeductiveRule {
 
 /// A constant written as a whole number and as its float has one
 /// identity, since a rule's identity reads a number by its value, and so
-/// must have one body: two bodies under one entity fire neither.
+/// must have one body.
 ///
 /// It does not hold yet: the body writes a constant as the `Value` it was
 /// given, `natural:` 5 or `float:` 5.0, while the identity reads both as
-/// the number 5. Writing one spelling is a change to how a term's
-/// constant is encoded, outside the type's wire form, so it is pinned
-/// here until that change lands.
+/// the number 5. On a branch, asserting both rules stores two bodies
+/// under the one entity and the rule still derives; retracting either
+/// leaves the other body with no indexes, and the rule derives nothing.
+/// `Branch::upgrade_rules` never cleans that up. A comparison against a
+/// constant has the same gap: a `>=` premise `with` 5 and `with` 5.0
+/// share an identity but not a body (a type's bound no longer does, see
+/// `it_writes_a_bound_written_whole_or_as_a_float_in_one_spelling`). Writing one
+/// spelling is a change to how a term's constant is encoded, outside the
+/// type's wire form, so it is pinned here until that change lands
+/// (dialog-db/dialog-db#1006).
 #[dialog_common::test]
 #[ignore = "a constant 5 and 5.0 share an identity but not a body; the term encoding writes the Value as given"]
 fn it_identifies_a_constant_written_whole_or_as_a_float_by_one_body() {

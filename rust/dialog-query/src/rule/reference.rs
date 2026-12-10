@@ -1319,6 +1319,17 @@ mod tests {
             variable_layers("b", "a", ["seen", "heard"]).encode(),
             "the slots renamed, one body"
         );
+        for (first, second) in [("x", "y"), ("c", "d")] {
+            let named = variable_layers(first, second, ["seen", "heard"]);
+            let swapped = variable_layers(second, first, ["seen", "heard"]);
+            assert_eq!(named.this(), rule.this(), "{first}, {second}: renamed");
+            assert_eq!(named.this(), swapped.this(), "{first}, {second}: swapped");
+            assert_eq!(
+                named.encode(),
+                swapped.encode(),
+                "{first}, {second}: one body"
+            );
+        }
     }
 
     /// A rule whose one premise reads `ping` in the layer slot `first`
@@ -1983,59 +1994,62 @@ mod tests {
         assert_eq!(decoded.encode(), rule.encode(), "the body writes itself");
     }
 
-    /// A layer slot named like a field is that field's parameter: bound,
-    /// the field and the layer are both what it is bound to, which is the
-    /// rule with a slot of its own bound to the same; unbound, the layer
-    /// is the field's value. Neither is the rule leaving the field
-    /// unbound, and the field's binding survives the stored body.
+    /// A layer slot named like a field is a slot the premise leaves
+    /// unbound: what it binds under the field's name is the field's value,
+    /// as `main` runs it. Whatever the field is bound to (nothing, a blank,
+    /// a variable used once, one the rule reads elsewhere, a constant), the
+    /// rule is the one reading in a slot of its own left unbound, with the
+    /// field bound alike. Only a slot bound to the field's variable joins
+    /// the two, and that rule is another. The field's binding survives the
+    /// stored body.
     #[dialog_common::test]
-    fn it_reads_a_slot_named_like_a_field_as_the_fields_parameter() {
+    fn it_reads_a_slot_named_like_a_field_as_a_slot_of_its_own() {
         fn fields(slot: &str) -> [(&str, &str, Option<&str>); 2] {
             [("at", "probe/at", None), ("v", "probe/v", Some(slot))]
         }
-        let shared = parameters(
+        for binding in [
+            None,
+            Some(serde_json::json!({ "?": {} })),
+            Some(var("once")),
+            Some(var("x")),
+            Some(serde_json::json!("session:")),
+        ] {
+            let mut bind = serde_json::json!({ "v": var("x") });
+            if let Some(binding) = &binding {
+                bind["at"] = binding.clone();
+            }
+            let apart = parameters(&fields("s"), bind.clone());
+            let named = parameters(&fields("at"), bind);
+            assert_eq!(named.this(), apart.this(), "{binding:?}: any layer");
+            assert_eq!(named.encode(), apart.encode(), "{binding:?}");
+            round_trips(&named);
+            round_trips(&apart);
+        }
+        let named = parameters(
             &fields("at"),
-            serde_json::json!({ "at": var("l"), "v": var("x") }),
+            serde_json::json!({ "at": var("x"), "v": var("x") }),
         );
-        let split = parameters(
+        let joined = parameters(
             &fields("s"),
-            serde_json::json!({ "at": var("l"), "s": var("l"), "v": var("x") }),
-        );
-        let loose = parameters(
-            &fields("s"),
-            serde_json::json!({ "s": var("l"), "v": var("x") }),
-        );
-        assert_ne!(shared.this(), loose.this(), "the field bound, or not");
-        assert_ne!(shared.encode(), loose.encode(), "the field bound, or not");
-        assert_eq!(
-            shared.this(),
-            split.this(),
-            "one parameter, or two bound alike"
-        );
-        assert_eq!(shared.encode(), split.encode(), "one body");
-        round_trips(&shared);
-        round_trips(&split);
-        round_trips(&loose);
-
-        let joined = parameters(&fields("at"), serde_json::json!({ "v": var("x") }));
-        let apart = parameters(&fields("s"), serde_json::json!({ "v": var("x") }));
-        assert_ne!(
-            joined.this(),
-            apart.this(),
-            "the layer is the field's value, or any"
+            serde_json::json!({ "at": var("x"), "s": var("x"), "v": var("x") }),
         );
         round_trips(&joined);
-        round_trips(&apart);
+        assert_ne!(
+            named.this(),
+            joined.this(),
+            "a slot named like a field, or bound to its variable"
+        );
         let renamed = parameters(
             &[("f", "probe/at", None), ("w", "probe/v", Some("f"))],
             serde_json::json!({ "w": var("x") }),
         );
+        let unbound = parameters(&fields("s"), serde_json::json!({ "v": var("x") }));
         assert_eq!(
-            joined.this(),
+            unbound.this(),
             renamed.this(),
             "the field and its reader renamed"
         );
-        assert_eq!(joined.encode(), renamed.encode());
+        assert_eq!(unbound.encode(), renamed.encode());
     }
 
     /// Fields, slots and variables have names of their own: a slot named
@@ -2195,11 +2209,11 @@ mod tests {
         }))
     }
 
-    /// Fields alike that read in each other's layers in a cycle are one
-    /// rule however they are named. A slot named like a field bound to a
-    /// variable reads in the layer that variable is, so it is the rule
-    /// reading in a slot of its own bound to that variable, and renaming
-    /// the fields, the slots that name them kept, is the same rule.
+    /// Fields alike that read in slots named like each other, in a cycle,
+    /// are one rule however they are named. A slot named like a field is
+    /// one the premise leaves unbound, so the rule is the one reading each
+    /// field in a slot of its own left unbound, and renaming the fields,
+    /// the slots that name them kept, is the same rule.
     #[dialog_common::test]
     fn it_names_fields_reading_in_each_others_layers_alike() {
         let given = layered(
@@ -2219,12 +2233,19 @@ mod tests {
                 [("f0", "x", "f1"), ("f2", "y", "f2"), ("f1", "y", "f0")],
                 &[],
             ),
-            // Each slot one of its own, bound to what it named.
-            layered(
-                [("f0", "x", "s"), ("f1", "y", "s"), ("f2", "y", "t")],
-                &[("s", "y"), ("t", "x")],
-            ),
+            // Each slot one of its own, left unbound.
+            layered([("f0", "x", "s"), ("f1", "y", "t"), ("f2", "y", "u")], &[]),
         ];
+        let joined = layered(
+            [("f0", "x", "s"), ("f1", "y", "s"), ("f2", "y", "t")],
+            &[("s", "y"), ("t", "x")],
+        );
+        assert_ne!(
+            given.this(),
+            joined.this(),
+            "slots bound to the fields' variables read in their layers"
+        );
+        round_trips(&joined);
         for (at, spelled) in spellings.iter().enumerate() {
             assert_eq!(given.this(), spelled.this(), "spelling {at}");
             assert_eq!(given.encode(), spelled.encode(), "spelling {at}");
@@ -2452,47 +2473,60 @@ mod tests {
         descriptor.compile().expect("rule compiles")
     }
 
-    /// A layer slot named like a field is that field's parameter in a
-    /// rule whose head is a set of writes as in one whose head is a
-    /// concept's (see
-    /// [`it_reads_a_slot_named_like_a_field_as_the_fields_parameter`]).
+    /// A layer slot named like a field is a slot of its own in a rule
+    /// whose head is a set of writes, as in one whose head is a concept's
+    /// (see [`it_reads_a_slot_named_like_a_field_as_a_slot_of_its_own`]):
+    /// whatever the field is bound to, the rule is the one reading in a
+    /// slot of its own left unbound; only a slot bound to the field's
+    /// variable joins the two.
     #[dialog_common::test]
-    fn it_reads_a_slot_named_like_a_field_as_the_fields_parameter_under_a_set_of_writes() {
+    fn it_reads_a_slot_named_like_a_field_as_a_slot_of_its_own_under_a_set_of_writes() {
         fn fields(slot: &str) -> [(&str, &str, Option<&str>); 2] {
             [("at", "probe/at", None), ("v", "probe/v", Some(slot))]
         }
-        let shared = written_parameters(
+        for binding in [
+            None,
+            Some(serde_json::json!({ "?": {} })),
+            Some(var("once")),
+            Some(var("x")),
+            Some(serde_json::json!("session:")),
+        ] {
+            let mut bind = serde_json::json!({ "v": var("x") });
+            if let Some(binding) = &binding {
+                bind["at"] = binding.clone();
+            }
+            let apart = written_parameters(&fields("s"), bind.clone());
+            let named = written_parameters(&fields("at"), bind);
+            assert_eq!(named.this(), apart.this(), "{binding:?}: any layer");
+            assert_eq!(named.encode(), apart.encode(), "{binding:?}");
+            round_trips(&named);
+            round_trips(&apart);
+        }
+        let named = written_parameters(
             &fields("at"),
-            serde_json::json!({ "at": var("l"), "v": var("x") }),
+            serde_json::json!({ "at": var("y"), "v": var("x") }),
         );
-        let loose = written_parameters(
+        let joined = written_parameters(
             &fields("s"),
-            serde_json::json!({ "s": var("l"), "v": var("x") }),
-        );
-        assert_ne!(shared.this(), loose.this(), "the field bound, or not");
-        assert_ne!(shared.encode(), loose.encode(), "the field bound, or not");
-        round_trips(&shared);
-        round_trips(&loose);
-
-        let joined = written_parameters(&fields("at"), serde_json::json!({ "v": var("x") }));
-        let apart = written_parameters(&fields("s"), serde_json::json!({ "v": var("x") }));
-        assert_ne!(
-            joined.this(),
-            apart.this(),
-            "the layer is the field's value, or any"
+            serde_json::json!({ "at": var("y"), "s": var("y"), "v": var("x") }),
         );
         round_trips(&joined);
-        round_trips(&apart);
+        assert_ne!(
+            named.this(),
+            joined.this(),
+            "a slot named like a field, or bound to its variable"
+        );
         let renamed = written_parameters(
             &[("f", "probe/at", None), ("w", "probe/v", Some("f"))],
             serde_json::json!({ "w": var("x") }),
         );
+        let unbound = written_parameters(&fields("s"), serde_json::json!({ "v": var("x") }));
         assert_eq!(
-            joined.this(),
+            unbound.this(),
             renamed.this(),
             "the field and its reader renamed"
         );
-        assert_eq!(joined.encode(), renamed.encode());
+        assert_eq!(unbound.encode(), renamed.encode());
     }
 
     /// A rule whose head is a set of writes, its body the alike cycles of

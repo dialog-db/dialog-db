@@ -20,11 +20,11 @@ use dialog_corpus::{Statement as _, selector::Constrained};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
-use dialog_query::rule::body::format_of;
+use dialog_query::rule::body::{BodyError, PATTERN_FORMAT, format_of};
 use dialog_query::rule::{DeductiveRuleDescriptor, InductiveRuleDescriptor};
 use dialog_query::{
-    AttributeStatement, Cardinality, ConceptQuery, DeductiveRule, InductiveRule, Parameters,
-    Relation, Term,
+    AttributeStatement, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule,
+    EvaluationError, InductiveRule, Parameters, Relation, Term, TypeError,
 };
 use futures_util::TryStreamExt as _;
 
@@ -573,6 +573,792 @@ async fn one_layer_scenario<S: PeerSpace>(
         "the rule as compiled runs the stored rule: no pair across two layers"
     );
     assert_eq!(derived(&stack, session, &rule).await?, expected);
+    Ok(())
+}
+
+/// How [`pinged_by_stamp`] reads the stamp.
+#[derive(Clone, Copy, Debug)]
+enum Stamp {
+    /// Its value a blank, in the slot named like it.
+    Blank,
+    /// Its value `?w`, the mark's value, in the slot named like it.
+    Marked,
+    /// Its value `?w`, the mark's value, in a slot bound to `?w`.
+    Joined,
+}
+
+/// A rule concluding what `this` pings and marks, given (or, when
+/// `negated`, unless) `this` holds a stamp read as `stamp` says. A slot
+/// named like the stamp is one the premise leaves unbound, whatever it
+/// binds the stamp to, as `main` runs it: the stamp is read in any layer.
+/// A slot bound to the stamp's variable reads it in the layer its value
+/// names.
+fn pinged_by_stamp(negated: bool, stamp: Stamp) -> Result<DeductiveRule> {
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let mut when = vec![
+        serde_json::json!({
+            "assert": { "with": { "ping": { "the": "cmd/ping", "as": "entity:" } } },
+            "where": { "this": var("this"), "ping": var("seen") }
+        }),
+        serde_json::json!({
+            "assert": { "with": { "mark": { "the": "cmd/mark", "as": "entity:" } } },
+            "where": { "this": var("this"), "mark": var("w") }
+        }),
+    ];
+    let (slot, value) = match stamp {
+        Stamp::Blank => ("stamp", serde_json::json!({ "?": {} })),
+        Stamp::Marked => ("stamp", var("w")),
+        Stamp::Joined => ("at", var("w")),
+    };
+    let mut bound = serde_json::json!({ "this": var("this"), "stamp": value });
+    if let Stamp::Joined = stamp {
+        bound["at"] = var("w");
+    }
+    let stamp = serde_json::json!({
+        "assert": { "with": {
+            "stamp": { "the": "cmd/stamp", "as": "entity:", "in": var(slot) }
+        } },
+        "where": bound
+    });
+    let mut unless = Vec::new();
+    if negated {
+        unless.push(stamp);
+    } else {
+        when.push(stamp);
+    }
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "seen": { "the": "log/seen", "as": "entity:" } } },
+        "when": when,
+        "unless": unless
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// The things the rules installed on the branch under `stack` conclude
+/// `log/seen` of, in order.
+async fn seen<S: PeerSpace>(
+    stack: &crate::Stack,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+) -> Result<Vec<Entity>> {
+    let mut terms = Parameters::new();
+    for name in ["this", "seen"] {
+        terms.insert(name.into(), Term::var(name));
+    }
+    let rows = stack
+        .query()
+        .select(ConceptQuery {
+            predicate: rule.conclusion().clone(),
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut things: Vec<Entity> = rows.iter().map(|row| row.entity().clone()).collect();
+    things.sort();
+    things.dedup();
+    Ok(things)
+}
+
+/// [`pinged_by_stamp`], each way, is stored in a body that decodes to it,
+/// and the commit installing it lands: the branch holds its body under its
+/// identity. Of three things that ping and mark the session layer, one
+/// holds no stamp, one a stamp naming the session layer held there, and
+/// one the same stamp held in the primary. Read in the slot named like
+/// it, with a blank or the mark's value, the stamp is read in any layer:
+/// given, the two stamped things are concluded; under `unless`, only the
+/// unstamped one, the negation binding nothing. Read in a slot bound to
+/// the mark's value, the stamp must be held in the layer it names: given,
+/// only the thing holding it there; under `unless`, the other two.
+async fn stamp_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    negated: bool,
+    stamp: Stamp,
+) -> Result<()> {
+    let rule = pinged_by_stamp(negated, stamp)?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(&rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let held = sources(&repo, session, &rule.this()).await?;
+    assert_eq!(held, vec![Value::Bytes(rule.encode())], "installed");
+    let Some(Value::Bytes(body)) = held.first() else {
+        panic!("a body: {held:?}");
+    };
+    assert_eq!(
+        DeductiveRule::decode(body)
+            .map_err(anyhow::Error::msg)?
+            .this(),
+        rule.this(),
+        "the body the branch holds is the rule"
+    );
+
+    let stack = branch.stack().perform(session).await?;
+    let own = crate::session_layer();
+    let signal = Entity::new()?;
+    let unstamped = Entity::new()?;
+    let stamped = Entity::new()?;
+    let elsewhere = Entity::new()?;
+    let mut transaction = stack.transaction();
+    for thing in [&unstamped, &stamped, &elsewhere] {
+        transaction = transaction
+            .assert(ping("cmd/ping", thing, &signal))
+            .assert(ping("cmd/mark", thing, &own));
+    }
+    transaction
+        .assert(ping("cmd/stamp", &stamped, &own).at(own.clone()))
+        .assert(ping("cmd/stamp", &elsewhere, &own))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let mut expected = match (negated, stamp) {
+        (false, Stamp::Blank | Stamp::Marked) => vec![stamped, elsewhere],
+        (true, Stamp::Blank | Stamp::Marked) => vec![unstamped],
+        (false, Stamp::Joined) => vec![stamped],
+        (true, Stamp::Joined) => vec![unstamped, elsewhere],
+    };
+    expected.sort();
+    assert_eq!(
+        seen(&stack, session, &rule).await?,
+        expected,
+        "unless {negated}, {stamp:?}"
+    );
+    Ok(())
+}
+
+/// A rule concluding what `this` pings, reading `ping` in the slot `a` and
+/// an optional `pong` it binds nothing to in the slot `b`, both slots
+/// bound to `?layer`, which nothing else reads.
+fn pinged_beside_an_optional_pong() -> Result<DeductiveRule> {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "seen": { "the": "log/seen", "as": "entity:" } } },
+        "when": [{
+            "assert": { "with": {
+                "ping": { "the": "cmd/ping", "as": "entity:", "in": { "?": { "name": "a" } } },
+                "pong": {
+                    "the": "cmd/pong", "as": "entity:", "in": { "?": { "name": "b" } },
+                    "optional": true
+                }
+            } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "ping": { "?": { "name": "seen" } },
+                "a": { "?": { "name": "layer" } },
+                "b": { "?": { "name": "layer" } }
+            }
+        }]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// The optional `pong` reads nothing, so the rule reads it not at all,
+/// nor the slot only it reads in: the body it stores binds no slot `b`,
+/// and decodes. The commit installing it lands, the branch loaded afresh
+/// holds its body under its identity, and it concludes what a thing
+/// pings, in whichever layer.
+async fn optional_pong_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = pinged_beside_an_optional_pong()?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(&rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let held = sources(&repo, session, &rule.this()).await?;
+    assert_eq!(held, vec![Value::Bytes(rule.encode())], "installed");
+    let Some(Value::Bytes(body)) = held.first() else {
+        panic!("a body: {held:?}");
+    };
+    assert_eq!(
+        DeductiveRule::decode(body)
+            .map_err(anyhow::Error::msg)?
+            .this(),
+        rule.this(),
+        "the body the branch holds is the rule"
+    );
+
+    let stack = branch.stack().perform(session).await?;
+    let own = crate::session_layer();
+    let signal = Entity::new()?;
+    let (primary, layered) = (Entity::new()?, Entity::new()?);
+    stack
+        .transaction()
+        .assert(ping("cmd/ping", &primary, &signal))
+        .assert(ping("cmd/ping", &layered, &signal).at(own.clone()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let mut expected = vec![primary, layered];
+    expected.sort();
+    assert_eq!(seen(&stack, session, &rule).await?, expected);
+    Ok(())
+}
+
+/// A rule concluding what `this` pings, from a premise reading `ping` and
+/// an optional `pong` it binds to `?z`, written twice; with `layered`,
+/// each field reads in the slot named like it. Once the repeat is read as
+/// the premise once, `?z` is read once, a blank, and the optional `pong`
+/// reads nothing.
+fn pinged_twice_beside_an_optional_pong(layered: bool) -> Result<DeductiveRule> {
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let mut ping = serde_json::json!({ "the": "cmd/ping", "as": "entity:" });
+    let mut pong = serde_json::json!({ "the": "cmd/pong", "as": "entity:", "optional": true });
+    if layered {
+        ping["in"] = var("ping");
+        pong["in"] = var("pong");
+    }
+    let premise = serde_json::json!({
+        "assert": { "with": { "ping": ping, "pong": pong } },
+        "where": { "this": var("this"), "ping": var("seen"), "pong": var("z") }
+    });
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "seen": { "the": "log/seen", "as": "entity:" } } },
+        "when": [premise.clone(), premise]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// [`pinged_twice_beside_an_optional_pong`], each way, is stored in a
+/// body that decodes to it, the commit installing it lands, and it
+/// concludes what a thing pings, with a `pong` or without.
+async fn twice_optional_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    layered: bool,
+) -> Result<()> {
+    let rule = pinged_twice_beside_an_optional_pong(layered)?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(&rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let held = sources(&repo, session, &rule.this()).await?;
+    assert_eq!(held, vec![Value::Bytes(rule.encode())], "installed");
+    let Some(Value::Bytes(body)) = held.first() else {
+        panic!("a body: {held:?}");
+    };
+    assert_eq!(
+        DeductiveRule::decode(body)
+            .map_err(anyhow::Error::msg)?
+            .this(),
+        rule.this(),
+        "the body the branch holds is the rule"
+    );
+
+    let stack = branch.stack().perform(session).await?;
+    let signal = Entity::new()?;
+    let (alone, answered) = (Entity::new()?, Entity::new()?);
+    stack
+        .transaction()
+        .assert(ping("cmd/ping", &alone, &signal))
+        .assert(ping("cmd/ping", &answered, &signal))
+        .assert(ping("cmd/pong", &answered, &signal))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let mut expected = vec![alone, answered];
+    expected.sort();
+    assert_eq!(
+        seen(&stack, session, &rule).await?,
+        expected,
+        "layered {layered}"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_installs_and_fires_a_premise_written_twice_beside_an_optional_field_on_a_volatile_branch()
+-> Result<()> {
+    for layered in [false, true] {
+        let (session, peer) = test_session_with_peer().await;
+        twice_optional_scenario(&session, &peer, layered).await?;
+    }
+    Ok(())
+}
+
+/// Native only, as below; the web run of
+/// `it_installs_and_fires_a_premise_written_twice_beside_an_optional_field_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_installs_and_fires_a_premise_written_twice_beside_an_optional_field_on_a_filesystem_branch()
+-> Result<()> {
+    for layered in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        twice_optional_scenario(&session, &peer, layered).await?;
+    }
+    Ok(())
+}
+
+/// A rule concluding what `this` pings, given it holds a stamp read in
+/// the slot `this` (`in: ?this`), as `main` reads it: the premise binds
+/// `this` to the thing, not to a layer, so the slot is one it leaves
+/// unbound, and the stamp is read in any layer.
+fn pinged_stamped_in_this() -> Result<DeductiveRule> {
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "seen": { "the": "log/seen", "as": "entity:" } } },
+        "when": [
+            {
+                "assert": { "with": { "ping": { "the": "cmd/ping", "as": "entity:" } } },
+                "where": { "this": var("this"), "ping": var("seen") }
+            },
+            {
+                "assert": { "with": {
+                    "stamp": { "the": "cmd/stamp", "as": "entity:", "in": var("this") }
+                } },
+                "where": { "this": var("this"), "stamp": var("w") }
+            }
+        ]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// [`pinged_stamped_in_this`] installs, and concludes a thing stamped in
+/// the primary and one stamped in the session layer, and not one holding
+/// no stamp.
+async fn stamped_in_this_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = pinged_stamped_in_this()?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    branch
+        .transaction()
+        .assert(&rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        sources(&repo, session, &rule.this()).await?,
+        vec![Value::Bytes(rule.encode())],
+        "installed"
+    );
+    let stack = branch.stack().perform(session).await?;
+    let own = crate::session_layer();
+    let signal = Entity::new()?;
+    let (unstamped, primary, layered) = (Entity::new()?, Entity::new()?, Entity::new()?);
+    let mut transaction = stack.transaction();
+    for thing in [&unstamped, &primary, &layered] {
+        transaction = transaction.assert(ping("cmd/ping", thing, &signal));
+    }
+    transaction
+        .assert(ping("cmd/stamp", &primary, &signal))
+        .assert(ping("cmd/stamp", &layered, &signal).at(own.clone()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let mut expected = vec![primary, layered];
+    expected.sort();
+    assert_eq!(seen(&stack, session, &rule).await?, expected);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_field_in_the_slot_this_in_any_layer_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    stamped_in_this_scenario(&session, &peer).await
+}
+
+/// Native only, as below; the web run of
+/// `it_reads_a_field_in_the_slot_this_in_any_layer_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_field_in_the_slot_this_in_any_layer_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    stamped_in_this_scenario(&session, &peer).await
+}
+
+/// The layer [`hinted`] names in its head.
+#[derive(Clone, Copy, Debug)]
+enum Hint {
+    /// `?w`, bound by a premise of its own.
+    Bound,
+    /// The head's own value (`hint in: ?hint`).
+    Itself,
+}
+
+/// A rule concluding `log/hint` of what `this` hints, its head in a
+/// variable layer the body binds, as `hint` says.
+fn hinted(hint: Hint) -> Result<DeductiveRule> {
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let layer = match hint {
+        Hint::Bound => var("w"),
+        Hint::Itself => var("hint"),
+    };
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "hint": { "the": "log/hint", "as": "entity:", "in": layer } } },
+        "when": [
+            {
+                "assert": { "with": { "hint": { "the": "cmd/hint", "as": "entity:" } } },
+                "where": { "this": var("this"), "hint": var("hint") }
+            },
+            {
+                "assert": { "with": { "mark": { "the": "cmd/mark", "as": "entity:" } } },
+                "where": { "this": var("this"), "mark": var("w") }
+            }
+        ]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// The things whose `log/hint` is read in `layer`, or in any layer with
+/// none, from the rules installed on `stack`'s branch, and `rule` too when
+/// `laid` is given.
+async fn hinted_in<S: PeerSpace>(
+    stack: &crate::Stack,
+    session: &Peer<S, Session>,
+    layer: Option<&Entity>,
+    laid: Option<&DeductiveRule>,
+) -> Result<Vec<Entity>> {
+    let mut field = serde_json::json!({ "the": "log/hint", "as": "entity:" });
+    if let Some(layer) = layer {
+        field["in"] = layer.to_string().into();
+    }
+    let predicate: ConceptDescriptor =
+        serde_json::from_value(serde_json::json!({ "with": { "hint": field } }))?;
+    let mut terms = Parameters::new();
+    for name in ["this", "hint"] {
+        terms.insert(name.into(), Term::var(name));
+    }
+    let query = stack.query();
+    let query = match laid {
+        Some(rule) => query.with(rule),
+        None => query,
+    };
+    let rows = query
+        .select(ConceptQuery { predicate, terms })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut things: Vec<Entity> = rows.iter().map(|row| row.entity().clone()).collect();
+    things.sort();
+    things.dedup();
+    Ok(things)
+}
+
+/// [`hinted`], each way, compiles, installs and derives: laid over a
+/// read, from the body the branch holds once the commit installing it
+/// lands, and nothing once a commit retracts it. A deduction is stored
+/// nowhere, so its head's layer places nothing: a read in any layer, or
+/// in a layer the body names or not, sees both things, as `main` reads
+/// every deductive head, a constant layer as well. An inductive head
+/// writes into the layer its body binds (`retract_assert_tests`).
+async fn hinted_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    hint: Hint,
+) -> Result<()> {
+    let rule = hinted(hint)?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let (own, control) = (crate::session_layer(), crate::control_layer());
+    let (here, there) = (Entity::new()?, Entity::new()?);
+    let signal = Entity::new()?;
+    let named = |layer: &Entity| match hint {
+        Hint::Bound => (signal.clone(), layer.clone()),
+        Hint::Itself => (layer.clone(), signal.clone()),
+    };
+    let mut transaction = branch.transaction();
+    for (thing, layer) in [(&here, &own), (&there, &control)] {
+        let (hinted, marked) = named(layer);
+        transaction = transaction
+            .assert(ping("cmd/hint", thing, &hinted))
+            .assert(ping("cmd/mark", thing, &marked));
+    }
+    transaction.commit().publish().perform(session).await?;
+    let mut both = vec![here.clone(), there.clone()];
+    both.sort();
+
+    for laid in [Some(&rule), None] {
+        if laid.is_none() {
+            branch
+                .transaction()
+                .assert(&rule)
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+            assert_eq!(
+                sources(&repo, session, &rule.this()).await?,
+                vec![Value::Bytes(rule.encode())],
+                "{hint:?}: installed"
+            );
+        }
+        let stack = branch.stack().perform(session).await?;
+        let at = if laid.is_some() {
+            "laid over"
+        } else {
+            "installed"
+        };
+        for layer in [None, Some(&own), Some(&control)] {
+            assert_eq!(
+                hinted_in(&stack, session, layer, laid).await?,
+                both,
+                "{hint:?} {at}: read in {layer:?}"
+            );
+        }
+    }
+
+    branch
+        .transaction()
+        .retract(&rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let stack = branch.stack().perform(session).await?;
+    assert_eq!(
+        hinted_in(&stack, session, None, None).await?,
+        Vec::<Entity>::new(),
+        "{hint:?}: retracted, nothing derived"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_derives_a_head_in_a_layer_its_body_binds_on_a_volatile_branch() -> Result<()> {
+    for hint in [Hint::Bound, Hint::Itself] {
+        let (session, peer) = test_session_with_peer().await;
+        hinted_scenario(&session, &peer, hint).await?;
+    }
+    Ok(())
+}
+
+/// Native only, as below; the web run of
+/// `it_derives_a_head_in_a_layer_its_body_binds_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_derives_a_head_in_a_layer_its_body_binds_on_a_filesystem_branch() -> Result<()> {
+    for hint in [Hint::Bound, Hint::Itself] {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        hinted_scenario(&session, &peer, hint).await?;
+    }
+    Ok(())
+}
+
+/// A rule concluding `x` and `u`, two fields of `log/x`, from `p/c` and
+/// `p/b` of `this`, each field read in the layer `layers` gives it, in
+/// any layer with none, and its head fields named `names`.
+fn twice_headed(layers: [Option<&str>; 2], names: [&str; 2]) -> Result<DeductiveRuleDescriptor> {
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let field = |layer: Option<&str>| {
+        let mut field = serde_json::json!({ "the": "log/x", "as": "entity:" });
+        if let Some(layer) = layer {
+            field["in"] = layer.into();
+        }
+        field
+    };
+    let [x, u] = names;
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { x: field(layers[0]), u: field(layers[1]) } },
+        "when": [{
+            "assert": { "with": {
+                "a": { "the": "p/c", "as": "entity:" },
+                "b": { "the": "p/b", "as": "entity:" }
+            } },
+            "where": { "this": var("this"), "a": var(x), "b": var(u) }
+        }]
+    }))?;
+    Ok(rule)
+}
+
+/// What a read of `rule`'s conclusion answers on `stack`, laid over it.
+async fn concluded<S: PeerSpace>(
+    stack: &crate::Stack,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+) -> Result<usize, EvaluationError> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    for (name, _) in rule.conclusion().with().iter() {
+        terms.insert(name.into(), Term::var(name));
+    }
+    stack
+        .query()
+        .with(rule)
+        .select(ConceptQuery {
+            predicate: rule.conclusion().clone(),
+            terms,
+        })
+        .perform(session)
+        .try_vec()
+        .await
+        .map(|rows| rows.len())
+}
+
+/// A head of two fields of one attribute derives both from one of them,
+/// which leaves the other unbound: the read of its conclusion is refused,
+/// as `main` refuses it, in every spelling, a field read in a layer or
+/// none, and from the body it is stored in. Read as one field, the two
+/// would come back equal, which is no row the rule derives.
+///
+/// Two fields in one layer, or both in none, write one cell of a relation
+/// of cardinality one with two values, and a head of writes refuses that
+/// as it compiles (`TypeError::ConflictingWrites`), so there is no body of
+/// it to read; one `main` stored, in the format before writes, reads back
+/// refused (`BodyError::IllTyped`), and nothing derives from it.
+async fn twice_headed_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let (this, c, b) = (Entity::new()?, Entity::new()?, Entity::new()?);
+    branch
+        .transaction()
+        .assert(ping("p/c", &this, &c))
+        .assert(ping("p/b", &this, &b))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let stack = branch.stack().perform(session).await?;
+    for layers in [
+        [None, None],
+        [Some("session:"), None],
+        [None, Some("session:")],
+        [Some("session:"), Some("session:")],
+        [Some("control:"), None],
+    ] {
+        for names in [["x", "u"], ["q", "a"]] {
+            let descriptor = twice_headed(layers, names)?;
+            if layers[0] == layers[1] {
+                let refused = descriptor.clone().compile();
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(TypeError::ConflictingWrites { the, .. }) if the == "log/x"
+                    ),
+                    "{layers:?} {names:?}: {refused:?}"
+                );
+                /// A body `main` stored: the descriptor beside its format.
+                #[derive(serde::Serialize)]
+                struct Envelope<T> {
+                    format: u64,
+                    rule: T,
+                }
+                let earlier = serde_ipld_dagcbor::to_vec(&Envelope {
+                    format: PATTERN_FORMAT,
+                    rule: &descriptor,
+                })?;
+                let read = DeductiveRule::read(&earlier);
+                assert!(
+                    matches!(&read, Err(BodyError::IllTyped(_))),
+                    "{layers:?} {names:?} stored: {read:?}"
+                );
+                continue;
+            }
+            let rule = descriptor.compile()?;
+            let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+            for (read, rule) in [("written", &rule), ("stored", &stored)] {
+                let refused = concluded(&stack, session, rule).await;
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(EvaluationError::Store(reason))
+                            if reason.starts_with("covering rule:")
+                                && reason.contains("does not bind variable")
+                    ),
+                    "{layers:?} {names:?} {read}: {refused:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_a_head_of_two_fields_of_one_attribute_as_main_does_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    twice_headed_scenario(&session, &peer).await
+}
+
+/// Native only, as below; the web run of
+/// `it_refuses_a_head_of_two_fields_of_one_attribute_as_main_does_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_a_head_of_two_fields_of_one_attribute_as_main_does_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    twice_headed_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_installs_and_fires_a_rule_dropping_an_optional_field_from_a_shared_slot_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    optional_pong_scenario(&session, &peer).await
+}
+
+/// Native only, as below; the web run of
+/// `it_installs_and_fires_a_rule_dropping_an_optional_field_from_a_shared_slot_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_installs_and_fires_a_rule_dropping_an_optional_field_from_a_shared_slot_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    optional_pong_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_installs_and_fires_a_rule_reading_a_field_in_the_slot_named_like_it_on_a_volatile_branch()
+-> Result<()> {
+    for negated in [false, true] {
+        for stamp in [Stamp::Blank, Stamp::Marked, Stamp::Joined] {
+            let (session, peer) = test_session_with_peer().await;
+            stamp_scenario(&session, &peer, negated, stamp).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Native only, as below; the web run of
+/// `it_installs_and_fires_a_rule_reading_a_field_in_the_slot_named_like_it_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_installs_and_fires_a_rule_reading_a_field_in_the_slot_named_like_it_on_a_filesystem_branch()
+-> Result<()> {
+    for negated in [false, true] {
+        for stamp in [Stamp::Blank, Stamp::Marked, Stamp::Joined] {
+            let root = tempfile::tempdir()?;
+            let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+            stamp_scenario(&session, &peer, negated, stamp).await?;
+        }
+    }
     Ok(())
 }
 

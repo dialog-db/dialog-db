@@ -128,14 +128,31 @@ What this changes for you:
 
 - A rule that types a variable, or holds a `type` constraint, has
   another body and another entity than it had. A rule that types
-  nothing keeps both. Every rule whose body holds a `boolean/not`, a
-  comparison or any formula whose slots carry a type is among the ones
-  that move.
+  nothing keeps both. A rule holding a `boolean/not` moves too, since
+  that formula types its slots. A comparison (`<`, `<=`, `>`, `>=`) or
+  an `==` over variables no type constrains types nothing, and keeps
+  its entity and its body.
 - `type_system::Type` serializes as its named form everywhere (in a
   rule descriptor, a schema's `Field`, a formula's `Cell`). It reads the
   named form exactly as written and still reads the derived one.
   `Primitive`, `Refinement`, `Interval` and `IntervalBound` no longer
   implement `Serialize`: nothing writes the bits.
+- The new `type_system::wire::read` reads a type in the named form
+  exactly as written, each slot as the refinement it spells with
+  nothing narrowed, so a type read and written again keeps its
+  spelling; it is what `Type`'s `Deserialize` reads for that form, and
+  it refuses a slot it does not know. It reads only what the writer
+  writes: a `domain` naming more than one segment (`"a/b"`) or none, a
+  `starts-with` that names a domain (`"todo.list/"`) or nothing, and an
+  `as` entry naming two concepts are refused with `WireError::Malformed`;
+  a prefix, name shape or `as` on a type with no member that carries one
+  with `WireError::Uninhabited`; a bound no member of the type orders
+  (`{text} >= {"symbol:": "a/b"}`, `{boolean} >= true`) with
+  `WireError::Bound`. Within a rule body, a key beside a concept `as`
+  lists refuses the body by name, as any unknown key does.
+  `wire::decode` still reads
+  a `/query` request's type in either form, each constraint narrowing
+  the set.
 - An interval bound is written as the literal it came from, tagged by
   its type where bare JSON would read back as another
   (`{"symbol:": "todo.list/name"}`, `{"integer:": 3}`); a `/query`
@@ -152,7 +169,10 @@ What this changes for you:
   one rule with one body, written `>=: 5`, and so are a wide bound's
   digits tagged `natural:` and `integer:`. A `>=: -3` beside
   `<=: {"natural:": 5}`, refused before as bounds of two types, now
-  reads.
+  reads. A known fault remains: a type of integers alone with a lower
+  bound that is not negative (`{"int": {}}` at least 0 or at least 5)
+  admits no value, the integer 7 included
+  ([#1005](https://github.com/dialog-db/dialog-db/issues/1005)).
 - A bound that does not read is refused naming the bound and what is
   wrong with it, with the new `WireError::Bound { slot, reason }`; a
   `type` premise that does not read reports the constraint's error, not
@@ -166,7 +186,16 @@ What this changes for you:
   3), or is of naturals only and bounded below zero (at most -1, less
   than 0), is refused when it compiles, with the new
   `TypeError::EmptyInterval`. Before, it compiled, and since a type's
-  interval is advisory, its `type` constraint admitted every `uint`. A
+  interval is advisory, its `type` constraint admitted every `uint`. The
+  bounds are checked as the body writes them, so a whole float bound is
+  read as the integer it equals and an integer bound in the one integer
+  type its values take: `{uint} < 0.0`, `{uint} <= -1.0`,
+  `{int} >= 5.0 <= 3.0` and `{uint} < {"integer:": 0}` are refused as
+  `{uint} < 0` is. Every rule that compiles stores a body that reads
+  back as the same rule, and a rule whose body would not is refused
+  when it compiles, not when a commit installs it. The bounds are
+  checked as written too, so `{float} >= 5 <= 3`, refused before bounds
+  had one spelling, still is. A
   type with members other than numbers (`uint` or `text`, at most -1)
   is not refused: the bounds hold back none of its texts. Nor is a type
   that admits absence (`uint` or `option`, at most -1): it still admits
@@ -185,10 +214,14 @@ What this changes for you:
   an integer bound as a float. Before, the two spellings were one
   identity with two bodies, so installing both stored two bodies under
   one entity. A constant in a premise
-  (`"other": 5` and `"other": 5.0`) still has one identity and two
-  bodies: the body writes the constant as given, and that is a change to
-  how a term's constant is encoded, not to a type's, left for a later
-  change.
+  (`"other": 5` and `"other": 5.0`, or a `>=` premise `with` either)
+  still has one identity and two bodies: the body writes the constant as
+  given, and that is a change to how a term's constant is encoded, not
+  to a type's, left for a later change
+  ([#1006](https://github.com/dialog-db/dialog-db/issues/1006)).
+  Installing both stores two bodies under the entity, and the rule
+  derives; retracting either withdraws both, with every index, as a
+  retraction withdraws every body stored for its rule.
 - Bounds of two types say what is wrong with them: a float beside an
   integer (write both as floats), or integers no one integer type holds
   (`>= -3` beside a natural past the greatest integer). Before, both
@@ -196,6 +229,34 @@ What this changes for you:
 - Within a format 4 or 5 body, a slot of a named type this release does
   not know refuses the body, by name, as an unknown key anywhere else
   in it does.
+- A rule the previous release stored with one of those refused types
+  derived rows there, and derives none here: its body no longer
+  decodes, so the rule is inert, and `Branch::upgrade_rules` lists it
+  under `undecodable`. The bounds were advisory, so such a rule derived
+  every value of its type's members, or of the attribute it read when
+  the type sat in a typed premise or under `unless`: `{uint} < 0` gave
+  every natural, `{int} <= inf` every integer. The shapes are a type
+  bounded by an infinity, integer bounds out of order (`{int} >= 5 <=
+  3`), and a type of naturals bounded below zero (`{uint} < 0`,
+  `{uint} <= -5`, `{uint} < 0.0`), each with no member but numbers and
+  no absence. The author rewrites the rule: drops the bound, makes it
+  finite, or puts it in order. Of a corpus of 2039 rules typed every way
+  the previous release typed a value, 198 are such rules (108 bounded
+  by an infinity, 90 by bounds that leave no value), and 186 of them
+  derived rows there.
+- `Branch::upgrade_rules` never fails a branch over one body. A body
+  that decodes as a rule whose body, as this release writes it, a
+  commit would refuse is listed under `undecodable` and left in place,
+  with its indexes, and every other rule is upgraded. Before, such a
+  body made the upgrade fail and nothing on the branch was upgraded.
+- `Branch::upgrade_rules` also keeps a body it does not move, with
+  every index under its entity, where that entity holds other bodies
+  that do move: bytes that decode as no rule or as a refused rule
+  (listed under `undecodable`), or a body no rewriting reads with its
+  meaning (listed under `unmapped`). The bodies that move are withdrawn
+  from the entity, and nothing else is. Before, the upgrade withdrew
+  every fact under such an entity, the kept body and its indexes
+  included, so the bytes it listed were gone from the branch.
 
 Why: a bit mask means something else once the lattice's bits are
 reordered or extended, and a rule's identity must not depend on them.
@@ -214,29 +275,62 @@ reordered or extended, and a rule's identity must not depend on them.
   number does not change (4, or 5 for a rule holding a pattern). An
   embedder runs `Branch::upgrade_rules` on each branch after upgrading,
   and again after pulling rules a replica on the previous release
-  wrote.
+  wrote. A rule retracted on this release before the upgrade runs stays
+  retracted: the retraction withdraws the earlier body, found through
+  the index of what the rule concludes, with its indexes, so the
+  upgrade does not install it again.
 - The previous release does not read a body this one writes for a rule
   that types a variable: it refuses the named type, so the rule is
   inert there.
 - A body the previous release stored whose type is bounded by a float
   that is not finite (an infinity, which it wrote) no longer decodes:
   the rule it holds is refused when it compiles. `Branch::upgrade_rules`
-  lists its entity under `undecodable` and leaves the body in place,
-  where it stays inert, as it was under the previous release once this
-  one's identity differs. Its author rewrites it with a finite bound.
-- A body the previous release stored with an integer bound tagged by
-  another integer type than its value takes reads as the same rule and
-  is rewritten by `Branch::upgrade_rules` in the one spelling. So is a
-  whole bound stored as a float on a type with an integer member, or an
-  integer bound on a type whose only number is the float.
+  lists its entity under `undecodable` and leaves the body and its
+  indexes in place, and upgrades every other rule. The rule derived
+  rows on the previous release, every value of its type's members, and
+  derives none here: its rows vanish on upgrade. Its author rewrites it
+  with a finite bound, or without one.
+- A body the previous release stored with a bounded type is reinstalled
+  by `Branch::upgrade_rules` as every other body it stored is, in the
+  one spelling of its bounds this release writes, whatever integer type
+  the previous release recorded for a bound. No release stored a named
+  bound in another spelling: only a build of this change before its
+  bounds had one spelling did, writing an integer bound tagged by
+  another integer type than its value takes, a whole bound as a float
+  on a type with an integer member, or an integer bound on a type whose
+  only number is the float. Such a body is under the rule's identity
+  already, and `Branch::upgrade_rules` rewrites it in place, listing its
+  entity under `rewritten`.
 - A body the previous release stored whose type is refused as above
-  (integer bounds out of order, or naturals bounded below zero, with no
-  member but numbers and no absence) decodes, but the rule it holds is
-  refused when it compiles: `Branch::upgrade_rules` lists its entity
-  under `undecodable` and leaves it in place, inert. Under the previous
-  release it admitted every value of the type's members; its author
-  drops or fixes the bounds. A body whose bounds leave no value in a way
-  the check does not see is read and kept as before.
+  (integer bounds out of order, or naturals bounded below zero, whole
+  or as a float, with no member but numbers and no absence) no longer
+  decodes: the rule it holds is refused when it compiles.
+  `Branch::upgrade_rules` lists its entity under `undecodable` and
+  leaves the body and its indexes in place, inert, and upgrades every
+  other rule. Under the previous release it admitted every value of the
+  type's members and derived rows from them; here it derives none, so
+  its rows vanish on upgrade. Its author drops or fixes the bounds. A
+  body whose bounds leave no value in a way the check does not see is
+  read, moved and derives as before.
+- A replica on the previous release may hold, under one entity, a body
+  that moves on upgrade (one typed with bit masks, or one of the bodies
+  rules that differ only in the layer they read shared there) beside
+  one that does not: bytes that decode as no
+  rule, a body this release refuses, or one no rewriting reads.
+  `Branch::upgrade_rules` installs each body that moves under its own
+  identity and withdraws it, alone, from that entity; the other body
+  stays there with every index under the entity, listed under
+  `undecodable` or `unmapped`, and a second upgrade writes nothing.
+  The release before emptied such an entity. To clear what is left, a
+  user retracts its bytes (the entity's `dialog.rule/source` fact) and
+  the indexes beside them.
+- Of a corpus of 2039 rules the previous release stored (every way it
+  types a value, the comparisons and equalities it reads untyped, and a
+  `boolean/not`), the upgrade moves 1804 under their identity and keeps
+  37 where they are (the untyped comparisons and `==`), each deriving
+  the rows it derived there, and lists 198 under `undecodable`, 186 of
+  which derived rows there. No body fails the upgrade. A sample of it is
+  pinned as a fixture.
 
 ### The layer a rule reads or writes is part of its identity
 
@@ -284,14 +378,58 @@ What this changes for you:
   store one body, however fields alike in all but their names are
   named.
 - A layer slot named like one of the premise's fields, or like a
-  collection field's key, is that field's parameter: the field's value
-  is the layer read in, whether the premise binds it or not. The
-  premise is read as reading in a slot of its own bound to what the
-  field binds (to a variable of its own the field binds too, when the
-  premise leaves the field unbound), and two slots bound to one
-  variable or constant as one slot, so every way of writing one rule
-  has one identity and one body, however its fields and slots are
-  named.
+  collection field's key, is a slot the premise leaves unbound: what the
+  premise binds under the field's name is the field's value, so the
+  field read in that slot reads in any layer, whatever the field is
+  bound to (nothing, a blank, a variable, a constant). Only a slot
+  bound to the field's variable reads in the layer that is its value
+  (`in: ?s` with `s: ?w` and the field bound to `?w`). The premise is
+  read as reading in a slot of its own left unbound, and two slots bound
+  to one variable or constant as one slot, so every way of writing one
+  rule has one identity and one body, however its fields and slots are
+  named. This changes results: the release before found such a field's
+  claims in the primary but not one held only in another layer (in
+  `session:`, say), so a rule reading a field in a slot named like a
+  field now derives more, the things whose field is held only in a
+  layer too. A slot named `this` reads in any layer too: the premise
+  binds `this` to its thing, not to a layer, so a field read
+  `in: ?this` reads in any layer, as the release before reads it.
+- A concept premise's field read in a constant layer (`in: "session:"`,
+  `in: "control:"`) reads that layer alone. This changes results: the
+  release before read such a field in any layer, so a rule laid over a
+  stack with `.with(rule)`, or installed, reading a field
+  `in: "session:"` derived things whose field was held only in the
+  primary, and now derives only those holding it in `session:`. A field
+  read in a slot the premise binds to a constant layer (`in: ?c` with
+  `c: "session:"`) is that field read in that layer: the same identity
+  and the same stored body.
+- A field read in a layer, bound to a blank, is the field left unbound:
+  one identity and one body. Two spellings of one rule store one body,
+  but for a constant written as a whole number and as a float (`5`,
+  `5.0`), which have one identity and two bodies
+  ([#1006](https://github.com/dialog-db/dialog-db/issues/1006)).
+- A premise's optional field that is dropped because it reads nothing
+  (bound to nothing, a blank or a variable read nowhere else) takes with
+  it the binding of a layer slot no other field reads in. A variable is
+  read nowhere else once a premise written twice is read once, so a
+  premise repeated beside an optional field drops the field too, and the
+  rule is stored and installs. So does an absence test (`unless`)
+  written twice beside an optional field bound to a variable each copy
+  uses once, which the release before refused as it compiled
+  (`TypeError::RequiredBindings`, the variable counted as a join) while
+  it compiled the test written once. Before, such a
+  rule compiled, but the body it stored kept the binding, and reading
+  the body back failed with "unknown field", so the commit installing it
+  was refused with `InvalidRule`. Every rule that compiles now has a
+  body that reads back as it: the same identity, the same body, and the
+  premises the rule runs, which a property test checks over the identity
+  test's random rules, optional fields and repeated premises among them,
+  and a grid over layer slots, `unless` and optional fields; a commit
+  refuses a body that reads back as another identity
+  (`RuleError::Forged`), so a rule that passes installs. Compiling also plans the spelling the body stores, so a rule
+  whose stored spelling a reader would refuse (a variable only a
+  negation reads, say) is refused as it compiles, with the error the
+  reader gives (`TypeError::RequiredBindings`), rather than installed.
 - The labelling keeps every symmetry it finds, two leaves of its search
   spelled alike, and tries a member of a class only when no symmetry
   found so far takes a member already tried to it. Branches of
@@ -321,19 +459,57 @@ What this changes for you:
   layer slots, or in their descriptions, has the identity and the stored
   body of the rule with it once. So `p(x, ?y1), p(x, ?y2)`, with `y1` and
   `y2` read nowhere else, is the rule `p(x, _)`, where before it was
-  stored with that premise twice. Before, a repeated premise that linked
-  two head fields of one attribute could change the rule's identity, and
-  a repeat written with its fields named otherwise was a different rule.
-- A head field writing into a variable layer (`in: ?at`) writes into
-  the layer its body binds `at` to. Before, the body's `at` was renamed
-  or dropped when the rule compiled, so the head wrote into the primary
-  layer (or the selected one), and two rules writing into layers their
-  bodies bound from different fields had one identity. The head's layer
-  variable is now labelled with the body's.
+  stored with that premise twice. An attribute premise (`the`, `of`,
+  `is`) written twice is the premise once too, under `when` or `unless`.
+  Before, a repeated premise that linked two head fields of one
+  attribute could change the rule's identity, and a repeat written with
+  its fields named otherwise was a different rule.
+- An inductive head field writing into a variable layer (`in: ?at`)
+  writes into the layer its body binds `at` to, whichever premise binds
+  it, and a head field naming its own value as its layer (`at in: ?at`)
+  writes into the layer its value names. Before, the body's `at` was
+  renamed or dropped when the rule compiled, so the head wrote into the
+  primary layer (or the selected one), and two rules writing into layers
+  their bodies bound from different fields had one identity. The head's
+  layer variable is now labelled with the body's.
+- A deductive head field naming a variable layer the body binds
+  compiles, installs and derives, laid over a read or installed. A
+  deduction is stored nowhere, so its head's layer places nothing: a
+  read of the field in any layer sees what the rule derives, as the
+  release before reads every deductive head, a constant layer too.
+- A layer is an entity. An inductive head field written in a blank
+  layer (`in: {"?": {}}`), or in a variable its body binds only to
+  values none of which is an entity (a `text:` field, say), is refused
+  as the rule compiles with the new `TypeError::HeadLayer`. One written
+  in a variable its body may bind to anything compiles, and a firing
+  that binds it to something other than an entity (text naming a
+  layer, a number) is refused with the new
+  `CommitError::HeadLayerNotEntity`, before anything is written. The
+  release before wrote such a head into the primary layer. A firing
+  that binds it to an entity the stack holds no layer for fails with
+  `CommitError::UnboundLayer`, where the release before wrote the
+  primary too; one binding it to `memory:`, the primary's own name,
+  writes the primary. A deductive head's layer places nothing, and is
+  not checked.
+- A deductive head with two fields of one attribute (`x` and `u`, both
+  `log/x`) is refused when a read reaches the concept it concludes,
+  with the error the release before gives (`covering rule: … does not
+  bind variable`), whatever layer its fields name. A head field naming
+  a layer had let the read fall back to the rule's heads, which read
+  the two fields as one and answered rows with `x` and `u` equal. In a
+  review's random corpus one such rule, whose body matches nothing,
+  answered no rows on the release before and is refused here.
 - A head field writing into a variable layer the body binds nowhere, or
   binds only under `unless`, is refused as the rule compiles with
   `TypeError::RequiredBindings` naming the variable. Before, such a rule
-  installed and wrote into the primary layer.
+  compiled: an inductive one wrote into the primary layer, and a
+  deductive one derived as if its head named no layer. Of 3554 rules of
+  a review's random corpus the release before compiles, 317 are such rules and
+  are refused here; at run time on the release before, 103 of them
+  derived rows, 85 derived none and 129 failed in the query with errors
+  of that release's own. The only rules the release before refused that
+  compile here are those with an absence test written twice beside an
+  optional field (above).
 - An attribute premise's `in` was already part of its rule's identity;
   nothing changes for it.
 - An attribute's and a concept's identities do not change.
@@ -342,6 +518,28 @@ What this changes for you:
   body stored under the same entity. It withdraws every rule fact it
   moves before it installs anything, so a rule moved onto an entity the
   upgrade empties keeps its indexes whichever entity it reaches first.
+  A body stored under its identity, in other bytes, is rewritten with
+  the rule's indexes, whatever else the entity holds: the upgrade never
+  deletes a body that reads as the rule belonging under its entity.
+- Retracting a rule withdraws every body stored for it that reads as
+  that rule, in an earlier format or spelling as well as in the bytes
+  this release writes, unless the same commit installs the rule again:
+  under its entity, and under each entity indexed as concluding what it
+  concludes, where an earlier release stored a rule whose identity has
+  since moved (a body stored there without its indexes is not found;
+  see below). Wherever a commit, by a statement or by a `retract!`
+  rule's firing, retracts or withdraws a body, so goes every index fact
+  under that entity that no body left there writes, once every write
+  of the commit is in: retracting any one body of a rule leaves nothing
+  of it, and retracting the last body under an entity leaves no index
+  there. A body there that reads as another rule (one the release
+  before stored under that entity, which `Branch::upgrade_rules` moves)
+  is left, with the index facts it writes, which rules that conclude
+  alike share, whatever the commit retracts. Under an entity that also
+  holds a body this release cannot read, only the index facts the
+  commit retracts are withdrawn. A rule a stack's layer holds is retracted there with its
+  indexes; another body of it in that layer is left, inert without an
+  index, as nothing upgrades a layer.
 
 Why: two rules that fire on different facts must not share the entity
 their body is stored under, or one replaces the other and neither fires.
@@ -358,9 +556,47 @@ their body is stored under, or one replaces the other and neither fires.
   that moves is withdrawn from it in the one run, however many there
   are. A rule moved onto an entity whose bodies all move away is
   installed there with every index, whichever the upgrade reaches
-  first. No format changes. A rule reading or writing a constant layer is
-  stored in the bytes the earlier release wrote; one naming a variable
-  layer is stored in its new canonical spelling, its slots renamed.
+  first. No format changes. A rule reading or writing constant layers
+  alone is stored in the bytes the earlier release wrote, unless one of
+  its premises reads two or more fields of one attribute or is written
+  more than once (with its fields named otherwise, say): such a rule is
+  stored in its new canonical spelling, as a rule naming no layer is
+  (below). Of the 148 random rules reading constant layers alone that the
+  identity property test compiles, 90 are. A rule naming a variable layer
+  is stored in its new canonical spelling, its slots renamed. Every rule
+  the earlier release compiled compiles here but one whose head writes
+  into a variable layer its body binds nowhere, or an inductive one
+  whose head writes into a blank or a variable bound to no entity
+  (above), and none it refused does (the same 1789 of the property
+  test's 2000 random rules, whose heads name no layer).
+- A rule can keep its entity and still be stored in another body: of
+  those 1789 rules, 64 keep the entity the earlier release gave them
+  with a body it did not write (58 naming no layer, 2 naming constant
+  layers alone and 4 naming a variable one). (Before rules named their
+  types, above, it was 70: six more now have another entity, which the
+  names of their types give them, and `Branch::upgrade_rules`
+  reinstalls them there.) An older replica holds the
+  earlier body under that entity, and this release reads it as the
+  rule, which fires. `Branch::upgrade_rules` lists such an entity under
+  `rewritten`, withdraws the earlier body and leaves the one this
+  release writes, with its indexes; a second run finds nothing.
+  Installing the rule again before the upgrade adds this release's body
+  beside the earlier one, and the rule fires. Retracting the rule on
+  this release, with or without installing it again first, withdraws
+  both bodies and every index, so the upgrade finds nothing there and
+  the rule stays retracted. So does retracting a rule whose identity
+  moved before the upgrade runs: the body the earlier release stored
+  under its previous entity is found through its indexes and withdrawn
+  with them, and the upgrade does not install it again. A body that
+  arrived without its indexes (a sync cut short) is indexed nowhere, so
+  a retraction made before the upgrade does not find it, and the
+  upgrade installs the retracted rule again. Run `Branch::upgrade_rules`
+  before retracting a rule whose identity moved, or retract it again
+  after the upgrade. A rule retracted on the earlier release
+  left that release's body of any rule stored beside it under its
+  entity, without the indexes the two shared (two rules differing only
+  in a layer, say): the upgrade reinstalls that rule with its indexes,
+  as it did before.
 - A rule naming no layer whose premise reads two fields of one
   attribute, or whose labelling the earlier release cut off, may be
   under an entity that is not its identity now: it is inert in the same
@@ -374,7 +610,9 @@ their body is stored under, or one replaces the other and neither fires.
   the entities and body bytes of rules naming no layer, or only
   constant ones.
 - A stored rule whose head writes into a variable layer its body binds
-  nowhere no longer compiles: `Branch::upgrade_rules` lists it under
+  nowhere no longer compiles, nor does a stored inductive rule whose
+  head writes into a blank layer or a variable its body binds to no
+  entity (39 of a review's corpus of 3000 rules): `Branch::upgrade_rules` lists it under
   `undecodable` and leaves it in place, where it stays inert. So does a
   stored rule too symmetric to name within the labelling's bound
   (`TypeError::Unlabellable`), such as one of four or more alike parts

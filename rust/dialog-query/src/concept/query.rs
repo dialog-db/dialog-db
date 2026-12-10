@@ -1537,8 +1537,9 @@ impl ConceptQuery {
     /// the concept on a cycle with those rules through a read the
     /// caller never asked for. Required fields stay: an entity
     /// without one is not an instance. An attribute concept is left
-    /// as it is. A dropped field's binding goes with it, so the query
-    /// binds only fields its concept has.
+    /// as it is. A dropped field's binding goes with it, and so does a
+    /// layer slot's that only dropped fields read in, so the query binds
+    /// only fields and slots its concept has.
     pub fn narrowed(self) -> Self {
         self.narrowed_by(&BTreeSet::new())
     }
@@ -1590,6 +1591,18 @@ impl ConceptQuery {
             Ok(predicate) => {
                 for field in &dropped {
                     self.terms.remove(field);
+                }
+                // A layer slot only dropped fields read in goes with them:
+                // what it is bound to says where a field read nothing reads,
+                // and the concept left has no such slot to bind.
+                let slots: Vec<String> = self
+                    .terms
+                    .keys()
+                    .filter(|name| self.predicate.binds(name) && !predicate.binds(name))
+                    .cloned()
+                    .collect();
+                for slot in &slots {
+                    self.terms.remove(slot);
                 }
                 ConceptQuery {
                     predicate,

@@ -747,3 +747,160 @@ fn every_rule_reading_fields_in_layer_slots_runs_the_rule_it_is_stored_as() {
         }
     }
 }
+
+/// How a grid premise binds its field `pong`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pong {
+    /// To `?seen`, which the premise beside it binds.
+    Bound,
+    /// To a blank.
+    Blank,
+    /// Not at all.
+    Absent,
+}
+
+/// A grid rule concluding what `this` pings from a premise beside one
+/// reading `ping` (bound to a blank) in the slot `slots[0]` and `pong`,
+/// bound as `pong` says and optional when `optional`, in `slots[1]`,
+/// under `unless` when `negated`. A slot named like neither field is
+/// bound as `layer` says. A slot named like a field is one the premise
+/// leaves unbound, whatever it binds the field to.
+fn negatable_rule(
+    slots: [&str; 2],
+    layer: Slot,
+    pong: Pong,
+    optional: bool,
+    negated: bool,
+) -> Result<DeductiveRule, TypeError> {
+    let mut bound = serde_json::Map::new();
+    bound.insert("this".into(), json!({ "?": { "name": "this" } }));
+    bound.insert("ping".into(), json!({ "?": {} }));
+    match pong {
+        Pong::Bound => {
+            bound.insert("pong".into(), json!({ "?": { "name": "seen" } }));
+        }
+        Pong::Blank => {
+            bound.insert("pong".into(), json!({ "?": {} }));
+        }
+        Pong::Absent => {}
+    }
+    let mut again = false;
+    for slot in slots {
+        if slot == "ping" || slot == "pong" || bound.contains_key(slot) {
+            continue;
+        }
+        let term = match layer {
+            Slot::Unbound => continue,
+            Slot::Blank => json!({ "?": {} }),
+            Slot::Shared => json!({ "?": { "name": "layer" } }),
+            Slot::Own => json!({ "?": { "name": format!("{slot}-own") } }),
+            Slot::Again => {
+                again = true;
+                json!({ "?": { "name": "again" } })
+            }
+        };
+        bound.insert(slot.into(), term);
+    }
+    let mut pong_field =
+        json!({ "the": "cmd/halt", "as": "entity:", "in": { "?": { "name": slots[1] } } });
+    if optional {
+        pong_field["optional"] = json!(true);
+    }
+    let layered = json!({
+        "assert": { "with": {
+            "ping": { "the": "cmd/stop", "as": "entity:", "in": { "?": { "name": slots[0] } } },
+            "pong": pong_field
+        } },
+        "where": bound
+    });
+    let mut when = vec![json!({
+        "assert": { "with": { "ping": { "the": "cmd/ping", "as": "entity:" } } },
+        "where": { "this": { "?": { "name": "this" } }, "ping": { "?": { "name": "seen" } } }
+    })];
+    if again {
+        when.push(json!({
+            "assert": { "with": { "v": { "the": "probe.source/layer", "as": "entity:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "again" } } }
+        }));
+    }
+    let mut unless = Vec::new();
+    if negated {
+        unless.push(layered);
+    } else {
+        when.push(layered);
+    }
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": { "with": { "seen": { "the": "log/seen", "as": "entity:" } } },
+        "when": when,
+        "unless": unless
+    }))
+    .expect("a descriptor");
+    descriptor.compile()
+}
+
+/// Every rule reading two fields of one premise in layer slots, the slots
+/// apart, shared, or named like a field (its own or the other's), the
+/// field a slot names bound, left blank or left out, required or
+/// optional, the premise asserted or under `unless`, that compiles has a
+/// body that decodes to the rule of its identity and its body, and runs
+/// the rule it is stored as. A field read in the slot named like it under
+/// `unless`, its value left blank or left out, compiles; so does a
+/// premise whose optional field, dropped as it reads nothing, shares its
+/// slot's variable with another.
+#[dialog_common::test]
+fn every_rule_reading_a_field_in_a_layer_slot_under_unless_or_optional_is_stored_as_it_is() {
+    let layers = [
+        Slot::Unbound,
+        Slot::Blank,
+        Slot::Shared,
+        Slot::Own,
+        Slot::Again,
+    ];
+    let mut compiled = 0;
+    for slots in [
+        ["a", "b"],
+        ["a", "a"],
+        ["pong", "b"],
+        ["pong", "pong"],
+        ["ping", "pong"],
+    ] {
+        for layer in layers {
+            for pong in [Pong::Bound, Pong::Blank, Pong::Absent] {
+                for optional in [false, true] {
+                    for negated in [false, true] {
+                        let name = format!(
+                            "{slots:?} {layer:?} {pong:?} optional {optional} unless {negated}"
+                        );
+                        let Ok(rule) = negatable_rule(slots, layer, pong, optional, negated) else {
+                            continue;
+                        };
+                        compiled += 1;
+                        let stored = rule.encode();
+                        let decoded = DeductiveRule::decode(&stored)
+                            .unwrap_or_else(|error| panic!("{name}: decodes: {error}"));
+                        assert_round_trips(
+                            &name,
+                            rule.this(),
+                            &stored,
+                            (decoded.this(), decoded.encode()),
+                        );
+                        assert_runs_as_stored(&name, &rule);
+                    }
+                }
+            }
+        }
+    }
+    assert!(compiled > 100, "{compiled} grid rules compiled");
+    for (slots, layer, pong, optional, negated) in [
+        (["pong", "pong"], Slot::Unbound, Pong::Blank, false, true),
+        (["pong", "b"], Slot::Unbound, Pong::Absent, false, true),
+        (["a", "b"], Slot::Shared, Pong::Absent, true, false),
+        (["a", "b"], Slot::Shared, Pong::Blank, true, false),
+    ] {
+        let rule = negatable_rule(slots, layer, pong, optional, negated);
+        assert!(
+            rule.is_ok(),
+            "{slots:?} {layer:?} {pong:?} optional {optional} unless {negated}: {rule:?}"
+        );
+    }
+}

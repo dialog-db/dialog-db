@@ -17,6 +17,7 @@ use dialog_corpus::{Changes, Entity, Fact, Relation as CorpusRelation, Statement
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
+use dialog_query::migration::Unmapped;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{
@@ -257,6 +258,130 @@ async fn it_reinstalls_a_rule_stored_with_type_bits_under_its_named_identity_on_
     upgraded_scenario(&session, &peer).await
 }
 
+/// A rule that types a variable lands as the release before stored it:
+/// its body with the bit masks, under the entity computed from them, with
+/// its indexes. On this release, before `upgrade_rules` runs, the rule is
+/// retracted: the earlier body is found through the index of what the
+/// rule concludes and withdrawn with every index, so the upgrade finds
+/// nothing to install again and the rule stays retracted. Run for the
+/// toggle, which induces, and for the rule bounded past 64 bits, which
+/// deduces.
+async fn retracted_before_the_upgrade_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    inductive: bool,
+) -> Result<()> {
+    let toggle = toggle(Some("control:"))?;
+    let bounded = demanding(serde_json::json!({
+        "type": { "uint": {} }, ">=": { "natural:": "1180591620717411303424" }
+    }))?;
+    let (before, bytes_before, this): (Entity, Vec<u8>, Entity) = if inductive {
+        (
+            TOGGLE_ENTITY_BEFORE.parse()?,
+            unhex(TOGGLE_BEFORE),
+            toggle.this(),
+        )
+    } else {
+        (Entity::new()?, unhex(WIDE_BOUND_BEFORE), bounded.this())
+    };
+    assert_ne!(this, before, "the rule's identity moved");
+
+    let scratch = test_repo(session, peer).await;
+    let scratch = scratch.branch("main").open().perform(session).await?;
+    let transaction = scratch.transaction();
+    let transaction = if inductive {
+        transaction.assert(&toggle)
+    } else {
+        transaction.assert(&bounded)
+    };
+    transaction.commit().publish().perform(session).await?;
+    let mut changes = Changes::new();
+    for fact in rule_facts(&scratch, session, &this).await? {
+        let is = if fact.the == source_attr() {
+            Value::Bytes(bytes_before.clone())
+        } else {
+            fact.is
+        };
+        AttributeStatement {
+            the: Relation::from(fact.the),
+            of: before.clone(),
+            is,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+
+    let transaction = branch.transaction();
+    let transaction = if inductive {
+        transaction.retract(&toggle)
+    } else {
+        transaction.retract(&bounded)
+    };
+    transaction.commit().publish().perform(session).await?;
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &before).await?,
+        Vec::<Fact>::new(),
+        "the retraction withdraws the earlier body and its indexes"
+    );
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        upgraded,
+        RulesUpgraded::default(),
+        "the upgrade finds nothing"
+    );
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &this).await?,
+        Vec::<Fact>::new(),
+        "nothing is installed under the rule's identity"
+    );
+    if inductive {
+        assert_eq!(
+            toggled(&branch, session).await?,
+            [vec![Value::Boolean(false)], vec![Value::Boolean(false)]],
+            "and no command flips the item"
+        );
+    } else {
+        assert!(
+            kept(&repo, session, &bounded).await?.is_empty(),
+            "and the rule derives nothing"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_withdraws_a_typed_rule_retracted_before_the_upgrade_on_a_volatile_branch() -> Result<()>
+{
+    for inductive in [true, false] {
+        let (session, peer) = test_session_with_peer().await;
+        retracted_before_the_upgrade_scenario(&session, &peer, inductive).await?;
+    }
+    Ok(())
+}
+
+/// Native only, as above; the web run of
+/// `it_withdraws_a_typed_rule_retracted_before_the_upgrade_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_withdraws_a_typed_rule_retracted_before_the_upgrade_on_a_filesystem_branch()
+-> Result<()> {
+    for inductive in [true, false] {
+        let root = tempfile::tempdir()?;
+        let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+        retracted_before_the_upgrade_scenario(&session, &peer, inductive).await?;
+    }
+    Ok(())
+}
+
 /// What `value` the rule's conclusion holds for each thing, from the
 /// branch loaded afresh.
 async fn kept<S: PeerSpace>(
@@ -289,10 +414,10 @@ async fn kept<S: PeerSpace>(
 }
 
 /// Each numeric member, the whole bound its rule is written with, and a
-/// value above it. The integer's bound is below zero: a bound proving an
-/// integer is not negative reads it as a natural, as every number that is
-/// not negative is read, so a type of integers alone bounded `>= 5` reads
-/// naturals, not an integer `7` written as one.
+/// value above it. The integer's bound is below zero: a type of integers
+/// alone with a lower bound that is not negative admits nothing (a known
+/// fault, pinned by
+/// `it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number`).
 const BOUND_SPELLINGS: [(&str, i64, Value); 3] = [
     ("int", -5, Value::SignedInt(-3)),
     ("float", 5, Value::Float(7.5)),
@@ -375,6 +500,127 @@ async fn it_stores_a_bound_written_whole_or_as_a_float_as_one_body_on_a_filesyst
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     bound_spelling_scenario(&session, &peer).await
+}
+
+/// A rule keeping each value of a thing whose `demo.t/other` is
+/// `other`, a constant in a premise.
+fn keeping_where_other_is(other: serde_json::Value) -> Result<DeductiveRule> {
+    let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "value": { "the": "demo.t/kept" } } },
+        "when": [
+            {
+                "assert": { "with": { "value": { "the": "demo.t/value" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            },
+            {
+                "assert": { "with": { "other": { "the": "demo.t/other" } } },
+                "where": { "this": { "?": { "name": "this" } }, "other": other }
+            }
+        ]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// A constant in a premise written as a whole number and as its float
+/// (#1006) is one rule with two bodies, so installing both stores two
+/// bodies under one entity. Retracting either withdraws both, with every
+/// index, so the rule derives nothing and `upgrade_rules` finds nothing
+/// to reinstall.
+async fn two_constant_spellings_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let whole = keeping_where_other_is(serde_json::json!(5))?;
+    let float = keeping_where_other_is(serde_json::json!(5.0))?;
+    assert_eq!(whole.this(), float.this(), "one identity");
+    assert_ne!(whole.encode(), float.encode(), "two bodies");
+
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let this = Entity::new()?;
+    branch
+        .transaction()
+        .assert(&whole)
+        .assert(AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: this.clone(),
+            is: Value::UnsignedInt(7),
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        })
+        .assert(AttributeStatement {
+            the: Relation::from("demo.t/other".parse::<CorpusRelation>()?),
+            of: this.clone(),
+            is: Value::UnsignedInt(5),
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        })
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch
+        .transaction()
+        .assert(&float)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        sources(&repo, session, &whole.this()).await?.len(),
+        2,
+        "two bodies under one entity"
+    );
+    assert_eq!(
+        kept(&repo, session, &whole).await?,
+        vec![(this.clone(), Value::UnsignedInt(7))],
+        "the rule fires"
+    );
+
+    let branch = repo.branch("main").load().perform(session).await?;
+    branch
+        .transaction()
+        .retract(&float)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &whole.this()).await?,
+        Vec::<Fact>::new(),
+        "both bodies and every index withdrawn"
+    );
+    assert_eq!(
+        kept(&repo, session, &whole).await?,
+        Vec::new(),
+        "the rule derives nothing"
+    );
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(upgraded, RulesUpgraded::default(), "nothing to upgrade");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    two_constant_spellings_scenario(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_withdraws_both_bodies_of_a_constant_written_whole_and_as_a_float_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    two_constant_spellings_scenario(&session, &peer).await
 }
 
 /// `body` with every `>=` bound written as the other kind of number: a
@@ -570,6 +816,8 @@ async fn refused_bound_scenario<S: PeerSpace>(
         let branch = repo.branch("main").open().perform(session).await?;
         arrive(&branch, session, changes).await?;
         branch.refresh(session).await?;
+        let before = branch.revision();
+        assert!(before.is_some(), "{value:?}: the body was committed");
 
         let upgraded = branch.upgrade_rules().perform(session).await?;
         assert_eq!(
@@ -586,8 +834,19 @@ async fn refused_bound_scenario<S: PeerSpace>(
             "{value:?}: the body left where it is"
         );
         let branch = repo.branch("main").load().perform(session).await?;
+        assert_eq!(
+            branch.revision(),
+            before,
+            "{value:?}: the branch stands where it stood"
+        );
         let again = branch.upgrade_rules().perform(session).await?;
         assert_eq!(again, upgraded, "{value:?}: the same again");
+        let branch = repo.branch("main").load().perform(session).await?;
+        assert_eq!(
+            branch.revision(),
+            before,
+            "{value:?}: the branch stands where it stood after the second upgrade"
+        );
     }
     Ok(())
 }
@@ -608,4 +867,496 @@ async fn it_lists_a_body_with_a_refused_bound_as_undecodable_on_a_filesystem_bra
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     refused_bound_scenario(&session, &peer).await
+}
+
+/// A rule demanding its value be an integer, as the release before this
+/// one stored it (format 4, `{"primitive": {"bits": 8}}`), and the entity
+/// it stored it under, measured on that release.
+const INTEGER_BEFORE: (&str, &str) = (
+    "rule:44fdcPypQ5762BoH8M2e7wa8u1gWiwuVBfWjMsVJQno4",
+    "a26472756c65a2647768656e82a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a1637468656c64656d6f2e742f76616c7565a2657768657265a2626973a1697072696d6974697665a1646269747308626f66a1613fa1646e616d65627e3066617373657274647479706566646564756365a16477697468a1627e30a1637468656b64656d6f2e742f6b65707466666f726d617404",
+);
+
+/// A rule demanding its value be a natural below the integer 0, as the
+/// release before this one stored it, and the entity it stored it under,
+/// measured on that release. That release admitted every natural by it;
+/// this one writes the bound as the natural 0 and refuses the rule, since
+/// no natural lies below it.
+const NATURAL_BELOW_ZERO_BEFORE: (&str, &str) = (
+    "rule:DzniYNqgcBT3hCzTYf6Fh1ugUPHutMrrtXRYYZGX223R",
+    "a26472756c65a2647768656e82a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a1637468656c64656d6f2e742f76616c7565a2657768657265a2626973a167726566696e656482a1646269747304a168696e74657276616ca2657570706572a267656e636f64656490188000000000000000000000000000000069696e636c7573697665f46a76616c75655f7479706568696e74656765723a626f66a1613fa1646e616d65627e3066617373657274647479706566646564756365a16477697468a1627e30a1637468656b64656d6f2e742f6b65707466666f726d617404",
+);
+
+/// A branch holds, as the release before this one stored them with their
+/// indexes, a rule demanding an integer and one demanding a natural below
+/// the integer 0, which this release refuses. `upgrade_rules` re-homes the
+/// first, which fires, lists the second under `undecodable` and leaves its
+/// body and indexes where they are; a second upgrade writes nothing.
+async fn one_refused_body_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let integer = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    assert!(
+        demanding(serde_json::json!({ "type": { "uint": {} }, "<": { "integer:": 0 } })).is_err(),
+        "no natural lies below 0, so the rule is refused here"
+    );
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let mut changes = Changes::new();
+    for (entity, body) in [INTEGER_BEFORE, NATURAL_BELOW_ZERO_BEFORE] {
+        let of: Entity = entity.parse()?;
+        for (the, is) in [
+            (
+                "dialog.rule/conclusion",
+                Value::Entity(integer.conclusion().this()),
+            ),
+            (
+                "dialog.rule/derives",
+                Value::Entity("on:demo.t/kept".parse()?),
+            ),
+            (
+                "dialog.rule/reads",
+                Value::Entity("on:demo.t/value".parse()?),
+            ),
+            ("dialog.rule/source", Value::Bytes(unhex(body))),
+        ] {
+            AttributeStatement {
+                the: Relation::from(the.parse::<CorpusRelation>()?),
+                of: of.clone(),
+                is,
+                cause: None,
+                cardinality: Some(Cardinality::Many),
+            }
+            .assert(&mut changes);
+        }
+    }
+    let (minus, plus) = (Entity::new()?, Entity::new()?);
+    for (of, is) in [
+        (&minus, Value::SignedInt(-3)),
+        (&plus, Value::SignedInt(4)),
+        (&Entity::new()?, Value::String("four".into())),
+    ] {
+        AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: of.clone(),
+            is,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    let refused: Entity = NATURAL_BELOW_ZERO_BEFORE.0.parse()?;
+    let refused_facts = rule_facts(&branch, session, &refused).await?;
+    assert_eq!(refused_facts.len(), 4, "a body and three indexes");
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        upgraded.reinstalled,
+        vec![(INTEGER_BEFORE.0.parse()?, integer.this())],
+        "{upgraded:?}"
+    );
+    assert_eq!(upgraded.undecodable, vec![refused.clone()], "{upgraded:?}");
+    assert!(upgraded.rewritten.is_empty(), "{upgraded:?}");
+    assert!(upgraded.unmapped.is_empty(), "{upgraded:?}");
+    assert!(upgraded.revision.is_some(), "the upgrade committed");
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        rule_facts(&branch, session, &refused).await?,
+        refused_facts,
+        "the refused body and its indexes stay as they were"
+    );
+    assert_eq!(
+        rule_facts(&branch, session, &INTEGER_BEFORE.0.parse()?).await?,
+        Vec::<Fact>::new(),
+        "nothing is left under the re-homed rule's earlier entity"
+    );
+    let mut derived = kept(&repo, session, &integer).await?;
+    derived.sort_by_key(|(_, value)| format!("{value:?}"));
+    assert_eq!(
+        derived,
+        vec![(minus, Value::SignedInt(-3)), (plus, Value::SignedInt(4))],
+        "the re-homed rule fires"
+    );
+
+    let before = branch.revision();
+    let again = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        again,
+        RulesUpgraded {
+            undecodable: vec![refused],
+            ..RulesUpgraded::default()
+        },
+        "a second upgrade lists the refused body again and writes nothing"
+    );
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        branch.revision(),
+        before,
+        "the branch stands where it stood"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_upgrades_every_other_rule_beside_a_body_this_release_refuses_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    one_refused_body_scenario(&session, &peer).await
+}
+
+/// Native only, as above; the web run of
+/// `it_upgrades_every_other_rule_beside_a_body_this_release_refuses_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_upgrades_every_other_rule_beside_a_body_this_release_refuses_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    one_refused_body_scenario(&session, &peer).await
+}
+
+/// A body the upgrade leaves where it is, beside one it moves.
+#[derive(Debug, Clone, Copy)]
+enum Left {
+    /// [`NATURAL_BELOW_ZERO_BEFORE`], whose body as this release writes
+    /// it a commit refuses: listed under `undecodable`.
+    Refused,
+    /// The `v0.4.0` rule reading over a chain of relations, which no
+    /// rewriting reads with its meaning: listed under `unmapped`.
+    Unmapped,
+}
+
+impl Left {
+    /// The rule facts the release that stored the body wrote with it,
+    /// the body among them.
+    fn facts(self, integer: &DeductiveRule) -> Result<Vec<(String, Value)>> {
+        match self {
+            Left::Refused => Ok(vec![
+                (
+                    "dialog.rule/conclusion".into(),
+                    Value::Entity(integer.conclusion().this()),
+                ),
+                (
+                    "dialog.rule/derives".into(),
+                    Value::Entity("on:demo.t/kept".parse()?),
+                ),
+                (
+                    "dialog.rule/reads".into(),
+                    Value::Entity("on:demo.t/value".parse()?),
+                ),
+                (
+                    "dialog.rule/source".into(),
+                    Value::Bytes(unhex(NATURAL_BELOW_ZERO_BEFORE.1)),
+                ),
+            ]),
+            Left::Unmapped => {
+                let fixture: serde_json::Value =
+                    serde_json::from_str(include_str!("transaction/fixtures/v0.4.0.json"))?;
+                let facts = fixture["rules"]["reach_from_contact"]["facts"]
+                    .as_array()
+                    .ok_or_else(|| anyhow::anyhow!("the captured facts"))?;
+                facts
+                    .iter()
+                    .map(|fact| {
+                        let the = fact["the"]
+                            .as_str()
+                            .ok_or_else(|| anyhow::anyhow!("an attribute"))?;
+                        let is = &fact["is"];
+                        let is = if let Some(bytes) = is["bytes"].as_str() {
+                            Value::Bytes(unhex(bytes))
+                        } else if let Some(entity) = is["entity"].as_str() {
+                            Value::Entity(entity.parse()?)
+                        } else {
+                            anyhow::bail!("not a captured rule fact: {fact}")
+                        };
+                        Ok((the.to_string(), is))
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+/// The rule facts under `of`, each as its attribute and value, sorted.
+async fn held<S: PeerSpace>(
+    branch: &crate::Branch,
+    session: &Peer<S, Session>,
+    of: &Entity,
+) -> Result<Vec<String>> {
+    let mut held: Vec<String> = rule_facts(branch, session, of)
+        .await?
+        .into_iter()
+        .map(|fact| format!("{} {:?}", fact.the, fact.is))
+        .collect();
+    held.sort();
+    Ok(held)
+}
+
+/// The release before this one gave rules that differ only in the layer
+/// they read one entity, so one entity may hold a body the upgrade moves
+/// beside one it leaves where it is. Here one entity holds, each with its
+/// indexes, the body the release before this one stored for the rule
+/// demanding an integer, which moves, and the body `left`. `upgrade_rules`
+/// reinstalls the first under its identity, where it fires, lists the
+/// entity under the field `left` belongs in, and withdraws from the
+/// entity the moved body alone: the body left and every index stay. A
+/// second upgrade reports the same and writes nothing.
+async fn shared_entity_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    left: Left,
+) -> Result<()> {
+    let integer = demanding(serde_json::json!({ "type": { "int": {} } }))?;
+    let shared = Entity::new()?;
+    let moved = Value::Bytes(unhex(INTEGER_BEFORE.1));
+    let mut facts: Vec<(String, Value)> = vec![
+        (
+            "dialog.rule/conclusion".into(),
+            Value::Entity(integer.conclusion().this()),
+        ),
+        (
+            "dialog.rule/derives".into(),
+            Value::Entity("on:demo.t/kept".parse()?),
+        ),
+        (
+            "dialog.rule/reads".into(),
+            Value::Entity("on:demo.t/value".parse()?),
+        ),
+        ("dialog.rule/source".into(), moved.clone()),
+    ];
+    facts.extend(left.facts(&integer)?);
+    let mut changes = Changes::new();
+    for (the, is) in facts {
+        AttributeStatement {
+            the: Relation::from(the.parse::<CorpusRelation>()?),
+            of: shared.clone(),
+            is,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    let (minus, plus) = (Entity::new()?, Entity::new()?);
+    for (of, is) in [(&minus, Value::SignedInt(-3)), (&plus, Value::SignedInt(4))] {
+        AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: of.clone(),
+            is,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    let before = held(&branch, session, &shared).await?;
+    let moved_fact = format!("{} {:?}", source_attr(), moved);
+    assert!(before.contains(&moved_fact), "{left:?}: {before:?}");
+    let expected: Vec<String> = before
+        .iter()
+        .filter(|fact| **fact != moved_fact)
+        .cloned()
+        .collect();
+
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        upgraded.reinstalled,
+        vec![(shared.clone(), integer.this())],
+        "{left:?}: {upgraded:?}"
+    );
+    assert!(upgraded.rewritten.is_empty(), "{left:?}: {upgraded:?}");
+    match left {
+        Left::Refused => {
+            assert_eq!(upgraded.undecodable, vec![shared.clone()], "{upgraded:?}");
+            assert!(upgraded.unmapped.is_empty(), "{upgraded:?}");
+        }
+        Left::Unmapped => {
+            assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
+            assert!(
+                matches!(
+                    upgraded.unmapped.as_slice(),
+                    [(of, why)] if *of == shared
+                        && matches!(why.as_slice(), [Unmapped::Chain { .. }])
+                ),
+                "{upgraded:?}"
+            );
+        }
+    }
+    assert!(
+        upgraded.revision.is_some(),
+        "{left:?}: the upgrade committed"
+    );
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        held(&branch, session, &shared).await?,
+        expected,
+        "{left:?}: the body left and every index stay, the moved body alone is withdrawn"
+    );
+    assert_eq!(
+        sources(&repo, session, &integer.this()).await?,
+        vec![Value::Bytes(integer.encode())],
+        "{left:?}: the moved rule is under its identity, in the body this release writes"
+    );
+    let mut derived = kept(&repo, session, &integer).await?;
+    derived.sort_by_key(|(_, value)| format!("{value:?}"));
+    assert_eq!(
+        derived,
+        vec![(minus, Value::SignedInt(-3)), (plus, Value::SignedInt(4))],
+        "{left:?}: the moved rule fires"
+    );
+
+    let revision = branch.revision();
+    let again = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(
+        again,
+        RulesUpgraded {
+            undecodable: upgraded.undecodable.clone(),
+            unmapped: upgraded.unmapped.clone(),
+            ..RulesUpgraded::default()
+        },
+        "{left:?}: a second upgrade reports the body left again and writes nothing"
+    );
+    let branch = repo.branch("main").load().perform(session).await?;
+    assert_eq!(
+        branch.revision(),
+        revision,
+        "{left:?}: the branch stands where it stood"
+    );
+    assert_eq!(held(&branch, session, &shared).await?, expected);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_a_refused_body_beside_one_that_moves_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    shared_entity_scenario(&session, &peer, Left::Refused).await
+}
+
+/// Native only, as above; the web run of
+/// `it_keeps_a_refused_body_beside_one_that_moves_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_a_refused_body_beside_one_that_moves_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    shared_entity_scenario(&session, &peer, Left::Refused).await
+}
+
+#[dialog_common::test]
+async fn it_keeps_an_unmapped_body_beside_one_that_moves_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    shared_entity_scenario(&session, &peer, Left::Unmapped).await
+}
+
+/// Native only, as above; the web run of
+/// `it_keeps_an_unmapped_body_beside_one_that_moves_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_an_unmapped_body_beside_one_that_moves_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    shared_entity_scenario(&session, &peer, Left::Unmapped).await
+}
+
+/// What a rule demanding its value be an integer at least `bound`
+/// derives from the values 7, -1 and -7 as integers and 7 as a natural,
+/// each of its own thing, in the order of their spelling.
+async fn kept_by_an_integer_bound<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    bound: i64,
+) -> Result<Vec<Value>> {
+    let rule = demanding(serde_json::json!({ "type": { "int": {} }, ">=": bound }))?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let mut transaction = branch.transaction().assert(&rule);
+    for value in [
+        Value::SignedInt(7),
+        Value::SignedInt(-1),
+        Value::SignedInt(-7),
+        Value::UnsignedInt(7),
+    ] {
+        transaction = transaction.assert(AttributeStatement {
+            the: Relation::from("demo.t/value".parse::<CorpusRelation>()?),
+            of: Entity::new()?,
+            is: value,
+            cause: None,
+            cardinality: Some(Cardinality::Many),
+        });
+    }
+    transaction.commit().publish().perform(session).await?;
+    let mut kept: Vec<Value> = kept(&repo, session, &rule)
+        .await?
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect();
+    kept.sort_by_key(|value| format!("{value:?}"));
+    Ok(kept)
+}
+
+/// A known fault, pinned as it is: a type of integers alone whose lower
+/// bound is not negative admits nothing. The bound is written and read
+/// as a natural, as every bound that is not negative is, while the type's
+/// one member is the integer, so no value is both and the rule derives
+/// nothing, from an integer 7 or a natural 7. A negative bound reads as
+/// an integer, and that rule derives every value, the bound being
+/// advisory. The release before named types derived the same: nothing
+/// for `{int} >= 5`, every value for `{int} >= -5`.
+/// `it_reads_an_integer_above_a_lower_bound_that_is_not_negative` is what
+/// should hold instead (dialog-db/dialog-db#1005).
+#[dialog_common::test]
+async fn it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    for bound in [0, 5] {
+        assert_eq!(
+            kept_by_an_integer_bound(&session, &peer, bound).await?,
+            Vec::<Value>::new(),
+            "at least {bound}: nothing"
+        );
+    }
+    assert_eq!(
+        kept_by_an_integer_bound(&session, &peer, -5).await?,
+        vec![
+            Value::SignedInt(-1),
+            Value::SignedInt(-7),
+            Value::SignedInt(7),
+            Value::SignedInt(7),
+        ],
+        "at least -5: every value, the natural read as the integer"
+    );
+    Ok(())
+}
+
+/// An integer above an integer type's lower bound is admitted, whether
+/// the bound is negative or not. It does not hold yet for a bound that is
+/// not negative: see
+/// `it_derives_nothing_from_an_integer_type_bounded_below_by_a_non_negative_number`.
+/// It did not hold on the release before named types either: there the
+/// rule `{int} >= 5` derived no row from the same values, as here, and
+/// `{int} >= -5` derived every one, as here, so this is no regression of
+/// that release (dialog-db/dialog-db#1005).
+#[dialog_common::test]
+#[ignore = "an integer type with a lower bound that is not negative admits nothing; the bound reads as a natural"]
+async fn it_reads_an_integer_above_a_lower_bound_that_is_not_negative() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    for bound in [-5, 0, 5] {
+        let kept = kept_by_an_integer_bound(&session, &peer, bound).await?;
+        assert_eq!(
+            kept.iter()
+                .filter(|value| **value == Value::SignedInt(7))
+                .count(),
+            2,
+            "at least {bound}: the integer 7 and the natural 7 are read: {kept:?}"
+        );
+    }
+    Ok(())
 }

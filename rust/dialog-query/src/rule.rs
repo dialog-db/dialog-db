@@ -386,6 +386,15 @@ fn compile_rule_as<T: Compile>(
             .any(|(_, field)| field.is_optional()),
         _ => false,
     });
+    // A premise written twice is the premise once, as the identity
+    // reads it: counted twice, a variable each copy uses once would be
+    // read as a join, and an optional field bound to it kept, which
+    // under `unless` leaves the variable unbound.
+    let premises = if reads_optional {
+        canonical::distinct(premises)?
+    } else {
+        premises
+    };
     let mut once = if reads_optional {
         canonical::once_used(
             &conclusion,
@@ -483,6 +492,16 @@ fn compile_rule_as<T: Compile>(
                         inferred,
                         reason,
                         bound_by,
+                    },
+                    AnalysisError::HeadLayer {
+                        field,
+                        layer,
+                        reason,
+                    } => TypeError::HeadLayer {
+                        rule: Box::new(rule.into()),
+                        field,
+                        layer,
+                        reason,
                     },
                     // Entry-scoped reduce errors pass through unchanged.
                     AnalysisError::Reduce(error) => *error,
@@ -639,6 +658,12 @@ fn compile_rule_as<T: Compile>(
         reason: format!("canonical spelling fails analysis: {error:?}"),
     })?;
     if respelled {
+        // The body stores the canonical spelling, and reading it back
+        // plans it: one that does not plan (a variable a negation reads
+        // and nothing binds, say) is refused here with the error the
+        // reader would give, rather than stored and found unreadable.
+        Planner::with_types(analysis.premises.clone(), analysis.types.clone())
+            .plan(&Environment::new())?;
         analysis.authored = Some(Arc::new(authored));
     }
     analysis.shaped = shaped;

@@ -48,6 +48,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::mem;
 
+use crate::Entity;
 use crate::attribute::The;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
@@ -173,6 +174,11 @@ pub(crate) fn canonicalize(
     // The identity reads every layer slot as one of its own (see
     // [`unjoined`]), and so does the working spelling.
     let unjoined = self::unjoined(premises)?;
+    let unjoined = match unjoined {
+        Some(premises) => Some(narrowed(premises)),
+        None if premises.iter().any(blank_in_layer) => Some(narrowed(premises.to_vec())),
+        None => None,
+    };
     let read = unjoined.as_deref().unwrap_or(premises);
     // A body variable used once matches what a blank matches and binds
     // nothing anything else reads, so it is spelled as one. A premise
@@ -193,19 +199,24 @@ pub(crate) fn canonicalize(
         if once.is_empty() && !repeats(current)? {
             break named;
         }
-        let next = distinct(blank_premises(current, &once)?)?;
+        // An optional field a blank now stands for reads present or
+        // absent, so it is dropped, as compiling drops one (see
+        // `ConceptQuery::narrowed_by`): a body that kept it would read
+        // back as another rule.
+        let next = distinct(narrowed(blank_premises(current, &once)?))?;
         // Past the first pass, one that drops no premise and no variable
         // changes nothing: a variable used once that no blank stands for
         // (one a layer is read in, say) stays as it is.
-        if respelled.is_some() && next.len() == current.len() && variables(&next) == named {
+        let settled =
+            respelled.is_some() && next.len() == current.len() && variables(&next) == named;
+        respelled = Some(next);
+        if settled {
             break named;
         }
-        respelled = Some(next);
     };
     // The rule runs these premises, the ones its identity reads and its
     // body stores, so what runs cannot differ from what is stored.
     let premises = respelled.as_deref().unwrap_or(read);
-    let running = premises;
     let fields: Vec<(String, Option<String>)> = conclusion
         .with()
         .iter()
@@ -357,7 +368,7 @@ pub(crate) fn canonicalize(
         .filter(|(from, _)| !heads.contains(from))
         .map(|(from, to)| (from.clone(), format!("{prefix}{}", &to[PREFIX.len()..])))
         .collect();
-    let premises = rename_premises(running, &working)?;
+    let premises = rename_premises(respelled.as_deref().unwrap_or(read), &working)?;
     let reduce = rule
         .reduce
         .iter()
@@ -407,8 +418,13 @@ pub(crate) fn canonicalize_writes(
         .flat_map(|(_, write)| write.variables())
         .collect();
     // The identity reads every layer slot as one of its own (see
-    // [`unjoined`]), and so does the working spelling.
-    let unjoined = self::unjoined(premises)?;
+    // [`unjoined`]), and so does the working spelling; a layered field
+    // bound to a blank is left out, as `canonicalize` leaves it.
+    let unjoined = match self::unjoined(premises)? {
+        Some(premises) => Some(narrowed(premises)),
+        None if premises.iter().any(blank_in_layer) => Some(narrowed(premises.to_vec())),
+        None => None,
+    };
     let read = unjoined.as_deref().unwrap_or(premises);
     // A body variable used once, and named by no write, is spelled as a
     // blank, and a premise written twice is the premise once, as
@@ -426,13 +442,17 @@ pub(crate) fn canonicalize_writes(
         if once.is_empty() && !repeats(current)? {
             break named;
         }
-        let next = distinct(blank_premises(current, &once)?)?;
+        // An optional field a blank now stands for is dropped, as
+        // `canonicalize` drops it.
+        let next = distinct(narrowed(blank_premises(current, &once)?))?;
         // Past the first pass, one that drops no premise and no variable
         // changes nothing.
-        if respelled.is_some() && next.len() == current.len() && variables(&next) == named {
+        let settled =
+            respelled.is_some() && next.len() == current.len() && variables(&next) == named;
+        respelled = Some(next);
+        if settled {
             break named;
         }
-        respelled = Some(next);
     };
     // The rule runs these premises, the ones its identity reads and its
     // body stores, so what runs cannot differ from what is stored.
@@ -1627,6 +1647,8 @@ fn unnamed(premise: &Premise, holes: &Rename) -> Result<(Premise, Rename), TypeE
 /// Whether two premises are one premise: written alike, or alike but for
 /// the names they give their concept's fields and layer slots and the
 /// descriptions they carry, none of which is part of what they match.
+/// Two attribute premises are one when written alike, which their
+/// queries are but for the handle each mints for its claim.
 ///
 /// Two premises that bind other terms, or apply concepts of other
 /// attributes, are told apart without building anything, so only a
@@ -1644,6 +1666,16 @@ fn same_premise(one: &Premise, other: &Premise) -> Result<bool, TypeError> {
             Premise::Unless(Negation(Proposition::Concept(first))),
             Premise::Unless(Negation(Proposition::Concept(second))),
         ) => (first, second),
+        // An attribute premise written twice: the two differ only in
+        // the handle each query stores its claim under.
+        (
+            Premise::Assert(Proposition::Attribute(first)),
+            Premise::Assert(Proposition::Attribute(second)),
+        )
+        | (
+            Premise::Unless(Negation(Proposition::Attribute(first))),
+            Premise::Unless(Negation(Proposition::Attribute(second))),
+        ) => return Ok(first.reads_as(second)),
         _ => return Ok(false),
     };
     let (fields, others) = (first.predicate.with(), second.predicate.with());
@@ -1692,10 +1724,44 @@ fn digest(premise: &Premise) -> u64 {
     hasher.finish()
 }
 
+/// How many premises a rule has before the search for one written twice
+/// digests them first. Below it every pair is compared, which costs less
+/// than digesting each premise does: [`same_premise`] tells apart two
+/// premises over other attributes or terms without building anything.
+/// From it on, the pairs outnumber the premises enough that digesting
+/// costs less. Set by `measure_the_search_for_repeated_premises`, in a
+/// release build: with 2 or 3 premises comparing every pair took 38 to
+/// 330 ns and digesting 230 to 330 ns; with 4 premises over one
+/// attribute digesting already took 575 ns to comparing's 875 ns, and
+/// from 6 premises on digesting costs less whatever they read.
+const DIGESTED: usize = 4;
+
 /// Whether a premise is written more than once (see [`same_premise`]).
-/// Only premises of one [`digest`] are compared, so a rule whose
-/// premises all bind different terms, as most do, compares none.
+/// In a rule of [`DIGESTED`] premises or more, only premises of one
+/// [`digest`] are compared, so a rule whose premises all bind different
+/// terms, as most do, compares none.
 fn repeats(premises: &[Premise]) -> Result<bool, TypeError> {
+    if premises.len() < DIGESTED {
+        pairwise_repeats(premises)
+    } else {
+        digested_repeats(premises)
+    }
+}
+
+/// [`repeats`], comparing every pair.
+fn pairwise_repeats(premises: &[Premise]) -> Result<bool, TypeError> {
+    for (at, premise) in premises.iter().enumerate() {
+        for earlier in &premises[..at] {
+            if same_premise(earlier, premise)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// [`repeats`], comparing only premises of one [`digest`].
+fn digested_repeats(premises: &[Premise]) -> Result<bool, TypeError> {
     let digests: Vec<u64> = premises.iter().map(digest).collect();
     let mut sorted = digests.clone();
     sorted.sort_unstable();
@@ -1712,9 +1778,78 @@ fn repeats(premises: &[Premise]) -> Result<bool, TypeError> {
     Ok(false)
 }
 
+/// `premises` with each concept premise narrowed to the fields it binds
+/// ([`ConceptQuery::narrowed`]): an optional field bound to a blank, or
+/// left out, is dropped. A required field read in a layer and bound to a
+/// blank is left out too: it reads what the field left out reads, and
+/// the identity reads the two alike, so the body writes them alike.
+fn narrowed(premises: Vec<Premise>) -> Vec<Premise> {
+    fn settled(query: ConceptQuery) -> ConceptQuery {
+        let mut query = query.narrowed();
+        let blanks: Vec<String> = query
+            .predicate
+            .with()
+            .iter()
+            .filter(|(name, field)| blank_layered(&query, name, field))
+            .map(|(name, _)| name.to_string())
+            .collect();
+        for name in blanks {
+            query.terms.remove(&name);
+        }
+        query
+    }
+    premises
+        .into_iter()
+        .map(|premise| match premise {
+            Premise::Assert(Proposition::Concept(query)) => {
+                Premise::Assert(Proposition::Concept(settled(query)))
+            }
+            Premise::Unless(Negation(Proposition::Concept(query))) => {
+                Premise::Unless(Negation(Proposition::Concept(settled(query))))
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// Whether `query` binds its required field `name`, read in a layer, to
+/// a blank.
+fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescriptor) -> bool {
+    !field.is_optional()
+        && field.descriptor().layer().is_some()
+        && query.terms.get(name).is_some_and(Term::is_blank)
+}
+
+/// Whether `premise` is a concept premise binding a required field read
+/// in a layer to a blank (see [`narrowed`]).
+fn blank_in_layer(premise: &Premise) -> bool {
+    match premise {
+        Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) => query
+            .predicate
+            .with()
+            .iter()
+            .any(|(name, field)| blank_layered(query, name, field)),
+        _ => false,
+    }
+}
+
 /// `premises` with each written once (see [`same_premise`]), at its first
-/// place. Only premises of one [`digest`] are compared.
-fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError> {
+/// place. In a rule of [`DIGESTED`] premises or more, only premises of one
+/// [`digest`] are compared.
+pub(crate) fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError> {
+    if premises.len() < DIGESTED {
+        let mut once: Vec<Premise> = Vec::with_capacity(premises.len());
+        'premises: for premise in premises {
+            for known in &once {
+                if same_premise(known, &premise)? {
+                    continue 'premises;
+                }
+            }
+            once.push(premise);
+        }
+        return Ok(once);
+    }
     let mut once: Vec<(u64, Premise)> = Vec::with_capacity(premises.len());
     'premises: for premise in premises {
         let digest = digest(&premise);
@@ -1733,15 +1868,18 @@ fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError> {
 /// leaves unbound. None when no premise has a slot to read otherwise,
 /// which most rules do not, and nothing is built.
 ///
-/// The parameters a concept application binds share one name space, so
-/// a field reading in `?at`, where `at` is a field (or a collection
-/// field's key), reads in the layer that is the value of `at`: what a
-/// slot of its own bound to what `at` is bound to reads in, or, where the
-/// premise binds nothing there, what a slot bound to the same new
-/// variable as `at` reads in. Two slots bound to one term read in one
-/// layer, as one slot does. Each such pair of spellings is one rule, and
-/// once every slot is one of its own and every bound layer one slot, no
-/// field's name and no slot's says anything, so none can order anything.
+/// A field reading in `?at`, where `at` is a field of the premise, a
+/// collection field's key or `this`, reads in a slot the premise leaves unbound,
+/// whatever it binds `at` to: what the premise binds under `at` is the
+/// field's value, and a rule runs the slot as one nothing binds, so the
+/// field read in it reads in any layer, as the release before ran it
+/// too. Only a variable written as the layer's binding and the field's
+/// value both joins the two (`in: ?s` with `s: ?w` and `at: ?w`). Such a
+/// slot reads in what a slot of its own left unbound reads in. Two slots
+/// bound to one term read in one layer, as one slot does. Each such pair
+/// of spellings is one rule, and once every slot is one of its own and
+/// every bound layer one slot, no field's name and no slot's says
+/// anything, so none can order anything.
 fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
     fn query(premise: &Premise) -> Option<&ConceptQuery> {
         match premise {
@@ -1750,12 +1888,15 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
             _ => None,
         }
     }
+    /// Whether `name` is a parameter of the premise's concept: its
+    /// entity `this`, a field or a collection field's key.
     fn parameter(query: &ConceptQuery, name: &str) -> bool {
-        query.predicate.with().iter().any(|(field, descriptor)| {
-            field == name
-                || (matches!(descriptor.the(), The::Collection { .. })
-                    && The::is_key_operand(name, field))
-        })
+        name == "this"
+            || query.predicate.with().iter().any(|(field, descriptor)| {
+                field == name
+                    || (matches!(descriptor.the(), The::Collection { .. })
+                        && The::is_key_operand(name, field))
+            })
     }
     /// What the premise binds `name` to, unless nothing or a blank.
     fn bound(query: &ConceptQuery, name: &str) -> Option<Pattern> {
@@ -1765,14 +1906,21 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
             .filter(|pattern| !matches!(pattern, Pattern::Term(term) if term.is_blank()))
     }
     /// Whether a slot of `query` reads otherwise than as one of its own:
-    /// one named like a field, or two bound to one term.
+    /// one named like a field, one bound to a blank, which binds it to
+    /// nothing, or two bound to one term.
     fn joins(query: &ConceptQuery) -> bool {
         let mut slots: Vec<&str> = Vec::new();
         for (_, field) in query.predicate.with().iter() {
             let Some(slot) = field.descriptor().layer().and_then(Term::name) else {
                 continue;
             };
-            if parameter(query, slot) {
+            if parameter(query, slot)
+                || (query.terms.contains(slot) && bound(query, slot).is_none())
+                || bound(query, slot)
+                    .as_ref()
+                    .and_then(constant_layer)
+                    .is_some()
+            {
                 return true;
             }
             if !slots.contains(&slot) {
@@ -1788,8 +1936,7 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
     if !premises.iter().filter_map(query).any(joins) {
         return Ok(None);
     }
-    // Names no author's parameter or variable has, each tried until free.
-    let taken: BTreeSet<String> = variables(premises);
+    // Names no author's parameter has, each tried until free.
     let mut fresh = 0usize;
     let mut next = |used: &dyn Fn(&str) -> bool| loop {
         let name = format!("\u{0}{fresh}");
@@ -1806,9 +1953,6 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
         };
         let free = |name: &str| query.terms.contains(name) || parameter(query, name);
         let mut terms = query.terms.clone();
-        // A field's parameter a slot names and the premise binds nothing
-        // to, bound to a new variable, once per parameter.
-        let mut parameters: BTreeMap<&str, Pattern> = BTreeMap::new();
         // Each bound layer's slot, and each unbound slot's own.
         let mut layers: Vec<(Pattern, String)> = Vec::new();
         let mut unbound: BTreeMap<&str, String> = BTreeMap::new();
@@ -1818,24 +1962,19 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
                 fields.push((name.to_string(), field.clone()));
                 continue;
             };
+            // A field's name binds the field: its slot is left unbound.
             let layer = if parameter(query, slot) {
-                Some(match bound(query, slot) {
-                    Some(pattern) => pattern,
-                    None => match parameters.get(slot) {
-                        Some(pattern) => pattern.clone(),
-                        None => {
-                            let variable = next(&|name: &str| taken.contains(name));
-                            let pattern = Pattern::Term(Term::var(&variable));
-                            terms.set(slot.to_string(), pattern.clone());
-                            parameters.insert(slot, pattern.clone());
-                            pattern
-                        }
-                    },
-                })
+                None
             } else {
                 terms.remove(slot);
                 bound(query, slot)
             };
+            // A slot bound to a layer's entity reads in that layer, as
+            // the field naming the layer itself does.
+            if let Some(constant) = layer.as_ref().and_then(constant_layer) {
+                fields.push((name.to_string(), field.in_layer(constant)));
+                continue;
+            }
             let renamed = match layer {
                 Some(pattern) => match layers.iter().find(|(known, _)| *known == pattern) {
                     Some((_, renamed)) => renamed.clone(),
@@ -1869,6 +2008,18 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
         });
     }
     Ok(Some(unjoined))
+}
+
+/// The layer a slot bound to `pattern` reads in, when the pattern is a
+/// layer's entity: the term a field naming that layer itself holds.
+fn constant_layer(pattern: &Pattern) -> Option<Term<Entity>> {
+    match pattern {
+        Pattern::Term(term) => match term.as_constant() {
+            Some(value @ Value::Entity(_)) => Some(Term::Constant(value.clone())),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// [`rekey`] over the concept `premise` applies, if it applies one.
@@ -2356,6 +2507,119 @@ mod tests {
         })
     }
 
+    /// A rule concluding `friend` of who `this` knows, from a premise
+    /// reading `knows` and `seen` as `with` and `bound` spell them.
+    fn knows_and_seen(with: Value, bound: Value) -> DeductiveRule {
+        let mut fields = json!({
+            "knows": { "the": "social/knows", "as": "entity:" }
+        });
+        let mut terms = json!({
+            "this": { "?": { "name": "this" } },
+            "knows": { "?": { "name": "friend" } }
+        });
+        for (name, field) in with.as_object().expect("fields") {
+            fields[name] = field.clone();
+        }
+        for (name, term) in bound.as_object().expect("terms") {
+            terms[name] = term.clone();
+        }
+        rule(vec![
+            json!({ "assert": { "with": fields }, "where": terms }),
+        ])
+    }
+
+    /// One rule, one identity and one body: a field read in a named layer,
+    /// or in a slot the premise binds to that layer, is read in that
+    /// layer; and a layered field bound to a blank reads what it reads
+    /// left unbound.
+    #[dialog_common::test]
+    fn it_stores_one_body_for_a_layer_named_in_a_field_or_in_its_slot() {
+        let seen = |layer: Value| json!({ "seen": { "the": "social/seen", "as": "entity:", "in": layer } });
+        let named = knows_and_seen(seen(json!("session:")), json!({}));
+        let slot = knows_and_seen(
+            seen(json!({ "?": { "name": "c" } })),
+            json!({ "c": "session:" }),
+        );
+        assert_eq!(named.this(), slot.this(), "one identity");
+        assert_eq!(named.encode(), slot.encode(), "one body");
+
+        let blank = knows_and_seen(
+            seen(json!({ "?": { "name": "s" } })),
+            json!({ "seen": { "?": {} } }),
+        );
+        let unbound = knows_and_seen(seen(json!({ "?": { "name": "s" } })), json!({}));
+        assert_eq!(blank.this(), unbound.this(), "one identity");
+        assert_eq!(blank.encode(), unbound.encode(), "one body");
+    }
+
+    /// An attribute premise written twice, under `when` or under
+    /// `unless`, is the premise once: one identity and one body, as for a
+    /// concept premise written twice.
+    #[dialog_common::test]
+    fn it_stores_one_body_for_an_attribute_premise_written_twice() {
+        let read = |of: &str, is: Value| {
+            json!({
+                "assert": { "the": "social/seen", "cardinality": "many" },
+                "where": { "of": { "?": { "name": of } }, "is": is }
+            })
+        };
+        let seen = read("friend", json!({ "?": { "name": "this" } }));
+        let once = rule(vec![knows("this", "friend"), seen.clone()]);
+        let twice = rule(vec![knows("this", "friend"), seen.clone(), seen]);
+        assert_eq!(once.this(), twice.this(), "one identity");
+        assert_eq!(once.encode(), twice.encode(), "one body");
+
+        let blank = read("friend", json!({ "?": {} }));
+        let once = rule(vec![knows("this", "friend"), blank.clone()]);
+        let twice = rule(vec![knows("this", "friend"), blank.clone(), blank]);
+        assert_eq!(once.this(), twice.this(), "one identity, a blank read");
+        assert_eq!(once.encode(), twice.encode(), "one body, a blank read");
+
+        let absent = read("friend", json!({ "?": { "name": "this" } }));
+        let descriptor = |unless: Vec<Value>| -> DeductiveRule {
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": head("friend", "social/friend"),
+                "when": [knows("this", "friend")],
+                "unless": unless,
+            }))
+            .expect("descriptor");
+            descriptor.compile().expect("compiles")
+        };
+        let once = descriptor(vec![absent.clone()]);
+        let twice = descriptor(vec![absent.clone(), absent]);
+        assert_eq!(once.this(), twice.this(), "one identity, under unless");
+        assert_eq!(once.encode(), twice.encode(), "one body, under unless");
+    }
+
+    /// An absence test written twice, its optional field bound to a
+    /// variable each copy uses once, is the test once: it compiles, as
+    /// the single copy does, to one identity and one body. Counted
+    /// twice, the variable would read as a join, and the field it binds
+    /// under `unless` as one nothing binds.
+    #[dialog_common::test]
+    fn it_compiles_an_absence_test_written_twice_beside_an_optional_field() {
+        let absent = json!({
+            "assert": { "with": {
+                "knows": { "the": "social/knows", "as": "entity:" },
+                "seen": { "the": "social/seen", "as": "entity:", "optional": true }
+            } },
+            "where": { "this": { "?": { "name": "friend" } }, "seen": { "?": { "name": "w" } } }
+        });
+        let compile = |unless: Vec<Value>| {
+            serde_json::from_value::<DeductiveRuleDescriptor>(json!({
+                "deduce": head("friend", "social/friend"),
+                "when": [knows("this", "friend")],
+                "unless": unless,
+            }))
+            .expect("descriptor parses")
+            .compile()
+        };
+        let once = compile(vec![absent.clone()]).expect("the test once compiles");
+        let twice = compile(vec![absent.clone(), absent]).expect("the test twice compiles");
+        assert_eq!(once.this(), twice.this(), "one identity");
+        assert_eq!(once.encode(), twice.encode(), "one body");
+    }
+
     /// A body variable used once matches what a blank matches, and binds
     /// nothing anything else reads: naming it does not make another rule,
     /// and the body stored for one decodes to the other's identity.
@@ -2760,8 +3024,10 @@ mod tests {
     }
 
     /// What a rule's compile costs, and how much of it the search for a
-    /// premise written twice takes, for chains of 2, 8 and 32 premises,
-    /// each over its own attribute and all over one. Run by hand:
+    /// premise written twice takes, for chains of 2 to 32 premises, each
+    /// over its own attribute and all over one, with what comparing every
+    /// pair and comparing only premises of one digest each take, which
+    /// sets [`DIGESTED`](super::DIGESTED). Run by hand:
     /// `cargo test --release -p dialog-query --lib -- --ignored --nocapture
     /// measure_the_search_for_repeated_premises`.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2774,7 +3040,7 @@ mod tests {
         use crate::premise::Premise;
         const ROUNDS: u32 = 200;
         for shared in [false, true] {
-            for length in [2usize, 8, 32] {
+            for length in [2usize, 3, 4, 6, 8, 12, 16, 32] {
                 let when: Vec<Value> = (0..length)
                     .map(|at| {
                         let attribute = if shared {
@@ -2817,8 +3083,19 @@ mod tests {
                     black_box(super::repeats(&premises).expect("compares"));
                 }
                 let repeats = start.elapsed() / ROUNDS;
+                let start = Instant::now();
+                for _ in 0..ROUNDS {
+                    black_box(super::pairwise_repeats(&premises).expect("compares"));
+                }
+                let pairwise = start.elapsed() / ROUNDS;
+                let start = Instant::now();
+                for _ in 0..ROUNDS {
+                    black_box(super::digested_repeats(&premises).expect("compares"));
+                }
+                let digested = start.elapsed() / ROUNDS;
                 println!(
-                    "REPEATS {} premises, {}: compile {compile:?}, repeats {repeats:?} ({:.2}%)",
+                    "REPEATS {} premises, {}: compile {compile:?}, repeats {repeats:?} ({:.2}%), \
+                     pairwise {pairwise:?}, digested {digested:?}",
                     length,
                     if shared {
                         "one attribute"

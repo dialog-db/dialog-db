@@ -3,18 +3,22 @@
 //! fields of one attribute, alike branches, slots, fields and variables
 //! named alike or like the canonical names, two head fields of one
 //! attribute, premises under `unless`, attribute premises (a relation
-//! that is a variable, a layer that is one) and premises written twice.
+//! that is a variable, a layer that is one), optional fields and premises
+//! written twice.
 //!
 //! Every rule is written several ways, its variables, fields and slots
 //! renamed and its premises reordered, and every way gives one identity
 //! and one body. Two rules share an identity exactly when the oracle,
 //! which tries every naming of their variables, finds them one rule.
+//! Every rule that compiles has a body that decodes to the rule of its
+//! identity and its body, and runs the premises that rule runs.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use std::collections::BTreeMap;
 
+use dialog_query::DeductiveRule;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use serde_json::{Value, json};
 
@@ -87,6 +91,8 @@ struct Field {
     attribute: usize,
     value: Term,
     layer: Layer,
+    /// Read as `optional`: a premise's first field never is.
+    optional: bool,
 }
 
 /// An attribute premise: its relation, one of the attributes or a
@@ -158,11 +164,12 @@ fn concept(random: &mut Random, variables: usize) -> Premise {
         })
         .collect();
     let mut fields: Vec<Field> = (0..fields)
-        .map(|_| Field {
+        .map(|at| Field {
             // Mostly one attribute, so fields tie.
             attribute: if random.chance(2) { 2 } else { random.below(3) },
             value: term(random, variables),
             layer: Layer::Any,
+            optional: at > 0 && random.chance(3),
         })
         .collect();
     let width = fields.len();
@@ -235,6 +242,7 @@ fn generate(random: &mut Random) -> Rule {
             attribute: random.below(3),
             value: Term::Variable(2),
             layer: Layer::Any,
+            optional: false,
         });
     }
     for premise in premises.iter_mut().skip(1) {
@@ -347,6 +355,9 @@ fn spell(rule: &Rule, random: &mut Random) -> Value {
                 for (field, name) in premise.fields.iter().zip(fields) {
                     let mut descriptor =
                         json!({ "the": ATTRIBUTES[field.attribute], "as": "entity:" });
+                    if field.optional {
+                        descriptor["optional"] = true.into();
+                    }
                     match field.layer {
                         Layer::Any => {}
                         Layer::Control => descriptor["in"] = "control:".into(),
@@ -390,11 +401,60 @@ fn spell(rule: &Rule, random: &mut Random) -> Value {
 
 /// The identity and body of `spelled`, or the error compiling it gives.
 fn compile(spelled: &Value) -> Result<(String, Vec<u8>), String> {
-    let descriptor: DeductiveRuleDescriptor =
-        serde_json::from_value(spelled.clone()).map_err(|error| error.to_string())?;
-    let rule = descriptor.compile().map_err(|error| format!("{error:?}"))?;
+    let rule = compiled(spelled)?;
     Ok((rule.this().to_string(), rule.encode()))
 }
+
+/// `spelled` compiled, or the error compiling it gives.
+fn compiled(spelled: &Value) -> Result<DeductiveRule, String> {
+    let descriptor: DeductiveRuleDescriptor =
+        serde_json::from_value(spelled.clone()).map_err(|error| error.to_string())?;
+    descriptor.compile().map_err(|error| format!("{error:?}"))
+}
+
+/// The premises `rule` runs, compiled as a rule of their own.
+fn running(case: usize, rule: &DeductiveRule) -> DeductiveRule {
+    DeductiveRule::new(
+        rule.conclusion().clone(),
+        rule.analysis().premises().cloned().collect(),
+    )
+    .unwrap_or_else(|error| panic!("case {case}: the premises it runs compile: {error}"))
+}
+
+/// A rule that compiles is stored as the rule it is: its body decodes,
+/// to the rule of its identity and its body, and the premises it runs
+/// are that rule and run as the rule read back from its body runs.
+fn assert_stored(case: usize, spelled: &Value) {
+    let rule = compiled(spelled).unwrap_or_else(|error| panic!("case {case}: {error}"));
+    let stored = rule.encode();
+    let decoded = DeductiveRule::decode(&stored)
+        .unwrap_or_else(|error| panic!("case {case}: its body decodes: {error}\n{spelled}"));
+    assert_eq!(
+        decoded.this(),
+        rule.this(),
+        "case {case}: its body is read back as the rule of its identity\n{spelled}"
+    );
+    assert_eq!(
+        decoded.encode(),
+        stored,
+        "case {case}: its body is read back as the rule of its body\n{spelled}"
+    );
+    let runs = running(case, &rule);
+    assert_eq!(
+        runs.this(),
+        rule.this(),
+        "case {case}: the premises it runs are the rule of its identity\n{spelled}"
+    );
+    assert_eq!(
+        runs.encode(),
+        running(case, &decoded).encode(),
+        "case {case}: it runs what the rule read back from its body runs\n{spelled}"
+    );
+}
+
+/// The attribute the oracle reads an optional field of `attribute` as:
+/// one apart from the required field of it.
+const OPTIONAL: usize = 10;
 
 /// What a term or layer stands for once the rule is read: a variable,
 /// numbered past the rule's own for one only a blank or an unbound slot
@@ -404,12 +464,15 @@ enum Meant {
     Variable(usize),
     /// A variable nothing else reads.
     Blank,
+    /// A layer only one premise's fields read, two or more of them, by
+    /// its place among that premise's such layers.
+    Local(usize),
     Control,
     Any,
 }
 
-/// A field as read: its attribute, what its value is and the layer it
-/// is read in.
+/// A field as read: its attribute (past [`OPTIONAL`] for an optional
+/// field), what its value is and the layer it is read in.
 type Read = (usize, Meant, Meant);
 
 /// A premise as read: whether it is under `unless`, its `this`, and its
@@ -419,8 +482,8 @@ type Read2 = (bool, Meant, Option<Meant>, Vec<Read>);
 /// The oracle's canonical form of `rule`: each premise its `this` and the
 /// multiset of its fields as attribute, value and layer (an attribute
 /// premise its relation, value and layer), each premise once, every
-/// layer what it means (a field's parameter its binding, a slot its
-/// binding, both a variable of their own when unbound), a variable named
+/// layer what it means (a slot its binding, or a variable of its own
+/// when unbound, as a slot named like a field always is), a variable named
 /// once a blank, and of every naming of the variables but `this`, the
 /// head's among themselves, the least.
 fn oracle(rule: &Rule) -> String {
@@ -461,6 +524,15 @@ fn oracle(rule: &Rule) -> String {
             .iter()
             .map(|field| meant(field.value, &mut fresh))
             .collect();
+        // What a slot named like each field reads in: what the premise
+        // binds under the field's name is the field's value, so the slot
+        // is one nothing binds, a layer of its own that every field
+        // reading in it shares, as fields reading in one unbound slot do.
+        let parameters: Vec<Meant> = premise
+            .fields
+            .iter()
+            .map(|_| Meant::Variable(fresh()))
+            .collect();
         let slots: Vec<Meant> = premise
             .slots
             .iter()
@@ -478,18 +550,25 @@ fn oracle(rule: &Rule) -> String {
                     Layer::Any => Meant::Any,
                     Layer::Control => Meant::Control,
                     Layer::Slot(at) => slots[at],
-                    Layer::Field(at) => values[at],
+                    Layer::Field(at) => parameters[at],
                 };
-                (field.attribute, *value, layer)
+                let attribute = match field.optional {
+                    true => OPTIONAL + field.attribute,
+                    false => field.attribute,
+                };
+                (attribute, *value, layer)
             })
             .collect();
-        premises.push((premise.negated, this, None, fields));
+        premises.push((premise.negated, this, None, local(fields, rule.variables)));
     }
-    // A variable read once is a blank, and a premise twice is the premise
-    // once; dropping a repeat can leave a variable read once, so the two
-    // go on until neither changes anything.
+    // A variable read once is a blank, a premise twice is the premise
+    // once, and an optional field whose value is a blank reads nothing,
+    // so it is not read; dropping a repeat or a field can leave a
+    // variable read once, so the three go on until none changes anything.
     let uses = loop {
         for (_, _, _, fields) in &mut premises {
+            fields.retain(|(attribute, value, _)| *attribute < OPTIONAL || *value != Meant::Blank);
+            relocal(fields);
             fields.sort();
         }
         premises.sort();
@@ -549,6 +628,7 @@ fn oracle(rule: &Rule) -> String {
                 Meant::Any => "-".into(),
                 Meant::Blank => "_".into(),
                 Meant::Control => "C".into(),
+                Meant::Local(at) => format!("L{at}"),
                 Meant::Variable(0) => "T".into(),
                 Meant::Variable(at) => match free.iter().position(|free| free == at) {
                     Some(place) if rule.heads.contains(at) => format!("H{}", order[place]),
@@ -598,6 +678,78 @@ fn oracle(rule: &Rule) -> String {
     best.unwrap_or_default()
 }
 
+/// `fields` of one premise with each layer only they read, and two or
+/// more of them read, as a [`Meant::Local`] numbered by where it is first
+/// read once the fields are in order. Such a layer is a variable of the
+/// oracle's own (numbered from `variables` on), named nowhere else, so
+/// its number says nothing: two premises alike but for it are one.
+fn local(fields: Vec<Read>, variables: usize) -> Vec<Read> {
+    let own = |meant: &Meant| matches!(meant, Meant::Variable(at) if *at >= variables);
+    let shared = |meant: &Meant| {
+        own(meant) && fields.iter().filter(|(_, _, layer)| layer == meant).count() > 1
+    };
+    let masked = |meant: &Meant| match shared(meant) {
+        true => Meant::Local(0),
+        false => *meant,
+    };
+    let mut ordered: Vec<Read> = fields.clone();
+    ordered.sort_by_key(|(attribute, value, layer)| (*attribute, *value, masked(layer)));
+    let mut places: Vec<Meant> = Vec::new();
+    ordered
+        .iter()
+        .map(|(attribute, value, layer)| {
+            let layer = match shared(layer) {
+                true => Meant::Local(match places.iter().position(|known| known == layer) {
+                    Some(place) => place,
+                    None => {
+                        places.push(*layer);
+                        places.len() - 1
+                    }
+                }),
+                false => *layer,
+            };
+            (*attribute, *value, layer)
+        })
+        .collect()
+}
+
+/// `fields`, some dropped, with a [`Meant::Local`] layer only one of them
+/// still reads a blank, and the others numbered afresh as [`local`] does.
+fn relocal(fields: &mut [Read]) {
+    let read = |at: usize, fields: &[Read]| {
+        fields
+            .iter()
+            .filter(|(_, _, layer)| *layer == Meant::Local(at))
+            .count()
+    };
+    let snapshot = fields.to_vec();
+    for (_, _, layer) in fields.iter_mut() {
+        if let Meant::Local(at) = layer
+            && read(*at, &snapshot) < 2
+        {
+            *layer = Meant::Blank;
+        }
+    }
+    let masked = |layer: &Meant| match layer {
+        Meant::Local(_) => Meant::Local(0),
+        layer => *layer,
+    };
+    fields.sort_by_key(|(attribute, value, layer)| (*attribute, *value, masked(layer)));
+    let mut places: Vec<Meant> = Vec::new();
+    for (_, _, layer) in fields.iter_mut() {
+        if let Meant::Local(_) = layer {
+            let place = match places.iter().position(|known| known == layer) {
+                Some(place) => place,
+                None => {
+                    places.push(*layer);
+                    places.len() - 1
+                }
+            };
+            *layer = Meant::Local(place);
+        }
+    }
+}
+
 /// The next permutation in lexicographic order, false past the last.
 fn permute(order: &mut [usize]) -> bool {
     let Some(pivot) = (1..order.len()).rev().find(|&at| order[at - 1] < order[at]) else {
@@ -616,7 +768,8 @@ fn permute(order: &mut [usize]) -> bool {
 
 /// Every way of writing a random rule gives one identity and one body,
 /// and two rules share an identity exactly when the oracle finds them
-/// one rule.
+/// one rule. Each that compiles is stored as the rule it is (see
+/// [`assert_stored`]).
 #[dialog_common::test]
 fn it_gives_one_identity_to_a_rule_and_none_other() {
     let mut random = Random(SEED);
@@ -651,6 +804,7 @@ fn it_gives_one_identity_to_a_rule_and_none_other() {
             continue;
         };
         compiled += 1;
+        assert_stored(case, &first);
         let form = oracle(&rule);
         if let Some(known) = identities.get(&form) {
             assert_eq!(
