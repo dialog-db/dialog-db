@@ -458,6 +458,47 @@ fn it_refuses_a_handler_whose_entity_its_payload_does_not_derive() -> Result<()>
     Ok(())
 }
 
+/// A handler is a command: what a row's handler writes is in the
+/// control layer, through `claim/many`, under the attribute its entity
+/// is derived from. A handler record edited after the rule built it to
+/// write into another layer, through another selector, or another
+/// attribute, its entity left as built, is refused where it is sent,
+/// and nothing is written.
+#[dialog_common::test]
+async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(GROCERY).await?;
+    notebook
+        .submit(r#"(item:1 :grocery/name "milk" :grocery/done false)"#)
+        .await?;
+    let milk = row(&mut notebook, "item:1").await?;
+    for (from, to, said) in [
+        (":in :control", ":in :active", "(:active claim/many"),
+        (":claim :many", ":claim :one", "(:control claim/one"),
+        (
+            ":the :demo.grocery/toggle",
+            ":the :demo.grocery/done",
+            ":the :demo.grocery/done",
+        ),
+    ] {
+        assert!(milk.contains(from), "{milk}");
+        let edited = milk.replace(from, to);
+        let [handler] = phase::handler::handlers(&markup(&edited))
+            .try_into()
+            .expect("one handler");
+        let refused = phase::handler::send(&handler);
+        assert!(
+            matches!(&refused, Err(Error::Forged(fact)) if fact.contains(said)),
+            "{to}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+        ["(demo.grocery item:1 done: false)"]
+    );
+    Ok(())
+}
+
 /// The command's short name changed in its claim and in the document:
 /// the handler resolves to the same attribute, and the uses record the
 /// handler under the name written.

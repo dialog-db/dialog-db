@@ -8,7 +8,7 @@
 ; element's business, not the model's. Blocks are the stored unit: the
 ; document the editor shows is the blocks joined with a blank line, and an
 ; edit writes back only the blocks that changed. The notebook's blocks are a
-; sequence, one fact per block under `xyz.tonk.notebook/<position>`.
+; sequence, one fact per block under `xyz.example.notebook/<position>`.
 ;
 ; What this document reads and does not declare comes from core.yaml, which
 ; is installed before it: `route`, `site`, `intent`, `intent/expression`,
@@ -19,22 +19,22 @@
 ; say.
 
 ; The notebook's title.
-; (attribute! xyz.tonk.notebook/title, as text: no form. An attribute needs
+; (attribute! xyz.example.notebook/title, as text: no form. An attribute needs
 ; no declaration; its type is on each line that reads it, below.)
 
 ; A block's markdown source.
-; (attribute! xyz.tonk.notebook.block/source, as text: no form, as above.)
+; (attribute! xyz.example.notebook.block/source, as text: no form, as above.)
 
 ; A notebook: prose with live dialog query cells. Its content is the block
 ; sequence, every block keyed by a fractional position, in document order.
 (concept (notebook ?n title: ?title key: ?k block: ?b)
   ; The notebook's title.
-  (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one)
+  (xyz.example.notebook/title of: ?n is: ?title as: :text cardinality: :one)
   ; `pick: :all` per entry in the YAML (line 55), written so the renderer
   ; iterates the entries.
 
   ; The notebook's blocks, in document order.
-  (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+  (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
 
 ; The title alone, so a create or a rename writes one field rather than the
 ; notebook's every field. Asserting `notebook` would need a block too, and a
@@ -43,14 +43,14 @@
 ; A notebook's title, on its own.
 (concept (notebook/named ?n title: ?title)
   ; The notebook's title.
-  (xyz.tonk.notebook/title of: ?n is: ?title as: :text cardinality: :one))
+  (xyz.example.notebook/title of: ?n is: ?title as: :text cardinality: :one))
 
 ; The sequence alone, so a placement writes one entry.
 
 ; A notebook's block sequence, as standalone entries.
 (concept (notebook/blocks ?n key: ?k block: ?b)
   ; The notebook's blocks, in document order.
-  (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
+  (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :many by: :position))
 
 ; Where a block sits, as the sequence and the document edge say.
 ;
@@ -71,7 +71,7 @@
 ; A block's position, derived or stored.
 (concept (block/position ?b at: ?at)
   ; The position itself.
-  (xyz.tonk.notebook.block/at of: ?b is: ?at as: :text cardinality: :one))
+  (xyz.example.notebook.block/at of: ?b is: ?at as: :text cardinality: :one))
 
 ; Where a block inserted in this commit sits: derived, never stored. Derived
 ; from the block's neighbours, which may be blocks inserted in the same
@@ -82,7 +82,7 @@
 ; The position an insert in this commit derives for its block.
 (concept (block/inserted-position ?b at: ?at)
   ; The derived position.
-  (xyz.tonk.notebook.block/inserted-at of: ?b is: ?at as: :text cardinality: :one))
+  (xyz.example.notebook.block/inserted-at of: ?b is: ?at as: :text cardinality: :one))
 
 ; An entry of a block that is not the block's first: some entry of the same
 ; block sorts before it. A sequence written before the placement rules can
@@ -95,7 +95,7 @@
 ; A position a block holds besides its first.
 (concept (block/stray-entry ?b at: ?at)
   ; The later position.
-  (xyz.tonk.notebook.block/stray-at of: ?b is: ?at as: :text cardinality: :many))
+  (xyz.example.notebook.block/stray-at of: ?b is: ?at as: :text cardinality: :many))
 
 ; GAP: a comparison. The design lists "less than, greater than" among
 ; constraints and gives no spelling; this is the build's, `(< ?p : 10)`.
@@ -132,9 +132,9 @@
 ; One markdown block of a notebook.
 (concept (notebook/block ?b notebook: ?n source: ?s)
   ; The notebook this block belongs to.
-  (xyz.tonk.notebook.block/notebook of: ?b is: ?n as: :entity cardinality: :one)
+  (xyz.example.notebook.block/notebook of: ?b is: ?n as: :entity cardinality: :one)
   ; The block's markdown source.
-  (xyz.tonk.notebook.block/source of: ?b is: ?s as: :text cardinality: :one))
+  (xyz.example.notebook.block/source of: ?b is: ?s as: :text cardinality: :one))
 
 ; A block and the block that follows it, or `case:none` at the document
 ; tail. A block's position derives from its successor's and the tail anchors
@@ -145,7 +145,7 @@
 ; A block and the block that follows it.
 (concept (block/chain ?b next: ?x)
   ; The following block, or `case:none` at the tail.
-  (xyz.tonk.notebook.block/next of: ?b is: ?x as: :entity cardinality: :one))
+  (xyz.example.notebook.block/next of: ?b is: ?x as: :entity cardinality: :one))
 
 ; Not the space shell. This library once re-pointed `id:tonk/space` at a
 ; notebook model, so installing it replaced the space home. A library that
@@ -356,15 +356,15 @@
 ; Insert one block into a notebook, before another.
 (concept (block/insert notebook: ?n source: ?s next: ?x prev: ?p)
   ; The notebook the block belongs to.
-  (xyz.tonk.notebook.insert/notebook of: ?c is: ?n as: :entity in: :control cardinality: :one)
+  (xyz.example.notebook.insert/notebook of: ?c is: ?n as: :entity in: :control cardinality: :one)
   ; The block's markdown source.
-  (xyz.tonk.notebook.insert/source of: ?c is: ?s as: :text in: :control cardinality: :one)
+  (xyz.example.notebook.insert/source of: ?c is: ?s as: :text in: :control cardinality: :one)
   ; The block this one precedes, or `case:none` at the tail.
-  (xyz.tonk.notebook.insert/next of: ?c is: ?x as: :entity in: :control cardinality: :one)
+  (xyz.example.notebook.insert/next of: ?c is: ?x as: :entity in: :control cardinality: :one)
   ; The existing block this run of inserts follows, or `tonk:notebook/edge`
   ; at the document head. Only the chain's last block consults it; the
   ; others take their bound from their successor.
-  (xyz.tonk.notebook.insert/prev of: ?c is: ?p as: :entity in: :control cardinality: :one))
+  (xyz.example.notebook.insert/prev of: ?c is: ?p as: :entity in: :control cardinality: :one))
 
 ; Create a notebook from the index's heading switcher: the switcher's create
 ; row fires it, with only a title. (No form follows in the YAML: the
@@ -393,7 +393,7 @@
 ; field so the palette's rule below can conclude it.
 
 ; The notebook entity.
-; (attribute! xyz.tonk.notebook.retitle/subject, as entity: no form; it is
+; (attribute! xyz.example.notebook.retitle/subject, as entity: no form; it is
 ; declared on its line in `notebook/retitle` below.)
 ; GAP: metadata on an attribute, `role: :object`, which the palette reads to
 ; fill the command. YAML 571.
@@ -404,9 +404,9 @@
 ; Set a notebook's title from its leading heading.
 (concept (notebook/retitle subject: ?n title: ?title)
   ; The notebook entity.
-  (xyz.tonk.notebook.retitle/subject of: ?c is: ?n as: :entity in: :control cardinality: :one)
+  (xyz.example.notebook.retitle/subject of: ?c is: ?n as: :entity in: :control cardinality: :one)
   ; The heading text, without its `#` markers.
-  (xyz.tonk.notebook.retitle/title of: ?c is: ?title as: :text in: :control cardinality: :one))
+  (xyz.example.notebook.retitle/title of: ?c is: ?title as: :text in: :control cardinality: :one))
 
 ; Said from the command palette on a notebook's page, "rename to Plans"
 ; renames that notebook: the notebook the page shows is derived onto the
@@ -418,7 +418,7 @@
 ; GAP: a concept named by an entity, `concept: tonk:notebook/route`. YAML 604.
 
 ; The notebook a page shows is the one a retitle from its palette renames.
-(rule (xyz.tonk.notebook.retitle/subject ?i ?n)
+(rule (xyz.example.notebook.retitle/subject ?i ?n)
   (intent ?i command: notebook/retitle expression: ?e)
   (intent/expression ?e site: ?site ...)
   (site ?site concept: tonk:notebook/route ...)
@@ -631,7 +631,7 @@
 (rule (assert (notebook/block ?b notebook: ?n source: ?s))
   (block/edit subject: ?b source: ?s notebook: ?n))
 
-; The entry lands under `xyz.tonk.notebook/<key>`.
+; The entry lands under `xyz.example.notebook/<key>`.
 
 ; Persist a placement into the notebook's sequence.
 (rule (assert (notebook/blocks ?n key: ?k block: ?b))

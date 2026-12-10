@@ -55,7 +55,7 @@ pub struct Concept {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     /// The attribute by its full name, as written: `xyz.todo/title`, or
-    /// `xyz.tonk.notebook/?k` for every entry of a collection.
+    /// `xyz.example.notebook/?k` for every entry of a collection.
     pub attribute: String,
     /// What it is of: `of:`.
     pub of: Syntax,

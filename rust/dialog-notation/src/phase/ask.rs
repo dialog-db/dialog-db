@@ -58,11 +58,14 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         relations,
         fresh: Cell::new(0),
         counts: RefCell::new(Vec::new()),
+        invocations: RefCell::new(super::expand::Invocations::of(tree)),
+        keys: RefCell::new(super::compile::Keys::default()),
     };
     let operand = tree.operand().cloned().unwrap_or_default();
     match tree.applies() {
         Some("select") => {
             let mut read = asking.premises(&operand.items, 0, &Path::new())?;
+            asking.uncounted("a select")?;
             // A select reports its first part. A fact of several
             // relations asked on its own reports its first relation and
             // reads them all.
@@ -81,6 +84,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             if !is_fact(head) {
                 let mut items = vec![head.clone()];
                 items.extend(asking.premises(&operand.items, 1, &Path::new())?);
+                asking.uncounted("a query whose head is no fact")?;
                 return Ok(Some(with(apply("query", items), &operand.terms)));
             }
             // What follows the head and is no premise is about the
@@ -233,6 +237,13 @@ struct Asking<'a> {
     /// Each count a query's premises say, `(?count count ?todo)`, where
     /// it is written: the variable it binds and the one it counts.
     counts: RefCell<Vec<(Path, String, String)>>,
+    /// The names the entities of the handlers of the whole form are
+    /// derived into, none a variable of the form has: two premises of
+    /// markup each derive theirs apart.
+    invocations: RefCell<super::expand::Invocations>,
+    /// The keys of its reads of an entry at any key, each its own
+    /// ([`super::compile::Keys`]).
+    keys: RefCell<super::compile::Keys>,
 }
 
 /// The attribute of the standard library's relation of markup: `(?view
@@ -524,11 +535,29 @@ fn blanked(tree: &Syntax, kept: &[String]) -> Syntax {
 }
 
 impl Asking<'_> {
-    /// A variable of the asking's own.
+    /// Refuse the first count the premises said, where `what` has nothing
+    /// a count is grouped by: a count is of the rows a query's premises
+    /// match, for each answer of its head, a fact ([`counting`]).
+    fn uncounted(&self, what: &str) -> Result<(), Refusal> {
+        match self.counts.borrow().first() {
+            None => Ok(()),
+            Some((at, count, counted)) => Err((
+                at.clone(),
+                Error::Unsupported(format!(
+                    "(?{count} count ?{counted}) in {what}: a count is of the rows a query's \
+                     premises match, for each answer of its head, `(query (?l :list/size ?n) … \
+                     (?n count ?t))`"
+                )),
+            )),
+        }
+    }
+
+    /// A variable of the asking's own, `?record[1]`: tagged as the reader
+    /// never reads, so it is none of the author's.
     fn fresh(&self, what: &str) -> String {
         let next = self.fresh.get() + 1;
         self.fresh.set(next);
-        format!("{what}-{next}")
+        crate::syntax::tagged(what, &next.to_string())
     }
 
     /// The premises among `items` from `from`, as the analyzer reads
@@ -540,6 +569,18 @@ impl Asking<'_> {
             if let Some((Syntax::Variable(count), "count", Syntax::Variable(counted))) =
                 formula_parts(item)
             {
+                // What `unless` holds matches no row, so nothing in it is
+                // counted: a count there would count the query's rows.
+                if !base.is_empty() {
+                    return Err((
+                        at,
+                        Error::Unsupported(format!(
+                            "(?{count} count ?{counted}) inside `unless`: a count is of the \
+                             rows a query's premises match, and what `unless` holds matches \
+                             none"
+                        )),
+                    ));
+                }
                 self.counts
                     .borrow_mut()
                     .push((at, count.clone(), counted.clone()));
@@ -614,9 +655,12 @@ impl Asking<'_> {
         // A send a handler holds is the fact of its invocation, and the
         // derivation of that entity is read beside the markup, as the
         // expansion writes a view's ([`super::expand::sends`]).
-        let mut names = super::expand::Invocations::of(item);
         let mut derivations = Vec::new();
-        let markup = super::expand::sends(&markup, &mut names, &mut derivations);
+        let markup = super::expand::sends(
+            &markup,
+            &mut self.invocations.borrow_mut(),
+            &mut derivations,
+        );
         let markup = super::resolve::markup(&markup, &member, self.relations)?;
         let mut read = Vec::new();
         for derivation in derivations {
@@ -637,6 +681,7 @@ impl Asking<'_> {
     fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
         match super::resolve::body(member, self.relations)? {
             Ok(fact) => {
+                let fact = self.keys.borrow_mut().apart(&fact);
                 super::compile::engine_read(&fact).map_err(|error| (member.written(&[]), error))
             }
             Err(Some(query)) => {

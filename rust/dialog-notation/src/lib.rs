@@ -216,7 +216,13 @@ mod check;
 mod compile;
 mod data;
 mod declare;
+/// What a definition is and how it is named, `definition:` and its
+/// reference: for the tests, not yet part of the crate's surface.
+#[cfg(feature = "inspect")]
 pub mod definition;
+#[cfg(not(feature = "inspect"))]
+#[allow(dead_code)]
+mod definition;
 mod diagnostic;
 mod expand;
 mod form;
@@ -411,13 +417,16 @@ pub enum Error {
     /// and its signature, and the use's terms fit neither.
     #[error("{0} fits no claim of its name: {claims}", claims = .1.join(", "))]
     Unfitting(String, Vec<String>),
-    /// A handler built for a row whose entity is not the one its payload
-    /// derives, the handler given as written: a handler changed after
-    /// the rule built it is not sent under an entity of the changer's
-    /// choosing.
+    /// A handler built for a row that is not the command its rule built,
+    /// the handler given as written: its entity is not the one its
+    /// payload derives, or it writes into a layer other than `:control`
+    /// or through a selector other than `claim/many`. A handler changed
+    /// after the rule built it is not sent under an entity, or into a
+    /// layer, of the changer's choosing.
     #[error(
-        "{0} is a send whose entity is not the one its relation and payload derive: a send's \
-         entity is derived, `(:relation {{…}})`"
+        "{0} is a send whose entity is not the one its relation and payload derive, or that is \
+         no command: a send's entity is derived, `(:relation {{…}})`, and it writes into \
+         `:control` through `claim/many`"
     )]
     Forged(String),
     /// A fact written with no entity, the fact given as written: of a

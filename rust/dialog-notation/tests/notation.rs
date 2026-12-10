@@ -189,7 +189,7 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
 
 const COLLECTIONS: &str = "
     (concept (notebook-entry ?b key: ?p block: ?x)
-      (xyz.tonk.notebook/?p of: ?b is: ?x as: :entity cardinality: :one by: :position))
+      (xyz.example.notebook/?p of: ?b is: ?x as: :entity cardinality: :one by: :position))
     (concept (element-method ?e key: ?n source: ?s)
       (xyz.tonk.element.method/?n of: ?e is: ?s as: :text cardinality: :one by: :name))";
 
@@ -217,8 +217,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         )
         .await?,
         vec![
-            "(xyz.tonk.notebook notebook:1 N1: block:a)",
-            "(xyz.tonk.notebook notebook:1 N2: block:b)",
+            "(xyz.example.notebook notebook:1 N1: block:a)",
+            "(xyz.example.notebook notebook:1 N2: block:b)",
         ]
     );
     assert_eq!(
@@ -252,7 +252,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
             r#"(select (notebook-entry notebook:1 key: "N2" block: ?x))"#
         )
         .await?,
-        vec!["(xyz.tonk.notebook notebook:1 N2: block:b)"]
+        vec!["(xyz.example.notebook notebook:1 N2: block:b)"]
     );
 
     // A rule reads every entry, its key bound, and one writes an entry
@@ -323,8 +323,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         )
         .await?,
         vec![
-            "(xyz.tonk.notebook notebook:1 N2: block:b)",
-            "(xyz.tonk.notebook notebook:1 N3: block:c)",
+            "(xyz.example.notebook notebook:1 N2: block:b)",
+            "(xyz.example.notebook notebook:1 N3: block:c)",
         ]
     );
     // And in a rule: a placement takes every other entry of its block
@@ -353,8 +353,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         )
         .await?,
         vec![
-            "(xyz.tonk.notebook notebook:1 N3: block:c)",
-            "(xyz.tonk.notebook notebook:1 N4: block:b)",
+            "(xyz.example.notebook notebook:1 N3: block:c)",
+            "(xyz.example.notebook notebook:1 N4: block:b)",
         ]
     );
     Ok(())
@@ -3786,7 +3786,7 @@ async fn it_runs_the_notebooks_commands() -> Result<()> {
         )
         .await?,
         [format!(
-            r#"(xyz.tonk.notebook.block {scratch}/2 notebook: {scratch} source: "edited")"#
+            r#"(xyz.example.notebook.block {scratch}/2 notebook: {scratch} source: "edited")"#
         )]
     );
 

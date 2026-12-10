@@ -1115,7 +1115,7 @@ What this changes for you:
 - New refusal: an answer that would hold a variable no row binds, and no optional field leaves out, is `Error::Refused`; it was handed back with `?x` in it. No plan is known to reach it.
 - Nothing stored changes.
 
-Why: an optional field is present or absent, and dropping or refusing the row of an absent one was the wrong answer (tonk's library views read eleven such fields).
+Why: an optional field is present or absent, and dropping or refusing the row of an absent one was the wrong answer (an embedder's library views read eleven such fields).
 
 ### A concept's field may be optional, `optional: true` on its line
 
@@ -1222,7 +1222,7 @@ Why: a key is the name half of the attribute an entry is written under, and a nu
 
 ### A collection's key is a field of the concept's head
 
-A keyed collection's key is an ordinary labelled field of the concept's head, made the key by the variable in its line's attribute name: `(concept (notebook/blocks ?n key: ?k block: ?b) (xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))`. The maintainer's decision of 2026-12-01; notes in `design/macros/design-row-identity.md`. A variant that tells rows of one entity apart is written as a key, so two rules for one entity under two keys are two rows, never crossed.
+A keyed collection's key is an ordinary labelled field of the concept's head, made the key by the variable in its line's attribute name: `(concept (notebook/blocks ?n key: ?k block: ?b) (xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :one by: :position))`. The maintainer's decision of 2026-12-01; notes in `design/macros/design-row-identity.md`. A variant that tells rows of one entity apart is written as a key, so two rules for one entity under two keys are two rows, never crossed.
 
 What this changes for you:
 
@@ -1410,7 +1410,7 @@ What this changes for you:
   (`:last`, `:max`, `:min`), does not.
 
 Why: a field of several values was shown as one of them, picked by
-order, and the rest were lost. This is the rule tonk's templates use.
+order, and the rest were lost. This is the rule an embedder's templates use.
 
 ### A page applies a view's changes through the `dialog-html` crate
 
@@ -1634,7 +1634,7 @@ names and cells the engine's.
 
 [#773](https://github.com/dialog-db/dialog-db/pull/773). A rule whose head
 writes an entry of a keyed collection, `(notebook/blocks ?n key: ?k block: ?b)`
-over a line `(xyz.tonk.notebook/?k of: ?n is: ?b as: :entity cardinality: :one
+over a line `(xyz.example.notebook/?k of: ?n is: ?b as: :entity cardinality: :one
 by: :position)`, or
 a value in a layer a variable names, `in: ?l`, bound the key's operand,
 `block/key`, or the layer's, `v/in`, with an equality premise,
@@ -1654,7 +1654,7 @@ What this changes for you:
   written, `?k`, not the operand.
 
 Why: a rule of one meaning should be one rule, whichever spelling wrote
-it. tonk binds the operand directly; by tonk's tally of its notebook's
+it. An embedder binds the operand directly; by its tally of its notebook's
 seventeen rules (2026-11-26), seven differed from the notation's by this
 equality.
 

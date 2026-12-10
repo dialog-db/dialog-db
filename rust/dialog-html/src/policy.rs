@@ -696,7 +696,7 @@ mod tests {
             "[:input {:type \"text\" :value ?v :placeholder ?p :tabindex 0}]",
             "[:form {:accept-charset \"utf-8\"}]",
             "[:div {:subject ?s :data-table ?t}]",
-            "[:tonk-notebook {:draft true :with [?b \"@\" ?r] :data-subject ?s}]",
+            "[:example-notebook {:draft true :with [?b \"@\" ?r] :data-subject ?s}]",
             "[:td {:colspan 2 :rowspan ?n}]",
         ] {
             assert!(read(text).is_ok(), "{text}: {:?}", read(text));
@@ -776,7 +776,7 @@ mod tests {
                 read(text)
             );
         }
-        // The elements the fixtures and tonk's tour make, custom ones
+        // The elements the fixtures and an embedder's tour make, custom ones
         // among them.
         for text in [
             "[:div [:section [:article [:h2 ?t] [:p ?x] [:ul [:li [:span ?s]]] [:ol [:li ?y]]]]]",
@@ -784,7 +784,7 @@ mod tests {
             "[:form [:button {:on/click (todo/add text: ?t)} \"Add\"]]",
             "[:table [:tr [:td ?x]]]",
             "[:video {:poster [\"/p/\" ?n]}]",
-            "[:tonk-notebook [:notebook-save] [:view-source ?s] [:tonk-table] [:tonk-notebook-index]]",
+            "[:example-notebook [:notebook-save] [:view-source ?s] [:example-table] [:example-notebook-index]]",
         ] {
             assert!(read(text).is_ok(), "{text}: {:?}", read(text));
         }

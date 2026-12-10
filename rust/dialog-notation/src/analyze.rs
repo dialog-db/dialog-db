@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::expand::Expander;
+use crate::written::Segment;
 use crate::{Error, Syntax};
 
 /// What analysis made of a document.
@@ -152,16 +153,63 @@ impl Analyzer {
     pub(crate) fn analyze_forms(&mut self, trees: &[Syntax]) -> Analysis {
         let before = self.expander.clone();
         let mut skipping: BTreeMap<usize, Error> = BTreeMap::new();
+        // The refusals of each form refused, as they were first said: a
+        // form refused declares nothing, so the document is analyzed
+        // again without it, and what is said of it is what was.
+        let mut said: BTreeMap<usize, Vec<Diagnostic>> = BTreeMap::new();
+        let at = |diagnostic: &Diagnostic| match diagnostic.path.first() {
+            Some(Segment::Item(at)) if diagnostic.severity() == Severity::Error => Some(*at),
+            _ => None,
+        };
         loop {
             let (analyzed, diagnostics) = self.expander.check(trees.to_vec());
             let twice = std::mem::take(&mut self.expander.twice);
             if twice.is_empty() {
-                return Analysis {
-                    analyzed,
-                    origin: self.expander.origin().to_vec(),
-                    repeats: self.expander.repeats().to_vec(),
-                    diagnostics,
-                };
+                let refused: BTreeSet<usize> = diagnostics
+                    .iter()
+                    .filter_map(at)
+                    .filter(|at| !skipping.contains_key(at))
+                    .collect();
+                if refused.is_empty() {
+                    let mut diagnostics: Vec<Diagnostic> = diagnostics
+                        .into_iter()
+                        .filter(|diagnostic| {
+                            at(diagnostic).is_none_or(|at| !said.contains_key(&at))
+                        })
+                        .collect();
+                    diagnostics.extend(said.into_values().flatten());
+                    // The refusals first, in the order of their forms.
+                    diagnostics.sort_by_key(|diagnostic| match at(diagnostic) {
+                        Some(at) => (0, at),
+                        None => (1, 0),
+                    });
+                    return Analysis {
+                        analyzed,
+                        origin: self.expander.origin().to_vec(),
+                        repeats: self.expander.repeats().to_vec(),
+                        diagnostics,
+                    };
+                }
+                for form in refused {
+                    let of: Vec<Diagnostic> = diagnostics
+                        .iter()
+                        .filter(|diagnostic| at(diagnostic) == Some(form))
+                        .cloned()
+                        .collect();
+                    let error = of
+                        .iter()
+                        .find_map(|diagnostic| diagnostic.refusal.clone())
+                        .unwrap_or_else(|| {
+                            Error::Refused(
+                                of.first().map(|d| d.message.clone()).unwrap_or_default(),
+                            )
+                        });
+                    skipping.insert(form, error);
+                    said.insert(form, of);
+                }
+                self.expander = before.clone();
+                self.expander.skipping = skipping.clone();
+                continue;
             }
             for (first, second, error) in twice {
                 skipping.entry(first).or_insert_with(|| error.clone());

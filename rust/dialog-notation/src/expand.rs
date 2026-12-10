@@ -171,8 +171,8 @@ pub(crate) const DEEPEST: usize = 2 * crate::form::DEPTH;
 /// the top-level form it is in, and 1024 more: a template that writes a
 /// variable twice doubles a form each step, and is refused past this
 /// long before the steps run out.
-const GROWTH: usize = 16;
-const SPARE: usize = 1024;
+pub(crate) const GROWTH: usize = 16;
+pub(crate) const SPARE: usize = 1024;
 
 /// The parameter name no field may have: what every query and rule calls the
 /// entity.
@@ -1706,8 +1706,17 @@ fn unnamed(tree: &Syntax, site: &str) -> Syntax {
 /// the absence of all of them together. Dialog negates one proposition,
 /// and a read of one entity may span domains.
 fn together(mut trees: Vec<Syntax>, written: &Syntax) -> Result<Syntax, Error> {
-    if trees.len() == 1 {
-        return Ok(trees.remove(0));
+    match trees.len() {
+        // What expands to nothing, a rule about syntax's `(all)`, is no
+        // read whose absence `unless` could say.
+        0 => {
+            return Err(Error::Refused(format!(
+                "{written} expands to nothing, and `unless` says what must not hold: write a \
+                 premise in it"
+            )));
+        }
+        1 => return Ok(trees.remove(0)),
+        _ => {}
     }
     let spans = || {
         Error::Refused(format!(
@@ -2133,7 +2142,19 @@ impl Expander {
         // The claims are read first, and every fact written
         // `(subject :relation value)` is given in the spelling of a line,
         // `(domain/name of: subject is: value …)`.
-        let relations = crate::phase::document::read(&trees, &mut self.relations, &mut self.agreed);
+        // A tree skipped, one refused as it was analyzed form by form,
+        // declares nothing: the phases are given a blank in its place.
+        let unskipped: Vec<Syntax> = trees
+            .iter()
+            .enumerate()
+            .map(|(at, tree)| match self.skipping.contains_key(&at) {
+                true => Syntax::Blank,
+                false => tree.clone(),
+            })
+            .collect();
+        let relations =
+            crate::phase::document::read(&unskipped, &mut self.relations, &mut self.agreed);
+        let as_written = trees;
         let trees = relations.trees.clone();
         self.documents += 1;
         self.asked.clear();
@@ -2186,8 +2207,11 @@ impl Expander {
         let mut refused: BTreeMap<usize, Diagnostic> = skipping
             .into_iter()
             .map(|(at, error)| {
-                let refusal =
-                    Diagnostic::refused(trees.get(at).cloned(), vec![Segment::Item(at)], error);
+                let refusal = Diagnostic::refused(
+                    as_written.get(at).cloned(),
+                    vec![Segment::Item(at)],
+                    error,
+                );
                 (at, refusal)
             })
             .collect();
@@ -2214,6 +2238,15 @@ impl Expander {
                 // A form of the agreed spelling went through the phases
                 // to its primitive form, which is compiled as it is.
                 if let Some(primitive) = relations.primitive.get(&at) {
+                    // What no rule may write, by the test `compile` makes
+                    // of every tree, as of a tree of the older spelling.
+                    if let Some(error) = primitive.iter().find_map(crate::compile::write_refusal) {
+                        refused.insert(
+                            at,
+                            Diagnostic::refused(Some(tree.clone()), vec![Segment::Item(at)], error),
+                        );
+                        continue;
+                    }
                     refused.remove(&at);
                     done.insert(at, primitive.clone());
                     continue;
@@ -2225,9 +2258,11 @@ impl Expander {
                 let mut rules = Vec::new();
                 // A select or a query whose facts the phases resolved
                 // reads as the engine reads them, which no author writes:
-                // it is not held to what a document may write.
+                // what it is held to is what its author wrote, a name of
+                // the notation's, a parameter name of another domain or
+                // one too long, and not the engine's reads.
                 let written = match relations.rewritten.contains(&at) {
-                    true => Ok(()),
+                    true => self.held(&as_written[at]),
                     false => self.written(tree),
                 };
                 let expanded = written
@@ -2490,10 +2525,7 @@ impl Expander {
     /// Refuse a tree of a document that names what the notation names
     /// itself, about the part that does.
     fn written(&mut self, tree: &Syntax) -> Result<(), Error> {
-        if let Some((part, name)) = reserved(tree) {
-            let part = part.clone();
-            return self.about(&part, |_| Err(Error::Reserved(name)));
-        }
+        self.unreserved(tree)?;
         if let Some(part) = collected_as_before(tree) {
             let part = part.clone();
             return self.about(&part, |_| {
@@ -2514,6 +2546,39 @@ impl Expander {
             let message = format!("{part} names `{name}`, which is no name: {why}");
             return self.about(&part, |_| Err(Error::Refused(message)));
         }
+        self.labelled(tree)?;
+        // `top` is refused as what it was, where it stands.
+        if retired(tree).is_ok()
+            && let Some((part, message)) = self.wrapper(tree)
+        {
+            return self.about(&part, |_| Err(Error::Refused(message)));
+        }
+        Ok(())
+    }
+
+    /// Refuse a tree of a document the phases lowered, a select or a
+    /// query in the older spelling that a constraint put through them,
+    /// for what its author wrote and the older spelling refuses of any
+    /// document: a name of the notation's, and a parameter name too long
+    /// or of another domain.
+    fn held(&mut self, tree: &Syntax) -> Result<(), Error> {
+        self.unreserved(tree)?;
+        self.labelled(tree)
+    }
+
+    /// Refuse a tree that names what the notation names itself, about
+    /// the part that does.
+    fn unreserved(&mut self, tree: &Syntax) -> Result<(), Error> {
+        if let Some((part, name)) = reserved(tree) {
+            let part = part.clone();
+            return self.about(&part, |_| Err(Error::Reserved(name)));
+        }
+        Ok(())
+    }
+
+    /// Refuse a tree with a parameter name that makes an attribute too
+    /// long, or that names an attribute of another domain.
+    fn labelled(&mut self, tree: &Syntax) -> Result<(), Error> {
         if let Some((part, label, attribute)) = overlong(tree) {
             let part = part.clone();
             let message = format!(
@@ -2540,12 +2605,6 @@ impl Expander {
                  parameter name is a field of the read's own domain, so read `{domain}` by itself, \
                  `({domain} … {field}: …)`"
             );
-            return self.about(&part, |_| Err(Error::Refused(message)));
-        }
-        // `top` is refused as what it was, where it stands.
-        if retired(tree).is_ok()
-            && let Some((part, message)) = self.wrapper(tree)
-        {
             return self.about(&part, |_| Err(Error::Refused(message)));
         }
         Ok(())
@@ -4285,13 +4344,13 @@ mod tests {
         assert_eq!(
             expanded(
                 "(concept (notebook-entry ?b key: ?p block: ?x)
-                   (xyz.tonk.notebook/?p of: ?b is: ?x as: :entity cardinality: :one by: :position))",
+                   (xyz.example.notebook/?p of: ?b is: ?x as: :entity cardinality: :one by: :position))",
                 "(select (notebook-entry notebook:1 key: ?p block: ?x))"
             )
             .unwrap(),
             vec![
-                "(rule (report (xyz.tonk.notebook notebook:1 entry: (:entry (:one (:entity ?x)) by: :position key: ?p))) \
-                 (xyz.tonk.notebook notebook:1 entry: (:entry (:one (:entity ?x)) by: :position key: ?p)))"
+                "(rule (report (xyz.example.notebook notebook:1 entry: (:entry (:one (:entity ?x)) by: :position key: ?p))) \
+                 (xyz.example.notebook notebook:1 entry: (:entry (:one (:entity ?x)) by: :position key: ?p)))"
             ]
         );
         for (text, why) in [

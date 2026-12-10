@@ -117,6 +117,58 @@ pub const PRELUDE: &str = include_str!("prelude.clj");
 /// whose expansion does not end.
 pub(crate) const STEPS: usize = 32;
 
+/// What one form may grow to on its way to its core form, as the older
+/// expander bounds it ([`crate::expand::DEEPEST`]): no deeper than a
+/// tree may nest, and at most sixteen times the parts of the form as
+/// written, and 1024 more. A document's rule about syntax whose template
+/// writes a variable twice, `(syntax (grow [?x ?x]))`, doubles the form
+/// at each step, and would hold 2^32 parts by the last of [`STEPS`]; it
+/// is refused past this bound, at the step that crosses it.
+#[derive(Clone, Copy, Debug)]
+struct Bound {
+    /// The most parts a form made on the way may have.
+    parts: usize,
+}
+
+impl Bound {
+    /// The bound of the expansion of `written`.
+    fn of(written: &Syntax) -> Bound {
+        let (_, parts) = written.extent();
+        Bound {
+            parts: crate::expand::SPARE.saturating_add(parts.saturating_mul(crate::expand::GROWTH)),
+        }
+    }
+
+    /// The bound `made` goes past, said as [`crate::Endless`] says one;
+    /// `None` where it is within.
+    fn past(&self, made: &Syntax) -> Option<String> {
+        let (depth, parts) = made.extent();
+        if depth > crate::expand::DEEPEST {
+            Some(format!("{} deep", crate::expand::DEEPEST))
+        } else if parts > self.parts {
+            Some(format!("{} parts", self.parts))
+        } else {
+            None
+        }
+    }
+
+    /// `made`, what the rule `rule` made of `site`, where it is within
+    /// the bound; refused as an expansion that does not end where not.
+    fn hold(&self, made: Syntax, site: &Syntax, rule: &str) -> Result<Syntax, Box<Refused>> {
+        match self.past(&made) {
+            None => Ok(made),
+            Some(past) => Err(Box::new(Refused {
+                part: site.clone(),
+                error: Error::Endless(Box::new(crate::Endless {
+                    form: site.to_string(),
+                    past,
+                    through: vec![rule.to_string()],
+                })),
+            })),
+        }
+    }
+}
+
 /// What a rule about syntax concludes.
 #[derive(Clone, Debug)]
 enum Answer {
@@ -285,7 +337,18 @@ impl Rule {
     /// only the rule names is named apart by `fresh`, as the template
     /// names it. A formula that gives nothing leaves the rule unapplied;
     /// one that refuses refuses the form.
-    fn applies(&self, form: &Syntax, fresh: &str) -> Result<Option<Bindings>, Error> {
+    fn applies(
+        &self,
+        form: &Syntax,
+        fresh: &str,
+        bound: &Bound,
+    ) -> Result<Option<Bindings>, Box<Refused>> {
+        let refused = |error: Error| {
+            Box::new(Refused {
+                part: form.clone(),
+                error,
+            })
+        };
         let Some(mut bindings) = matches_in(form, &self.pattern, Bindings::new(), Order::Written)
         else {
             return Ok(None);
@@ -301,10 +364,12 @@ impl Rule {
             return Ok(None);
         }
         for (input, name, output) in &self.formulas {
-            let given = fill_in(input, &bindings, fresh, Order::Written)?;
-            let Some(made) = formula::evaluate(name, &given)? else {
+            let given = fill_in(input, &bindings, fresh, Order::Written).map_err(refused)?;
+            let given = bound.hold(given, form, &self.name)?;
+            let Some(made) = formula::evaluate(name, &given).map_err(refused)? else {
                 return Ok(None);
             };
+            let made = bound.hold(made, form, &self.name)?;
             match matches_in(&made, output, bindings, Order::Written) {
                 Some(bound) => bindings = bound,
                 None => return Ok(None),
@@ -623,9 +688,54 @@ impl Rules {
     /// for a word the prelude has a rule for is refused: the prelude's
     /// would be tried first, and the document's would never apply. So is
     /// a rule whose pattern applies no word, which would be tried on
-    /// every form. A rule defined again, of the same name and pattern,
-    /// replaces the one before.
+    /// every form. A rule defined again under its name, of whatever
+    /// pattern, replaces every one of that name before: the old one
+    /// would be tried first.
     pub fn define(&mut self, form: &Syntax) -> Result<(), Refusal> {
+        let rule = self.read(form)?;
+        self.forget(&rule.name);
+        self.rules.push(rule);
+        Ok(())
+    }
+
+    /// Keep the rules about syntax `forms` are, one document's, each
+    /// with its place, after the ones kept, as [`define`](Self::define)
+    /// keeps one: the document's rules of one name are kept together, a
+    /// rule and the refusal beside it as the prelude writes them, in
+    /// place of every one of that name kept before. What is refused is
+    /// given back, by its place.
+    pub(crate) fn define_all<'a>(
+        &mut self,
+        forms: impl IntoIterator<Item = (usize, &'a Syntax)>,
+    ) -> Vec<(usize, Refusal)> {
+        let mut named = std::collections::BTreeSet::new();
+        let mut refused = Vec::new();
+        for (at, form) in forms {
+            match self.read(form) {
+                Ok(rule) => {
+                    if named.insert(rule.name.clone()) {
+                        self.forget(&rule.name);
+                    }
+                    self.rules.push(rule);
+                }
+                Err(refusal) => refused.push((at, refusal)),
+            }
+        }
+        refused
+    }
+
+    /// Every rule a document defined under `name` let go.
+    fn forget(&mut self, name: &str) {
+        let mut at = 0;
+        let prelude = self.prelude;
+        self.rules.retain(|kept| {
+            at += 1;
+            at <= prelude || kept.name != name
+        });
+    }
+
+    /// The rule about syntax `form` is, as a document may define one.
+    fn read(&self, form: &Syntax) -> Result<Rule, Refusal> {
         let Some(rule) = Rule::read(form)? else {
             return Err((
                 Path::new(),
@@ -653,17 +763,15 @@ impl Rules {
                 )),
             ));
         }
-        self.rules
-            .retain(|kept| !(kept.name == rule.name && kept.pattern == rule.pattern));
-        self.rules.push(rule);
-        Ok(())
+        Ok(rule)
     }
 
     /// The step a rule takes at `form`, the whole form or, where it is
     /// `(all form…)`, one of them: the form after it, the rule's name
     /// and where it applied; `None` where none applies. A rule that
-    /// refuses gives the part it refuses and why.
-    fn step(&self, form: &Syntax) -> Result<Option<Step>, Box<Refused>> {
+    /// refuses gives the part it refuses and why; so does a step that
+    /// makes a form past `bound`.
+    fn step(&self, form: &Syntax, bound: &Bound) -> Result<Option<Step>, Box<Refused>> {
         let refused = |part: &Syntax, error: Error| {
             Box::new(Refused {
                 part: part.clone(),
@@ -682,10 +790,7 @@ impl Rules {
         for (path, site) in sites {
             let mut applied = None;
             for rule in &self.rules {
-                if let Some(bindings) = rule
-                    .applies(site, &tag)
-                    .map_err(|error| refused(site, error))?
-                {
+                if let Some(bindings) = rule.applies(site, &tag, bound)? {
                     applied = Some((rule, bindings));
                     break;
                 }
@@ -694,11 +799,19 @@ impl Rules {
                 continue;
             };
             let made = match &rule.answer {
-                Answer::Syntax(template) => fill_in(template, &bindings, &tag, Order::Written)
-                    .map_err(|error| refused(site, error))?,
+                Answer::Syntax(template) => bound.hold(
+                    fill_in(template, &bindings, &tag, Order::Written)
+                        .map_err(|error| refused(site, error))?,
+                    site,
+                    &rule.name,
+                )?,
                 Answer::Refusal(part, why) => {
-                    let part = fill_in(part, &bindings, &tag, Order::Written)
-                        .map_err(|error| refused(site, error))?;
+                    let part = bound.hold(
+                        fill_in(part, &bindings, &tag, Order::Written)
+                            .map_err(|error| refused(site, error))?,
+                        site,
+                        &rule.name,
+                    )?;
                     // A part that took several parts is said at the first.
                     let part = match part {
                         Syntax::Tuple(parts) if !parts.is_empty() => parts[0].clone(),
@@ -723,6 +836,7 @@ impl Rules {
                 }
                 _ => unreachable!("a site is the form or one of `(all …)`"),
             };
+            let whole = bound.hold(whole, site, &rule.name)?;
             return Ok(Some(Step {
                 form: whole,
                 rule: rule.name.clone(),
@@ -736,17 +850,24 @@ impl Rules {
     /// it is a core form, or no form of the agreed spelling. A fact of
     /// several relations in it is read first as one fact a relation
     /// ([`facts`]).
+    /// A step that makes a form past what `form` may grow to is refused
+    /// ([`Bound`]).
     pub fn expand_once(&self, form: &Syntax) -> Result<Option<Expansion>, Refusal> {
-        self.once(form, form)
+        self.once(form, form, &Bound::of(form))
     }
 
     /// One step at `form`, a step on the way from `written`: what is
     /// refused, and each member of the core form, is said where it was
-    /// written in `written`.
-    fn once(&self, form: &Syntax, written: &Syntax) -> Result<Option<Expansion>, Refusal> {
+    /// written in `written`. A step past `bound` is refused.
+    fn once(
+        &self,
+        form: &Syntax,
+        written: &Syntax,
+        bound: &Bound,
+    ) -> Result<Option<Expansion>, Refusal> {
         let read = facts(written);
         let step = self
-            .step(&facts(form))
+            .step(&facts(form), bound)
             .map_err(|refused| (self.blame(written, &read, &refused.part), refused.error))?;
         Ok(step.map(
             |Step {
@@ -782,13 +903,40 @@ impl Rules {
     }
 
     /// Every step `form` takes, in order, until no rule applies. One that
-    /// does not end, or meets a form it was before, is refused, naming
+    /// does not end, meets a form it was before, or makes a form deeper
+    /// or larger than `form` may grow to ([`Bound`]), is refused, naming
     /// the rules on the way.
     pub fn steps(&self, form: &Syntax) -> Result<Vec<Expansion>, Refusal> {
+        let (steps, refused) = self.walk(form);
+        match refused {
+            Some(refusal) => Err(refusal),
+            None => Ok(steps),
+        }
+    }
+
+    /// Every step `form` takes, as [`steps`](Self::steps) gives them,
+    /// and, where it is refused, the steps it took before and why.
+    pub(crate) fn walk(&self, form: &Syntax) -> (Vec<Expansion>, Option<Refusal>) {
+        let bound = Bound::of(form);
         let mut steps: Vec<Expansion> = Vec::new();
         let mut seen = vec![facts(form)];
         let mut at = form.clone();
-        while let Some(step) = self.once(&at, form)? {
+        loop {
+            let step = match self.once(&at, form, &bound) {
+                Ok(Some(step)) => step,
+                Ok(None) => return (steps, None),
+                // Past the bound is said of the form as written, through
+                // every rule on the way.
+                Err((path, Error::Endless(mut endless))) => {
+                    let mut through: Vec<String> =
+                        steps.iter().map(|step| step.rule.clone()).collect();
+                    through.append(&mut endless.through);
+                    endless.form = form.to_string();
+                    endless.through = through;
+                    return (steps, Some((path, Error::Endless(endless))));
+                }
+                Err(refusal) => return (steps, Some(refusal)),
+            };
             let through = || {
                 steps
                     .iter()
@@ -797,23 +945,21 @@ impl Rules {
                     .collect::<Vec<_>>()
             };
             if seen.contains(&step.form) {
-                return Err((Path::new(), Error::Cycle(form.to_string(), through())));
+                let error = Error::Cycle(form.to_string(), through());
+                return (steps, Some((Path::new(), error)));
             }
             if steps.len() >= STEPS {
-                return Err((
-                    Path::new(),
-                    Error::Endless(Box::new(crate::Endless {
-                        form: form.to_string(),
-                        past: format!("{STEPS} steps"),
-                        through: through(),
-                    })),
-                ));
+                let error = Error::Endless(Box::new(crate::Endless {
+                    form: form.to_string(),
+                    past: format!("{STEPS} steps"),
+                    through: through(),
+                }));
+                return (steps, Some((Path::new(), error)));
             }
             seen.push(step.form.clone());
             at = step.form.clone();
             steps.push(step);
         }
-        Ok(steps)
     }
 
     /// `form` expanded until no rule applies: its core form, each member
