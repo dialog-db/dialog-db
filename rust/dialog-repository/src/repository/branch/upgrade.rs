@@ -91,13 +91,18 @@
 //! constant or one a tie sets its variable to (`?b == control:` beside
 //! `?at >= ?b`), and upgrades the rule otherwise as any other. A
 //! comparison whose truth does not change, `?at <= control:`, is not
-//! reported.
+//! reported. The loopback is weighed for every rule, so a rule written
+//! on this release that orders a layer against such a bound
+//! (`?at <= channel:`) is reported on every run: the upgrade cannot tell
+//! it from a rule an earlier release wrote, which may order the loopback
+//! without naming `control:`.
 //!
 //! A rule naming any other layer under no layer scheme, a layer an
 //! earlier release declared under another name, such as `mail:box`, is
 //! refused by any commit that installs it. The upgrade leaves such a
 //! rule as it is, rewriting neither its body nor its identity, nor a
-//! `control:` it also names, and reports it in
+//! `control:` it also names, nor withdrawing it, or its indexes, from an
+//! entity it shares with bodies that move, and reports it in
 //! [`RulesUpgraded::unknown_layers`] with the layer it names; the rest
 //! of the upgrade goes on. The rule reads and writes nothing in that
 //! layer until its author retracts it and asserts it again naming a
@@ -191,7 +196,8 @@ pub struct RulesUpgraded {
     /// upgrade does not install it again: it is left as it is, and reads
     /// and writes nothing in that layer, until its author writes it
     /// naming a layer by its scheme. A rule naming both is left as it is
-    /// too, `control:` unrenamed.
+    /// too, `control:` unrenamed. Its entity keeps it, body and indexes,
+    /// when other bodies stored there move: only those are withdrawn.
     pub unknown_layers: Vec<(Entity, Entity)>,
     /// Rule entities whose body orders a layer variable (`<`, `<=`, `>`,
     /// `>=`) against a bound, a constant or one a tie sets the bound's
@@ -205,6 +211,17 @@ pub struct RulesUpgraded {
     /// A comparison whose truth does not change (`?at <= control:` holds
     /// of `channel:` too) is not listed. The rest of the rule is upgraded
     /// as any other; its author decides what the bound should be.
+    ///
+    /// The loopback is weighed for every rule, whether or not it names
+    /// `control:`, so a rule written on this release is listed too, on
+    /// every run: `?at <= channel:` is listed with `was: control:`,
+    /// `held: false`. This is known, and kept: the report cannot tell
+    /// such a rule from one an earlier release wrote. A rule from that
+    /// release may order the loopback without naming `control:` at all
+    /// (`?at >= cm:`, `?at <= channel:`), and a rule renamed by an
+    /// earlier run names `channel:` where it named `control:`, keeping a
+    /// bound such as `cm:` that names neither; both match differently
+    /// now, and both read exactly as a rule written on this release.
     pub ordered_layers: Vec<(Entity, Vec<OrderedLayer>)>,
     /// Each transient marker moved: the concept identity the earlier
     /// release keyed it by, and the concept's identity now.
@@ -508,6 +525,9 @@ impl UpgradeRules<'_> {
         let mut transaction = branch.transaction();
         let mut conclusions: Vec<ConceptDescriptor> = Vec::new();
         let mut decoded = Vec::with_capacity(sources.len());
+        // The entities that keep a body the upgrade leaves as it is: one
+        // whose rule it would not install.
+        let mut left: Vec<Entity> = Vec::new();
         for view in sources {
             let stored = view.to_owned()?;
             let Value::Bytes(bytes) = &stored.is else {
@@ -546,7 +566,8 @@ impl UpgradeRules<'_> {
             };
             // A rule naming a layer under no layer scheme is refused by
             // the commit that would install it again, and with it the
-            // whole upgrade: it is left as it is, and reported.
+            // whole upgrade: it is left as it is, and reported. Its
+            // entity keeps it, beside any body that moves from there.
             if let Some(layer) = unknown_layer(&rule.hydrated()) {
                 if !upgraded
                     .unknown_layers
@@ -555,6 +576,7 @@ impl UpgradeRules<'_> {
                 {
                     upgraded.unknown_layers.push((stored.of.clone(), layer));
                 }
+                left.push(stored.of);
                 continue;
             }
             if renamed && !upgraded.renamed.contains(&stored.of) {
@@ -567,11 +589,14 @@ impl UpgradeRules<'_> {
         // layer they read one entity, that of the rule reading in any
         // layer, so such an entity may hold that rule beside others
         // that belong elsewhere: those move, and the rule that belongs
-        // there keeps its facts.
+        // there keeps its facts. An entity holding a body the upgrade
+        // leaves as it is keeps its facts too: only the bodies that move
+        // are withdrawn from it.
         let kept: Vec<Entity> = decoded
             .iter()
             .filter(|(stored, rule)| rule.identity() == stored.of)
             .map(|(stored, _)| stored.of.clone())
+            .chain(left)
             .collect();
         // Every rule to install, asserted only once every withdrawal is
         // in: an entity the upgrade empties may be the identity of a

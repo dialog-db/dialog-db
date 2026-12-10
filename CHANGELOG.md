@@ -150,7 +150,11 @@ What this changes for you:
   `dialog/revision-slot` sets the bound's variable to, both names, and
   whether it held of the old one. `Branch::upgrade_rules` renames no
   bound. A comparison whose truth does not change (`?at <= control:`
-  holds of `channel:` too) is not listed.
+  holds of `channel:` too) is not listed. The loopback is weighed for
+  every rule, so a rule written on this release ordering a layer against
+  such a bound (`?at <= channel:`) is listed on every run: the upgrade
+  cannot tell it from a rule an earlier release wrote, which may order
+  the loopback without naming `control:`.
 - New `FormulaQuery::registered()` in `dialog-query`: every formula a
   rule can hold, by name, with its schema. New `holds(of, with)` on
   `LessThan`, `AtMost`, `GreaterThan` and `AtLeast`: whether the
@@ -158,7 +162,9 @@ What this changes for you:
 - New `RulesUpgraded::unknown_layers`: `Branch::upgrade_rules` leaves a
   rule naming any other layer under no scheme (`mail:box`) as it is, and
   lists it with the layer it names, rather than failing the whole
-  upgrade.
+  upgrade. Where it shares its entity with bodies that move, it keeps its
+  body and its indexes there, and only the bodies that move are
+  withdrawn.
 
 Why: a declaration for a layer that lives in memory added a place for
 the name to go missing and nothing else: the name already said what the
@@ -220,7 +226,11 @@ the layer itself.
   layer and writes nothing into it until its author replaces it:
   committing it again is refused with `CommitError::UnknownLayer`, and
   `Branch::upgrade_rules` leaves it as it is and lists it in
-  `RulesUpgraded::unknown_layers`. The rule its author writes again
+  `RulesUpgraded::unknown_layers`, every run. An earlier release stored
+  rules that differ only in the layer they name under one entity; where
+  such a rule shares its entity with one the upgrade moves (naming
+  `session:tab`, or `control:`, renamed), it keeps its body and indexes
+  under that entity, and only the moving body is withdrawn from it. The rule its author writes again
   naming a layer by its scheme is another rule, since the layers a rule
   names are part of its identity (#974): it has an entity of its own and
   fires beside the old body. So does a `control:` rule an author wrote

@@ -1870,8 +1870,11 @@ fn var(name: &str) -> serde_json::Value {
 /// `?at >= ?b` with `?b == control:` held and does not. `?at <=
 /// control:`, through a variable or not, and `?at >= mail:box` hold or
 /// fail under both names and are not reported, nor is a comparison of a
-/// value read (`?bounded >= control:`), which orders no layer. No bound is renamed; the
-/// head in `control:` is.
+/// value read (`?bounded >= control:`), which orders no layer.
+/// `?at <= channel:`, as a rule written on this release would order it,
+/// did not hold of `control:` and does of `channel:`, and is reported on
+/// every run: the upgrade cannot tell it from a rule an earlier release
+/// wrote. No bound is renamed; the head in `control:` is.
 async fn ordered_layer_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1921,6 +1924,7 @@ async fn ordered_layer_scenario<S: PeerSpace>(
     let through_at_most = through("<=")?;
     let unrelated = bounded(None, &[compare(">=", var("at"), named("mail:box"))])?;
     let value = bounded(None, &[compare(">=", var("bounded"), named("control:"))])?;
+    let current = bounded(None, &[compare("<=", var("at"), named("channel:"))])?;
     let rules = [
         &at_least,
         &below,
@@ -1932,6 +1936,7 @@ async fn ordered_layer_scenario<S: PeerSpace>(
         &through_at_most,
         &unrelated,
         &value,
+        &current,
     ];
     let mut stored = Changes::new();
     for rule in rules {
@@ -1973,6 +1978,7 @@ async fn ordered_layer_scenario<S: PeerSpace>(
             (between.this(), vec![loopback("cm:", true)?]),
             (headed.this(), vec![mail.clone()]),
             (through_at_least.this(), vec![loopback("control:", true)?]),
+            (current.this(), vec![loopback("channel:", false)?]),
         ];
         expected.sort_by(|(a, _), (b, _)| a.cmp(b));
         Ok(expected)
@@ -2255,6 +2261,141 @@ async fn rewritten_beside_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// Every `dialog.rule/*` fact on `of` committed to `branch`'s tree, as
+/// its attribute and value, sorted.
+async fn rule_facts<S: PeerSpace>(
+    branch: &Branch,
+    env: &Peer<S, Session>,
+    of: &Entity,
+) -> Result<Vec<(String, Value)>> {
+    let facts: Vec<Fact> = branch
+        .claims()
+        .select(Selector::new().of(of.clone()))
+        .to_owned()
+        .perform(env)
+        .await?
+        .try_collect()
+        .await?;
+    let mut facts: Vec<(String, Value)> = facts
+        .into_iter()
+        .map(|fact| (fact.the.to_string(), fact.is))
+        .filter(|(the, _)| the.starts_with("dialog.rule/"))
+        .collect();
+    facts.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    facts.dedup();
+    Ok(facts)
+}
+
+/// The release before this one stored rules that differ only in the
+/// layer they name under one entity, that of the rule naming none, with
+/// every fact an install writes. A rule naming `mail:box` stored there
+/// beside one whose body moves (one naming `session:tab`, and one naming
+/// `control:`, which is renamed as it moves) is left as it is, with its
+/// body and its indexes, and reported; only the body that moves is
+/// withdrawn from the entity, and it is installed under its own
+/// identity. A second run reports the rule naming `mail:box` again and
+/// commits nothing.
+async fn left_beside_moved_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for (other, lands) in [("session:tab", "session:tab"), ("control:", "channel:")] {
+        let repo = test_repo(operator, peer).await;
+        let branch = repo.branch("main").open().perform(operator).await?;
+        let shared = ping(None)?.this();
+        let mail = ping(Some("mail:box"))?;
+        let moving = ping(Some(other))?;
+        let landed = ping(Some(lands))?;
+        for rule in [&mail, &moving, &landed] {
+            assert_ne!(rule.this(), shared, "{other}: stored under another entity");
+        }
+        let mut stored = Changes::new();
+        for rule in [&mail, &moving] {
+            let mut installed = Changes::new();
+            rule.clone().assert(&mut installed);
+            for (_, the, change) in installed.iter() {
+                if let dialog_corpus::Change::Assert(..) = change {
+                    associate(&mut stored, the.clone(), &shared, change.value().clone());
+                }
+            }
+        }
+        arrive(&branch, operator, stored).await?;
+        branch.refresh(operator).await?;
+        assert_eq!(
+            committed(&branch, operator, "dialog.rule/source", &shared)
+                .await?
+                .len(),
+            2,
+            "{other}: two bodies under the shared entity"
+        );
+        // What the rule naming `mail:box` holds there, body and indexes:
+        // the facts its install writes, under the shared entity.
+        let mut alone = Changes::new();
+        mail.clone().assert(&mut alone);
+        let mut expected: Vec<(String, Value)> = alone
+            .iter()
+            .filter_map(|(_, the, change)| match change {
+                dialog_corpus::Change::Assert(..) => {
+                    Some((the.to_string(), change.value().clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        expected.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+        expected.dedup();
+        assert!(
+            expected.iter().any(|(the, _)| the != "dialog.rule/source"),
+            "{other}: the rule naming mail:box has indexes"
+        );
+
+        let upgraded = branch.upgrade_rules().perform(operator).await?;
+        branch.refresh(operator).await?;
+        let mail_box: Entity = "mail:box".parse()?;
+        assert_eq!(
+            upgraded.unknown_layers,
+            vec![(shared.clone(), mail_box.clone())],
+            "{other}: {upgraded:?}"
+        );
+        assert_eq!(
+            upgraded.reinstalled,
+            vec![(shared.clone(), landed.this())],
+            "{other}: {upgraded:?}"
+        );
+        assert!(upgraded.revision.is_some(), "{other}: committed");
+        assert_eq!(
+            rule_facts(&branch, operator, &shared).await?,
+            expected,
+            "{other}: the rule naming mail:box keeps its body and its indexes, alone"
+        );
+        assert_eq!(
+            committed(&branch, operator, "dialog.rule/source", &landed.this())
+                .await?
+                .into_iter()
+                .map(|fact| fact.is)
+                .collect::<Vec<_>>(),
+            vec![Value::Bytes(landed.encode())],
+            "{other}: the body that moved, under its own identity"
+        );
+
+        let again = branch.upgrade_rules().perform(operator).await?;
+        assert_eq!(
+            again.unknown_layers,
+            vec![(shared.clone(), mail_box)],
+            "{other}: reported again: {again:?}"
+        );
+        assert!(again.reinstalled.is_empty(), "{other}: {again:?}");
+        assert!(again.rewritten.is_empty(), "{other}: {again:?}");
+        assert_eq!(again.revision, None, "{other}: {again:?}");
+        branch.refresh(operator).await?;
+        assert_eq!(
+            rule_facts(&branch, operator, &shared).await?,
+            expected,
+            "{other}: a second run leaves it as it is"
+        );
+    }
+    Ok(())
+}
+
 /// Every case, on one provider.
 macro_rules! cases {
     ($provider:ident, $root:ident = $make:expr, $session:expr) => {
@@ -2364,6 +2505,14 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 upgrade_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_leaves_a_rule_naming_a_layer_of_no_scheme_beside_one_that_moves()
+            -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                left_beside_moved_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

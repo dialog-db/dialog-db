@@ -1539,6 +1539,12 @@ mod tests {
     /// change, fails here until it is classified and, if it passes an
     /// entity through, tied.
     ///
+    /// The per-output table, which inputs each output can equal verbatim,
+    /// is written by hand from each formula's code. The test checks the
+    /// table covers every formula and output, and that the ties follow
+    /// from it and the cells' types; it forces a decision when a formula
+    /// is added, but does not prove the decision right.
+    ///
     /// [`FORMULA_TIES`]: super::FORMULA_TIES
     #[dialog_common::test]
     fn it_classifies_every_registered_formula() -> anyhow::Result<()> {
