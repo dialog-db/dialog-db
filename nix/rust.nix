@@ -410,6 +410,22 @@ let
       }
     );
 
+    # Every test build of dialog-notation turns its `repository` feature
+    # on (its dev-dependency on itself takes the defaults), so this is the
+    # one place it builds as a renderer crate takes it: the checked
+    # template tree and `view::places` under `markup`, with no repository.
+    notationMarkup = craneLib.mkCargoDerivation (
+      commonAttributes
+      // {
+        pname = "dialog-db-notation-markup-check";
+        cargoArtifacts = nativeArtifacts;
+        buildPhaseCargoCommand = ''
+          cargo rustc --locked -p dialog-notation --lib --no-default-features --features markup -- -D warnings
+        '';
+        doInstallCargoArtifacts = false;
+      }
+    );
+
     rustfmt = craneLib.cargoFmt {
       src = rustSource;
       pname = "dialog-db-cargo-fmt-check";

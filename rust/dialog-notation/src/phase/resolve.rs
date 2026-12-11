@@ -1,0 +1,907 @@
+//! Resolving: each short name of a core form replaced by what its claim
+//! declares, giving the primitive form, and for each use, what it
+//! referred to and which part it produced (`guide/src/definitions.md`,
+//! "Resolving and inlining").
+//!
+//! ```clj
+//! (?item :grocery/done ?done)
+//! ; resolves, through (claim (:grocery/done boolean)
+//! ;                     {:the :demo.grocery/done :cardinality :one}), to
+//! (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+//! ```
+//!
+//! - The layer is the claim's, `:control` for a command; with none, a
+//!   read is of any layer, `_`, a write of an `induce` names `:active`,
+//!   the layer the stack has selected when its commit lands (the primary
+//!   with none selected, or outside a stack), and a deduction takes the
+//!   layer of what it was deduced from, `_`. A layer the author wrote is
+//!   kept: `:memory` pins a write to the primary.
+//! - A fact an `induce` asserts or retracts names one layer: `_` there is
+//!   refused, [`Error::Unplaced`]. A read names no `:active`, which holds
+//!   no facts, [`Error::AliasRead`].
+//! - The relation is `claim/one` or `claim/many`, as the claim's
+//!   cardinality says.
+//! - A read types a variable or a hole by the claim, `(boolean ?done)`;
+//!   a constant carries its own type, and a write's value is what binds
+//!   it.
+//! - A record is one value (the maintainer, 2026-12-06: "it is spelled
+//!   as one value so it should be stored as such"). A read of one names
+//!   the members it wants and holds others, `{:done false ... _}`;
+//!   `(option ?x)` reads a member that may be missing.
+//! - A keyed collection's entry is a relation of the collection's
+//!   domain at the key: `{:domain :app.list.item :name ?position}`.
+//! - Every fact names its entity. A send, a command written as its name
+//!   and its payload, is gone by the time a form gets here: the
+//!   expansion wrote it as a fact of the invocation and the derivation
+//!   of that entity (`prelude.clj`, [`super::expand`]). A premise that
+//!   reads a command may leave its entity out, `(:todo/toggle! {:item
+//!   ?todo})`, read as `(_ :todo/toggle! {:item ?todo})`; any other fact
+//!   still written with no entity is refused, [`Error::Subjectless`], or
+//!   [`Error::Undeclared`] where no claim declares its relation.
+//! - The derivation of an invocation, `({:relation :todo/create
+//!   :payload {…}} entity/from ?invocation)`, names its relation by its
+//!   short name; it resolves to the attribute of the claim the payload
+//!   fits, and the payload is typed as the write's value is
+//!   ([`super::claim::invocation`]):
+//!
+//!   ```clj
+//!   (induce {:when   #{({:relation :todo/create :payload {:list list:home
+//!                        :title "Buy milk" :position "a"}} entity/from ?invocation[0])}
+//!            :assert #{(?invocation[0] :todo/create
+//!                        {:list list:home :title "Buy milk" :position "a"})}})
+//!   ; resolves to
+//!   (induce {:when   #{({:relation :app.todo/create :payload {:list list:home
+//!                        :title "Buy milk" :position "a"}} entity/from ?invocation[0])}
+//!            :assert #{(:control claim/many
+//!                        {:the :app.todo/create :of ?invocation[0]
+//!                         :is {:list list:home :title "Buy milk" :position "a"}})}})
+//!   ```
+//!
+//! - A relation is named by a keyword; one named by a variable is
+//!   refused.
+//! - Formulas and constraints are kept as they are written, but for a
+//!   fact an `=` constraint's value holds, a handler in markup: it is
+//!   resolved as a fact a rule writes is, in its place ([`sends`]):
+//!
+//!   ```clj
+//!   (?view = [:input {:onchange (?invocation :grocery/toggle {:item ?item})}])
+//!   ; resolves to
+//!   (?view = [:input {:onchange (:control claim/many
+//!                                 {:the :demo.grocery/toggle :of ?invocation
+//!                                  :is {:item ?item}})}])
+//!   ```
+//!
+//! A refusal says the part of the form as written it is about.
+
+use dialog_corpus::Value;
+
+use crate::Error;
+use crate::compile::ENGINE_FORMULAS;
+use crate::syntax::Syntax;
+use crate::written::Segment;
+
+use super::claim::{Claim, Field, Relations, Type};
+use super::core::{Core, Kind, Member};
+use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, The};
+use super::{Refusal, fact_parts, formula_parts, is_fact, keyword, member, option, typed};
+
+/// A use of a short name: the name written, what it referred to, its
+/// arguments where it is a concept's, and the part of the core form it
+/// produced.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Use {
+    /// The name as written, `:grocery/toggle`.
+    pub name: Syntax,
+    /// What it referred to: `claim:` or `concept:` and the reference of
+    /// the form that declared it.
+    pub refers: Vec<String>,
+    /// The set and the place in it of the part it produced: `[:when 0]`.
+    pub produced: (String, usize),
+    /// Where inside that part, for a send inside a value, a handler in
+    /// markup: the part of the constraint, `2` for its value, then each
+    /// place in the markup down to the attribute that holds it, `[2 1 1
+    /// :onchange]`. Empty for a use that produced the whole part.
+    pub inside: Vec<Syntax>,
+    /// The record a use of a concept names.
+    pub args: Option<Syntax>,
+}
+
+impl Use {
+    /// The use, printed: `{:name :grocery/toggle :refers claim:… :produced
+    /// [:when 0]}`, or, for a handler, `:produced [:when 1 2 1 1 :onchange]`.
+    pub fn form(&self) -> Syntax {
+        let refers = match self.refers.as_slice() {
+            [one] => Syntax::Reference(one.clone()),
+            several => Syntax::Tuple(
+                several
+                    .iter()
+                    .map(|refers| Syntax::Reference(refers.clone()))
+                    .collect(),
+            ),
+        };
+        let mut entries = vec![
+            (Syntax::Reference("name".into()), self.name.clone()),
+            (Syntax::Reference("refers".into()), refers),
+            (
+                Syntax::Reference("produced".into()),
+                Syntax::Tuple(
+                    [
+                        keyword(&self.produced.0),
+                        Syntax::Constant(Value::UnsignedInt((self.produced.1 as u64).into())),
+                    ]
+                    .into_iter()
+                    .chain(self.inside.iter().cloned())
+                    .collect(),
+                ),
+            ),
+        ];
+        if let Some(args) = &self.args {
+            entries.push((Syntax::Reference("args".into()), args.clone()));
+        }
+        Syntax::Map(entries)
+    }
+}
+
+/// What resolving a core form gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolved {
+    /// The primitive form.
+    pub primitive: Definition,
+    /// The uses, in the order of the sets and their members.
+    pub uses: Vec<Use>,
+}
+
+/// How a fact is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// Read, in `:when` or `:unless`.
+    Read,
+    /// Asserted or retracted by an `induce`.
+    Write,
+    /// Concluded by a `deduce`.
+    Conclude,
+}
+
+/// Resolve `core` through the claims `relations` declares.
+pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+    let mut uses = Vec::new();
+    let mut primitive = Definition {
+        kind: core.kind,
+        when: Vec::new(),
+        unless: Vec::new(),
+        assert: Vec::new(),
+        retract: Vec::new(),
+        keys: core.keys.clone(),
+    };
+    for (set, members, into) in [
+        ("when", &core.when, &mut primitive.when),
+        ("unless", &core.unless, &mut primitive.unless),
+    ] {
+        for (at, member) in members.iter().enumerate() {
+            let (premise, used) = premise(member, relations)?;
+            if let Some(mut used) = used {
+                used.produced = (set.into(), at);
+                uses.push(used);
+            }
+            let (premise, sent) = sends(premise, member, relations)?;
+            if !sent.is_empty() && set == "unless" {
+                return Err((
+                    member.written(&[]),
+                    Error::Refused(format!(
+                        "{} holds a handler under `:unless`, which binds nothing: markup is \
+                         bound in `:when`",
+                        member.form
+                    )),
+                ));
+            }
+            for mut used in sent {
+                used.produced = (set.into(), at);
+                uses.push(used);
+            }
+            into.push(premise);
+        }
+    }
+    let role = match core.kind {
+        Kind::Deduce => Role::Conclude,
+        Kind::Induce => Role::Write,
+    };
+    for (set, members, into) in [
+        ("assert", &core.assert, &mut primitive.assert),
+        ("retract", &core.retract, &mut primitive.retract),
+    ] {
+        for (at, member) in members.iter().enumerate() {
+            if let Some(fact) = primitive_fact(member)? {
+                if role == Role::Write && fact.layer == Syntax::Blank {
+                    return Err((
+                        member.written(&[Segment::Operator]),
+                        Error::Unplaced(member.form.to_string()),
+                    ));
+                }
+                into.push(fact);
+                continue;
+            }
+            if !is_fact(&member.form) {
+                return Err((
+                    member.written(&[]),
+                    Error::Refused(format!(
+                        "{} is no fact: what a rule writes is written `(subject :relation value)`",
+                        member.form
+                    )),
+                ));
+            }
+            let (fact, mut used) = fact(member, relations, role)?;
+            used.produced = (set.into(), at);
+            uses.push(used);
+            into.push(fact);
+        }
+    }
+    Ok(Resolved { primitive, uses })
+}
+
+/// `premise`, a premise of `:when` resolved, with each fact its value
+/// holds resolved: a handler in markup, `(?view = [:input {:onchange
+/// (?invocation :grocery/toggle {:item ?item})}])`, is a fact to
+/// assert when the event fires, a fact inside a value
+/// (`guide/src/definitions.md`, "Resolving and inlining", E3). It
+/// resolves through its claim as a fact a rule writes does: the write,
+/// `(:control claim/many {:the :demo.grocery/toggle :of ?invocation
+/// :is {:item ?item}})`, stands where the handler was written. What
+/// derives its entity, when it was written as a send, the expansion put
+/// in `:when` ([`super::expand`]). A refusal of a handler is said at the
+/// handler as written. How a handler is kept in a stored value is
+/// [`super::handler`]'s.
+fn sends(
+    premise: Premise,
+    member: &Member,
+    relations: &Relations,
+) -> Result<(Premise, Vec<Use>), Refusal> {
+    let Premise::Constraint { left, name, right } = premise else {
+        return Ok((premise, Vec::new()));
+    };
+    let mut sent = Vec::new();
+    let right = match name.as_str() {
+        "=" => within(
+            &right,
+            member,
+            vec![Segment::Item(1)],
+            vec![Syntax::Constant(Value::UnsignedInt(2u64.into()))],
+            relations,
+            &mut sent,
+        )?,
+        _ => right,
+    };
+    Ok((Premise::Constraint { left, name, right }, sent))
+}
+
+/// `value`, written at `at` inside `member` and at `inside` inside the
+/// part it produced, with each fact an attribute of it holds resolved
+/// as a write ([`sends`]).
+fn within(
+    value: &Syntax,
+    member: &Member,
+    at: Vec<Segment>,
+    inside: Vec<Syntax>,
+    relations: &Relations,
+    sent: &mut Vec<Use>,
+) -> Result<Syntax, Refusal> {
+    let place = |at: usize| Syntax::Constant(Value::UnsignedInt((at as u64).into()));
+    // A repeat, `(... X)`, holds markup as an element does: a handler in
+    // `X` is resolved where it stands. What repeats it is the asking's
+    // (`super::ask`) or, in a rule, refused where it is compiled.
+    if let Syntax::Application(operator, operand) = value
+        && matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST)
+        && operand.terms.is_empty()
+    {
+        let items = operand
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                within(
+                    item,
+                    member,
+                    super::joined(&at, [Segment::Item(index)]),
+                    [inside.clone(), vec![place(index)]].concat(),
+                    relations,
+                    sent,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        return Ok(Syntax::Application(
+            operator.clone(),
+            crate::syntax::Parameters {
+                items,
+                terms: Default::default(),
+            },
+        ));
+    }
+    Ok(match value {
+        Syntax::Tuple(items) => Syntax::Tuple(
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    within(
+                        item,
+                        member,
+                        super::joined(&at, [Segment::Item(index)]),
+                        [inside.clone(), vec![place(index)]].concat(),
+                        relations,
+                        sent,
+                    )
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .enumerate()
+                .map(|(index, (key, entry))| {
+                    let path = super::joined(&at, [Segment::Value(index)]);
+                    let named = super::member(key).map_or_else(|| key.clone(), keyword);
+                    let inside = [inside.clone(), vec![named]].concat();
+                    if is_fact(entry) && matches!(Fact::read(entry), Ok(None)) {
+                        let handler = Member::at(entry.clone(), member.written(&path));
+                        // A handler is refused at the handler as
+                        // written: one written as a send, `(:relation
+                        // {…})`, the expansion made the fact of its
+                        // invocation, so its parts are not where the
+                        // fact has them.
+                        let (fact, mut used) = fact(&handler, relations, Role::Write)
+                            .map_err(|(_, error)| (member.written(&path), error))?;
+                        used.inside = inside;
+                        sent.push(used);
+                        return Ok((key.clone(), fact.form()));
+                    }
+                    Ok((
+                        key.clone(),
+                        within(entry, member, path, inside, relations, sent)?,
+                    ))
+                })
+                .collect::<Result<_, Refusal>>()?,
+        ),
+        other => other.clone(),
+    })
+}
+
+/// `value`, written as part 1 of `member`, with each fact an attribute
+/// of it holds resolved as a write ([`sends`]): markup a query binds,
+/// `(?view :html/render [:button {:onclick (?invocation
+/// :todo/complete {:todo ?todo})}])`.
+pub(crate) fn markup(
+    value: &Syntax,
+    member: &Member,
+    relations: &Relations,
+) -> Result<Syntax, Refusal> {
+    within(
+        value,
+        member,
+        vec![Segment::Item(1)],
+        Vec::new(),
+        relations,
+        &mut Vec::new(),
+    )
+}
+
+/// The primitive fact `member` already is, where it is one.
+fn primitive_fact(member: &Member) -> Result<Option<Fact>, Refusal> {
+    Fact::read(&member.form).map_err(|error| (member.written(&[]), error))
+}
+
+/// A premise of `:when` or `:unless`, and its use where it names a
+/// relation.
+pub(crate) fn premise(
+    member: &Member,
+    relations: &Relations,
+) -> Result<(Premise, Option<Use>), Refusal> {
+    if let Some(fact) = primitive_fact(member)? {
+        read(&fact, member)?;
+        return Ok((Premise::Fact(Box::new(fact)), None));
+    }
+    if is_fact(&member.form) {
+        let (fact, used) = fact(member, relations, Role::Read)?;
+        read(&fact, member)?;
+        return Ok((Premise::Fact(Box::new(fact)), Some(used)));
+    }
+    if typed(&member.form).is_some() || formula_parts(&member.form).is_some() {
+        let premise = Premise::read(&member.form).map_err(|error| (member.written(&[]), error))?;
+        formula(&premise).map_err(|error| (member.written(&[]), error))?;
+        return derivation(premise, member, relations);
+    }
+    Err((
+        member.written(&[]),
+        Error::Refused(format!(
+            "{} is no fact, formula or constraint: a premise is `(subject :relation value)`, \
+             `(input name output)` or `(term name term)`",
+            member.form
+        )),
+    ))
+}
+
+/// `premise` with the relation the derivation of an invocation names,
+/// `({:relation :todo/create :payload {…}} entity/from ?invocation)`,
+/// resolved: its short name the attribute of the claim the payload fits,
+/// and the payload typed as a write of that claim holds it
+/// ([`super::claim::invocation`]), with the use of the relation. A
+/// relation already written as an attribute, `:app.todo/create`, is
+/// kept as it is.
+fn derivation(
+    premise: Premise,
+    member: &Member,
+    relations: &Relations,
+) -> Result<(Premise, Option<Use>), Refusal> {
+    let Premise::Formula {
+        input: Syntax::Map(entries),
+        name,
+        output,
+    } = &premise
+    else {
+        return Ok((premise, None));
+    };
+    if name != "entity/from" {
+        return Ok((premise, None));
+    }
+    let get = |wanted: &str| {
+        entries
+            .iter()
+            .position(|(key, _)| super::member(key) == Some(wanted))
+    };
+    let (Some(relation_at), Some(payload_at)) = (get("relation"), get("payload")) else {
+        return Ok((premise, None));
+    };
+    let Some(short) = entries[relation_at]
+        .1
+        .as_label()
+        .filter(|label| relations.query(label).is_none())
+    else {
+        return Ok((premise, None));
+    };
+    let attribute = short
+        .split_once('/')
+        .is_some_and(|(domain, _)| domain.contains('.'));
+    if attribute && relations.claims(short).is_empty() {
+        return Ok((premise, None));
+    }
+    let payload = &entries[payload_at].1;
+    let claim = relations
+        .fitting(short, output, payload)
+        .map_err(|(_, error)| (member.written(&[]), error))?;
+    let used = Use {
+        name: keyword(short),
+        refers: vec![claim.refers()],
+        produced: (String::new(), 0),
+        inside: Vec::new(),
+        args: None,
+    };
+    let derived = super::claim::invocation(
+        &claim.the,
+        &annotate(payload, &claim.value, Role::Write),
+        output,
+    );
+    Ok((derived, Some(used)))
+}
+
+/// Whether `fact`, read as `member` was written, reads a layer there
+/// is: `:active` names where a write lands, bound when its commit lands,
+/// and holds no facts, so a read of it is refused here rather than when
+/// the rule runs ([`Error::AliasRead`]).
+fn read(fact: &Fact, member: &Member) -> Result<(), Refusal> {
+    match fact.layer.as_label() == Some(crate::primitive::ACTIVE) {
+        true => Err((
+            member.written(&[]),
+            Error::AliasRead(member.form.to_string()),
+        )),
+        false => Ok(()),
+    }
+}
+
+/// Whether the formula or constraint `premise` names one there is.
+pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
+    let Premise::Formula { name, .. } = premise else {
+        return Ok(());
+    };
+    let tree = premise.form();
+    match name.as_str() {
+        "entity/from" => match premise {
+            Premise::Formula {
+                input: Syntax::Map(_),
+                ..
+            } => Ok(()),
+            Premise::Formula { input, .. } => Err(Error::Refused(format!(
+                "{tree} derives an entity from {input}: `entity/from` takes a record, \
+                 `({{:todo ?t}} entity/from ?e)`"
+            ))),
+            _ => Ok(()),
+        },
+        engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => Ok(()),
+        "count" => Err(Error::Unsupported(format!(
+            "{tree} counts the rows its premises match: what is counted is a set a query \
+             gathers, `(?x :rel (distinct ?all))`, counted inside a record, `(is ?n {{:count \
+             (count ?all)}})`; a count of rows is a later step"
+        ))),
+        other => Err(Error::Unsupported(format!(
+            "{tree} applies the formula {other}: the formulas are {}, `entity/from` and {}",
+            CONSTRAINTS
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            ENGINE_FORMULAS
+                .iter()
+                .map(|(name, _)| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// The fact `member`, a fact of one relation in short names, resolves
+/// to as `role`, and its use. A fact written with no entity is a send
+/// the expansion left where a rule reads, and is refused
+/// ([`Error::Subjectless`]).
+pub(crate) fn fact(
+    member: &Member,
+    relations: &Relations,
+    role: Role,
+) -> Result<(Fact, Use), Refusal> {
+    resolved(member, relations, role).map(|(fact, used, _)| (fact, used))
+}
+
+/// [`fact`], and the claim it resolved through.
+fn resolved(
+    member: &Member,
+    relations: &Relations,
+    role: Role,
+) -> Result<(Fact, Use, Claim), Refusal> {
+    let form = &member.form;
+    let Some((subject, relation, value)) = fact_parts(form) else {
+        return Err((
+            member.written(&[]),
+            Error::Refused(format!("{form} is no fact of one relation")),
+        ));
+    };
+    let value = &value;
+    // Every fact names its entity: a send was written as a fact of its
+    // invocation where it was expanded, and one left with none is no
+    // fact, but for a premise that reads a command, `(:todo/toggle!
+    // {:item ?todo})`, which reads as `(_ :todo/toggle! {:item ?todo})`:
+    // whatever its invocation.
+    let commanded = role == Role::Read
+        && relation.as_label().is_some_and(|name| {
+            let claims = relations.claims(name);
+            !claims.is_empty() && claims.iter().all(|claim| claim.command)
+        });
+    let subject = match subject {
+        Some(subject) => subject,
+        None if commanded => &Syntax::Blank,
+        // A relation no claim declares is said to be that first.
+        None if relation.as_label().is_some_and(|name| {
+            relations.claims(name).is_empty() && relations.query(name).is_none()
+        }) =>
+        {
+            let name = relation.as_label().unwrap_or_default();
+            return Err((
+                member.written(&[Segment::Operator]),
+                relations.undeclared(name),
+            ));
+        }
+        None => {
+            return Err((
+                member.written(&[Segment::Operator]),
+                Error::Subjectless(form.to_string()),
+            ));
+        }
+    };
+    let (relation_at, value_at) = (vec![Segment::Item(0)], vec![Segment::Item(1)]);
+    if let Syntax::Variable(name) = relation {
+        return Err((
+            member.written(&relation_at),
+            Error::Refused(format!(
+                "{form} names its relation by ?{name}: a relation is named by a keyword, \
+                 `:todo/title`"
+            )),
+        ));
+    }
+    let Some(name) = relation.as_label() else {
+        return Err((
+            member.written(&relation_at),
+            Error::Refused(format!(
+                "{form} names the relation {relation}: it is a keyword"
+            )),
+        ));
+    };
+    if relations.query(name).is_some() {
+        return Err((
+            member.written(&relation_at),
+            match role {
+                Role::Read => Error::Unsupported(format!(
+                    "{form} reads `:{name}`, a query: a query is asked in a `select` or read in \
+                     another query; a rule reads no query yet, since a query has no primitive \
+                     form"
+                )),
+                _ => Error::Refused(format!(
+                    "{form} writes `:{name}`, which a query computes: a query's answer is not \
+                     written"
+                )),
+            },
+        ));
+    }
+    let claim = relations
+        .fitting(name, subject, value)
+        .map_err(|(part, error)| {
+            let inside = match part {
+                Some(_) => value_at.clone(),
+                None => relation_at.clone(),
+            };
+            (member.written(&inside), error)
+        })?;
+    let at_value = || member.written(&value_at);
+    if role != Role::Read {
+        written(form, name, value, claim).map_err(|error| (at_value(), error))?;
+    }
+    let layer = match (&claim.layer, role) {
+        (Some(layer), _) => keyword(layer),
+        (None, Role::Write) => keyword(crate::primitive::ACTIVE),
+        (None, _) => Syntax::Blank,
+    };
+    let (the, is) = match &claim.value {
+        Type::Keyed { value: kind, .. } => {
+            let Syntax::Map(entries) = value else {
+                return Err((
+                    at_value(),
+                    Error::Unsupported(format!(
+                        "{form} gives `:{name}` {value}: an entry of a keyed collection is \
+                         written `{{key value}}`; the collection bound whole is a later step"
+                    )),
+                ));
+            };
+            let [(key, entry)] = entries.as_slice() else {
+                return Err((
+                    at_value(),
+                    Error::Refused(format!(
+                        "{form} gives `:{name}` {value}: a fact names one entry, `{{key value}}`"
+                    )),
+                ));
+            };
+            // A keyword written as a map's key reads as a name,
+            // `{:todo/create …}`.
+            if !matches!(
+                key,
+                Syntax::Variable(_)
+                    | Syntax::Blank
+                    | Syntax::Constant(Value::String(_))
+                    | Syntax::Reference(_)
+            ) && key.as_label().is_none()
+            {
+                return Err((
+                    at_value(),
+                    Error::Refused(format!(
+                        "{form} keys an entry by {key}: a key is text, a keyword or a variable"
+                    )),
+                ));
+            }
+            (
+                The::Entry {
+                    domain: member_domain(&claim.the),
+                    // A keyword written as a map's key reads as a name:
+                    // it is the keyword it was written as.
+                    key: match key {
+                        Syntax::Reference(name) => keyword(name),
+                        other => other.clone(),
+                    },
+                },
+                annotate(entry, kind, role),
+            )
+        }
+        kind => (
+            The::Attribute(claim.the.clone()),
+            annotate(value, kind, role),
+        ),
+    };
+    let fact = Fact {
+        layer,
+        selector: claim.selector(),
+        the,
+        of: subject.clone(),
+        is,
+        deduced: None,
+    };
+    let used = Use {
+        name: keyword(name),
+        refers: vec![claim.refers()],
+        produced: (String::new(), 0),
+        inside: Vec::new(),
+        args: claim.concept.then(|| value.clone()),
+    };
+    Ok((fact, used, claim.clone()))
+}
+
+/// What a write of `claim` must give: a record names every member not
+/// typed `(option …)`.
+fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(), Error> {
+    let (Type::Record(members), Syntax::Map(entries)) = (&claim.value, value) else {
+        return Ok(());
+    };
+    let named: Vec<&str> = entries.iter().filter_map(|(key, _)| member(key)).collect();
+    if let Some((missing, _)) = members
+        .iter()
+        .find(|(label, field)| !field.optional && !named.contains(&label.as_str()))
+    {
+        return Err(Error::Refused(format!(
+            "{form} writes `:{name}` with no `:{missing}`, and only a member typed `(option …)` \
+             may be left out"
+        )));
+    }
+    Ok(())
+}
+
+/// `value` typed as a value of `kind` is, where `role` reads it: a
+/// variable or a hole gets the type, a record its members theirs, and a
+/// read of a record holds members it does not name, `... _`. A write's
+/// value, and a constant, is as written.
+fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
+    // A value that may be missing is typed wherever it stands: the
+    // engine tells a member that may be missing by its type.
+    if let Some(inner) = option(value) {
+        return super::apply("option", vec![annotate(inner, kind, Role::Read)]);
+    }
+    if role != Role::Read {
+        return match (value, kind) {
+            (Syntax::Map(entries), Type::Record(members)) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, member_value)| {
+                        let field = member(key)
+                            .and_then(|name| members.iter().find(|(known, _)| known == name))
+                            .map(|(_, field)| field.kind.clone())
+                            .unwrap_or(Type::Any);
+                        (key.clone(), annotate(member_value, &field, role))
+                    })
+                    .collect(),
+            ),
+            _ => value.clone(),
+        };
+    }
+    if let Some(inner) = super::wrapped(value, "distinct") {
+        return super::apply("distinct", vec![annotate(inner, kind, role)]);
+    }
+    match (value, kind) {
+        (Syntax::Variable(_) | Syntax::Blank, kind) => match kind.word() {
+            Some(word) => super::apply(word, vec![value.clone()]),
+            None => value.clone(),
+        },
+        (Syntax::Map(entries), Type::Record(members)) => {
+            let rest = |key: &Syntax| matches!(key, Syntax::Reference(name) if name == crate::pattern::REST);
+            let mut typed: Vec<(Syntax, Syntax)> = entries
+                .iter()
+                .map(|(key, member_value)| {
+                    let field = member(key)
+                        .and_then(|name| members.iter().find(|(known, _)| known == name))
+                        .map(|(_, field)| field.kind.clone())
+                        .unwrap_or(Type::Any);
+                    match rest(key) {
+                        true => (key.clone(), member_value.clone()),
+                        false => (key.clone(), annotate(member_value, &field, role)),
+                    }
+                })
+                .collect();
+            if !entries.iter().any(|(key, _)| rest(key)) {
+                typed.push((
+                    Syntax::Reference(crate::pattern::REST.into()),
+                    Syntax::Blank,
+                ));
+            }
+            Syntax::Map(typed)
+        }
+        _ => value.clone(),
+    }
+}
+
+/// The domain the entries of a keyed collection kept under `the` are
+/// kept in: `app.list/item` gives `app.list.item`.
+pub(crate) fn member_domain(the: &str) -> String {
+    let (domain, name) = the.split_once('/').unwrap_or((the, ""));
+    format!("{domain}.{name}")
+}
+
+/// The members of a concept's record, typed as `when`, the concept's
+/// body resolved, types the variables each holds: what
+/// [`Relations::concept`] declares.
+pub(crate) fn concept_members(head: &Syntax, when: &[Premise]) -> Vec<(String, Field)> {
+    let mut members = typed_members(head, when);
+    members.sort_by(|(a, _), (b, _)| a.cmp(b));
+    members
+}
+
+/// The members of a concept's record, in the order its head writes them.
+fn typed_members(head: &Syntax, when: &[Premise]) -> Vec<(String, Field)> {
+    let mut known: Vec<(String, Type, bool)> = Vec::new();
+    fn learn(value: &Syntax, optional: bool, known: &mut Vec<(String, Type, bool)>) {
+        if let Some(inner) = option(value) {
+            return learn(inner, true, known);
+        }
+        if let Some((word, Syntax::Variable(name))) = typed(value) {
+            known.push((name.clone(), Type::Word(word.to_string()), optional));
+        }
+        if let Syntax::Map(entries) = value {
+            for (_, member_value) in entries {
+                learn(member_value, optional, known);
+            }
+        }
+    }
+    for premise in when {
+        if let Premise::Fact(fact) = premise {
+            learn(&fact.is, false, &mut known);
+            if let Syntax::Variable(name) = &fact.of {
+                known.push((name.clone(), Type::Word("entity".into()), false));
+            }
+        }
+    }
+    let Some((_, _, Syntax::Map(entries))) = fact_parts(head) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|(key, value)| {
+            let name = member(key)?;
+            let (variable, optional) = match option(value) {
+                Some(Syntax::Variable(variable)) => (Some(variable), true),
+                _ => match value {
+                    Syntax::Variable(variable) => (Some(variable), false),
+                    _ => (None, false),
+                },
+            };
+            let found = variable.and_then(|variable| {
+                known
+                    .iter()
+                    .find(|(name, _, _)| name == variable)
+                    .map(|(_, kind, bound_optional)| (kind.clone(), *bound_optional))
+            });
+            let (kind, bound_optional) = match (found, value) {
+                (Some(found), _) => found,
+                (None, Syntax::Constant(constant)) => (constant_type(constant), false),
+                (None, _) => (Type::Any, false),
+            };
+            Some((
+                name.to_string(),
+                Field {
+                    kind,
+                    optional: optional || bound_optional,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The type a constant carries.
+pub(crate) fn constant_type(constant: &Value) -> Type {
+    match constant {
+        Value::String(_) => Type::Word("text".into()),
+        Value::Boolean(_) => Type::Word("boolean".into()),
+        Value::Entity(_) => Type::Word("entity".into()),
+        Value::UnsignedInt(_) => Type::Word("natural".into()),
+        Value::SignedInt(_) => Type::Word("integer".into()),
+        Value::Float(_) => Type::Word("float".into()),
+        Value::Symbol(_) => Type::Word("symbol".into()),
+        Value::Bytes(_) => Type::Word("bytes".into()),
+        _ => Type::Any,
+    }
+}
+
+/// Resolve the facts of a body that is asked, a `select`'s or a
+/// `query`'s: each relation of a fact read. A query named in it is
+/// given back as `Err(None)`, for the caller to read as a query.
+pub(crate) fn body(
+    member: &Member,
+    relations: &Relations,
+) -> Result<Result<Fact, Option<String>>, Refusal> {
+    if let Some((_, relation, _)) = fact_parts(&member.form)
+        && let Some(name) = relation.as_label()
+        && relations.query(name).is_some()
+    {
+        return Ok(Err(Some(name.to_string())));
+    }
+    let (fact, _) = fact(member, relations, Role::Read)?;
+    read(&fact, member)?;
+    Ok(Ok(fact))
+}

@@ -155,6 +155,7 @@ define_formulas! {
     "signed-integer/parse"    => ParseSignedInteger(ParseSignedInteger, conversions::ParseSignedIntegerQuery),
     "float/parse"             => ParseFloat(ParseFloat, conversions::ParseFloatQuery),
 
+    "entity/derive"           => DeriveEntity(super::entity::Derive, super::entity::DeriveQuery),
     "entity/from"             => EntityFrom(super::entity::FromRecord, super::entity::FromRecordQuery),
 
     "dialog/revision"         => Revision(super::revision::Revision, super::revision::RevisionQuery),
@@ -351,6 +352,7 @@ mod tests {
     use crate::constraint::Constraint;
     use crate::constraint::coalesce::Coalesce;
     use crate::constraint::equality::Equality;
+    use crate::formula::entity::Derive;
     use crate::formula::entity::FromRecord;
     use crate::term::Term;
     use crate::types::Any;
@@ -492,6 +494,16 @@ mod tests {
             is: Term::var("text"),
         });
         assert_round_trip(fq, "text/from", &["value", "is"]);
+    }
+
+    #[test]
+    fn it_serializes_derive_entity_formula() {
+        let fq = FormulaQuery::DeriveEntity(Query::<Derive> {
+            of: Term::var("of"),
+            with: Term::var("with"),
+            is: Term::var("entity"),
+        });
+        assert_round_trip(fq, "entity/derive", &["of", "with", "is"]);
     }
 
     #[test]

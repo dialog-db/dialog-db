@@ -28,8 +28,8 @@ use super::{
 use crate::Channel;
 use crate::Ephemeral;
 use crate::placement::{
-    Observed, Pointer, Recorded, control_layer, follows_selection, memory_layer, selected,
-    session_layer, take_dispatched,
+    Observed, Pointer, Recorded, active_layer, control_layer, follows_selection, memory_layer,
+    refuse_active_alias, selected, session_layer, take_dispatched,
 };
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
@@ -1249,13 +1249,29 @@ where
     // before anything is settled: the primary never settles a cell that
     // will not land in it. The selected layer is routed as any named
     // one, so one the stack does not hold refuses the commit.
-    let selection = stack
-        .as_ref()
-        .and_then(|stack| selected(&stack.own))
-        .filter(|layer| *layer != memory_layer());
+    refuse_active_alias(&shares)?;
+    let selection = stack.as_ref().and_then(|stack| selected(&stack.own));
     if let Some(layer) = &selection {
         let moved = changes.take_cells(follows_selection);
         merge_shares(&mut shares, moved.into_layer(layer.clone()).take_shares());
+    }
+    // A write naming `active:` lands where one naming no layer does: in
+    // the selected layer, or the primary with none selected or on a
+    // line alone, and in the primary for the machinery under `dialog.`.
+    // It is routed under the layer it lands in, never under `active:`,
+    // which holds no rows.
+    if let Some(at) = shares
+        .iter()
+        .position(|(layer, _)| *layer == active_layer())
+    {
+        let (_, mut share) = shares.remove(at);
+        let follows = share.take_cells(follows_selection);
+        let target = selection.clone().unwrap_or_else(memory_layer);
+        let resolved = [(target, follows), (memory_layer(), share)]
+            .into_iter()
+            .filter(|(_, share)| !share.is_empty())
+            .collect();
+        merge_shares(&mut shares, resolved);
     }
     // A write into a channel is a dispatch: the first tick's stimulus,
     // read as a row of the channel, landing in no layer. One into the

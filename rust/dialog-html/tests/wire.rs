@@ -1,0 +1,413 @@
+//! The wire host: a view's edits said as ops, sent as JSON, and applied
+//! by a page as the contract in `dialog_html::wire` says, give the page
+//! `HtmlMount` gives drawing on it directly, frame after frame: a snapshot,
+//! a card moved between notebooks, a notebook removed with its cards. A
+//! page forgets every id a removal drops, and refuses a stream in another
+//! version of the contract.
+#![cfg(feature = "wire")]
+
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+use dialog_corpus::Value;
+use dialog_html::wire::{VERSION, WireHost, WireOp};
+use dialog_html::{HtmlError, HtmlHost, HtmlMount, HtmlNode};
+use dialog_notation::view::mount::{
+    Broadcast, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
+};
+use dialog_notation::view::places::{Places, Repeat};
+use dialog_notation::{Analyzer, Plan, Step, compile_with, parse};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const NOTEBOOKS: &str = r#"
+    (concept (notebook ?n name: ?name)
+      (xyz.notebook/name of: ?n is: ?name as: :text cardinality: :one))
+    (concept (card ?c notebook: ?n title: ?title)
+      (xyz.card/notebook of: ?c is: ?n as: :entity cardinality: :one)
+      (xyz.card/title of: ?c is: ?title as: :text cardinality: :one))
+    (query (card/item ?c notebook: ?n is: ?item)
+      (card ?c notebook: ?n title: ?title)
+      (view ?item [:li {:title ?title} ?title]))
+    (query (notebook/cards ?n is: ?view)
+      (notebook ?n name: ?name)
+      (card/item _ notebook: ?n is: (distinct ?items))
+      (view ?view [:section [:h2 ?name] [:ul ?items]]))
+    (select (notebook/cards ?n is: ?view))"#;
+
+/// A page: nodes by index, each with its children in order.
+#[derive(Default)]
+struct Page {
+    nodes: Vec<(HtmlNode, Vec<usize>)>,
+    roots: Vec<usize>,
+}
+
+impl Page {
+    fn detach(&mut self, node: usize) {
+        self.roots.retain(|held| *held != node);
+        for (_, children) in &mut self.nodes {
+            children.retain(|held| *held != node);
+        }
+    }
+
+    fn html(&self, node: usize) -> String {
+        let (value, children) = &self.nodes[node];
+        match value {
+            HtmlNode::Text(text) => text.clone(),
+            HtmlNode::Element {
+                tag, attributes, ..
+            } => {
+                let attributes: String = attributes
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        value.as_ref().map(|value| format!(" {name}=\"{value}\""))
+                    })
+                    .collect();
+                let inner: String = children.iter().map(|child| self.html(*child)).collect();
+                format!("<{tag}{attributes}>{inner}</{tag}>")
+            }
+        }
+    }
+
+    fn render(&self) -> String {
+        self.roots.iter().map(|root| self.html(*root)).collect()
+    }
+}
+
+impl HtmlHost for Page {
+    type Node = usize;
+
+    fn create(&mut self, value: HtmlNode) -> Result<usize, HtmlError> {
+        self.nodes.push((value, Vec::new()));
+        Ok(self.nodes.len() - 1)
+    }
+
+    fn set(&mut self, node: &usize, value: HtmlNode) -> Result<(), HtmlError> {
+        self.nodes
+            .get_mut(*node)
+            .ok_or_else(|| HtmlError::Host("set a node it does not hold".into()))?
+            .0 = value;
+        Ok(())
+    }
+
+    fn place(
+        &mut self,
+        node: &usize,
+        parent: Option<&usize>,
+        before: Option<&usize>,
+    ) -> Result<(), HtmlError> {
+        self.detach(*node);
+        let siblings = match parent {
+            Some(parent) => {
+                &mut self
+                    .nodes
+                    .get_mut(*parent)
+                    .ok_or_else(|| HtmlError::Host("no such parent".into()))?
+                    .1
+            }
+            None => &mut self.roots,
+        };
+        let at = match before {
+            Some(before) => siblings
+                .iter()
+                .position(|held| held == before)
+                .ok_or_else(|| HtmlError::Host("no such sibling".into()))?,
+            None => siblings.len(),
+        };
+        siblings.insert(at, *node);
+        Ok(())
+    }
+
+    fn remove(&mut self, node: &usize) -> Result<(), HtmlError> {
+        self.detach(*node);
+        Ok(())
+    }
+}
+
+/// A page's applier, written as the contract says: the ids it knows, each
+/// the page's node.
+#[derive(Default)]
+struct Applier {
+    page: Page,
+    ids: BTreeMap<u32, usize>,
+}
+
+impl Applier {
+    fn node(&self, id: u32) -> Result<usize> {
+        self.ids
+            .get(&id)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("no node {id}"))
+    }
+
+    fn apply(&mut self, ops: &[WireOp]) -> Result<()> {
+        if let Some(WireOp::Begin { version }) = ops.first()
+            && *version != VERSION
+        {
+            anyhow::bail!("a stream in version {version}, and this applier keeps {VERSION}");
+        }
+        for op in ops {
+            match op {
+                WireOp::Begin { .. } => {
+                    *self = Self::default();
+                }
+                WireOp::Create { id, node } => {
+                    let made = self.page.create(node.clone())?;
+                    self.ids.insert(*id, made);
+                }
+                WireOp::Set { id, node } => {
+                    let at = self.node(*id)?;
+                    self.page.set(&at, node.clone())?;
+                }
+                WireOp::Place { id, parent, before } => {
+                    let node = self.node(*id)?;
+                    let parent = parent.map(|parent| self.node(parent)).transpose()?;
+                    let before = before.map(|before| self.node(before)).transpose()?;
+                    self.page.place(&node, parent.as_ref(), before.as_ref())?;
+                }
+                WireOp::Remove { id, dropped } => {
+                    let node = self.node(*id)?;
+                    self.page.remove(&node)?;
+                    for gone in dropped {
+                        self.ids.remove(gone);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn plan() -> Result<Plan> {
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(NOTEBOOKS)?);
+    for tree in &analysis.analyzed {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
+            return Ok((**plan).clone());
+        }
+    }
+    Err(anyhow::anyhow!("no view"))
+}
+
+fn key(name: &str) -> RowKey {
+    RowKey::new([("this", Some(Value::String(name.into())))])
+}
+
+fn row(repeat: &Repeat, name: &str, text: &str, children: Vec<LevelRow>) -> LevelRow {
+    let holes: Holes = repeat
+        .holes
+        .iter()
+        .map(|hole| (hole.field.clone(), Some(Value::String(text.into()))))
+        .collect();
+    LevelRow {
+        key: key(name),
+        holes,
+        children,
+    }
+}
+
+/// Every frame, drawn on a page directly and through the wire, as JSON,
+/// gives one page; a removal's ids are all forgotten.
+#[dialog_common::test]
+fn it_draws_through_the_wire_the_page_it_draws_directly() -> Result<()> {
+    let places = Places::of(&plan()?)?;
+    let [chain] = places.chains() else {
+        anyhow::bail!("one chain: {:?}", places.chains());
+    };
+    let chain = chain.id.clone();
+    let section = places
+        .get(&chain, 0)
+        .ok_or_else(|| anyhow::anyhow!("section"))?
+        .clone();
+    let card = places
+        .get(&chain, 1)
+        .ok_or_else(|| anyhow::anyhow!("card"))?
+        .clone();
+    let frames: Vec<Frame> = vec![
+        vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![
+                row(
+                    &section,
+                    "home",
+                    "Home",
+                    vec![
+                        row(&card, "milk", "Buy milk", vec![]),
+                        row(&card, "mum", "Call mum", vec![]),
+                    ],
+                ),
+                row(&section, "work", "Work", vec![]),
+            ],
+        })],
+        vec![Broadcast::Batch(LevelBatch {
+            chain: chain.clone(),
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![
+                LevelChange::Retracted {
+                    parents: vec![key("home")],
+                    key: key("milk"),
+                },
+                LevelChange::Asserted {
+                    parents: vec![key("work")],
+                    row: row(&card, "milk", "Buy oat milk", vec![]),
+                },
+            ],
+        })],
+        vec![Broadcast::Batch(LevelBatch {
+            chain: chain.clone(),
+            from: 1,
+            to: 2,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Retracted {
+                parents: vec![],
+                key: key("home"),
+            }],
+        })],
+    ];
+    let mut mount = Mount::new(places.chains().to_vec())?;
+    let mut direct = HtmlMount::new(Page::default(), places.clone())?;
+    let mut wired = HtmlMount::new(WireHost::new(), places)?;
+    let mut applier = Applier::default();
+    let mut removed = false;
+    for frame in frames {
+        let edits = mount.apply(frame)?;
+        direct.apply(&edits)?;
+        wired.apply(&edits)?;
+        let sent = serde_json::to_string(&wired_ops(&mut wired))?;
+        let ops: Vec<WireOp> = serde_json::from_str(&sent)?;
+        removed |= ops
+            .iter()
+            .any(|op| matches!(op, WireOp::Remove { dropped, .. } if dropped.len() > 1));
+        applier.apply(&ops)?;
+        assert_eq!(applier.page.render(), direct.host().render());
+    }
+    assert!(removed, "a removal dropped a subtree");
+    assert_eq!(
+        direct.host().render(),
+        r#"<section><h2>Work</h2><ul><li title="Buy oat milk">Buy oat milk</li></ul></section>"#
+    );
+    // Every id the page still knows is a node it shows.
+    let shown = count(&applier.page, &applier.page.roots);
+    assert_eq!(applier.ids.len(), shown, "the dropped ids are forgotten");
+    Ok(())
+}
+
+/// A stream in a version the applier does not keep is refused whole.
+#[dialog_common::test]
+fn it_refuses_a_stream_of_another_version() -> Result<()> {
+    let mut applier = Applier::default();
+    let refused = applier.apply(&[
+        WireOp::Begin {
+            version: VERSION + 1,
+        },
+        WireOp::Create {
+            id: 0,
+            node: HtmlNode::Text("x".into()),
+        },
+    ]);
+    assert!(refused.is_err());
+    assert!(applier.ids.is_empty(), "nothing of it is applied");
+    Ok(())
+}
+
+fn wired_ops(mount: &mut HtmlMount<WireHost>) -> Vec<WireOp> {
+    mount.host_mut().take()
+}
+
+fn count(page: &Page, nodes: &[usize]) -> usize {
+    nodes
+        .iter()
+        .map(|node| 1 + count(page, &page.nodes[*node].1))
+        .sum()
+}
+
+/// An attribute the view says is not there crosses as no value, `null`,
+/// and the page's `Set` takes it off: a box ticked, then not. Its
+/// `aria-checked` crosses as the text `false`, not taken off.
+#[dialog_common::test]
+fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
+    const DONE: &str = r#"
+        (concept (todo ?t done: ?done)
+          (xyz.todo/done of: ?t is: ?done as: :boolean cardinality: :one))
+        (query (todo/item ?t is: ?item)
+          (todo ?t done: ?done)
+          (view ?item [:input {:type "checkbox" :checked ?done :aria-checked ?done}]))
+        (select (todo/item ?t is: ?item))"#;
+    let analysis = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .analyze(&parse(DONE)?);
+    let mut found = None;
+    for tree in &analysis.analyzed {
+        if let [Step::View(plan)] = compile_with(tree, &dialog_html::policies())?.as_slice() {
+            found = Some((**plan).clone());
+        }
+    }
+    let places = Places::of(&found.ok_or_else(|| anyhow::anyhow!("no view"))?)?;
+    let [chain] = places.chains() else {
+        anyhow::bail!("one chain: {:?}", places.chains());
+    };
+    let chain = chain.id.clone();
+    let item = places
+        .get(&chain, 0)
+        .ok_or_else(|| anyhow::anyhow!("item"))?
+        .clone();
+    let done = |value: bool| -> Holes {
+        item.holes
+            .iter()
+            .map(|hole| (hole.field.clone(), Some(Value::Boolean(value))))
+            .collect()
+    };
+    let frames: Vec<Frame> = vec![
+        vec![Broadcast::Snapshot(LevelSnapshot {
+            chain: chain.clone(),
+            generation: 0,
+            lineage: None,
+            rows: vec![LevelRow {
+                key: key("milk"),
+                holes: done(true),
+                children: vec![],
+            }],
+        })],
+        vec![Broadcast::Batch(LevelBatch {
+            chain: chain.clone(),
+            from: 0,
+            to: 1,
+            from_lineage: None,
+            lineage: None,
+            changes: vec![LevelChange::Changed {
+                parents: vec![],
+                key: key("milk"),
+                holes: done(false),
+            }],
+        })],
+    ];
+    let mut mount = Mount::new(places.chains().to_vec())?;
+    let mut wired = HtmlMount::new(WireHost::new(), places)?;
+    let mut applier = Applier::default();
+    let mut shown = Vec::new();
+    let mut sent = Vec::new();
+    for frame in frames {
+        wired.apply(&mount.apply(frame)?)?;
+        let json = serde_json::to_string(&wired_ops(&mut wired))?;
+        applier.apply(&serde_json::from_str::<Vec<WireOp>>(&json)?)?;
+        shown.push(applier.page.render());
+        sent.push(json);
+    }
+    assert_eq!(
+        shown,
+        [
+            r#"<input type="checkbox" checked="" aria-checked="true"></input>"#,
+            r#"<input type="checkbox" aria-checked="false"></input>"#
+        ]
+    );
+    assert!(sent[1].contains(r#"["checked",null]"#), "{}", sent[1]);
+    Ok(())
+}

@@ -10,6 +10,9 @@
 //! invocation of a command, `{"todo": ?task}` the todo a task makes. A
 //! rule builds the record from what it has bound, as a map pattern where
 //! the formula's `of` stands.
+//!
+//! `entity/derive` takes two values, and derives again from its result
+//! to take in one more: the chain the notation's `(:id …)` makes.
 
 use merkle_reference::{Reference, Type};
 
@@ -81,6 +84,30 @@ impl FromRecord {
             Some(is) => vec![FromRecord { of: input.of, is }],
             None => vec![],
         }
+    }
+}
+
+/// Derive an entity from a value and one more: `entity/derive`.
+#[derive(Debug, Clone, Formula)]
+pub struct Derive {
+    /// What the entity is derived from.
+    pub of: Value,
+    /// What it is derived with.
+    pub with: Value,
+    /// The entity.
+    #[output]
+    pub is: Entity,
+}
+
+impl Derive {
+    /// The entity the two values name.
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        let is = derive(&input.of, &input.with);
+        vec![Derive {
+            of: input.of,
+            with: input.with,
+            is,
+        }]
     }
 }
 
@@ -209,5 +236,30 @@ mod tests {
             })
             .is_empty()
         );
+    }
+
+    #[dialog_common::test]
+    fn it_derives_another_entity_from_other_values_or_another_order() {
+        let a = Value::String("a".into());
+        let b = Value::String("b".into());
+        assert_ne!(derive(&a, &b), derive(&b, &a));
+        assert_ne!(derive(&a, &b), derive(&a, &Value::UnsignedInt(1)));
+        // A value's type is part of it: the text and the entity that
+        // read alike are not one value.
+        let text = Value::String("todo:1".into());
+        let entity = Value::Entity("todo:1".parse().expect("an entity"));
+        assert_ne!(derive(&a, &text), derive(&a, &entity));
+    }
+
+    #[dialog_common::test]
+    fn it_computes_what_derive_does() {
+        let of = Value::String("seed".into());
+        let with = Value::Boolean(true);
+        let computed = Derive::compute(DeriveInput {
+            of: of.clone(),
+            with: with.clone(),
+        });
+        assert_eq!(computed.len(), 1);
+        assert_eq!(computed[0].is, derive(&of, &with));
     }
 }

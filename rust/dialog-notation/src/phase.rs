@@ -1,0 +1,367 @@
+//! The way down: what a definition written in the agreed spelling goes
+//! through on its way to the rules Dialog-DB runs, one phase at a time,
+//! each phase giving a form that prints and reads back
+//! (`guide/src/definitions.md`, "The way down").
+//!
+//! | phase | function | takes | gives |
+//! |---|---|---|---|
+//! | read | [`read`] | text | forms, the comment above each as its `:description`; a fact of several relations one fact a relation ([`read::facts`]) |
+//! | expand | [`expand`], [`expand_all`], [`expand_once`], [`steps`] | a written form | a core form, [`Core`]: `deduce` or `induce`, still in short names, by the rules about syntax of the prelude ([`expand::PRELUDE`]) and of the document ([`Rules`]); a form may stand for several, a `view` whose markup repeats a part for two ([`expand_all`]) |
+//! | resolve | [`resolve`] | a core form and the claims | the primitive form, [`Definition`], and the [`Use`]s |
+//! | compile | [`compile`] | a primitive form | Dialog-DB's rules and facts, [`Compiled`] |
+//!
+//! ```clj
+//! ; written
+//! (assert (?item :grocery/done ?flipped)
+//!   :name :grocery/flip
+//!   (:grocery/toggle {:item ?item})
+//!   (?item :grocery/done ?done)
+//!   (?done boolean/not ?flipped))
+//!
+//! ; expanded: a core form, short names
+//! (induce {:when #{(:grocery/toggle {:item ?item})
+//!                  (?item :grocery/done ?done)
+//!                  (?done boolean/not ?flipped)}
+//!          :assert #{(?item :grocery/done ?flipped)}
+//!          :name :grocery/flip})
+//!
+//! ; resolved: the primitive form
+//! (induce {:when #{(:control claim/many
+//!                    {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
+//!                  (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+//!                  (?done boolean/not ?flipped)}
+//!          :assert #{(:active claim/one
+//!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
+//!          :name :grocery/flip})
+//! ```
+//!
+//! A primitive form is readable input too: a document may write
+//! `(induce {…})` or `(deduce {…})` with every fact primitive, and it
+//! compiles to the rules the written form it stands for compiles to.
+//!
+//! A `select` and a `query` are no definitions of the design, so they
+//! are not expanded: what they read is resolved by the resolve phase,
+//! fact by fact ([`resolve::body`]), and given to the query machinery
+//! of the analyzer as the reads Dialog-DB is asked ([`ask`]).
+
+pub mod claim;
+pub mod compile;
+pub mod core;
+pub mod engine;
+pub mod expand;
+pub mod handler;
+pub mod primitive;
+pub mod read;
+pub mod resolve;
+
+pub(crate) mod ask;
+pub(crate) mod document;
+
+pub use self::claim::{Claim, Relations, Type, invocation};
+pub use self::compile::{Compiled, compile};
+pub use self::core::{Core, Kind, Member};
+pub use self::document::declare;
+pub use self::expand::{Expanded, Expansion, Rule, Rules, expand, expand_all, expand_once, steps};
+pub use self::primitive::{Definition, Fact, Premise, Selector, The};
+pub use self::read::read;
+pub use self::resolve::{Resolved, Use, resolve};
+
+use dialog_corpus::Value;
+
+use crate::Error;
+use crate::syntax::{Parameters, Syntax};
+use crate::written::{Path, Segment};
+
+/// A refusal of a phase, at the way into the form as written.
+pub type Refusal = (Path, Error);
+
+/// Whether `word` types a value: a type, `keyword` or `any`.
+pub fn is_type_word(word: &str) -> bool {
+    word == "keyword" || word == "any" || crate::primitive::TYPES.contains(&word)
+}
+
+/// Whether `tree` is written as a fact, `(subject :relation value …)`:
+/// an application whose operator is a subject, a variable, `_` or an
+/// entity, and whose first part is a relation. A variable in the first
+/// part is a relation only where the subject is an entity: a pattern of
+/// a rule about syntax, `(?name ?this … ?fields)`, is no fact. A send,
+/// a relation and its payload written with no entity,
+/// `(:todo/create {…})`, is a fact too ([`subjectless`]): the `fact` rule
+/// asserts it, and the `send` rule writes it as the fact of its
+/// invocation.
+pub(crate) fn is_fact(tree: &Syntax) -> bool {
+    if subjectless(tree) {
+        return true;
+    }
+    let Syntax::Application(subject, operand) = tree else {
+        return false;
+    };
+    // A relation and its value at least: `(:text ?n)` is a wrapper of
+    // the older spelling, no fact.
+    if !operand.terms.is_empty() || operand.items.len() < 2 {
+        return false;
+    }
+    let Some(first) = operand.items.first() else {
+        return false;
+    };
+    match &**subject {
+        Syntax::Variable(_) | Syntax::Blank => first.as_label().is_some(),
+        Syntax::Constant(Value::Entity(_)) => {
+            first.as_label().is_some() || matches!(first, Syntax::Variable(_))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `tree` is a fact written with no subject, `(:todo/create
+/// {:title "Buy milk"})`: a relation, a keyword of a domain and a name,
+/// and its value alone: a send, whose entity, the invocation, the
+/// expansion derives from the relation and the payload (`prelude.clj`,
+/// `send`). A keyword with no `/`, `(:text ?n)`,
+/// is a wrapper of the older spelling, no relation.
+///
+/// The reader gives a call written as one record of field names as the
+/// call of its fields (`form.rs`): `(:todo/create {:title "Buy milk"})`
+/// reads as `(:todo/create title: "Buy milk")`, and a member `:of` as the
+/// call's first part. Such a call is the fact of that record
+/// ([`subjectless_value`]), whatever its members are named. A call of a
+/// formula of the older spelling has the same shape, `(:boolean/not ?d
+/// is: ?f)`, and is told apart by its name: one of the formulas the
+/// notation compiles ([`formula_name`]) is no fact.
+pub(crate) fn subjectless(tree: &Syntax) -> bool {
+    let Syntax::Application(relation, operand) = tree else {
+        return false;
+    };
+    let shaped = match operand.terms.is_empty() {
+        true => operand.items.len() == 1,
+        false => operand.items.len() <= 1,
+    };
+    shaped
+        && relation
+            .as_label()
+            .is_some_and(|name| name.contains('/') && !formula_name(name))
+}
+
+/// Whether `name` names a formula the notation compiles, called in the
+/// older spelling as `(:boolean/not ?d is: ?f)`: one of Dialog-DB's
+/// ([`crate::compile::ENGINE_FORMULAS`]), or one whose code is the
+/// notation's (`notation/read`, `notation/analyze`).
+pub(crate) fn formula_name(name: &str) -> bool {
+    crate::compile::ENGINE_FORMULAS
+        .iter()
+        .any(|(known, _)| *known == name)
+        || [crate::supplied::READ, crate::supplied::ANALYZE].contains(&name)
+}
+
+/// The value of a fact written with no subject: its one part, or the
+/// record its fields are, as written, `{:title "Buy milk"}`.
+pub(crate) fn subjectless_value(tree: &Syntax) -> Option<Syntax> {
+    if !subjectless(tree) {
+        return None;
+    }
+    let operand = tree.operand()?;
+    if operand.terms.is_empty() {
+        return operand.items.first().cloned();
+    }
+    Some(called_record(operand))
+}
+
+/// The record a call of its fields was written as: `(:todo/create
+/// {:title text})` reads as the call `(:todo/create title: text)`
+/// (`form.rs`), and its parts are the record `{:title text}` again, its
+/// part with no name the member `:of`, and a member named as a type word
+/// the keyword it was written as.
+pub(crate) fn called_record(operand: &Parameters) -> Syntax {
+    let name = |field: &str| match is_type_word(field) {
+        true => keyword(field),
+        false => Syntax::Reference(field.to_string()),
+    };
+    let mut entries: Vec<(Syntax, Syntax)> = operand
+        .items
+        .first()
+        .map(|of| (name("of"), of.clone()))
+        .into_iter()
+        .collect();
+    entries.extend(
+        operand
+            .terms
+            .iter()
+            .map(|(field, value)| (name(field), value.clone())),
+    );
+    Syntax::Map(entries)
+}
+
+/// The parts of a fact of one relation: its subject, `None` where it is
+/// written with none, its relation and its value.
+pub(crate) fn fact_parts(form: &Syntax) -> Option<(Option<&Syntax>, &Syntax, Syntax)> {
+    let Syntax::Application(operator, operand) = form else {
+        return None;
+    };
+    if let Some(value) = subjectless_value(form) {
+        return Some((None, operator, value));
+    }
+    match operand.items.as_slice() {
+        [relation, value] if operand.terms.is_empty() => {
+            Some((Some(operator), relation, value.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// The input, the name and the output of a formula or a constraint
+/// written `(input name output)`: `(?d boolean/not ?f)`, `(?a = ?b)`.
+pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
+    let Syntax::Application(input, operand) = tree else {
+        return None;
+    };
+    if !operand.terms.is_empty() {
+        return None;
+    }
+    let [Syntax::Reference(name), output] = operand.items.as_slice() else {
+        return None;
+    };
+    match &**input {
+        Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Map(_) => {
+            Some((&**input, name.as_str(), output))
+        }
+        _ => None,
+    }
+}
+
+/// What `(word x)` holds.
+pub(crate) fn wrapped<'a>(written: &'a Syntax, word: &str) -> Option<&'a Syntax> {
+    match written {
+        Syntax::Application(operator, operand)
+            if matches!(&**operator, Syntax::Reference(name) if name == word)
+                && operand.terms.is_empty() =>
+        {
+            match operand.items.as_slice() {
+                [inner] => Some(inner),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// What `(option x)` holds.
+pub(crate) fn option(written: &Syntax) -> Option<&Syntax> {
+    wrapped(written, "option")
+}
+
+/// The type word and the term of a typed term, `(text ?x)`.
+pub(crate) fn typed(written: &Syntax) -> Option<(&str, &Syntax)> {
+    match written {
+        Syntax::Application(operator, operand) if operand.terms.is_empty() => {
+            match (&**operator, operand.items.as_slice()) {
+                (Syntax::Reference(word), [inner])
+                    if crate::primitive::TYPES.contains(&word.as_str())
+                        && matches!(inner, Syntax::Variable(_) | Syntax::Blank) =>
+                {
+                    Some((word, inner))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The name of a member of a record a key names: `:title`, read as the
+/// name `title`, or a member named as a type word, `:text`, read as the
+/// keyword. A bare type word, `text`, is a dictionary's key type and no
+/// member.
+pub(crate) fn member(key: &Syntax) -> Option<&str> {
+    match key {
+        Syntax::Reference(name)
+            if !name.is_empty()
+                && name != crate::pattern::REST
+                && !name.contains(['/', '.'])
+                && !is_type_word(name) =>
+        {
+            Some(name)
+        }
+        other => other.as_label(),
+    }
+}
+
+/// `(name items…)`.
+pub(crate) fn apply(name: &str, items: Vec<Syntax>) -> Syntax {
+    Syntax::Application(
+        Box::new(Syntax::Reference(name.to_string())),
+        Parameters {
+            items,
+            terms: Default::default(),
+        },
+    )
+}
+
+/// `(input name output)`: a formula or a constraint.
+pub(crate) fn apply_parts(input: Syntax, name: &str, output: Syntax) -> Syntax {
+    Syntax::Application(
+        Box::new(input),
+        Parameters {
+            items: vec![Syntax::Reference(name.to_string()), output],
+            terms: Default::default(),
+        },
+    )
+}
+
+/// The keyword `:name`.
+pub(crate) fn keyword(name: &str) -> Syntax {
+    crate::syntax::entity(&format!("{name}:"))
+        .map(Syntax::Constant)
+        .unwrap_or_else(|_| Syntax::Reference(name.to_string()))
+}
+
+/// A set, `#{a b}`: a map whose keys are each the empty name, the empty
+/// set one of a blank member.
+pub(crate) fn set(members: Vec<Syntax>) -> Syntax {
+    if members.is_empty() {
+        return Syntax::Map(vec![(Syntax::Reference(String::new()), Syntax::Blank)]);
+    }
+    Syntax::Map(
+        members
+            .into_iter()
+            .map(|member| (Syntax::Reference(String::new()), member))
+            .collect(),
+    )
+}
+
+/// The members of a set, `#{a b}`; `None` for anything else.
+pub(crate) fn members(tree: &Syntax) -> Option<Vec<&Syntax>> {
+    if !crate::select::is_set(tree) {
+        return None;
+    }
+    if crate::select::is_empty_set(tree) {
+        return Some(Vec::new());
+    }
+    match tree {
+        Syntax::Map(entries) => Some(entries.iter().map(|(_, member)| member).collect()),
+        _ => None,
+    }
+}
+
+/// `base` and then `more`.
+pub(crate) fn joined(base: &Path, more: impl IntoIterator<Item = Segment>) -> Path {
+    let mut path = base.clone();
+    path.extend(more);
+    path
+}
+
+/// The node at `path` inside `tree`.
+pub(crate) fn node_at<'a>(tree: &'a Syntax, path: &[Segment]) -> Option<&'a Syntax> {
+    let Some((first, rest)) = path.split_first() else {
+        return Some(tree);
+    };
+    let next = match (tree, first) {
+        (Syntax::Application(_, operand), Segment::Item(at)) => operand.items.get(*at)?,
+        (Syntax::Application(_, operand), Segment::Term(name)) => operand.terms.get(name)?,
+        (Syntax::Application(operator, _), Segment::Operator) => operator,
+        (Syntax::Tuple(items), Segment::Item(at)) => items.get(*at)?,
+        (Syntax::Map(entries), Segment::Key(at)) => &entries.get(*at)?.0,
+        (Syntax::Map(entries), Segment::Value(at)) => &entries.get(*at)?.1,
+        _ => return None,
+    };
+    node_at(next, rest)
+}

@@ -96,7 +96,7 @@ use futures_util::{StreamExt as _, TryStreamExt};
 
 use crate::Ephemeral;
 use crate::placement::{
-    control_layer, follows_selection, memory_layer, session_layer, take_dispatched,
+    active_layer, control_layer, follows_selection, memory_layer, session_layer, take_dispatched,
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
@@ -1998,8 +1998,19 @@ fn written_heads(
                     let Some(key) = &write.key else {
                         continue;
                     };
-                    let Ok(Binding::Present(Value::String(key))) = matched.lookup(key) else {
-                        continue;
+                    let key = match matched.lookup(key) {
+                        Ok(Binding::Present(Value::String(key))) => key,
+                        // A key of no text type names no attribute: the
+                        // entry is refused, never dropped unsaid.
+                        Ok(Binding::Present(other)) => {
+                            return Err(CommitError::Induction(format!(
+                                "write of {relation}: its key is {other:?}, and a key is text, \
+                                 the name half of the attribute the entry is written under"
+                            )));
+                        }
+                        // A write that leaves the key unbound concludes no
+                        // entry, as an unbound field concludes no value.
+                        _ => continue,
                     };
                     relation.entry(&key).map_err(|error| CommitError::Key {
                         rule: rule.this(),
@@ -2040,6 +2051,10 @@ fn written_heads(
                 }
                 None => None,
             };
+            // A head naming `active:` lands where one naming no layer
+            // does: `active:` holds no rows, and stands for the selected
+            // layer as the commit lands.
+            let named = named.filter(|layer| *layer != active_layer());
             let layer = match named {
                 Some(layer) => Some(layer),
                 None if follows_selection(&attribute) => selected.cloned(),
@@ -5332,6 +5347,85 @@ mod tests {
                 .await;
             assert!(written.is_empty(), "{name:?}: nothing written for the item");
         }
+        Ok(())
+    }
+
+    /// A head entry whose key a fact gives as a value of no text type,
+    /// which the rule's types left open, fails the commit naming the
+    /// value, and writes nothing: a key is the name half of the
+    /// attribute the entry is written under, and a number names none.
+    /// Before, the entry was skipped and the commit said nothing.
+    #[dialog_common::test]
+    async fn it_refuses_a_key_that_is_not_text() -> Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+
+        let rule: InductiveRule = serde_json::from_value(json!({
+            "description": "File an item under its index",
+            "assert!": {
+                "with": {
+                    "entry": {
+                        "the": { "domain": "todo.indexed", "keyed": "dictionary" },
+                        "cardinality": "many",
+                        "as": "entity:"
+                    }
+                }
+            },
+            "when": [
+                {
+                    "assert": {
+                        "with": {
+                            "list": { "the": "todo.item/list", "as": "entity:" },
+                            "index": { "the": "todo.item/index" }
+                        }
+                    },
+                    "where": {
+                        "this": { "?": { "name": "entry" } },
+                        "list": { "?": { "name": "this" } },
+                        "index": { "?": { "name": "entry/key" } }
+                    }
+                }
+            ]
+        }))?;
+        let list: Entity = "list:1".parse()?;
+        let item: Entity = "item:1".parse()?;
+        branch
+            .transaction()
+            .assert(rule)
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch.refresh(&operator).await?;
+
+        let result = branch
+            .transaction()
+            .assert(
+                dialog_query::the!("todo.item/list")
+                    .of(item.clone())
+                    .is(list.clone()),
+            )
+            .assert(
+                dialog_query::the!("todo.item/index")
+                    .of(item.clone())
+                    .is(7u32),
+            )
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await;
+        assert!(
+            matches!(result, Err(CommitError::Induction(ref message))
+                if message.contains("entry") && message.contains('7') && message.contains("text")),
+            "a number is no key: {result:?}"
+        );
+        branch.refresh(&operator).await?;
+        assert_eq!(
+            values(&branch, &operator, "todo.item/list", &item).await?,
+            Vec::<Value>::new(),
+            "the refused commit wrote nothing"
+        );
         Ok(())
     }
 }

@@ -694,6 +694,38 @@ pub(crate) fn analyze_head(
             }
         }
     }
+    // A collection's key is text: the name half of the attribute each
+    // entry is written under. A key the body binds to a value of no text
+    // type names no entry, so the rule would conclude nothing; it is
+    // refused here, where the type is known, rather than dropped at run
+    // time.
+    for (name, field) in conclusion.collections() {
+        let key = The::key_operand(name);
+        let Some(inferred) = types.get(&key) else {
+            continue;
+        };
+        let declared = Kind::from(ValueType::String);
+        let present = inferred.clone().required().primitive_part();
+        let Some(offending) = disjoint(present, declared.primitive_part()) else {
+            continue;
+        };
+        let bound_by = types
+            .narrowings()
+            .iter()
+            .find(|step| step.variable == key && step.to.primitive_part().contains(offending))
+            .map(|step| step.premise.clone());
+        return Err(AnalysisError::HeadField {
+            field: key.clone(),
+            declared: Box::new(declared),
+            variable: key,
+            inferred: Box::new(inferred.clone()),
+            reason: format!(
+                "the key of {} names the attribute an entry is written under, and a name is text; bind the key from text",
+                field.the()
+            ),
+            bound_by,
+        });
+    }
     let types = Arc::new(types);
 
     // Required heads must not admit `Nothing`.

@@ -2431,10 +2431,13 @@ mod tests {
                     "where": { "this": var(key), "e": var(value) }
                 })
             };
+            // The key is read as text: the key of an entry names the
+            // attribute it is written under, and a rule binding it to any
+            // other type is refused.
             let source = |key: &str, item: &str| {
                 serde_json::json!({
                     "assert": { "with": {
-                        "k": { "the": "p/key", "as": "entity:" },
+                        "k": { "the": "p/key", "as": "text:" },
                         "v": { "the": "p/value", "as": "entity:" }
                     } },
                     "where": { "this": var("this"), "k": var(key), "v": var(item) }

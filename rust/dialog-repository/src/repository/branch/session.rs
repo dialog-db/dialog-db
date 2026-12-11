@@ -44,7 +44,7 @@ use tokio::sync::OnceCell;
 use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
-use crate::placement::{memory_layer, session_layer};
+use crate::placement::{active_layer, memory_layer, selected, session_layer};
 use crate::report::{Answered, Entry, Report};
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::select::line_manifest;
@@ -947,6 +947,17 @@ impl<'a> QueryEnv<'a> {
             .any(|(layer, _)| *layer == session_layer())
     }
 
+    /// The layer [`active:`](crate::ACTIVE) stands for in the stack read
+    /// through: what its own layer's `dialog.layer/alias` row of it
+    /// names, the primary with none selected or on a line alone.
+    fn active(&self) -> Entity {
+        self.memories()
+            .iter()
+            .find(|(layer, _)| *layer == session_layer())
+            .and_then(|(_, own)| selected(own))
+            .unwrap_or_else(memory_layer)
+    }
+
     /// The primary's session store when it is read as
     /// [`session:`](crate::SESSION), live: the first line's overlay.
     /// `None` for a read over no line, and for one through a stack, whose
@@ -1659,6 +1670,12 @@ impl<'a> QueryEnv<'a> {
             let manifest = format.manifest.clone();
             self.record_demand(&input, &manifest);
             let wanted = input.layer().cloned();
+            // `active:` names the layer a write lands in, bound when the
+            // write lands; it holds no rows, and a read naming it is
+            // refused rather than answered empty.
+            if let Some(alias) = wanted.as_ref().filter(|layer| **layer == active_layer()) {
+                return Err(DialogCorpusError::AliasRead(alias.to_string()));
+            }
             let named = A::NAMED || wanted.is_some();
             let mut sessions: Vec<FactStream<'a>> = Vec::new();
             let mut staged: Vec<FactStream<'a>> = Vec::new();
@@ -1863,8 +1880,13 @@ impl<'a> QueryEnv<'a> {
             // the transaction: a read over the transaction elects as a read
             // after the commit will.
             for (index, store) in self.layers().iter().enumerate() {
-                let Some(layer) = layer(&|| store.layer().cloned().unwrap_or_else(memory_layer))
-                else {
+                // A write staged naming `active:` reads as a row of the
+                // layer it stands for, where its commit will land it.
+                let Some(layer) = layer(&|| match store.layer() {
+                    Some(layer) if *layer == active_layer() => self.active(),
+                    Some(layer) => layer.clone(),
+                    None => memory_layer(),
+                }) else {
                     continue;
                 };
                 let rows = store.select_within(&window, &manifest);
