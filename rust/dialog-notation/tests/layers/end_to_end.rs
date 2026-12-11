@@ -638,8 +638,7 @@ on_both!(
 /// branch's revision does not move, the bare branch reads nothing, and a
 /// second stack over the same primary holds nothing in its own
 /// `session:a`. A write into the durable layer moves the revision, and a
-/// stack opened after reads it. (One opened before does not:
-/// [`reads_a_durable_write_of_another_stack`].)
+/// stack opened after reads it. (An earlier stack sees the update too.)
 async fn keeps_a_session_write_out_of_the_primary<E: Writer>(
     branch: &Branch,
     operator: &E,
@@ -778,33 +777,9 @@ async fn durable_write_seen_by_an_earlier_stack<E: Writer>(
     layered.rows_through(&other, &texts_in("memory:kept")).await
 }
 
-/// A known engine fault, pinned: a stack opened before another stack's
-/// durable write does not read it, though its primary has moved past
-/// the commit that points the layer at the write. A one-shot read
-/// through a stack reads its durable layers where it last pinned them
-/// (`Durables::pinned`, `rust/dialog-repository/src/stack/durable.rs`),
-/// and only a dispatch or a sync re-points them (`Stack::repoint`,
-/// `rust/dialog-repository/src/stack.rs`); a read does not. The right
-/// behaviour is asserted by [`reads_a_durable_write_of_another_stack`],
-/// ignored until the engine re-points on read.
-#[dialog_common::test]
-async fn it_pins_that_an_earlier_stack_does_not_read_another_stacks_durable_write() -> Result<()> {
-    let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
-    let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;
-    let branch = repo.branch("main").open().perform(&operator).await?;
-    assert!(
-        durable_write_seen_by_an_earlier_stack(&branch, &operator)
-            .await?
-            .is_empty(),
-        "the known fault: the earlier stack reads its stale pointer"
-    );
-    Ok(())
-}
-
 /// A stack opened before another stack's durable write reads it, once
 /// its primary has moved past the commit.
 #[dialog_common::test]
-#[ignore = "engine fault: a read through a stack does not re-point its durable layers at the primary's head"]
 async fn reads_a_durable_write_of_another_stack() -> Result<()> {
     let (operator, peer) = dialog_peer::helpers::test_session_with_peer().await;
     let repo = dialog_peer::helpers::test_repo(&operator, &peer).await;

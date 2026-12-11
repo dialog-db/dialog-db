@@ -806,7 +806,6 @@ async fn q4_known_fault_a_rule_whose_premise_moves_to_another_layer_is_retracted
 /// Case 4b, the right behaviour: the rule placed on b replaces the one
 /// placed on a, and the concept's row moves from a's title to b's.
 #[dialog_common::test]
-#[ignore = "known fault: a rule's identity leaves out the layer its premise reads, so rules differing only in that layer are one rule; fixed by pull request 974 (fix/rule-layer-identity)"]
 async fn q4_a_rule_whose_premise_moves_to_another_layer() -> Result<()> {
     let doc = entity("doc:1");
     assert_eq!(
@@ -1252,27 +1251,9 @@ async fn rules_differing_only_in_their_premise_layer() -> Result<(bool, bool, Ve
     ))
 }
 
-/// Case 4c, pinning a known fault: the two rules store different
-/// bodies, and each reads its layer, but they share one entity, since
-/// a rule's identity leaves out the layer its premise reads. The right
-/// behaviour is
-/// [`q4_rules_differing_only_in_their_premise_layer_are_two_rules`]'s,
-/// which pull request 974 (`fix/rule-layer-identity`) gives.
-#[dialog_common::test]
-async fn q4_known_fault_rules_differing_only_in_their_premise_layer_share_an_entity() -> Result<()>
-{
-    assert_eq!(
-        rules_differing_only_in_their_premise_layer().await?,
-        (true, false, vec![row(&entity("doc:1"), "B")]),
-        "(same entity, same stored body, what the rule placed on b reads)"
-    );
-    Ok(())
-}
-
 /// Case 4c, the right behaviour: two rules whose bodies differ only in
 /// the layer their premise names are two rules, each reading its layer.
 #[dialog_common::test]
-#[ignore = "known fault: a rule's identity leaves out the layer its premise reads, so rules differing only in that layer are one rule; fixed by pull request 974 (fix/rule-layer-identity)"]
 async fn q4_rules_differing_only_in_their_premise_layer_are_two_rules() -> Result<()> {
     assert_eq!(
         rules_differing_only_in_their_premise_layer().await?,
